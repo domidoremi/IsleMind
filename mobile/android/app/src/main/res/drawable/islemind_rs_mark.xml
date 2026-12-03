@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <!-- Simplified from assets/brand/generated/islemind-mark.svg. Keep the mark
+         inside the adaptive icon's 66 dp safe zone. -->
+    <group android:pivotX="512" android:pivotY="512" android:scaleX="0.75" android:scaleY="0.75">
+        <path
+            android:fillColor="#142922"
+            android:pathData="M512,118 C656,152 776,245 836,374 C900,512 868,666 754,770 C674,842 574,876 512,906 C450,876 350,842 270,770 C156,666 124,512 188,374 C248,245 368,152 512,118 Z" />
+        <path
+            android:fillColor="#E5FEF5"
+            android:pathData="M326,370 L512,250 L698,370 L512,490 Z" />
+        <path
+            android:fillColor="#9FEBD8"
+            android:pathData="M326,370 L512,490 L512,740 L326,620 Z" />
+        <path
+            android:fillColor="#58CFAF"
+            android:pathData="M698,370 L512,490 L512,740 L698,620 Z" />
+        <path
+            android:strokeColor="#18755E"
+            android:strokeWidth="36"
+            android:strokeLineCap="round"
+            android:pathData="M512,300 V690 M400,690 H624" />
+        <path
+            android:fillColor="#F0B856"
+            android:pathData="M804,581 A28,28 0,1 0,748 581 A28,28 0,1 0,804 581 Z" />
+    </group>
+</vector>
