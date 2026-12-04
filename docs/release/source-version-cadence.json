@@ -29,10 +29,10 @@
     "checkpointReason": "2026-12-05 user-authorized source closeout checkpoint; actual two eligible commits, below the default threshold, without artificial splitting."
   },
   "lastPublication": {
-    "date": "2026-11-27",
-    "tag": "v1.1.33",
-    "sourceCommit": "504ce4290e49520934baf107a720edeaa6b46890",
-    "publishedAt": "2026-11-26T17:14:49Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.33"
+    "date": "2026-12-05",
+    "tag": "v1.1.34",
+    "sourceCommit": "b184d7280b2f53fe1ce8ba0ee1fe462ebbefa309",
+    "publishedAt": "2026-12-04T16:26:20Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.34"
   }
 }
