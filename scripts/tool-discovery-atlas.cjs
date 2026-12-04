@@ -160,7 +160,7 @@ details{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}summar
 <div class="table-wrap"><table><thead><tr><th>协议</th><th>完整定义</th><th>按需首轮</th><th>提供 1 项后</th></tr></thead><tbody id="characters"></tbody></table></div></details>
 <details><summary>验证范围与原始记录</summary><div class="table-wrap"><table><thead><tr><th>范围</th><th>视图</th><th>工作流检查</th><th>记录</th></tr></thead><tbody id="sources"></tbody></table></div>
 <p class="notice">不同检查存在重叠，分别记录。原生证据覆盖保存与重启、真实文本输入、主题切换后的焦点与键盘上方可见性，以及五主题双模式。正式包的公开安装身份、APK 指纹和 OS 显示、字号、夜间模式、读屏设置前后一致；未检查正式包私有数据。真实供应商、iOS 和完整读屏资格验证另行记录。</p>
-<p><a href="../islemind-upgrade-20261106/index.html">A–F 全页面图册</a> · <a href="../../../docs/release/tool-discovery-implementation-2026-11-06.md">G 批实施报告</a> · <a href="atlas-manifest.json">图册清单与指纹</a></p></details>
+<p><a href="../islemind-upgrade-20261106/index.html">A–F 全页面图册</a> · <a href="../../../docs/architecture/architecture.md">应用架构</a> · <a href="atlas-manifest.json">图册清单与指纹</a></p></details>
 <p id="hashes" class="hash"></p></main>
 <script id="atlas-data" type="application/json">${embedded}</script>
 <script>

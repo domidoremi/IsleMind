@@ -142,8 +142,7 @@ try {
   receipt.web = { combinations: combinations.size, screenshots: web.pages.length, checks: web.checks.length }
   receipt.android = { screenshots: native.pages.length, checks: native.checks.length, package: native.package,
     productionInstallationUnchanged: true, osPreferencesUnchanged: true }
-  const documents = ['docs/release/connection-references-implementation-2026-11-06.md', 'docs/release/islemind-upgrade-2026-11-06.md',
-    'docs/plans/islemind-upgrade-2026-11-06.md', 'docs/design/connection-references-2026-11-06.md',
+  const documents = ['docs/architecture/architecture.md',
     'docs/architecture/module-public-api.md', 'docs/README.md',
     'docs/user-guide/zh-CN/models.md', 'docs/user-guide/en/models.md', 'docs/user-guide/ja/models.md']
   const links = []

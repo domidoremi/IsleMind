@@ -25,11 +25,7 @@ const buildFile = option('--build', 'native-refresh-h6/build-after.json')
 const nativeFile = option('--native', 'native-h6/results.json')
 const webDirectory = option('--web-root', 'web-h6')
 const documents = [
-  'docs/release/scene-plans-implementation-2026-11-06.md',
-  'docs/release/islemind-upgrade-2026-11-06.md',
   'docs/README.md',
-  'docs/plans/islemind-upgrade-2026-11-06.md',
-  'docs/design/scene-plans-2026-11-06.md',
   'docs/architecture/architecture.md',
   'docs/architecture/module-public-api.md',
   'docs/user-guide/zh-CN/models.md',

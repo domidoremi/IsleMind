@@ -2452,7 +2452,7 @@
           }
         ],
         "sourceLockReview": "scripts/fixtures/dependency-security-review-2026-12-04.json",
-        "documentation": "docs/release/audit-remediation-2026-12-04.md",
+        "documentation": "https://github.com/domidoremi/IsleMind/blob/7d2df6bea2f6e4e0291a5e809b8515a5a26a5c2a/docs/release/audit-remediation-2026-12-04.md",
         "registryMatchedAdvisories": 4,
         "registryMatchedVersions": 4,
         "nextReview": "2026-12-11T00:00:00+09:00",

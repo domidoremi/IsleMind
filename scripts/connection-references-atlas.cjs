@@ -36,7 +36,7 @@ const data = { schema: 'islemind.connection-references-atlas.v1', createdAt: new
   screenshots, reports: ['views-i5/results.json', 'native-i5-r3/results.json', 'gates-i5/results.json'] }
 fs.writeFileSync(path.join(evidence, 'atlas-manifest.json'), JSON.stringify(data, null, 2))
 const embedded = JSON.stringify(data).replaceAll('<', '\\u003c')
-const report = path.relative(evidence, path.join(root, 'docs/release/connection-references-implementation-2026-11-06.md')).replaceAll('\\', '/')
+const report = path.relative(evidence, path.join(root, 'docs/architecture/module-public-api.md')).replaceAll('\\', '/')
 fs.writeFileSync(path.join(evidence, 'index.html'), `<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IsleMind · 连接引用验收图册</title>
@@ -63,7 +63,7 @@ footer{margin-top:36px;font-size:14px;color:#617773;line-height:1.7}#empty{paddi
 </style>
 <main><header><span class="eyebrow">IsleMind · I 批 · 本地验收</span><h1>连接、方案与会话，关系更清楚。</h1>
 <p>按需查看连接引用，在删除前核对影响，再进入对应配置。图册收录最终 Web 与独立 Android 验收截图，可以切换主题、浅深模式与屏幕宽度。</p>
-<nav><a href="${report}">实施与验收报告</a><a href="views-i5/results.json">Web 记录</a><a href="native-i5-r3/results.json">Android 记录</a><a href="gates-i5/results.json">工程检查</a></nav></header>
+<nav><a href="${report}">模块接口</a><a href="views-i5/results.json">Web 记录</a><a href="native-i5-r3/results.json">Android 记录</a><a href="gates-i5/results.json">工程检查</a></nav></header>
 <div class="filters"><label>主题<select id="family"><option value="minimal">Minimal</option><option value="monet">Monet</option><option value="material">Material</option><option value="liquid-glass">Liquid Glass</option><option value="animal-island-ui">Animal Island</option></select></label>
 <label>模式<select id="mode"><option value="light">浅色</option><option value="dark">深色</option></select></label>
 <label>屏幕<select id="width"><option value="390">Web · 390px</option><option value="320">Web · 320px</option><option value="960">Web · 960px</option><option value="android">Android · 实际设备</option></select></label>
