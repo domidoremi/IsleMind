@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.33` |
-| Source Android versionCode | `158` |
+| Current source version | `1.1.34` |
+| Source Android versionCode | `159` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,15 +61,13 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Search fields use theme body typography and the selected font.
-- Progress labels use each theme's supporting text styles.
-- Loading, error, and action feedback follow theme text styles and the selected font.
-- Workspace introductions retain their title and body hierarchy when themes or fonts change.
-- Animal Island tooltips use the selected font while retaining their tooltip text styles.
-- Provider source excerpts and range information follow theme typography while preserving the expanded reading state.
-- Selected radio indicators stay visible on Material and Liquid Glass surfaces.
+- Improved recovery of conversation drafts and queued messages, preserving local document selections.
+- Improved document search, sorting and identification of documents with the same title, while preserving the editing position between writing and preview.
+- Document revisions let you choose reference material, review and apply a suggestion, then save it separately.
+- The model picker supports search by connection and favorites, with priority, round-robin and health-first selection for connections sharing a model.
+- Strengthened backup validation, credential isolation and remote tool authorization.
 
-[Full release notes](docs/release/v1.1.33.md) · [GitHub Release](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.33)
+[Full release notes](docs/release/v1.1.34.md) · [GitHub Release](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.34)
 
 ### APK variants
 
@@ -243,7 +241,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.33-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.34-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
