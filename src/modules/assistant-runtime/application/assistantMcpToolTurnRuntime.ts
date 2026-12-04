@@ -4,6 +4,7 @@
  */
 
 import { snapshotPlainData, type ProcessTrace, type StreamEvent, type ToolContentBlock } from '@/core'
+import { AssistantToolRemoteCompactRequiredError } from '../contracts'
 import type {
   ContextArtifactAuthority,
   ContextArtifactPointer,
@@ -221,7 +222,11 @@ export function createAssistantMcpToolTurnRuntime<
     if (input.signal.aborted) return null
     const settings = input.settings as TSettings
     const request = dependencies.parseRequest(input.firstOutput)
-    if (!request) return null
+    if (!request || input.signal.aborted) return null
+    // This continuation sends a rewritten transcript without native compaction.
+    if ((input.settings as { remoteCompactMode?: unknown } | undefined)?.remoteCompactMode === 'required') {
+      throw new AssistantToolRemoteCompactRequiredError(dependencies.translate('chatRunner.error.remoteCompactToolContinuationUnsupported'))
+    }
 
     const resolved = dependencies.findTool(input.tools, request, input.manifests ?? [], settings)
     if (!resolved) {

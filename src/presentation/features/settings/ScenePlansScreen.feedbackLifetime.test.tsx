@@ -109,8 +109,9 @@ afterEach(async () => {
   useChatStore.setState(initialChat, true)
   Object.defineProperty(Platform, 'OS', { configurable: true, value: initialPlatform })
 })
+const conversations = { loadSummaryPage: async () => ({ summaries: [], hasMore: false }) }
 const screen = (props: Partial<Parameters<typeof ScenePlansScreen>[0]> = {}) =>
-  render(<SettingsEditBoundary><ScenePlansScreen port={port} onOpenConversation={() => undefined} {...props} /></SettingsEditBoundary>)
+  render(<SettingsEditBoundary><ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} {...props} /></SettingsEditBoundary>)
 async function openDraft(view: Awaited<ReturnType<typeof render>>) {
   await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
   await fireEvent.changeText(view.getByTestId('scene-name'), 'Unpublished research')

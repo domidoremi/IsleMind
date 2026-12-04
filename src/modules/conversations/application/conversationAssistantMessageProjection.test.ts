@@ -1,6 +1,42 @@
 import { createConversationAssistantMessageProjectionPolicy } from './conversationAssistantMessageProjection'
 
 describe('conversation assistant message projection identity', () => {
+  it.each(['', '   '])('keeps a failed turn without provider output unmeasured (%j)', content => {
+    const estimate = jest.fn(() => ({ source: 'estimated' as const, outputTokens: 99 }))
+    const policy = createConversationAssistantMessageProjectionPolicy({ buildEstimatedUsage: estimate, estimateTextTokens: () => 99 })
+    const plan = policy.buildFailurePlan({ message: { id: 'a', role: 'assistant', content, status: 'streaming', timestamp: 1 },
+      content: 'Admission denied', errorCode: 'access_denied', completedAt: 10 })
+    expect(plan.messagePatch.usage).toBeUndefined()
+    expect(plan.messagePatch.tokenCount).toBeUndefined()
+    expect(plan.messagePatch.estimatedTokens).toBeUndefined()
+    expect(plan.messagePatch.usageAccounting).toBe('provider-attempts')
+    expect(estimate).not.toHaveBeenCalled()
+  })
+
+  it('does not count an existing error explanation as provider output on repeated failure projection', () => {
+    const estimate = jest.fn(() => ({ source: 'estimated' as const }))
+    const policy = createConversationAssistantMessageProjectionPolicy({ buildEstimatedUsage: estimate, estimateTextTokens: () => 99 })
+    const plan = policy.buildFailurePlan({ message: { id: 'a', role: 'assistant', content: 'Old error', responseText: 'Old error',
+      status: 'error', timestamp: 1, usage: { source: 'estimated', totalTokens: 42 } },
+      content: 'New error', errorCode: 'unknown', completedAt: 10 })
+    expect(plan.messagePatch).toMatchObject({ content: 'New error', usage: undefined, tokenCount: undefined, errorHasPartialResponse: false })
+    expect(estimate).not.toHaveBeenCalled()
+  })
+
+  it('estimates only the actual partial response and keeps reported input-only usage incomplete', () => {
+    const estimate = jest.fn(() => ({ source: 'estimated' as const, outputTokens: 2 }))
+    const policy = createConversationAssistantMessageProjectionPolicy({ buildEstimatedUsage: estimate, estimateTextTokens: text => text.length })
+    const input = { message: { id: 'a', role: 'assistant' as const, content: 'partial', status: 'streaming' as const, timestamp: 1 },
+      content: 'Server failed', errorCode: 'unknown' as const, completedAt: 10 }
+    expect(policy.buildFailurePlan(input).messagePatch).toMatchObject({ content: 'partial', tokenCount: 2, errorHasPartialResponse: true })
+    expect(estimate).toHaveBeenCalledWith([], 'partial')
+    estimate.mockClear()
+    const reported = policy.buildFailurePlan({ ...input, message: { ...input.message, content: '' }, providerUsage: { source: 'provider', inputTokens: 10 } })
+    expect(reported.messagePatch.usage).toEqual({ source: 'provider', inputTokens: 10 })
+    expect(reported.messagePatch.tokenCount).toBeUndefined()
+    expect(estimate).not.toHaveBeenCalled()
+  })
+
   it('retains partial answer text and provider usage on failed or incomplete streams', () => {
     const buildEstimatedUsage = jest.fn(() => ({ source: 'estimated' as const, outputTokens: 99 }))
     const policy = createConversationAssistantMessageProjectionPolicy({

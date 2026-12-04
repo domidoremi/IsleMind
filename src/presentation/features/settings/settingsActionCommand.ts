@@ -8,7 +8,7 @@ import {
   type SettingsActionResult,
   type SettingsFeatureFlag,
 } from '@/modules/settings'
-import { st, setServiceLanguage } from '@/i18n/service'
+import { st } from '@/i18n/service'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { Language, Settings, ThemeId, ThemeMode } from '@/types/settingsContracts'
 import type { ProcessTrace, ToolContentBlock } from '@/core'
@@ -38,17 +38,16 @@ const settingsActionUseCase = createSettingsActionUseCase({
   settings: {
     getSnapshot: getSettingsSnapshot,
     setTheme(theme) {
-      useSettingsStore.getState().setTheme(theme as ThemeMode)
+      return useSettingsStore.getState().setTheme(theme as ThemeMode)
     },
     setThemeFamily(themeFamily) {
-      useSettingsStore.getState().setThemeId(themeFamily as ThemeId)
+      return useSettingsStore.getState().setThemeId(themeFamily as ThemeId)
     },
     setThemeAccent(themeAccent) {
-      useSettingsStore.getState().setThemeAccent(themeAccent)
+      return useSettingsStore.getState().setThemeAccent(themeAccent)
     },
     async setLanguage(language) {
-      useSettingsStore.getState().setLanguage(language as Language)
-      setServiceLanguage(language)
+      await useSettingsStore.getState().setLanguage(language as Language)
       try {
         const i18nModule = await import('@/i18n')
         await i18nModule.changeAppLanguage(language)
@@ -57,7 +56,7 @@ const settingsActionUseCase = createSettingsActionUseCase({
       }
     },
     setFeatureFlag(flag, enabled) {
-      useSettingsStore.getState().updateSettings({ [flag]: enabled } as Partial<Settings>)
+      return useSettingsStore.getState().updateSettings({ [flag]: enabled } as Partial<Settings>)
     },
   },
 })

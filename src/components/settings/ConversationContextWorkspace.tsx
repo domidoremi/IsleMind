@@ -16,6 +16,7 @@ import { ContextCapacityContent } from '@/components/chat/ContextCapacitySheet'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useSettingsDraft, useSettingsLeave } from './SettingsEditBoundary'
@@ -43,8 +44,9 @@ export function ConversationContextWorkspace({
   const [loadedConversation, setLoadedConversation] = useState<Conversation>()
   const conversation = liveConversation ?? loadedConversation
   const [state, setState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
-  const [capacity, setCapacity] = useState<ContextCapacityLoadResult>({ kind: 'empty' })
+  const [capacity, setCapacity] = useState<ContextCapacityLoadResult | { kind: 'loading' }>({ kind: 'loading' })
   const [refresh, setRefresh] = useState(0)
+  const [refreshCapacity, setRefreshCapacity] = useState(0)
   const [draft, setDraft] = useState<Draft>({ inherit: true, text: '' })
   const [base, setBase] = useState<Base>()
   const [preview, setPreview] = useState<Preview>()
@@ -58,7 +60,8 @@ export function ConversationContextWorkspace({
   const signature = JSON.stringify(draft)
   const dirty = !!base && (draft.inherit !== base.inherit || (!draft.inherit && draft.text !== base.text))
   const conflict = !!base && revision !== base.revision
-  const draftThreshold = draft.inherit ? globalThreshold : parseThreshold(draft.text)
+  const draftThreshold = draft.inherit ? globalThreshold
+    : !dirty && currentOverride ? currentOverride.remoteCompactThreshold : parseThreshold(draft.text)
   const previewCurrent = preview?.signature === signature && preview.revision === revision
     && (!draft.inherit || preview.globalThreshold === globalThreshold)
   const projected = previewCurrent && draftThreshold !== undefined && capacity.kind === 'ready'
@@ -67,7 +70,7 @@ export function ConversationContextWorkspace({
   function resetEditor(source = conversation) {
     if (!source) return
     const override = normalizeConversationContextPolicy(source.contextPolicyOverride)
-    const next = { inherit: !override, text: String((override?.remoteCompactThreshold ?? globalThreshold) * 100) }
+    const next = { inherit: !override, text: String(thresholdPercent(override?.remoteCompactThreshold ?? globalThreshold)) }
     setDraft(next)
     setBase({ ...next, revision: conversationContextPolicyRevision(source) })
     setPreview(undefined)
@@ -78,16 +81,24 @@ export function ConversationContextWorkspace({
   useEffect(() => {
     let active = true
     setState('loading')
-    void Promise.all([loadTarget(conversationId), loadCapacity(conversationId)]).then(([target, receipt]) => {
+    void loadTarget(conversationId).then(target => {
       if (!active) return
       setLoadedConversation(target)
-      setCapacity(receipt)
       if (!target) { setState('missing'); return }
       resetEditor(target)
       setState('ready')
     }, () => { if (active) setState('error') })
     return () => { active = false }
-  }, [conversationId, loadTarget, loadCapacity, refresh])
+  }, [conversationId, loadTarget, refresh])
+
+  useEffect(() => {
+    let active = true
+    setCapacity({ kind: 'loading' })
+    void loadCapacity(conversationId).then(receipt => {
+      if (active) setCapacity(receipt)
+    }, () => { if (active) setCapacity({ kind: 'unreadable' }) })
+    return () => { active = false }
+  }, [conversationId, loadCapacity, refresh, refreshCapacity])
 
   function previewDraft() {
     if (draftThreshold === undefined) { setFeedback({ error: true, text: t('usage.contextInvalid') }); return }
@@ -130,13 +141,16 @@ export function ConversationContextWorkspace({
     <View style={styles.section}>
       <Text accessibilityRole="header" style={[typography.headline, { color: colors.text }]}>{conversation.title}</Text>
       <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.contextScopeHint')}</Text>
-      <ContextCapacityContent state={capacity} />
+      <ContextCapacityContent state={capacity} conversationId={conversationId} />
+      {capacity.kind === 'unreadable' ? <View style={styles.actions}>
+        <IsleButton label={t('common.retry')} onPress={() => setRefreshCapacity(value => value + 1)} />
+      </View> : null}
       {capacity.kind === 'ready' ? <Text style={[typography.body, { color: colors.textSecondary }]}>
         {t('usage.contextRecordedAt', { time: new Date(capacity.view.capturedAt).toLocaleString(i18n.language) })}
       </Text> : null}
       {capacity.kind === 'ready' && capacity.view.contextPolicy ? <Text testID="context-captured-policy" style={[typography.body, { color: colors.textSecondary }]}>
         {t('usage.contextCapturedPolicy', {
-          ratio: capacity.view.contextPolicy.threshold * 100,
+          ratio: thresholdPercent(capacity.view.contextPolicy.threshold),
           mode: t(`usage.contextMode.${capacity.view.contextPolicy.mode}`),
           strategy: capacity.view.contextPolicy.strategy,
         })}
@@ -145,10 +159,10 @@ export function ConversationContextWorkspace({
     <View style={[styles.section, { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.ui.section.divider }]}>
       <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('usage.contextSettings')}</Text>
       <Text testID="context-effective-policy" style={[typography.body, { color: colors.text }]}>
-        {t('usage.contextEffectivePolicy', { ratio: effectiveThreshold * 100, source: t(currentOverride ? 'usage.contextConversationOverride' : 'usage.contextInherited') })}
+        {t('usage.contextEffectivePolicy', { ratio: thresholdPercent(effectiveThreshold), source: t(currentOverride ? 'usage.contextConversationOverride' : 'usage.contextInherited') })}
       </Text>
       <Text style={[typography.body, { color: colors.textSecondary }]}>
-        {t('usage.contextGlobalPolicy', { ratio: globalThreshold * 100, mode: t(`usage.contextMode.${settings.remoteCompactMode ?? 'auto'}`) })}
+        {t('usage.contextGlobalPolicy', { ratio: thresholdPercent(globalThreshold), mode: t(`usage.contextMode.${settings.remoteCompactMode ?? 'auto'}`) })}
       </Text>
       <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.contextTrialHint')}</Text>
       <Text style={[typography.label, { color: colors.text }]}>{t('usage.contextThreshold')}</Text>
@@ -159,7 +173,7 @@ export function ConversationContextWorkspace({
       <View style={styles.actions}>
         <IsleButton label={t('usage.contextPreview')} disabled={saving || conflict} onPress={previewDraft} />
         <IsleButton label={t('usage.contextRestore')} disabled={saving} onPress={() => {
-          setDraft({ inherit: true, text: String(globalThreshold * 100) }); setPreview(undefined); setFeedback(undefined)
+          setDraft({ inherit: true, text: String(thresholdPercent(globalThreshold)) }); setPreview(undefined); setFeedback(undefined)
         }} />
       </View>
       {conflict ? <View style={{ gap: 10 }}>
@@ -167,7 +181,7 @@ export function ConversationContextWorkspace({
         <IsleButton label={t('settingsWorkspace.reload')} disabled={saving} onPress={() => resetEditor()} />
       </View> : null}
       {previewCurrent ? <View testID="context-policy-preview" style={[styles.preview, { backgroundColor: colors.ui.semantic.surface.muted }]}>
-        <Text style={[typography.body, { color: colors.text }]}>{t('usage.contextPreviewHint', { ratio: draftThreshold! * 100 })}</Text>
+        <Text style={[typography.body, { color: colors.text }]}>{t('usage.contextPreviewHint', { ratio: thresholdPercent(draftThreshold!) })}</Text>
         <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.contextPreviewBudgetHint')}</Text>
         <Text style={[typography.body, { color: colors.textSecondary }]}>{projected ? t('usage.contextTriggerPreview', {
           threshold: projected.thresholdTokens.toLocaleString(i18n.language), used: projected.estimatedMessageTokens.toLocaleString(i18n.language),
@@ -182,10 +196,16 @@ export function ConversationContextWorkspace({
           disabled={saving || !dirty || !previewCurrent || conflict} onPress={() => void save()} />
         <IsleButton label={t('usage.contextGlobalSettings')} disabled={saving} onPress={onOpenGlobal} />
         <IsleButton label={t('usage.openConversation')} disabled={saving}
-          onPress={() => { void leave(() => router.push({ pathname: '/chat/[id]', params: { id: conversationId } })) }} />
+          onPress={() => { void leave(() => router.push({ pathname: '/chat/[id]', params: {
+            id: encodeConversationRouteParam(conversationId), returnTo: 'settings',
+          } })) }} />
       </View>
     </View>
   </View>
+}
+
+function thresholdPercent(ratio: number): number {
+  return Number((ratio * 100).toFixed(4))
 }
 
 function parseThreshold(text: string): number | undefined {

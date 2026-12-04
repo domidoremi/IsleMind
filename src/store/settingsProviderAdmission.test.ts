@@ -1,5 +1,6 @@
 import { useSettingsStore } from './settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
+import { assertProviderSelectionConfiguration } from '@/modules/providers'
 import type { Settings } from '@/types/settingsContracts'
 
 const mockReadPrimary = jest.fn(), mockReadGroup = jest.fn()
@@ -104,6 +105,25 @@ it('rejects a provider metadata replacement during the primary credential read w
   await check
   expect(mockReadGroup).not.toHaveBeenCalled()
   expect(mockSaveProviders).not.toHaveBeenCalled()
+})
+
+it('rebases learned deployment bounds during hydration without invalidating unchanged connection configuration', async () => {
+  const catalog = useSettingsStore.getState().providers
+  const gate = deferred<string>()
+  mockReadPrimary.mockReturnValueOnce(gate.promise)
+  const pending = useSettingsStore.getState().hydrateProviderKey('first', { providers: catalog })
+  const observation: AIProvider['modelDeploymentObservations'] = { schema: 'islemind.provider-model-observations.v1', models: {
+    'reviewed-model': { contextWindow: 8192, observedAt: 100 },
+  } }
+  useSettingsStore.setState(state => ({ providers: state.providers.map(item => item.id === 'first'
+    ? { ...item, modelDeploymentObservations: observation } : item) }))
+  gate.resolve('synthetic-first-key')
+  expect((await pending)?.modelDeploymentObservations).toEqual(observation)
+  const current = useSettingsStore.getState().providers[0]
+  expect(() => assertProviderSelectionConfiguration(current, catalog[0])).not.toThrow()
+  expect(() => assertProviderSelectionConfiguration({ ...current, modelDeploymentOverrides: {
+    schema: 'islemind.provider-model-deployments.v1', models: { 'reviewed-model': { contextWindow: 8192 } },
+  } }, catalog[0])).toThrow('provider_configuration_conflict')
 })
 
 it('rechecks provider provenance after an admitted credential-group read settles', async () => {

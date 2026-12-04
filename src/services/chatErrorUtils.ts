@@ -78,6 +78,8 @@ export function toUserFacingError(message: string, code: ChatErrorCode = classif
       return st('chatRunner.userError.timeout')
     case 'rate_limited':
       return st('chatRunner.userError.rateLimited')
+    case 'context_capacity':
+      return st('messageBubble.error.context_capacity')
     case 'max_tokens_exceeded':
       return composeUserFacingError(st('chatRunner.userError.maxTokens'), message)
     case 'bad_base_url':

@@ -1,20 +1,27 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
-import { Keyboard, Platform, ScrollView, StyleSheet, TextInput, type KeyboardEvent, type View } from 'react-native'
+import { router, Stack } from 'expo-router'
+import { renderRouter } from 'expo-router/testing-library'
+import { Keyboard, Platform, ScrollView, StyleSheet, Text, TextInput, type KeyboardEvent, type View } from 'react-native'
+import ScenePlansRoute from '../../../app/settings/scenes'
 import type { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
 import { ChatOptionsPanel } from './ChatOptionsPanel'
+import { useState } from 'react'
+import { confirmConversationModelSwitch } from './chatModelActions'
+import { useChatModelBrowse } from './useChatModelBrowse'
 import { useSettingsStore } from '@/store/settingsStore'
 import { getColors } from '@/theme/colors'
 import { getSettingsModelIdentityKey, SETTINGS_MODEL_FAVORITE_LIMIT } from '@/modules/settings'
-import { resolveProviderEndpointVariant, type ProviderModelCurrent } from '@/modules/providers'
+import { chooseCredentialForModel, countProviderCredentialsForModel, createProviderChatResolutionRuntime, createProviderFallbackCandidateBuilder, DEFAULT_PROVIDER_CAPABILITIES, resolveProviderEndpointVariant, type ProviderModelCurrent } from '@/modules/providers'
+import { resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
 import { getModelConfig } from '@/types/modelCatalog'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import type { Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
+import { getReasoningEffortOptions } from '@/utils/modelReasoning'
+import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, type SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 
 let mockKeyboardViewport: ReturnType<typeof useKeyboardScrollViewport> | undefined
-const mockGetProviderParameterEntry = jest.fn()
-const mockResolveRequestParameters = jest.fn()
 
 let mockThemeId: CanonicalThemeId = 'minimal'
 let mockNetwork = { isConnected: true, isInternetReachable: true }
@@ -22,15 +29,41 @@ const mockListModels = jest.fn(async (_input: { providerId: string; modelId: str
 const mockRefresh = jest.fn()
 const mockRetest = jest.fn()
 const mockUpdateConversation = jest.fn()
+const mockGetProviderParameterEntry = jest.fn()
+const mockResolveRequestParameters = jest.fn()
+const mockGetConversationReasoningEffortOptions = jest.fn()
+const mockCaptureScene = jest.fn()
 const mockI18n = { language: 'en', resolvedLanguage: undefined as string | undefined }
 jest.mock('react-i18next', () => {
   const t = (key: string) => key
   return { useTranslation: () => ({ t, i18n: mockI18n }) }
 })
-jest.mock('expo-router', () => ({
-  router: { push: jest.fn() },
-  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+jest.mock('expo-router', () => {
+  const actual = jest.requireActual<typeof import('expo-router')>('expo-router')
+  return { ...actual, router: { ...actual.router, push: jest.fn() },
+    useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]) }
+})
+jest.mock('@/bootstrap/scenePlanRuntime', () => ({ scenePlanRuntime: {
+  loadCatalog: async () => ({ tools: [], knowledge: [], skills: [], skillVariables: {} }), capture: (id: string) => mockCaptureScene(id),
+} }))
+jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: { loadSummaryPage: async () => ({ summaries: [], hasMore: false }) } }))
+jest.mock('@/utils/lazyLoad', () => ({ createLazyComponent: (load: () => Promise<any>) => {
+  const React = jest.requireActual<typeof import('react')>('react')
+  const Component = React.lazy(load)
+  return (props: any) => <React.Suspense fallback={null}><Component {...props} /></React.Suspense>
+} }))
+jest.mock('@/components/ui/PageFeedback', () => ({ PageFeedbackBoundary: ({ children }: any) => children, PageFeedbackIndicator: () => null, PageFeedbackRegion: ({ children }: any) => children }))
+jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({ AnimatedNavigationTrigger: ({ label, onNavigate }: any) => {
+  const { Pressable } = jest.requireActual('react-native')
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onNavigate} />
+} }))
+jest.mock('@/components/settings/SettingsHelp', () => ({ SettingsHelpButton: () => null }))
+jest.mock('@/components/settings/theme-experiences/SettingsPageExperiences', () => ({
+  MinimalSettingsPageExperience: ({ leading }: any) => leading,
 }))
+jest.mock('@/presentation/features/settings/ModelEnvironmentNavigation', () => ({ ModelEnvironmentNavigation: () => null }))
+jest.mock('@/presentation/layout/WorkspaceSurface', () => ({ WorkspaceSurface: ({ children }: any) => children }))
+jest.mock('moti', () => ({ MotiView: jest.requireActual('react-native').View }))
 jest.mock('@/presentation/layout/useKeyboardScrollViewport', () => ({
   useKeyboardScrollViewport: (key: string) => {
     const viewport = jest.requireActual('@/presentation/layout/useKeyboardScrollViewport').useKeyboardScrollViewport(key)
@@ -47,11 +80,19 @@ jest.mock('@/hooks/useAppTheme', () => ({
 }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: { strong: 2 } }))
 jest.mock('@/components/ui/isle', () => {
-  const { Pressable, View, Text } = jest.requireActual('react-native')
+  const { Pressable, View, Text, TextInput } = jest.requireActual('react-native')
   return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleChip: Text,
+    IsleButton: ({ label, testID, onPress }: { label: string; testID?: string; onPress: () => void }) => <Pressable testID={testID} accessibilityRole="button" onPress={onPress}><Text>{label}</Text></Pressable>,
+    IsleScreen: ({ children }: any) => children, useIsleDialog: () => ({ confirm: async () => true }),
+    IsleInput: ({ testID, value, onChangeText }: any) => <TextInput testID={testID} value={value} onChangeText={onChangeText} />,
+    IsleSelect: ({ testID, value, options }: any) => <Text testID={testID}>{options.find((option: any) => option.value === value)?.label}</Text>,
     IslePanel: ({ children, style, contentStyle }: { children: React.ReactNode; style: object; contentStyle: object }) => <View style={[style, contentStyle]}>{children}</View> }
 })
-jest.mock('@/store/chatStore', () => ({ useChatStore: (select: (state: unknown) => unknown) => select({ updateConversation: mockUpdateConversation }) }))
+const mockSceneChats = [{ id: 'saved%2Fpart', title: 'Original conversation', systemPrompt: 'Original instructions' },
+  { id: 'saved/part', title: 'Unrelated conversation', systemPrompt: 'Unrelated instructions' }]
+jest.mock('@/store/chatStore', () => ({ useChatStore: (select: (state: unknown) => unknown) => select({
+  updateConversation: mockUpdateConversation, conversations: mockSceneChats, currentId: 'saved/part',
+}) }))
 jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({
   providerModelAvailabilityPort: { listCurrentModels: (input: Parameters<typeof mockListModels>[0]) => mockListModels(input), refresh: mockRefresh, retest: mockRetest },
   providerModelAvailabilityIntegrationProfile: { pageSize: 50 },
@@ -60,13 +101,15 @@ jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({
 }))
 jest.mock('@/bootstrap/providerRequestBinding', () => ({ resolveProviderProtocolAdapter: () => ({ id: 'openai-chat' }) }))
 jest.mock('@/bootstrap/providerConversationGeneration', () => ({
-  getConversationReasoningEffortOptions: () => [],
+  getConversationReasoningEffortOptions: (...args: unknown[]) => mockGetConversationReasoningEffortOptions(...args),
   resolveConversationGenerationParameterRanges: () => ({
     temperature: { min: 0, max: 2 }, topP: { min: 0, max: 1 }, topK: { min: 0, max: 100 }, maxTokens: { min: 1, max: 4096 },
   }),
 }))
 jest.mock('@/bootstrap/providerRequestPolicies', () => ({ resolveProviderRequestParameters: () => mockResolveRequestParameters() }))
-jest.mock('@/bootstrap/providerParameterMatrix', () => ({ getProviderParameterEntry: () => mockGetProviderParameterEntry() }))
+jest.mock('@/bootstrap/providerParameterMatrix', () => ({
+  getProviderParameterEntry: (...args: unknown[]) => mockGetProviderParameterEntry(...args),
+}))
 jest.mock('@/bootstrap/conversationProviderNativeSearchAdmission', () => ({ providerSupportsNativeSearch: () => false }))
 jest.mock('@/services/chatProviderNativeToolUtils', () => ({
   providerSupportsVisionInput: () => false, resolveProviderNativeToolSupport: () => ({ supported: false }),
@@ -103,27 +146,113 @@ function evidence(modelProvider: AIProvider, modelId: string, availability: Prov
 }
 const optionId = (providerId: string, modelId = 'routing-alias') => `chat-model-option-${getSettingsModelIdentityKey(providerId, modelId)}`
 const favoriteId = (providerId: string, modelId = 'routing-alias') => `chat-model-favorite-${getSettingsModelIdentityKey(providerId, modelId)}`
+const detailsId = (providerId: string, modelId = 'routing-alias') => `chat-model-details-${getSettingsModelIdentityKey(providerId, modelId)}`
+const openOptions = async (view: Awaited<ReturnType<typeof render>>) => { await fireEvent.press(view.getByTestId('chat-conversation-options')) }
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((yes) => { resolve = yes })
   return { promise, resolve }
 }
-async function panel(options: { providers?: AIProvider[]; chat?: Conversation; settings?: Parameters<typeof ChatOptionsPanel>[0]['settings'] } = {}) {
+async function panel(options: { providers?: AIProvider[]; chat?: Conversation; settings?: Parameters<typeof ChatOptionsPanel>[0]['settings']; onDraftChange?: Parameters<typeof ChatOptionsPanel>[0]['onDraftChange'] } = {}) {
   const providers = options.providers ?? [a, b]
   useSettingsStore.setState({ providers })
   const chat = options.chat ?? conversation()
   const onSwitchModel = jest.fn()
   const view = await render(<ChatOptionsPanel conversation={chat} provider={providers.find((item) => item.id === chat.providerId)}
     switchableProviders={providers} colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" scope="essential"
-    onSwitchModel={onSwitchModel} onClose={jest.fn()} settings={options.settings} />)
+    onSwitchModel={onSwitchModel} onClose={jest.fn()} settings={options.settings} onDraftChange={options.onDraftChange} />)
   return { view, onSwitchModel, chat }
 }
+
+it('opens the task form from chat options with the original conversation identity', async () => {
+  const id = 'saved-chat%2F'
+  const close = jest.fn()
+  const view = await render(<ChatOptionsPanel conversation={conversation({ id })} provider={a} switchableProviders={[a]}
+    colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" onSwitchModel={jest.fn()} onClose={close} />)
+  await openOptions(view)
+  await fireEvent.press(view.getByLabelText('agentTasks.title'))
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/agent', params: { conversationId: 'saved-chat%252F' } })
+})
+
+it.each(['capture', 'choose'] as const)('uses the exact conversation when opening scene %s and retains the originating draft', async action => {
+  const original = mockSceneChats[0]
+  mockCaptureScene.mockImplementation(async id => ({ systemPrompt: mockSceneChats.find(chat => chat.id === id)?.systemPrompt }))
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [{ schema: 'islemind.scene-plan.v1', id: 'preset',
+    name: 'Saved scene', revision: 1, configuration: {} }] } }))
+  jest.mocked(router.push).mockImplementationOnce(jest.requireActual<typeof import('expo-router')>('expo-router').router.push)
+  function Chat() {
+    const [open, setOpen] = useState(true)
+    const [draft, setDraft] = useState('')
+    return <><TextInput testID="origin-draft" value={draft} onChangeText={setDraft} />
+      {open ? <ChatOptionsPanel conversation={conversation(original)} provider={a} switchableProviders={[a]}
+        colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" onSwitchModel={jest.fn()} onClose={() => setOpen(false)} /> : null}
+    </>
+  }
+  const view = await renderRouter({ _layout: () => <Stack screenOptions={{ animation: 'none' }} />, index: Chat,
+    'settings/scenes': ScenePlansRoute, settings: () => <Text>Settings fallback</Text>,
+  })
+  await fireEvent.changeText(view.getByTestId('origin-draft'), 'Unsent message')
+  await openOptions(view)
+  await fireEvent.press(view.getByText(action === 'capture' ? 'scenes.capture' : 'scenes.choose'))
+  if (action === 'capture') {
+    await waitFor(() => expect(mockCaptureScene.mock.calls).toEqual([[original.id]]))
+    expect(await view.findByTestId('scene-system-prompt')).toHaveProp('value', original.systemPrompt)
+  } else {
+    await fireEvent.press(await view.findByTestId('scene-saved-preset'))
+    expect(view.getByTestId('scene-target')).toHaveTextContent(original.title)
+    expect(mockCaptureScene).not.toHaveBeenCalled()
+  }
+  await fireEvent.press(view.getByLabelText('common.back'))
+  expect(await view.findByTestId('settings-task-list')).toBeTruthy()
+  await fireEvent.press(view.getByLabelText('common.back'))
+  expect(await view.findByTestId('origin-draft')).toHaveProp('value', 'Unsent message')
+  expect(view.queryByTestId('chat-conversation-options')).toBeNull()
+  expect(saveSettings).not.toHaveBeenCalled()
+})
+
+it('keeps search, scope and page through a closed configuration sheet, isolating another conversation', async () => {
+  const models = Array.from({ length: 60 }, (_, i) => `catalog-${i}`)
+  const connection = provider('connection-a', { models, manualModels: models, modelAliases: [] })
+  useSettingsStore.setState({ providers: [connection] })
+  const onSwitchModel = jest.fn()
+  function Sheet({ open = true, id = 'chat' }: { open?: boolean; id?: string }) {
+    const browse = useChatModelBrowse(id)
+    return open ? <ChatOptionsPanel conversation={conversation({ id })} provider={connection} switchableProviders={[connection]}
+      modelBrowse={browse} colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" scope="essential"
+      onSwitchModel={onSwitchModel} onClose={jest.fn()} /> : null
+  }
+  const view = await render(<Sheet />)
+  await fireEvent.changeText(view.getByLabelText('chat.searchProviderOrModel'), 'catalog-')
+  await fireEvent.press(view.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  const visible = view.getAllByTestId(/^chat-model-option-/).map(item => item.props.testID)
+  await view.rerender(<Sheet open={false} />)
+  await view.rerender(<Sheet />)
+  expect(view.getByLabelText('chat.searchProviderOrModel').props.value).toBe('catalog-')
+  expect(view.getAllByTestId(/^chat-model-option-/).map(item => item.props.testID)).toEqual(visible)
+  await fireEvent.press(view.getByTestId('chat-model-scope-favorites'))
+  await view.rerender(<Sheet open={false} />)
+  await view.rerender(<Sheet />)
+  expect(view.getByTestId('chat-model-scope-favorites').props.accessibilityState.selected).toBe(true)
+  expect(view.queryAllByTestId(/^chat-model-option-/)).toHaveLength(0)
+  await view.rerender(<Sheet id="another-chat" />)
+  expect(view.getByLabelText('chat.searchProviderOrModel').props.value).toBe('')
+  expect(view.getByTestId('chat-model-scope-all').props.accessibilityState.selected).toBe(true)
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  expect(saveSettings).not.toHaveBeenCalled()
+})
 
 it('selects an explicit routing plan and keeps the active snapshot after its template is removed', async () => {
   const plan = { schema: 'islemind.model-routing-plan.v1' as const, id: 'stable', name: 'Stable', mode: 'fallback' as const,
     primary: { providerId: a.id, model: 'routing-alias' }, backup: { providerId: b.id, model: 'routing-alias' }, crossProvider: 'ask' as const }
   useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: [plan] } })
   const { view, onSwitchModel } = await panel({ chat: conversation({ routingPlan: plan }) })
+  expect(view.getByTestId('chat-ai-model-selection-section')).toBeTruthy()
+  expect(view.queryByTestId('chat-routing-plans-toggle')).toBeNull()
+  await openOptions(view)
+  expect(view.queryByTestId('routing-plan-choice-stable-0')).toBeNull()
+  expect(view.getByTestId('chat-routing-plans-toggle').props.accessibilityValue.text).toBe('Stable')
+  await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
   await fireEvent.press(view.getByTestId('routing-plan-choice-stable-0'))
   expect(onSwitchModel).toHaveBeenCalledWith(a, 'routing-alias', plan)
   await act(() => useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: [] } }))
@@ -131,10 +260,80 @@ it('selects an explicit routing plan and keeps the active snapshot after its tem
   expect(view.getByText('routing.snapshotHint')).toBeTruthy()
 })
 
+it('edits the selected group strategy and consent within the conversation without modifying the saved template', async () => {
+  const plan = { schema: 'islemind.model-routing-plan.v1' as const, id: 'group', name: 'Group', mode: 'group' as const,
+    primary: { providerId: a.id, model: 'routing-alias' }, crossProvider: 'ask' as const,
+    group: { model: 'upstream-shared', strategy: 'round-robin' as const, members: [{ providerId: a.id, model: 'routing-alias' }, { providerId: b.id, model: 'routing-alias' }] } }
+  useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: [plan] } })
+  const { view, onSwitchModel } = await panel({ chat: conversation({ routingPlan: plan }) })
+  await openOptions(view)
+  await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
+  await fireEvent.press(view.getByTestId('chat-routing-group-strategy-health-first'))
+  expect(onSwitchModel).toHaveBeenLastCalledWith(a, 'routing-alias', { ...plan, group: { ...plan.group, strategy: 'health-first' } }, 'routing-preference')
+  await fireEvent.press(view.getByTestId('chat-routing-group-consent-allow'))
+  expect(onSwitchModel).toHaveBeenLastCalledWith(a, 'routing-alias', { ...plan, crossProvider: 'allow' }, 'routing-preference')
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([plan])
+  expect(saveSettings).not.toHaveBeenCalled()
+})
+
+it('offers all matching connections when a saved Home group does not include a new member', async () => {
+  const model = 'upstream-shared'
+  const members = [a, b].map(connection => ({ providerId: connection.id, model }))
+  const plan = { schema: 'islemind.model-routing-plan.v1' as const, id: 'saved-group', name: 'Saved group', mode: 'group' as const,
+    primary: members[0], crossProvider: 'allow' as const, group: { model, members, strategy: 'priority' as const } }
+  useSettingsStore.setState({ settings: { ...initial.settings, modelRoutingPlans: [plan] } })
+  const c = provider('connection-c')
+  const { view, onSwitchModel } = await panel({ providers: [a, b, c], chat: conversation({ id: '__setup__', model, routingPlan: plan }) })
+
+  await openOptions(view)
+  await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
+  expect(view.getByTestId('routing-plan-choice-saved-group-0').props.accessibilityState.selected).toBe(true)
+  await fireEvent.press(view.getByRole('button', { name: /^routing\.allMatchingGroup/ }))
+
+  expect(onSwitchModel).toHaveBeenCalledTimes(1)
+  expect(onSwitchModel).toHaveBeenCalledWith(a, model, expect.objectContaining({ crossProvider: 'ask',
+    group: { model, strategy: 'round-robin', members: [...members, { providerId: c.id, model }] },
+  }))
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([plan])
+  expect(saveSettings).not.toHaveBeenCalled()
+})
+
+it('keeps an existing conversation panel mounted through consecutive validated route adjustments', async () => {
+  const plan = { schema: 'islemind.model-routing-plan.v1' as const, id: 'group', name: 'Group', mode: 'group' as const,
+    primary: { providerId: a.id, model: 'routing-alias' }, crossProvider: 'ask' as const,
+    group: { model: 'upstream-shared', strategy: 'round-robin' as const, members: [{ providerId: a.id, model: 'routing-alias' }, { providerId: b.id, model: 'routing-alias' }] } }
+  useSettingsStore.setState({ providers: [a, b], settings: { ...initial.settings, modelRoutingPlans: [plan] } })
+  function ActivePanel() {
+    const [chat, setChat] = useState(conversation({ routingPlan: plan }))
+    const [open, setOpen] = useState(true)
+    return open ? <ChatOptionsPanel conversation={chat} provider={a} switchableProviders={[a, b]} settings={{}}
+      colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" scope="essential" onClose={() => setOpen(false)}
+      onSwitchModel={(nextProvider, nextModel, routingPlan, intent) => confirmConversationModelSwitch({ activeConversation: chat,
+        nextProvider, nextModel, routingPlan, intent, modelAccessSettings: {}, setShowOptions: setOpen,
+        switchConversationModel: (_id, providerId, model, options) => { setChat({ ...chat, providerId, model, routingPlan: options?.routingPlan }); return true },
+      })} /> : null
+  }
+  const view = await render(<ActivePanel />)
+  await openOptions(view)
+  await fireEvent.press(view.getByTestId('chat-routing-plans-toggle'))
+  for (const strategy of ['priority', 'health-first', 'round-robin']) {
+    await fireEvent.press(view.getByTestId('chat-routing-group-strategy-' + strategy))
+    expect(view.getByTestId('chat-routing-group-strategy-' + strategy).props.accessibilityState.checked).toBe(true)
+  }
+  for (const consent of ['allow', 'ask']) {
+    await fireEvent.press(view.getByTestId('chat-routing-group-consent-' + consent))
+    expect(view.getByTestId('chat-routing-group-consent-' + consent).props.accessibilityState.checked).toBe(true)
+  }
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([plan])
+  await fireEvent.press(view.getByTestId('routing-plan-choice-group-0'))
+  expect(view.queryByTestId('chat-routing-group-options')).toBeNull()
+})
+
 beforeEach(() => {
   jest.clearAllMocks()
   mockGetProviderParameterEntry.mockReset()
   mockResolveRequestParameters.mockReset()
+  mockGetConversationReasoningEffortOptions.mockReset().mockReturnValue([])
   mockThemeId = 'minimal'
   mockI18n.language = 'en'
   mockI18n.resolvedLanguage = undefined
@@ -204,14 +403,20 @@ it('shares local evidence reads between aliases and avoids new reads when only a
   expect(mockRetest).not.toHaveBeenCalled()
 })
 
-it('keeps canonical upstream labels alongside colliding custom display names', async () => {
+it('distinguishes same-named models by connection and keeps exact IDs in details', async () => {
   useSettingsStore.setState((state) => ({ settings: { ...state.settings, modelDisplayAliases: [
     { providerId: a.id, modelId: 'routing-alias', displayName: 'Friendly' },
     { providerId: b.id, modelId: 'routing-alias', displayName: 'Friendly' },
   ] } }))
   const { view } = await panel()
-  expect(within(view.getByTestId(optionId(a.id))).getByText('routing-alias (upstream-shared)')).toBeTruthy()
-  expect(within(view.getByTestId(optionId(b.id))).getByText('routing-alias (upstream-shared)')).toBeTruthy()
+  expect(view.queryByTestId(detailsId(a.id))).toBeNull()
+  await fireEvent.press(view.getByTestId('chat-model-details-toggle'))
+  for (const connection of [a, b]) {
+    const option = view.getByTestId(optionId(connection.id))
+    expect(within(option).getByText('Friendly')).toBeTruthy()
+    expect(option.props.accessibilityLabel).toContain(`${connection.id}.example.invalid`)
+    expect(view.getByTestId(detailsId(connection.id))).toHaveTextContent(/routing-alias · upstream-shared/)
+  }
 })
 
 it('keeps the current model first inside its original credential group', async () => {
@@ -281,7 +486,9 @@ it('applies a source filter only to the selected connection and resets it on all
   const withSources = provider(b.id, { manualModels: ['upstream-shared', 'manual-other'] })
   const { view } = await panel({ providers: [a, withSources] })
   expect(view.queryByTestId('provider-model-source-filter')).toBeNull()
-  await fireEvent.press(view.getByLabelText(`Team gateway · ${b.id}`))
+  expect(view.queryByLabelText('Team gateway · connection-b.example.invalid')).toBeNull()
+  await fireEvent.press(view.getByTestId('chat-model-connections-toggle'))
+  await fireEvent.press(view.getByLabelText('Team gateway · connection-b.example.invalid'))
   expect(view.queryByTestId(optionId(a.id))).toBeNull()
   await fireEvent.press(view.getByTestId('provider-model-source-filter'))
   await fireEvent.press(view.getByLabelText('Upstream Vendor'))
@@ -290,6 +497,25 @@ it('applies a source filter only to the selected connection and resets it on all
   await fireEvent.press(view.getByTestId('chat-model-scope-all'))
   expect(view.queryByTestId('provider-model-source-filter')).toBeNull()
   expect(view.getByTestId(optionId(b.id, 'manual-other'))).toBeTruthy()
+})
+
+it('names the active connection and lets a search switch scope even with no matches', async () => {
+  const { view, onSwitchModel } = await panel()
+  const openConnections = () => view.getByTestId('chat-model-connections-toggle')
+  const search = view.getByLabelText('chat.searchProviderOrModel')
+  expect(openConnections()).toHaveTextContent('chat.allModelConnections')
+  await fireEvent.press(openConnections())
+  await fireEvent.press(view.getByTestId(`chat-model-provider-${a.id}`))
+  expect(openConnections()).toHaveTextContent('Team gateway · connection-a.example.invalid')
+  expect(openConnections().props.accessibilityLabel).toBe('Team gateway · connection-a.example.invalid')
+  await fireEvent.changeText(search, 'connection-b.example.invalid')
+  expect(view.queryByTestId(optionId(b.id))).toBeNull()
+  await fireEvent.press(openConnections())
+  await fireEvent.press(view.getByTestId(`chat-model-provider-${b.id}`))
+  expect(openConnections()).toHaveTextContent('Team gateway · connection-b.example.invalid')
+  expect(search.props.value).toBe('connection-b.example.invalid')
+  expect(view.getByTestId(optionId(b.id))).toBeEnabled()
+  expect(onSwitchModel).not.toHaveBeenCalled()
 })
 
 it('renders at most one 24-model page and resets pagination when the query changes', async () => {
@@ -335,6 +561,68 @@ it('shows cached offline/auth-failure models without turning an operational labe
   expect(within(row).queryByText(/modelStatus\.retired/)).toBeNull()
 })
 
+it('keeps paused-owner models readable but cannot select a model with no eligible key', async () => {
+  const connection = provider(a.id, {
+    models: ['paused-only', 'upstream-shared', 'old-manual'],
+    manualModels: ['paused-only', 'old-manual'],
+    modelAliases: [{ alias: 'routing-alias', model: 'paused-only' }],
+    credentialGroups: [
+      { id: 'paused', label: 'Paused', enabled: false, apiKey: 'synthetic-paused-key', modelCatalogKnown: true,
+        availableModels: ['paused-only', 'upstream-shared'] },
+      { id: 'backup', label: 'Backup', enabled: true, apiKey: 'synthetic-backup-key', modelCatalogKnown: true,
+        availableModels: ['upstream-shared'], invalidatedCatalogModels: ['old-manual'] },
+    ],
+    credentialSelection: { strategy: 'balanced', preferredGroupId: 'paused' },
+  })
+  // The panel receives redacted metadata, whereas count and selection run on hydrated credentials.
+  const redact = (p: AIProvider) => ({ ...p, credentialGroups: p.credentialGroups!.map(group => ({ ...group, apiKey: '' })) })
+  const metadata = redact(connection)
+  let current = connection
+  const runtime = createProviderChatResolutionRuntime({
+    readProviders: async () => [current], isOnline: async () => true,
+    buildCandidates: createProviderFallbackCandidateBuilder({ projectModel: (p, model) => ({
+      deprecated: false, upstreamModel: resolveProviderModelAlias(p, model), capabilities: ['text'],
+    }) }),
+    loadHealthRecords: async () => ({}), configurationValid: p => Boolean(p.apiKey),
+    accessAllowed: (p, model) => resolveProviderModelAliasAccess({ provider: p, model }).allowed,
+    resolveIdentity: (p, model, credentialSource) => ({ providerId: p.id, model: resolveProviderModelAlias(p, model), credentialSource,
+      protocolAdapterId: 'openai-chat', endpointVariant: resolveProviderEndpointVariant(p) }),
+    getAvailability: async () => ({ scope: { scopeId: 'fixture-scope', epoch: 'fixture-epoch' }, availability: 'unknown' }),
+    healthAllows: async () => true,
+  })
+  const admit = (model: string) => runtime.resolvePreferred({ preferred: { providerId: connection.id, model },
+    signal: new AbortController().signal, allowFallback: false })
+  const { view, onSwitchModel } = await panel({ providers: [metadata] })
+  for (const model of ['paused-only', 'routing-alias']) {
+    expect(countProviderCredentialsForModel(connection, model)).toBe(0)
+    expect(chooseCredentialForModel(connection, model).source).toEqual({ kind: 'none' })
+    expect(await admit(model)).toEqual({ kind: 'blocked', reason: 'model_unavailable' })
+    const row = view.getByTestId(optionId(a.id, model))
+    expect(row.props.accessibilityState.disabled).toBe(true)
+    expect(within(row).getByText('apiKeyPanel.modelKeyUnavailable')).toBeTruthy()
+    expect(view.getByTestId(favoriteId(a.id, model)).props.accessibilityState.disabled).toBe(false)
+    await fireEvent.press(row)
+  }
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  for (const model of ['upstream-shared', 'old-manual']) {
+    expect(countProviderCredentialsForModel(connection, model)).toBe(1)
+    expect(chooseCredentialForModel(connection, model).source).toEqual({ kind: 'group', groupId: 'backup' })
+    expect(await admit(model)).toMatchObject({ kind: 'ready', selection: { constraint: { identity: { credentialSource: { kind: 'group', groupId: 'backup' } } } } })
+    const row = view.getByTestId(optionId(a.id, model))
+    expect(row.props.accessibilityState.disabled).toBe(false)
+    await fireEvent.press(row)
+    expect(onSwitchModel).toHaveBeenLastCalledWith(metadata, model)
+  }
+  await view.unmount()
+  current = { ...connection, credentialGroups: connection.credentialGroups!.map(group => ({ ...group, enabled: true })) }
+  const reopened = await panel({ providers: [redact(current)] })
+  expect(reopened.view.getByTestId(optionId(a.id)).props.accessibilityState.disabled).toBe(false)
+  expect(countProviderCredentialsForModel(current, 'routing-alias')).toBe(1)
+  expect(await admit('routing-alias')).toMatchObject({ kind: 'ready', selection: { constraint: { identity: {
+    model: 'paused-only', credentialSource: { kind: 'group', groupId: 'paused' },
+  } } } })
+})
+
 it('queries evidence for the exact visible target even beyond the first provider evidence page', async () => {
   const large = provider(a.id, {
     models: [...Array.from({ length: 60 }, (_, index) => `model-${index}`), 'retired-tail'], manualModels: [], modelAliases: [], modelConfigs: [],
@@ -355,8 +643,10 @@ it('keeps successful evidence visible when another target read fails', async () 
     return [evidence(b, input.modelId)]
   })
   const { view } = await panel()
-  await waitFor(() => expect(within(view.getByTestId(optionId(a.id))).getByText('modelStatus.readFailed')).toBeTruthy())
-  expect(within(view.getByTestId(optionId(b.id))).getByText(/modelStatus\.available/)).toBeTruthy()
+  expect(view.queryByText('modelStatus.readFailed')).toBeNull()
+  await fireEvent.press(view.getByTestId('chat-model-details-toggle'))
+  await waitFor(() => expect(within(view.getByTestId(detailsId(a.id))).getByText(/modelStatus\.readFailed/)).toBeTruthy())
+  expect(within(view.getByTestId(detailsId(b.id))).getByText(/modelStatus\.available/)).toBeTruthy()
   expect(view.getByTestId(optionId(b.id)).props.accessibilityState.disabled).toBe(false)
 })
 
@@ -373,7 +663,9 @@ it('updates evidence dates when the app language changes without rereading model
     } } : {}),
   }])
   const { view, chat } = await panel({ providers: connections })
-  await waitFor(() => expect(within(view.getByTestId(optionId(a.id)))
+  await fireEvent.press(view.getByTestId('chat-model-details-toggle'))
+  const details = (id: string) => within(view.getByTestId(detailsId(id)))
+  await waitFor(() => expect(details(a.id)
     .getByText(new RegExp(new Date(observedAt).toLocaleString('en').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeTruthy())
   const reads = mockListModels.mock.calls.length
   for (const language of ['ja', 'zh-CN', 'en']) {
@@ -384,7 +676,7 @@ it('updates evidence dates when the app language changes without rereading model
       onSwitchModel={jest.fn()} onClose={jest.fn()} />)
     for (const [connection, date] of [[a, observedAt], [b, updatedAt]] as const) {
       const expected = new Date(date).toLocaleString(language)
-      expect(within(view.getByTestId(optionId(connection.id)))
+      expect(details(connection.id)
         .getByText(new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeTruthy()
     }
   }
@@ -396,11 +688,12 @@ it('ignores late evidence from an obsolete search instead of applying it to the 
   mockListModels.mockImplementation(async (input) => input.providerId === a.id ? oldRead.promise : [evidence(b, input.modelId)])
   const { view } = await panel()
   await fireEvent.changeText(view.getByLabelText('chat.searchProviderOrModel'), 'connection-b')
-  await waitFor(() => expect(within(view.getByTestId(optionId(b.id))).getByText(/modelStatus\.available/)).toBeTruthy())
+  await fireEvent.press(view.getByTestId('chat-model-details-toggle'))
+  await waitFor(() => expect(within(view.getByTestId(detailsId(b.id))).getByText(/modelStatus\.available/)).toBeTruthy())
   await act(async () => { oldRead.resolve([evidence(a, 'upstream-shared', 'retired')]); await oldRead.promise })
   expect(view.queryByTestId(optionId(a.id))).toBeNull()
   expect(view.getByTestId(optionId(b.id)).props.accessibilityState.disabled).toBe(false)
-  expect(within(view.getByTestId(optionId(b.id))).queryByText(/modelStatus\.retired/)).toBeNull()
+  expect(within(view.getByTestId(detailsId(b.id))).queryByText(/modelStatus\.retired/)).toBeNull()
 })
 
 it('removes only the chosen favorite and leaves the empty favorites scope usable', async () => {
@@ -459,6 +752,50 @@ it('does not recreate a deleted connection favorite through a delayed save retry
   expect(saveSettings).toHaveBeenCalledTimes(1)
 })
 
+function reasoningProvider(): AIProvider {
+  return provider('declared-reasoning', {
+    modelAliases: [], models: ['declared-model', 'plain-model'], manualModels: [],
+    capabilities: { ...DEFAULT_PROVIDER_CAPABILITIES, reasoningEffort: true },
+    modelConfigs: [{ ...getModelConfig('declared-model', 'openai-compatible'),
+      source: 'remote', reasoningMode: 'openai-effort', reasoningEfforts: ['high'] }],
+  })
+}
+
+it.each(['manual', 'sendable'])('allows %s reasoning metadata to edit the unsent setup draft', async status => {
+  mockGetConversationReasoningEffortOptions.mockImplementation(getReasoningEffortOptions)
+  mockGetProviderParameterEntry.mockImplementation((_provider, _model, capability) => capability === 'reasoning' ? { status } : undefined)
+  const connection = reasoningProvider(), onDraftChange = jest.fn()
+  const { view } = await panel({
+    providers: [connection], chat: conversation({ providerId: connection.id, model: 'declared-model', reasoningEffort: undefined }), onDraftChange,
+  })
+  await openOptions(view)
+  const section = within(view.getByTestId('chat-ai-reasoning-section'))
+  await fireEvent.press(section.getByText('chat.reasoningEffort.high'))
+  expect(onDraftChange).toHaveBeenLastCalledWith({ reasoningEffort: 'high' })
+  await fireEvent.press(section.getByText('chat.reasoningEffort.default'))
+  expect(onDraftChange).toHaveBeenLastCalledWith({ reasoningEffort: undefined })
+  expect(mockUpdateConversation).not.toHaveBeenCalled()
+  expect(saveSettings).not.toHaveBeenCalled()
+})
+
+it.each(['blocked', 'unknown'])('keeps %s reasoning capability unavailable in the sheet', async status => {
+  mockGetConversationReasoningEffortOptions.mockImplementation(getReasoningEffortOptions)
+  mockGetProviderParameterEntry.mockImplementation((_provider, _model, capability) => capability === 'reasoning' ? { status } : undefined)
+  const connection = reasoningProvider()
+  const { view } = await panel({ providers: [connection], chat: conversation({ providerId: connection.id, model: 'declared-model' }) })
+  await openOptions(view)
+  expect(view.queryByTestId('chat-ai-reasoning-section')).toBeNull()
+})
+
+it('does not expose manual reasoning controls without model-specific effort options', async () => {
+  mockGetConversationReasoningEffortOptions.mockImplementation(getReasoningEffortOptions)
+  mockGetProviderParameterEntry.mockImplementation((_provider, _model, capability) => capability === 'reasoning' ? { status: 'manual' } : undefined)
+  const connection = reasoningProvider()
+  const { view } = await panel({ providers: [connection], chat: conversation({ providerId: connection.id, model: 'plain-model' }) })
+  await openOptions(view)
+  expect(view.queryByTestId('chat-ai-reasoning-section')).toBeNull()
+})
+
 describe('Android parameter keyboard visibility', () => {
   const listeners = new Map<string, Set<(event: KeyboardEvent) => void>>()
   const frames = new Map<number, FrameRequestCallback>()
@@ -507,6 +844,7 @@ describe('Android parameter keyboard visibility', () => {
       provider={a} switchableProviders={[a, b]} colors={getColors('light', 'minimal')}
       maxHeight={780} placement="sheet" embedded onSwitchModel={jest.fn()} onClose={jest.fn()}
     />)
+    await openOptions(screen)
     const scrollViews = screen.container.queryAll(node => node.props.keyboardShouldPersistTaps === 'handled')
     expect(scrollViews).toHaveLength(1)
     const sheetScroll = scrollViews[0]
@@ -609,6 +947,8 @@ describe('pending parameter drafts at close', () => {
       maxHeight={780} placement="sheet" embedded onSwitchModel={jest.fn()} onClose={onClose} onManageProviders={onManageProviders}
     />
     const screen = await render(tree())
+    await openOptions(screen)
+    events.length = 0
     return { screen, tree, onClose, onManageProviders }
   }
 
@@ -654,9 +994,25 @@ describe('pending parameter drafts at close', () => {
     const f = await draftPanel()
     await fireEvent.changeText(f.screen.getByLabelText('chat.temperature'), '0.6')
     await f.screen.rerender(f.tree('other-chat'))
+    expect(f.screen.queryByLabelText('chat.temperature')).toBeNull()
+    await openOptions(f.screen)
+    events.length = 0
     expect(f.screen.getByLabelText('chat.temperature').props.value).toBe('0.3')
     await fireEvent.press(f.screen.getByLabelText('dialog.closeLayer'))
     expect(mockUpdateConversation).not.toHaveBeenCalled()
     expect(events).toEqual(['blur', 'close'])
+  })
+
+  it('commits pending edits when returning to the model list and restores the search', async () => {
+    const f = await draftPanel()
+    await fireEvent.press(f.screen.getByLabelText('chat.chooseModel'))
+    await fireEvent.changeText(f.screen.getByLabelText('chat.searchProviderOrModel'), 'upstream-shared')
+    await openOptions(f.screen)
+    await fireEvent.changeText(f.screen.getByLabelText('chat.temperature'), '0.6')
+    events.length = 0
+    await fireEvent.press(f.screen.getByLabelText('chat.chooseModel'))
+    expect(events).toEqual(['save', 'blur'])
+    expect(f.screen.getByLabelText('chat.searchProviderOrModel').props.value).toBe('upstream-shared')
+    expect(f.onClose).not.toHaveBeenCalled()
   })
 })

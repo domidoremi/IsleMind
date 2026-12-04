@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -18,14 +18,34 @@ export function ProviderModelSourceFilter({
 }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
+  const triggerRef = useRef<View>(null)
+  const focusedOption = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (expanded) return
+    const option = focusedOption.current
+    focusedOption.current = null
+    const trigger = triggerRef.current as unknown as HTMLElement | null
+    if (!option || !trigger?.isConnected || trigger.ownerDocument !== option.ownerDocument) return
+    const { activeElement, body } = option.ownerDocument
+    if (!activeElement || activeElement === body || activeElement === option) trigger.focus()
+  }, [expanded])
   if (sources.length < 2) return null
   const sourceName = (source: ProviderModelSource) => source.automatic ? t('providerSettings.automaticRouting') : source.name
   const selected = sources.find(source => source.id === selectedSourceId)
   const label = selected ? sourceName(selected) : t('providerSettings.allModelSources')
-  const choose = (sourceId: string | null) => { onSelect(sourceId); setExpanded(false) }
+  function choose(sourceId: string | null, event: GestureResponderEvent) {
+    if (Platform.OS === 'web') {
+      // RN Web can deliver keyboard activation from a document-level keyup listener.
+      const targets = [event?.currentTarget, event?.target] as unknown as (HTMLElement | undefined)[]
+      focusedOption.current = targets.find(node => node && node.ownerDocument?.activeElement === node) ?? null
+    }
+    onSelect(sourceId)
+    setExpanded(false)
+  }
   return (
     <View style={{ gap: 4 }}>
       <IslePressable
+        ref={Platform.OS === 'web' ? triggerRef : undefined}
         testID="provider-model-source-filter"
         accessibilityRole="button"
         accessibilityLabel={`${t('providerSettings.modelSource')}: ${label}`}
@@ -51,7 +71,7 @@ export function ProviderModelSourceFilter({
               accessibilityRole="button"
               accessibilityLabel={source.name}
               accessibilityState={{ selected: selectedSourceId === source.id }}
-              onPress={() => choose(source.id)}
+              onPress={event => choose(source.id, event)}
               style={{ minHeight: ISLE_MIN_TOUCH_TARGET, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8,
                 backgroundColor: selectedSourceId === source.id ? colors.ui.actionBar.itemActiveBackground : 'transparent' }}
             >

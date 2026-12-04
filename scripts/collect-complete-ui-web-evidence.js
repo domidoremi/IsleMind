@@ -7,8 +7,9 @@ const worklist = require('./fixtures/worklists/complete-ui-experience-worklist.j
 const args = process.argv.slice(2)
 const option = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback
 const baseUrl = option('--base-url', 'http://localhost:8081').replace(/\/$/, '')
-const output = path.resolve(root, option('--output', 'test-evidence/qa/complete-ui-web'))
 const smoke = args.includes('--smoke')
+const helpMatrix = args.includes('--help-matrix')
+const output = path.resolve(root, option('--output', helpMatrix ? 'test-evidence/qa/complete-ui-web-help' : 'test-evidence/qa/complete-ui-web'))
 const summaryOnly = args.includes('--source-only')
 
 function sourceRoutes(directory) {
@@ -42,8 +43,29 @@ function validateWorklist() {
   const contracts = fs.readFileSync(path.join(root, 'src/types/settingsContracts.ts'), 'utf8')
   for (const family of worklist.families) if (!contracts.includes(`'${family}'`)) throw new Error(`Unknown family: ${family}`)
 }
-function captureSourceDigest() {
-  const linkedUi = path.dirname(require.resolve('animal-island-ui-rn/package.json'))
+function guideRouteSets() {
+  const { loadGuide, renderBundle } = require('./user-guide')
+  const guide = loadGuide()
+  if (fs.readFileSync(path.join(root, 'src/generated/userGuide.ts'), 'utf8') !== renderBundle(guide)) {
+    throw new Error('Offline guide bundle is stale; chapter evidence requires a synchronized guide')
+  }
+  return Object.entries(guide.chapters).map(([language, chapters]) => ({ language, routes: chapters.map(chapter => ({
+    route: `/help/${encodeURIComponent(chapter.slug)}`, guideTitle: chapter.title,
+  })) }))
+}
+function seedEvidenceSettings({ family, mode, language }) {
+  if (localStorage.getItem('islemind-complete-ui-fixture')) return
+  localStorage.setItem('@islemind/settings', JSON.stringify({
+    themeId: family, theme: mode, language, autoCheckApkUpdate: false,
+    systemStatusNotificationsEnabled: false, backgroundMotion: 'static',
+  }))
+  localStorage.setItem('@islemind/language-source', 'user')
+  localStorage.setItem('islemind-complete-ui-fixture', '1')
+}
+function recordInitialDocumentPath() {
+  globalThis.__islemindFirstScreenInitialPath = location.pathname
+}
+function captureSourceDigest(projectRoot = root, linkedUi = path.dirname(require.resolve('animal-island-ui-rn/package.json'))) {
   const hash = crypto.createHash('sha256')
   let files = 0
   function add(file, label) {
@@ -56,16 +78,23 @@ function captureSourceDigest() {
     hash.update(label).update('\0').update(fs.readFileSync(file)).update('\0')
     files += 1
   }
-  for (const name of ['app', 'src', 'assets', 'package.json', 'bun.lock', 'app.config.ts', 'babel.config.js', 'metro.config.js',
+  // Include the config and guide inputs Metro reads before serving the app.
+  for (const name of ['app', 'src', 'assets', 'index.ts', 'index.web.ts', 'package.json', 'bun.lock', 'app.json', 'app.config.js', 'app.config.ts',
+    'tsconfig.json', 'babel.config.js', 'metro.config.js', 'scripts/metro-web-isolation.cjs', 'scripts/user-guide.js', 'docs/user-guide',
     'scripts/collect-complete-ui-web-evidence.js', 'scripts/complete-ui-web-workflows-tests.js', 'scripts/fixtures/worklists/complete-ui-experience-worklist.json']) {
-    add(path.join(root, name), name)
+    add(path.join(projectRoot, name), name)
   }
   for (const name of ['src', 'dist', 'package.json']) add(path.join(linkedUi, name), `linked-ui/${name}`)
   return { algorithm: 'sha256', files, hash: hash.digest('hex') }
 }
 async function settle(page) {
+  const workspace = page.getByTestId('app-workspace-viewport')
+  const blocked = page.getByTestId('app-startup-blocked')
+  await workspace.or(blocked).first().waitFor({ state: 'visible', timeout: 60_000 })
+  if (await blocked.isVisible()) return 'Application startup is blocked'
   await page.waitForFunction(() => document.documentElement.dataset.themeReady === 'true', null, { timeout: 60_000 })
   await page.waitForLoadState('networkidle', { timeout: 30_000 })
+  if (!await workspace.isVisible()) return 'Application workspace is not visible'
 }
 async function layout(page) {
   const measured = await page.evaluate(() => {
@@ -106,10 +135,59 @@ function findDefaultControls(controls) {
   const nativeHosts = new Set(['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'PROGRESS', 'METER'])
   return controls.filter(control => nativeHosts.has(control.tag) && control.appearance !== 'none')
 }
+async function measureFirstScreen(page, baseUrl, template, { language, guideTitle } = {}) {
+  const route = concreteRoute(template)
+  const origin = new URL(baseUrl).origin
+  // app/chat/index.tsx replaces this legacy URL after the Expo route mounts.
+  const expectedPath = route === '/chat' ? '/conversations' : route
+  const response = await page.goto(baseUrl + route, { waitUntil: 'domcontentloaded', timeout: 90_000 })
+  const httpStatus = response?.status() ?? null
+  if (httpStatus === null) return { httpStatus, expectedPath, failure: 'No document HTTP response' }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return { httpStatus, expectedPath, failure: `Document HTTP status ${httpStatus}; expected 2xx` }
+  }
+  const startupFailure = await settle(page)
+  const { origin: finalOrigin, pathname: finalPath } = new URL(page.url())
+  const navigation = { httpStatus, expectedPath, finalOrigin, finalPath }
+  if (finalOrigin !== origin || finalPath !== expectedPath) {
+    const { origin: documentResponseOrigin, pathname: documentResponsePath } = new URL(response.url())
+    const initialDocumentPath = await page.evaluate(() => globalThis.__islemindFirstScreenInitialPath ?? null).catch(() => null)
+    return {
+      ...navigation, documentResponseOrigin, documentResponsePath, initialDocumentPath,
+      ...(route === '/agent' ? { taskScreenVisible: await page.getByTestId('agent-tasks-new').isVisible().catch(() => null) } : {}),
+      failure: `Final route mismatch: expected ${origin}${expectedPath}; got ${finalOrigin}${finalPath}`,
+    }
+  }
+  if (startupFailure) return { ...navigation, failure: startupFailure }
+  if (language) {
+    const actualLanguage = await page.locator('html').getAttribute('lang')
+    navigation.actualLanguage = actualLanguage
+    if (actualLanguage !== language) {
+      return { ...navigation, failure: `Page language mismatch: expected ${language}; got ${actualLanguage}` }
+    }
+  }
+  if (guideTitle !== undefined) {
+    const heading = page.getByTestId('guide-anchor-title').getByRole('heading', { name: guideTitle, exact: true, level: 1 })
+    if (!await heading.isVisible()) return { ...navigation, failure: `Missing guide chapter heading: ${guideTitle}` }
+    navigation.guideTitle = guideTitle
+  }
+  return { ...navigation, ...await layout(page) }
+}
 async function main() {
+  if (smoke && helpMatrix) throw new Error('--smoke and --help-matrix cannot be combined')
   validateWorklist()
+  const families = smoke ? worklist.families.slice(0, 1) : worklist.families
+  const modes = smoke ? worklist.modes.slice(0, 1) : worklist.modes
+  const viewports = smoke ? worklist.viewports.slice(0, 1) : helpMatrix
+    ? [...worklist.viewports, { id: 'mobile-landscape', width: 844, height: 390 }]
+    : worklist.viewports
+  const routeSets = helpMatrix ? guideRouteSets() : [{ language: 'zh-CN', routes: (smoke
+    ? ['/', '/documents/edit', '/settings/providers', '/settings/preferences', '/settings/knowledge', '/settings/system/appearance', '/help/chat', '/report']
+    : worklist.routes).map(route => ({ route })) }]
+  const routeCount = new Set(routeSets.flatMap(({ routes }) => routes.map(({ route }) => route))).size
+  const combinations = routeSets.reduce((total, { routes }) => total + routes.length, 0) * families.length * modes.length * viewports.length
   if (summaryOnly) {
-    console.log(JSON.stringify({ routes: worklist.routes.length, families: worklist.families.length, combinations: worklist.routes.length * worklist.families.length * worklist.modes.length * worklist.viewports.length }))
+    console.log(JSON.stringify({ routes: routeCount, ...(helpMatrix ? { languages: routeSets.map(({ language }) => language) } : {}), families: families.length, combinations }))
     return
   }
   if (!output.startsWith(root + path.sep)) throw new Error('Evidence output must remain inside the workspace')
@@ -124,13 +202,10 @@ async function main() {
   })
   const checks = []
   const blockedOrigins = new Set()
-  const families = smoke ? worklist.families.slice(0, 1) : worklist.families
-  const modes = smoke ? worklist.modes.slice(0, 1) : worklist.modes
-  const viewports = smoke ? worklist.viewports.slice(0, 1) : worklist.viewports
-  const routes = smoke ? ['/', '/documents/edit', '/settings/providers', '/settings/preferences', '/settings/knowledge', '/settings/system/appearance', '/help/chat', '/report'] : worklist.routes
   try {
-    for (const family of families) for (const mode of modes) for (const viewport of viewports) {
-      const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, colorScheme: mode, reducedMotion: 'reduce' })
+    for (const { language, routes } of routeSets) for (const family of families) for (const mode of modes) for (const viewport of viewports) {
+      const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, colorScheme: mode, reducedMotion: 'reduce', serviceWorkers: 'block' })
+      await context.routeWebSocket('**/*', socket => socket.close())
       await context.route('**/*', request => {
         const url = request.request().url()
         if (url.startsWith(baseUrl + '/') || /^(data|blob):/.test(url)) return request.continue()
@@ -138,38 +213,28 @@ async function main() {
         return request.abort()
       })
       // This storage exists only in a new ephemeral browser context, never a user profile.
-      await context.addInitScript(({ family, mode }) => {
-        if (localStorage.getItem('islemind-complete-ui-fixture')) return
-        localStorage.setItem('@islemind/settings', JSON.stringify({
-          themeId: family, theme: mode, language: 'zh-CN', autoCheckApkUpdate: false,
-          systemStatusNotificationsEnabled: false, backgroundMotion: 'static',
-        }))
-        localStorage.setItem('islemind-complete-ui-fixture', '1')
-      }, { family, mode })
+      await context.addInitScript(seedEvidenceSettings, { family, mode, language })
+      await context.addInitScript(recordInitialDocumentPath)
       const page = await context.newPage()
       let errors = []
       page.on('pageerror', error => errors.push(error.message.slice(0, 200)))
-      for (const template of routes) {
+      for (const { route, guideTitle } of routes) {
         errors = []
-        const route = concreteRoute(template)
         let measured
-        let failure
         try {
-          await page.goto(baseUrl + route, { waitUntil: 'domcontentloaded', timeout: 90_000 })
-          await settle(page)
-          measured = await layout(page)
-        } catch (error) { failure = error.message.slice(0, 250) }
-        const passed = !failure && !errors.length && measured.family === family && measured.mode === mode
+          measured = await measureFirstScreen(page, baseUrl, route, { language, guideTitle })
+        } catch (error) { measured = { failure: error.message.slice(0, 250) } }
+        const passed = measured.failure === undefined && !errors.length && measured.family === family && measured.mode === mode
           && !measured.overflow.length && !measured.defaultControls.length && !measured.documentOverflow && measured.textLength > 0
-        const result = { route: template, family, mode, viewport: viewport.id, passed, ...measured, errors, failure }
+        const result = { route, language, family, mode, viewport: viewport.id, passed, ...measured, errors }
         checks.push(result)
         fs.writeFileSync(path.join(output, 'progress.json'), JSON.stringify({ completed: checks.length, failed: checks.filter(check => !check.passed).length, latest: result }, null, 2))
-        if (passed && template === '/settings/system/appearance') {
+        if (passed && route === '/settings/system/appearance') {
           await page.getByTestId('settings-appearance-preview').scrollIntoViewIfNeeded()
           await page.screenshot({ path: path.join(output, `${family}-${mode}-${viewport.id}.jpg`), type: 'jpeg', quality: 60 })
         }
       }
-      console.log(`${family}/${mode}/${viewport.id}: ${checks.slice(-routes.length).filter(check => check.passed).length}/${routes.length}`)
+      console.log(`${language}/${family}/${mode}/${viewport.id}: ${checks.slice(-routes.length).filter(check => check.passed).length}/${routes.length}`)
       await context.close()
     }
   } finally { await browser.close() }
@@ -177,15 +242,15 @@ async function main() {
   const sourceEnd = captureSourceDigest()
   const sourceStable = sourceStart.files === sourceEnd.files && sourceStart.hash === sourceEnd.hash
   fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify({
-    schema: 'islemind.complete-ui-web-evidence.v1', scope: smoke ? 'smoke' : 'full', startedAt, capturedAt: new Date().toISOString(),
+    schema: 'islemind.complete-ui-web-evidence.v1', scope: helpMatrix ? 'help-matrix' : smoke ? 'smoke' : 'full', startedAt, capturedAt: new Date().toISOString(),
     sourceStart, sourceEnd, sourceStable,
-    routeCount: worklist.routes.length, checks, passed: checks.length - failed.length,
+    routeCount, checks, passed: checks.length - failed.length,
     failed: failed.length, blockedOrigins: [...blockedOrigins], nativeAcceptance: false,
-    dynamicRouteState: worklist.dynamicRouteState,
+    ...(helpMatrix ? {} : { dynamicRouteState: worklist.dynamicRouteState }),
   }, null, 2))
   console.log(JSON.stringify({ checks: checks.length, passed: checks.length - failed.length, failed: failed.length, sourceStable, nativeAcceptance: false }))
   if (failed.length || !sourceStable) process.exitCode = 1
 }
 
-module.exports = { validateWorklist, sourceRoutes, routeTemplate, concreteRoute, findDefaultControls, settle, layout }
+module.exports = { validateWorklist, sourceRoutes, routeTemplate, concreteRoute, guideRouteSets, seedEvidenceSettings, recordInitialDocumentPath, captureSourceDigest, findDefaultControls, settle, layout, measureFirstScreen }
 if (require.main === module) main().catch(error => { console.error(error.message.slice(0, 1000)); process.exitCode = 1 })

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useIsleDialog } from '@/components/ui/isle'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -14,6 +14,18 @@ export function usePreferenceUndo() {
   const [pending, setPending] = useState<Undo | null>(null)
   const { t } = useTranslation()
   const dialog = useIsleDialog()
+  const feedbackKey = useId()
+  const failedFeedback = useRef(false)
+  function reportSaved(operation: number) {
+    if (operation !== sequence.current || !failedFeedback.current) return
+    failedFeedback.current = false
+    dialog.toast({ title: t('settingsWorkspace.saved'), tone: 'mint', replaceKey: feedbackKey })
+  }
+  function reportFailed(operation: number) {
+    if (operation !== sequence.current) return
+    failedFeedback.current = true
+    dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: feedbackKey })
+  }
   useEffect(() => useSettingsStore.subscribe((next, previous) => {
     for (const key of reversible) if (!Object.is(next.settings[key], previous.settings[key])) revisions.current.set(key, (revisions.current.get(key) ?? 0) + 1)
   }), [])
@@ -27,18 +39,20 @@ export function usePreferenceUndo() {
     store.updateSettings(patch)
     if (keys.length && keys.every(key => reversible.has(key))) {
       const versions = new Map(keys.map(key => [key, revisions.current.get(key) ?? 0]))
-      void flushPersistedSettings().then(() => { if (operation === sequence.current) setPending({ previous, versions }) })
-        .catch(() => { if (options?.reportFailure !== false) dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger' }) })
+      void flushPersistedSettings().then(() => {
+        if (operation === sequence.current) setPending({ previous, versions })
+        if (options?.reportFailure !== false) reportSaved(operation)
+      }).catch(() => { if (options?.reportFailure !== false) reportFailed(operation) })
     }
   }
   function undo() {
     if (!pending) return
     const keys = [...pending.versions.keys()].filter(key => (revisions.current.get(key) ?? 0) === pending.versions.get(key))
-    sequence.current += 1
+    const operation = ++sequence.current
     setPending(null)
     if (!keys.length) return
     useSettingsStore.getState().updateSettings(Object.fromEntries(keys.map(key => [key, pending.previous[key]])) as Partial<Settings>)
-    void flushPersistedSettings().catch(() => dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger' }))
+    void flushPersistedSettings().then(() => reportSaved(operation)).catch(() => reportFailed(operation))
   }
   return { updateSettings, undo, canUndo: pending !== null }
 }

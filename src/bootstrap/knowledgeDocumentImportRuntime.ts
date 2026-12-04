@@ -10,21 +10,30 @@ import {
 import { generateProviderText } from '@/bootstrap/providerRuntime'
 import { createKnowledgeDocumentIndex, knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import { useSettingsStore } from '@/store/settingsStore'
-import { ProviderContextCapacityError, snapshotProviderConfiguration } from '@/modules/providers'
+import {
+  assertProviderSelectionConfiguration,
+  ProviderConfigurationConflictError,
+  ProviderContextCapacityError,
+  ProviderExecutionTargetObserverError,
+  snapshotProviderConfiguration,
+} from '@/modules/providers'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
 import {
   MAX_IMPORT_TEXT_FILE_BYTES,
-  assertImportFileSize,
   assertImportFileSizeByUri,
   deleteTemporaryImportCopy,
   isFileTooLargeError,
+  readBlobImportBase64,
   readUtf8ImportFile,
 } from '@/platform/native/boundedImportFile'
+import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import { logContextOperation } from '@/services/runtimeHealthLog'
+import { beginKnowledgeImport } from './knowledgeImportLifecycle'
 
 const TEXT_MIME_HINTS = ['text/', 'application/json', 'application/javascript', 'application/xml', 'text/xml', 'text/csv']
 const PICKER_MIME_TYPES = ['text/*', 'application/json', 'application/javascript', 'application/xml', 'text/xml', 'text/csv', 'application/pdf']
+const TEXT_FILE_EXTENSIONS = ['.md', '.txt', '.json', '.csv', '.xml', '.js', '.ts', '.tsx', '.jsx']
 
 export interface KnowledgeDocumentImportOptions {
   signal: AbortSignal
@@ -41,21 +50,22 @@ export interface KnowledgeDocumentImportResult {
 export async function importKnowledgeFile(
   provider: AIProvider | undefined,
   model: string | undefined,
-  options: KnowledgeDocumentImportOptions,
+  options: KnowledgeDocumentImportOptions & {
+    resolveProvider?: (signal: AbortSignal) => Promise<{ provider?: AIProvider; model?: string }>
+  },
 ): Promise<KnowledgeDocumentImportResult> {
+  const resolveProvider = options.resolveProvider
   options = captureKnowledgeImportOptions(options)
   provider = snapshotProviderConfiguration(provider)
-  const { signal } = options
+  const lifetime = beginKnowledgeImport(options.signal)
+  const { signal } = lifetime
   let importUri: string | undefined
   let importTitle: string | undefined
   let sourceType: 'text' | 'pdf' | undefined
   let extractingPdf = false
   try {
     throwIfAborted(signal)
-    const picked = await DocumentPicker.getDocumentAsync({
-      copyToCacheDirectory: true,
-      type: PICKER_MIME_TYPES,
-    })
+    const picked = await selectKnowledgeFile(signal)
     if (!picked.canceled && picked.assets[0]) importUri = validatePickerAssetUri(picked.assets[0])
     throwIfAborted(signal)
     if (picked.canceled) return { ok: false, message: st('contextImport.noFileSelected'), reason: 'picker_cancelled' }
@@ -63,17 +73,26 @@ export async function importKnowledgeFile(
 
     const asset = validatePickerAsset(picked.assets[0])
     importTitle = asset.name
-    await initializeKnowledgeRepository(signal)
-    throwIfAborted(signal)
+    const filename = asset.name.toLowerCase()
+    sourceType = isTextMime(asset.mimeType) || TEXT_FILE_EXTENSIONS.some(extension => filename.endsWith(extension)) ? 'text'
+      : asset.mimeType === 'application/pdf' || filename.endsWith('.pdf') ? 'pdf' : undefined
+    if (!sourceType) return { ok: false, message: st('contextImport.unsupportedFileType') }
 
     const resolvedSize = (await assertImportFileSizeByUri(asset.uri, {
       size: asset.file?.size ?? asset.size,
       limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
     })) ?? asset.size ?? 0
     throwIfAborted(signal)
+    if (resolveProvider) {
+      const resolved = await resolveProvider(signal)
+      throwIfAborted(signal)
+      provider = snapshotProviderConfiguration(resolved.provider)
+      model = resolved.model
+    }
+    await initializeKnowledgeRepository(signal)
+    throwIfAborted(signal)
 
-    if (isTextMime(asset.mimeType) || /\.(md|txt|json|csv|xml|js|ts|tsx|jsx)$/i.test(asset.name)) {
-      sourceType = 'text'
+    if (sourceType === 'text') {
       const text = await readUtf8ImportFile(asset.uri, {
         size: resolvedSize,
         file: asset.file,
@@ -84,52 +103,69 @@ export async function importKnowledgeFile(
         { title: asset.name, mimeType: asset.mimeType, size: resolvedSize, text, sourceUri: asset.name },
         provider,
         options,
+        lifetime,
       )
+      throwIfAborted(signal)
       return { ok: true, message: st('contextImport.importedFile', { name: asset.name }) }
     }
 
-    if (asset.mimeType === 'application/pdf' || asset.name.toLowerCase().endsWith('.pdf')) {
-      sourceType = 'pdf'
-      if (!provider?.apiKey || !model) return { ok: false, message: st('contextImport.pdfNeedsKey') }
-      const base64 = await readKnowledgePdfBase64(asset, signal)
+    if (!provider?.apiKey || !model) return { ok: false, message: st('contextImport.pdfNeedsKey') }
+    const reviewedProvider = provider
+    const reviewedModel = model
+    // Re-read secure credentials as well as metadata, without accepting a new route.
+    const checkPdfProvider = resolveProvider && (async () => {
       throwIfAborted(signal)
-      extractingPdf = true
-      const text = await generateProviderText({
-        provider,
-        model,
-        systemPrompt: '请从用户提供的 PDF 中提取可检索的正文。只输出正文，不要总结，不要加解释。',
-        messages: [{ role: 'user', content: '请提取这个 PDF 的正文，保留标题、小节和关键列表。' }],
-        attachments: [{
-          id: `${Date.now()}-pdf`,
-          type: 'pdf',
-          uri: asset.uri,
-          name: asset.name,
-          mimeType: asset.mimeType,
-          size: resolvedSize,
-          base64,
-        }],
-        temperature: 0.1,
-        maxTokens: 12000,
-        generationParameterSources: { temperature: 'internal-policy', maxTokens: 'internal-policy' },
-        usageContext: { source: 'knowledge' },
-        settings: options.settings,
-        signal,
-      })
-      extractingPdf = false
+      const current = await resolveProvider(signal)
       throwIfAborted(signal)
-      if (!text.trim()) return { ok: false, message: st('contextImport.pdfExtractFailed') }
-      await importKnowledgeDocumentThroughTarget(
-        { title: asset.name, mimeType: asset.mimeType, size: resolvedSize, text, sourceUri: asset.name },
-        provider,
-        options,
-      )
-      return { ok: true, message: st('contextImport.pdfImported', { name: asset.name }) }
-    }
-
-    return { ok: false, message: st('contextImport.unsupportedFileType') }
+      if (current.model !== reviewedModel) throw new ProviderConfigurationConflictError()
+      assertProviderSelectionConfiguration(current.provider, reviewedProvider)
+    })
+    const base64 = await readKnowledgePdfBase64(asset, signal)
+    throwIfAborted(signal)
+    await checkPdfProvider?.()
+    throwIfAborted(signal)
+    extractingPdf = true
+    const text = await generateProviderText({
+      provider: reviewedProvider,
+      model: reviewedModel,
+      systemPrompt: '请从用户提供的 PDF 中提取可检索的正文。只输出正文，不要总结，不要加解释。',
+      messages: [{ role: 'user', content: '请提取这个 PDF 的正文，保留标题、小节和关键列表。' }],
+      attachments: [{
+        id: `${Date.now()}-pdf`,
+        type: 'pdf',
+        uri: asset.uri,
+        name: asset.name,
+        mimeType: 'application/pdf',
+        size: resolvedSize,
+        base64,
+      }],
+      temperature: 0.1,
+      maxTokens: 12000,
+      generationParameterSources: { temperature: 'internal-policy', maxTokens: 'internal-policy' },
+      usageContext: { source: 'knowledge' },
+      settings: options.settings,
+      signal,
+      allowFallback: false,
+      ...(checkPdfProvider ? { onExecutionTarget: checkPdfProvider } : {}),
+    })
+    extractingPdf = false
+    throwIfAborted(signal)
+    if (!text.trim()) return { ok: false, message: st('contextImport.pdfExtractFailed') }
+    await importKnowledgeDocumentThroughTarget(
+      { title: asset.name, mimeType: 'application/pdf', size: resolvedSize, text, sourceUri: asset.name },
+      provider,
+      options,
+      lifetime,
+    )
+    throwIfAborted(signal)
+    return { ok: true, message: st('contextImport.pdfImported', { name: asset.name }) }
   } catch (error) {
     if (signal.aborted || isCancellationError(error)) throw createAbortError()
     if (isFileTooLargeError(error)) return { ok: false, message: st('chat.fileTooLarge20') }
+    if (sourceType === 'pdf' && (error instanceof ProviderConfigurationConflictError
+      || error instanceof ProviderExecutionTargetObserverError && error.cause instanceof ProviderConfigurationConflictError)) {
+      return { ok: false, message: st('settingsWorkspace.conflict') }
+    }
     await logContextOperation({
       phase: 'knowledge_import',
       status: 'error',
@@ -145,6 +181,7 @@ export async function importKnowledgeFile(
     }
     throw error
   } finally {
+    lifetime.close()
     await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
   }
 }
@@ -157,8 +194,9 @@ export async function importKnowledgePlainText(
 ): Promise<KnowledgeDocumentImportResult> {
   options = captureKnowledgeImportOptions(options)
   provider = snapshotProviderConfiguration(provider)
-  const { signal } = options
   const resolvedTitle = title.trim() || st('contextImport.pastedTextTitle', { time: new Date().toLocaleString() })
+  const lifetime = beginKnowledgeImport(options.signal)
+  const { signal } = lifetime
   try {
     throwIfAborted(signal)
     await initializeKnowledgeRepository(signal)
@@ -169,6 +207,7 @@ export async function importKnowledgePlainText(
       { title: resolvedTitle, mimeType: 'text/plain', size: content.length, text: content },
       provider,
       options,
+      lifetime,
     )
     throwIfAborted(signal)
     return { ok: true, message: st('contextImport.pastedTextImported') }
@@ -184,24 +223,26 @@ export async function importKnowledgePlainText(
       error,
     }).catch(() => undefined)
     throw error
+  } finally {
+    lifetime.close()
   }
+}
+
+function selectKnowledgeFile(signal: AbortSignal): Promise<DocumentPicker.DocumentPickerResult> {
+  if (Platform.OS !== 'web' || typeof document === 'undefined') {
+    return DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, base64: false, type: PICKER_MIME_TYPES })
+  }
+  return pickBrowserFile([...PICKER_MIME_TYPES, ...TEXT_FILE_EXTENSIONS, '.pdf'], signal).then(file => file
+    ? { canceled: false, assets: [{ uri: URL.createObjectURL(file), name: file.name, mimeType: file.type,
+      size: file.size, lastModified: file.lastModified, file }] }
+    : { canceled: true, assets: null })
 }
 
 async function readKnowledgePdfBase64(asset: { uri: string; file?: Blob }, signal: AbortSignal): Promise<string> {
   if (!asset.file) {
     return FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 })
   }
-  // Web pickers supply the File itself; native filesystem reads cannot resolve its blob URI.
-  assertImportFileSize(asset.file.size, MAX_IMPORT_TEXT_FILE_BYTES)
-  const bytes = new Uint8Array(await asset.file.arrayBuffer())
-  throwIfAborted(signal)
-  assertImportFileSize(bytes.byteLength, MAX_IMPORT_TEXT_FILE_BYTES)
-  let binary = ''
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    throwIfAborted(signal)
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
-  }
-  return btoa(binary)
+  return (await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES, signal)).base64
 }
 
 function captureKnowledgeImportOptions(options: KnowledgeDocumentImportOptions): KnowledgeDocumentImportOptions {
@@ -223,8 +264,10 @@ async function importKnowledgeDocumentThroughTarget(
   input: { title: string; mimeType: string; size: number; text: string; sourceUri?: string },
   provider: AIProvider | undefined,
   options: KnowledgeDocumentImportOptions,
+  lifetime: ReturnType<typeof beginKnowledgeImport>,
 ) {
-  const { signal, settings } = options
+  const { signal, trackEffect } = lifetime
+  const { settings } = options
   const upgrades: Promise<void>[] = []
   const port = createKnowledgeDocumentImporter({
     repository: knowledgeRepository,
@@ -233,14 +276,14 @@ async function importKnowledgeDocumentThroughTarget(
       embeddingMode: settings?.embeddingMode ?? 'hybrid',
       localEmbeddingModelId: settings?.localEmbeddingModelId,
       localEmbeddingModelSource: settings?.localEmbeddingModelSource,
-    }, settlement => { upgrades.push(settlement) }),
+    }, settlement => { upgrades.push(trackEffect(settlement)) }),
   })
   let settled: Promise<void> | undefined
   try {
     return await createKnowledgeDocumentImportUseCase({
       port: {
         import(normalized, options) {
-          const pending = port.import(normalized, options)
+          const pending = trackEffect(port.import(normalized, options))
           settled = pending.then(() => undefined, () => undefined)
           return pending
         },
@@ -265,7 +308,7 @@ function validatePickerAsset(value: unknown): { uri: string; name: string; mimeT
     throw new Error('Invalid document picker asset name.')
   }
   const rawMimeType = candidate.mimeType
-  const mimeType = rawMimeType == null ? 'application/octet-stream' : validatePickerText(rawMimeType, 'MIME type', 256).toLowerCase()
+  const mimeType = rawMimeType == null || rawMimeType === '' ? 'application/octet-stream' : validatePickerText(rawMimeType, 'MIME type', 256).toLowerCase()
   if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(mimeType)) {
     throw new Error('Invalid document picker asset MIME type.')
   }

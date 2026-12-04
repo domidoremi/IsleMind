@@ -1,28 +1,38 @@
 import { act, render } from '@testing-library/react-native'
-import type { UsagePricingEntry } from '@/modules/diagnostics'
+import { router } from 'expo-router'
+import type { UsagePricingEntry, UsageRecordPageRequest, UsageRequestSummary, UsageStatisticsSnapshot } from '@/modules/diagnostics'
+import { summarizeUsageRecords } from '@/modules/diagnostics/application/usageSummary'
+import { DEFAULT_USAGE_FILTERS, parseUsageRoute } from '@/presentation/features/settings/usageNavigation'
 import type { UsageStatisticsContentProps } from './UsageStatisticsContent'
 import { UsageStatisticsScreen } from './UsageStatisticsScreen'
 
 let mockContent: UsageStatisticsContentProps
 let mockEntries: UsagePricingEntry[]
 const mockSave = jest.fn()
+const mockDeletePricing = jest.fn()
 const mockExport = jest.fn()
 const mockClipboardWrite = jest.fn()
 const mockToast = jest.fn()
 const mockFileWrite = jest.fn()
+const mockSharingAvailable = jest.fn()
+const mockShare = jest.fn()
+const mockLoadTitles = jest.fn<Promise<ReadonlyMap<string, string>>, [string[]]>()
+const mockLoadStatistics = jest.fn<Promise<UsageStatisticsSnapshot | null>, [UsageRecordPageRequest]>()
 let mockDirectory: string | undefined
+let mockSnapshot: UsageStatisticsSnapshot | null
 const mockProviders: unknown[] = []
-const mockConversations: unknown[] = []
-jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
-jest.mock('@/store/chatStore', () => ({ useChatStore: (select: any) => select({ conversations: mockConversations }) }))
+jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() }, useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
 jest.mock('./UsageStatisticsContent', () => ({ USAGE_PRICING_CONFLICT: 'usage_pricing_conflict', UsageStatisticsContent: (props: UsageStatisticsContentProps) => { mockContent = props; return null } }))
 jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
   listUsagePricingEntries: async () => mockEntries,
-  loadUsageStatistics: async () => null,
+  loadUsageStatistics: (request: UsageRecordPageRequest) => mockLoadStatistics(request),
+  loadUsageConversationTitles: (ids: string[]) => mockLoadTitles(ids),
   saveUsagePricingEntry: (entry: UsagePricingEntry, expectedRevision?: string) => mockSave(entry, expectedRevision),
+  deleteUsagePricingEntry: (id: string) => mockDeletePricing(id),
   exportUsageStatistics: (...args: unknown[]) => mockExport(...args),
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ providers: mockProviders, settings: {} }) }))
+jest.mock('@/presentation/features/settings/ModelEnvironmentNavigation', () => ({ ModelEnvironmentNavigation: () => null }))
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => ({ toast: mockToast }) }))
 jest.mock('expo-clipboard', () => ({ setStringAsync: (text: string) => mockClipboardWrite(text) }))
 jest.mock('expo-file-system/legacy', () => ({
@@ -30,19 +40,245 @@ jest.mock('expo-file-system/legacy', () => ({
   EncodingType: { UTF8: 'utf8' },
   writeAsStringAsync: (...args: unknown[]) => mockFileWrite(...args),
 }))
-jest.mock('expo-sharing', () => ({ isAvailableAsync: async () => false }))
+jest.mock('expo-sharing', () => ({
+  isAvailableAsync: () => mockSharingAvailable(),
+  shareAsync: (...args: unknown[]) => mockShare(...args),
+}))
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
 beforeEach(() => {
   jest.clearAllMocks()
   mockSave.mockResolvedValue(undefined)
+  mockDeletePricing.mockResolvedValue(undefined)
   mockExport.mockResolvedValue('usage fixture')
   mockClipboardWrite.mockResolvedValue(true)
   mockFileWrite.mockResolvedValue(undefined)
+  mockSharingAvailable.mockResolvedValue(false)
+  mockShare.mockResolvedValue(undefined)
   mockDirectory = undefined
+  mockSnapshot = null
+  mockLoadTitles.mockReset().mockResolvedValue(new Map())
+  mockLoadStatistics.mockReset().mockImplementation(async () => mockSnapshot)
   mockEntries = [{ id: 'price', providerId: 'p', modelPattern: 'm', displayName: 'Model', version: 'v1', effectiveFrom: 1, source: 'manual', rates: { inputNanodollarsPerMillionTokens: 1e9, outputNanodollarsPerMillionTokens: 2e9, reasoningBilling: 'included-in-output' } }]
 })
 const draft = { id: 'price', providerId: 'p', modelId: 'm', inputPricePerMillion: '3', outputPricePerMillion: '4' }
+
+function usageSnapshot(ids: string[]): UsageStatisticsSnapshot {
+  const summary = summarizeUsageRecords([])
+  return { summary, records: { records: [], hasMore: false, total: 0 }, requests: { requests: [], hasMore: false, total: 0 },
+    trends: [], providers: [], models: [], conversations: ids.map(conversationId => ({ ...summary, conversationId, lastOccurredAt: 1 })) }
+}
+
+it('offers historical connection and model filters from the whole result instead of the current page', async () => {
+  const endAt = 1_700_000_000_000
+  const initial = parseUsageRoute({ range: 'all', endAt: String(endAt), view: 'requests', offset: '200' })
+  const empty = usageSnapshot([])
+  mockSnapshot = {
+    ...empty,
+    providers: [{ ...empty.summary, key: 'retired-connection', label: 'Recorded connection' }],
+    models: [{ ...empty.summary, key: 'all', label: 'all' }, { ...empty.summary, key: 'retired/test-model', label: 'retired/test-model' }],
+  }
+  const navigate = jest.fn()
+  await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} initialOffset={initial.offset} onNavigationStateChange={navigate} />)
+  expect(mockContent.filterOptions.providers).toContainEqual({ value: 'retired-connection', label: 'Recorded connection' })
+  expect(mockContent.filterOptions.models).toEqual(expect.arrayContaining([
+    { value: undefined, label: 'usage.allModels' },
+    { value: 'all', label: 'all' },
+    { value: 'retired/test-model', label: 'retired/test-model' },
+  ]))
+  expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter: { endAt, includeEstimated: false }, limit: 100, offset: 200 })
+
+  await act(() => mockContent.onFiltersChange({ ...mockContent.filters, provider: 'retired-connection', model: 'all' }))
+  expect(mockLoadStatistics).toHaveBeenLastCalledWith({
+    filter: { endAt, providerIds: ['retired-connection'], models: ['all'], includeEstimated: false }, limit: 100, offset: 0,
+  })
+  expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ modelId: 'all', offset: undefined, view: 'requests' }))
+
+  const request: UsageRequestSummary = {
+    reference: { kind: 'request', id: 'request-101' }, occurredAt: endAt - 1000, completedAt: endAt - 500,
+    originalProviderId: 'retired-connection', originalModel: 'all', providerId: 'retired-connection', providerName: 'Recorded connection',
+    requestedModel: 'all', status: 'success', operationSource: 'chat', attemptCount: 1, retryCount: 0, failoverCount: 0, summary: empty.summary,
+  }
+  mockSnapshot = { ...mockSnapshot, requests: { requests: [request], hasMore: false, total: 101 } }
+  await act(() => mockContent.onLoadMore?.())
+  await act(() => mockContent.onRequestPress('request:request-101'))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/request/[id]', params: expect.objectContaining({
+    id: 'request-101', kind: 'request', returnTo: 'usage', view: 'requests', endAt: String(endAt),
+    providerId: 'retired-connection', modelId: 'all', offset: '100',
+  }) })
+})
+
+it('keeps selected historical values visible when the current scope has no results', async () => {
+  const { filters } = parseUsageRoute({ providerId: 'retired-connection', modelId: 'all' })
+  mockSnapshot = usageSnapshot([])
+  await render(<UsageStatisticsScreen initialFilters={filters} />)
+  expect(mockContent.filterOptions.providers).toContainEqual({ value: 'retired-connection', label: 'retired-connection' })
+  expect(mockContent.filterOptions.models).toContainEqual({ value: 'all', label: 'all' })
+})
+
+it.each(['connection', 'page'] as const)('does not open a stale request while switching %s', async change => {
+  const endAt = 1_700_000_000_000
+  const initial = parseUsageRoute({ range: 'all', providerId: 'provider-a', view: 'requests', endAt: String(endAt) })
+  const buildPage = (id: string, providerId: string): UsageStatisticsSnapshot => {
+    const empty = usageSnapshot([])
+    const request: UsageRequestSummary = {
+      reference: { kind: 'request', id }, occurredAt: endAt - 1000, completedAt: endAt - 500,
+      originalProviderId: providerId, originalModel: 'model', providerId, providerName: 'Same connection name',
+      requestedModel: 'model', status: 'success', operationSource: 'chat', attemptCount: 1,
+      retryCount: 0, failoverCount: 0, summary: empty.summary,
+    }
+    return { ...empty, requests: { requests: [request], total: 101, hasMore: id === 'old' } }
+  }
+  let finish!: (value: UsageStatisticsSnapshot) => void
+  const pending = new Promise<UsageStatisticsSnapshot>(resolve => { finish = resolve })
+  mockLoadStatistics.mockResolvedValueOnce(buildPage('old', 'provider-a')).mockReturnValueOnce(pending)
+  await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} />)
+  expect(mockContent.requests.map(request => request.id)).toEqual(['request:old'])
+
+  const providerId = change === 'connection' ? 'provider-b' : 'provider-a'
+  const offset = change === 'page' ? 100 : 0
+  await act(() => change === 'page' ? mockContent.onLoadMore?.() : mockContent.onFiltersChange({ ...mockContent.filters, provider: providerId }))
+  expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter: { providerIds: [providerId], endAt, includeEstimated: false }, limit: 100, offset })
+  await act(() => mockContent.onRequestPress('request:old'))
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockContent.requests).toEqual([])
+  expect(mockContent.state).toBe('loading')
+
+  await act(() => finish(buildPage('current', providerId)))
+  expect(mockContent.requests.map(request => request.id)).toEqual(['request:current'])
+  await act(() => mockContent.onRequestPress('request:current'))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/request/[id]', params: expect.objectContaining({
+    providerId, offset: offset ? String(offset) : undefined, endAt: String(endAt), id: 'current', returnTo: 'usage',
+  }) })
+})
+
+it('looks up saved conversation groups only on their tab and retains untitled and deleted labels', async () => {
+  mockSnapshot = usageSnapshot(['older', 'untitled', 'deleted'])
+  mockLoadTitles.mockResolvedValue(new Map([['older', 'Saved older chat'], ['untitled', '  ']]))
+  await render(<UsageStatisticsScreen />)
+  expect(mockLoadTitles).not.toHaveBeenCalled()
+  await act(() => mockContent.onTabChange?.('conversations'))
+  expect(mockLoadTitles).toHaveBeenCalledWith(['older', 'untitled', 'deleted'])
+  expect(mockContent.conversations?.map(row => row.label)).toEqual(['Saved older chat', 'conversation.untitled', 'usage.unavailableConversation'])
+})
+
+it('loads an exact filter title even with no matches and ignores a stale response', async () => {
+  mockSnapshot = usageSnapshot([])
+  let finish!: (value: ReadonlyMap<string, string>) => void
+  mockLoadTitles.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue(new Map([['new-filter', 'Newer chat']]))
+  const view = await render(<UsageStatisticsScreen initialFilters={{ ...DEFAULT_USAGE_FILTERS, conversation: 'old-filter' }} initialView="requests" />)
+  expect(mockLoadTitles).toHaveBeenCalledWith(['old-filter'])
+  await view.rerender(<UsageStatisticsScreen initialFilters={{ ...DEFAULT_USAGE_FILTERS, conversation: 'new-filter' }} initialView="requests" />)
+  expect(mockLoadTitles).toHaveBeenLastCalledWith(['new-filter'])
+  expect(mockContent.conversationLabel).toBe('Newer chat')
+  await act(() => finish(new Map([['old-filter', 'Stale chat']])))
+  expect(mockContent.conversationLabel).toBe('Newer chat')
+})
+
+it('keeps statistics usable when a title read fails and retries on refresh', async () => {
+  mockSnapshot = usageSnapshot(['older'])
+  mockLoadTitles.mockRejectedValueOnce(new Error('disk busy')).mockResolvedValueOnce(new Map([['older', 'Older chat']]))
+  await render(<UsageStatisticsScreen initialView="conversations" />)
+  expect(mockContent.state).toBe('ready')
+  expect(mockContent.conversations?.[0].label).toBe('usage.unavailable')
+  // The real reader returns a new snapshot for each refresh.
+  mockSnapshot = usageSnapshot(['older'])
+  await act(() => mockContent.onRefresh?.())
+  expect(mockContent.conversations?.[0].label).toBe('Older chat')
+})
+
+it.each([0, 100])('refreshes the selected period from the first page when the current offset is %i', async offset => {
+  const initialEnd = 1_700_000_000_000
+  const refreshEnd = initialEnd + 3000
+  const period = 30 * 24 * 60 * 60 * 1000
+  const initial = parseUsageRoute({ providerId: 'provider-b', status: 'success', view: 'requests',
+    ...(offset ? { offset: String(offset), startAt: String(initialEnd - period), endAt: String(initialEnd) } : {}),
+  })
+  const snapshot = usageSnapshot([])
+  const request: UsageRequestSummary = {
+    reference: { kind: 'request', id: 'fallback-request' }, occurredAt: initialEnd + 1000, completedAt: initialEnd + 2000,
+    originalProviderId: 'provider-a', originalModel: 'gpt-4o', providerId: 'provider-b', providerName: 'Backup connection',
+    requestedModel: 'gpt-4o', status: 'success', operationSource: 'chat', attemptCount: 2, retryCount: 0, failoverCount: 1,
+    summary: { ...snapshot.summary, totalTokens: 18 },
+  }
+  mockLoadStatistics.mockImplementation(async ({ filter, offset: queryOffset }) => {
+    const visible = queryOffset === 0 && filter?.endAt !== undefined && request.occurredAt < filter.endAt
+    return { ...snapshot, requests: { requests: visible ? [request] : [], total: visible ? 1 : 0, hasMore: false } }
+  })
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(initialEnd)
+  const navigate = jest.fn()
+  try {
+    await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} initialOffset={initial.offset} onNavigationStateChange={navigate} />)
+    expect(mockContent.requests).toEqual([])
+
+    clock.mockReturnValue(refreshEnd)
+    await act(() => mockContent.onRefresh?.())
+    expect(mockContent.requests).toEqual([expect.objectContaining({
+      id: 'request:fallback-request', providerLabel: 'Backup connection', tokensLabel: '18 usage.knownTokens',
+    })])
+    expect(mockLoadStatistics).toHaveBeenLastCalledWith({ limit: 100, offset: 0, filter: {
+      startAt: refreshEnd - period, endAt: refreshEnd, providerIds: ['provider-b'], statuses: ['success'], includeEstimated: false,
+    } })
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ startAt: String(refreshEnd - period), endAt: String(refreshEnd),
+      providerId: 'provider-b', status: 'success', view: 'requests', offset: undefined,
+    }))
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it('keeps the restored time window and page when a page read fails and is retried', async () => {
+  const endAt = 1_700_000_000_000
+  const initial = parseUsageRoute({ range: 'all', endAt: String(endAt), view: 'requests', offset: '200' })
+  const snapshot = usageSnapshot([])
+  mockLoadStatistics.mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('storage unavailable')).mockResolvedValueOnce(snapshot)
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(endAt + 1000)
+  const navigate = jest.fn()
+  try {
+    await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} initialOffset={initial.offset} onNavigationStateChange={navigate} />)
+    const filter = { endAt, includeEstimated: false }
+    expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter, limit: 100, offset: 200 })
+
+    await act(() => mockContent.onPreviousPage?.())
+    expect(mockContent.state).toBe('error')
+    expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter, limit: 100, offset: 100 })
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ startAt: undefined, endAt: String(endAt), offset: '100' }))
+
+    clock.mockReturnValue(endAt + 2000)
+    await act(() => mockContent.onRetry?.())
+    expect(mockContent.state).toBe('ready')
+    expect(mockLoadStatistics).toHaveBeenNthCalledWith(3, { filter, limit: 100, offset: 100 })
+    expect(navigate).toHaveBeenCalledTimes(1)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it('refreshes the current connection when a pricing deletion completes after a filter change', async () => {
+  const endAt = 1_700_000_000_000
+  const { filters } = parseUsageRoute({ range: 'all', endAt: String(endAt), providerId: 'provider-a' })
+  const snapshot = usageSnapshot([])
+  mockLoadStatistics.mockImplementation(async ({ filter }) => ({
+    ...snapshot, summary: { ...snapshot.summary, logicalRequestCount: filter?.providerIds?.[0] === 'provider-b' ? 2 : 1 },
+  }))
+  let finishDeletion!: () => void
+  mockDeletePricing.mockReturnValueOnce(new Promise<void>(resolve => { finishDeletion = resolve }))
+  await render(<UsageStatisticsScreen initialFilters={filters} />)
+  expect(mockContent.summary.requests).toBe('1')
+
+  await act(() => mockContent.onDeletePricingOverride('price'))
+  expect(mockDeletePricing).toHaveBeenCalledWith('price')
+  await act(() => mockContent.onFiltersChange({ ...mockContent.filters, provider: 'provider-b' }))
+  expect(mockContent.summary.requests).toBe('2')
+
+  mockEntries = []
+  await act(() => finishDeletion())
+  expect(mockContent.pricingOverrides).toEqual([])
+  expect(mockLoadStatistics).toHaveBeenLastCalledWith({
+    filter: { endAt, providerIds: ['provider-b'], includeEstimated: false }, limit: 100, offset: 0,
+  })
+  expect(mockContent.summary.requests).toBe('2')
+})
 
 it.each(['success', 'false', 'reject'] as const)('reports only a verified usage clipboard export: %s', async outcome => {
   if (outcome === 'reject') mockClipboardWrite.mockRejectedValueOnce(new Error('clipboard denied'))
@@ -82,13 +318,36 @@ it('locks repeated export requests before React renders the disabled controls', 
   expect(mockContent.exportingFormat).toBeNull()
 })
 
-it('does not label a failed native clipboard fallback as an exported file', async () => {
+it('copies on native when sharing is unavailable without depending on a writable file', async () => {
+  mockDirectory = 'file:///owned-cache/'
+  mockFileWrite.mockRejectedValue(new Error('disk full'))
+  await render(<UsageStatisticsScreen />)
+  await act(async () => { mockContent.onExport('csv') })
+  expect(mockClipboardWrite).toHaveBeenCalledWith('usage fixture')
+  expect(mockFileWrite).not.toHaveBeenCalled()
+  expect(mockShare).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportCopied', tone: 'mint' }))
+})
+
+it('does not create a file or report success when native clipboard fallback is denied', async () => {
   mockDirectory = 'file:///owned-cache/'
   mockClipboardWrite.mockResolvedValueOnce(false)
   await render(<UsageStatisticsScreen />)
   await act(async () => { mockContent.onExport('json') })
-  expect(mockFileWrite).toHaveBeenCalled()
+  expect(mockFileWrite).not.toHaveBeenCalled()
+  expect(mockShare).not.toHaveBeenCalled()
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportFailed', tone: 'danger' }))
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+})
+
+it('shares the written usage file when native sharing is available', async () => {
+  mockDirectory = 'file:///owned-cache/'
+  mockSharingAvailable.mockResolvedValueOnce(true)
+  await render(<UsageStatisticsScreen />)
+  await act(async () => { mockContent.onExport('csv') })
+  expect(mockFileWrite).toHaveBeenCalledWith(expect.stringMatching(/^file:\/\/\/owned-cache\/islemind-usage-\d+\.csv$/), 'usage fixture', { encoding: 'utf8' })
+  expect(mockShare).toHaveBeenCalledWith(mockFileWrite.mock.calls[0][0], { mimeType: 'text/csv', dialogTitle: 'usage.exportTitle' })
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
 })
 

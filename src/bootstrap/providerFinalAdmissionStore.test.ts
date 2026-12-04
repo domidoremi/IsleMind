@@ -1,3 +1,4 @@
+import type { ProviderExecutionTarget } from '@/modules/providers'
 import type { AIProvider } from '@/types/providerContracts'
 import {
   asSocketExecution, deferred, flushAdmissionMicrotasks, loadProviderAdmissionStoreFixture,
@@ -10,6 +11,32 @@ afterEach(async () => {
   expect(fixture.executionResources.retainedTextBytes).toBe(0)
   await fixture.close()
 })
+
+it.each(['unchanged', 'changed address', 'rotated group key'] as const)(
+  'revalidates a saved scoped route against newly read metadata (%s)', async variant => {
+    const { req, wire, fallbackWire } = await prepareStoreExecution(fixture, 'group')
+    const { identity, scope } = req.executionConstraint!
+    const original = { identity, scope, fallbackUsed: false }
+    const store = fixture.useSettingsStore
+    if (variant === 'changed address') {
+      await store.getState().updateProvider(identity.providerId, { baseUrl: 'https://replacement.invalid/v1' })
+    } else if (variant === 'rotated group key') {
+      await store.getState().setProviderCredentialGroupKey(identity.providerId, 'default', 'synthetic-replacement-key')
+    }
+    const providerCatalog = fixture.providers.snapshotProviderConfiguration(store.getState().providers)
+    const selected = await fixture.resolution.revalidate({ ...original, providerCatalog }, {
+      preferred: { providerId: identity.providerId, model: identity.model },
+      settings: store.getState().settings, signal: new AbortController().signal, targetCredentialGroupId: 'default', allowFallback: false,
+    })
+    if (variant === 'unchanged') {
+      expect(selected).toMatchObject({ constraint: { identity, scope }, provider: { apiKeySource: { kind: 'group', groupId: 'default' } } })
+    } else {
+      expect(selected).toBeUndefined()
+    }
+    expect(wire).not.toHaveBeenCalled()
+    expect(fallbackWire).not.toHaveBeenCalled()
+  },
+)
 
 it.each(['primary', 'group'] as const)(
   'real secure %s setter already invalidates the final observer fence without a second store fence',
@@ -101,7 +128,7 @@ it('waits for an admitted durable invalidation before writing a changed direct k
 const catalogChanges: [string, Partial<AIProvider>][] = [
   ['provider display metadata', { name: 'Changed provider name' }],
   ['model catalog', { models: ['gpt-4o', 'gpt-4o-mini'], manualModels: ['gpt-4o-mini'] }],
-  ['credential mode', { credentialMode: 'token-plan' }],
+  ['OpenAI credential mode metadata', { credentialMode: 'token-plan' }],
   ['sync policy', { syncPolicy: { strategy: 'sequential-low-rate', minDelayMs: 10, maxDelayMs: 20, timeoutMs: 1000 } }],
   ['model configuration', { modelConfigs: [{
     id: 'gpt-4o', name: 'Changed model', provider: 'openai', contextWindow: 200_000, maxTokens: 200_000,
@@ -120,18 +147,75 @@ it.each(catalogChanges)(
     const pending = fixture.executor.executeHttpSseChat(execution.input)
     const outcome = pending.then(() => undefined, error => error)
     await entered.promise
-    const check = fixture.availability.captureConfiguration()
-    await fixture.useSettingsStore.getState().updateProvider('fixture-provider', updates)
-    expect(check).not.toThrow()
-    expect(fixture.useSettingsStore.getState().providers[0].apiKey).toBe('')
-    release.resolve()
-    expect(await outcome).toBeDefined()
+    try {
+      const check = fixture.availability.captureConfiguration()
+      await fixture.useSettingsStore.getState().updateProvider('fixture-provider', updates)
+      expect(check).not.toThrow()
+      expect(fixture.useSettingsStore.getState().providers[0].apiKey).toBe('')
+    } finally {
+      release.resolve()
+      await outcome
+    }
+    expect(await outcome).toMatchObject({ name: 'ProviderExecutionTargetObserverError' })
     expect(execution.wire).not.toHaveBeenCalled()
     expect(execution.fallbackWire).not.toHaveBeenCalled()
     expect(execution.input.onDone).not.toHaveBeenCalled()
     expect(fixture.useSettingsStore.getState().settings.defaultProvider).toBe('fixture-provider')
   },
 )
+
+it('a real MiMo credential mode edit during the final observer retires the old scope and routes fresh admission to PAYG', async () => {
+  const model = 'mimo-v2.6-flash'
+  const tokenPlanBaseUrl = 'https://token-plan-cn.xiaomimimo.com/v1'
+  const execution = await prepareStoreExecution(fixture, 'primary', {
+    type: 'xiaomi-mimo', presetId: 'xiaomi-mimo', model, baseUrl: tokenPlanBaseUrl,
+  })
+  const { identity, scope } = execution.req.executionConstraint!
+  const availability = fixture.availability
+  const prior = await availability.beginExecution(identity, 'mimo-token-plan-success')
+  await availability.settleExecution(prior, model, { kind: 'generation_success' })
+  expect(await availability.getAvailability(identity)).toMatchObject({ availability: 'available', scope })
+
+  const entered = deferred<ProviderExecutionTarget>()
+  const release = deferred<void>()
+  execution.req.onExecutionTarget = async target => { entered.resolve(target); await release.promise }
+  const outcome = fixture.executor.executeHttpSseChat({ ...execution.input, url: `${tokenPlanBaseUrl}/chat/completions` })
+    .then(() => undefined, error => error)
+  const store = fixture.useSettingsStore
+  try {
+    const target = await Promise.race([entered.promise, outcome.then(() => undefined)])
+    expect(target).toMatchObject({ endpointVariant: 'mimo-token-plan', model, scope })
+    const check = availability.captureConfiguration()
+    await store.getState().updateProvider('fixture-provider', { credentialMode: 'payg' })
+    expect(check).toThrow('configuration changed')
+    const retired = await availability.getAvailability(identity)
+    expect(retired.scope.epoch).not.toBe(scope.epoch)
+    expect(retired.availability).toBe('unknown')
+  } finally {
+    release.resolve()
+    await outcome
+  }
+  expect(await outcome).toMatchObject({ name: 'ProviderExecutionTargetObserverError' })
+  expect(execution.wire).not.toHaveBeenCalled()
+  expect(execution.fallbackWire).not.toHaveBeenCalled()
+  expect(execution.input.onDone).not.toHaveBeenCalled()
+
+  const { providers, settings } = store.getState()
+  const admission = await fixture.resolution.resolvePreferred({ preferred: { providerId: 'fixture-provider', model },
+    signal: execution.controller.signal, providers, settings, allowFallback: false })
+  if (admission.kind !== 'ready') throw new Error(`Fresh MiMo admission failed: ${admission.kind}`)
+  const { provider, constraint } = admission.selection
+  expect(constraint.identity.endpointVariant).toBe('mimo-payg')
+  expect(constraint.scope.scopeId).not.toBe(scope.scopeId)
+  const handle = await fixture.streamRuntime.streamProviderChat({ ...execution.req, provider, executionConstraint: constraint,
+    stream: false, onExecutionTarget: execution.observer }, execution.input.onChunk, execution.input.onDone, execution.input.onError)
+  await handle.done
+  expect(execution.targets).toMatchObject([{ endpointVariant: 'mimo-payg', model }])
+  expect(execution.wire).toHaveBeenCalledTimes(1)
+  expect(execution.wire.mock.calls[0][0]).toBe('https://api.xiaomimimo.com/v1/chat/completions')
+  expect(execution.fallbackWire).not.toHaveBeenCalled()
+  expect(execution.input.onDone).toHaveBeenCalledTimes(1)
+})
 
 it.each(['providerBlocklist', 'modelBlocklist'] as const)(
   'real store %s revocation during the final observer blocks dispatch without a caller live-settings port',
@@ -469,4 +553,31 @@ it('awaits a rejected observer after cancellation without wire dispatch or obser
   expect(execution.req.onExecutionTarget).toHaveBeenCalledTimes(1)
   expect(execution.wire).not.toHaveBeenCalled()
   expect(execution.fallbackWire).not.toHaveBeenCalled()
+})
+
+it('preserves the original HTTP failure without reading backup credentials when fallback is disabled', async () => {
+  const store = fixture.useSettingsStore.getState()
+  const backupId = 'unreadable-backup'
+  await store.addProvider({ id: backupId, name: 'Backup', type: 'openai',
+    baseUrl: 'https://backup.invalid/v1', enabled: true, apiKey: '', models: ['gpt-4o'] })
+  await store.setProviderApiKey(backupId, 'synthetic-backup-key')
+  const { req, input, wire, fallbackWire } = await prepareStoreExecution(fixture)
+  req.allowFallback = false
+  req.settings = { ...req.settings, upstreamMaxRetries: 0 }
+  const backupKey = fixture.providers.providerCredentialStorageKey(backupId)
+  const backupRead = jest.fn()
+  fixture.hooks.beforeSecureRead = async key => {
+    if (key !== backupKey) return
+    backupRead()
+    throw new Error('Backup secure storage is unreadable')
+  }
+  wire.mockResolvedValueOnce(new Response('Synthetic upstream failure', { status: 503 }))
+
+  await expect(fixture.executor.executeHttpSseChat(input)).resolves.toBeUndefined()
+  expect(wire).toHaveBeenCalledTimes(1)
+  expect(backupRead).not.toHaveBeenCalled()
+  expect(fallbackWire).not.toHaveBeenCalled()
+  expect(input.onError).toHaveBeenCalledTimes(1)
+  expect(input.onError).toHaveBeenCalledWith(expect.objectContaining({ chatErrorCode: 'upstream_error' }))
+  expect(input.onDone).not.toHaveBeenCalled()
 })

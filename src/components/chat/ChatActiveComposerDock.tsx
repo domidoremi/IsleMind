@@ -1,5 +1,10 @@
+import { useCallback } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useIsleDialog } from '@/components/ui/isle'
 import { FloatingComposer } from './FloatingComposer'
 import { useConversationLock } from '@/hooks/useConversationLock'
+import { useCompactKeyboardEditing } from '@/presentation/layout/useCompactKeyboardEditing'
+import { useChatStore } from '@/store/chatStore'
 import {
   useChatActiveComposerDockState,
 } from './chatActiveComposerDockState'
@@ -9,6 +14,7 @@ export type ChatActiveComposerDockProps = import('./chatActiveComposerDockState'
 
 export function ChatActiveComposerDock({
   conversation: activeConversation,
+  chromeCollapsed,
   provider,
   insets,
   isStreaming,
@@ -58,7 +64,15 @@ export function ChatActiveComposerDock({
   safeStopMessage,
   scrollToLatestMessage,
 }: ChatActiveComposerDockProps) {
+  const { t } = useTranslation()
+  const dialog = useIsleDialog()
+  const onReplyStartFailure = useCallback((conversationId: string) => {
+    if (useChatStore.getState().currentId !== conversationId) return
+    dialog.toast({ title: t('chat.replyStartFailedAfterSave'), tone: 'warning', dedupeKey: 'reply-start-failed-after-save' })
+  }, [dialog, t])
   const conversationLocked = useConversationLock(activeConversation.id)
+  const compactEditing = useCompactKeyboardEditing()
+  const repairConversationSelected = useChatStore((state) => Boolean(runtimeRepairIntent) && state.currentId === activeConversation.id)
   const {
     applyRuntimeRepairIntentDraft,
     applyStreamingIntent,
@@ -76,13 +90,12 @@ export function ChatActiveComposerDock({
     handleStop,
     handleSystemPromptChange,
     systemPrompt,
-    runtimeRepairSubmitKey,
+    runtimeRepairSubmission,
     sendRuntimeRepairIntent,
     visibleRuntimeRepairIntent,
   } = useChatActiveComposerDockState({
     conversation: activeConversation,
-    initialDraftKey,
-    runtimeRepairIntent,
+    runtimeRepairIntent: repairConversationSelected ? runtimeRepairIntent : undefined,
     intentDraft,
     composerOutputMode,
     setPendingStreamingMessage,
@@ -99,6 +112,7 @@ export function ChatActiveComposerDock({
     setComposerFocused,
     setChromeCollapsed,
     onApplyStarter,
+    onReplyStartFailure,
     safeStopMessage,
     scrollToLatestMessage,
   })
@@ -115,6 +129,8 @@ export function ChatActiveComposerDock({
         />
       ) : null}
       <FloatingComposer
+        showAppNavigation={chromeCollapsed}
+        showModelSelector={chromeCollapsed || compactEditing}
         insets={insets}
         streaming={isStreaming}
         pendingNotice={pendingNotice}
@@ -122,7 +138,7 @@ export function ChatActiveComposerDock({
         initialDraftKey={initialDraftKey}
         initialAttachments={initialAttachments}
         restoreInitialDraftIfEmpty={restoreInitialDraftIfEmpty}
-        externalSubmitKey={runtimeRepairSubmitKey}
+        externalSubmission={runtimeRepairSubmission}
         runtimeRepairIntent={visibleRuntimeRepairIntent}
         commands={composerCommands}
         references={composerReferences}

@@ -2,9 +2,9 @@
 id: "privacy"
 slug: "privacy"
 title: "Data & privacy"
-updatedAt: "2026-10-04"
-reviewedAt: "2026-10-04"
-reviewedSourceHash: "0758810b3dc930e9c827cae18871638d97477c01425fe65277f362bb5a8f2b73"
+updatedAt: "2026-12-05"
+reviewedAt: "2026-12-05"
+reviewedSourceHash: "599b87746aedb11a74ffe7b34183d4d922bb68d17e66b026eddf7a25c1fa6f23"
 ---
 # Data & privacy
 
@@ -12,6 +12,16 @@ reviewedSourceHash: "0758810b3dc930e9c827cae18871638d97477c01425fe65277f362bb5a8
 ## Outcome
 
 Back up and restore safely with clear data boundaries.
+
+<a id="local-storage"></a>
+## Local data and credentials
+
+Conversations, settings, knowledge indexes, personal context, and provider configuration are stored locally by default. Android stores provider credentials through Expo SecureStore. The Web version uses AsyncStorage in browser local storage, with no additional encryption from the storage adapter. Portable JSON exports exclude stored provider API keys.
+
+<a id="public-model-catalog"></a>
+## Public model-catalog requests
+
+The app automatically refreshes the public models.dev catalog while in the foreground and online, even before you configure a provider. Cached data stays fresh for 24 hours; after a failure, the earliest retry is one hour later. Requests time out after 20 seconds and send no API keys or chat content. The catalog is reference data and does not automatically enable models or probe providers.
 
 <a id="steps"></a>
 ## Steps

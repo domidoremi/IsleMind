@@ -1,5 +1,7 @@
 import type { AIModel, AIProvider } from '@/types/providerContracts'
 import type { WebSearchMode } from '@/types/settingsContracts'
+import { isDashScopeChatContract, isDashScopeEffortModel } from './providerDashScopePolicy'
+import { getGoogleGenerateContentOutputLimit } from './providerGoogleRequest'
 import type {
   GenerationParameterKey,
   GenerationParameterSource,
@@ -10,6 +12,7 @@ import type {
 export interface ProviderRequestParameterInput {
   provider: AIProvider
   model: string
+  stream?: boolean
   reasoningEffort?: ReasoningEffort
   temperature?: number
   topP?: number
@@ -218,7 +221,17 @@ export function createProviderRequestParameterPolicy(
   function clampMaxTokens(request: ProviderRequestParameterInput): number {
     const config = dependencies.resolveModelConfig(request.model, request.provider)
     const requested = request.maxTokens ?? config.defaultMaxTokens
-    return Math.max(limits.minOutputTokens, Math.min(config.maxOutputTokens, requested))
+    return Math.max(limits.minOutputTokens, Math.min(maxOutputTokens(request, config), requested))
+  }
+
+  function maxOutputTokens(request: ProviderRequestParameterInput, config: AIModel): number {
+    const googleCap = getGoogleGenerateContentOutputLimit(request)
+    if (googleCap !== undefined) return Math.min(config.maxOutputTokens, googleCap)
+    // Qwen4's 262144 combined cap falls to 131072 when thinking is disabled.
+    return request.reasoningEffort === 'none' &&
+      isDashScopeChatContract(request.provider) && isDashScopeEffortModel(request.model)
+      ? Math.min(config.maxOutputTokens, 131072)
+      : config.maxOutputTokens
   }
 
   function resolveProviderRequestParameters(
@@ -241,7 +254,9 @@ export function createProviderRequestParameterPolicy(
     const topKRange = topKSupported ? resolveTopKRange(limits) : undefined
     const temperatureRange = temperatureSupported ? resolveTemperatureRange(request, config) : undefined
     const topPRange = topPSupported ? resolveTopPRange(limits) : undefined
-    const maxTokensRange = maxTokensSupported ? resolveMaxTokensRange(config, limits) : undefined
+    const maxTokensRange = maxTokensSupported
+      ? resolveMaxTokensRange({ ...config, maxOutputTokens: maxOutputTokens(request, config) }, limits)
+      : undefined
     const parameterPlan = buildParameterPlan({
       request,
       options,
@@ -498,7 +513,7 @@ function modelParameterCanBeSent(
   names: readonly string[],
   defaultAllowed = true,
 ): boolean {
-  if (!config.supportedParameters?.length) return defaultAllowed
+  if (!config.supportedParameters) return defaultAllowed
   const supported = new Set(config.supportedParameters.map(normalizeRequestParameterName))
   return names.some((name) => supported.has(normalizeRequestParameterName(name)))
 }

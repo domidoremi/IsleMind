@@ -1,6 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const { createHash } = require('node:crypto')
 const { spawnSync } = require('node:child_process')
 const yaml = require('yaml')
 const runner = require('./provider-compatibility-tests')
@@ -9,7 +10,9 @@ const benchmark = require('./provider-performance-baseline')
 
 const root = path.resolve(__dirname, '..')
 const ledger = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/provider-maintenance-ledger.json'), 'utf8'))
-const now = Date.parse('2026-11-03T12:00:00+08:00')
+// Mocked scans need an instant within the reviewed window. The maintenance
+// contracts below still use Date.now() to reject genuinely overdue records.
+const now = Math.max(...ledger.security.exceptions.map(value => Date.parse(value.reviewedAt))) + 60 * 60 * 1000
 const directories = []
 const clone = value => JSON.parse(JSON.stringify(value))
 
@@ -102,6 +105,45 @@ describe('independent offline regression runner', () => {
     expect(identity.fingerprints['scripts/fixtures/provider-maintenance-ledger.json']).toBeUndefined()
   })
 
+  function sourceExecutor(directory, inventory = 'fixture.ts\0') {
+    return jest.fn((_command, args) => ({ status: 0, stdout: args[0] === 'ls-files' ? inventory
+      : args[1] === '--show-toplevel' ? directory : 'a'.repeat(40) }))
+  }
+
+  test('fingerprints a nonempty inventory only from its matching real Git worktree', () => {
+    const directory = temporary()
+    fs.writeFileSync(path.join(directory, 'fixture.ts'), 'synthetic source')
+    const execute = sourceExecutor(directory, 'fixture.ts\0fixture.ts\0scripts/fixtures/provider-maintenance-ledger.json\0')
+    const identity = runner.sourceIdentity({ root: directory, execute })
+    expect(identity.revision).toBe('a'.repeat(40))
+    expect(identity.inputCount).toBe(1)
+    expect(identity.fingerprints).toEqual({ 'fixture.ts': createHash('sha256').update('synthetic source').digest('hex') })
+    expect(execute.mock.calls[0][1]).toEqual(['rev-parse', '--show-toplevel'])
+    expect(execute.mock.calls.every(call => call[2].cwd === fs.realpathSync(directory))).toBe(true)
+  })
+
+  test('refuses to bind a nested source snapshot to its parent Git worktree', () => {
+    const directory = temporary(), nested = path.join(directory, 'snapshot')
+    fs.mkdirSync(nested)
+    const execute = sourceExecutor(directory)
+    expect(() => runner.sourceIdentity({ root: nested, execute })).toThrow(/source root.*worktree root/i)
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(['', 'scripts/fixtures/provider-maintenance-ledger.json\0'])(
+    'refuses an empty effective source inventory: %j', inventory => {
+      const directory = temporary(), execute = sourceExecutor(directory, inventory)
+      expect(() => runner.sourceIdentity({ root: directory, execute })).toThrow(/empty source inventory/i)
+    })
+
+  test.each([0, 1, 2])('rejects failure of Git source-identity command %i', failureIndex => {
+    const directory = temporary(), execute = sourceExecutor(directory)
+    const success = execute.getMockImplementation()
+    execute.mockImplementation((...args) => execute.mock.calls.length - 1 === failureIndex
+      ? { status: 1, stdout: '', stderr: 'synthetic Git failure' } : success(...args))
+    expect(() => runner.sourceIdentity({ root: directory, execute })).toThrow(/Cannot bind provider regression evidence/i)
+  })
+
   test('preserves source drift evidence without accepting green process exits as final verification', () => {
     jest.spyOn(console, 'log').mockImplementation(() => {})
     jest.spyOn(console, 'error').mockImplementation(() => {})
@@ -133,36 +175,40 @@ describe('exact advisory review and isolation', () => {
   test('retains a visible advisory under a scoped, expiring mitigation rather than claiming a clean scan', () => {
     const fixture = reviewFixture(), result = audit.evaluateAdvisories(fixture.raw, fixture)
     expect(result.passed).toBe(true)
-    expect(result.reviewed).toMatchObject([{ decision: 'time-bounded-exception', package: 'deepmerge', version: '4.3.1' }])
+    const exception = fixture.ledger.security.exceptions[0]
+    expect(result.reviewed).toMatchObject([{ decision: 'time-bounded-exception',
+      package: exception.package, version: exception.versions[0] }])
   })
 
   test('verifies a named partial backport while keeping other versions explicitly unpatched', () => {
     const fixture = reviewFixture()
     const exception = fixture.ledger.security.exceptions[0]
-    exception.versions.push('4.3.0')
+    const version = exception.versions[0]
+    exception.versions.push('0.0.1')
     exception.scope = 'unpatched-tooling-static-review'
-    exception.patch.version = '4.3.1'
-    fixture.raw.deepmerge[0].vulnerable_versions = '>=4.3.0 <=4.3.1'
+    exception.patch.version = version
+    fixture.raw[exception.package][0].vulnerable_versions = '*'
     expect(audit.evaluateAdvisories(fixture.raw, fixture).passed).toBe(true)
     exception.scope = 'mitigated-tooling-static-review'
     expect(audit.evaluateAdvisories(fixture.raw, fixture).passed).toBe(false)
     exception.scope = 'unpatched-tooling-static-review'
-    exception.patch.version = '4.3.0'
+    exception.patch.version = '0.0.1'
     expect(audit.evaluateAdvisories(fixture.raw, fixture).passed).toBe(false)
   })
 
   test.each(['unknown-id', 'unknown-version', 'severity-drift', 'expired', 'patch-tampered', 'registration-missing',
     'new-consumer', 'production-import', 'owner-missing'])('fails closed for %s', problem => {
     const fixture = reviewFixture(), exception = fixture.ledger.security.exceptions[0]
-    const advisory = fixture.raw.deepmerge[0]
+    const name = exception.package, version = exception.versions[0]
+    const advisory = fixture.raw[name][0]
     if (problem === 'unknown-id') advisory.url = 'https://github.com/advisories/GHSA-abcd-abcd-abcd'
-    if (problem === 'unknown-version') { fixture.inventory.versions.deepmerge = ['4.3.0']; advisory.vulnerable_versions = '>=4.0.0' }
+    if (problem === 'unknown-version') { fixture.inventory.versions[name] = ['0.0.1']; advisory.vulnerable_versions = '*' }
     if (problem === 'severity-drift') advisory.severity = 'critical'
-    if (problem === 'expired') fixture.now = Date.parse('2026-11-15T00:00:00+08:00')
-    if (problem === 'patch-tampered') fixture.patches['deepmerge@4.3.1'] = { ...exception.patch, sha256: '0'.repeat(64) }
+    if (problem === 'expired') fixture.now = Date.parse(exception.expiresAt)
+    if (problem === 'patch-tampered') fixture.patches[`${name}@${version}`] = { ...exception.patch, sha256: '0'.repeat(64) }
     if (problem === 'registration-missing') fixture.patches = {}
-    if (problem === 'new-consumer') fixture.inventory.consumers.deepmerge = [...exception.expectedConsumers, 'runtime-parent@1.0.0']
-    if (problem === 'production-import') fixture.directImports.deepmerge = ['src/runtime.ts']
+    if (problem === 'new-consumer') fixture.inventory.consumers[name] = [...exception.expectedConsumers, 'runtime-parent@1.0.0']
+    if (problem === 'production-import') fixture.directImports[name] = ['src/runtime.ts']
     if (problem === 'owner-missing') exception.owner = ''
     expect(audit.evaluateAdvisories(fixture.raw, fixture).passed).toBe(false)
   })
@@ -176,7 +222,7 @@ describe('exact advisory review and isolation', () => {
 
   test('checks dates and patch integrity even when the scanner no longer reports that exception', () => {
     const fixture = reviewFixture()
-    fixture.now = Date.parse('2026-11-15T00:00:00+08:00')
+    fixture.now = Date.parse(fixture.ledger.security.exceptions[0].expiresAt)
     expect(audit.evaluateAdvisories({}, fixture).passed).toBe(false)
   })
 
@@ -362,9 +408,10 @@ describe('visible maintenance and PR/manual gates', () => {
     }
   })
 
-  test('keeps individual source/lock reachability reviews for the twelve original and two follow-up advisories', () => {
+  test('keeps original reviews and distinguishes upgrades, withdrawals and active mitigations', () => {
     const dispositions = ledger.security.advisoryDispositions
-    const ids = [...ledger.security.resolvedOriginalAdvisories, ...ledger.security.exceptions.map(value => value.id)]
+    const resolved = [...ledger.security.resolvedOriginalAdvisories, ...ledger.security.resolvedFollowupAdvisories]
+    const ids = [...resolved, ...ledger.security.withdrawnAdvisories, ...ledger.security.exceptions.map(value => value.id)]
     expect(dispositions.map(value => value.id).sort()).toEqual([...new Set(ids)].sort())
     expect(dispositions.filter(value => value.original)).toHaveLength(12)
     const collected = audit.collectInputs(root)
@@ -376,8 +423,11 @@ describe('visible maintenance and PR/manual gates', () => {
       expect(entry.reachability).toEqual({ native: expect.any(String), web: expect.any(String), build: expect.any(String) })
       expect(entry.owner && entry.entryPoint && entry.limitations).toBeTruthy()
       expect(Date.parse(entry.nextReview)).toBeGreaterThan(Date.now())
-      if (ledger.security.resolvedOriginalAdvisories.includes(entry.id)) {
+      if (resolved.includes(entry.id)) {
         expect(entry.status).toBe('resolved-by-compatible-upgrade')
+      } else if (ledger.security.withdrawnAdvisories.includes(entry.id)) {
+        expect(entry.status).toBe('withdrawn-upstream')
+        expect(Number.isFinite(Date.parse(entry.withdrawnAt))).toBe(true)
       } else {
         const exception = ledger.security.exceptions.find(value => value.id === entry.id)
         expect(entry.affectedLockedVersions).toEqual(exception.versions)
@@ -407,11 +457,13 @@ describe('visible maintenance and PR/manual gates', () => {
     expect(result.issues).toEqual([])
   })
 
-  test('uses exactly twelve current SQLite paths, not archive/filter targets', () => {
-    const command = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts['test:sqlite']
+  test('uses exactly thirteen current SQLite paths, not archive/filter targets', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+    const command = manifest.scripts['test:sqlite']
     const targets = command.split(' ').filter(value => value.startsWith('./src/'))
     expect(targets).toEqual(ledger.regression.sqliteTargets)
-    expect(targets).toHaveLength(12)
+    expect(targets).toHaveLength(13)
+    expect(manifest.jest.testPathIgnorePatterns).toEqual(targets.map(value => value.slice(2).replace(/\.test\.ts$/, '\\.test\\.ts$')))
     expect(targets.every(value => fs.existsSync(path.join(root, value)))).toBe(true)
     expect(command).toContain('--no-env-file')
     expect(command).toContain('--preload ./scripts/offline-provider-test-guard.js')

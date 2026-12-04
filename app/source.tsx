@@ -14,6 +14,6 @@ const readLocalSource: KnowledgeLocalSourceReader['readLocalSource'] = async (re
 
 export default function SourceRoute() {
   const params = useLocalSearchParams()
-  const scope = JSON.stringify([params.conversationId, params.messageId, params.citationId, params.kind, params.url])
+  const scope = JSON.stringify([params.conversationId, params.messageId, params.citationId, params.kind, params.url, params.excerptScope, params.documentId, params.chunkId, params.capturedAt])
   return <PageFeedbackBoundary scopeKey={scope}><SourceDetailScreen readLocalSource={readLocalSource} /></PageFeedbackBoundary>
 }

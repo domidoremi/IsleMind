@@ -29,8 +29,8 @@ export interface ConversationChatWorkflowAssistantMessagePatch {
   reasoning?: ProcessTrace[]
   retrievalTrace?: ProcessTrace[]
   toolCalls?: ProcessTrace[]
-  usage: MessageUsage
-  tokenCount: number
+  usage?: MessageUsage
+  tokenCount?: number
   errorCode?: ChatErrorCode
   durationMs?: number
   completedAt: number
@@ -51,8 +51,8 @@ export function buildConversationChatWorkflowAssistantMessagePatch(
     reasoning: traces.reasoning,
     retrievalTrace: traces.retrievalTrace,
     toolCalls: traces.toolCalls,
-    usage: buildConversationChatWorkflowEstimatedUsage(content),
-    tokenCount: estimateConversationChatWorkflowTokens(content),
+    usage: status === 'done' && reply.status === 'done' && content ? buildConversationChatWorkflowEstimatedUsage(content) : undefined,
+    tokenCount: status === 'done' && reply.status === 'done' && content ? estimateConversationChatWorkflowTokens(content) : undefined,
     errorCode: status === 'error' ? conversationChatWorkflowFailureToChatError(reply.failureCode) : undefined,
     durationMs: Math.max(0, completedAt - startedAt),
     completedAt,

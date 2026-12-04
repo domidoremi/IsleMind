@@ -31,7 +31,7 @@ function estimateReasoningReserve(input: {
   const { reasoningEffort, provider, providerType, model } = input
   const normalizedModel = model?.toLowerCase() ?? ''
   const modelConfig = provider && model
-    ? getModelConfig(model, provider.type, provider.modelConfigs)
+    ? getModelConfig(model, provider.type, provider)
     : undefined
   const providerAllowsReasoningReserve = provider && model
     ? providerSupportsReasoning(provider, model)

@@ -1,5 +1,4 @@
-import { router } from 'expo-router'
-import { GuideReader } from '@/components/settings/SettingsHelp'
+import { HelpRouteScreen } from '@/components/settings/HelpRouteScreen'
 export default function HelpScreen() {
-  return <GuideReader onClose={() => router.canGoBack() ? router.back() : router.replace('/settings')} />
+  return <HelpRouteScreen />
 }

@@ -1,41 +1,41 @@
+import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
+import { useAppNavigation } from '@/presentation/app-shell/AppNavigationContext'
+import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
+import { WorkspaceHeader } from '@/presentation/layout/WorkspaceHeader'
 import { router } from 'expo-router'
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { AppState, Keyboard, KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type ViewToken } from 'react-native'
+import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { AppState, Keyboard, KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDimensions, type FlatListProps, type NativeScrollEvent, type NativeSyntheticEvent, type ViewToken } from 'react-native'
 import { Text, TextInput } from '@/components/ui/AppText'
+import { FlatList as AppFlatList } from '@/components/ui/AppScrollView'
 import { FlashList, type FlashListRef } from '@shopify/flash-list'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
-import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleHeader, IslePressable, IsleSearchField, useIsleDialog } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IsleButton, IslePressable, IsleSearchField, useIsleDialog } from '@/components/ui/isle'
 import { ConversationRow } from '@/components/conversations/ConversationRow'
-import { DeleteAllConversationsButton } from '@/components/conversations/DeleteAllConversationsButton'
+import { toConversationRowData, type ConversationRowData } from '@/components/conversations/conversationRowData'
 import { useMainPagerGestureLock } from './MainPagerGestureLock'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { normalizeSearchText } from '@/utils/text'
-import { getProviderDisplayModel } from '@/utils/providerModels'
 import type { Conversation } from '@/types/chatContracts'
 import { useTranslation } from 'react-i18next'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AnimatedNavigationTrigger } from '@/components/navigation/AnimatedNavigationTrigger'
-import type { AIProvider } from '@/types/providerContracts'
 import { HistoryEmptyStateFrame, HistoryHeaderFrame, type HistoryVisualTokens } from './history/HistoryPresentation'
-import { PageFeedbackBoundary, PageFeedbackRegion } from '@/components/ui/PageFeedback'
+import { historySearchFieldLabel } from './history/historySearch'
+import { useHistorySearch } from './history/useHistorySearch'
+import { PageFeedbackBoundary, PageFeedbackIndicator, PageFeedbackRegion } from '@/components/ui/PageFeedback'
+import { RetainedWebContent } from '@/components/ui/RetainedWebContent'
 import { useAppScrollIndicatorStyle } from '@/hooks/useAppScrollIndicatorStyle'
+import { WORKSPACE_LIST_MAX_WIDTH } from '@/presentation/layout/workspaceLayout'
 
 interface ConversationsScreenContentProps {
   active?: boolean
   shellNavigation?: boolean
   onHome?: () => void
+  onResumeConversation?: () => void
 }
 
-const SEARCH_FIRST_MESSAGE_LIMIT = 2
-const SEARCH_RECENT_MESSAGE_LIMIT = 8
-const SEARCH_FIELD_PREVIEW_LIMIT = 240
-const SEARCH_FIELD_INDEX_LIMIT = 1800
-const SEARCH_MESSAGE_FIELD_INDEX_LIMIT = 2400
-const SEARCH_MESSAGE_FIELD_SCAN_MULTIPLIER = 4
-const SEARCH_MATCH_CONTEXT_RADIUS = 72
-const SEARCH_MESSAGE_INDEX_BUDGET = 12000
 const LIST_INITIAL_RENDER_COUNT = 10
 const LIST_RENDER_BATCH_SIZE = 8
 const LIST_WINDOW_SIZE = 7
@@ -58,70 +58,64 @@ const RENAME_SCROLL_RETRY_DELAY_MS = 144
 const RELATIVE_TIME_REFRESH_MS = 60 * 1000
 const RELATIVE_TIME_SCROLL_RELEASE_DELAY_MS = 160
 const LIST_INTERACTION_FAILSAFE_MS = 1200
-const LIST_TAP_AFTER_USER_SCROLL_GUARD_MS = 96
-const LIST_TAP_AFTER_PROGRAMMATIC_SCROLL_GUARD_MS = 112
 const LIST_TOUCH_PAGER_GESTURE_RELEASE_DELAY_MS = 112
 const PROGRAMMATIC_LIST_SCROLL_GUARD_MS = 512
-const LIST_BLOCKED_FEEDBACK_THROTTLE_MS = 1600
 const ICON_ACTION_HIT_SLOP = { top: 10, right: 10, bottom: 10, left: 10 }
-
-type ConversationSearchFieldKey = 'title' | 'provider' | 'model' | 'systemPrompt' | 'message'
-
-const SEARCH_FIELD_MATCH_WEIGHT: Record<ConversationSearchFieldKey, number> = {
-  title: 520,
-  model: 320,
-  provider: 280,
-  message: 180,
-  systemPrompt: 140,
-}
-
-interface ConversationSearchField {
-  key: ConversationSearchFieldKey
-  value: string
-  indexedValue: string
-  normalized: string
-}
-
-interface ConversationSearchIndexItem {
-  conversation: Conversation
-  searchableText: string
-  fields: ConversationSearchField[]
-}
-
-interface ConversationSearchIndexState {
-  index: ConversationSearchIndexItem[]
-  source: Conversation[] | null
-}
-
-interface ConversationSearchResult {
-  conversation: Conversation
-  match: ConversationSearchField
-  score: number
-  recency: number
-  originalIndex: number
-}
-
-interface ConversationSearchMatchPresentation {
-  preview: string
-  fieldLabel: string
-  accessibilitySummary: string
-}
 
 interface VisibleConversationRange {
   start: number
   end: number
-  total: number
+  data: readonly ConversationRowData[]
   searchActive: boolean
+}
+
+const projectedHistoryRows = new WeakMap<Conversation, ConversationRowData>()
+
+function mergeHistoryRows(historyRows: readonly ConversationRowData[], loaded: readonly Conversation[], draftIds: ReadonlySet<string>): ConversationRowData[] {
+  const liveRows = new Map<string, ConversationRowData>()
+  for (const conversation of loaded) {
+    if (draftIds.has(conversation.id)) continue
+    let row = projectedHistoryRows.get(conversation)
+    if (!row) {
+      row = toConversationRowData(conversation)
+      projectedHistoryRows.set(conversation, row)
+    }
+    liveRows.set(row.id, row)
+  }
+
+  const pagedIds = new Set(historyRows.map(row => row.id))
+  const unpaged = [...liveRows.values()].filter(row => !pagedIds.has(row.id))
+    .sort((left, right) => right.updatedAt - left.updatedAt)
+  const combined: ConversationRowData[] = []
+  let next = 0
+  // Anchor insertions to saved timestamps so a live update cannot move another row.
+  for (const row of historyRows) {
+    if (draftIds.has(row.id)) continue
+    while (next < unpaged.length && unpaged[next].updatedAt > row.updatedAt) combined.push(unpaged[next++])
+    combined.push(liveRows.get(row.id) ?? row)
+  }
+  combined.push(...unpaged.slice(next))
+  return combined
+}
+
+function HistorySearchWebCell({ children, onFocusCapture, onLayout, style }: ComponentProps<NonNullable<FlatListProps<ConversationRowData>['CellRendererComponent']>>) {
+  // RN Web's View forwards bubbling focus, so the list can keep the focused cell mounted.
+  return (
+    <View onFocus={(event) => onFocusCapture?.(event.nativeEvent as unknown as FocusEvent)} onLayout={onLayout} style={style}>
+      {children}
+    </View>
+  )
 }
 
 export function ConversationsScreenContent(props: ConversationsScreenContentProps) {
   return <PageFeedbackBoundary><ConversationsScreenBody {...props} /></PageFeedbackBoundary>
 }
 
-function ConversationsScreenBody({ active = true, shellNavigation = false, onHome }: ConversationsScreenContentProps) {
+function ConversationsScreenBody({ active = true, shellNavigation = false, onHome, onResumeConversation }: ConversationsScreenContentProps) {
   const scrollIndicatorStyle = useAppScrollIndicatorStyle()
+  const appNavigation = useAppNavigation()
   const { colors, canonicalThemeId } = useAppTheme()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const dialog = useIsleDialog()
   const pagerGestureLock = useMainPagerGestureLock()
   const setPagerGestureLocked = pagerGestureLock?.setLocked
@@ -156,19 +150,23 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     dangerBorder: colors.ui.tone.danger.border,
   }), [colors])
   const storedConversations = useChatStore((state) => state.conversations)
+  const historyRows = useChatStore((state) => state.historyRows)
   const loadMoreConversations = useChatStore((state) => state.loadMore)
-  const loadAllConversations = useChatStore((state) => state.loadAll)
+  const chatLoading = useChatStore((state) => state.isLoading)
+  const hasLoadedHistoryPage = useChatStore((state) => state.hasLoadedHistoryPage)
   const historyHasMore = useChatStore((state) => state.historyHasMore)
   const historyLoadingMore = useChatStore((state) => state.historyLoadingMore)
+  const historyPageFailed = useChatStore((state) => state.historyPageFailed)
   const draftConversationIds = useChatStore((state) => state.draftConversationIds)
   const conversations = useMemo(
-    () => storedConversations.filter((conversation) => !draftConversationIds.has(conversation.id)),
-    [draftConversationIds, storedConversations]
+    () => mergeHistoryRows(historyRows, storedConversations, draftConversationIds),
+    [draftConversationIds, historyRows, storedConversations]
   )
   const currentId = useChatStore((state) => state.currentId)
   const select = useChatStore((state) => state.select)
   const providers = useSettingsStore((state) => state.providers)
-  const listRef = useRef<FlashListRef<Conversation>>(null)
+  const listRef = useRef<FlashListRef<ConversationRowData>>(null)
+  const webSearchListRef = useRef<AppFlatList<ConversationRowData>>(null)
   const searchInputRef = useRef<TextInput>(null)
   const scrollTopActionVisible = useRef(false)
   const scrollTopActionLockTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -184,7 +182,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const lastNonSearchScrollOffsetRef = useRef(0)
   const searchReturnScrollOffsetRef = useRef<number | null>(null)
   const searchWasActiveRef = useRef(false)
-  const pendingSearchSubmitRef = useRef<{ normalized: string; label: string } | null>(null)
+  const pendingSearchSubmitRef = useRef<{ normalized: string; label: string; revision: number; language: string } | null>(null)
   const renameFocusFrame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null)
   const listInteractionReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const listInteractionFailsafeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -192,15 +190,10 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const listInteractionActiveRef = useRef(false)
   const pagerGestureLockedByHistoryRef = useRef(false)
   const persistentPagerGestureLockRef = useRef(false)
-  const historyWasActiveRef = useRef(false)
-  const currentConversationRevealPendingRef = useRef(false)
   const viewableConversationIdsRef = useRef<Set<string> | null>(null)
   const conversationRowHeightsRef = useRef(new Map<string, number>())
   const conversationRowHeightVersionRef = useRef(0)
   const conversationListOffsetCacheRef = useRef(new Map<string, number[]>())
-  const listInteractionGuardUntilRef = useRef(0)
-  const listInteractionReleaseGuardMsRef = useRef(LIST_TAP_AFTER_USER_SCROLL_GUARD_MS)
-  const lastBlockedFeedbackAtRef = useRef(0)
   const pendingRelativeTimeRefreshRef = useRef(false)
   const [query, setQuery] = useState('')
   const [showScrollTopAction, setShowScrollTopAction] = useState(false)
@@ -215,6 +208,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const hasRawSearchInput = query.length > 0
   const hasSearchInput = trimmedQuery.length > 0
   const searchActive = hasSearchInput
+  const useOrderedWebResults = Platform.OS === 'web' && searchActive
+  const historyTitle = t('appNavigation.destinations.history')
   const newConversationLabel = t('chat.newConversation')
   const reserveScrollTopActionSpace = !hasSearchInput && (showScrollTopAction || lastNonSearchScrollOffsetRef.current > SCROLL_TOP_ACTION_OFFSET)
   const reserveCurrentConversationActionSpace = !hasSearchInput && showCurrentConversationAction
@@ -224,7 +219,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     : listSafeBottomPadding
   const listBottomPadding = Math.max(listSafeBottomPadding, floatingHistoryActionBottomPadding)
   const listMaintainVisibleContentPosition = useMemo(
-    () => searchActive ? undefined : { minIndexForVisible: 0, autoscrollToTopThreshold: SCROLL_TOP_ACTION_OFFSET },
+    () => searchActive ? { disabled: true } : { minIndexForVisible: 0, autoscrollToTopThreshold: SCROLL_TOP_ACTION_OFFSET },
     [searchActive]
   )
   const listViewabilityConfig = useMemo(
@@ -236,64 +231,35 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     () => searchActive ? normalizeSearchText(deferredQuery) : '',
     [deferredQuery, searchActive]
   )
-  const deferredSearchReady = deferredNormalizedQuery.length > 0
-  const searchPending = searchActive && (
-    deferredNormalizedQuery !== normalizedQuery
-    || historyHasMore
-    || historyLoadingMore
-  )
-
-  useEffect(() => {
-    if (!active || !searchActive || !historyHasMore || historyLoadingMore) return
-    void loadAllConversations()
-  }, [active, historyHasMore, historyLoadingMore, loadAllConversations, searchActive])
-
   const providerById = useMemo(
     () => new Map(providers.map((provider) => [provider.id, provider] as const)),
     [providers]
   )
-  const modelLabelByConversationId = useMemo(
-    () => new Map(conversations.map((conversation) => [
-      conversation.id,
-      getProviderDisplayModel(conversation.providerId ? providerById.get(conversation.providerId) : undefined, conversation.model),
-    ] as const)),
-    [conversations, providerById]
+  const scanQuery = active && !chatLoading && deferredNormalizedQuery === normalizedQuery ? normalizedQuery : ''
+  const searchLanguage = i18n.resolvedLanguage ?? i18n.language
+  const searchTranslate = useMemo(() => i18n.getFixedT(searchLanguage), [i18n, searchLanguage])
+  const { results: searchResults, pending: scanPending, failed: searchFailed, historyChanged: searchHistoryChanged,
+    unreadable, total: searchTotal, revision: searchRevision,
+    retry: retrySearch, refresh: refreshSearch } = useHistorySearch(scanQuery, providerById, searchTranslate)
+  const searchPending = active && searchActive && (!scanQuery || scanPending)
+  const searchIncomplete = searchFailed || (!searchPending && unreadable > 0)
+  // FlatList only reports changes in visible key membership, even after ranking
+  // changes the visible rows' order. Remeasure when the disabled preview ends.
+  const webSearchResultKey = useCallback((item: ConversationRowData) => (
+    `${searchPending ? 'preview' : 'result'}:${item.id}`
+  ), [searchPending])
+  const refreshSearchAfterRename = useCallback((restoreFocus: boolean) => {
+    if (restoreFocus) searchInputRef.current?.focus()
+    refreshSearch()
+  }, [refreshSearch])
+  const searchConversations = useMemo(
+    () => searchResults.map((result) => result.conversation),
+    [searchResults]
   )
-  const conversationSearchIndexState = useMemo<ConversationSearchIndexState>(
-    () => {
-      if (!active || !deferredSearchReady) return { index: [], source: null }
-      return {
-        index: conversations.map((conversation) => buildConversationSearchIndexItem(conversation, providerById)),
-        source: conversations,
-      }
-    },
-    [active, conversations, deferredSearchReady, providerById]
-  )
-  const conversationSearchIndex = conversationSearchIndexState.index
-  const { filteredConversations, searchMatchByConversationId } = useMemo(() => {
-    const searchMatches = new Map<string, ConversationSearchMatchPresentation>()
-    if (!active || !deferredNormalizedQuery) return { filteredConversations: conversations, searchMatchByConversationId: searchMatches }
-    const searchResults = getRankedConversationSearchResults(conversationSearchIndex, deferredNormalizedQuery)
-    for (const result of searchResults) {
-      const fieldLabel = t(conversationSearchFieldLabelKey(result.match.key))
-      const preview = summarizeConversationSearchMatch(result.match, deferredNormalizedQuery)
-      searchMatches.set(result.conversation.id, {
-        preview,
-        fieldLabel,
-        accessibilitySummary: t('conversation.searchMatchSummary', {
-          field: fieldLabel,
-          value: preview,
-        }),
-      })
-    }
-    return {
-      filteredConversations: searchResults.map((result) => result.conversation),
-      searchMatchByConversationId: searchMatches,
-    }
-  }, [active, conversationSearchIndex, conversations, deferredNormalizedQuery, t])
+  const filteredConversations = active && searchActive ? searchConversations : conversations
   const conversationListExtraData = useMemo(
-    () => ({ currentId, relativeTimeNow, searchActive, searchMatchByConversationId, searchPending, canonicalThemeId }),
-    [canonicalThemeId, currentId, relativeTimeNow, searchActive, searchMatchByConversationId, searchPending]
+    () => ({ currentId, relativeTimeNow, searchActive, searchPending, canonicalThemeId }),
+    [canonicalThemeId, currentId, relativeTimeNow, searchActive, searchPending]
   )
   const currentConversationIndex = useMemo(
     () => currentId ? conversations.findIndex((conversation) => conversation.id === currentId) : -1,
@@ -309,8 +275,8 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     ? t('conversation.currentConversationPosition', { current: currentConversationIndex + 1, total: conversations.length })
     : ''
   const visibleConversationRangeLabel = visibleConversationRange &&
-    !searchPending &&
-    visibleConversationRange.total === filteredConversations.length &&
+    !searchPending && !searchIncomplete &&
+    visibleConversationRange.data === filteredConversations &&
     visibleConversationRange.searchActive === searchActive &&
     filteredConversations.length >= LIST_END_FEEDBACK_MIN_COUNT
     ? t(searchActive ? 'conversation.visibleSearchResultRange' : 'conversation.visibleConversationRange', {
@@ -320,15 +286,17 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     })
     : ''
   const listSummaryLabel = searchActive
-    ? searchPending
-      ? t('conversation.searchPendingForQuery', { query: trimmedQuery })
-      : t('conversation.searchResultCountForQuery', { query: trimmedQuery, count: filteredConversations.length, total: conversations.length })
+    ? searchIncomplete
+      ? ''
+      : searchPending
+        ? t('conversation.searchPendingForQuery', { query: trimmedQuery })
+        : t('conversation.searchResultCountForQuery', { query: trimmedQuery, count: filteredConversations.length, total: searchTotal })
     : conversations.length
       ? currentConversationIndex >= 0
         ? t('conversation.historyCountWithCurrent', { count: conversations.length, current: currentConversationIndex + 1 })
         : t('conversation.historyCount', { count: conversations.length })
       : ''
-  const currentSearchConversationLabel = searchActive && !searchPending && currentId
+  const currentSearchConversationLabel = searchActive && !searchPending && !searchIncomplete && currentId
     ? currentSearchResultIndex >= 0
       ? t('conversation.searchCurrentMatchPosition', { current: currentSearchResultIndex + 1 })
       : t('conversation.searchCurrentNotMatched')
@@ -336,33 +304,15 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const listSummaryDisplayLabel = [listSummaryLabel, visibleConversationRangeLabel, currentSearchConversationLabel].filter(Boolean).join(' · ')
   const listSummaryAccessibilityLabel = [listSummaryLabel, currentSearchConversationLabel].filter(Boolean).join(' · ')
   const showHistoryListSummary = searchActive || searchPending
-  const searchInputAccessibilityValue = searchActive && listSummaryDisplayLabel ? { text: listSummaryDisplayLabel } : undefined
-  const listAccessibilityValue = listSummaryDisplayLabel ? { text: listSummaryDisplayLabel } : undefined
-  const listAccessibilityState = searchPending ? { busy: true } : undefined
-  const listFooterLabel = useMemo(() => {
-    if (searchPending || historyHasMore || historyLoadingMore || filteredConversations.length < LIST_END_FEEDBACK_MIN_COUNT) return ''
-    return searchActive
-      ? t('conversation.searchResultsEnd', { count: filteredConversations.length })
-      : t('conversation.historyEnd', { count: conversations.length })
-  }, [conversations.length, filteredConversations.length, historyHasMore, historyLoadingMore, searchActive, searchPending, t])
-  const listFooter = useMemo(() => {
-    if (!listFooterLabel) return null
-    return (
-      <View style={{ alignItems: 'center', paddingTop: 8, paddingBottom: 2, paddingHorizontal: 16 }}>
-        <Text
-          style={{
-            color: colors.textTertiary,
-            fontSize: 12,
-            lineHeight: 16,
-            fontWeight: '800',
-            textAlign: 'center',
-          }}
-        >
-          {listFooterLabel}
-        </Text>
-      </View>
-    )
-  }, [colors.textTertiary, listFooterLabel])
+  const listDescriptionId = useId()
+  const webListDescription = active && Platform.OS === 'web' ? listSummaryDisplayLabel : ''
+  const listAccessibilityValue = Platform.OS !== 'web' && listSummaryDisplayLabel ? { text: listSummaryDisplayLabel } : undefined
+  const searchInputAccessibilityValue = searchActive ? listAccessibilityValue : undefined
+  const historyBrowsePending = historyLoadingMore || (!hasLoadedHistoryPage && !historyPageFailed)
+  const listPending = searchActive ? searchPending : historyBrowsePending
+  const listAccessibilityState = listPending ? { busy: true } : undefined
+  const listFooter = searchActive && !searchPending && !searchIncomplete && filteredConversations.length >= LIST_END_FEEDBACK_MIN_COUNT
+    ? <View accessible accessibilityLabel={t('conversation.searchResultsEnd', { count: filteredConversations.length })} /> : null
   const conversationOffsetCacheKey = useMemo(
     () => `${canonicalThemeId}:${conversations.map((conversation) => conversation.id).join('|')}`,
     [canonicalThemeId, conversations]
@@ -412,7 +362,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     return fallbackHeight
   }, [conversationRowHeightCacheKey, searchActive])
 
-  const estimateConversationListOffset = useCallback((items: Conversation[], index: number, averageItemLength = CONVERSATION_ROW_ESTIMATED_HEIGHT, cacheSignature = conversationOffsetCacheKey, searchMode = searchActive) => {
+  const estimateConversationListOffset = useCallback((items: readonly ConversationRowData[], index: number, averageItemLength = CONVERSATION_ROW_ESTIMATED_HEIGHT, cacheSignature = conversationOffsetCacheKey, searchMode = searchActive) => {
     const fallbackHeight = Number.isFinite(averageItemLength) && averageItemLength > 0
       ? averageItemLength
       : CONVERSATION_ROW_ESTIMATED_HEIGHT
@@ -434,7 +384,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     return Math.max(0, Math.floor(measuredOffset + (boundedIndex - items.length) * fallbackHeight))
   }, [conversationOffsetCacheKey, getMeasuredConversationRowHeight, searchActive])
 
-  const getConversationListItemLayout = useCallback((_data: ArrayLike<Conversation> | null | undefined, index: number) => {
+  const getConversationListItemLayout = useCallback((_data: ArrayLike<ConversationRowData> | null | undefined, index: number) => {
     const boundedIndex = Math.max(0, Math.floor(index))
     const conversation = filteredConversations[boundedIndex]
     const length = conversation
@@ -566,11 +516,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     }, LIST_TOUCH_PAGER_GESTURE_RELEASE_DELAY_MS)
   }, [clearListTouchPagerGestureReleaseTimer, releasePagerGestureForHistory])
 
-  const requestCurrentConversationReveal = useCallback(() => {
-    currentConversationRevealPendingRef.current = true
-    viewableConversationIdsRef.current = null
-  }, [])
-
   const resetSearchAfterConversationOpen = useCallback(() => {
     clearSearchResetFrame()
     searchResetKeyRef.current = ''
@@ -601,9 +546,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }, [applyRelativeTimeRefresh])
 
   const releaseListInteraction = useCallback(() => {
-    const releaseGuardMs = Math.max(0, listInteractionReleaseGuardMsRef.current)
-    listInteractionGuardUntilRef.current = releaseGuardMs > 0 ? Date.now() + releaseGuardMs : 0
-    listInteractionReleaseGuardMsRef.current = LIST_TAP_AFTER_USER_SCROLL_GUARD_MS
     clearListInteractionReleaseTimer()
     clearListInteractionFailsafeTimer()
     listInteractionActiveRef.current = false
@@ -612,8 +554,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }, [clearListInteractionFailsafeTimer, clearListInteractionReleaseTimer, flushPendingRelativeTimeRefresh, releasePagerGestureForHistory])
 
   const beginListInteraction = useCallback(() => {
-    listInteractionGuardUntilRef.current = 0
-    listInteractionReleaseGuardMsRef.current = LIST_TAP_AFTER_USER_SCROLL_GUARD_MS
     clearListInteractionReleaseTimer()
     clearListInteractionFailsafeTimer()
     listInteractionActiveRef.current = true
@@ -633,8 +573,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }, [clearListInteractionReleaseTimer, releaseListInteraction])
 
   const guardProgrammaticListScroll = useCallback(() => {
-    listInteractionGuardUntilRef.current = 0
-    listInteractionReleaseGuardMsRef.current = LIST_TAP_AFTER_PROGRAMMATIC_SCROLL_GUARD_MS
     clearListInteractionReleaseTimer()
     clearListInteractionFailsafeTimer()
     listInteractionActiveRef.current = true
@@ -647,7 +585,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
 
   useEffect(() => {
     return () => {
-      listInteractionGuardUntilRef.current = 0
       clearScrollToIndexRetry()
       clearActiveConversationScrollFrame()
       clearCurrentConversationVisibilityFrame()
@@ -703,7 +640,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     if (conversationId) {
       router.push({
         pathname: '/chat/[id]',
-        params: { id: conversationId, returnTo: 'history' },
+        params: { id: encodeConversationRouteParam(conversationId), returnTo: 'history' },
       })
       return
     }
@@ -723,13 +660,13 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }, [hasRawSearchInput, navigateToChat, resetSearchAfterConversationOpen, select])
 
   const openConversation = useCallback((id: string) => {
+    pendingSearchSubmitRef.current = null
     Keyboard.dismiss()
     setSearchInputFocused(false)
-    select(id)
-    if (hasRawSearchInput) requestCurrentConversationReveal()
-    if (hasRawSearchInput) resetSearchAfterConversationOpen()
+    // An unloaded row is selected by the focused detail route after its addressed read succeeds.
+    if (useChatStore.getState().conversations.some(conversation => conversation.id === id)) select(id)
     navigateToChat(id)
-  }, [hasRawSearchInput, navigateToChat, requestCurrentConversationReveal, resetSearchAfterConversationOpen, select])
+  }, [navigateToChat, select])
 
   const keepRenameInputVisible = useCallback((index: number) => {
     clearRenameFocusFrame()
@@ -788,7 +725,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
       !searchActive &&
       !searchPending &&
       !listInteractionActiveRef.current &&
-      Date.now() >= listInteractionGuardUntilRef.current &&
       currentConversationIndex >= 0 &&
       !isConversationIndexLikelyVisible(currentConversationIndex)
     )
@@ -810,10 +746,11 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     clearScrollToIndexRetry()
     if (animated) guardProgrammaticListScroll()
     if (!searchActive) lastNonSearchScrollOffsetRef.current = targetOffset
-    listRef.current?.scrollToOffset({ offset: targetOffset, animated })
+    const scrollList = useOrderedWebResults ? webSearchListRef.current : listRef.current
+    scrollList?.scrollToOffset({ offset: targetOffset, animated })
     setScrollTopActionVisibility(targetOffset > SCROLL_TOP_ACTION_OFFSET)
     syncCurrentConversationActionVisibility()
-  }, [clearRenameFocusFrame, clearScrollToIndexRetry, guardProgrammaticListScroll, searchActive, setScrollTopActionVisibility, syncCurrentConversationActionVisibility])
+  }, [clearRenameFocusFrame, clearScrollToIndexRetry, guardProgrammaticListScroll, searchActive, setScrollTopActionVisibility, syncCurrentConversationActionVisibility, useOrderedWebResults])
 
   const scheduleListScrollToOffset = useCallback((offset: number) => {
     clearSearchResetFrame()
@@ -873,27 +810,10 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   }, [captureSearchReturnScrollOffset, scheduleListScrollToOffset, searchActive])
 
   useEffect(() => {
-    const becameActive = active && !historyWasActiveRef.current
-    historyWasActiveRef.current = active
-    if (!active) {
-      clearActiveConversationScrollFrame()
-      return
-    }
-    const revealPending = currentConversationRevealPendingRef.current
-    if (!becameActive && !revealPending) return
-    if (
-      searchActive ||
-      searchPending ||
-      currentConversationIndex < 0 ||
-      listInteractionActiveRef.current ||
-      (!revealPending && (
-        currentConversationIndex < 0 ||
-        isConversationIndexLikelyVisible(currentConversationIndex)
-      ))
-    ) return
-    currentConversationRevealPendingRef.current = false
-    scrollConversationIndexIntoView(currentConversationIndex)
-  }, [active, clearActiveConversationScrollFrame, currentConversationIndex, isConversationIndexLikelyVisible, scrollConversationIndexIntoView, searchActive, searchPending])
+    // Returning resumes the list where the reader left it. Revealing the current
+    // conversation is an explicit action, not a side effect of route focus.
+    if (!active) clearActiveConversationScrollFrame()
+  }, [active, clearActiveConversationScrollFrame])
 
   const handleSearchChange = useCallback((value: string) => {
     clearCurrentConversationVisibilityFrame()
@@ -967,32 +887,62 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     releaseListInteraction()
   }, [releaseListInteraction])
 
-  const handleListViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<Conversation>[] }) => {
-    viewableConversationIdsRef.current = new Set(viewableItems.map((item) => item.item.id))
-    const visibleIndices = viewableItems
-      .map((item) => item.index)
-      .filter((index): index is number => typeof index === 'number' && Number.isFinite(index) && index >= 0)
-    if (visibleIndices.length) {
-      const nextRange = {
-        start: Math.min(...visibleIndices) + 1,
-        end: Math.max(...visibleIndices) + 1,
-        total: filteredConversations.length,
-        searchActive,
-      }
-      setVisibleConversationRange((current) => (
-        current &&
-        current.start === nextRange.start &&
-        current.end === nextRange.end &&
-        current.total === nextRange.total &&
-        current.searchActive === nextRange.searchActive
-          ? current
-          : nextRange
-      ))
-    } else {
+  const handleListViewableItemsChanged = useCallback((viewableItems: ViewToken<ConversationRowData>[], fromWebSearch: boolean, changed?: ViewToken<ConversationRowData>[]) => {
+    if (!active || fromWebSearch !== useOrderedWebResults) return
+
+    function isCurrentPosition({ item, index, key }: ViewToken<ConversationRowData>) {
+      return item != null && index != null && Number.isInteger(index) && index >= 0 && filteredConversations[index] === item &&
+        (!fromWebSearch || key === webSearchResultKey(item))
+    }
+
+    const visibleIds = searchActive ? null : new Set<string>()
+    let first = Infinity
+    let last = -1
+    for (const token of viewableItems) {
+      const { item, index, isViewable } = token
+      if (!isViewable || item == null) continue
+      // Browsing actions care about identity; positional feedback also needs the current index.
+      visibleIds?.add(item.id)
+      if (index == null || !isCurrentPosition(token)) continue
+      first = Math.min(first, index)
+      last = Math.max(last, index)
+    }
+
+    if (visibleIds) {
+      viewableConversationIdsRef.current = visibleIds
+      syncCurrentConversationActionVisibility()
+    }
+    if (last >= 0) {
+      const start = first + 1
+      const end = last + 1
+      setVisibleConversationRange((current) => current?.data === filteredConversations &&
+        current.searchActive === searchActive && current.start === start && current.end === end
+        ? current : { data: filteredConversations, searchActive, start, end })
+    } else if (viewableItems.length === 0 && (!fromWebSearch || changed?.some(isCurrentPosition))) {
+      // An empty Web report from the preview must not clear the measured result range.
       setVisibleConversationRange(null)
     }
-    syncCurrentConversationActionVisibility()
-  }, [filteredConversations.length, searchActive, syncCurrentConversationActionVisibility])
+  }, [active, filteredConversations, searchActive, syncCurrentConversationActionVisibility, useOrderedWebResults, webSearchResultKey])
+
+  const listViewabilityRef = useRef<typeof handleListViewableItemsChanged | null>(null)
+  useLayoutEffect(() => {
+    listViewabilityRef.current = handleListViewableItemsChanged
+    return () => { listViewabilityRef.current = null }
+  }, [handleListViewableItemsChanged])
+  const handleFlashListViewability = useCallback(({ viewableItems }: { viewableItems: ViewToken<ConversationRowData>[] }) => {
+    listViewabilityRef.current?.(viewableItems, false)
+  }, [])
+  const handleWebSearchViewability = useCallback<NonNullable<FlatListProps<ConversationRowData>['onViewableItemsChanged']>>(({ viewableItems, changed }) => {
+    // FlatList keeps its callback and can call it before the screen's layout effect commits the new rows.
+    queueMicrotask(() => listViewabilityRef.current?.(viewableItems, true, changed))
+  }, [])
+
+  useEffect(() => {
+    if (active && !useOrderedWebResults && !searchPending && !searchIncomplete && filteredConversations.length >= LIST_END_FEEDBACK_MIN_COUNT) {
+      // FlashList may otherwise suppress a new report when the visible indices have not moved.
+      listRef.current?.recomputeViewableItems()
+    }
+  }, [active, filteredConversations, searchIncomplete, searchPending, useOrderedWebResults])
 
   const scrollToTop = useCallback(() => {
     if (scrollTopActionLockedRef.current) return
@@ -1005,24 +955,6 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     lockCurrentConversationAction()
     scrollConversationIndexIntoView(currentConversationIndex)
   }, [currentConversationIndex, lockCurrentConversationAction, scrollConversationIndexIntoView])
-
-  const isListInteractionBlocked = useCallback(() => (
-    searchPending ||
-    listInteractionActiveRef.current ||
-    Date.now() < listInteractionGuardUntilRef.current
-  ), [searchPending])
-
-  const showListInteractionBlockedFeedback = useCallback(() => {
-    const now = Date.now()
-    if (now - lastBlockedFeedbackAtRef.current < LIST_BLOCKED_FEEDBACK_THROTTLE_MS) return
-    lastBlockedFeedbackAtRef.current = now
-    dialog.toast({
-      title: t('conversation.interactionPaused'),
-      message: t('conversation.interactionPausedMessage'),
-      tone: 'amber',
-      durationMs: 1600,
-    })
-  }, [dialog, t])
 
   const finishFirstSearchResultOpen = useCallback((feedbackQuery: string) => {
     pendingSearchSubmitRef.current = null
@@ -1044,96 +976,84 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   useEffect(() => {
     const pendingSubmit = pendingSearchSubmitRef.current
     if (!pendingSubmit) return
-    if (!searchActive || pendingSubmit.normalized !== normalizedQuery) {
+    if (!active || !searchActive || searchIncomplete || pendingSubmit.normalized !== normalizedQuery ||
+      pendingSubmit.revision !== searchRevision || pendingSubmit.language !== searchLanguage) {
       pendingSearchSubmitRef.current = null
       return
     }
-    if (searchPending || deferredNormalizedQuery !== normalizedQuery || conversationSearchIndexState.source !== conversations) return
+    if (searchPending) return
     finishFirstSearchResultOpen(pendingSubmit.label)
-  }, [conversationSearchIndexState.source, conversations, deferredNormalizedQuery, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchPending])
+  }, [active, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchIncomplete, searchLanguage, searchPending, searchRevision])
 
   const openFirstSearchResult = useCallback(() => {
+    if (!active || searchIncomplete) return
     if (!searchActive) {
       clearSearch()
       return
     }
-    pendingSearchSubmitRef.current = { normalized: normalizedQuery, label: trimmedQuery }
-    if (searchPending || deferredNormalizedQuery !== normalizedQuery || conversationSearchIndexState.source !== conversations) return
+    pendingSearchSubmitRef.current = { normalized: normalizedQuery, label: trimmedQuery, revision: searchRevision, language: searchLanguage }
+    if (searchPending) return
     finishFirstSearchResultOpen(trimmedQuery)
-  }, [clearSearch, conversationSearchIndexState.source, conversations, deferredNormalizedQuery, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchPending, trimmedQuery])
+  }, [active, clearSearch, finishFirstSearchResultOpen, normalizedQuery, searchActive, searchIncomplete, searchLanguage, searchPending, searchRevision, trimmedQuery])
 
   const renderConversationRow = useCallback(
-    ({ item, index }: { item: Conversation; index: number }) => {
-      const searchMatch = searchActive ? searchMatchByConversationId.get(item.id) : undefined
+    ({ item, index }: { item: ConversationRowData; index: number }) => {
+      // Format only virtualized rows, and never borrow a match from another row or snapshot.
+      const result = active && searchActive ? searchResults[index] : undefined
+      const searchMatch = result?.conversation === item ? result : undefined
+      const fieldLabel = searchMatch ? t(historySearchFieldLabel(searchMatch.field)) : undefined
       return (
         <ConversationRow
+          key={item.id}
           conversation={item}
           index={index}
           themeId={canonicalThemeId}
           active={item.id === currentId}
-          interactionDisabled={searchPending}
-          isInteractionBlocked={isListInteractionBlocked}
-          onInteractionBlocked={showListInteractionBlockedFeedback}
-          modelLabel={modelLabelByConversationId.get(item.id)}
+          interactionDisabled={!active || searchPending}
           onOpen={openConversation}
-          onRenameFocus={keepRenameInputVisible}
+          onRenamed={searchActive ? refreshSearchAfterRename : undefined}
+          // The browser reveals the focused input in the ordered Web list.
+          onRenameFocus={useOrderedWebResults ? undefined : keepRenameInputVisible}
           onLayoutHeight={handleConversationRowLayout}
           searchMatchSummary={searchMatch?.preview}
-          searchMatchFieldLabel={searchMatch?.fieldLabel}
-          searchMatchAccessibilitySummary={searchMatch?.accessibilitySummary}
+          searchMatchFieldLabel={fieldLabel}
+          searchMatchAccessibilitySummary={searchMatch ? t('conversation.searchMatchSummary', { field: fieldLabel, value: searchMatch.preview }) : undefined}
           now={relativeTimeNow}
         />
       )
     },
-    [canonicalThemeId, currentId, handleConversationRowLayout, isListInteractionBlocked, keepRenameInputVisible, modelLabelByConversationId, openConversation, relativeTimeNow, searchActive, searchMatchByConversationId, searchPending, showListInteractionBlockedFeedback]
+    [active, canonicalThemeId, currentId, handleConversationRowLayout, keepRenameInputVisible, openConversation, refreshSearchAfterRename, relativeTimeNow, searchActive, searchPending, searchResults, t, useOrderedWebResults]
   )
 
-  const historyHeader = shellNavigation ? (
-    <View style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ color: colors.textTertiary, fontSize: 13, lineHeight: 18, fontWeight: '600', includeFontPadding: false }}>
-          {conversations.length ? t('conversation.historyCount', { count: conversations.length }) : t('conversation.emptyHistory')}
-        </Text>
-      </View>
-      <DeleteAllConversationsButton compact />
-      <AnimatedNavigationTrigger
-        variant="iconButton"
-         label={newConversationLabel}
-         glyph="new-chat"
-         onNavigate={createConversation}
-         color={colors.ui.control.primaryForeground}
-        style={{
-          width: 44,
-          height: 44,
-          borderRadius: 8,
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: colors.ui.control.primaryBackground,
-          borderWidth: subtleBorderWidth,
-          borderColor: colors.ui.control.primaryBorder,
-        }}
-      />
+  const renderOrderedWebResult = useCallback<NonNullable<FlatListProps<ConversationRowData>['renderItem']>>((info) => (
+    <View role="listitem" {...(!searchPending && !searchIncomplete ? {
+      'aria-posinset': info.index + 1,
+      'aria-setsize': filteredConversations.length,
+    } : {})}>
+      {renderConversationRow(info)}
     </View>
-  ) : (
-    <IsleHeader
-      title={t('conversation.title')}
-      leading={
+  ), [filteredConversations.length, renderConversationRow, searchIncomplete, searchPending])
+
+  const historyHeader = (
+    <WorkspaceHeader compact testID="conversation-history-header"
+      title={historyTitle}
+      leading={appNavigation ? <AppNavigationButton /> : !shellNavigation ? (
         <AnimatedNavigationTrigger
           variant="iconButton"
           label={t('common.backToChat')}
-          size="lg"
           glyph="back"
-          onNavigate={() => navigateToChat()}
+          onNavigate={onResumeConversation ?? (() => navigateToChat())}
           color={colors.text}
         />
-      }
+      ) : undefined}
       trailing={
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <DeleteAllConversationsButton compact />
+        <>
+        <PageFeedbackIndicator compact />
         <AnimatedNavigationTrigger
           variant="iconButton"
            label={newConversationLabel}
            glyph="new-chat"
+           tone="mint"
            onNavigate={createConversation}
            color={colors.ui.control.primaryForeground}
           style={{
@@ -1152,14 +1072,13 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
             elevation: colors.ui.monet ? 1 : 0,
           }}
         />
-        </View>
+        </>
       }
     />
   )
 
   const historySearch = (
     <View style={{ gap: 10 }}>
-      <IsleButton label={t('documents.title')} onPress={() => router.push('/documents')} />
       <IsleSearchField
         inputRef={searchInputRef}
         value={query}
@@ -1174,6 +1093,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
         accessibilityLabel={t('conversation.searchConversations')}
         accessibilityHint={t('conversation.searchConversationsAccessibilityHint')}
         accessibilityState={searchPending ? { busy: true } : undefined}
+        aria-busy={Platform.OS === 'web' && searchPending ? true : undefined}
         accessibilityValue={searchInputAccessibilityValue}
         pending={searchPending}
         pendingAccessibilityLabel={t('conversation.searchPendingForQuery', { query: trimmedQuery })}
@@ -1189,7 +1109,21 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     </View>
   )
 
-  const historySummary = showHistoryListSummary && listSummaryDisplayLabel ? (
+  const listReadFailed = searchActive ? searchFailed : historyPageFailed
+  const listWarning = listReadFailed
+    ? t(searchActive
+      ? searchHistoryChanged ? 'conversation.searchHistoryChanged' : 'conversation.searchHistoryIncomplete'
+      : hasLoadedHistoryPage ? 'conversation.historyPageFailed' : 'conversation.historyInitialReadFailed')
+    : searchIncomplete ? t('conversation.searchRecordsSkipped') : ''
+  const historySummary = listWarning ? (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4, marginTop: 8 }}>
+      <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ flexShrink: 1, color: listReadFailed ? colors.ui.tone.danger.foreground : colors.ui.tone.warning.foreground }}>
+        {listWarning}
+      </Text>
+      {listReadFailed ? <IsleButton compact label={t('common.retry')}
+        onPress={searchActive ? retrySearch : () => { void loadMoreConversations({ retry: true }) }} /> : null}
+    </View>
+  ) : showHistoryListSummary && listSummaryDisplayLabel ? (
     <Text
       accessibilityLabel={listSummaryAccessibilityLabel || undefined}
       accessibilityLiveRegion={searchActive || searchPending ? 'polite' : 'none'}
@@ -1202,88 +1136,90 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
         fontWeight: '500',
       }}
     >
-      {listSummaryDisplayLabel}
+      {searchPending ? t('conversation.searchPending') : t('conversation.matchCount', { count: filteredConversations.length })}
     </Text>
   ) : null
 
+  const listProps = {
+    data: filteredConversations,
+    extraData: conversationListExtraData,
+    accessibilityRole: 'list',
+    accessibilityLabel: historyTitle,
+    accessibilityState: listAccessibilityState,
+    'aria-busy': Platform.OS === 'web' && listPending ? true : undefined,
+    accessibilityValue: listAccessibilityValue,
+    keyExtractor: (item) => item.id,
+    keyboardShouldPersistTaps: 'handled',
+    keyboardDismissMode: 'on-drag',
+    automaticallyAdjustKeyboardInsets: true,
+    onTouchStart: handleListTouchStart,
+    onTouchEnd: handleListTouchEnd,
+    onTouchCancel: handleListTouchEnd,
+    onScroll: handleListScroll,
+    onScrollBeginDrag: handleListScrollBeginDrag,
+    onScrollEndDrag: handleListScrollEndDrag,
+    onMomentumScrollBegin: handleListMomentumScrollBegin,
+    onMomentumScrollEnd: handleListMomentumScrollEnd,
+    viewabilityConfig: listViewabilityConfig,
+    scrollEventThrottle: 16,
+    contentContainerStyle: { paddingHorizontal: listHorizontalPadding, paddingBottom: listBottomPadding },
+    ListEmptyComponent: listReadFailed || searchIncomplete ? null : trimmedQuery
+      ? searchPending
+        ? <HistoryEmptyStateFrame themeId={canonicalThemeId} tokens={historyVisualTokens} kind="search-pending" title={t('common.loading')} />
+        : <HistoryEmptyStateFrame themeId={canonicalThemeId} tokens={historyVisualTokens} kind="search-empty"
+          title={t('conversation.noSearchResults')} actionLabel={t('common.clearSearch')} onAction={clearSearch} />
+      : historyBrowsePending
+        ? <HistoryEmptyStateFrame themeId={canonicalThemeId} tokens={historyVisualTokens} kind="history-pending" title={t('common.loading')} />
+        : <HistoryEmptyStateFrame themeId={canonicalThemeId} tokens={historyVisualTokens} kind="history-empty"
+          title={t('conversation.emptyHistory')} actionLabel={t('chat.newConversation')} onAction={createConversation} />,
+    ListFooterComponent: listFooter,
+    renderItem: renderConversationRow,
+  } satisfies FlatListProps<ConversationRowData>
+
   return (
-    <KeyboardAvoidingView testID="conversation-history-screen" behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+    <KeyboardAvoidingView testID="conversation-history-screen" behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      style={{ flex: 1, width: '100%', maxWidth: WORKSPACE_LIST_MAX_WIDTH, alignSelf: 'center' }}>
       <HistoryHeaderFrame
         themeId={canonicalThemeId}
         tokens={historyVisualTokens}
         compact={compact}
         shellNavigation={shellNavigation}
         conversationCount={conversations.length}
-        sectionLabel={t('conversation.title')}
-        documentPath={t('conversation.title')}
+        sectionLabel={historyTitle}
+        documentPath={historyTitle}
         header={historyHeader}
         search={historySearch}
         summary={historySummary}
       />
       <PageFeedbackRegion style={{ marginHorizontal: 14, marginBottom: 8 }} />
-      <FlashList indicatorStyle={scrollIndicatorStyle}
-        ref={listRef}
-        data={filteredConversations}
-        extraData={conversationListExtraData}
-        accessibilityRole="list"
-        accessibilityLabel={t('conversation.title')}
-        accessibilityState={listAccessibilityState}
-        accessibilityValue={listAccessibilityValue}
-        keyExtractor={(item) => item.id}
-        maintainVisibleContentPosition={listMaintainVisibleContentPosition}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        automaticallyAdjustKeyboardInsets
-        onTouchStart={handleListTouchStart}
-        onTouchEnd={handleListTouchEnd}
-        onTouchCancel={handleListTouchEnd}
-        onScroll={handleListScroll}
-        onScrollBeginDrag={handleListScrollBeginDrag}
-        onScrollEndDrag={handleListScrollEndDrag}
-        onMomentumScrollBegin={handleListMomentumScrollBegin}
-        onMomentumScrollEnd={handleListMomentumScrollEnd}
-        onViewableItemsChanged={handleListViewableItemsChanged}
-        viewabilityConfig={listViewabilityConfig}
-        onEndReached={searchActive ? undefined : () => { void loadMoreConversations() }}
-        onEndReachedThreshold={0.5}
-        scrollEventThrottle={16}
-        drawDistance={LIST_DRAW_DISTANCE}
-        contentContainerStyle={{ paddingHorizontal: listHorizontalPadding, paddingBottom: listBottomPadding }}
-        ListEmptyComponent={
-          trimmedQuery
-            ? searchPending
-              ? (
-                <HistoryEmptyStateFrame
-                  themeId={canonicalThemeId}
-                  tokens={historyVisualTokens}
-                  kind="search-pending"
-                  title={t('conversation.searchPendingForQuery', { query: trimmedQuery })}
-                  description={t('conversation.searchPendingDescription', { query: trimmedQuery })}
-                />
-              )
-              : (
-                <HistoryEmptyStateFrame
-                  themeId={canonicalThemeId}
-                  tokens={historyVisualTokens}
-                  kind="search-empty"
-                  title={t('conversation.noSearchResults')}
-                  description={t('conversation.noSearchResultsDescription', { query: trimmedQuery })}
-                  actionLabel={t('common.clearSearch')}
-                  onAction={clearSearch}
-                />
-              )
-            : (
-              <HistoryEmptyStateFrame
-                themeId={canonicalThemeId}
-                tokens={historyVisualTokens}
-                kind="history-empty"
-                title={t('conversation.emptyHistory')}
-              />
-            )
-        }
-        ListFooterComponent={listFooter}
-        renderItem={renderConversationRow}
-      />
+      {webListDescription ? (
+        <Text nativeID={listDescriptionId} testID="history-list-description" style={{ display: 'none' }}>{webListDescription}</Text>
+      ) : null}
+      <RetainedWebContent active={active && !useOrderedWebResults}>
+        <FlashList {...listProps} ref={listRef} indicatorStyle={scrollIndicatorStyle}
+          aria-describedby={webListDescription ? listDescriptionId : undefined}
+          maintainVisibleContentPosition={listMaintainVisibleContentPosition}
+          onViewableItemsChanged={handleFlashListViewability}
+          onEndReached={active && !searchActive && hasLoadedHistoryPage && historyHasMore && !historyPageFailed ? () => { void loadMoreConversations() } : undefined}
+          onEndReachedThreshold={0.5}
+          drawDistance={LIST_DRAW_DISTANCE}
+        />
+      </RetainedWebContent>
+      {/* Recycled FlashList holders can move visually without moving in Web DOM or Tab order. */}
+      {useOrderedWebResults ? (
+        <RetainedWebContent active={active}>
+          <AppFlatList {...listProps} ref={webSearchListRef}
+            aria-describedby={webListDescription ? listDescriptionId : undefined}
+            keyExtractor={webSearchResultKey}
+            renderItem={renderOrderedWebResult}
+            CellRendererComponent={HistorySearchWebCell}
+            initialNumToRender={LIST_INITIAL_RENDER_COUNT}
+            maxToRenderPerBatch={LIST_RENDER_BATCH_SIZE}
+            windowSize={LIST_WINDOW_SIZE}
+            onViewableItemsChanged={handleWebSearchViewability}
+          />
+        </RetainedWebContent>
+      ) : null}
       {currentConversationActionAvailable ? (
         <View pointerEvents="box-none" style={{ position: 'absolute', right: listHorizontalPadding, bottom: scrollTopActionBottom, zIndex: 20 }}>
           <IslePressable
@@ -1354,182 +1290,4 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
       ) : null}
     </KeyboardAvoidingView>
   )
-}
-
-function buildConversationSearchIndexItem(conversation: Conversation, providerById?: ReadonlyMap<string, AIProvider>): ConversationSearchIndexItem {
-  const provider = conversation.providerId ? providerById?.get(conversation.providerId) : undefined
-  const fields = [
-    buildConversationSearchField('title', conversation.title),
-    buildConversationSearchField('provider', provider?.name),
-    buildConversationSearchField('provider', conversation.providerId ?? undefined),
-    buildConversationSearchField('model', getProviderDisplayModel(provider, conversation.model)),
-    buildConversationSearchField('model', conversation.model ?? undefined),
-    buildConversationSearchField('systemPrompt', conversation.systemPrompt),
-    ...buildConversationSearchMessageFields(conversation),
-  ].filter((field) => field.normalized.length > 0)
-  return {
-    conversation,
-    searchableText: fields.map((field) => field.normalized).join('\n'),
-    fields,
-  }
-}
-
-function getRankedConversationSearchResults(items: ConversationSearchIndexItem[], normalizedQuery: string): ConversationSearchResult[] {
-  if (!normalizedQuery) return []
-  return items.flatMap((item, originalIndex) => {
-    if (!item.searchableText.includes(normalizedQuery)) return []
-    const match = pickBestConversationSearchField(item.fields, normalizedQuery)
-    if (!match) return []
-    return [{
-      conversation: item.conversation,
-      match,
-      score: scoreConversationSearchField(match, normalizedQuery),
-      recency: getConversationSearchRecency(item.conversation),
-      originalIndex,
-    }]
-  }).sort(compareConversationSearchResults)
-}
-
-function pickBestConversationSearchField(fields: ConversationSearchField[], normalizedQuery: string): ConversationSearchField | undefined {
-  let bestMatch: ConversationSearchField | undefined
-  let bestScore = Number.NEGATIVE_INFINITY
-  for (const field of fields) {
-    if (!field.normalized.includes(normalizedQuery)) continue
-    const score = scoreConversationSearchField(field, normalizedQuery)
-    if (score <= bestScore) continue
-    bestMatch = field
-    bestScore = score
-  }
-  return bestMatch
-}
-
-function scoreConversationSearchField(field: ConversationSearchField, normalizedQuery: string): number {
-  const matchIndex = field.normalized.indexOf(normalizedQuery)
-  if (matchIndex < 0) return Number.NEGATIVE_INFINITY
-  const exactBoost = field.normalized === normalizedQuery ? 240 : 0
-  const prefixBoost = field.normalized.startsWith(normalizedQuery) ? 120 : 0
-  const positionBoost = Math.max(0, 90 - Math.min(matchIndex, 90))
-  return SEARCH_FIELD_MATCH_WEIGHT[field.key] + exactBoost + prefixBoost + positionBoost
-}
-
-function compareConversationSearchResults(a: ConversationSearchResult, b: ConversationSearchResult): number {
-  if (a.score !== b.score) return b.score - a.score
-  if (a.recency !== b.recency) return b.recency - a.recency
-  return a.originalIndex - b.originalIndex
-}
-
-function getConversationSearchRecency(conversation: Conversation): number {
-  return conversation.updatedAt || conversation.messages.at(-1)?.timestamp || conversation.createdAt || 0
-}
-
-function buildConversationSearchMessageFields(conversation: Conversation): ConversationSearchField[] {
-  const fields: ConversationSearchField[] = []
-  const seen = new Set<string>()
-  let indexedLength = 0
-
-  const addMessageField = (message: Conversation['messages'][number], force = false) => {
-    if (seen.has(message.id)) return
-    if (!force && indexedLength >= SEARCH_MESSAGE_INDEX_BUDGET) return
-    const field = buildConversationMessageSearchField(message.responseText ?? message.content)
-    if (!field.normalized) {
-      seen.add(message.id)
-      return
-    }
-    fields.push(field)
-    seen.add(message.id)
-    indexedLength += field.indexedValue.length
-  }
-
-  for (const message of conversation.messages.slice(0, SEARCH_FIRST_MESSAGE_LIMIT)) {
-    addMessageField(message, true)
-  }
-  for (const message of conversation.messages.slice(-SEARCH_RECENT_MESSAGE_LIMIT)) {
-    addMessageField(message, true)
-  }
-  for (let index = conversation.messages.length - SEARCH_RECENT_MESSAGE_LIMIT - 1; index >= SEARCH_FIRST_MESSAGE_LIMIT; index -= 1) {
-    if (indexedLength >= SEARCH_MESSAGE_INDEX_BUDGET) break
-    const message = conversation.messages[index]
-    if (message) addMessageField(message)
-  }
-
-  return fields
-}
-
-function buildConversationSearchField(key: ConversationSearchFieldKey, value?: string, indexLimit = SEARCH_FIELD_INDEX_LIMIT): ConversationSearchField {
-  const indexedValue = compactSearchField(value, indexLimit)
-  return {
-    key,
-    value: compactSearchField(value, SEARCH_FIELD_PREVIEW_LIMIT),
-    indexedValue,
-    normalized: normalizeSearchText(indexedValue),
-  }
-}
-
-function buildConversationMessageSearchField(value?: string): ConversationSearchField {
-  const indexedValue = compactMessageSearchField(value, SEARCH_MESSAGE_FIELD_INDEX_LIMIT)
-  return {
-    key: 'message',
-    value: compactMessageSearchField(value, SEARCH_FIELD_PREVIEW_LIMIT),
-    indexedValue,
-    normalized: normalizeSearchText(indexedValue),
-  }
-}
-
-function conversationSearchFieldLabelKey(key: ConversationSearchFieldKey): string {
-  switch (key) {
-    case 'title':
-      return 'conversation.searchMatchTitle'
-    case 'provider':
-      return 'conversation.searchMatchProvider'
-    case 'model':
-      return 'conversation.searchMatchModel'
-    case 'systemPrompt':
-      return 'conversation.searchMatchSystemPrompt'
-    case 'message':
-      return 'conversation.searchMatchMessage'
-  }
-}
-
-function summarizeConversationSearchMatch(field: ConversationSearchField, normalizedQuery: string): string {
-  const query = normalizedQuery.trim()
-  if (!query) return field.value
-  const lowerSource = field.indexedValue.toLowerCase()
-  const matchIndex = lowerSource.indexOf(query)
-  const fallbackMatchIndex = field.normalized.indexOf(query)
-  const contextIndex = matchIndex >= 0 ? matchIndex : fallbackMatchIndex
-  if (contextIndex < 0) return field.value
-  const start = Math.max(0, contextIndex - SEARCH_MATCH_CONTEXT_RADIUS)
-  const end = Math.min(field.indexedValue.length, contextIndex + query.length + SEARCH_MATCH_CONTEXT_RADIUS)
-  const prefix = start > 0 ? '...' : ''
-  const suffix = end < field.indexedValue.length ? '...' : ''
-  return `${prefix}${field.indexedValue.slice(start, end).trim()}${suffix}`
-}
-
-function compactSearchField(value: string | undefined, limit: number): string {
-  return (value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit)
-}
-
-function compactMessageSearchField(value: string | undefined, limit: number): string {
-  const source = value ?? ''
-  const scanLimit = Math.max(limit + ' ... '.length, limit * SEARCH_MESSAGE_FIELD_SCAN_MULTIPLIER)
-  const compact = source.length > scanLimit
-    ? compactLongMessageSearchField(source, limit, scanLimit)
-    : source.replace(/\s+/g, ' ').trim()
-  if (compact.length <= limit) return compact
-  const separator = ' ... '
-  const headLength = Math.max(0, Math.floor(limit * 0.62))
-  const tailLength = Math.max(0, limit - headLength - separator.length)
-  return `${compact.slice(0, headLength).trimEnd()}${separator}${compact.slice(compact.length - tailLength).trimStart()}`
-}
-
-function compactLongMessageSearchField(value: string, limit: number, scanLimit: number): string {
-  const separator = ' ... '
-  const sampleBudget = Math.max(limit + separator.length, scanLimit)
-  const headSampleLength = Math.max(0, Math.floor(sampleBudget * 0.62))
-  const tailSampleLength = Math.max(0, sampleBudget - headSampleLength - separator.length)
-  const head = value.slice(0, headSampleLength).replace(/\s+/g, ' ').trim()
-  const tail = value.slice(value.length - tailSampleLength).replace(/\s+/g, ' ').trim()
-  if (!head) return tail
-  if (!tail) return head
-  return `${head}${separator}${tail}`.trim()
 }

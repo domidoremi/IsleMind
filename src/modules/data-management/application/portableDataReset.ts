@@ -4,7 +4,9 @@ export interface PortableDataResetParticipant<Snapshot> {
 }
 
 export interface PortableDataResetRuntimeDependencies<Snapshot> {
+  runGuarded?(clear: () => Promise<void>): Promise<void>
   prepare(): Promise<Snapshot>
+  beforeClear?(snapshot: Snapshot): Promise<void>
   readonly participants: readonly PortableDataResetParticipant<Snapshot>[]
   reportFailure(error: unknown): void | Promise<void>
 }
@@ -25,17 +27,34 @@ export function createPortableDataResetRuntime<Snapshot>(
     throw new TypeError('Portable data reset participants must have unique identities.')
   }
 
-  return Object.freeze({
-    async clearAllData() {
+  let inFlight: Promise<void> | undefined
+
+  async function clear(): Promise<void> {
+    try {
+      const snapshot = await dependencies.prepare()
+      await dependencies.beforeClear?.(snapshot)
+      // Settle every participant before surfacing a failure, including synchronous throws.
+      const failures: unknown[] = []
+      await Promise.all(dependencies.participants.map(async (participant) => {
+        try { await participant.clear(snapshot) }
+        catch (error) { failures.push(error) }
+      }))
+      if (failures.length > 0) throw failures[0]
+    } catch (error) {
       try {
-        const snapshot = await dependencies.prepare()
-        await Promise.all(
-          dependencies.participants.map((participant) => participant.clear(snapshot)),
-        )
-      } catch (error) {
         await dependencies.reportFailure(error)
-        throw new Error('Application data could not be cleared completely.')
+      } catch {
+        // Diagnostics cannot replace the reset failure.
       }
+      throw new Error('Application data could not be cleared completely.')
+    }
+  }
+
+  return Object.freeze({
+    clearAllData() {
+      return inFlight ??= Promise.resolve()
+        .then(() => dependencies.runGuarded ? dependencies.runGuarded(clear) : clear())
+        .finally(() => { inFlight = undefined })
     },
   })
 }

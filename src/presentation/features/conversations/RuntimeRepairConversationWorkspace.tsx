@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next'
 
 import { ChatWorkspace, type RuntimeRepairIntent } from '@/components/chat/ChatWorkspace'
-import type { ProcessTrace } from '@/core'
+import { sanitizeTraceDisplayText, type ProcessTrace } from '@/core'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Conversation, Message } from '@/types/chatContracts'
 
 export interface RuntimeRepairChatParams {
@@ -332,13 +333,13 @@ function summarizeRuntimeRepairFailureMessage(message: Message): string {
 }
 
 function summarizeRuntimeRepairMessageText(message: Message): string {
-  return truncateRuntimeRepairText(message.responseText || message.content, 520)
+  return truncateRuntimeRepairText(readVisibleChatMessageText(message), 520)
 }
 
 function summarizeRuntimeRepairTrace(trace: ProcessTrace): string {
   return truncateRuntimeRepairText([
-    trace.title,
-    trace.content,
+    sanitizeTraceDisplayText(trace.title, 520),
+    sanitizeTraceDisplayText(trace.content, 520),
   ].filter(Boolean).join(': '), 520)
 }
 

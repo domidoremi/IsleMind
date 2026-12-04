@@ -340,3 +340,137 @@ diff --git a/ReactAndroid/src/main/java/com/facebook/react/uimanager/style/Borde
 +    // Native prop removal supplies NaN; unset edges must inherit shorthand widths.
 +    edgeInsets[edge.ordinal] = width?.takeUnless { it.isNaN() }
    }
+diff --git a/ReactAndroid/src/main/java/com/facebook/react/views/textinput/ReactEditText.kt b/ReactAndroid/src/main/java/com/facebook/react/views/textinput/ReactEditText.kt
+--- a/ReactAndroid/src/main/java/com/facebook/react/views/textinput/ReactEditText.kt
++++ b/ReactAndroid/src/main/java/com/facebook/react/views/textinput/ReactEditText.kt
+@@ -121,6 +121,7 @@
+ 
+   private var disableFullscreen: Boolean
+   private var selectionWatcher: SelectionWatcher? = null
++  private var isHandlingConfigurationChange = false
+   private var contentSizeWatcher: ContentSizeWatcher? = null
+   private var scrollWatcher: ScrollWatcher?
+   private var keyListener: InternalKeyListener? = null
+@@ -475,14 +476,14 @@
+     }
+ 
+     super.onSelectionChanged(selStart, selEnd)
+-    if (selectionWatcher != null && hasFocus()) {
++    if (!isHandlingConfigurationChange && selectionWatcher != null && hasFocus()) {
+       selectionWatcher?.onSelectionChanged(selStart, selEnd)
+     }
+   }
+ 
+   override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+     super.onFocusChanged(focused, direction, previouslyFocusedRect)
+-    if (focused && selectionWatcher != null) {
++    if (!isHandlingConfigurationChange && focused && selectionWatcher != null) {
+       selectionWatcher?.onSelectionChanged(selectionStart, selectionEnd)
+     }
+   }
+@@ -913,13 +914,61 @@
+   }
+ 
++  override fun bringPointIntoView(offset: Int): Boolean {
++    val changed = super.bringPointIntoView(offset)
++    val textLayout = layout ?: return changed
++    if (!isMultiline || isLayoutRequested || offset !in 0..textLayout.text.length) return changed
++    val viewport = height - extendedPaddingTop - extendedPaddingBottom
++    val line = textLayout.getLineForOffset(offset)
++    val top = textLayout.getLineTop(line)
++    val bottom = textLayout.getLineTop(line + 1)
++    if (viewport <= 0 || bottom - top > viewport) return changed
++    // TextView reserves cursor slack even in a one-row multiline viewport.
++    // Keep the requested complete row visible when that slack would clip it.
++    // This runs only for a cursor visibility request, leaving manual scroll alone.
++    val visibleScrollY = scrollY.coerceIn(maxOf(0, bottom - viewport), top)
++    if (visibleScrollY == scrollY) return changed
++    scrollTo(scrollX, visibleScrollY)
++    return true
++  }
++
+   public override fun onConfigurationChanged(newConfig: Configuration) {
+-    super.onConfigurationChanged(newConfig)
+-
+-    if (
+-        ReactNativeNewArchitectureFeatureFlags.enableBridgelessArchitecture() &&
+-            ReactNativeFeatureFlags.enableFontScaleChangesUpdatingLayout()
+-    ) {
+-      applyTextAttributes()
++    val editableBefore = text
++    val startBefore = selectionStart
++    val endBefore = selectionEnd
++    val eventCountBefore = nativeEventCount
++    val wasHandlingConfigurationChange = isHandlingConfigurationChange
++    isHandlingConfigurationChange = true
++    try {
++      super.onConfigurationChanged(newConfig)
++
++      if (
++          ReactNativeNewArchitectureFeatureFlags.enableBridgelessArchitecture() &&
++              ReactNativeFeatureFlags.enableFontScaleChangesUpdatingLayout()
++      ) {
++        applyTextAttributes()
++      }
++
++      // TextView rebuilds its layout on configuration changes. Closing its selection
++      // action mode can collapse a range to its end; this is not a user selection.
++      // Keep the same Editable and composing spans, without scheduling a later write.
++      if (
++          editableBefore != null && editableBefore === text &&
++              nativeEventCount == eventCountBefore &&
++              startBefore in 0..editableBefore.length && endBefore in 0..editableBefore.length &&
++              startBefore != endBefore && selectionStart == endBefore && selectionEnd == endBefore
++      ) {
++        setSelection(startBefore, endBefore)
++      }
++    } finally {
++      isHandlingConfigurationChange = wasHandlingConfigurationChange
++      // Do not publish the transient collapsed range to a controlled JS input.
++      // If configuration did make a real change, publish only the final selection.
++      if (
++          !isHandlingConfigurationChange && hasFocus() &&
++              (selectionStart != startBefore || selectionEnd != endBefore)
++      ) {
++        selectionWatcher?.onSelectionChanged(selectionStart, selectionEnd)
++      }
+     }
+   }
+ 
+diff --git a/ReactAndroid/src/main/java/com/facebook/react/ReactRootView.java b/ReactAndroid/src/main/java/com/facebook/react/ReactRootView.java
+--- a/ReactAndroid/src/main/java/com/facebook/react/ReactRootView.java
++++ b/ReactAndroid/src/main/java/com/facebook/react/ReactRootView.java
+@@ -972,7 +972,8 @@
+ 
+           int softInputMode = ((WindowManager.LayoutParams) rootLayoutParams).softInputMode;
+           int screenY =
+-              softInputMode == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
++              (softInputMode & WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
++                      == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                   ? mVisibleViewArea.bottom - height
+                   : mVisibleViewArea.bottom;
+ 
+diff --git a/ReactCommon/react/renderer/components/text/ParagraphShadowNode.cpp b/ReactCommon/react/renderer/components/text/ParagraphShadowNode.cpp
+--- a/ReactCommon/react/renderer/components/text/ParagraphShadowNode.cpp
++++ b/ReactCommon/react/renderer/components/text/ParagraphShadowNode.cpp
+@@ -64,7 +64,19 @@ ParagraphShadowNode::ParagraphShadowNode(
+ bool ParagraphShadowNode::shouldNewRevisionDirtyMeasurement(
+     const ShadowNode& /*sourceShadowNode*/,
+     const ShadowNodeFragment& fragment) const {
+-  return fragment.props != nullptr;
++  if (fragment.props != nullptr) {
++    return true;
++  }
++  // State reconciliation can pair a newer text state with a cached layout
++  // from an older React revision. Refresh the paragraph before that layout
++  // skips its state update during a font-scale round trip.
++  const bool staleFontLayout = fragment.state != nullptr &&
++      !floatEquality(
++          getStateData()
++              .attributedString.getBaseTextAttributes()
++              .fontSizeMultiplier,
++          getLayoutMetrics().fontSizeMultiplier);
++  return staleFontLayout;
+ }
+ 
+ const Content& ParagraphShadowNode::getContent(

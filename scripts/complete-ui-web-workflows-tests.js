@@ -2,8 +2,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { chromium } = require('playwright')
-const { settle } = require('./collect-complete-ui-web-evidence')
+const { measureFirstScreen, seedEvidenceSettings, settle } = require('./collect-complete-ui-web-evidence')
 const worklist = require('./fixtures/worklists/complete-ui-experience-worklist.json')
+const en = require('../src/i18n/resources/en.json')
 const zh = require('../src/i18n/resources/zh-CN.json')
 
 const root = path.resolve(__dirname, '..')
@@ -11,6 +12,67 @@ const args = process.argv.slice(2)
 const option = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback
 const baseUrl = option('--base-url', 'http://localhost:8081').replace(/\/$/, '')
 const output = path.resolve(root, option('--output', 'test-evidence/qa/complete-ui-web-workflows.json'))
+
+async function checkGuideKeyboard(page) {
+  const url = baseUrl + '/settings/system/appearance'
+  const entry = await measureFirstScreen(page, baseUrl, '/settings/system/appearance', { language: 'en' })
+  assert.equal(entry.failure, undefined)
+  const draft = '#123ABC'
+  const accent = page.getByTestId('settings-theme-accent-input')
+  const guide = en.settingsWorkspace
+  const trigger = page.getByRole('button', { name: guide.openManual, exact: true })
+  const close = page.getByRole('button', { name: guide.closeManual, exact: true })
+  const contents = page.getByRole('button', { name: guide.chapterContents, exact: true })
+  const steps = page.getByRole('button', { name: 'Steps', exact: true })
+  const stepsHeading = page.getByTestId('guide-anchor-steps').getByRole('heading', { level: 2, name: 'Steps', exact: true })
+  const focused = locator => locator.evaluate(node => document.activeElement === node)
+  async function tabTo(locator, shortcut = 'Tab') {
+    await locator.waitFor({ state: 'visible' })
+    for (let count = 0; count < 24 && !await focused(locator); count += 1) await page.keyboard.press(shortcut)
+    assert.equal(await focused(locator), true, `${shortcut} reaches ${await locator.getAttribute('aria-label') ?? await locator.innerText()}`)
+  }
+  await accent.fill(draft)
+  await accent.evaluate(node => { globalThis.__uiGuideAccent = node })
+  await tabTo(trigger, 'Shift+Tab')
+  await page.keyboard.press('Enter')
+  await contents.waitFor({ state: 'visible' })
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  await tabTo(contents)
+  await page.keyboard.press('Enter')
+  await tabTo(steps)
+  await stepsHeading.evaluate(node => { globalThis.__uiGuideSteps = node })
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => {
+    const scroll = document.querySelector('[data-testid="guide-scroll"]')
+    const heading = document.querySelector('[data-testid="guide-anchor-steps"] h2')
+    if (!scroll || !heading || !document.querySelector('[data-testid="workspace-reading-progress"]')) return false
+    const viewport = scroll.getBoundingClientRect(), bounds = heading.getBoundingClientRect()
+    return scroll.scrollTop > 0 && bounds.top >= viewport.top - 1 && bounds.bottom <= viewport.bottom + 1
+  })
+  assert.deepEqual(await stepsHeading.evaluate(node => ({
+    sameNode: node === globalThis.__uiGuideSteps, focused: document.activeElement === node, tabIndex: node.tabIndex,
+  })), { sameNode: true, focused: true, tabIndex: -1 })
+  await page.keyboard.press('Tab')
+  assert.equal(await page.getByTestId('guide-frame').evaluate(frame => frame.contains(document.activeElement)), true, 'Tab stays inside the guide')
+
+  async function assertDraftAndFocus() {
+    await close.waitFor({ state: 'hidden' })
+    await page.waitForFunction(label => document.activeElement?.getAttribute('aria-label') === label, guide.openManual)
+    assert.equal(page.url(), url)
+    assert.deepEqual(await accent.evaluate(node => ({
+      sameNode: node === globalThis.__uiGuideAccent,
+      value: node.value,
+      storedAccent: JSON.parse(localStorage.getItem('@islemind/settings')).themeAccent ?? null,
+    })), { sameNode: true, value: draft, storedAccent: null })
+  }
+  await page.evaluate(() => history.back())
+  await assertDraftAndFocus()
+  await page.evaluate(() => history.forward())
+  await tabTo(close)
+  assert.equal(page.url(), url)
+  await page.keyboard.press('Enter')
+  await assertDraftAndFocus()
+}
 
 async function main() {
   if (!/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(baseUrl) || !output.startsWith(root + path.sep)) throw new Error('Use a local server and workspace evidence path')
@@ -22,13 +84,11 @@ async function main() {
   let diagnostic
   let stage = 'appearance preview'
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', reducedMotion: 'reduce' })
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', reducedMotion: 'reduce', serviceWorkers: 'block' })
+    await context.routeWebSocket('**/*', socket => socket.close())
     await context.route('**/*', request => request.request().url().startsWith(baseUrl + '/') || /^(data|blob):/.test(request.request().url()) ? request.continue() : request.abort())
+    await context.addInitScript(seedEvidenceSettings, { family: 'minimal', mode: 'light', language: 'zh-CN' })
     await context.addInitScript(() => {
-      if (!localStorage.getItem('islemind-complete-ui-workflow')) {
-        localStorage.setItem('@islemind/settings', JSON.stringify({ themeId: 'minimal', theme: 'light', language: 'zh-CN', autoCheckApkUpdate: false, backgroundMotion: 'static' }))
-        localStorage.setItem('islemind-complete-ui-workflow', '1')
-      }
       // Clipboard outcomes are controlled in this browser only. Never write the OS clipboard.
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
         writeText: async text => {
@@ -50,8 +110,8 @@ async function main() {
     })
     page = await context.newPage()
     page.on('pageerror', error => errors.push(error.message.slice(0, 250)))
-    await page.goto(baseUrl + '/settings/system/appearance', { waitUntil: 'domcontentloaded' })
-    await settle(page)
+    const entry = await measureFirstScreen(page, baseUrl, '/settings/system/appearance', { language: 'zh-CN' })
+    assert.equal(entry.failure, undefined)
     await page.getByTestId('settings-theme-family-monet').click()
     await page.waitForFunction(() => document.documentElement.dataset.themeId === 'monet' && JSON.parse(localStorage.getItem('@islemind/settings')).themeId === 'monet')
     checks.push('family selection applies and persists without a second button')
@@ -98,7 +158,7 @@ async function main() {
 
     stage = 'usage export denial and retry'
     await page.goto(baseUrl + '/settings/usage', { waitUntil: 'domcontentloaded' })
-    await settle(page)
+    assert.equal(await settle(page), undefined)
     await page.getByRole('button', { name: 'JSON', exact: true }).click()
     await page.waitForFunction(() => typeof globalThis.__uiRejectCopy === 'function')
     assert.equal(await page.getByRole('button', { name: zh.usage.exporting, exact: true }).isDisabled(), true)
@@ -120,7 +180,7 @@ async function main() {
     stage = 'source original launch denial'
     const sourceUrl = baseUrl + '/source?url=' + encodeURIComponent('https://example.invalid/qa-ui-original')
     await page.goto(sourceUrl, { waitUntil: 'domcontentloaded' })
-    await settle(page)
+    assert.equal(await settle(page), undefined)
     await page.evaluate(() => { window.open = () => { throw new Error('QA popup denied') } })
     await page.getByRole('button', { name: zh.source.openOriginal, exact: true }).click()
     await page.waitForFunction(label => document.querySelector('[data-testid="page-action-feedback"]')?.textContent.includes(label), zh.source.cannotOpen)
@@ -130,16 +190,17 @@ async function main() {
 
     stage = 'document save and reload'
     await page.goto(baseUrl + '/documents/edit', { waitUntil: 'domcontentloaded' })
-    await settle(page)
+    assert.equal(await settle(page), undefined)
     const title = 'QA complete UI document'
     const body = 'A browser-owned fixture. No model or external service is contacted.'
     await page.getByTestId('document-title').fill(title)
     await page.getByTestId('document-body').fill(body)
     await page.getByRole('button', { name: zh.common.save, exact: true }).click()
     await page.waitForFunction(label => document.querySelector('[data-testid="document-save-status"]')?.textContent === label, zh.documents.saved)
+    await page.waitForURL(url => url.pathname === '/documents/edit' && Boolean(url.searchParams.get('id')))
     const documentUrl = page.url()
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await settle(page)
+    assert.equal(await settle(page), undefined)
     assert.equal(page.url(), documentUrl)
     assert.equal(await page.getByTestId('document-title').inputValue(), title)
     assert.equal(await page.getByTestId('document-body').inputValue(), body)
@@ -170,7 +231,7 @@ async function main() {
     stage = 'clipboard retry'
     await page.evaluate(() => { globalThis.__uiCopyImmediate = true })
     await page.getByRole('button', { name: zh.documents.copyText, exact: true }).click()
-    await page.waitForFunction(label => document.querySelector('[data-testid="document-copy"]')?.getAttribute('aria-label')?.includes(label), zh.documents.copyNotice)
+    await page.waitForFunction(label => document.querySelector('[data-testid="document-copy-announcement"]')?.textContent === label, zh.common.copied)
     assert.equal(await page.getByTestId('document-copy-feedback').count(), 0)
     assert.equal(await page.evaluate(() => globalThis.__uiCopiedText), draft)
     assert.equal(await page.evaluate(() => globalThis.__uiCopyCalls), 2)
@@ -178,8 +239,23 @@ async function main() {
     assert.equal(await page.getByTestId('document-save-status').innerText(), zh.documents.unsaved)
     assert.equal(await page.getByTestId('app-toast-motion').count(), 0)
     checks.push('copy retry confirms its real outcome without saving the draft or showing a toast')
-    assert.equal(errors.length, 0, JSON.stringify(errors))
     await context.close()
+    for (const { viewport, family, mode, reducedMotion } of [
+      { viewport: { width: 390, height: 844 }, family: 'minimal', mode: 'light', reducedMotion: 'reduce' },
+      { viewport: { width: 844, height: 390 }, family: 'monet', mode: 'dark', reducedMotion: 'no-preference' },
+    ]) {
+      stage = `help keyboard and history ${viewport.width}x${viewport.height}`
+      const guideContext = await browser.newContext({ viewport, colorScheme: mode, reducedMotion, serviceWorkers: 'block' })
+      await guideContext.routeWebSocket('**/*', socket => socket.close())
+      await guideContext.route('**/*', request => request.request().url().startsWith(baseUrl + '/') || /^(data|blob):/.test(request.request().url()) ? request.continue() : request.abort())
+      await guideContext.addInitScript(seedEvidenceSettings, { family, mode, language: 'en' })
+      page = await guideContext.newPage()
+      page.on('pageerror', error => errors.push(error.message.slice(0, 250)))
+      await checkGuideKeyboard(page)
+      checks.push(`${stage}: heading focus survives scroll; Back, Forward and Close preserve the unsaved editor`)
+      await guideContext.close()
+    }
+    assert.equal(errors.length, 0, JSON.stringify(errors))
   } catch (error) {
     failure = error.message.slice(0, 1500)
     if (page) diagnostic = await page.evaluate(() => ({

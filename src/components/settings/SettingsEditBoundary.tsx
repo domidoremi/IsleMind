@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Platform } from 'react-native'
+import { useBrowserLeaveGuard, type StageBrowserApproval } from '@/presentation/app-shell/useBrowserLeaveGuard'
 import { useNavigation } from 'expo-router'
 import { usePreventRemove } from 'expo-router/react-navigation'
 import { useTranslation } from 'react-i18next'
 import { useIsleDialog } from '@/components/ui/isle'
+import { NavigationLeaveBoundary } from '@/presentation/app-shell/AppNavigationContext'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 
 type Editor = { dirty: boolean; busy: boolean; revision: () => object; discard: () => void }
@@ -20,38 +21,9 @@ export function useSettingsLifetime() {
 }
 
 /** Browser history can reset the Expo root without calling a screen's removal guard. */
-export function useSettingsBrowserLeave(blocked: boolean, leave: (action: () => void) => Promise<void>) {
+export function useSettingsBrowserLeave(blocked: boolean, leave: (action: () => void, stageApproval?: StageBrowserApproval) => Promise<void>) {
   useAppUpdateBlocker(blocked, 'settings-edit')
-  const latest = useRef(leave)
-  latest.current = leave
-  useEffect(() => {
-    if (!blocked || Platform.OS !== 'web') return
-    const navigation = window.navigation
-    let approvedKey: string | undefined
-    let confirming = false
-    let active = true
-    const preventUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
-    const preventTraversal = (event: NavigateEvent) => {
-      if (event.navigationType !== 'traverse' || !event.destination.sameDocument || !event.cancelable) return
-      if (approvedKey === event.destination.key) { approvedKey = undefined; return }
-      event.preventDefault()
-      if (confirming) return
-      confirming = true
-      void latest.current(() => {
-        if (!active) return
-        approvedKey = event.destination.key
-        // Replay the exact entry only after approval; do not push dummy history entries.
-        void navigation?.traverseTo(approvedKey).finished?.catch(() => undefined)
-      }).then(() => { confirming = false }, () => { confirming = false })
-    }
-    window.addEventListener('beforeunload', preventUnload)
-    navigation?.addEventListener('navigate', preventTraversal)
-    return () => {
-      active = false
-      window.removeEventListener('beforeunload', preventUnload)
-      navigation?.removeEventListener('navigate', preventTraversal)
-    }
-  }, [blocked])
+  useBrowserLeaveGuard(blocked, leave)
 }
 
 export function SettingsEditBoundary({ children }: { children: ReactNode }) {
@@ -68,23 +40,30 @@ export function SettingsEditBoundary({ children }: { children: ReactNode }) {
     update()
     return () => { editors.current.delete(id); update() }
   }, [])
-  const leave = useCallback(async (action: () => void) => {
+  const leave = useCallback(async (action: () => void, stageApproval?: StageBrowserApproval) => {
     const signal = lifetime.current?.signal
     if (signal?.aborted || confirming.current || [...editors.current.values()].some(item => item.busy)) return
-    const dirty = [...editors.current.values()].filter(item => item.dirty)
-    if (!dirty.length) { action(); return }
     const reviewed = [...editors.current].map(([id, editor]) => ({ id, revision: editor.revision() }))
+    const isCurrent = () => !signal?.aborted && reviewed.length === editors.current.size
+      && reviewed.every(item => editors.current.get(item.id)?.revision() === item.revision)
+      && ![...editors.current.values()].some(item => item.busy)
+    if (![...editors.current.values()].some(item => item.dirty)) { stageApproval?.(isCurrent); action(); return }
     confirming.current = true
     try {
       const discard = await dialog.confirm({ title: t('settingsWorkspace.discardTitle'), message: t('settingsWorkspace.discardMessage'), confirmLabel: t('settingsWorkspace.discard'), cancelLabel: t('settingsWorkspace.keepEditing'), tone: 'danger', signal }).catch(() => false)
-      const current = [...editors.current.values()]
-      const unchanged = reviewed.length === editors.current.size && reviewed.every(item => editors.current.get(item.id)?.revision() === item.revision)
-      if (discard && unchanged && !signal?.aborted && !current.some(item => item.busy)) { current.filter(item => item.dirty).forEach(item => { item.discard(); item.dirty = false }); setBlocked(false); action() }
+      if (discard && isCurrent()) {
+        if (stageApproval) stageApproval(isCurrent)
+        else {
+          for (const item of editors.current.values()) if (item.dirty) { item.discard(); item.dirty = false }
+          setBlocked(false)
+        }
+        action()
+      }
     } finally { confirming.current = false }
   }, [dialog, t])
   usePreventRemove(blocked, ({ data }) => { void leave(() => navigation.dispatch(data.action)) })
   useSettingsBrowserLeave(blocked, leave)
-  return <EditorContext.Provider value={{ register, leave }}>{children}</EditorContext.Provider>
+  return <EditorContext.Provider value={{ register, leave }}><NavigationLeaveBoundary leave={leave}>{children}</NavigationLeaveBoundary></EditorContext.Provider>
 }
 
 /** Supply a stable content/identity snapshot, not a newly allocated object on every render. */

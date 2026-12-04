@@ -1,5 +1,6 @@
+import { buildConversationTerminalUsage, getMessageResponseText, selectConversationRequestMessages } from '@/modules/conversations'
 import type { AssistantRun, PendingModelOperation } from '@/modules/assistant-runtime'
-import { getAssistantRunMessageAttribution, HARNESS_ENGINE_VERSION, isAssistantRunFailureHttpStatus, isAssistantRunFailureProviderErrorCode } from '@/modules/assistant-runtime'
+import { getAssistantRunMessageAttribution, HARNESS_ENGINE_VERSION, hasUnattemptedSummaryRecovery, isAssistantRunFailureHttpStatus, isAssistantRunFailureProviderErrorCode } from '@/modules/assistant-runtime'
 import { classifyHttpStatus } from '@/modules/providers'
 import type { ConversationRunProjection, ConversationRunProjectionEvent } from '@/modules/conversations'
 import type { ContextCitation } from '@/modules/knowledge'
@@ -25,11 +26,6 @@ export function createPlainChatProjection(
   isCurrent?: () => boolean,
 ): ConversationRunProjection {
   const paused = getMessage(input.conversation.id, input.assistantMessageId)?.responseLifecycle?.stage === 'paused'
-  if (!paused && (!isCurrent || isCurrent())) useChatStore.getState().transitionMessageLifecycle(
-      input.conversation.id,
-      input.assistantMessageId,
-      'waiting',
-    )
   const state: ProjectionState = {
     conversationId: input.conversation.id,
     messageId: input.assistantMessageId,
@@ -184,15 +180,23 @@ export async function finishPlainChatProjectionFailure(
   const current = getMessage(input.conversation.id, input.assistantMessageId)
   if (!current || current.status === 'cancelled') return
   const completedAt = Date.now()
+  const outputText = getMessageResponseText(current)
+  const conversation = useChatStore.getState().conversations.find(item => item.id === input.conversation.id)
   useChatStreamingStore.getState().clearStreaming(input.conversation.id, input.assistantMessageId)
   useChatStore.getState().updateMessage(input.conversation.id, input.assistantMessageId, {
     status: 'error',
-    content: current.content || st('chatRunner.error.sendFailed'),
-    responseText: current.responseText ?? (current.content || st('chatRunner.error.sendFailed')),
+    content: outputText || st('chatRunner.error.sendFailed'),
+    responseText: outputText || st('chatRunner.error.sendFailed'),
+    errorHasPartialResponse: Boolean(outputText),
     errorCode: 'unknown',
     errorProviderId: input.provider.id,
     completedAt,
     durationMs: current.startedAt ? completedAt - current.startedAt : current.durationMs,
+    ...buildConversationTerminalUsage({
+      outputText, providerUsage: current.usage,
+      estimateUsage: () => buildEstimatedUsage(conversation ? selectConversationRequestMessages(conversation, current.id) : [], outputText),
+      estimateTextTokens,
+    }),
   })
   useChatStore.getState().setError(message)
 }
@@ -242,9 +246,11 @@ async function projectPausedProjection(state: ProjectionState, run: AssistantRun
   const reason = run.lifecycleCheckpoint?.waitingReason
   const checkpoint = run.lifecycleCheckpoint
   const resumable = !run.parentRunId && !run.pendingModelOperation && run.engineVersion === HARNESS_ENGINE_VERSION
-    && checkpoint?.recovery === 'resumable' && checkpoint.phase !== 'operation'
-    && checkpoint.phase !== 'confirmation' && checkpoint.phase !== 'complete'
     && Number.isSafeInteger(run.journalSequence) && run.journalSequence > 0
+    && checkpoint && (checkpoint.summaryRecovery
+      ? run.responseMessageId === state.messageId && hasUnattemptedSummaryRecovery(run)
+      : checkpoint.recovery === 'resumable' && checkpoint.phase !== 'operation'
+        && checkpoint.phase !== 'confirmation' && checkpoint.phase !== 'complete')
   // The compact message remains unfinished; pause is not success, failure, or
   // cancellation and must never admit a destructive action or an implicit retry.
   useChatStore.getState().transitionMessageLifecycle(state.conversationId, state.messageId, 'paused', {
@@ -308,9 +314,14 @@ function projectStreamEvent(state: ProjectionState, event: ConversationRunProjec
         ...(cacheReadInputTokens === undefined ? {} : { cacheReadInputTokens }),
         ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
         ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
-        totalTokens: totalTokens ?? (inputTokens ?? 0) + (outputTokens ?? 0),
+        ...(totalTokens !== undefined ? { totalTokens }
+          : inputTokens !== undefined && outputTokens !== undefined ? { totalTokens: inputTokens + outputTokens } : {}),
         source: 'provider',
       }
+      // Keep reported fields available to Stop and restart recovery.
+      useChatStore.getState().updateMessage(state.conversationId, state.messageId, {
+        usage: state.usage, usageAccounting: 'provider-attempts', estimatedTokens: false,
+      })
     }
   }
 }
@@ -359,13 +370,16 @@ async function finalizeProjection(state: ProjectionState, run: AssistantRun, rec
   removePendingModelOperationTrace(state)
   const conversation = useChatStore.getState().conversations.find((item) => item.id === state.conversationId)
   const completedAt = run.completedAt ?? Date.now()
-  const outputText = run.result?.outputText ?? run.checkpoint?.outputText ?? current?.responseText ?? current?.content ?? ''
+  const outputText = run.result?.outputText ?? run.checkpoint?.outputText ?? getMessageResponseText(current)
   const attribution = getAssistantRunMessageAttribution(run)
-  const inputMessages = conversation?.messages.filter((message) => message.id !== state.messageId && message.status !== 'error') ?? []
-  const estimatedUsage = buildEstimatedUsage(inputMessages, outputText)
+  const inputMessages = conversation ? selectConversationRequestMessages(conversation, state.messageId).filter(message => message.status !== 'error') : []
+  const usagePatch = buildConversationTerminalUsage({
+    outputText, providerUsage: state.usage ?? current.usage,
+    estimateUsage: () => buildEstimatedUsage(inputMessages, outputText), estimateTextTokens,
+  })
 
   if (run.status === 'succeeded') {
-    const usage = state.usage ?? estimatedUsage
+    const usage = usagePatch.usage
     useChatStore.getState().updateMessage(state.conversationId, state.messageId, {
       status: 'done',
       ...attribution,
@@ -374,12 +388,10 @@ async function finalizeProjection(state: ProjectionState, run: AssistantRun, rec
       ...(state.citations.length ? { citations: state.citations } : {}),
       completedAt,
       durationMs: current?.startedAt ? completedAt - current.startedAt : current?.durationMs,
-      usage,
-      estimatedTokens: usage.source === 'estimated',
-      tokenCount: usage.outputTokens ?? estimateTextTokens(outputText),
+      ...usagePatch,
     })
     finishConversationTaskActivityForMessage(state.conversationId, state.messageId, 'done', {
-      metadata: { providerId: run.providerId, model: run.model, outputTokens: usage.outputTokens, totalTokens: usage.totalTokens },
+      metadata: { providerId: run.providerId, model: run.model, outputTokens: usage?.outputTokens, totalTokens: usage?.totalTokens },
     })
     if (recovering) await useChatStore.getState().flushStreamingMessage(state.conversationId, state.messageId)
     return
@@ -393,9 +405,7 @@ async function finalizeProjection(state: ProjectionState, run: AssistantRun, rec
       responseText: outputText,
       completedAt,
       durationMs: current?.startedAt ? completedAt - current.startedAt : current?.durationMs,
-      usage: estimatedUsage,
-      estimatedTokens: true,
-      tokenCount: estimatedUsage.outputTokens ?? estimateTextTokens(outputText),
+      ...usagePatch,
     })
     finishConversationTaskActivityForMessage(state.conversationId, state.messageId, 'cancelled', {
       metadata: { reason: 'assistant_run_cancelled' },
@@ -423,9 +433,7 @@ async function finalizeProjection(state: ProjectionState, run: AssistantRun, rec
     errorProviderId: run.providerId,
     completedAt,
     durationMs: current?.startedAt ? completedAt - current.startedAt : current?.durationMs,
-    usage: estimatedUsage,
-    estimatedTokens: true,
-    tokenCount: estimatedUsage.outputTokens ?? estimateTextTokens(failureText),
+    ...usagePatch,
   })
   finishConversationTaskActivityForMessage(state.conversationId, state.messageId, 'failed', {
     error: errorMessage,

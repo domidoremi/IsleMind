@@ -2,24 +2,26 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import type { TFunction } from 'i18next'
 
 import type { useIsleDialog } from '@/components/ui/isle'
+import { describeUserFacingError } from '@/core'
 import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/tasks'
 import { sendConversationMessage as sendMessage } from '@/presentation/features/conversations/conversationMessageCommand'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
-import { normalizeModelRoutingPlan, sameModelRoute, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { resolveChatMultimodalPolicy, type ChatMultimodalPolicy } from '@/presentation/features/chat/chatMultimodalPolicy'
 import { getProviderModelDisplayCandidates, hasProviderModelAccessRules, resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
 import { resolveEffectiveProviderCapabilityManifest as resolveProviderCapabilityManifest } from '@/bootstrap/providerModelExecutionProfile'
 import { getConversationReasoningEffortOptions } from '@/bootstrap/providerConversationGeneration'
+import { resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
 
 import type { ComposerPanel } from './FloatingComposer'
 import { resolveChatModelDisplayName } from './chatIdentityPresentation'
 import {
   DEFAULT_SETUP_REASONING_EFFORT,
 } from './chatWorkspaceConstants'
-import { resolveBlockedComposerDraftRecovery } from './composerDraftState'
+import { resolveBlockedComposerDraftRecovery, type ComposerSendResult } from './composerDraftState'
 import {
   MODEL_QUICK_OPTION_PROVIDER_LIMIT as CHAT_MODEL_QUICK_OPTION_PROVIDER_LIMIT,
   buildExplicitGenerationParameterOverridePatch,
@@ -70,10 +72,10 @@ export interface ChatSetupWorkspaceState {
   setupSystemPrompt: string
   setSetupReasoningEffort: Dispatch<SetStateAction<Conversation['reasoningEffort']>>
   setSetupSystemPrompt: Dispatch<SetStateAction<string>>
-  submitSetup: (content: string, attachments: Attachment[]) => Promise<void>
+  submitSetup: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult>
   supportsSetupReasoningQuick: boolean
   switchSetupModel: (nextModel: string) => boolean
-  switchSetupProviderModel: (nextProvider: AIProvider, nextModel: string, routingPlan?: ModelRoutingPlan) => boolean
+  switchSetupProviderModel: (nextProvider: AIProvider, nextModel: string, routingPlan?: ModelRoutingPlan, intent?: 'routing-preference') => boolean
 }
 
 export function useChatSetupWorkspaceState({
@@ -118,17 +120,26 @@ export function useChatSetupWorkspaceState({
     ? settings.lastPreferredModel.model : undefined
   const defaultHomeProvider = useMemo(() => pickReadyProviderForNewConversation(providers, settings.defaultProvider, modelAccessSettings, modelAccessHasRules), [modelAccessHasRules, modelAccessSettings, providers, settings.defaultProvider])
   const setupSelectedProvider = setupSelectedProviderId ? quickModelProviders.find((item) => item.id === setupSelectedProviderId) : undefined
-  const homeProvider = (setupSelectionExplicit ? setupSelectedProvider : undefined) ?? (rememberedModel ? rememberedProvider : undefined) ?? defaultHomeProvider ?? quickModelProviders[0]
+  const groupPlan = setupRoutingPlan?.mode === 'group' ? setupRoutingPlan : undefined
+  const groupPreferenceId = groupPlan ? setupSelectedProviderId : null
+  const groupPreferenceModel = groupPlan ? setupSelectedModel : null
+  const homeProvider = groupPlan ? providers.find(item => item.id === groupPreferenceId)
+    : (setupSelectionExplicit ? setupSelectedProvider : undefined) ?? (rememberedModel ? rememberedProvider : undefined) ?? defaultHomeProvider ?? quickModelProviders[0]
   const homeProviderModels = useMemo(() => homeProvider ? getPolicyAllowedProviderModels(homeProvider, modelAccessSettings, { limit: CHAT_MODEL_QUICK_OPTION_PROVIDER_LIMIT }) : [], [homeProvider, modelAccessSettings])
   const preferredSetupModel = homeProvider?.id === rememberedProvider?.id && rememberedModel
     ? rememberedModel : homeProvider ? getPolicyPreferredProviderModel(homeProvider, modelAccessSettings) ?? homeProviderModels[0] : undefined
-  const setupModel = setupSelectionExplicit && homeProvider && setupSelectedModel
+  const setupModel = groupPreferenceModel ?? (setupSelectionExplicit && homeProvider && setupSelectedModel
     && resolveProviderModelAliasAccess({ provider: homeProvider, model: setupSelectedModel, settings: modelAccessSettings }).allowed
     ? setupSelectedModel!
-    : preferredSetupModel ?? 'setup-model'
+    : preferredSetupModel ?? 'setup-model')
   const setupTemperature = settings.defaultTemperature
   const setupMaxTokens = settings.defaultMaxTokens
-  const setupConversation = useMemo<Conversation>(() => ({ ...createSetupConversationShell(homeProvider ?? null, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides), routingPlan: setupRoutingPlan, providerModelMode: setupSelectionExplicit ? 'manual' : 'inherited' }), [homeProvider, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides, setupSelectionExplicit, setupRoutingPlan])
+  const setupConversation = useMemo<Conversation>(() => ({
+    ...createSetupConversationShell(homeProvider ?? null, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides),
+    ...(groupPreferenceId && groupPreferenceModel ? { providerId: groupPreferenceId, model: groupPreferenceModel } : {}),
+    routingPlan: setupRoutingPlan, providerModelMode: setupSelectionExplicit ? 'manual' : 'inherited',
+  }), [homeProvider, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides,
+    setupSelectionExplicit, setupRoutingPlan, groupPreferenceId, groupPreferenceModel])
   const supportsSetupReasoningQuick = getConversationReasoningEffortOptions(homeProvider, setupModel).length > 0
   const setupMultimodalPolicy = useMemo(
     () => resolveChatMultimodalPolicy({
@@ -148,7 +159,8 @@ export function useChatSetupWorkspaceState({
   }, [conversation])
 
   useEffect(() => {
-    if (!active) return
+    // A different runnable group member must not replace the selection used for consent.
+    if (!active || groupPlan) return
     if (!homeProvider) {
       setSetupSelectedProviderId(null)
       setSetupSelectedModel(null)
@@ -159,7 +171,7 @@ export function useChatSetupWorkspaceState({
     }
     if (setupSelectedModel && providerHasSpecificPolicyModel(homeProvider, setupSelectedModel, modelAccessSettings)) return
     setSetupSelectedModel(getPolicyPreferredProviderModel(homeProvider, modelAccessSettings) ?? homeProviderModels[0] ?? null)
-  }, [active, homeProvider, homeProviderModels.join('|'), modelAccessSettings, quickModelProviders, setupSelectedModel, setupSelectedProviderId])
+  }, [active, groupPlan, homeProvider, homeProviderModels.join('|'), modelAccessSettings, quickModelProviders, setupSelectedModel, setupSelectedProviderId])
 
   const showNoAvailableModelsFeedback = () => dialog.toast({
     title: t('chat.noAvailableModels'),
@@ -179,43 +191,50 @@ export function useChatSetupWorkspaceState({
     dedupeKey: 'chat-setup-provider-required',
   })
 
-  async function submitSetup(content: string, attachments: Attachment[]) {
-    const blockedDraft = resolveBlockedComposerDraftRecovery(content, attachments)
+  async function submitSetup(content: string, attachments: Attachment[], draftSubmissionId?: string): Promise<ComposerSendResult> {
     const restoreBlockedDraft = () => {
+      // The Composer keeps the saved snapshot until its exact submission is accepted.
+      if (draftSubmissionId) return
+      const blockedDraft = resolveBlockedComposerDraftRecovery(content, attachments)
       if (!blockedDraft) return
       applyQuickStartDraft(blockedDraft.content, blockedDraft.attachments, blockedDraft.restoreIfEmpty)
     }
-    const currentSettings = useSettingsStore.getState().settings
+    const { settings: currentSettings, providers: currentProviders } = useSettingsStore.getState()
     const currentAccessSettings = pickModelAccessSettings(currentSettings)
-    const readyProvider = homeProvider ?? pickReadyProviderForNewConversation(
-      useSettingsStore.getState().providers,
+    if (groupPlan && !resolveRoutingPlanSelection(groupPlan, currentProviders, currentAccessSettings)) {
+      restoreBlockedDraft(); showNoAvailableModelsFeedback(); return false
+    }
+    const readyProvider = groupPlan ? currentProviders.find(item => item.id === groupPreferenceId) : homeProvider ?? pickReadyProviderForNewConversation(
+      currentProviders,
       currentSettings.defaultProvider,
       currentAccessSettings,
       hasProviderModelAccessRules(currentAccessSettings),
     )
-    if (!readyProvider) {
+    if (!groupPlan && !readyProvider) {
       restoreBlockedDraft()
       if (hasEnabledProvider && !hasAvailableModel) {
         showNoAvailableModelsFeedback()
-        return
+        return false
       }
       showNoProviderFeedback()
-      return
+      return false
     }
-    const model = providerHasSpecificPolicyModel(readyProvider, setupModel, currentAccessSettings)
-      ? setupModel : getPolicyPreferredProviderModel(readyProvider, currentAccessSettings)
-    if (!model) {
+    const providerId = groupPlan ? groupPreferenceId : readyProvider?.id
+    const model = groupPlan ? groupPreferenceModel : readyProvider && (providerHasSpecificPolicyModel(readyProvider, setupModel, currentAccessSettings)
+      ? setupModel : getPolicyPreferredProviderModel(readyProvider, currentAccessSettings))
+    if (!providerId || !model) {
       restoreBlockedDraft()
       showNoAvailableModelsFeedback()
-      return
+      return false
     }
-    if (setupRoutingPlan && !sameModelRoute(setupRoutingPlan.primary, { providerId: readyProvider.id, model })) {
+    if (setupRoutingPlan && !isModelRoutingPlanTarget(setupRoutingPlan, { providerId, model })) {
       restoreBlockedDraft()
       showNoAvailableModelsFeedback()
-      return
+      return false
     }
-    const nextSetupConversation = { ...createSetupConversationShell(readyProvider, model, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides), routingPlan: setupRoutingPlan, providerModelMode: setupSelectionExplicit ? 'manual' as const : 'inherited' as const }
-    const id = createConversation(readyProvider.id, model)
+    const nextSetupConversation = { ...createSetupConversationShell(readyProvider ?? null, model, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides),
+      providerId, model, routingPlan: setupRoutingPlan, providerModelMode: setupSelectionExplicit ? 'manual' as const : 'inherited' as const }
+    const id = createConversation(providerId, model)
     updateConversation(id, {
       routingPlan: setupRoutingPlan,
       providerModelMode: nextSetupConversation.providerModelMode,
@@ -227,17 +246,40 @@ export function useChatSetupWorkspaceState({
       maxTokens: nextSetupConversation.maxTokens,
       generationParameterOverrides: buildExplicitGenerationParameterOverridePatch(nextSetupConversation.generationParameterOverrides),
     })
-    const nextConversation = useChatStore.getState().conversations.find((item) => item.id === id)
+    const setupState = useChatStore.getState()
+    const nextConversation = setupState.conversations.find((item) => item.id === id)
     if (!nextConversation) {
       restoreBlockedDraft()
-      useChatStore.getState().select(null)
-      return
+      if (setupState.currentId === id) setupState.select(null)
+      return false
     }
-    await sendMessage({ conversation: { ...nextConversation, ...nextSetupConversation, id: nextConversation.id, title: nextConversation.title, messages: nextConversation.messages, createdAt: nextConversation.createdAt, updatedAt: nextConversation.updatedAt }, content, attachments, requestedOutput: composerOutputMode })
-    const currentState = useChatStore.getState()
-    if (currentState.currentId === id && currentState.draftConversationIds.has(id)) {
+    let committed = false
+    try {
+      await sendMessage({
+        conversation: { ...nextConversation, ...nextSetupConversation, id: nextConversation.id, title: nextConversation.title, messages: nextConversation.messages, createdAt: nextConversation.createdAt, updatedAt: nextConversation.updatedAt },
+        content, attachments, requestedOutput: composerOutputMode, draftSubmissionId,
+        onUserMessageCommitted(messageId) {
+          committed = !draftSubmissionId || messageId === draftSubmissionId
+        },
+      })
+    } catch (error) {
+      const currentState = useChatStore.getState()
+      if (!committed) {
+        if (currentState.draftConversationIds.has(id)) {
+          restoreBlockedDraft()
+          if (currentState.currentId === id) currentState.select(null)
+        }
+        throw error
+      }
+      if (currentState.currentId === id) {
+        currentState.setError(describeUserFacingError(error, t, { headlineKey: 'chat.replyStartFailedAfterSave' }))
+      }
+    }
+    if (!committed) {
+      const currentState = useChatStore.getState()
       restoreBlockedDraft()
-      currentState.select(null)
+      if (currentState.currentId === id && currentState.draftConversationIds.has(id)) currentState.select(null)
+      return false
     }
     setSetupSelectionExplicit(false)
     setSetupRoutingPlan(undefined)
@@ -253,11 +295,18 @@ export function useChatSetupWorkspaceState({
     return homeProvider ? switchSetupProviderModel(homeProvider, nextModel) : false
   }
 
-  function switchSetupProviderModel(nextProvider: AIProvider, nextModel: string, routingPlan?: ModelRoutingPlan) {
+  function switchSetupProviderModel(nextProvider: AIProvider, nextModel: string, routingPlan?: ModelRoutingPlan, intent?: 'routing-preference') {
     const plan = normalizeModelRoutingPlan(routingPlan)
-    if (routingPlan && (!plan || !sameModelRoute(plan.primary, { providerId: nextProvider.id, model: nextModel }))) return false
+    if (routingPlan && (!plan || !isModelRoutingPlanTarget(plan, { providerId: nextProvider.id, model: nextModel }))) return false
     if (!resolveProviderModelAliasAccess({ provider: nextProvider, model: nextModel, settings: modelAccessSettings }).allowed) {
       return false
+    }
+    if (intent === 'routing-preference') {
+      if (!groupPlan?.group || plan?.mode !== 'group' || !plan.group || plan.id !== groupPlan.id) return false
+      // The picker can supply an available alternative; editing the plan does not select it.
+      setSetupRoutingPlan({ ...groupPlan, crossProvider: plan.crossProvider,
+        group: { ...groupPlan.group, strategy: plan.group.strategy } })
+      return true
     }
     setSetupSelectedProviderId(nextProvider.id)
     setSetupRoutingPlan(plan)

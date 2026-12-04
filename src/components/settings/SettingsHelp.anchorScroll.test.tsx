@@ -1,4 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
+import { Platform, type GestureResponderEvent } from 'react-native'
+import { IslePressable } from '@/components/ui/isle'
 import Markdown from 'react-native-markdown-display'
 import { GuideReader } from './SettingsHelp'
 
@@ -7,6 +9,9 @@ let mockDeferMeasurement = false
 let mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
 const mockContent = {}
 const mockScrollTo = jest.fn()
+const mockHeadingFocus = jest.fn()
+const mockHeadingQuery = jest.fn((testID: string, selector: string) => testID === 'guide-anchor-editing' && selector === '[aria-level="2"]'
+  ? { focus: mockHeadingFocus } : null)
 const mockRelativeNodes: unknown[] = []
 const mockMeasurements: { finish: (x: number, y: number, width: number, height: number) => void; y: number }[] = []
 
@@ -21,6 +26,7 @@ jest.mock('react-native', () => {
         else finish(0, mockAnchorY, 720, 300)
       },
       measureInWindow() {},
+      querySelector: (selector: string) => mockHeadingQuery(props.testID, selector),
     }), [])
     return <original.View {...props} />
   })
@@ -43,7 +49,7 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput, View } = require('react-native')
   return {
-    IsleScreen: View, IslePressable: Pressable, IsleSearchField: TextInput,
+    IsleScreen: View, IslePressable: jest.fn((props: any) => <Pressable {...props} />), IsleSearchField: TextInput,
     IsleButton: ({ label, onPress }: any) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}><Text>{label}</Text></Pressable>,
   }
 })
@@ -70,6 +76,9 @@ beforeEach(() => {
   mockDeferMeasurement = false
   mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
   mockScrollTo.mockClear()
+  mockHeadingFocus.mockClear()
+  mockHeadingQuery.mockClear()
+  jest.mocked(IslePressable).mockClear()
   mockRelativeNodes.length = 0
   mockMeasurements.length = 0
 })
@@ -123,6 +132,56 @@ it('ignores an older heading measurement after another anchor has been requested
   await act(() => current.finish(0, current.y, 720, 300))
   expect(mockScrollTo).toHaveBeenCalledTimes(1)
   expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 225, animated: false })
+})
+
+it('waits for the current heading position when the same jump is measured again after reflow', async () => {
+  const screen = await editingChapter()
+  mockDeferMeasurement = true
+  mockAnchorY = 225
+  await fireEvent.press(screen.getByRole('button', { name: 'Connection drafts and save failures' }))
+
+  mockAnchorY = 582
+  // Layout can change without replacing the host views (e.g. when a web font loads).
+  await fireEvent(screen.getByTestId('guide-content'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1810 } } })
+  expect(mockMeasurements.map(measurement => measurement.y)).toEqual([225, 582])
+
+  const [older, current] = mockMeasurements
+  await act(() => older.finish(0, older.y, 720, 300))
+  expect(mockScrollTo).not.toHaveBeenCalled()
+  await act(() => current.finish(0, current.y, 320, 540))
+  expect(mockScrollTo).toHaveBeenCalledTimes(1)
+  expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 582, animated: false })
+})
+
+it.each([
+  { delivery: 'button press', focusAtFinish: true },
+  { delivery: 'document keyup', focusAtFinish: true },
+  { delivery: 'document keyup', focusAtFinish: false },
+])('handles $delivery when the directory button still owns focus: $focusAtFinish', async ({ delivery, focusAtFinish }) => {
+  const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' })
+  try {
+    const screen = await editingChapter()
+    mockDeferMeasurement = true
+    const ownerDocument = { activeElement: null as object | null }
+    const trigger = { ownerDocument }
+    ownerDocument.activeElement = trigger
+    const button = jest.mocked(IslePressable).mock.calls.findLast(([props]) => props.accessibilityLabel === 'Connection drafts and save failures')![0]
+    const currentTarget = delivery === 'document keyup' ? ownerDocument : trigger
+    await act(() => button.onPress?.({ currentTarget, target: trigger } as unknown as GestureResponderEvent))
+    expect(mockMeasurements).toHaveLength(1)
+    expect(mockHeadingFocus).not.toHaveBeenCalled()
+    if (!focusAtFinish) ownerDocument.activeElement = {}
+    const pending = mockMeasurements[0]
+    await act(() => pending.finish(0, pending.y, 720, 300))
+    expect(mockScrollTo.mock.calls).toEqual([[{ y: 125, animated: false }]])
+    if (focusAtFinish) {
+      expect(mockHeadingFocus).toHaveBeenCalledWith({ preventScroll: true })
+    } else expect(mockHeadingFocus).not.toHaveBeenCalled()
+    await screen.unmount()
+  } finally {
+    Object.defineProperty(Platform, 'OS', platform)
+  }
 })
 
 it.each(['drag', 'contents', 'unmount'] as const)('does not apply a pending heading measurement after %s', async action => {

@@ -4,15 +4,18 @@ import {
   createKnowledgeDocumentIndex,
   deleteKnowledgeDocumentRecords,
   rebuildKnowledgeEmbeddings,
+  replaceKnowledgeContextSnapshot,
   synchronizeKnowledgeChunkIndexes,
 } from './knowledgeRepository'
 import {
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
   KnowledgeRepositoryConflictError,
+  KnowledgeSnapshotConflictError,
   type KnowledgeChunkRecord,
   type KnowledgeDocumentMutationOptions,
   type KnowledgeDocumentRecord,
+  type KnowledgeRepositorySnapshot,
 } from '@/modules/knowledge'
 
 jest.mock('@/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => ({ get: jest.fn() }) }))
@@ -24,7 +27,7 @@ jest.mock('@/modules/providers', () => ({
 jest.mock('@/modules/knowledge', () => {
   const repository = {
     listDocuments: jest.fn(), listChunks: jest.fn(), loadSnapshot: jest.fn(), updateDocumentStatus: jest.fn(),
-    deleteDocument: jest.fn(), clearDocuments: jest.fn(),
+    deleteDocument: jest.fn(), clearDocuments: jest.fn(), replaceSnapshot: jest.fn(),
   }
   const hybrid = { deleteDocumentEmbeddings: jest.fn(), clearEmbeddings: jest.fn(), clearCache: jest.fn(), synchronizeEmbeddings: jest.fn(), upgradeProviderEmbeddings: jest.fn() }
   const colbert = { deleteDocument: jest.fn(), clear: jest.fn(), synchronize: jest.fn() }
@@ -58,11 +61,74 @@ beforeEach(() => {
   repository.listChunks.mockResolvedValue(durableChunks)
   repository.loadSnapshot.mockResolvedValue({ memories: [], documents: [reviewed], chunks: durableChunks })
   for (const method of [
-    repository.deleteDocument, repository.clearDocuments, repository.updateDocumentStatus,
+    repository.deleteDocument, repository.clearDocuments, repository.updateDocumentStatus, repository.replaceSnapshot,
     hybrid.deleteDocumentEmbeddings, hybrid.clearEmbeddings, hybrid.clearCache, hybrid.synchronizeEmbeddings, hybrid.upgradeProviderEmbeddings,
     colbert.deleteDocument, colbert.clear, colbert.synchronize,
     agentic.deleteDocument, agentic.clear, agentic.synchronize,
   ]) method.mockResolvedValue(undefined)
+})
+
+it('leaves derived indexes untouched when a guarded snapshot replacement is rejected', async () => {
+  const snapshot = { memories: [], documents: [reviewed], chunks: durableChunks }
+  const conflict = new KnowledgeSnapshotConflictError()
+  repository.replaceSnapshot.mockRejectedValueOnce(conflict)
+
+  await expect(replaceKnowledgeContextSnapshot(snapshot, { expectedSnapshots: [snapshot] })).rejects.toBe(conflict)
+
+  expect(repository.replaceSnapshot).toHaveBeenCalledWith(snapshot, { expectedSnapshots: [snapshot] })
+  for (const method of [hybrid.clearEmbeddings, colbert.clear, agentic.clear, hybrid.synchronizeEmbeddings]) {
+    expect(method).not.toHaveBeenCalled()
+  }
+})
+
+it('leaves document indexes untouched when a portable restore only replaces memories', async () => {
+  const source: KnowledgeRepositorySnapshot = { memories: [], documents: [reviewed], chunks: durableChunks }
+  const target: KnowledgeRepositorySnapshot = {
+    ...source,
+    memories: [{ id: 'restored-memory', content: 'Restored preference', status: 'active', sourceKind: 'imported' }],
+  }
+  const operation = { expectedSnapshots: [source], memoriesOnly: true as const, signal: new AbortController().signal }
+
+  await replaceKnowledgeContextSnapshot(target, operation)
+
+  expect(repository.replaceSnapshot).toHaveBeenCalledTimes(1)
+  expect(repository.replaceSnapshot).toHaveBeenCalledWith(target, operation)
+  expect(repository.listChunks).not.toHaveBeenCalled()
+  for (const method of [
+    hybrid.clearEmbeddings, hybrid.synchronizeEmbeddings,
+    colbert.clear, colbert.synchronize,
+    agentic.clear, agentic.synchronize,
+  ]) expect(method).not.toHaveBeenCalled()
+})
+
+it('rebuilds indexes for a document saved after the guarded snapshot commits but before index cleanup', async () => {
+  const snapshot = { memories: [], documents: [reviewed], chunks: durableChunks }
+  const savedChunk = { ...durableChunks[0], id: 'concurrent-chunk', documentId: 'concurrent-document' }
+  const currentChunks = [...durableChunks, savedChunk]
+  hybrid.clearEmbeddings.mockImplementationOnce(async () => {
+    repository.listChunks.mockResolvedValue(currentChunks)
+  })
+
+  await replaceKnowledgeContextSnapshot(snapshot, { expectedSnapshots: [snapshot] })
+
+  for (const method of [hybrid.synchronizeEmbeddings, colbert.synchronize, agentic.synchronize]) {
+    expect(method).toHaveBeenCalledWith(currentChunks, { signal: expect.any(AbortSignal) })
+  }
+})
+
+it('repairs derived indexes from the durable records after a guarded snapshot is committed', async () => {
+  const source = { memories: [], documents: [reviewed], chunks: durableChunks }
+  const target = { memories: [], documents: [], chunks: [] }
+  const failure = new Error('Index storage unavailable')
+  repository.listChunks.mockResolvedValueOnce(target.chunks)
+  colbert.synchronize.mockRejectedValueOnce(failure)
+
+  await expect(replaceKnowledgeContextSnapshot(target, { expectedSnapshots: [source] })).rejects.toBe(failure)
+
+  expect(repository.replaceSnapshot).toHaveBeenCalledTimes(1)
+  expect(repository.replaceSnapshot.mock.invocationCallOrder[0]).toBeLessThan(hybrid.clearEmbeddings.mock.invocationCallOrder[0])
+  expect(hybrid.synchronizeEmbeddings).toHaveBeenLastCalledWith(durableChunks, { signal: expect.any(AbortSignal) })
+  expect(agentic.synchronize).toHaveBeenCalledWith(durableChunks, { signal: expect.any(AbortSignal) })
 })
 
 it('captures a document index configuration at construction before delayed synchronization', async () => {

@@ -48,4 +48,26 @@ describe('custom endpoint route assembly', () => {
       presetId: 'minimax', baseUrl: 'https://api.minimax.io/anthropic', wireProtocol: 'anthropic-compatible',
     }))).toBe('https://api.minimax.io/anthropic/v1/messages')
   })
+
+  it.each([
+    ['payg', 'cn', 'api'],
+    ['token-plan', 'cn', 'token-plan-cn'],
+    ['token-plan', 'sgp', 'token-plan-sgp'],
+    ['token-plan', 'ams', 'token-plan-ams'],
+  ] as const)('assembles the MiMo %s/%s Anthropic endpoint from its preset or explicit base', (credentialMode, tokenPlanRegion, host) => {
+    const baseUrl = `https://${host}.xiaomimimo.com/anthropic`
+    const expected = `${baseUrl}/v1/messages`
+    for (const address of [undefined, baseUrl, `${baseUrl}/`, `${baseUrl}/v1`, expected]) {
+      expect(getProviderApiEndpoint(provider({ type: 'xiaomi-mimo', credentialMode, tokenPlanRegion,
+        wireProtocol: 'anthropic-compatible', baseUrl: address }))).toBe(expected)
+    }
+  })
+
+  it.each([
+    ['https://gateway.example/custom', 'https://gateway.example/custom/messages'],
+    ['https://gateway.example/custom/v1', 'https://gateway.example/custom/v1/messages'],
+    ['https://gateway.example/anthropic/messages', 'https://gateway.example/anthropic/messages'],
+  ])('keeps explicitly supplied MiMo proxy paths %s', (baseUrl, expected) => {
+    expect(getProviderApiEndpoint(provider({ type: 'xiaomi-mimo', baseUrl, wireProtocol: 'anthropic-compatible' }))).toBe(expected)
+  })
 })

@@ -1,6 +1,6 @@
 import type { ReasoningEffort } from '@/core'
 import type { AIProvider } from '@/types/providerContracts'
-import type { WebSearchMode } from '@/types/settingsContracts'
+import type { RemoteCompactMode, WebSearchMode } from '@/types/settingsContracts'
 import { selectProviderRequestAttachments, type ProviderSelectableAttachment } from './providerAttachments'
 import type { ProviderCredentialSource } from './providerCredentials'
 import { chooseCredentialForModel } from './providerCredentialGroups'
@@ -26,6 +26,7 @@ export interface ProviderRuntimeFallbackRequest<Attachment extends ProviderSelec
   providerToolDeclarations?: readonly unknown[]
   structuredOutput?: unknown
   previousResponseId?: string
+  settings?: { remoteCompactMode?: RemoteCompactMode }
   remoteCompactEligible?: boolean
   remoteCompactFallback?: { messages: { role: 'user' | 'assistant'; content: string }[]; contextPrompt: string }
   messages?: readonly { toolCallId?: string; toolCalls?: readonly unknown[]; responseItems?: readonly unknown[]; providerContentBlocks?: readonly unknown[]; googleContentParts?: readonly unknown[]; reasoningContent?: string }[]
@@ -54,6 +55,7 @@ export function fallbackProvidersForRequest(request: ProviderRuntimeFallbackRequ
 
 /** Provider-owned replay state may not be sent to a different execution route. */
 export function providerRequestHasRouteBoundContinuation(request: ProviderRuntimeFallbackRequest): boolean {
+  if (request.remoteCompactEligible && request.settings?.remoteCompactMode === 'required') return true
   // The existing compaction planner may supply an independent, bounded text
   // transcript. The executor must substitute it and clear continuation identity
   // on every route change, even if the new route also supports compaction.
@@ -62,7 +64,8 @@ export function providerRequestHasRouteBoundContinuation(request: ProviderRuntim
     || message.toolCalls?.length || message.responseItems?.length || message.providerContentBlocks?.length || message.googleContentParts?.length || message.reasoningContent))
 }
 
-export function requiredFallbackCapabilities(request: ProviderRuntimeFallbackRequest): string[] {
+export function requiredFallbackCapabilities(request: Pick<ProviderRuntimeFallbackRequest,
+  'attachments' | 'reasoningEffort' | 'webSearchMode' | 'providerToolDeclarations' | 'structuredOutput'>): string[] {
   const capabilities = ['text']
   if (request.reasoningEffort && !['none', 'minimal'].includes(request.reasoningEffort)) capabilities.push('reasoning')
   if (request.providerToolDeclarations?.length) capabilities.push('tools')

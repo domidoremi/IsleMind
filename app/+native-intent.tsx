@@ -1,9 +1,10 @@
 import { recordMainPagerNavigationIntent } from '@/presentation/app-shell/mainPagerNavigationIntent'
+import { isSourceExcerptLink, readSourceExcerptLinkParams } from '@/presentation/app-shell/sourceExcerptLink'
 
 export function redirectSystemPath({ path, initial }: { path?: string; initial?: boolean }) {
   const rawPath = typeof path === 'string' ? path.trim() : ''
   const withIntent = (target: string) => {
-    if (initial === false) recordMainPagerNavigationIntent(target.split('?')[0])
+    if (initial === false) recordMainPagerNavigationIntent(target.split(/[?#]/, 1)[0])
     return target
   }
   if (!rawPath) return withIntent('/')
@@ -24,7 +25,18 @@ export function redirectSystemPath({ path, initial }: { path?: string; initial?:
     if (host === 'islemind.local' && ['/agent', '/companion', '/tavern'].includes(pathname)) return withSearch('/')
     if (host === 'settings' && (!pathname || pathname === '/')) return withSearch('/settings')
     if (host === 'settings' && isSettingsChildPath(pathname)) return withSearch(`/settings${pathname}`)
+    if (isSourceExcerptLink(url)) {
+      const params = readSourceExcerptLinkParams(url)
+      return withIntent(params ? `/source?${new URLSearchParams(params)}` : '/source')
+    }
     if (host === 'source' && (!pathname || pathname === '/')) return withSearch('/source')
+    // Return a relative app path before Expo extracts it. Passing the custom URL
+    // through lets its fallback reconstruct query values after decoding, so an
+    // encoded '&' in a document ID can become a different query parameter.
+    if (url.protocol === 'islemind:' && !url.port && url.hostname !== 'expo-development-client') {
+      const target = `${url.hostname ? `/${url.hostname}` : ''}${pathname === '/' ? '' : pathname}` || '/'
+      return withIntent(`${target}${search}${url.hash}`)
+    }
   } catch {
     if (rawPath === 'chat') return withIntent('/conversations')
     if (rawPath === 'home') return withIntent('/')

@@ -54,6 +54,8 @@ export interface ProviderDescriptor {
 export interface ProviderGateway {
   stream(request: ChatRequest, options: ProviderGatewayOptions): AsyncIterable<StreamEvent>
   describe(providerId: string): ProviderDescriptor | undefined
+  /** Side-effect-free check for a definite capability rejection on the bound route. */
+  rejectsBoundRequestCapabilities?(request: ChatRequest): boolean
 }
 
 /** Provider-neutral configuration used by the active same-provider fallback policy. */

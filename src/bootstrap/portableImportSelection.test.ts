@@ -1,0 +1,2080 @@
+import { act, fireEvent, render } from '@testing-library/react-native'
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import { createElement, useState } from 'react'
+import { TextInput } from 'react-native'
+import { COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS, useComposerDraftPersistence } from '@/components/chat/useComposerDraftPersistence'
+import { importPortableApplicationDataWithRecovery, recoverInterruptedPortableImport, withSettledPortableImport, type PortableApplicationImportPlan } from './portableImportRecovery'
+import { asAssistantRunId, asContextSnapshotId, type PortableImportRecoveryEnvelopeV1, type ProcessTrace } from '@/core'
+import { createAssistantConversationWorkspaceWritebackRecoveryRuntime, createSqliteAssistantRunPersistence } from '@/modules/assistant-runtime'
+import { createConversationComposerDraftPersistence, createSqliteConversationRepository, type ConversationStorePersistencePort } from '@/modules/conversations'
+import { createPortableBackupEnvelope, createPortableDataPayloadRuntime } from '@/modules/data-management'
+import {
+  createSqliteUsagePortableSnapshotRepository, createSqliteUsageRecordRepository, LEGACY_CONVERSATION_USAGE_IMPORT,
+  LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA, USAGE_RECORD_SCHEMA, type UsagePortableSnapshot, type UsagePortableSnapshotRepository, type UsageRecord,
+} from '@/modules/diagnostics'
+import { createSqliteDocumentRepository, DocumentConflictError, SAVED_DOCUMENT_SCHEMA, type DocumentRepository, type SavedDocument } from '@/modules/documents'
+import { createPortableKnowledgeSnapshotService, createSqliteKnowledgeHybridIndex, createSqliteKnowledgeRepository, KNOWLEDGE_CHUNK_RECORD_SCHEMA, KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, KnowledgeSnapshotConflictError, type KnowledgeMemoryWrite } from '@/modules/knowledge'
+import {
+  createProviderCompactStateRepository, createProviderCompactUsageStore, createProviderHealthRepository,
+  PROVIDER_HEALTH_STORAGE_KEY, providerRetryAfterRemainingMs, recordProviderFailure, retireProviderEndpointRetryState,
+  trackProviderRetryAfter,
+} from '@/modules/providers'
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX, PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY } from '@/platform/storage/portableImportRecoveryStore'
+import {
+  bindConversationComposerDraftPersistence, loadDeferredConversationComposerDraft, releaseConversationComposerDraftPersistence,
+} from '@/presentation/features/conversations/conversationComposerDraftCommand'
+import {
+  bindConversationStorePersistence, CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR, releaseConversationStorePersistence, renameConversationRecord,
+  saveConversationRecord, saveConversationUserTurn,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import type { Attachment, Conversation } from '@/types/chatContracts'
+import type { McpServerConfig } from '@/types/mcpContracts'
+import type { AIProvider } from '@/types/providerContracts'
+import type { SkillDefinition } from '@/types/skillContracts'
+import { saveProviderHealthRecords } from './providerHealthRepository'
+
+const mockRecords = new Map<string, string>()
+const mockRawWrites = jest.fn()
+const mockBeforeEnvelopeWrite = jest.fn<void | Promise<void>, [PortableImportRecoveryEnvelopeV1]>()
+const mockBeforeRecoveryRemove = jest.fn<void, [string]>()
+const mockConversationWrite = jest.fn()
+const mockKnowledgeWrite = jest.fn()
+const mockClearAllCompactStates = jest.fn<Promise<void>, []>()
+const mockClearCompactUsageRecords = jest.fn<void, []>()
+const mockClearRuntimeLog = jest.fn<Promise<void>, []>()
+const mockBeforeKnowledgeReplacement = jest.fn<Promise<void>, []>()
+const mockBeforeUsageReplacement = jest.fn<Promise<void>, []>()
+const mockDocumentWrite = jest.fn<ReturnType<DocumentRepository['replaceSnapshot']>, Parameters<DocumentRepository['replaceSnapshot']>>()
+let mockKnowledge = { memories: [], documents: [{ id: 'unselected-knowledge', updatedAt: 10 }], chunks: [] }
+let mockConversations = [{ id: 'unselected-chat', updatedAt: 10 }]
+let mockDocuments: SavedDocument[] = []
+let mockSqlite: SqliteDatabase | undefined
+let mockSqliteConversations: ReturnType<typeof createSqliteConversationRepository> | undefined
+let mockSqliteKnowledge: ReturnType<typeof createSqliteKnowledgeRepository> | undefined
+let mockPortableKnowledge: ReturnType<typeof createPortableKnowledgeSnapshotService> | undefined
+let mockUsage: UsagePortableSnapshotRepository | undefined
+
+jest.mock('@/platform/storage', () => ({
+  applySqliteMigrations: jest.requireActual('@/platform/storage/expoSqliteDatabase').applySqliteMigrations,
+  createExpoSqliteDatabaseProvider: () => ({ get: async () => {
+    if (!mockSqlite) throw new Error('SQLite fixture is not open.')
+    return mockSqlite
+  } }),
+  createSqlitePortableImportRecoveryBlobStorage: () => ({}),
+  createAsyncStoragePortableImportRecoveryStore: () => {
+    const { createAsyncStoragePortableImportRecoveryStore, PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY: envelopeKey } =
+      jest.requireActual('@/platform/storage/portableImportRecoveryStore')
+    return createAsyncStoragePortableImportRecoveryStore({
+      storage: {
+        getItem: async (key: string) => mockRecords.get(key) ?? null,
+        setItem: async (key: string, value: string) => {
+          if (key === envelopeKey) await mockBeforeEnvelopeWrite(JSON.parse(value))
+          mockRawWrites(key)
+          mockRecords.set(key, value)
+        },
+        removeItem: async (key: string) => {
+          mockBeforeRecoveryRemove(key)
+          mockRawWrites(key)
+          mockRecords.delete(key)
+        },
+      },
+      digest: async (value: string) => `sha256:${require('crypto').createHash('sha256').update(value).digest('hex')}`,
+    })
+  },
+}))
+jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
+  loadReplacementSnapshot: async () => mockSqliteConversations?.loadReplacementSnapshot() ?? structuredClone(mockConversations),
+  compareAndReplaceSnapshot: async (
+    value: readonly Conversation[], expected: readonly (readonly Conversation[])[],
+    updateRelatedRecords: (transaction: SqliteExecutor) => Promise<void>,
+  ) => {
+    if (mockSqliteConversations) return mockSqliteConversations.compareAndReplaceSnapshot(value, expected, updateRelatedRecords)
+    const current = JSON.stringify(mockConversations)
+    if (!expected.some(snapshot => JSON.stringify(snapshot) === current)) return false
+    if (JSON.stringify(value) !== current) {
+      mockConversationWrite(value)
+      mockConversations = structuredClone([...value])
+    }
+    return true
+  },
+} }))
+jest.mock('./knowledgeRepository', () => ({
+  knowledgeRepository: { loadSnapshot: async (...args: Parameters<NonNullable<typeof mockSqliteKnowledge>['loadSnapshot']>) =>
+    mockSqliteKnowledge?.loadSnapshot(...args) ?? structuredClone(mockKnowledge) },
+  async replaceKnowledgeContextSnapshot(...args: Parameters<NonNullable<typeof mockSqliteKnowledge>['replaceSnapshot']>) {
+    if (!mockSqliteKnowledge) return mockKnowledgeWrite(args[0])
+    await mockBeforeKnowledgeReplacement()
+    return mockSqliteKnowledge.replaceSnapshot(...args)
+  },
+}))
+jest.mock('./knowledgePortableSnapshot', () => ({ portableKnowledgeSnapshot: {
+  prepareImportSnapshot: (...args: Parameters<NonNullable<typeof mockPortableKnowledge>['prepareImportSnapshot']>) =>
+    mockPortableKnowledge?.prepareImportSnapshot(...args) ?? args[0],
+} }))
+jest.mock('./secureCredentialStorage', () => ({ KNOWN_SEARCH_SECURE_KEYS: [], OBSERVABILITY_SINK_API_KEY: 'fixture-key', providerCredentialStorage: { applyMutations: jest.fn(), migrateLegacyCredentials: jest.fn().mockResolvedValue(undefined) }, secureKeyValueStorage: {} }))
+jest.mock('./providerCompactStateRepository', () => ({ clearAllCompactStates: () => mockClearAllCompactStates() }))
+jest.mock('./providerCompactUsage', () => ({ clearCompactUsageRecords: () => mockClearCompactUsageRecords() }))
+jest.mock('./tavernWorkspace', () => ({}))
+jest.mock('@/platform/native/runtimeLog', () => ({ clearRuntimeLog: () => mockClearRuntimeLog() }))
+jest.mock('./usageStatisticsRuntime', () => ({ usagePortableSnapshotRepository: {
+  load: (...args: Parameters<UsagePortableSnapshotRepository['load']>) => mockUsage!.load(...args),
+  async replace(...args: Parameters<UsagePortableSnapshotRepository['replace']>) {
+    await mockBeforeUsageReplacement()
+    return mockUsage!.replace(...args)
+  },
+} }))
+jest.mock('./documentLibrary', () => ({ documentLibrary: {
+  loadSnapshot: async () => structuredClone(mockDocuments),
+  replaceSnapshot: (...args: Parameters<DocumentRepository['replaceSnapshot']>) => mockDocumentWrite(...args),
+} }))
+jest.mock('./agentDefinitionRepository', () => ({ agentDefinitionRepository: {} }))
+jest.mock('./providerModelAvailabilityRuntime', () => ({ providerModelAvailabilityRuntime: { withAllMutation: (work: () => unknown) => work() } }))
+
+const document: SavedDocument = { schema: SAVED_DOCUMENT_SCHEMA, id: 'selected-document', revision: 'initial', title: 'Before', body: 'Saved text', createdAt: 10, updatedAt: 10 }
+function plan(categories: PortableApplicationImportPlan['selection']['categories'] = ['documents']): PortableApplicationImportPlan {
+  return { portableSource: 'local-test-only', selection: { mode: 'selective', categories }, preserveSecureState: true,
+    conversations: [], settings: null, providerMetadata: [], credentialProviders: [], skills: [], mcpServers: [],
+    knowledge: { memories: [], documents: [], chunks: [] }, savedDocuments: [{ ...document, title: 'Restored' }],
+    tavernEntries: [], tavernActiveScopeLinks: {}, conversationIds: [],
+  }
+}
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockBeforeEnvelopeWrite.mockReset()
+  mockBeforeRecoveryRemove.mockReset()
+  mockBeforeKnowledgeReplacement.mockReset()
+  mockBeforeUsageReplacement.mockReset()
+  mockClearAllCompactStates.mockReset().mockResolvedValue(undefined)
+  mockClearCompactUsageRecords.mockReset()
+  mockClearRuntimeLog.mockReset().mockResolvedValue(undefined)
+  mockRecords.clear()
+  mockRecords.set('@islemind/settings', '{"themeId":"minimal"}')
+  mockKnowledge = { memories: [], documents: [{ id: 'unselected-knowledge', updatedAt: 10 }], chunks: [] }
+  mockConversations = [{ id: 'unselected-chat', updatedAt: 10 }]
+  mockDocuments = [{ ...document }]
+  mockKnowledgeWrite.mockReset().mockRejectedValue(new Error('Embedding model unavailable'))
+  mockDocumentWrite.mockReset().mockImplementation(async (value, expected) => {
+    if (!expected.some(snapshot => JSON.stringify(snapshot) === JSON.stringify(mockDocuments))) throw new DocumentConflictError()
+    mockDocuments = structuredClone([...value])
+  })
+})
+
+it('restores documents without rewriting unselected knowledge, conversations or settings', async () => {
+  expect(await importPortableApplicationDataWithRecovery(() => plan())).toMatchObject({ status: 'committed' })
+  expect(mockDocuments[0].title).toBe('Restored')
+  expect(mockKnowledgeWrite).not.toHaveBeenCalled()
+  expect(mockConversationWrite).not.toHaveBeenCalled()
+  expect(mockRawWrites).not.toHaveBeenCalledWith('@islemind/settings')
+  expect(mockKnowledge.documents[0].id).toBe('unselected-knowledge')
+})
+
+it.each([
+  ['skills', 'reviewed'], ['mcp', 'reviewed'], ['skills', 'planned'], ['mcp', 'planned'], ['skills', 'unrelated'],
+] as const)('binds selective restore to %s records at the %s stage', async (category, changeAt) => {
+  const skill: SkillDefinition = { schema: 'islemind.skill.v1', id: 'skill', name: 'Local skill',
+    layer: 'base', tags: [], priority: 0, systemPrompt: 'Local draft', createdAt: 1, updatedAt: 1 }
+  const server: McpServerConfig = { id: 'mcp', name: 'Local server', url: 'https://local.invalid/mcp', transport: 'streamable-http',
+    enabled: false, status: 'disconnected', manifestTtlMs: 800, tools: [], resources: [], prompts: [],
+    approvedToolNames: [], createdAt: 1, updatedAt: 1 }
+  const skillsKey = '@islemind/skills'
+  const mcpKey = '@islemind/mcp-servers'
+  const key = category === 'skills' ? skillsKey : mcpKey
+  const selected = category === 'skills' ? skill : server
+  const neighbor = { ...selected, id: 'neighbor', name: 'Original neighbor' }
+  const edited = { ...(changeAt === 'unrelated' ? neighbor : selected), name: 'Saved during review', updatedAt: 2 }
+  const original = [selected, neighbor]
+  mockRecords.set(key, JSON.stringify(original))
+  const editedRaw = JSON.stringify(original.map(record => record.id === edited.id ? edited : record))
+  const unused = async () => { throw new Error('Unexpected port call in selective preferences restore') }
+  const payload = createPortableDataPayloadRuntime({
+    records: { loadSettings: unused, loadProviders: unused, loadLanguagePreferenceSource: unused,
+      loadSkills: async () => JSON.parse(mockRecords.get(skillsKey) ?? 'null'),
+      loadMcpServers: async () => JSON.parse(mockRecords.get(mcpKey) ?? 'null') },
+    conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+    knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+    workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused },
+    usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+    recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+    now: () => 3, reportFailure: jest.fn(),
+  })
+  const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: 3,
+    conversations: [], settings: null, providers: [], skills: [{ ...skill, name: 'Backup skill' }],
+    mcpServers: [{ ...server, name: 'Backup server' }],
+  }, { mode: 'selective', categories: [category] }, 3)
+  const confirmRestore = jest.fn(() => {
+    if (changeAt === 'planned') mockBeforeEnvelopeWrite.mockImplementationOnce(() => { mockRecords.set(key, editedRaw) })
+    else mockRecords.set(key, editedRaw)
+    return true
+  })
+
+  const result = await payload.importJson(JSON.stringify(backup), { confirmRestore })
+
+  expect(confirmRestore).toHaveBeenCalledWith(expect.objectContaining({
+    conflicts: [{ category, id: selected.id }],
+    actions: [{ category, id: selected.id, action: 'replace' }],
+  }))
+  if (changeAt === 'unrelated') {
+    expect(result).toMatchObject({ ok: true })
+    expect(JSON.parse(mockRecords.get(key)!)).toEqual([expect.objectContaining({ id: selected.id, name: 'Backup skill' }), edited])
+  } else {
+    expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+    expect(mockRecords.get(key)).toBe(editedRaw)
+    expect(mockRawWrites).not.toHaveBeenCalledWith(key)
+  }
+  expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+})
+
+describe('persisted provider backoff during portable restore', () => {
+  const providersKey = '@islemind/providers'
+  const provider: AIProvider = {
+    id: 'existing-connection', name: 'Existing connection', type: 'openai-compatible', apiKey: '',
+    baseUrl: 'https://old.example.test/v1', enabled: true, models: ['synthetic-model'],
+  }
+  const originalMetadata = JSON.stringify([provider])
+  const healthStorage = createProviderHealthRepository(AsyncStorage)
+  const retryStateProviders = new Set<string>()
+
+  beforeEach(() => {
+    mockRecords.set(providersKey, originalMetadata)
+    jest.mocked(AsyncStorage.getItem).mockImplementation(async key =>
+      key === PROVIDER_HEALTH_STORAGE_KEY ? mockRecords.get(key) ?? null : null)
+    jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+      if (key === PROVIDER_HEALTH_STORAGE_KEY) mockRecords.set(key, value)
+    })
+    jest.mocked(AsyncStorage.removeItem).mockImplementation(async key => {
+      if (key === PROVIDER_HEALTH_STORAGE_KEY) mockRecords.delete(key)
+    })
+  })
+
+  afterEach(() => {
+    for (const id of retryStateProviders) retireProviderEndpointRetryState(id)
+    retryStateProviders.clear()
+    jest.mocked(AsyncStorage.getItem).mockReset()
+    jest.mocked(AsyncStorage.setItem).mockReset()
+    jest.mocked(AsyncStorage.removeItem).mockReset()
+  })
+
+  async function seedBackoff(nowMs: number, providers = [provider]) {
+    const snapshot = await saveProviderHealthRecords(providers.flatMap(({ id: providerId, models: [model] }) => [
+      recordProviderFailure(undefined, {
+        key: { providerId, model, credentialGroupId: 'limited-key' }, nowMs, trigger: 'rate_limited',
+        failureKind: 'rate_limit', retryAfterMs: 120_000, explicitCredentialRetryAfter: true,
+      }),
+      recordProviderFailure(undefined, {
+        key: { providerId, model, connectionRetryAfter: true }, nowMs, trigger: 'server_error',
+        failureKind: 'provider_unavailable', retryAfterMs: 180_000,
+      }),
+    ]), { nowMs })
+    expect(snapshot.records).toEqual(expect.arrayContaining(providers.flatMap(({ id: providerId }) => [
+      expect.objectContaining({ providerId, credentialGroupId: 'limited-key', credentialRetryAfterUntilMs: nowMs + 120_000 }),
+      expect.objectContaining({ providerId, connectionRetryAfter: true, cooldownUntilMs: nowMs + 180_000 }),
+    ])))
+    return snapshot.records
+  }
+
+  function seedPendingRetryAfter(id: string, nowMs: number) {
+    retryStateProviders.add(id)
+    const primary = { provider: { id }, model: provider.models[0] }
+    const group = { ...primary, provider: { id, apiKeySource: { kind: 'group' as const, groupId: 'limited-key' } } }
+    const service = trackProviderRetryAfter(primary)
+    service.observe(503, nowMs, 120_000)
+    service.release()
+    const credential = trackProviderRetryAfter(group)
+    credential.observe(429, nowMs, 180_000)
+    credential.release()
+    const remaining = () => [primary, group].map(route => providerRetryAfterRemainingMs(route, nowMs + 1000))
+    expect(remaining()).toEqual([119_000, 179_000])
+    return remaining
+  }
+
+  it('keeps active 429 and 503 backoff after a documents-only commit', async () => {
+    const nowMs = Date.now()
+    const records = await seedBackoff(nowMs)
+
+    await expect(importPortableApplicationDataWithRecovery(() => plan())).resolves.toMatchObject({ status: 'committed' })
+
+    expect(mockDocuments[0].title).toBe('Restored')
+    expect(mockRecords.get(providersKey)).toBe(originalMetadata)
+    expect((await healthStorage.load({ nowMs: nowMs + 1000 })).records).toEqual(records)
+  })
+
+  it.each(['application sidecar', 'journal removal'] as const)('keeps active 429 and 503 backoff when retrying committed cleanup after %s failure', async interruption => {
+    const sidecar = interruption === 'application sidecar'
+    const isApplicationSidecar = (key: string) => key.startsWith(PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX) && key.endsWith('/application_records')
+    mockBeforeRecoveryRemove.mockImplementation(key => {
+      if (sidecar ? isApplicationSidecar(key) : key === PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY) {
+        throw new Error('Committed cleanup interrupted')
+      }
+    })
+    await expect(importPortableApplicationDataWithRecovery(() => plan())).resolves.toMatchObject({ status: 'recovery_required' })
+    expect(JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!)).toMatchObject({ phase: 'committed' })
+    expect([...mockRecords.keys()].some(isApplicationSidecar)).toBe(sidecar)
+    expect(mockDocuments[0].title).toBe('Restored')
+    mockBeforeRecoveryRemove.mockReset()
+    // Isolate replay from the first commit: these records arrived after cleanup was interrupted.
+    const nowMs = Date.now()
+    const records = await seedBackoff(nowMs)
+
+    await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'committed' })
+
+    expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+    expect(mockRecords.get(providersKey)).toBe(originalMetadata)
+    expect((await healthStorage.load({ nowMs: nowMs + 1000 })).records).toEqual(records)
+  })
+
+  it('keeps active 429 and 503 backoff after restoring only model settings on the same connection', async () => {
+    const nowMs = Date.now()
+    const records = await seedBackoff(nowMs)
+    const remaining = seedPendingRetryAfter(provider.id, nowMs)
+    const providerMetadata: AIProvider[] = [{ ...provider, manualModels: ['additional-model'], clientCompatibilityProfile: 'auto' }]
+
+    await expect(importPortableApplicationDataWithRecovery(() => ({ ...plan(['models']), providerMetadata })))
+      .resolves.toMatchObject({ status: 'committed' })
+
+    expect(JSON.parse(mockRecords.get(providersKey)!)).toEqual(providerMetadata)
+    expect((await healthStorage.load({ nowMs: nowMs + 1000 })).records).toEqual(records)
+    expect(remaining()).toEqual([119_000, 179_000])
+  })
+
+  it.each(['normal commit', 'cleanup retry'] as const)('finishes a model-only restore with a malformed old provider row: %s', async completion => {
+    const nowMs = Date.now()
+    const records = await seedBackoff(nowMs)
+    const savedProvider: AIProvider = { ...provider, presetId: 'custom-endpoint', detectedPresetId: 'custom-endpoint',
+      wireProtocol: 'openai-compatible', clientCompatibilityProfile: 'auto' }
+    mockRecords.set(providersKey, JSON.stringify([savedProvider, { name: 'Missing identity' }]))
+    if (completion === 'cleanup retry') {
+      mockBeforeRecoveryRemove.mockImplementation(key => {
+        if (key.startsWith(PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX) && key.endsWith('/application_records')) {
+          throw new Error('Committed application sidecar cleanup interrupted')
+        }
+      })
+    }
+    const unused = async () => { throw new Error('Unexpected port call in model-only restore') }
+    const payload = createPortableDataPayloadRuntime({
+      records: { loadSettings: unused, loadProviders: async () => JSON.parse(mockRecords.get(providersKey)!),
+        loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+      conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused },
+      usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+      recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+      now: () => nowMs, reportFailure: jest.fn(),
+    })
+    const manualModels = ['restored-model']
+    const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: nowMs,
+      conversations: [], settings: null, providers: [{ ...savedProvider, manualModels }],
+    }, { mode: 'selective', categories: ['models'] }, nowMs)
+
+    const result = await payload.importJson(JSON.stringify(backup), { confirmRestore: async () => true })
+
+    expect(JSON.parse(mockRecords.get(providersKey)!)).toEqual([expect.objectContaining({ id: provider.id, manualModels })])
+    if (completion === 'cleanup retry') {
+      expect(result).toMatchObject({ ok: false, reason: 'recovery_required' })
+      expect(JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!)).toMatchObject({ phase: 'committed' })
+      mockBeforeRecoveryRemove.mockReset()
+      await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'committed' })
+    } else {
+      expect(result).toMatchObject({ ok: true })
+    }
+    expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+    expect((await healthStorage.load({ nowMs: nowMs + 1000 })).records).toEqual(records)
+  })
+
+  it.each(['normal commit', 'cleanup retry'] as const)('clears both backoff stores only for a changed endpoint: %s', async completion => {
+    const nowMs = Date.now()
+    const unchangedProvider = {
+      ...provider, id: 'unchanged-connection', name: 'Unchanged connection', baseUrl: 'https://unrelated.example.test/v1',
+    }
+    const originalProviders = [provider, unchangedProvider]
+    mockRecords.set(providersKey, JSON.stringify(originalProviders))
+    const records = await seedBackoff(nowMs, originalProviders)
+    const changedRemaining = seedPendingRetryAfter(provider.id, nowMs)
+    const unchangedRemaining = seedPendingRetryAfter(unchangedProvider.id, nowMs)
+    const providerMetadata = [{ ...provider, baseUrl: 'https://new.example.test/v1' }, unchangedProvider]
+    if (completion === 'cleanup retry') {
+      mockClearAllCompactStates.mockRejectedValueOnce(new Error('Interrupted before sidecar cleanup'))
+    }
+
+    await expect(importPortableApplicationDataWithRecovery(() => ({ ...plan(['providers']), providerMetadata })))
+      .resolves.toMatchObject({ status: completion === 'normal commit' ? 'committed' : 'recovery_required' })
+    if (completion === 'cleanup retry') await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'committed' })
+
+    expect(JSON.parse(mockRecords.get(providersKey)!)).toEqual(providerMetadata)
+    expect((await healthStorage.load({ nowMs: nowMs + 1000 })).records)
+      .toEqual(records.filter(record => record.providerId === unchangedProvider.id))
+    expect(changedRemaining()).toEqual([0, 0])
+    expect(unchangedRemaining()).toEqual([119_000, 179_000])
+  })
+})
+
+it('preserves a settings save after preparation without leaving a pending recovery', async () => {
+  const settingsKey = '@islemind/settings'
+  const languageKey = '@islemind/language-source'
+  const newerSettings = '{"themeId":"monet"}'
+  mockRecords.set(languageKey, 'user')
+  mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+    if (envelope.phase === 'applying' && envelope.activeParticipantIndex !== undefined &&
+        envelope.participants[envelope.activeParticipantIndex] === 'application_records') {
+      mockRecords.set(settingsKey, newerSettings)
+    }
+  })
+
+  const result = await importPortableApplicationDataWithRecovery(() => ({
+    ...plan(['settings']), languagePreferenceSource: 'system',
+  }))
+
+  expect(mockRecords.get(settingsKey)).toBe(newerSettings)
+  expect(mockRecords.get(languageKey)).toBe('user')
+  expect(mockRawWrites).not.toHaveBeenCalledWith(settingsKey)
+  expect(mockRawWrites).not.toHaveBeenCalledWith(languageKey)
+  expect(result).toMatchObject({ status: 'rolled_back', reason: 'preview_changed' })
+  expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+  expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+})
+
+it('rolls back settings and language when a storage write can fail after taking effect', async () => {
+  const settingsKey = '@islemind/settings'
+  const languageKey = '@islemind/language-source'
+  const originalSettings = mockRecords.get(settingsKey)
+  mockRecords.set(languageKey, 'user')
+  let settingsAtFailure: string | undefined
+  mockRawWrites.mockImplementation((key: string) => {
+    if (key !== languageKey || settingsAtFailure !== undefined) return
+    settingsAtFailure = mockRecords.get(settingsKey)
+    mockRecords.set(languageKey, 'system')
+    throw new Error('Language write interrupted after persisting')
+  })
+
+  try {
+    const result = await importPortableApplicationDataWithRecovery(() => ({
+      ...plan(['settings']), languagePreferenceSource: 'system',
+    }))
+
+    expect(settingsAtFailure).toBe('null')
+    expect(mockRecords.get(settingsKey)).toBe(originalSettings)
+    expect(mockRecords.get(languageKey)).toBe('user')
+    expect(result).toEqual({ status: 'rolled_back', cancellationObserved: false })
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally {
+    mockRawWrites.mockReset()
+  }
+})
+
+it.each(['updated', 'created'] as const)('rejects a restore when a reviewed document was %s before preparation', async change => {
+  if (change === 'created') mockDocuments = []
+  const newer = { ...document, revision: 'newer', body: 'Saved after preview', updatedAt: 20 }
+
+  await expect(importPortableApplicationDataWithRecovery(() => {
+    const reviewedDocumentRevisions = new Map([[document.id, mockDocuments[0]?.revision ?? null]])
+    mockDocuments = [newer]
+    return { ...plan(['settings', 'documents']), reviewedDocumentRevisions }
+  })).resolves.toMatchObject({ status: 'rolled_back', reason: 'preview_changed' })
+
+  expect(mockDocuments).toEqual([newer])
+  expect(mockDocumentWrite).not.toHaveBeenCalled()
+  expect(mockRawWrites).not.toHaveBeenCalledWith('@islemind/settings')
+  expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+})
+
+it('restores a reviewed document without losing an edit to a document absent from the backup', async () => {
+  const unselected = { ...document, id: 'unselected-document' }
+  mockDocuments = [{ ...document }, unselected]
+  const newer = { ...unselected, revision: 'newer', body: 'Saved after preview', updatedAt: 20 }
+
+  await expect(importPortableApplicationDataWithRecovery(() => {
+    const reviewedDocumentRevisions = new Map([[document.id, mockDocuments[0].revision]])
+    mockDocuments[1] = newer
+    return { ...plan(), reviewedDocumentRevisions }
+  })).resolves.toMatchObject({ status: 'committed' })
+
+  expect(mockDocuments.find(item => item.id === document.id)?.title).toBe('Restored')
+  expect(mockDocuments.find(item => item.id === unselected.id)).toEqual(newer)
+  expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+})
+
+it('keeps a newer document save and rolls back earlier import changes when the document compare fails before writing', async () => {
+  const initialKnowledge = structuredClone(mockKnowledge)
+  const newer = { ...document, revision: 'newer', body: 'Newer saved text', updatedAt: 20 }
+  mockKnowledgeWrite.mockImplementation(async value => { mockKnowledge = structuredClone(value) })
+    .mockImplementationOnce(async value => {
+      mockKnowledge = structuredClone(value)
+      mockDocuments = [newer]
+    })
+
+  expect(await importPortableApplicationDataWithRecovery(() => plan(['knowledge', 'documents']))).toMatchObject({ status: 'rolled_back' })
+  expect(mockDocuments).toEqual([newer])
+  expect(mockDocumentWrite).toHaveBeenCalledTimes(1)
+  expect(mockKnowledgeWrite).toHaveBeenCalledTimes(2)
+  expect(mockKnowledge).toEqual(initialKnowledge)
+  expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+})
+
+it.each(['immediately', 'on recovery'] as const)('rolls back an uncertain document write %s without overwriting concurrent unselected changes', async rollback => {
+  mockDocumentWrite.mockImplementationOnce(async value => {
+    mockDocuments = structuredClone([...value])
+    mockKnowledge.documents[0].updatedAt = 20
+    mockConversations[0].updatedAt = 20
+    mockRecords.set('@islemind/settings', '{"themeId":"monet"}')
+    throw new Error('document write interrupted')
+  })
+  if (rollback === 'on recovery') mockDocumentWrite.mockRejectedValueOnce(new Error('document rollback interrupted'))
+  expect(await importPortableApplicationDataWithRecovery(() => plan())).toMatchObject({
+    status: rollback === 'immediately' ? 'rolled_back' : 'recovery_required',
+  })
+  if (rollback === 'on recovery') {
+    expect(mockDocuments[0].title).toBe('Restored')
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'restored' })
+  }
+  expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  expect(mockDocuments[0].title).toBe('Before')
+  expect(mockKnowledgeWrite).not.toHaveBeenCalled()
+  expect(mockConversationWrite).not.toHaveBeenCalled()
+  expect(mockKnowledge.documents[0].updatedAt).toBe(20)
+  expect(mockConversations[0].updatedAt).toBe(20)
+  expect(mockRecords.get('@islemind/settings')).toBe('{"themeId":"monet"}')
+})
+
+it('still applies and verifies knowledge when that category has a real change', async () => {
+  mockKnowledgeWrite.mockImplementation(async value => { mockKnowledge = structuredClone(value) })
+  expect(await importPortableApplicationDataWithRecovery(() => plan(['knowledge']))).toMatchObject({ status: 'committed' })
+  expect(mockKnowledgeWrite).toHaveBeenCalledTimes(1)
+  expect(mockKnowledge.documents).toEqual([])
+  expect(mockDocuments[0].title).toBe('Before')
+})
+
+function openSqliteImportFixture() {
+  const { DatabaseSync } = require('node:sqlite')
+  const native = new DatabaseSync(':memory:')
+  const executor: SqliteExecutor = {
+    async exec(source) { native.exec(source) },
+    async run(source, parameters = []) {
+      const result = native.prepare(source).run(...parameters)
+      return { changes: Number(result.changes), lastInsertRowId: Number(result.lastInsertRowid) }
+    },
+    async getFirst<Row extends object>(source: string, parameters: readonly SqliteValue[] = []) {
+      return (native.prepare(source).get(...parameters) ?? null) as Row | null
+    },
+    async getAll<Row extends object>(source: string, parameters: readonly SqliteValue[] = []) {
+      return native.prepare(source).all(...parameters) as Row[]
+    },
+  }
+  let beforeTransaction: (() => Promise<void>) | undefined
+  let beforeCommit: (() => Promise<void>) | undefined
+  mockSqlite = { ...executor, async transaction(work) {
+    if (beforeTransaction) {
+      const callback = beforeTransaction
+      beforeTransaction = undefined
+      await callback()
+    }
+    const finish = beforeCommit
+    beforeCommit = undefined
+    native.exec('BEGIN IMMEDIATE')
+    try {
+      const result = await work(executor)
+      await finish?.()
+      native.exec('COMMIT')
+      return result
+    } catch (error) {
+      native.exec('ROLLBACK')
+      throw error
+    }
+  } }
+  const provider = { get: async () => mockSqlite! }
+  const runs = createSqliteAssistantRunPersistence(provider)
+  const conversations = createSqliteConversationRepository(provider)
+  mockSqliteConversations = conversations
+  return {
+    native, executor, provider, runs, conversations,
+    beforeNextTransaction(callback: () => Promise<void>) { beforeTransaction = callback },
+    beforeNextCommit(callback: () => Promise<void>) { beforeCommit = callback },
+    close() {
+      mockSqliteConversations = undefined
+      mockSqlite = undefined
+      native.close()
+    },
+  }
+}
+
+function createUsageRestoreTestRecord(id: string, inputTokens: number): UsageRecord {
+  return {
+    schema: USAGE_RECORD_SCHEMA, id, occurredAt: 10, completedAt: 11, providerId: 'test-provider',
+    providerName: 'Test provider', requestedModel: 'model-1', upstreamModel: 'model-1', operationSource: 'chat',
+    dataSource: 'live-provider', measurementSource: 'provider', status: 'success', durationMs: 1,
+    attempt: 0, attemptReason: 'initial', tokens: { inputTokens }, costProvenance: 'unavailable',
+  }
+}
+
+it.each(['unchanged source', 'usage during apply', 'price during apply', 'usage during rollback'] as const)(
+  'protects the SQLite usage ledger when restoring with %s', async timing => {
+    const fixture = openSqliteImportFixture()
+    const usage = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+    const records = createSqliteUsageRecordRepository(fixture.provider)
+    mockUsage = usage
+    const original = createUsageRestoreTestRecord('original', 7)
+    const backup = createUsageRestoreTestRecord('backup', 11)
+    const concurrent = createUsageRestoreTestRecord('concurrent', 23)
+    const price = { id: 'local-price', modelPattern: 'model-1', displayName: 'Local price', version: 'v1',
+      effectiveFrom: 0, source: 'manual', rates: {
+        inputNanodollarsPerMillionTokens: 12, outputNanodollarsPerMillionTokens: 16, reasoningBilling: 'included-in-output',
+      } } as const
+    let localWriteVerified = false
+    try {
+      expect(await records.append(original)).toBe(true)
+      const source = await usage.load()
+      const incoming = { ...source, records: [backup] }
+      const writeDuringReplacement = async () => {
+        if (timing === 'price during apply') {
+          await records.savePricingEntry(price)
+          expect(await records.listPricingEntries()).toEqual([price])
+        } else {
+          expect(await records.append(concurrent)).toBe(true)
+          expect(await records.listAll()).toContainEqual(concurrent)
+        }
+        localWriteVerified = true
+      }
+      if (timing === 'usage during rollback') {
+        mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+          if (envelope.phase === 'applying' && envelope.activeParticipantIndex === undefined &&
+              envelope.participants[envelope.appliedParticipantCount - 1] === 'usage') {
+            mockBeforeUsageReplacement.mockImplementationOnce(async () => {
+              fixture.beforeNextTransaction(writeDuringReplacement)
+            })
+            throw new Error('Interrupted after usage commit, before journal completion')
+          }
+        })
+      } else if (timing !== 'unchanged source') {
+        mockBeforeUsageReplacement.mockImplementationOnce(async () => {
+          fixture.beforeNextTransaction(writeDuringReplacement)
+        })
+      }
+
+      const result = await importPortableApplicationDataWithRecovery(() => ({ ...plan(['usage']), usage: incoming }))
+      const readBack = () => createSqliteUsagePortableSnapshotRepository(fixture.provider).load()
+      expect(localWriteVerified).toBe(timing !== 'unchanged source')
+      if (timing === 'usage during rollback') {
+        expect(result).toMatchObject({ status: 'recovery_required' })
+        const journal = mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!
+        const envelope = JSON.parse(journal) as PortableImportRecoveryEnvelopeV1
+        expect(envelope.phase).toBe('rollback_required')
+        expect(envelope.participants[envelope.restoreParticipantIndex!]).toBe('usage')
+        await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'recovery_required' })
+        expect(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(journal)
+        await expect(readBack()).resolves.toMatchObject({ records: [concurrent, backup] })
+      } else if (timing === 'unchanged source') {
+        expect(result).toMatchObject({ status: 'committed' })
+        await expect(readBack()).resolves.toEqual(incoming)
+      } else {
+        expect(result).toMatchObject({ status: 'rolled_back', reason: 'preview_changed' })
+        await expect(readBack()).resolves.toMatchObject(timing === 'price during apply'
+          ? { records: [original], pricingEntries: [price] }
+          : { records: [original, concurrent], pricingEntries: [] })
+      }
+      if (timing !== 'usage during rollback') expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+    } finally {
+      mockUsage = undefined
+      fixture.close()
+    }
+  },
+)
+
+it.each(['unchanged', 'new local attempt'] as const)(
+  'recovers a v1 usage journal after upgrade with %s', async (localState) => {
+    const fixture = openSqliteImportFixture()
+    const records = createSqliteUsageRecordRepository(fixture.provider)
+    const snapshots = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+    mockUsage = snapshots
+    const original = createUsageRestoreTestRecord('local', 7)
+    const imported = createUsageRestoreTestRecord('imported', 11)
+    const newer = createUsageRestoreTestRecord('newer', 23)
+    const asV1 = ({ records, dailyRollups, pricingEntries }: UsagePortableSnapshot): UsagePortableSnapshot => ({
+      schema: LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA, records, dailyRollups, pricingEntries,
+    })
+    try {
+      expect(await records.append(original)).toBe(true)
+      const source = asV1(await snapshots.load())
+      const target = { ...source, records: [imported] }
+      mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+        if (envelope.phase === 'rollback_required' || (envelope.phase === 'applying' &&
+          envelope.activeParticipantIndex === undefined && envelope.participants[envelope.appliedParticipantCount - 1] === 'usage')) {
+          throw new Error('Interrupted after the usage transaction and before the journal transition')
+        }
+      })
+      await expect(importPortableApplicationDataWithRecovery(() => ({ ...plan(['usage']), usage: target })))
+        .rejects.toMatchObject({ code: 'write_failed' })
+      expect(await records.listAll()).toEqual([imported])
+
+      // Use the older participant list and marker-less sidecar, as stored by V1.
+      const journal = JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!) as PortableImportRecoveryEnvelopeV1
+      const index = journal.activeParticipantIndex!
+      expect(journal.participants[index]).toBe('usage')
+      const raw = JSON.stringify({ schema: 'islemind.portable-import-usage.v1', operationId: journal.operationId, selected: true, source, target })
+      const digest = `sha256:${require('node:crypto').createHash('sha256').update(raw).digest('hex')}`
+      const usageKey = `${PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX}${journal.operationId}/usage`
+      mockRecords.set(usageKey, raw)
+      mockRecords.set(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY, JSON.stringify({
+        ...journal, participants: journal.participants.slice(0, index + 1),
+        preparedBackups: [...journal.preparedBackups.slice(0, index), { participantId: 'usage', digest }],
+      }))
+      expect(await records.importOnce(LEGACY_CONVERSATION_USAGE_IMPORT, [])).toBe(true)
+      if (localState === 'new local attempt') expect(await records.append(newer)).toBe(true)
+      mockBeforeEnvelopeWrite.mockReset()
+      mockUsage = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+
+      if (localState === 'unchanged') {
+        await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'restored' })
+        expect(await mockUsage.load()).toMatchObject({ records: [original], legacyConversationUsageImported: true })
+        expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+        expect(mockRecords.has(usageKey)).toBe(false)
+      } else {
+        await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'recovery_required' })
+        expect(await mockUsage.load()).toMatchObject({ records: [newer, imported], legacyConversationUsageImported: true })
+        const pending = JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!) as PortableImportRecoveryEnvelopeV1
+        expect(pending.phase).toBe('rollback_required')
+        expect(pending.participants[pending.restoreParticipantIndex!]).toBe('usage')
+        expect(mockRecords.get(usageKey)).toBe(raw)
+      }
+    } finally {
+      mockUsage = undefined
+      fixture.close()
+    }
+  },
+)
+
+it.each(['none', 'application sidecar', 'journal removal'] as const)(
+  'retains unselected chat continuation, compaction usage and logs during document restore (%s)', async interruption => {
+    const fixture = openSqliteImportFixture()
+    const conversationId = 'unselected-chat'
+    const providerId = 'unselected-provider'
+    const model = 'unselected-model'
+    const compact = createProviderCompactStateRepository({ now: () => 20, openDatabase: async () => ({
+      execAsync: sql => fixture.executor.exec(sql),
+      runAsync: (sql, ...values) => fixture.executor.run(sql, values),
+      async getAllAsync<Row>(sql: string, ...values: SqliteValue[]) {
+        return fixture.native.prepare(sql).all(...values) as Row[]
+      },
+    }) })
+    const usage = createProviderCompactUsageStore({ now: () => 20, random: () => 0.5 })
+    const originalLog = 'Synthetic local diagnostic entry\n'
+    let log = originalLog
+    mockClearAllCompactStates.mockImplementation(compact.clearAllCompactStates)
+    mockClearCompactUsageRecords.mockImplementation(usage.clearCompactUsageRecords)
+    mockClearRuntimeLog.mockImplementation(async () => { log = '' })
+    const usageRecord = usage.recordCompactUsage({ mode: 'auto', providerId, model, inputTokens: 240, outputTokens: 40 })
+    const assertRetained = async () => {
+      expect(await compact.listActiveCompactStates(conversationId, providerId, model)).toEqual([
+        expect.objectContaining({ id: 'saved-continuation', responseId: 'synthetic-response' }),
+      ])
+      expect(usage.listCompactUsageRecords()).toEqual([usageRecord])
+      expect(log).toBe(originalLog)
+    }
+    try {
+      await compact.saveCompactState({ id: 'saved-continuation', conversationId, providerId, model, responseId: 'synthetic-response',
+        compactItemJson: '{}', sourceMessageStartIndex: 0, sourceMessageEndIndex: 1, status: 'active', createdAt: 10, updatedAt: 10 })
+      mockBeforeRecoveryRemove.mockImplementation(key => {
+        if ((interruption === 'application sidecar' && key.endsWith('/application_records')) ||
+          (interruption === 'journal removal' && key === PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)) throw new Error('Interrupted cleanup')
+      })
+      await expect(importPortableApplicationDataWithRecovery(() => plan())).resolves.toMatchObject({
+        status: interruption === 'none' ? 'committed' : 'recovery_required',
+      })
+      expect(mockDocuments[0]).toMatchObject({ id: document.id, title: 'Restored' })
+      await assertRetained()
+
+      mockBeforeRecoveryRemove.mockReset()
+      await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: interruption === 'none' ? 'none' : 'committed' })
+      await assertRetained()
+    } finally {
+      mockBeforeRecoveryRemove.mockReset()
+      if (mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)) await recoverInterruptedPortableImport()
+      fixture.close()
+    }
+  },
+)
+
+it('exports the exact saved document from SQLite when unselected conversation storage is unavailable', async () => {
+  const fixture = openSqliteImportFixture()
+  let nextId = 0
+  const documents = createSqliteDocumentRepository({ databaseProvider: fixture.provider, createId: () => `doc-${++nextId}`, now: () => 20 })
+  const unused = async () => { throw new Error('Unexpected port call in this export fixture') }
+  const payload = createPortableDataPayloadRuntime({
+    records: { loadSettings: async () => null, loadProviders: async () => [], loadSkills: async () => [],
+      loadMcpServers: async () => [], loadLanguagePreferenceSource: async () => 'system' },
+    conversations: fixture.conversations,
+    knowledge: { exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }), importMemoriesForReview: unused },
+    workspaces: { listScopeIds: async () => [], exportActiveScopeLinks: async () => ({}), exportSnapshots: async () => [] },
+    usage: { load: async () => ({ schema: 'islemind.usage-portable-snapshot.v1', records: [], dailyRollups: [], pricingEntries: [] }), replace: unused },
+    documents,
+    recovery: { importApplication: unused },
+    now: () => 30,
+    reportFailure: jest.fn(),
+  })
+  try {
+    const saved = await documents.create({ title: 'Local notes', body: 'Exact synthetic body\nSecond line.' })
+    await fixture.conversations.loadAll()
+    fixture.native.exec('ALTER TABLE conversation_record_state RENAME TO unavailable_conversation_state')
+    await expect(payload.exportJson({ selection: { mode: 'full' } })).rejects.toThrow('no such table: conversation_record_state')
+
+    const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['documents'] } })
+    expect(JSON.parse(json)).toMatchObject({ selection: { mode: 'selective', categories: ['documents'] },
+      payload: { savedDocuments: [saved], conversations: [], providers: [], settings: null } })
+    expect(await documents.get(saved.id)).toEqual(saved)
+  } finally { fixture.close() }
+})
+
+it.each([
+  ['conversations', 'conversation_record_state'],
+  ['knowledge', 'knowledge_documents'],
+] as const)('restores a selected document from backup while unselected %s storage is unreadable', async (category, table) => {
+  const fixture = openSqliteImportFixture()
+  const documents = createSqliteDocumentRepository({ databaseProvider: fixture.provider, createId: () => 'doc-local', now: () => 20 })
+  const knowledge = createSqliteKnowledgeRepository(fixture.provider, { clock: { now: () => 20 } })
+  mockSqliteKnowledge = knowledge
+  try {
+    const local = await documents.create({ title: 'Local notes', body: 'Original body' })
+    const restored = { ...local, title: 'Restored notes', body: 'Backup body\nSecond line.', revision: 'backup-1', updatedAt: 30 }
+    mockDocuments = [local]
+    mockDocumentWrite.mockImplementation(async (...args) => {
+      await documents.replaceSnapshot(...args)
+      mockDocuments = [...await documents.loadSnapshot()]
+    })
+    await fixture.conversations.save(conversationBeforeImport)
+    await knowledge.saveMemory({ id: 'local-memory', content: 'Local knowledge', status: 'active', sourceKind: 'manual', confidence: 1, createdAt: 10, updatedAt: 10 })
+    const knowledgeBefore = await knowledge.loadSnapshot()
+    fixture.native.exec(`ALTER TABLE ${table} RENAME TO unavailable_source`)
+    const restoring = (categories: PortableApplicationImportPlan['selection']['categories']) => importPortableApplicationDataWithRecovery(() => ({
+      ...plan(categories), conversations: [conversationFromBackup], savedDocuments: [restored],
+    }))
+
+    await expect(restoring(['documents', category])).resolves.toMatchObject({ status: 'rolled_back' })
+    expect(await documents.get(local.id)).toEqual(local)
+    let committedOperation: string | undefined
+    mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+      if (envelope.phase === 'committed') committedOperation = envelope.operationId
+    })
+    await expect(restoring(['documents'])).resolves.toMatchObject({ status: 'committed' })
+    // Restoring a saved document assigns a new revision under the restore operation.
+    expect(committedOperation).toEqual(expect.any(String))
+    expect(await documents.get(local.id)).toEqual({ ...restored, revision: `import:${committedOperation}:0` })
+
+    fixture.native.exec(`ALTER TABLE unavailable_source RENAME TO ${table}`)
+    expect(await fixture.conversations.loadRecord(conversationBeforeImport.id)).toEqual(conversationBeforeImport)
+    expect(await knowledge.loadSnapshot()).toEqual(knowledgeBefore)
+  } finally {
+    mockSqliteKnowledge = undefined
+    fixture.close()
+  }
+})
+
+it.each([
+  'with same-content local memories',
+  'after building the plan',
+  'before the replacement transaction',
+  'retrieval before the replacement transaction',
+  'after committing knowledge with a concurrent save',
+  'rolling back same-content local memories',
+  'recovering after an interruption and retrieval',
+  'recovering after an interruption and a new indexed document',
+] as const)(
+  'restores knowledge without discarding a local memory: %s', async timing => {
+    const fixture = openSqliteImportFixture()
+    const clock = { now: () => 40 }
+    const repository = createSqliteKnowledgeRepository(fixture.provider, { clock })
+    const knowledge = createPortableKnowledgeSnapshotService({
+      repository, clock, fallbackChunkTitle: () => 'Knowledge fixture', replaceSnapshot: repository.replaceSnapshot,
+    })
+    mockSqliteKnowledge = repository
+    mockPortableKnowledge = knowledge
+    const unused = async () => { throw new Error('Unexpected port call in knowledge-only restore') }
+    const payload = createPortableDataPayloadRuntime({
+      records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+      conversations: { loadAll: unused, loadReplacementSnapshot: unused },
+      knowledge,
+      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused },
+      usage: { load: unused, replace: unused },
+      documents: { loadSnapshot: unused },
+      recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+      now: clock.now,
+      reportFailure: jest.fn(),
+    })
+    const memory = (id: string, at: number) => ({
+      id, content: `Synthetic memory ${id}`, status: 'active', sourceKind: 'manual', confidence: 1, createdAt: at, updatedAt: at,
+    } satisfies KnowledgeMemoryWrite)
+    const imported = memory('from-backup', 30)
+    const importedMemory = expect.objectContaining({ id: imported.id, content: imported.content })
+    const backup = createPortableBackupEnvelope({
+      app: 'islemind', version: 2, exportedAt: 30, conversations: [], providers: [], settings: null,
+      context: { memories: [imported], documents: [], chunks: [] },
+    }, { mode: 'selective', categories: ['knowledge'] }, 30)
+    try {
+      const existing = memory('existing', 10)
+      const retained = [await repository.saveMemory(existing)]
+      const retrievalBeforeApply = timing === 'retrieval before the replacement transaction'
+      const retrievalBeforeRecovery = timing === 'recovering after an interruption and retrieval'
+      const documentAddedBeforeRecovery = timing === 'recovering after an interruption and a new indexed document'
+      const interruptedBeforeRecovery = retrievalBeforeRecovery || documentAddedBeforeRecovery
+      const concurrentRetrieval = retrievalBeforeApply || retrievalBeforeRecovery
+      const rollbackWithoutConcurrentSave = timing === 'rolling back same-content local memories' || interruptedBeforeRecovery
+      const rollbackWithConcurrentSave = timing === 'after committing knowledge with a concurrent save'
+      if (timing === 'with same-content local memories' || timing === 'rolling back same-content local memories') {
+        retained.unshift(await repository.saveMemory({ ...memory('same-content', 15), content: existing.content }))
+        expect((await repository.loadSnapshot()).memories).toEqual(retained)
+        expect(retained.map(({ id }) => id)).toEqual(['same-content', 'existing'])
+      }
+      const chunk = {
+        schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: 'chunk', documentId: 'doc', title: 'Document',
+        content: 'Synthetic document chunk', ordinal: 0, createdAt: 10, embeddingProvider: 'provider',
+      } as const
+      const readEmbedding = () => fixture.executor.getFirst<{ source: string; model: string; embeddingJson: string }>(
+        'SELECT source, model, embeddingJson FROM chunk_embeddings WHERE chunkId = ?', [chunk.id],
+      )
+      const embedding = { source: 'provider', model: 'synthetic-vector', embeddingJson: '[1,0]' }
+      const document = {
+        schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: chunk.documentId, title: chunk.title, mimeType: 'text/plain',
+        size: chunk.content.length, chunkCount: 1, status: 'ready', createdAt: 10, updatedAt: 10,
+      } as const
+      const saveIndexedDocument = async () => {
+        await repository.saveDocument(document, [chunk])
+        const hybrid = createSqliteKnowledgeHybridIndex(fixture.provider, {
+          repository, clock, queryEmbedding: { resolve: unused },
+          resolveProviderEmbeddingState: () => ({ configured: true, supportsEmbeddings: true }),
+          embedWithProvider: async () => ({ embedding: [1, 0], model: embedding.model }),
+        })
+        await expect(hybrid.upgradeProviderEmbeddings([chunk], { provider: 'offline-fixture', signal: new AbortController().signal }))
+          .resolves.toMatchObject({ succeeded: 1 })
+        await expect(readEmbedding()).resolves.toEqual(embedding)
+      }
+      if (concurrentRetrieval) await saveIndexedDocument()
+      let retrievalCompleted = false
+      const retrieveRetainedRecords = async () => {
+        const hits = await repository.searchMemories({ query: 'existing', limit: 1, statuses: ['active'], scopes: [retained[0].scope] })
+        expect(hits.map(({ id }) => id)).toEqual([existing.id])
+        const chunks = await repository.searchFts({ query: 'document', limit: 1 })
+        expect(chunks.map(({ id }) => id)).toEqual([chunk.id])
+        await repository.markFtsHits(chunks)
+        const hitSnapshot = await repository.loadSnapshot()
+        expect(hitSnapshot.memories.find(({ id }) => id === existing.id)).toEqual({ ...retained[0], lastHitAt: clock.now() })
+        expect(hitSnapshot.chunks).toEqual([{ ...chunk, lastHitAt: clock.now() }])
+        retrievalCompleted = true
+      }
+      let saved: Awaited<ReturnType<typeof repository.saveMemory>> | undefined
+      let appliedMemories: Awaited<ReturnType<typeof repository.loadSnapshot>>['memories'] | undefined
+      const saveConcurrentMemory = async () => {
+        saved = await repository.saveMemory(memory('concurrent-save', 20))
+        expect((await repository.loadSnapshot()).memories).toContainEqual(saved)
+      }
+      if (timing === 'after building the plan') {
+        mockBeforeEnvelopeWrite.mockImplementationOnce(async (envelope) => {
+          expect(envelope.phase).toBe('preparing')
+          await saveConcurrentMemory()
+        })
+      } else if (timing === 'before the replacement transaction') {
+        mockBeforeKnowledgeReplacement.mockImplementationOnce(async () => {
+          fixture.beforeNextTransaction(saveConcurrentMemory)
+        })
+      } else if (retrievalBeforeApply) {
+        mockBeforeKnowledgeReplacement.mockImplementationOnce(async () => {
+          fixture.beforeNextTransaction(retrieveRetainedRecords)
+        })
+      } else if (rollbackWithConcurrentSave || rollbackWithoutConcurrentSave) {
+        mockBeforeEnvelopeWrite.mockImplementation(async envelope => {
+          if (envelope.phase === 'applying' && envelope.activeParticipantIndex === undefined &&
+              envelope.participants[envelope.appliedParticipantCount - 1] === 'knowledge') {
+            appliedMemories = (await repository.loadSnapshot()).memories
+            if (rollbackWithConcurrentSave) await saveConcurrentMemory()
+            if (retrievalBeforeRecovery) await retrieveRetainedRecords()
+            throw new Error('Interrupted after knowledge commit, before journal completion')
+          }
+          if (interruptedBeforeRecovery && envelope.phase === 'rollback_required') {
+            throw new Error('Interrupted before recording rollback')
+          }
+        })
+      }
+
+      const result = await payload.importJson(JSON.stringify(backup))
+      if (interruptedBeforeRecovery) {
+        expect((await repository.loadSnapshot()).memories).toContainEqual(importedMemory)
+        const journal = JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!) as PortableImportRecoveryEnvelopeV1
+        expect(journal.phase).toBe('applying')
+        expect(journal.participants[journal.activeParticipantIndex!]).toBe('knowledge')
+        if (documentAddedBeforeRecovery) {
+          await saveIndexedDocument()
+          const hits = await repository.searchFts({ query: 'document', limit: 1 })
+          expect(hits.map(({ id }) => id)).toEqual([chunk.id])
+          await repository.markFtsHits(hits)
+        }
+        mockBeforeEnvelopeWrite.mockReset()
+        mockSqliteKnowledge = createSqliteKnowledgeRepository(fixture.provider, { clock })
+        const reads = documentAddedBeforeRecovery ? jest.spyOn(fixture.executor, 'getAll') : undefined
+        try {
+          await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'restored' })
+          if (reads) {
+            expect(reads.mock.calls.map(([sql]) => sql).filter(sql => /\bFROM\s+knowledge_(?:documents|chunks)\b/i.test(sql)))
+              .toEqual([])
+          }
+        } finally {
+          reads?.mockRestore()
+        }
+      }
+      const { memories, documents, chunks } = await repository.loadSnapshot()
+      const importedMemories = memories.filter(({ id }) => id === imported.id)
+      if (concurrentRetrieval) {
+        expect(retrievalCompleted).toBe(true)
+      }
+      if (concurrentRetrieval || documentAddedBeforeRecovery) {
+        expect(documents).toEqual([document])
+        expect(chunks).toEqual([{ ...chunk, lastHitAt: clock.now() }])
+        await expect(readEmbedding()).resolves.toEqual(embedding)
+      }
+      if (documentAddedBeforeRecovery) {
+        const hits = await repository.searchFts({ query: 'document', limit: 1 })
+        expect(hits.map(({ id }) => id)).toEqual([chunk.id])
+      }
+      if (timing === 'after building the plan' || timing === 'before the replacement transaction' || rollbackWithConcurrentSave) {
+        expect(saved?.id).toBe('concurrent-save')
+      }
+      const expectedRetained = concurrentRetrieval ? retained.map((memory) => ({ ...memory, lastHitAt: clock.now() })) : retained
+      expect(memories.filter(({ id }) => id !== imported.id)).toEqual(saved ? [saved, ...expectedRetained] : expectedRetained)
+      if (rollbackWithConcurrentSave || rollbackWithoutConcurrentSave) {
+        expect(appliedMemories).toContainEqual(importedMemory)
+      }
+      if (rollbackWithConcurrentSave) {
+        expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'recovery_required' })
+        expect(importedMemories).toEqual([importedMemory])
+        const journal = mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!
+        const envelope = JSON.parse(journal) as PortableImportRecoveryEnvelopeV1
+        expect(envelope.phase).toBe('rollback_required')
+        expect(envelope.participants[envelope.restoreParticipantIndex!]).toBe('knowledge')
+
+        await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'recovery_required' })
+        expect((await repository.loadSnapshot()).memories).toEqual(memories)
+        expect(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(journal)
+        return
+      }
+      await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'none' })
+      if (timing === 'before the replacement transaction' || rollbackWithoutConcurrentSave) {
+        expect(result).toEqual({
+          ok: false, kind: 'invalid', reason: rollbackWithoutConcurrentSave ? 'persistence_failed' : 'preview_changed',
+        })
+        expect(importedMemories).toEqual([])
+      } else {
+        expect(result).toEqual({ ok: true, kind: 'islemind', conversations: 0 })
+        expect(importedMemories).toEqual([importedMemory])
+      }
+    } finally {
+      try {
+        if (mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)) {
+          mockBeforeEnvelopeWrite.mockReset()
+          mockRecords.clear()
+          await recoverInterruptedPortableImport()
+        }
+      } finally {
+        mockSqliteKnowledge = undefined
+        mockPortableKnowledge = undefined
+        fixture.close()
+      }
+    }
+  },
+)
+
+it.each([
+  {
+    change: 'replacement bodies',
+    memoryChange: { content: 'Restored note' },
+    chunkChange: { content: 'Restored passage' },
+    oldChunkQuery: 'original',
+    newChunkQuery: 'restored',
+  },
+  {
+    change: 'a changed memory status and a changed chunk title',
+    memoryChange: { status: 'disabled' as const },
+    chunkChange: { title: 'Restored heading' },
+    oldChunkQuery: 'sourceheading',
+    newChunkQuery: 'restored',
+  },
+])('does not carry a late retrieval hit to $change using the same IDs', async ({ memoryChange, chunkChange, oldChunkQuery, newChunkQuery }) => {
+  const fixture = openSqliteImportFixture()
+  const repository = createSqliteKnowledgeRepository(fixture.provider, { clock: { now: () => 40 } })
+  try {
+    const memory = await repository.saveMemory({
+      id: 'memory', content: 'Original note', status: 'active', sourceKind: 'manual', createdAt: 10, updatedAt: 10,
+    })
+    const chunk = {
+      schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: 'chunk', documentId: 'doc', title: 'Sourceheading',
+      content: 'Original passage', ordinal: 0, createdAt: 10,
+    } as const
+    await repository.saveDocument({
+      schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: chunk.documentId, title: 'Document',
+      mimeType: 'text/plain', size: chunk.content.length, chunkCount: 1, status: 'ready', createdAt: 10, updatedAt: 10,
+    }, [chunk])
+    const before = await repository.loadSnapshot()
+    const target = {
+      ...before,
+      memories: [{ ...memory, ...memoryChange, lastHitAt: 30 }],
+      chunks: [{ ...chunk, ...chunkChange, lastHitAt: 30 }],
+    }
+
+    const memorySearch = { query: 'original', limit: 1, statuses: ['active'], scopes: [memory.scope] } as const
+    const oldChunkHits = await repository.searchFts({ query: oldChunkQuery, limit: 1 })
+    expect(oldChunkHits.map(({ id }) => id)).toEqual([chunk.id])
+    fixture.beforeNextTransaction(() => repository.replaceSnapshot(target, { expectedSnapshots: [before] }))
+    expect((await repository.searchMemories(memorySearch)).map(({ id }) => id)).toEqual([memory.id])
+    await repository.markFtsHits(oldChunkHits)
+    expect(await repository.loadSnapshot()).toEqual(target)
+
+    expect(await repository.searchMemories(memorySearch)).toEqual([])
+    expect(await repository.searchFts({ query: oldChunkQuery, limit: 1 })).toEqual([])
+    expect((await repository.searchFts({ query: newChunkQuery, limit: 1 })).map(({ id }) => id)).toEqual([chunk.id])
+  } finally {
+    fixture.close()
+  }
+})
+
+it('keeps the newer hit time when memory and chunk hits finish out of order', async () => {
+  const fixture = openSqliteImportFixture()
+  let now = 10
+  const repository = createSqliteKnowledgeRepository(fixture.provider, { clock: { now: () => now } })
+  try {
+    const memory = await repository.saveMemory({ id: 'memory', content: 'Field notes', status: 'active', sourceKind: 'manual' })
+    const chunk = {
+      schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: 'chunk', documentId: 'doc', title: 'Field notes',
+      content: 'Observation record', ordinal: 0, createdAt: now,
+    } as const
+    await repository.saveDocument({
+      schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: chunk.documentId, title: chunk.title, mimeType: 'text/plain',
+      size: chunk.content.length, chunkCount: 1, status: 'ready', createdAt: now, updatedAt: now,
+    }, [chunk])
+    const input = { query: 'field', limit: 1, statuses: ['active'], scopes: [memory.scope] } as const
+    const chunkHits = await repository.searchFts({ query: 'field', limit: 1 })
+    expect(chunkHits.map(({ id }) => id)).toEqual([chunk.id])
+    now = 20
+    fixture.beforeNextTransaction(async () => {
+      now = 30
+      expect((await repository.searchMemories(input)).map(({ id }) => id)).toEqual([memory.id])
+    })
+    expect((await repository.searchMemories(input)).map(({ id }) => id)).toEqual([memory.id])
+    fixture.beforeNextTransaction(async () => {
+      now = 40
+      await repository.markFtsHits(chunkHits)
+    })
+    await repository.markFtsHits(chunkHits)
+    const snapshot = await repository.loadSnapshot()
+    expect(snapshot).toMatchObject({
+      memories: [{ ...memory, lastHitAt: 30 }],
+      chunks: [{ ...chunk, lastHitAt: 40 }],
+    })
+  } finally {
+    fixture.close()
+  }
+})
+
+it('rejects a memory-only replacement that would change a document', async () => {
+  const fixture = openSqliteImportFixture()
+  const repository = createSqliteKnowledgeRepository(fixture.provider)
+  try {
+    const document = {
+      schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: 'doc', title: 'Existing document', mimeType: 'text/plain',
+      size: 0, chunkCount: 0, status: 'ready', createdAt: 10, updatedAt: 10,
+    } as const
+    await repository.saveDocument(document, [])
+    const before = await repository.loadSnapshot()
+    const target = { ...before, documents: [{ ...document, title: 'Unreviewed document' }] }
+    await expect(repository.replaceSnapshot(target, { expectedSnapshots: [before], memoriesOnly: true }))
+      .rejects.toBeInstanceOf(KnowledgeSnapshotConflictError)
+    expect(await repository.loadSnapshot()).toEqual(before)
+  } finally {
+    fixture.close()
+  }
+})
+
+const idempotencyKey = `islemind.chat-workspace-writeback.v1:sha256:${'a'.repeat(64)}`
+
+async function savePendingWorkspaceReceipt(
+  runs: ReturnType<typeof createSqliteAssistantRunPersistence>,
+  id: ReturnType<typeof asAssistantRunId>,
+  conversationId: string,
+  assistantMessageId: string,
+) {
+  await runs.save({ id, conversationId, responseMessageId: assistantMessageId, status: 'paused',
+    kind: 'chat', providerId: 'provider', model: 'model', contextSnapshotId: asContextSnapshotId('context'),
+    createdAt: 2, journalSequence: 0, workspaceWritebackHandoff: {
+      schema: 'islemind.assistant-conversation-workspace-writeback-handoff.v1', assistantRunId: id,
+      conversationId, assistantMessageId, workspaceId: 'scope', repositoryAuthorityRevision: 1,
+      latestUserInput: 'fixture', orderedCharacterIds: [], occurredAt: 3, idempotencyKey,
+      policy: { schema: 'islemind.assistant-conversation-workspace-writeback-policy.v1', summary: 'commit',
+        characterUpdates: 'review', lorebookUpdates: 'review', relationshipMemoryUpdates: 'review', sceneUpdates: 'review' },
+    } })
+}
+
+const conversationBeforeImport: Conversation = {
+  id: 'chat', providerId: 'provider', model: 'model', title: 'Before import', systemPrompt: '',
+  temperature: 0, maxTokens: 100, createdAt: 1, updatedAt: 2,
+  messages: [{ id: 'changed', role: 'assistant', content: 'original answer', timestamp: 2, status: 'done' }],
+}
+const conversationFromBackup: Conversation = {
+  ...conversationBeforeImport, messages: [{ ...conversationBeforeImport.messages[0], content: 'imported answer' }],
+}
+const receiptRunId = asAssistantRunId('before-import-run')
+
+function isApplyingConversations(envelope: PortableImportRecoveryEnvelopeV1): boolean {
+  return envelope.phase === 'applying' && envelope.activeParticipantIndex !== undefined &&
+    envelope.participants[envelope.activeParticipantIndex] === 'conversations'
+}
+
+async function readMessageAndReceipt(executor: SqliteExecutor) {
+  return executor.getFirst<{ content: string; supersededBy: string | null }>(
+    `SELECT json_extract(message.messageJson, '$.content') AS content,
+       run.workspaceWritebackReceiptSupersededBy AS supersededBy
+     FROM conversation_message_records AS message JOIN assistant_runs AS run
+       ON run.conversationId = message.conversationId AND run.responseMessageId = message.id
+     WHERE run.id = ?`, [receiptRunId],
+  )
+}
+
+it('continues a documents-only restore when an unselected conversation changes after preparation', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations, runs } = fixture
+  let renamed = false
+  try {
+    await conversations.save(conversationBeforeImport)
+    await savePendingWorkspaceReceipt(runs, receiptRunId, conversationBeforeImport.id, 'changed')
+    mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+      if (!isApplyingConversations(envelope)) return
+      fixture.beforeNextTransaction(async () => {
+        renamed = await conversations.renameRecord(conversationBeforeImport.id, 'Renamed during document import', 30)
+      })
+    })
+    const documentsWrite = mockDocumentWrite.getMockImplementation()!
+    mockDocumentWrite.mockImplementationOnce(async (...args) => {
+      // Let the rename run even when applying the unselected conversations is a no-op.
+      await conversations.loadReplacementSnapshot()
+      await documentsWrite(...args)
+    })
+
+    await expect(importPortableApplicationDataWithRecovery(() => plan(['documents'])))
+      .resolves.toMatchObject({ status: 'committed' })
+
+    expect(renamed).toBe(true)
+    expect(mockDocuments.map(item => item.title)).toEqual(['Restored'])
+    expect(await conversations.loadRecord(conversationBeforeImport.id)).toMatchObject({ title: 'Renamed during document import', updatedAt: 30 })
+    expect(await readMessageAndReceipt(fixture.executor)).toEqual({ content: 'original answer', supersededBy: null })
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally { fixture.close() }
+})
+
+it('invalidates the merge prepared from a stale conversation snapshot before applying any category', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations, runs } = fixture
+  let renamed = false
+  try {
+    await conversations.save(conversationBeforeImport)
+    await savePendingWorkspaceReceipt(runs, receiptRunId, conversationBeforeImport.id, 'changed')
+
+    await expect(importPortableApplicationDataWithRecovery(async () => {
+      const conversationMergeBase = await conversations.loadReplacementSnapshot()
+      renamed = await conversations.renameRecord(conversationBeforeImport.id, 'Renamed before prepare', 30)
+      return { ...plan(['settings', 'conversations']), conversationMergeBase, conversations: [conversationFromBackup] }
+    })).resolves.toMatchObject({ status: 'rolled_back', reason: 'preview_changed' })
+
+    expect(renamed).toBe(true)
+    expect(await conversations.loadRecord(conversationBeforeImport.id)).toMatchObject({ title: 'Renamed before prepare', updatedAt: 30 })
+    expect(await readMessageAndReceipt(fixture.executor)).toEqual({ content: 'original answer', supersededBy: null })
+    expect(mockRawWrites).not.toHaveBeenCalledWith('@islemind/settings')
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally { fixture.close() }
+})
+
+it('keeps a rename committed immediately before the conversation replacement transaction and rolls back earlier settings', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations, runs } = fixture
+  let renamed = false
+  let settingsAtReplacement: string | undefined
+  try {
+    await conversations.save(conversationBeforeImport)
+    await savePendingWorkspaceReceipt(runs, receiptRunId, conversationBeforeImport.id, 'changed')
+    mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+      if (!isApplyingConversations(envelope)) return
+      fixture.beforeNextTransaction(async () => {
+        settingsAtReplacement = mockRecords.get('@islemind/settings')
+        renamed = await conversations.renameRecord(conversationBeforeImport.id, 'Renamed while importing', 30)
+      })
+    })
+
+    await expect(importPortableApplicationDataWithRecovery(() => ({
+      ...plan(['settings', 'conversations']), conversationMergeBase: [conversationBeforeImport],
+      conversations: [conversationFromBackup],
+    }))).resolves.toMatchObject({ status: 'rolled_back', reason: 'preview_changed' })
+
+    expect(renamed).toBe(true)
+    expect(await conversations.loadRecord(conversationBeforeImport.id)).toMatchObject({ title: 'Renamed while importing', updatedAt: 30 })
+    expect(await readMessageAndReceipt(fixture.executor)).toEqual({ content: 'original answer', supersededBy: null })
+    expect(settingsAtReplacement).toBe('null')
+    expect(mockRecords.get('@islemind/settings')).toBe('{"themeId":"minimal"}')
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+  } finally { fixture.close() }
+})
+
+function bindImportChatPersistence(
+  conversations: ReturnType<typeof createSqliteConversationRepository>,
+  overrides: Partial<ConversationStorePersistencePort> = {},
+) {
+  const persistence: ConversationStorePersistencePort = {
+    loadHistoryPage: input => conversations.loadHistoryPage(input),
+    loadRecord: (id, signal) => conversations.loadRecord(id, signal),
+    saveRecord: conversation => conversations.save(conversation),
+    deleteRecord: id => conversations.remove(id),
+    replaceRecords: values => conversations.replaceAll(values),
+    readActiveSelection: async () => null,
+    writeActiveSelection: async () => undefined,
+    ...overrides,
+  }
+  bindConversationStorePersistence(persistence)
+  return () => releaseConversationStorePersistence(persistence)
+}
+
+function DraftEditor({ id }: { id: string }) {
+  const [content, setContent] = useState('')
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const draft = useComposerDraftPersistence({ persistenceKey: id, content, setContent, attachments, setAttachments, sending: false })
+  return createElement(TextInput, { testID: 'open-editor', value: content, editable: draft.ready, onChangeText(value: string) {
+    draft.markChanged()
+    setContent(value)
+  } })
+}
+
+it.each(['same ID', 'omitted ID', 'unchanged ID', 'clean rollback'] as const)(
+  'keeps the right draft owner after a portable import: %s', async replacement => {
+    const fixture = openSqliteImportFixture()
+    const { conversations, runs } = fixture
+    const rolledBack = replacement === 'clean rollback'
+    const editorReplaced = replacement === 'same ID' || replacement === 'omitted ID'
+    let holdHistoryRead = false
+    let enteredHydration!: () => void
+    let finishHydration!: () => void
+    const hydrationStarted = new Promise<void>(resolve => { enteredHydration = resolve })
+    const hydrationGate = new Promise<void>(resolve => { finishHydration = resolve })
+    let enteredCleanup!: () => void
+    let finishCleanup!: () => void
+    const cleanupStarted = new Promise<void>(resolve => { enteredCleanup = resolve })
+    const cleanupGate = new Promise<void>(resolve => { finishCleanup = resolve })
+    const releasePersistence = bindImportChatPersistence(conversations, {
+      async loadHistoryPage(input) {
+        if (holdHistoryRead) {
+          enteredHydration()
+          await hydrationGate
+        }
+        return conversations.loadHistoryPage(input)
+      },
+    })
+    let storedDrafts: unknown = null
+    const storage = {
+      read: async () => storedDrafts,
+      write: async (value: unknown) => { storedDrafts = value },
+      remove: async () => { storedDrafts = null },
+    }
+    const drafts = createConversationComposerDraftPersistence({ storage })
+    bindConversationComposerDraftPersistence(drafts)
+    let screen: Awaited<ReturnType<typeof render>> | undefined
+    let importing: ReturnType<typeof importPortableApplicationDataWithRecovery> | undefined
+    try {
+      const key = conversationBeforeImport.id
+      const initialDraft = 'Previously saved draft'
+      const savedDuringEditing = 'Newer saved draft'
+      const edit = 'Unsaved edit from the old transcript'
+      await conversations.save(conversationBeforeImport)
+      const otherChat = { ...conversationBeforeImport, id: 'other-chat' }
+      if (replacement === 'unchanged ID') await conversations.save(otherChat)
+      await runs.listWorkspaceWritebackRecoveryTargets()
+      await drafts.save(key, initialDraft)
+      const { useChatStore } = await import('@/store/chatStore')
+      await useChatStore.getState().load()
+
+      function OpenChat() {
+        // Match the addressed chat route: no canonical record in the projection, no editor.
+        const id = useChatStore(state => state.conversations.find(chat => chat.id === key)?.id)
+        return id ? createElement(DraftEditor, { id }) : null
+      }
+      screen = await render(createElement(OpenChat))
+      expect(screen.getByTestId('open-editor').props.value).toBe(initialDraft)
+      await fireEvent.changeText(screen.getByTestId('open-editor'), edit)
+      if (editorReplaced) await drafts.save(key, savedDuringEditing)
+
+      holdHistoryRead = !rolledBack
+      const target = replacement === 'omitted ID' || rolledBack ? [] : replacement === 'unchanged ID'
+        ? [conversationBeforeImport, { ...otherChat, title: 'Restored companion chat' }] : [conversationFromBackup]
+      let absentDuringRollback = false
+      if (rolledBack) {
+        // Park behind the dirty editor, then simulate its deferred lookup during restore.
+        await drafts.defer!(key, 'still-parked', 'Parked before restore', [])
+        // The change really reached SQLite, but a later participant forces the journal to restore it.
+        mockKnowledgeWrite.mockImplementationOnce(async () => {
+          absentDuringRollback = !await conversations.loadRecord(key)
+          await loadDeferredConversationComposerDraft(key)
+          throw new Error('Fixture knowledge write failed')
+        }).mockResolvedValueOnce(undefined)
+      } else if (editorReplaced) {
+        mockClearRuntimeLog.mockImplementationOnce(() => { enteredCleanup(); return cleanupGate })
+      }
+      await act(async () => {
+        importing = importPortableApplicationDataWithRecovery(() => ({
+          ...plan(rolledBack ? ['conversations', 'knowledge'] : ['conversations']), conversations: target,
+        }))
+        await Promise.race([editorReplaced ? cleanupStarted : hydrationStarted, importing])
+      })
+      if (rolledBack) {
+        await expect(importing).resolves.toMatchObject({ status: 'rolled_back' })
+        expect(absentDuringRollback).toBe(true)
+        expect(await conversations.loadRecord(key)).toEqual(conversationBeforeImport)
+        expect(await drafts.loadDeferred!(key)).toMatchObject({ submissionId: 'still-parked' })
+        expect(screen.getByTestId('open-editor').props.editable).toBe(true)
+        expect(screen.getByTestId('open-editor').props.value).toBe(edit)
+        await screen.unmount()
+        screen = undefined
+        expect(await drafts.load(key)).toMatchObject({ content: edit })
+        return
+      }
+      if (editorReplaced) {
+        expect(screen.getByTestId('open-editor').props.editable).toBe(false)
+        await act(async () => {
+          finishCleanup()
+          await Promise.race([hydrationStarted, importing])
+        })
+      }
+      expect(screen.queryByTestId('open-editor')).toBeNull()
+      expect(await conversations.loadRecord(key)).toEqual(target[0])
+      const savedWhileEditorWasGone = await drafts.load(key)
+
+      await act(async () => {
+        finishHydration()
+        await expect(importing).resolves.toMatchObject({ status: 'committed' })
+      })
+      const expectedDraft = editorReplaced ? savedDuringEditing : edit
+      expect(savedWhileEditorWasGone).toMatchObject({ content: expectedDraft })
+      expect(await drafts.load(key)).toMatchObject({ content: expectedDraft })
+      if (target.length) expect(screen.getByTestId('open-editor').props.value).toBe(expectedDraft)
+    } finally {
+      finishCleanup()
+      finishHydration()
+      await importing?.catch(() => undefined)
+      await screen?.unmount()
+      releaseConversationComposerDraftPersistence(drafts)
+      releasePersistence()
+      fixture.close()
+    }
+  },
+)
+
+it.each(['newer durable draft', 'unchanged durable draft', 'save after hydration', 'unmounted old editor'] as const)(
+  'recovers a failed autosave safely across a same-ID portable restore: %s', async variant => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+    const fixture = openSqliteImportFixture()
+    const { conversations, runs } = fixture
+    const releasePersistence = bindImportChatPersistence(conversations)
+    const key = conversationBeforeImport.id
+    const initialDraft = 'Text originally loaded by the old editor'
+    const failedDraft = 'Edit the old editor could not save'
+    const competingDraft = 'Newer draft saved independently'
+    const unmountBeforeRestore = variant === 'unmounted old editor'
+    const conflictBeforeHydration = variant === 'newer durable draft' || unmountBeforeRestore
+    const conflictAfterHydration = variant === 'save after hydration'
+    let stored: unknown = null
+    const write = jest.fn(async (value: unknown) => { stored = value })
+    const storage = {
+      read: async () => stored,
+      write,
+      remove: async () => { stored = null },
+      runExclusive: async <Result>(work: () => Promise<Result>) => work(),
+    }
+    const drafts = createConversationComposerDraftPersistence({ storage })
+    const independentOwner = createConversationComposerDraftPersistence({ storage })
+    bindConversationComposerDraftPersistence(drafts)
+    let oldEditor: Awaited<ReturnType<typeof render>> | undefined
+    let restoredEditor: Awaited<ReturnType<typeof render>> | undefined
+    let releaseCleanup!: () => void
+    let cleanupStarted!: () => void
+    const cleanupGate = new Promise<void>(resolve => { releaseCleanup = resolve })
+    const enteredCleanup = new Promise<void>(resolve => { cleanupStarted = resolve })
+    let importing: ReturnType<typeof importPortableApplicationDataWithRecovery> | undefined
+    try {
+      await conversations.save(conversationBeforeImport)
+      await runs.listWorkspaceWritebackRecoveryTargets()
+      await independentOwner.save(key, initialDraft)
+      const { useChatStore } = await import('@/store/chatStore')
+      await useChatStore.getState().load()
+      oldEditor = await render(createElement(DraftEditor, { id: key }))
+      expect(oldEditor.getByTestId('open-editor').props.value).toBe(initialDraft)
+
+      write.mockClear().mockRejectedValueOnce(new Error('Fixture draft write failed'))
+      await fireEvent.changeText(oldEditor.getByTestId('open-editor'), failedDraft)
+      await act(async () => { jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS) })
+      expect(write).toHaveBeenCalledTimes(1)
+      expect(await independentOwner.load(key)).toMatchObject({ content: initialDraft })
+      if (unmountBeforeRestore) {
+        write.mockRejectedValueOnce(new Error('Fixture unmount retry failed'))
+        await oldEditor.unmount()
+        oldEditor = undefined
+        expect(await drafts.load(key)).toMatchObject({ content: initialDraft })
+      }
+      if (conflictBeforeHydration) await independentOwner.save(key, competingDraft)
+      const durableBeforeRestore = await independentOwner.load(key)
+      expect(durableBeforeRestore).toMatchObject({ content: conflictBeforeHydration ? competingDraft : initialDraft })
+
+      // Hold the real import after commit so the old editor is retired before unmount.
+      mockClearRuntimeLog.mockImplementationOnce(() => { cleanupStarted(); return cleanupGate })
+      await act(async () => {
+        importing = importPortableApplicationDataWithRecovery(() => ({ ...plan(['conversations']), conversations: [conversationFromBackup] }))
+        await Promise.race([enteredCleanup, importing])
+      })
+      if (oldEditor) {
+        expect(oldEditor.getByTestId('open-editor').props.editable).toBe(false)
+        await oldEditor.unmount()
+        oldEditor = undefined
+      }
+      await act(async () => {
+        releaseCleanup()
+        await expect(importing).resolves.toMatchObject({ status: 'committed' })
+      })
+      expect(useChatStore.getState().getCurrent()).toMatchObject(conversationFromBackup)
+      expect(await independentOwner.load(key)).toEqual(durableBeforeRestore)
+
+      restoredEditor = await render(createElement(DraftEditor, { id: key }))
+      expect(restoredEditor.getByTestId('open-editor').props.value).toBe(conflictBeforeHydration ? competingDraft : failedDraft)
+      if (conflictAfterHydration) await independentOwner.save(key, competingDraft)
+      write.mockClear()
+      await act(async () => { jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS) })
+      const conflict = conflictBeforeHydration || conflictAfterHydration
+      const expectedText = conflict ? competingDraft : failedDraft
+      expect(await independentOwner.load(key)).toMatchObject({ content: expectedText })
+      expect(restoredEditor.getByTestId('open-editor').props.value).toBe(expectedText)
+      expect(write).toHaveBeenCalledTimes(conflict ? 0 : 1)
+    } finally {
+      releaseCleanup()
+      await importing?.catch(() => undefined)
+      await oldEditor?.unmount()
+      await restoredEditor?.unmount()
+      releaseConversationComposerDraftPersistence(drafts)
+      releasePersistence()
+      fixture.close()
+      jest.useRealTimers()
+    }
+  },
+)
+
+it('drains an earlier queued Composer send before planning a conversation restore', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations, runs } = fixture
+  let startGate!: () => void
+  let releaseGate!: () => void
+  const started = new Promise<void>(resolve => { startGate = resolve })
+  const gate = new Promise<void>(resolve => { releaseGate = resolve })
+  const releasePersistence = bindImportChatPersistence(conversations, {
+    async renameRecord() { startGate(); await gate; return false },
+  })
+  try {
+    await conversations.save(conversationBeforeImport)
+    // The coordinator's long-lived run repository can already be initialized against another fixture.
+    await runs.listWorkspaceWritebackRecoveryTargets()
+    const holding = renameConversationRecord(conversationBeforeImport.id, 'Blocked operation', 3)
+    await started
+    const draft = { id: 'composer-pre-import', role: 'user', content: 'Queued before restore', timestamp: 4, status: 'done' } as const
+    const writing = saveConversationUserTurn(conversationBeforeImport, draft.id,
+      current => ({ ...current, messages: [...current.messages, draft] }), current => current, () => {})
+    const buildPlan = jest.fn(async () => ({
+      ...plan(['conversations']), conversationMergeBase: await conversations.loadReplacementSnapshot(),
+      conversations: [conversationFromBackup],
+    }))
+    const importing = importPortableApplicationDataWithRecovery(buildPlan)
+    const settled = Promise.allSettled([holding, writing, importing])
+    // Let the in-memory import reach the blocked queue before allowing the send to write.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const plannedBeforeDrain = buildPlan.mock.calls.length
+    releaseGate()
+    const [, written, result] = await settled
+
+    expect(plannedBeforeDrain).toBe(0)
+    expect(written).toMatchObject({ status: 'fulfilled', value: { messages: [...conversationBeforeImport.messages, draft] } })
+    expect((await buildPlan.mock.results[0].value).conversationMergeBase[0].messages.at(-1)).toEqual(draft)
+    expect(result).toMatchObject({ status: 'fulfilled', value: { status: 'committed' } })
+    expect((await conversations.loadRecord(conversationBeforeImport.id))?.messages).toEqual(conversationFromBackup.messages)
+  } finally {
+    releaseGate()
+    releasePersistence()
+    fixture.close()
+  }
+})
+
+it('leaves a finishing reply alone before adopting a backup with the same conversation ID', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations, runs } = fixture
+  const releasePersistence = bindImportChatPersistence(conversations)
+  const { useChatStore } = await import('@/store/chatStore')
+  const { useChatStreamingStore } = await import('@/store/chatStreamingStore')
+  const { getActiveStream, setActiveStream, clearActiveStream } = await import('@/services/chatStreamLifecycle')
+  const conversationId = conversationBeforeImport.id
+  const message = { ...conversationBeforeImport.messages[0], status: 'streaming' as const }
+  const streaming = useChatStreamingStore.getState()
+  try {
+    await conversations.save({ ...conversationBeforeImport, messages: [message] })
+    await runs.listWorkspaceWritebackRecoveryTargets()
+    await useChatStore.getState().load()
+    setActiveStream(conversationId, { controller: new AbortController(), messageId: message.id })
+    streaming.setStreaming(conversationId, message.id)
+    // Ordinary reply finalization flushes once and releases the transport
+    // before awaiting tool revision or supplemental evidence.
+    await streaming.flushStreamingMessage(conversationId, message.id)
+    clearActiveStream(conversationId)
+    expect(getActiveStream(conversationId)).toBeUndefined()
+    expect(useChatStreamingStore.getState().activeStreams.size).toBe(0)
+    streaming.appendContent(conversationId, message.id, 'completed synthetic reply')
+
+    let finalizationFailure: unknown
+    const buildPlan = jest.fn(async () => {
+      // Before the fix this ran under the restore gate. Even if the reviewed
+      // preview is stale and there is no replacement, the reply cannot flush.
+      await streaming.flushStreamingMessage(conversationId, message.id).catch(error => {
+        finalizationFailure = error
+        streaming.clearStreaming(conversationId, message.id)
+      })
+      return undefined
+    })
+    const result = await importPortableApplicationDataWithRecovery(buildPlan)
+    expect(finalizationFailure).toBeUndefined()
+    expect(result).toMatchObject({ status: 'rolled_back', reason: 'chat_reply_active' })
+    expect(buildPlan).not.toHaveBeenCalled()
+    expect(mockRawWrites).not.toHaveBeenCalled()
+    expect(await conversations.loadRecord(conversationId)).toMatchObject({ messages: [message] })
+
+    await streaming.flushStreamingMessage(conversationId, message.id)
+    useChatStore.getState().updateMessage(conversationId, message.id, { status: 'done' })
+    const retryPlan = jest.fn(async () => ({
+      ...plan(['conversations']), conversationMergeBase: await conversations.loadReplacementSnapshot(),
+      conversations: [conversationFromBackup],
+    }))
+    await expect(importPortableApplicationDataWithRecovery(retryPlan)).resolves.toMatchObject({ status: 'committed' })
+    expect((await retryPlan.mock.results[0].value).conversationMergeBase[0].messages[0]).toMatchObject({
+      id: message.id, status: 'done', content: 'completed synthetic reply',
+    })
+    expect(await conversations.loadRecord(conversationId)).toMatchObject(conversationFromBackup)
+    expect(useChatStore.getState().getCurrent()).toMatchObject(conversationFromBackup)
+  } finally {
+    clearActiveStream(conversationId)
+    streaming.clearStreaming(conversationId, message.id)
+    releasePersistence()
+    fixture.close()
+  }
+})
+
+it('rejects stale record saves through restored chat hydration and preserves receipt ownership', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations, runs, executor } = fixture
+  const saveRecord = jest.fn((snapshot: Conversation) => conversations.save(snapshot))
+  let enterHydration!: () => void
+  let completeHydration!: () => void
+  const hydrationStarted = new Promise<void>(resolve => { enterHydration = resolve })
+  const hydrationGate = new Promise<void>(resolve => { completeHydration = resolve })
+  const releasePersistence = bindImportChatPersistence(conversations, {
+    saveRecord,
+    async loadHistoryPage(input) {
+      enterHydration()
+      await hydrationGate
+      return conversations.loadHistoryPage(input)
+    },
+  })
+  try {
+    await conversations.save(conversationBeforeImport)
+    await savePendingWorkspaceReceipt(runs, receiptRunId, conversationBeforeImport.id, 'changed')
+    let adopted: Awaited<ReturnType<typeof readMessageAndReceipt>> | undefined
+    let writeAfterAdoption: unknown
+    let operationId: string | undefined
+    mockBeforeEnvelopeWrite.mockImplementation(async envelope => {
+      if (envelope.phase !== 'applying' || envelope.activeParticipantIndex !== undefined ||
+          envelope.participants[envelope.appliedParticipantCount - 1] !== 'conversations') return
+      operationId = envelope.operationId
+      adopted = await readMessageAndReceipt(executor)
+      try {
+        await saveConversationRecord({ ...conversationBeforeImport, title: 'Stale edit from the old transcript' })
+      } catch (error) {
+        writeAfterAdoption = error
+      }
+    })
+
+    let importSettled = false
+    const importing = importPortableApplicationDataWithRecovery(() => ({
+      ...plan(['conversations']), conversations: [conversationFromBackup],
+    })).finally(() => { importSettled = true })
+    const settled = Promise.allSettled([importing])
+    const hydrationEntered = await Promise.race([hydrationStarted.then(() => true), settled.then(() => false)])
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const settledBeforeHydration = importSettled
+    const writeDuringHydration = hydrationEntered ? await saveConversationRecord({
+      ...conversationBeforeImport, title: 'Stale edit while the restored chat is loading',
+    }).catch((error: unknown) => error) : undefined
+    completeHydration()
+    const [result] = await settled
+
+    expect(hydrationEntered).toBe(true)
+    expect(settledBeforeHydration).toBe(false)
+    expect(result).toMatchObject({ status: 'fulfilled', value: { status: 'committed' } })
+    expect(operationId).toEqual(expect.any(String))
+    expect(adopted).toEqual({ content: 'imported answer', supersededBy: operationId })
+    expect(writeAfterAdoption).toEqual(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
+    expect(writeDuringHydration).toEqual(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
+    expect(saveRecord).not.toHaveBeenCalled()
+    expect(await conversations.loadRecord(conversationFromBackup.id)).toMatchObject(conversationFromBackup)
+    expect(await readMessageAndReceipt(executor)).toEqual(adopted)
+    const { useChatStore } = await import('@/store/chatStore')
+    expect(useChatStore.getState().getCurrent()).toMatchObject({
+      id: conversationFromBackup.id, messages: conversationFromBackup.messages,
+    })
+  } finally {
+    completeHydration()
+    releasePersistence()
+    fixture.close()
+  }
+})
+
+it('keeps a restore committed and clears the old chat cache when the replacement history read fails', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations, runs } = fixture
+  const loadHistoryPage = jest.fn(conversations.loadHistoryPage)
+  const releasePersistence = bindImportChatPersistence(conversations, { loadHistoryPage })
+  try {
+    await conversations.save(conversationBeforeImport)
+    await savePendingWorkspaceReceipt(runs, receiptRunId, conversationBeforeImport.id, 'changed')
+    const { useChatStore } = await import('@/store/chatStore')
+    await useChatStore.getState().load()
+    expect(useChatStore.getState().getCurrent()).toMatchObject(conversationBeforeImport)
+    loadHistoryPage.mockRejectedValueOnce(new Error('Fixture history read failed'))
+
+    await expect(importPortableApplicationDataWithRecovery(() => ({
+      ...plan(['conversations']), conversations: [conversationFromBackup],
+    }))).resolves.toMatchObject({ status: 'committed' })
+
+    expect(useChatStore.getState()).toMatchObject({
+      conversations: [], currentId: null, historyRows: [], hasLoadedHistoryPage: false, historyPageFailed: true,
+    })
+    expect(await conversations.loadRecord(conversationFromBackup.id)).toMatchObject(conversationFromBackup)
+    await useChatStore.getState().load()
+    expect(useChatStore.getState().getCurrent()).toMatchObject(conversationFromBackup)
+  } finally {
+    releasePersistence()
+    fixture.close()
+  }
+})
+
+it.each(['documents', 'conversations'] as const)('keeps the open chat draft when an interrupted restore never begins applying %s', async category => {
+  const fixture = openSqliteImportFixture()
+  const { conversations } = fixture
+  const loadHistoryPage = jest.fn(conversations.loadHistoryPage)
+  const writeActiveSelection = jest.fn(async () => undefined)
+  const releasePersistence = bindImportChatPersistence(conversations, { loadHistoryPage, writeActiveSelection })
+  try {
+    await conversations.save(conversationBeforeImport)
+    const { useChatStore } = await import('@/store/chatStore')
+    await useChatStore.getState().load()
+    const draftId = useChatStore.getState().createDraft('fixture-provider', 'draft-model')
+    useChatStore.getState().updateConversation(draftId, { systemPrompt: 'Keep this unsent instruction' })
+    loadHistoryPage.mockClear()
+    writeActiveSelection.mockClear()
+
+    mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+      if (envelope.phase === 'applying') throw new Error('Interrupted before applying any data')
+    })
+    await expect(importPortableApplicationDataWithRecovery(() => ({
+      ...plan([category]), conversations: [conversationFromBackup],
+    }))).rejects.toMatchObject({ code: 'write_failed' })
+    expect(JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!)).toMatchObject({ phase: 'prepared' })
+    expect(useChatStore.getState().getCurrent()).toMatchObject({ id: draftId })
+
+    mockBeforeEnvelopeWrite.mockReset()
+    await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'restored' })
+    expect(useChatStore.getState().getCurrent()).toMatchObject({ id: draftId, systemPrompt: 'Keep this unsent instruction' })
+    expect(useChatStore.getState().draftConversationIds.has(draftId)).toBe(true)
+    expect(await conversations.loadRecord(draftId)).toBeUndefined()
+    expect(await conversations.loadRecord(conversationBeforeImport.id)).toMatchObject(conversationBeforeImport)
+    expect(mockDocuments).toEqual([document])
+    expect(loadHistoryPage).not.toHaveBeenCalled()
+    expect(writeActiveSelection).not.toHaveBeenCalled()
+    useChatStore.getState().updateConversation(draftId, { systemPrompt: 'Continue editing after recovery' })
+    expect(useChatStore.getState().getCurrent()).toMatchObject({ id: draftId, systemPrompt: 'Continue editing after recovery' })
+  } finally {
+    mockBeforeEnvelopeWrite.mockReset()
+    if (mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)) await recoverInterruptedPortableImport()
+    releasePersistence()
+    fixture.close()
+  }
+})
+
+it.each(['before commit', 'after cleanup'] as const)(
+  'keeps an open chat draft when a document-only restore is interrupted %s', async point => {
+    const fixture = openSqliteImportFixture()
+    const { conversations } = fixture
+    const loadHistoryPage = jest.fn(conversations.loadHistoryPage)
+    const writeActiveSelection = jest.fn(async () => undefined)
+    const releasePersistence = bindImportChatPersistence(conversations, { loadHistoryPage, writeActiveSelection })
+    const journalKey = PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY
+    try {
+      await conversations.save(conversationBeforeImport)
+      const { useChatStore } = await import('@/store/chatStore')
+      await useChatStore.getState().load()
+      const draftId = useChatStore.getState().createDraft('fixture-provider', 'draft-model')
+      useChatStore.getState().updateConversation(draftId, { systemPrompt: 'Keep this document draft' })
+      loadHistoryPage.mockClear()
+      writeActiveSelection.mockClear()
+
+      if (point === 'before commit') {
+        mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+          if (envelope.phase === 'committed') throw new Error('Interrupted before recording commit')
+        })
+        await expect(importPortableApplicationDataWithRecovery(() => plan())).rejects.toMatchObject({ code: 'write_failed' })
+      } else {
+        mockRawWrites.mockImplementation((key: string) => {
+          if (key === journalKey && JSON.parse(mockRecords.get(key) ?? 'null')?.phase === 'committed') {
+            throw new Error('Interrupted before removing the committed journal')
+          }
+        })
+        await expect(importPortableApplicationDataWithRecovery(() => plan())).resolves.toMatchObject({ status: 'recovery_required' })
+      }
+      expect(JSON.parse(mockRecords.get(journalKey)!)).toMatchObject({ phase: point === 'before commit' ? 'applying' : 'committed' })
+      expect([...mockRecords.keys()].some(key => key.endsWith('/conversations'))).toBe(point === 'before commit')
+      expect(mockDocuments[0].title).toBe('Restored')
+      expect(useChatStore.getState().getCurrent()?.id).toBe(draftId)
+
+      mockBeforeEnvelopeWrite.mockReset()
+      mockRawWrites.mockReset()
+      await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: point === 'before commit' ? 'restored' : 'committed' })
+      expect(mockDocuments[0].title).toBe(point === 'before commit' ? document.title : 'Restored')
+      expect(await conversations.loadRecord(conversationBeforeImport.id)).toEqual(conversationBeforeImport)
+      expect(useChatStore.getState().getCurrent()).toMatchObject({ id: draftId, systemPrompt: 'Keep this document draft' })
+      expect(useChatStore.getState().draftConversationIds.has(draftId)).toBe(true)
+      expect(loadHistoryPage).not.toHaveBeenCalled()
+      expect(writeActiveSelection).not.toHaveBeenCalled()
+    } finally {
+      mockBeforeEnvelopeWrite.mockReset()
+      mockRawWrites.mockReset()
+      if (mockRecords.has(journalKey)) await recoverInterruptedPortableImport()
+      releasePersistence()
+      fixture.close()
+    }
+  },
+)
+
+it.each(['interrupted', 'committed'] as const)(
+  'persists the final active chat without adopting a temporary selection: %s', async outcome => {
+    const fixture = openSqliteImportFixture()
+    const { conversations, runs } = fixture
+    const preferred = { ...conversationBeforeImport, id: 'preferred-chat', updatedAt: 10 }
+    const recent = { ...conversationBeforeImport, id: 'recent-chat', updatedAt: 20 }
+    const imported = { ...conversationFromBackup, id: 'imported-chat', updatedAt: 30 }
+    let activeSelection: string | null = preferred.id
+    const writeActiveSelection = jest.fn(async (id: string | null) => { activeSelection = id })
+    const releasePersistence = bindImportChatPersistence(conversations, {
+      readActiveSelection: async () => activeSelection,
+      writeActiveSelection,
+    })
+    try {
+      await conversations.replaceAll([preferred, recent])
+      await runs.listWorkspaceWritebackRecoveryTargets()
+      const { useChatStore } = await import('@/store/chatStore')
+      await useChatStore.getState().load()
+      expect(useChatStore.getState().currentId).toBe(preferred.id)
+      writeActiveSelection.mockClear()
+
+      if (outcome === 'interrupted') {
+        mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+          if (envelope.phase === 'committed') throw new Error('Fixture interrupted before recording commit')
+        })
+      }
+      const importing = importPortableApplicationDataWithRecovery(() => ({
+        ...plan(['conversations']), conversations: [imported],
+      }))
+      if (outcome === 'interrupted') {
+        await expect(importing).rejects.toMatchObject({ code: 'write_failed' })
+        const provisionalSelection = activeSelection
+        const provisionalView = useChatStore.getState().currentId
+        mockBeforeEnvelopeWrite.mockReset()
+        await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'restored' })
+
+        expect(provisionalView).toBe(imported.id)
+        expect(provisionalSelection).toBe(preferred.id)
+        expect(writeActiveSelection.mock.calls).toEqual([[preferred.id]])
+        expect(useChatStore.getState().currentId).toBe(preferred.id)
+        expect(await conversations.loadRecord(imported.id)).toBeUndefined()
+      } else {
+        await expect(importing).resolves.toMatchObject({ status: 'committed' })
+        expect(writeActiveSelection.mock.calls).toEqual([[imported.id]])
+        expect(useChatStore.getState().currentId).toBe(imported.id)
+        expect(await conversations.loadRecord(preferred.id)).toBeUndefined()
+      }
+    } finally {
+      mockBeforeEnvelopeWrite.mockReset()
+      if (mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)) await recoverInterruptedPortableImport()
+      releasePersistence()
+      fixture.close()
+    }
+  },
+)
+
+it.each(['before_commit', 'after_commit', 'after_commit_then_edit', 'legacy_receipt_only'] as const)(
+  'recovers a conversation import interrupted %s without leaving message and receipt ownership out of sync', async point => {
+    const fixture = openSqliteImportFixture()
+    const { conversations, runs, executor } = fixture
+    const committed = point === 'after_commit' || point === 'after_commit_then_edit'
+    const chatStore = point === 'after_commit' ? (await import('@/store/chatStore')).useChatStore : undefined
+    const releasePersistence = chatStore ? bindImportChatPersistence(conversations) : undefined
+    let operationId: string | undefined
+    let beforeCommit: Awaited<ReturnType<typeof readMessageAndReceipt>> | undefined
+    try {
+      await conversations.save(conversationBeforeImport)
+      await savePendingWorkspaceReceipt(runs, receiptRunId, conversationBeforeImport.id, 'changed')
+      if (chatStore) await chatStore.getState().load()
+      mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+        if (isApplyingConversations(envelope)) {
+          operationId = envelope.operationId
+          if (point === 'before_commit') {
+            fixture.beforeNextCommit(async () => {
+              beforeCommit = await readMessageAndReceipt(executor)
+              throw new Error('Interrupted inside the SQLite transaction')
+            })
+          } else if (point === 'legacy_receipt_only') {
+            fixture.beforeNextTransaction(async () => {
+              // A previous version committed this marker in a separate transaction.
+              await executor.run('UPDATE assistant_runs SET workspaceWritebackReceiptSupersededBy = ? WHERE id = ?',
+                [envelope.operationId, receiptRunId])
+              throw new Error('Interrupted after the legacy receipt-only write')
+            })
+          }
+        }
+        if (committed && envelope.phase === 'applying' &&
+            envelope.participants[envelope.appliedParticipantCount - 1] === 'conversations' &&
+            envelope.activeParticipantIndex === undefined) {
+          throw new Error('Interrupted after SQLite commit, before journal completion')
+        }
+        // Freeze the journal on the active participant, as on process loss.
+        if (envelope.phase === 'rollback_required') throw new Error('Interrupted before recording rollback')
+      })
+
+      await expect(importPortableApplicationDataWithRecovery(() => ({
+        ...plan(['conversations']), conversations: [conversationFromBackup],
+      }))).rejects.toMatchObject({ code: 'write_failed' })
+
+      expect(operationId).toEqual(expect.any(String))
+      const active = JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!)
+      expect(isApplyingConversations(active)).toBe(true)
+      if (point === 'before_commit') {
+        expect(beforeCommit).toEqual({ content: 'imported answer', supersededBy: operationId })
+      }
+      expect(await readMessageAndReceipt(executor)).toEqual({
+        content: committed ? 'imported answer' : 'original answer',
+        supersededBy: point === 'before_commit' ? null : operationId,
+      })
+      if (chatStore) {
+        expect(chatStore.getState().getCurrent()).toMatchObject(conversationFromBackup)
+        await expect(saveConversationRecord(conversationBeforeImport)).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+      }
+
+      mockBeforeEnvelopeWrite.mockReset()
+      mockSqliteConversations = createSqliteConversationRepository(fixture.provider)
+      if (point === 'after_commit_then_edit') {
+        const title = 'Saved after the interruption'
+        expect(await conversations.renameRecord(conversationBeforeImport.id, title, 30)).toBe(true)
+        expect(await recoverInterruptedPortableImport()).toEqual({ status: 'recovery_required' })
+        expect(await conversations.loadRecord(conversationBeforeImport.id)).toMatchObject({ title, updatedAt: 30 })
+        expect(await readMessageAndReceipt(executor)).toEqual({ content: 'imported answer', supersededBy: operationId })
+        expect(JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!)).toMatchObject({
+          operationId, phase: 'rollback_required',
+        })
+        return
+      }
+      expect(await recoverInterruptedPortableImport()).toEqual({ status: 'restored' })
+      expect(await readMessageAndReceipt(executor)).toEqual({ content: 'original answer', supersededBy: null })
+      if (chatStore) {
+        expect(chatStore.getState().getCurrent()).toMatchObject(conversationBeforeImport)
+        await expect(saveConversationRecord({ ...conversationBeforeImport, title: 'Saved after recovery' })).resolves.toBeUndefined()
+      }
+      expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+    } finally {
+      releasePersistence?.()
+      fixture.close()
+    }
+  },
+)
+
+it.each(['committed', 'rolled_back', 'restored'] as const)(
+  'recovers only receipts still owned by the conversation after an import is %s', async outcome => {
+    const fixture = openSqliteImportFixture()
+    const { native, provider, runs, conversations } = fixture
+    const message = (id: string, content: string): Conversation['messages'][number] => ({
+      id, role: 'assistant', content, status: 'done', timestamp: 2,
+    })
+    const source: Conversation = {
+      id: 'chat-a', providerId: 'provider', model: 'model', title: 'Chat', systemPrompt: '',
+      temperature: 0, maxTokens: 100, createdAt: 1, updatedAt: 2,
+      messages: [message('changed', 'original answer'), message('unchanged', 'unchanged answer')],
+    }
+    const target = { ...source, messages: [message('changed', 'imported answer'), source.messages[1]] }
+    // The backup order differs from SQLite's binary ID order for these tied timestamps.
+    const other = { ...source, id: 'chat-Z', messages: [message('changed', 'unrelated answer')] }
+    const ids = [asAssistantRunId('old-run'), asAssistantRunId('unchanged-run'), asAssistantRunId('unrelated-run')]
+    const identities = [[source.id, 'changed'], [source.id, 'unchanged'], [other.id, 'changed']] as const
+    try {
+      await conversations.replaceAll([source, other])
+      for (const [index, [conversationId, assistantMessageId]] of identities.entries()) {
+        await savePendingWorkspaceReceipt(runs, ids[index], conversationId, assistantMessageId)
+      }
+      // Knowledge follows conversations. Fail there to exercise a rollback after replacement.
+      mockKnowledgeWrite.mockImplementation(async value => { mockKnowledge = structuredClone(value) }).mockImplementationOnce(async () => {
+        if (outcome === 'restored') {
+          native.exec(`CREATE TRIGGER interrupt_conversation_restore BEFORE DELETE ON conversation_records
+            BEGIN SELECT RAISE(ABORT, 'Interrupted restore'); END;`)
+        }
+        throw new Error('Interrupted after replacing conversations.')
+      })
+      const categories: PortableApplicationImportPlan['selection']['categories'] = outcome === 'committed'
+        ? ['conversations'] : ['conversations', 'knowledge']
+      const result = await importPortableApplicationDataWithRecovery(() => ({
+        ...plan(categories), conversations: [target, other],
+      }))
+      expect(result.status).toBe(outcome === 'restored' ? 'recovery_required' : outcome)
+
+      // Reopen the repositories in startup order, including recovery of an incomplete import.
+      mockSqliteConversations = createSqliteConversationRepository(provider)
+      if (outcome === 'restored') {
+        const recover = jest.fn(async () => {})
+        await expect(withSettledPortableImport(recover)).rejects.toThrow('Portable import recovery requires attention.')
+        expect(recover).not.toHaveBeenCalled()
+        native.exec('DROP TRIGGER interrupt_conversation_restore')
+      }
+      expect(await recoverInterruptedPortableImport()).toEqual({ status: outcome === 'restored' ? 'restored' : 'none' })
+      const reopened = createSqliteAssistantRunPersistence(provider)
+      const receipts = createAssistantConversationWorkspaceWritebackRecoveryRuntime({
+        listTargets: () => reopened.listWorkspaceWritebackRecoveryTargets(),
+        async lookupReceipt(identity) {
+          return { status: 'committed', receipt: { ...identity, workspaceId: 'scope', idempotencyKey,
+            expectedAuthorityRevision: 1, authorityRevision: 2, outcomeStatus: 'applied', createdAt: 4 } }
+        },
+        async projectWorkspaceWritebackOutcome(projection, { signal }) {
+          const trace: ProcessTrace = { id: `workspace-writeback:${projection.assistantRunId}`, title: 'Workspace writeback',
+            type: 'system', status: 'done', startedAt: 4, completedAt: 4, durationMs: 0,
+            metadata: { assistantRunId: projection.assistantRunId, status: 'applied', origin: 'recovered' } }
+          return (await mockSqliteConversations!.persistRecoveredWorkspaceWritebackTrace(
+            projection.conversationId, projection.assistantMessageId, trace, signal,
+          )).outcome
+        },
+        markReconciled: item => reopened.markWorkspaceWritebackReceiptReconciled(item.assistantRunId),
+      })
+      const report = await withSettledPortableImport(() => receipts.reconcile({ signal: new AbortController().signal }))
+      expect(report).toMatchObject({ failedReceiptCount: 0, projectedReceiptCount: outcome === 'committed' ? 2 : 3 })
+      const saved = await mockSqliteConversations.loadRecord(source.id)
+      expect(saved?.messages[0].content).toBe(outcome === 'committed' ? 'imported answer' : 'original answer')
+      expect(saved?.messages[0].retrievalTrace?.map(trace => trace.id) ?? [])
+        .toEqual(outcome === 'committed' ? [] : ['workspace-writeback:old-run'])
+      expect(saved?.messages[1].retrievalTrace?.map(trace => trace.id)).toEqual(['workspace-writeback:unchanged-run'])
+      expect((await mockSqliteConversations.loadRecord(other.id))?.messages[0].retrievalTrace?.map(trace => trace.id))
+        .toEqual(['workspace-writeback:unrelated-run'])
+      expect(await reopened.get(ids[0])).toMatchObject({ status: 'paused' })
+    } finally {
+      fixture.close()
+    }
+  },
+)

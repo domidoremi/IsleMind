@@ -102,6 +102,23 @@ async function renderCommitHarness(
 }
 
 describe("useComposerLongDraftEditor", () => {
+  it("settles repeated native measurements without scheduling another render", async () => {
+    let renders = 0;
+    const { result } = await renderHook(() => {
+      renders += 1;
+      return useHarness("Retained native draft");
+    });
+    await act(async () => result.current.editor.measureContentHeight(48));
+    const settled = renders;
+    for (let index = 0; index < 8; index += 1) {
+      await act(async () => result.current.editor.measureContentHeight(48));
+    }
+    expect(renders).toBe(settled);
+    await act(async () => result.current.editor.measureContentHeight(104));
+    expect(result.current.editor.sizeMode).toBe("review");
+    expect(result.current.value).toBe("Retained native draft");
+  });
+
   beforeEach(() => {
     jest.useFakeTimers();
   });

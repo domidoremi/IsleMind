@@ -11,6 +11,7 @@
   "nativeResultPath": "test-evidence/qa/product-mobile-native-adb-results.json",
   "nativeScreenshotDirectory": "test-evidence/qa/product-mobile-native-adb/",
   "collectorCommand": "bun run test:product-mobile-native-evidence:collect",
+  "collectorPrecondition": "Use only the explicitly authorized QA_DEVICE_SERIAL and the existing com.islemind.uiuxdebug install. Package and focus checks do not prove the loaded source.",
   "requiredCaptures": [
     {
       "id": "history-320",

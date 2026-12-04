@@ -4,6 +4,7 @@ import { Platform, TextInput as NativeInput } from 'react-native'
 import { Text, TextInput } from './AppText'
 import { IsleThemeProvider } from './isle/IsleThemeProvider'
 import { getColors } from '@/theme/colors'
+import { fontFamilyForTheme } from '@/theme/font'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 
@@ -35,8 +36,9 @@ it('updates all text and editing colors through five themes and both modes while
   for (const id of CANONICAL_THEME_IDS) for (const mode of ['light', 'dark'] as const) {
     const colors = theme(id, mode)
     await screen.rerender(tree())
-    expect(screen.getByTestId('default-text')).toHaveStyle({ color: colors.text })
-    expect(screen.getByTestId('draft')).toHaveStyle({ color: colors.text })
+    const body = { ...colors.design!.semantic.typography.body, fontFamily: fontFamilyForTheme(id) }
+    expect(screen.getByTestId('default-text')).toHaveStyle({ ...body, color: colors.text })
+    expect(screen.getByTestId('draft')).toHaveStyle({ ...body, color: colors.text })
     expect(screen.getByTestId('draft').props).toMatchObject({
       placeholderTextColor: colors.ui.input.placeholderForeground,
       selectionColor: Platform.OS === 'ios' ? colors.ui.input.focus : colors.design!.semantic.color.selection,

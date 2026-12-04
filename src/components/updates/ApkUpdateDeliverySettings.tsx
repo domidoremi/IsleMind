@@ -93,11 +93,6 @@ export function ApkUpdateDeliverySettings() {
     : snapshot.progress.stage === 'verifying' ? 'settings.apkUpdateProgressVerifying' : 'settings.apkUpdateProgressOpeningInstaller')
     : t(`updates.deliveryStage.${snapshot.stage}`)
   return <View style={{ gap: 12 }} testID="apk-update-delivery-settings">
-    <IsleToggle title={t('updates.autoDownload')} description={t('updates.autoDownloadDescription')}
-      active={settings.autoApkDownloadEnabled === true} onPress={() => void toggleDownload()} />
-    <IsleToggle title={t('updates.progressBanner')} description={t('updates.progressBannerDescription')}
-      active={settings.apkUpdateBannerEnabled !== false}
-      onPress={() => useSettingsStore.getState().updateSettings({ apkUpdateBannerEnabled: settings.apkUpdateBannerEnabled === false })} />
     {pending ? <View style={{ gap: 8 }} testID="apk-update-pending">
       <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>
         {t(`updates.deliveryStage.${snapshot.stage}`)} · v{snapshot.target?.version}
@@ -115,5 +110,10 @@ export function ApkUpdateDeliverySettings() {
           onPress={() => { review.current?.controller.abort(); apkUpdateDeliverySession.cancel() }} /> : null}
       </View>
     </View> : null}
+    <IsleToggle title={t('updates.autoDownload')} description={t('updates.autoDownloadDescription')}
+      active={settings.autoApkDownloadEnabled === true} onPress={() => void toggleDownload()} />
+    <IsleToggle title={t('updates.progressBanner')} description={t('updates.progressBannerDescription')}
+      active={settings.apkUpdateBannerEnabled !== false}
+      onPress={() => useSettingsStore.getState().updateSettings({ apkUpdateBannerEnabled: settings.apkUpdateBannerEnabled === false })} />
   </View>
 }

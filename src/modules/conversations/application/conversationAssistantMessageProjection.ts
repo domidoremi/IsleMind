@@ -1,3 +1,5 @@
+import { selectConversationRequestMessages } from '../domain/conversationAnswerVersions'
+import { buildConversationTerminalUsage, getMessageResponseText } from './conversationTerminalUsage'
 import type { Conversation, Message, MessageUsage } from '@/types/chatContracts'
 import type { MessageCitation } from '@/types/contextContracts'
 import type { ChatErrorCode } from '@/types/providerContracts'
@@ -25,15 +27,14 @@ export interface ConversationAssistantSuccessPlan {
   kind: 'project'
   messagePatch: Pick<Message, 'status' | 'providerId' | 'model' | 'generationProtocol' | 'content' | 'responseText' | 'citations' | 'completedAt' | 'durationMs' | 'estimatedTokens' | 'tokenCount'> & {
     usage: MessageUsage
+    usageAccounting: 'provider-attempts'
   }
   taskCompletion: ConversationAssistantTaskCompletion
 }
 
 export interface ConversationAssistantFailurePlan {
   kind: 'project'
-  messagePatch: Pick<Message, 'status' | 'content' | 'responseText' | 'errorCode' | 'errorProviderId' | 'completedAt' | 'durationMs' | 'estimatedTokens' | 'tokenCount'> & {
-    usage: MessageUsage
-  }
+  messagePatch: Pick<Message, 'status' | 'content' | 'responseText' | 'errorCode' | 'errorHasPartialResponse' | 'errorProviderId' | 'completedAt' | 'durationMs' | 'estimatedTokens' | 'tokenCount' | 'usage' | 'usageAccounting'>
   taskCompletion: ConversationAssistantTaskCompletion
   error: string
 }
@@ -46,7 +47,7 @@ export interface ConversationAssistantProjectionSkipped {
 export type ConversationAssistantSuccessOutcome = ConversationAssistantSuccessPlan | ConversationAssistantProjectionSkipped
 
 export interface ConversationAssistantSuccessInput {
-  conversation?: Pick<Conversation, 'messages'>
+  conversation?: Pick<Conversation, 'messages' | 'answerVersionSelections'>
   message?: Message
   outputText: string
   citations: MessageCitation[]
@@ -58,12 +59,13 @@ export interface ConversationAssistantSuccessInput {
 }
 
 export interface ConversationAssistantFailureInput {
-  conversation?: Pick<Conversation, 'messages'>
+  conversation?: Pick<Conversation, 'messages' | 'answerVersionSelections'>
   message?: Message
   content: string
   errorCode: ChatErrorCode
   providerId?: string
   providerUsage?: MessageUsage
+  discardPartialResponse?: boolean
   completedAt: number
 }
 
@@ -132,6 +134,7 @@ export function createConversationAssistantMessageProjectionPolicy(
           completedAt: input.completedAt,
           durationMs: message.startedAt ? input.completedAt - message.startedAt : undefined,
           usage,
+          usageAccounting: 'provider-attempts',
           estimatedTokens: usage.source === 'estimated',
           tokenCount: usage.outputTokens ?? dependencies.estimateTextTokens(input.outputText),
         },
@@ -149,12 +152,14 @@ export function createConversationAssistantMessageProjectionPolicy(
 
     buildFailurePlan(input: ConversationAssistantFailureInput): ConversationAssistantFailurePlan {
       const message = input.message
-      const outputText = message?.content || input.content || ''
-      const usage = input.providerUsage?.source === 'provider' ? input.providerUsage
-        : message?.usage?.source === 'provider' ? message.usage : dependencies.buildEstimatedUsage(
-        selectUsageInputMessages(input.conversation, message?.id ?? ''),
-        outputText,
-      )
+      const responseText = input.discardPartialResponse ? '' : getMessageResponseText(message)
+      const outputText = responseText || input.content || ''
+      const usage = buildConversationTerminalUsage({
+        outputText: responseText,
+        providerUsage: input.providerUsage?.source === 'provider' ? input.providerUsage : message?.usage,
+        estimateUsage: () => dependencies.buildEstimatedUsage(selectUsageInputMessages(input.conversation, message?.id ?? ''), responseText),
+        estimateTextTokens: dependencies.estimateTextTokens,
+      })
 
       return {
         kind: 'project',
@@ -163,12 +168,11 @@ export function createConversationAssistantMessageProjectionPolicy(
           content: outputText,
           responseText: outputText,
           errorCode: input.errorCode,
+          errorHasPartialResponse: Boolean(responseText),
           errorProviderId: input.providerId,
           completedAt: input.completedAt,
           durationMs: message?.startedAt ? input.completedAt - message.startedAt : message?.durationMs,
-          usage,
-          estimatedTokens: usage.source === 'estimated',
-          tokenCount: usage.outputTokens ?? dependencies.estimateTextTokens(outputText),
+          ...usage,
         },
         taskCompletion: {
           status: 'failed',
@@ -182,10 +186,10 @@ export function createConversationAssistantMessageProjectionPolicy(
 }
 
 function selectUsageInputMessages(
-  conversation: Pick<Conversation, 'messages'> | undefined,
+  conversation: Pick<Conversation, 'messages' | 'answerVersionSelections'> | undefined,
   responseMessageId: string,
 ): UsageInputMessage[] {
-  return (conversation?.messages ?? [])
+  return (conversation ? selectConversationRequestMessages(conversation, responseMessageId) : [])
     .filter((message) => message.id !== responseMessageId && message.status !== 'error')
     .map(({ role, content, attachments }) => ({ role, content, attachments }))
 }

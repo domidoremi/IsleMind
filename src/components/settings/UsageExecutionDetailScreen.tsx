@@ -1,21 +1,23 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
-import { useCallback, useEffect, useState } from 'react'
-import { BackHandler, Platform, StyleSheet, View } from 'react-native'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { BackHandler, Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
-import { router } from 'expo-router'
+import { router, useFocusEffect, type Href } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import * as Clipboard from 'expo-clipboard'
-import type { UsageDetailReference, UsageExecutionDetail, UsageRecord } from '@/modules/diagnostics'
+import { redactSensitiveText } from '@/core'
+import type { UsageDetailReference, UsageExecutionDetail } from '@/modules/diagnostics'
 import { Text } from '@/components/ui/AppText'
-import { IsleButton, IslePressable, useIsleDialog } from '@/components/ui/isle'
+import { IsleButton, useIsleDialog } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { useAppTheme } from '@/hooks/useAppTheme'
-import { useSettingsStore } from '@/store/settingsStore'
 import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
-import { mapUsageExecutionRequest, redactedUsageExecutionSummary, usageAttemptFields, usageCostSources, usageKnownCost, usageResultLabel, usagePresentationStatus } from '@/presentation/features/settings/usageExecutionPresentation'
+import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
+import { redactedUsageExecutionSummary, usageCostSources, usageKnownCost } from '@/presentation/features/settings/usageExecutionPresentation'
 import type { UsageRouteParams } from '@/presentation/features/settings/usageNavigation'
-import { usageRouteIdentity, routeValue, parseUsageRoute, usageRouteSnapshot, buildUsageRecordFilter } from '@/presentation/features/settings/usageNavigation'
-import { UsageRequestDetail } from './UsageRequestDetail'
+import { usageRouteIdentity, routeValue, parseUsageRoute, encodeUsageRouteSnapshot, usageRouteSnapshot, buildUsageRecordFilter } from '@/presentation/features/settings/usageNavigation'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { UsageExecutionRequestCard } from './UsageExecutionRequestCard'
 
 type DetailLoader = (reference: UsageDetailReference) => Promise<UsageExecutionDetail | undefined>
 
@@ -27,27 +29,67 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const dialog = useIsleDialog()
-  const providers = useSettingsStore(state => state.providers)
   const [state, setState] = useState<{ kind: 'loading' | 'missing' | 'error' } | { kind: 'ready'; detail: UsageExecutionDetail }>({ kind: 'loading' })
   const [reload, setReload] = useState(0)
+  const titleRef = useRef<View>(null)
+  const returningTo = useRef<HTMLElement | undefined>(undefined)
+
+  function openDestination(href: Href, event: GestureResponderEvent) {
+    if (Platform.OS === 'web') {
+      const press = (event?.nativeEvent ?? event) as unknown as Event | undefined
+      const keyboard = press?.type === 'keyup' || (press?.type === 'click' && (press as MouseEvent).detail === 0)
+      returningTo.current = keyboard ? event?.currentTarget as unknown as HTMLElement : undefined
+    }
+    router.push(href)
+  }
+
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'web') return
+    const trigger = returningTo.current
+    returningTo.current = undefined
+    const frame = requestAnimationFrame(() => {
+      const title = titleRef.current as unknown as HTMLElement | null
+      if (!title?.isConnected || title.ownerDocument.activeElement !== title.ownerDocument.body) return
+      const target = trigger?.isConnected && trigger.ownerDocument === title.ownerDocument ? trigger : title
+      target.focus({ preventScroll: true })
+      // Browser history may restore a different offset for the retained scroll view.
+      if (target !== title) target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, []))
+
+  function retry(event: GestureResponderEvent) {
+    // Retrying removes the error controls; keep keyboard focus on the detail page.
+    if (Platform.OS === 'web') {
+      const trigger = event?.currentTarget as unknown as HTMLElement | undefined
+      if (trigger && trigger.ownerDocument?.activeElement === trigger) {
+        (titleRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+      }
+    }
+    setReload(value => value + 1)
+  }
   const back = useCallback(() => {
     if (router.canGoBack()) { router.back(); return }
     const conversationId = usageRouteIdentity(params.conversationId)
+    const messageId = usageRouteIdentity(params.messageId)
     const providerId = usageRouteIdentity(params.providerId)
     if (routeValue(params.returnTo) === 'chat' && conversationId) {
-      router.replace({ pathname: '/chat/[id]', params: { id: conversationId } })
+      router.replace({ pathname: '/chat/[id]', params: {
+        id: encodeConversationRouteParam(conversationId), ...(messageId ? { messageId: encodeURIComponent(messageId) } : {}),
+      } })
     } else if (routeValue(params.returnTo) === 'provider' && providerId) {
-      router.replace({ pathname: '/settings/providers', params: { providerId, tab: 'usage', returnTo: 'settings' } })
+      router.replace({ pathname: '/settings/providers', params: { providerId: encodeURIComponent(providerId), tab: 'usage', returnTo: 'settings' } })
     } else {
       const initial = parseUsageRoute(params)
-      router.replace({ pathname: '/settings/usage', params: usageRouteSnapshot(initial.filters, initial.view, initial.offset, buildUsageRecordFilter(initial.filters)) })
+      const snapshot = usageRouteSnapshot(initial.filters, initial.view, initial.offset, buildUsageRecordFilter(initial.filters))
+      router.replace({ pathname: '/settings/usage', params: encodeUsageRouteSnapshot(snapshot) })
     }
-  }, [params.conversationId, params.providerId, params.returnTo])
-  useEffect(() => {
+  }, [params])
+  useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true })
     return () => subscription.remove()
-  }, [back])
+  }, [back]))
   useEffect(() => {
     let current = true
     if (!reference) { setState({ kind: 'missing' }); return }
@@ -58,18 +100,19 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
     return () => { current = false }
   }, [reference?.kind, reference?.id, reload, loadDetail])
   const title = t(reference?.kind === 'response' ? 'usage.responseDetail' : 'usage.requestDetail')
-  const name = (id: string) => providers.find(provider => provider.id === id)?.name ?? id
   const typography = colors.design!.semantic.typography
-  return <ThemeDetailFrame kind="usage" title={title} onBack={back} backLabel={t('common.back')}>
+  return <ThemeDetailFrame kind="usage" title={title} titleRef={titleRef} onBack={back} backLabel={t('common.back')}>
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
       {state.kind === 'loading' ? <View style={styles.placeholder}><AppLoadingIndicator color={colors.textSecondary} /><Text style={[typography.body, { color: colors.textSecondary }]}>{t('common.loading')}</Text></View>
         : state.kind !== 'ready' ? <View testID="usage-execution-unavailable" style={styles.placeholder}>
           <AppIcon name="history" color={colors.textSecondary} size={28} />
           <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t(state.kind === 'error' ? 'usage.loadFailed' : 'usage.detailUnavailable')}</Text>
           <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.detailMissingHint')}</Text>
-          {state.kind === 'error' ? <IsleButton label={t('common.retry')} onPress={() => setReload(value => value + 1)} /> : null}
+          {state.kind === 'error' ? <IsleButton label={t('common.retry')} onPress={retry} /> : null}
           <IsleButton label={t('common.back')} onPress={back} />
         </View> : <View testID="usage-execution-detail" style={styles.content}>
+          <WorkspaceSurface role="support" testID="usage-execution-summary" style={{ gap: 12 }}>
+          <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('usage.knownCost')}</Text>
           <Text style={[typography.headline, { color: colors.text }]}>{usageKnownCost(state.detail.summary, t)}</Text>
           <Text style={[typography.body, { color: colors.textSecondary }]}>{usageCostSources(state.detail.summary, t)}</Text>
           <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.executionCounts', {
@@ -77,7 +120,7 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
           })}</Text>
           <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.reportedExecutionHint')}</Text>
           {[...new Set(state.detail.attempts.map(record => record.execution?.routingPlan?.name).filter((name): name is string => !!name))]
-            .map(name => <Text key={name} style={[typography.body, { color: colors.text }]}>{t('routing.receipt', { name })}</Text>)}
+            .map(name => <Text key={name} style={[typography.body, { color: colors.text }]}>{t('routing.receipt', { name: redactSensitiveText(name) })}</Text>)}
           {state.detail.truncated ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.detailTruncated')}</Text> : null}
           <View style={styles.actions}>
             <IsleButton label={t('usage.copyRedactedSummary')} onPress={() => {
@@ -85,55 +128,14 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
                 dialog.toast({ title: t(ok ? 'common.copied' : 'chat.clipboardUnavailable'), tone: ok ? 'mint' : 'danger' })
               }).catch(() => dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'danger' }))
             }} />
-            {state.detail.requests[0]?.conversationId ? <IsleButton label={t('usage.conversationUsage')} onPress={() => router.push({
-              pathname: '/settings/usage', params: { conversationId: state.detail.requests[0]!.conversationId, view: 'requests', returnTo: 'settings' },
-            })} /> : null}
-            {state.detail.requests[0]?.conversationId ? <IsleButton label={t('usage.openConversation')} onPress={() => router.push({
-              pathname: '/chat/[id]', params: { id: state.detail.requests[0]!.conversationId!, returnTo: 'settings' },
-            })} /> : null}
-            {state.detail.requests[0]?.conversationId ? <IsleButton label={t('usage.contextSettings')} onPress={() => router.push({
-              pathname: '/settings/context', params: { conversationId: state.detail.requests[0]!.conversationId, returnTo: 'settings' },
-            })} /> : null}
           </View>
-          {state.detail.requests.map(request => <View key={`${request.reference.kind}:${request.reference.id}`} style={[styles.request, { borderColor: colors.ui.section.divider }]}>
-            <UsageRequestDetail detail={mapUsageExecutionRequest(request, t, i18n.language, name)} redactedLabel={t('usage.redacted')}
-              statusColor={request.status === 'success' ? colors.ui.tone.success.foreground : request.status === 'cancelled' ? colors.textSecondary : colors.ui.tone.warning.foreground} />
-            <View style={styles.actions}>
-              <IsleButton label={t('usage.openConnection')} onPress={() => router.push({
-                pathname: '/settings/providers', params: { providerId: request.providerId, tab: 'connection', returnTo: 'settings' },
-              })} />
-              <IsleButton label={t('usage.connectionUsage')} onPress={() => router.push({
-                pathname: '/settings/usage', params: { providerId: request.providerId, view: 'requests', returnTo: 'settings' },
-              })} />
-            </View>
-            <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('usage.attemptTimeline')}</Text>
-            {state.detail.attempts.filter(record => request.reference.kind === 'attempt' ? record.id === request.reference.id
-              : record.execution?.logicalRequestId === request.reference.id).map((record, index) =>
-              <UsageAttempt key={record.id} record={record} position={index + 1} />)}
-          </View>)}
+          </WorkspaceSurface>
+          {state.detail.requests.map(request => <UsageExecutionRequestCard key={`${request.reference.kind}:${request.reference.id}`} request={request} onNavigate={openDestination}
+            attempts={state.detail.attempts.filter(record => request.reference.kind === 'attempt' ? record.id === request.reference.id
+              : record.execution?.logicalRequestId === request.reference.id)} />)}
         </View>}
     </ScrollView>
   </ThemeDetailFrame>
-}
-
-function UsageAttempt({ record, position }: { record: UsageRecord; position: number }) {
-  const { t, i18n } = useTranslation()
-  const { colors } = useAppTheme()
-  const [open, setOpen] = useState(false)
-  return <View style={[styles.attempt, { borderColor: colors.ui.section.divider }]}>
-    <IslePressable testID={`usage-attempt-${position}`} accessibilityRole="button" accessibilityState={{ expanded: open }}
-      onPress={() => setOpen(value => !value)} style={styles.attemptHeading}>
-      <Text style={[colors.design!.semantic.typography.label, { color: colors.text, flex: 1 }]}>{position}. {record.providerName} · {record.upstreamModel}</Text>
-      <Text style={[colors.design!.semantic.typography.label, { color: record.status === 'success' ? colors.ui.tone.success.foreground : colors.ui.tone.warning.foreground }]}>
-        {t(`usage.attemptReason.${record.attemptReason}`)} · {usageResultLabel(record.status, t)}
-      </Text>
-      <AppIcon name={open ? 'collapse' : 'back-next'} color={colors.textSecondary} size={16} />
-    </IslePressable>
-    {open ? <UsageRequestDetail detail={{
-      requestId: record.id, title: t('usage.attempts'), status: usagePresentationStatus(record.status),
-      statusLabel: usageResultLabel(record.status, t), fields: usageAttemptFields(record, t, i18n.language),
-    }} redactedLabel={t('usage.redacted')} statusColor={colors.textSecondary} /> : null}
-  </View>
 }
 
 const styles = StyleSheet.create({
@@ -141,7 +143,4 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 920, minWidth: 0, gap: 16 },
   placeholder: { paddingVertical: 52, width: '100%', maxWidth: 480, alignItems: 'center', gap: 16 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  request: { minWidth: 0, gap: 18, paddingVertical: 20, borderTopWidth: StyleSheet.hairlineWidth },
-  attempt: { minWidth: 0, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth, gap: 12 },
-  attemptHeading: { minHeight: 44, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'center', paddingVertical: 8 },
 })

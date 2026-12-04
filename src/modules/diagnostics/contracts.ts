@@ -1,7 +1,9 @@
 import type { ReportedProviderExecution, UsageExecutionReference } from '@/core'
 
 export const USAGE_RECORD_SCHEMA = 'islemind.usage-record.v1' as const
-export const USAGE_PORTABLE_SNAPSHOT_SCHEMA = 'islemind.usage-portable-snapshot.v1' as const
+export const LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA = 'islemind.usage-portable-snapshot.v1' as const
+export const USAGE_PORTABLE_SNAPSHOT_SCHEMA = 'islemind.usage-portable-snapshot.v2' as const
+export const LEGACY_CONVERSATION_USAGE_IMPORT = 'legacy-conversation-messages:v1'
 
 export type UsageOperationSource =
   | 'chat'
@@ -286,12 +288,29 @@ export interface UsageExecutionDetail {
 
 export const USAGE_PRICING_CONFLICT = 'usage_pricing_conflict'
 
+export class UsageRecordRepositoryDataError extends Error {
+  constructor(message = 'Usage repository data is invalid.') {
+    super(message)
+    this.name = 'UsageRecordRepositoryDataError'
+  }
+}
+
+export class UsageSnapshotConflictError extends Error {
+  constructor() {
+    super('Usage changed before replacing the snapshot.')
+    this.name = 'UsageSnapshotConflictError'
+  }
+}
+
 export interface UsageRecordRepository {
   append(record: UsageRecord): Promise<boolean>
   importOnce(markerId: string, records: readonly UsageRecord[]): Promise<boolean>
   list(request?: UsageRecordPageRequest): Promise<UsageRecordPage>
+  /** All matching attempts in descending occurrence and ID order, like list(). */
   listAll(filter?: UsageRecordFilter): Promise<readonly UsageRecord[]>
   listRollups(filter?: UsageRecordFilter): Promise<readonly UsageDailyRollup[]>
+  /** An unchanged value guarantees attempts and rollups have not changed. Omit if unavailable. */
+  readSnapshotRevision?(): Promise<string | undefined>
   findExecution(reference: UsageDetailReference): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
   /** Bounded diagnostic records for one exact run and connection; never a latest-record guess. */
   findRunAttempts(runId: string, providerId: string): Promise<{ records: readonly UsageRecord[]; truncated: boolean }>
@@ -301,21 +320,26 @@ export interface UsageRecordRepository {
   savePricingEntry(entry: UsagePricingEntry, expectedRevision?: string): Promise<void>
   deletePricingEntry(id: string): Promise<void>
   compactBefore(cutoff: number): Promise<void>
-  clear(): Promise<void>
+  /** Optionally seal a legacy import in the same transaction as the deletion. */
+  clear(legacyImportMarkerId?: string): Promise<void>
 }
 
-export interface UsagePortableSnapshot {
-  schema: typeof USAGE_PORTABLE_SNAPSHOT_SCHEMA
+interface UsagePortableSnapshotRows {
   records: readonly UsageRecord[]
   dailyRollups: readonly UsageDailyRollup[]
   pricingEntries: readonly UsagePricingEntry[]
 }
 
+export type UsagePortableSnapshot = UsagePortableSnapshotRows & (
+  | { schema: typeof LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA }
+  | { schema: typeof USAGE_PORTABLE_SNAPSHOT_SCHEMA; legacyConversationUsageImported: boolean }
+)
+
 export interface UsagePortableSnapshotRepository {
   load(options?: { signal?: AbortSignal }): Promise<UsagePortableSnapshot>
   replace(
     snapshot: UsagePortableSnapshot,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; expectedSnapshots?: readonly UsagePortableSnapshot[] },
   ): Promise<void>
 }
 
@@ -330,5 +354,5 @@ export interface UsageStatisticsService {
   deletePricingEntry(id: string): Promise<void>
   export(filter: UsageRecordFilter | undefined, format: 'csv' | 'json'): Promise<string>
   runRetention(now?: number): Promise<void>
-  clear(): Promise<void>
+  clear(legacyImportMarkerId?: string): Promise<void>
 }

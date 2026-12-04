@@ -1,21 +1,34 @@
 import { act, renderHook } from '@testing-library/react-native'
-import type { Conversation } from '@/types/chatContracts'
+import type { Conversation, Message } from '@/types/chatContracts'
+import type { ConversationStorePersistencePort } from '@/modules/conversations'
+import {
+  bindConversationStorePersistence,
+  loadConversationRecord,
+  releaseConversationStorePersistence,
+  withConversationStoreRestore,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { lockConversation } from '@/services/conversationLock'
+import { useChatStore } from '@/store/chatStore'
 import { useChatMessageSelectionController } from './chatMessageSelectionState'
 
 const mockEdit = jest.fn()
 const mockUser = { id: 'user', role: 'user' as const, content: 'Draft', timestamp: 1, status: 'done' as const }
 const mockConversation = { id: 'conversation', messages: [mockUser] } as Conversation
-jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ conversations: [mockConversation] }) } }))
+jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {}, providers: [] }) } }))
+jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({}))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
-jest.mock('./chatMessageSelectionActions', () => ({}))
+jest.mock('expo-file-system/legacy', () => ({}))
 jest.mock('./chatMessageDraftActions', () => ({
-  clearChatMessageSelection: jest.fn(),
+  ...jest.requireActual('./chatMessageDraftActions'),
   editUserChatMessageDraft: (...args: unknown[]) => mockEdit(...args),
 }))
 
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => {
+  jest.clearAllMocks()
+  useChatStore.setState({ conversations: [mockConversation], draftConversationIds: new Set(), currentId: mockConversation.id })
+})
 
-it.each(['success', 'failure', 'unmounted'] as const)('does not trim history before Stop or after an abandoned edit (%s)', async outcome => {
+it.each(['success', 'failure', 'unmounted', 'restored'] as const)('does not trim history before Stop or after an abandoned edit (%s)', async outcome => {
   let finish!: (success: boolean) => void
   const stopping = new Promise<boolean>(resolve => { finish = resolve })
   const options = {
@@ -28,7 +41,109 @@ it.each(['success', 'failure', 'unmounted'] as const)('does not trim history bef
   await Promise.resolve()
   expect(mockEdit).not.toHaveBeenCalled()
   if (outcome === 'unmounted') await view.unmount()
+  if (outcome === 'restored') {
+    await withConversationStoreRestore(async () => {
+      useChatStore.setState({ conversations: [{ ...mockConversation, messages: [{ ...mockUser, content: 'Restored text' }] }] })
+    })
+  }
   await act(async () => { finish(outcome !== 'failure'); await editing })
   expect(mockEdit).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0)
   if (outcome === 'success') expect(mockEdit).toHaveBeenCalledWith(expect.objectContaining({ conversation: mockConversation, message: mockUser }))
+})
+
+it.each([false, true])('settles the rewind animation without committing an outdated edit (restore: %s)', async restored => {
+  jest.useFakeTimers()
+  try {
+    const { editUserChatMessageDraft } = jest.requireActual<typeof import('./chatMessageDraftActions')>('./chatMessageDraftActions')
+    mockEdit.mockImplementationOnce(editUserChatMessageDraft)
+    const dialog = { toast: jest.fn() }
+    const onApplyStarter = jest.fn()
+    const updateConversation = jest.fn()
+    const options = {
+      conversation: mockConversation, safeStopMessage: async () => true,
+      setActiveActionMessageId: jest.fn(), updateConversation, dialog, onApplyStarter, t: (key: string) => key,
+    } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+    const view = await renderHook(() => useChatMessageSelectionController(options))
+    await act(() => view.result.current.editUserMessage(mockUser))
+    expect(view.result.current.rewindingMessageIds).toEqual(new Set([mockUser.id]))
+
+    if (restored) await withConversationStoreRestore(async () => undefined)
+    await act(() => jest.runOnlyPendingTimers())
+
+    expect(view.result.current.rewindingMessageIds.size).toBe(0)
+    if (restored) {
+      expect(updateConversation).not.toHaveBeenCalled()
+      expect(onApplyStarter).not.toHaveBeenCalled()
+      expect(dialog.toast).not.toHaveBeenCalled()
+    } else {
+      expect(updateConversation).toHaveBeenCalledWith(mockConversation.id, { messages: [] })
+      expect(onApplyStarter).toHaveBeenCalledWith(mockUser.content, undefined, false)
+      expect(dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.editInserted', tone: 'mint' })
+    }
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it.each(['confirm', 'cancel', 'locked'] as const)('preserves live reply updates during multi-select deletion (%s)', async outcome => {
+  const reply: Message = { id: 'reply', role: 'assistant', content: 'Partial reply', timestamp: 2, status: 'streaming' }
+  const conversation = {
+    ...mockConversation, title: 'Synthetic conversation', providerId: 'synthetic', model: 'synthetic',
+    messages: [mockUser, reply], createdAt: 1, updatedAt: 2,
+  }
+  useChatStore.setState({ conversations: [conversation] })
+  let stored: Conversation = conversation
+  const saveRecord = jest.fn(async (record: Conversation) => { stored = record })
+  const persistence: ConversationStorePersistencePort = {
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }), loadRecord: async () => stored,
+    saveRecord, deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+    readActiveSelection: async () => conversation.id, writeActiveSelection: jest.fn(),
+  }
+  bindConversationStorePersistence(persistence)
+  let confirm!: (accepted: boolean) => void
+  const dialog = { toast: jest.fn(), confirm: jest.fn(() => new Promise<boolean>(resolve => { confirm = resolve })) }
+  const options = {
+    conversation, dialog, onApplyStarter: jest.fn(), safeStopMessage: jest.fn(), setActiveActionMessageId: jest.fn(),
+    t: (key: string, values?: { count?: number }) => values?.count === undefined ? key : `${key}:${values.count}`,
+    updateConversation: useChatStore.getState().updateConversation,
+  } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  let unlock: (() => void) | undefined
+  try {
+    const view = await renderHook(() => useChatMessageSelectionController(options))
+    await act(() => view.result.current.startMessageMultiSelect(mockUser))
+    expect(view.result.current.selectedMessages.map(message => message.id)).toEqual(['user'])
+    const deleting = view.result.current.deleteSelectedMessages()
+    expect(dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(saveRecord).not.toHaveBeenCalled()
+
+    useChatStore.getState().updateMessage(conversation.id, reply.id, { content: 'Completed reply', status: 'done' })
+    await useChatStore.getState().addMessage(conversation.id, { id: 'new', role: 'user', content: 'Follow-up', timestamp: 3, status: 'done' })
+    const beforeDelete = await loadConversationRecord(conversation.id)
+    saveRecord.mockClear()
+    if (outcome === 'locked') unlock = lockConversation(conversation.id)
+    await act(async () => {
+      confirm(outcome !== 'cancel')
+      expect(await deleting).toBe(outcome === 'confirm' ? 1 : 0)
+    })
+
+    const messages = useChatStore.getState().conversations[0].messages
+    const expectedIds = outcome === 'confirm' ? ['reply', 'new'] : ['user', 'reply', 'new']
+    expect(messages.map(message => message.id)).toEqual(expectedIds)
+    expect(messages.find(message => message.id === reply.id)).toMatchObject({ content: 'Completed reply', status: 'done' })
+    const afterDelete = await loadConversationRecord(conversation.id)
+    expect(afterDelete?.messages.map(message => message.id)).toEqual(expectedIds)
+    expect(afterDelete?.messages.find(message => message.id === reply.id)).toEqual(beforeDelete?.messages.find(message => message.id === reply.id))
+    expect(saveRecord).toHaveBeenCalledTimes(outcome === 'confirm' ? 1 : 0)
+    if (outcome === 'confirm') {
+      expect(dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ message: 'messageBubble.multiSelectDeletedMessage:1' }))
+    } else if (outcome === 'locked') {
+      expect(dialog.toast).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.multiSelectDeleteFailed', tone: 'amber' })
+    } else {
+      expect(dialog.toast).not.toHaveBeenCalled()
+    }
+  } finally {
+    unlock?.()
+    releaseConversationStorePersistence(persistence)
+  }
 })

@@ -4,6 +4,7 @@ export const APPLICATION_DATA_STORAGE_KEYS = Object.freeze({
   SETTINGS: '@islemind/settings',
   SETTINGS_SEARCH: '@islemind/settings-search',
   PROVIDERS: '@islemind/providers',
+  MODELS_DEV_CATALOG: '@islemind/models-dev-catalog',
   ACTIVE_CONVERSATION: '@islemind/active-conversation',
   COMPOSER_DRAFTS: '@islemind/composer-drafts',
   SKILLS: '@islemind/skills',
@@ -50,10 +51,12 @@ export function createApplicationDataRecordRuntime(
     throw new ApplicationDataRecordPersistenceError(operation, storageKey)
   }
 
-  async function read<T>(key: ApplicationDataStorageKey): Promise<T | null> {
+  async function read<T>(key: ApplicationDataStorageKey, decode?: (value: unknown) => T): Promise<T | null> {
     try {
       const raw = await dependencies.storage.read(APPLICATION_DATA_STORAGE_KEYS[key])
-      return raw === null ? null : JSON.parse(raw)
+      if (raw === null) return null
+      const value: unknown = JSON.parse(raw)
+      return decode ? decode(value) : value as T
     } catch (error) {
       return fail('load', key, error)
     }

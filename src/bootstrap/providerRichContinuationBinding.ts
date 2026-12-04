@@ -46,11 +46,14 @@ export async function captureProviderRichContinuationBinding(
   const producingMetadata = catalog.find(provider => provider.id === identity.providerId)!
   const originalRequestedModel = request.requestedModel ?? request.model
   // An alias may authorize its own upstream, never a different producing fallback.
-  const admissionModel = request.provider.id === identity.providerId
+  const groupTarget = request.executionConstraint?.routingPlan?.mode === 'group'
+    ? request.executionConstraint.routingPlan.group?.members.find(member => member.providerId === identity.providerId
+      && resolveProviderModelAlias(producingMetadata, member.model) === identity.model) : undefined
+  const admissionModel = groupTarget?.model ?? (request.provider.id === identity.providerId
     && resolveProviderModelAlias(producingMetadata, originalRequestedModel) === identity.model
-    ? originalRequestedModel : identity.model
+    ? originalRequestedModel : identity.model)
   const constraint = snapshotPlainData({
-    identity, scope: target.scope, providerCatalog: catalog,
+    identity, scope: target.scope, providerCatalog: catalog, requestedModel: admissionModel,
     ...(request.executionConstraint?.routingPlan ? { routingPlan: request.executionConstraint.routingPlan } : {}),
     fallbackUsed: request.executionConstraint!.fallbackUsed
       || providerExecutionIdentityKey(identity) !== providerExecutionIdentityKey(request.executionConstraint!.identity),

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as SystemUI from 'expo-system-ui'
+import { Platform } from 'react-native'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { initializePortableDataApplication } from '@/bootstrap/portableDataApplication'
@@ -15,8 +16,11 @@ import type { ApkUpdateResult } from '@/platform/native/androidApkUpdates'
 import { ProviderMetadataPersistenceValidationError } from '@/modules/providers'
 import { cancelAllConversationAssistantDetachedWork } from '@/bootstrap/conversationAssistantDetachedWorkRegistry'
 import { initI18n } from '@/i18n'
+import { LanguagePreferenceReadError } from '@/i18n/languagePreference'
 import { extractUserFacingErrorDetail } from '@/core'
 import { st } from '@/i18n/service'
+import { isWebSqliteAccessHandleConflict } from '@/platform/storage/expoSqliteDatabase'
+import { claimWebStorageOwnership } from '@/platform/storage/webStorageOwnership'
 import { useAppTheme } from './useAppTheme'
 import { useScheduledApkUpdateCheck } from '@/hooks/useScheduledApkUpdateCheck'
 
@@ -64,13 +68,8 @@ export function useBootstrap() {
     const recoveryController = new AbortController()
     retryRequestedRef.current = false
 
-    function blockBootstrap(reference: BootstrapFailure['reference'], error: unknown) {
+    function blockBootstrap(reference: BootstrapFailure['reference'], message: string) {
       if (!mounted || recoveryController.signal.aborted) return
-      const detail = formatBootstrapFailureMessage(error)
-      const message = st('bootstrap.failed', {
-        label: st(isRequiredSettingsHydrationFailure(error) ? 'bootstrap.settings' : 'bootstrap.chatData'),
-        message: detail,
-      })
       useChatStore.getState().setError(message)
       retryRequestedRef.current = false
       setState((current) => ({
@@ -109,7 +108,6 @@ export function useBootstrap() {
         if (workflowCheckpointRecovery.completion === 'cancelled') throw new Error('Startup checkpoint recovery was cancelled.')
         if (workflowCheckpointRecovery.failedCount > 0) deferredErrors += 1
         const workspaceReceiptRecovery = await recoverConversationWorkspaceWritebackReceipts(
-          recoveredRuns,
           { signal: recoveryController.signal },
         )
         if (workspaceReceiptRecovery.status === 'cancelled') throw new Error('Startup workspace recovery was cancelled.')
@@ -131,10 +129,21 @@ export function useBootstrap() {
     }
 
     async function load() {
-      let blockingFailureReference: BootstrapFailure['reference'] = 'BOOT-PORTABLE-RECOVERY'
+      let blockingFailureReference: BootstrapFailure['reference'] = 'BOOT-STARTUP'
       try {
+        if (Platform.OS === 'web') {
+          // Claim shared storage before recovery can migrate the journal or open OPFS.
+          const ownership = await claimWebStorageOwnership({ waitForRelease: attempt > 0 })
+          if (!mounted || recoveryController.signal.aborted) return
+          if (ownership !== 'owned') {
+            blockBootstrap('BOOT-STARTUP', st(ownership === 'busy' ? 'bootstrap.webStorageBusy' : 'bootstrap.webStorageUnavailable'))
+            return
+          }
+        }
+
+        blockingFailureReference = 'BOOT-PORTABLE-RECOVERY'
         const portableImportRecovery = await recoverInterruptedPortableImport()
-        if (portableImportRecovery.status === 'recovery_required') {
+        if (portableImportRecovery.status === 'recovery_required' || portableImportRecovery.settingsRefreshPending) {
           throw new Error('Portable import recovery requires attention.')
         }
         if (!mounted || recoveryController.signal.aborted) return
@@ -188,7 +197,16 @@ export function useBootstrap() {
           setState((current) => ({ ...current, errorCount: current.errorCount + 1 }))
         })
       } catch (error) {
-        blockBootstrap(blockingFailureReference, error)
+        if (!mounted || recoveryController.signal.aborted) return
+        const message = blockingFailureReference === 'BOOT-PORTABLE-RECOVERY'
+          ? st('bootstrap.portableRecoveryRequired')
+          : isWebSqliteAccessHandleConflict(error)
+            ? st('bootstrap.webStorageBusy')
+            : st('bootstrap.failed', {
+              label: st(isRequiredSettingsHydrationFailure(error) ? 'bootstrap.settings' : 'bootstrap.chatData'),
+              message: formatBootstrapFailureMessage(error),
+            })
+        blockBootstrap(blockingFailureReference, message)
       }
     }
     void load()
@@ -210,6 +228,7 @@ export function useBootstrap() {
 function isRequiredSettingsHydrationFailure(error: unknown): boolean {
   return error instanceof SettingsPersistenceValidationError
     || error instanceof ProviderMetadataPersistenceValidationError
+    || error instanceof LanguagePreferenceReadError
     || error instanceof ApplicationDataRecordPersistenceError
       && (error.storageKey === 'SETTINGS' || error.storageKey === 'PROVIDERS')
 }

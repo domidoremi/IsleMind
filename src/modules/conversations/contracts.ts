@@ -12,6 +12,7 @@ import type {
   ChatRequest,
   Clock,
   IdGenerator,
+  ProcessTrace,
   Result,
 } from '@/core'
 import type {
@@ -21,11 +22,11 @@ import type {
 } from '@/modules/knowledge'
 import type { ProviderGatewayOptions } from '@/modules/providers'
 import type { ConversationSnapshot } from './domain/conversationSnapshot'
-import type { Conversation } from '@/types/chatContracts'
+import type { Conversation, MessageStatus } from '@/types/chatContracts'
 
 export interface ConversationRepository {
   get(conversationId: string): Promise<ConversationSnapshot | undefined>
-  loadRecord(conversationId: string): Promise<Conversation | undefined>
+  loadRecord(conversationId: string, signal?: AbortSignal): Promise<Conversation | undefined>
   loadAll(): Promise<Conversation[]>
   loadPage(input?: ConversationPageInput): Promise<ConversationPage>
   loadReplacementSnapshot(): Promise<readonly Conversation[]>
@@ -39,6 +40,21 @@ export interface ConversationRecordRemoval {
   remove(conversationId: string): Promise<void>
 }
 
+/** Rename one saved conversation without replacing its messages or settings. */
+export interface ConversationRecordTitleWriter {
+  renameRecord(conversationId: string, title: string, updatedAt: number): Promise<boolean>
+}
+
+export type RecoveredWorkspaceWritebackTraceWrite =
+  | { outcome: 'missing' }
+  | { outcome: 'projected' | 'unchanged'; trace: ProcessTrace }
+
+export interface ConversationRecoveredWorkspaceWritebackTraceWriter {
+  persistRecoveredWorkspaceWritebackTrace(
+    conversationId: string, assistantMessageId: string, trace: ProcessTrace, signal: AbortSignal,
+  ): Promise<RecoveredWorkspaceWritebackTraceWrite>
+}
+
 export interface ConversationPageInput {
   cursor?: string
   limit?: number
@@ -48,6 +64,79 @@ export interface ConversationPage {
   conversations: Conversation[]
   nextCursor?: string
   hasMore: boolean
+}
+
+/** A display projection, never a hydrated or writable conversation. */
+export interface ConversationHistoryRow {
+  id: string
+  title: string
+  updatedAt: number
+  preview: string
+  status?: MessageStatus
+}
+
+export type ConversationHistoryPageInput = ConversationPageInput
+
+export interface ConversationHistoryPage {
+  rows: ConversationHistoryRow[]
+  hasMore: boolean
+  nextCursor?: string
+}
+
+export interface ConversationHistoryPageReader {
+  loadHistoryPage(input?: ConversationHistoryPageInput): Promise<ConversationHistoryPage>
+}
+
+/** Most recent saved chat per requested provider, without hydrating messages. */
+export interface ProviderConversationRecencyReader {
+  loadProviderConversationRecency(providerIds: readonly string[]): Promise<ReadonlyMap<string, number>>
+}
+
+export interface ConversationSearchPageInput extends ConversationPageInput {
+  /** Pass the previous search page's opaque cursor unchanged. */
+  cursor?: string
+  signal?: AbortSignal
+}
+
+export interface ConversationSearchPage extends ConversationPage {
+  /** Canonical records on this page that could not be reconstructed. */
+  unreadable: number
+}
+
+export interface ConversationSearchPageReader {
+  loadSearchPage(input?: ConversationSearchPageInput): Promise<ConversationSearchPage>
+}
+
+/** The pages can no longer form one snapshot. Start a new search without a cursor. */
+export class ConversationSearchChangedError extends Error {
+  constructor() {
+    super('Conversations changed during search. Start the search again.')
+    this.name = 'ConversationSearchChangedError'
+  }
+}
+
+export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'updatedAt'>
+
+export interface ConversationSummaryPageInput extends ConversationPageInput {
+  query?: string
+  untitledTitle?: string
+  signal?: AbortSignal
+}
+
+export interface ConversationSummaryPage {
+  summaries: ConversationSummary[]
+  hasMore: boolean
+  nextCursor?: string
+}
+
+/** Reads titles for browsing/search without hydrating conversation content. */
+export interface ConversationSummaryReader {
+  loadSummaryPage(input?: ConversationSummaryPageInput): Promise<ConversationSummaryPage>
+}
+
+/** Reads display titles for exact saved conversation IDs without hydrating messages. */
+export interface ConversationTitleReader {
+  loadConversationTitles(conversationIds: readonly string[]): Promise<ReadonlyMap<string, string>>
 }
 
 export interface ConversationRunProjectionEvent {

@@ -25,6 +25,7 @@ import {
   PROVIDER_PLATFORM_MIN_TEMPERATURE,
 } from '@/modules/providers'
 import { useSettingsStore } from '@/store/settingsStore'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 
 export function PreferenceSettingsContent() {
   const { colors, canonicalThemeId } = useAppTheme()
@@ -152,21 +153,21 @@ export function PreferenceSettingsContent() {
           /></SettingsSection>
           <View style={{ gap: 8, marginTop: 10 }}>
             <IsleToggle
-              icon={<AppIcon name="shield" color={colors.text} size={18} />}
+              icon={foreground => <AppIcon name="shield" color={foreground} size={18} />}
               title={t('preferences.agentWorkflowReadOnlyTools')}
               description={t('preferences.agentWorkflowReadOnlyToolsDescription')}
               active={settings.agentWorkflowAllowReadOnlyTools ?? true}
               onPress={() => updateSettings({ agentWorkflowAllowReadOnlyTools: !(settings.agentWorkflowAllowReadOnlyTools ?? true) })}
             />
             <IsleToggle
-              icon={<AppIcon name="shield" color={colors.text} size={18} />}
+              icon={foreground => <AppIcon name="shield" color={foreground} size={18} />}
               title={t('preferences.agentWorkflowVisibleWrites')}
               description={t('preferences.agentWorkflowVisibleWritesDescription')}
               active={(settings.agentWorkflowAllowReadWriteTools ?? 'visible') !== false}
               onPress={() => updateSettings({ agentWorkflowAllowReadWriteTools: (settings.agentWorkflowAllowReadWriteTools ?? 'visible') === false ? 'visible' : false })}
             />
             <IsleToggle
-              icon={<AppIcon name="shield" color={colors.text} size={18} />}
+              icon={foreground => <AppIcon name="shield" color={foreground} size={18} />}
               title={t('preferences.agentWorkflowDestructiveConfirm')}
               description={t('preferences.agentWorkflowDestructiveConfirmDescription')}
               active={(settings.agentWorkflowAllowDestructiveTools ?? 'confirm') === 'confirm'}
@@ -239,73 +240,23 @@ function PreferenceCapabilityTile({
   width: ViewStyle['flexBasis']
   onPress: () => void
 }) {
-  const { colors, canonicalThemeId } = useAppTheme()
+  const { colors } = useAppTheme()
   const { t } = useTranslation()
-  if (canonicalThemeId === 'minimal') {
-    return (
-      <IslePressable
-        haptic
-        accessibilityRole="switch"
-        accessibilityLabel={title}
-        accessibilityState={{ checked: active }}
-        onPress={onPress}
-        style={{ flexGrow: 1, flexBasis: width, minWidth: 0, minHeight: 52, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 9, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.semantic.chrome.border }}
-      >
-        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: active ? colors.ui.tone.success.foreground : colors.ui.semantic.chrome.border }} />
-        <Text style={{ flex: 1, minWidth: 0, color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{title}</Text>
-        <Text style={{ color: active ? colors.ui.tone.success.foreground : colors.textTertiary, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{active ? t('settings.enabled') : t('settings.disabled')}</Text>
-      </IslePressable>
-    )
-  }
-  if (canonicalThemeId === 'material') {
-    return (
-      <IslePressable
-        haptic
-        accessibilityRole="switch"
-        accessibilityLabel={title}
-        accessibilityState={{ checked: active }}
-        onPress={onPress}
-        style={{ minHeight: 46, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.ui.semantic.surface.muted, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}
-      >
-        <AppIcon name={icon} color={active ? colors.ui.tone.success.foreground : colors.textTertiary} size={15} />
-        <Text style={{ flex: 1, minWidth: 0, color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{title}</Text>
-        <Text style={{ color: active ? colors.ui.tone.success.foreground : colors.textTertiary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{active ? t('settings.enabled') : t('settings.disabled')}</Text>
-      </IslePressable>
-    )
-  }
-  return (
-    <IslePressable
-      haptic
-      accessibilityRole="switch"
-      accessibilityLabel={title}
-      accessibilityState={{ checked: active }}
-      onPress={onPress}
-      style={{
-        flexGrow: 1,
-        flexBasis: width,
-        minWidth: 0,
-        minHeight: 74,
-        paddingHorizontal: 11,
-        paddingVertical: 10,
-        borderRadius: Math.min(colors.ui.radius.controlLarge, 8),
-        backgroundColor: active ? colors.ui.control.primaryBackground : colors.ui.semantic.surface.muted,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: active ? colors.ui.control.primaryBorder : colors.ui.semantic.chrome.border,
-      }}
-    >
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <AppIcon name={icon} color={active ? colors.ui.control.primaryForeground : colors.textTertiary} size={17} />
-        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: active ? colors.ui.control.primaryForeground : colors.ui.semantic.chrome.border }} />
+  const typography = colors.design!.semantic.typography
+  return <IslePressable haptic accessibilityRole="switch" accessibilityLabel={title}
+    accessibilityState={{ checked: active }} onPress={onPress}
+    style={{ flexGrow: 1, flexBasis: width, minWidth: 0 }}>
+    <WorkspaceSurface role="task" selected={active} style={{ minHeight: 88, gap: 10, height: '100%' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <AppIcon name={icon} color={colors.ui.icon.accentForeground} size={18} />
+        <Text style={[typography.label, { color: colors.text, flex: 1, minWidth: 0 }]}>{title}</Text>
       </View>
-      <Text style={{ marginTop: 9, color: active ? colors.ui.control.primaryForeground : colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{title}</Text>
-      <Text style={{ marginTop: 2, color: active ? colors.ui.control.primaryForeground : colors.textTertiary, fontSize: 14, lineHeight: 20, fontWeight: '700', includeFontPadding: false }}>
-        {active ? t('settings.enabled') : t('settings.disabled')}
-      </Text>
-    </IslePressable>
-  )
+      <Text style={[typography.caption, { color: colors.textSecondary }]}>{t(active ? 'settings.enabled' : 'settings.disabled')}</Text>
+    </WorkspaceSurface>
+  </IslePressable>
 }
 
-function PreferenceNumericField({ session, settingKey, label, value, range, kind, placeholder, normalize, onCommit, onReset, style }: {
+function PreferenceNumericField({ session, settingKey, label, note, value, range, kind, placeholder, normalize, onCommit, onReset, style }: {
   session: ReturnType<typeof useSettingsFieldSession>; settingKey: keyof Settings;
   label: string; note?: string; value: number | undefined; range: NumericDraftRange; kind: NumericDraftKind; placeholder?: string;
   normalize?: (value: number) => number; onCommit: (value: number) => void; onReset?: () => void; style?: StyleProp<ViewStyle>
@@ -344,6 +295,7 @@ function PreferenceNumericField({ session, settingKey, label, value, range, kind
     {custom ? <>
       {onReset && value === undefined && !entry ? <Text style={{ fontSize: 14, color: colors.textSecondary }}>{t('settingsWorkspace.chooseValue')}</Text> : null}
       {onReset && !locked ? <SettingsValueSlider label={label} value={value ?? range.min} min={range.min} max={range.max} step={kind === 'decimal' ? 0.1 : 1} logarithmic={kind === 'integer' && range.min > 0} onCommit={apply} /> : null}
+      {note ? <Text style={[colors.design!.semantic.typography.caption, { color: colors.textSecondary }]}>{note}</Text> : null}
       <IsleField label={onReset ? '' : label} labelAccessory={onReset ? undefined : <SettingsFieldReceipt session={session} settingKey={settingKey} />} inputProps={{ accessibilityLabel: label, value: draft, editable: !session.busy, onChangeText: next => {
         const accepted = acceptNumericDraft(draft, next, kind)
         if (accepted !== draft) session.edit(settingKey, accepted, saved)

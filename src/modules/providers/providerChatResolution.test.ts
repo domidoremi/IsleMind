@@ -1,8 +1,8 @@
-import { isProviderModelEnabled } from './providerModelSelection'
 import type { AIProvider } from '@/types/providerContracts'
 import { createProviderChatResolutionRuntime } from './providerChatResolution'
 import { createProviderFallbackCandidateBuilder } from './providerFallbackCandidates'
 import { isProviderNetworkBlocked, type ProviderNetworkState } from '@/utils/providerGateway'
+import { isProviderModelEnabled } from './providerModelSelection'
 
 describe('preferred Chat route resolution', () => {
   function fixture() {
@@ -45,6 +45,56 @@ describe('preferred Chat route resolution', () => {
     expect(await f.runtime.resolvePreferred({ ...input, preferred: { providerId: 'a', model: 'two' } })).toMatchObject({ kind: 'ready' })
   })
 
+  it('binds the saved preferred key to admission, retains in-flight identity, and blocks a disabled pool', async () => {
+    const f = fixture()
+    f.providers[0].credentialGroups = [
+      { id: 'first', label: 'First', enabled: true, apiKey: 'first-key', availableModels: ['one'] },
+      { id: 'preferred', label: 'Preferred', enabled: true, apiKey: 'preferred-key', availableModels: ['one'] },
+    ]
+    f.providers[0].credentialSelection = { strategy: 'balanced', preferredGroupId: 'preferred' }
+    const input = { ...request(), allowFallback: false }
+    const admitted = await f.runtime.resolvePreferred(input)
+    expect(admitted.kind).toBe('ready')
+    if (admitted.kind !== 'ready') throw Error('Expected a selected key')
+    expect(admitted.selection.constraint.identity.credentialSource).toEqual({ kind: 'group', groupId: 'preferred' })
+    f.providers[0].credentialSelection = { strategy: 'balanced', preferredGroupId: 'first' }
+    const stillBound = await f.runtime.revalidate(admitted.selection.constraint, input)
+    expect(stillBound?.provider.apiKey).toBe('preferred-key')
+    const next = await f.runtime.resolvePreferred(input)
+    expect(next.kind === 'ready' && next.selection.provider.apiKey).toBe('first-key')
+    f.providers[0].credentialGroups.forEach(group => { group.enabled = false })
+    expect(await f.runtime.revalidate(admitted.selection.constraint, input)).toBeUndefined()
+    expect(await f.runtime.resolvePreferred(input)).toEqual({ kind: 'blocked', reason: 'missing_key' })
+  })
+
+  it('reports a pinned model unavailable after its saved key is replaced', async () => {
+    const f = fixture()
+    const provider = f.providers[0]
+    provider.apiKey = ''
+    const group = { id: 'key', label: 'Key', enabled: true, apiKey: 'old-key', availableModels: ['one'] }
+    provider.credentialGroups = [group]
+    const input = { ...request(), allowFallback: false }
+    expect(await f.runtime.resolvePreferred(input)).toMatchObject({ kind: 'ready' })
+
+    provider.credentialGroups = [{ ...group, apiKey: 'replacement-key', availableModels: [], invalidatedCatalogModels: ['one'] }]
+    expect(await f.runtime.resolvePreferred(input)).toEqual({ kind: 'blocked', reason: 'model_unavailable' })
+    expect(await f.runtime.resolvePreferred({ ...input, targetCredentialGroupId: 'key' }))
+      .toEqual({ kind: 'blocked', reason: 'model_unavailable' })
+    const confirmFallback = jest.fn(async () => true)
+    expect(await f.runtime.resolvePreferred({ ...request(), confirmFallback }))
+      .toEqual({ kind: 'blocked', reason: 'model_unavailable' })
+    expect(confirmFallback).not.toHaveBeenCalled()
+
+    expect(await f.runtime.resolvePreferred({ ...input, targetCredentialGroupId: 'absent' }))
+      .toEqual({ kind: 'blocked', reason: 'missing_key' })
+    expect(await f.runtime.resolvePreferred({ ...input, settings: { modelBlocklist: ['one'] } }))
+      .toEqual({ kind: 'blocked', reason: 'policy_blocked' })
+    provider.credentialGroups[0].apiKey = ''
+    expect(await f.runtime.resolvePreferred(input)).toEqual({ kind: 'blocked', reason: 'missing_key' })
+    provider.enabled = false
+    expect(await f.runtime.resolvePreferred(input)).toEqual({ kind: 'blocked', reason: 'disabled_provider' })
+  })
+
   it('admits and revalidates a LAN model without internet, then blocks it when the network disconnects', async () => {
     const f = fixture()
     f.providers[0].baseUrl = 'http://192.168.1.2:3425/v1'
@@ -66,6 +116,60 @@ describe('preferred Chat route resolution', () => {
     const result = await f.runtime.resolveFallback({ ...request(), original: preferred, trigger: 'model_unavailable',
       confirmFallback: async () => true })
     expect(result.selection?.provider.id).toBe('lan')
+  })
+
+  it('honors a saved LAN backup on a connected network without internet', async () => {
+    const f = fixture()
+    f.providers[0].baseUrl = 'https://api.example.com/v1'
+    f.providers[1].baseUrl = 'http://192.168.1.2:3425/v1'
+    f.setNetwork({ isConnected: true, isInternetReachable: false })
+    const routingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'lan-backup', name: 'LAN backup',
+      mode: 'fallback', primary: preferred, backup: { providerId: 'b', model: 'two' }, crossProvider: 'ask' } as const
+    const confirmFallback = jest.fn(async () => true)
+    const input = { ...request(), routingPlan, confirmFallback }
+    const result = await f.runtime.resolvePreferred(input)
+    expect(result).toMatchObject({ kind: 'ready', selection: { provider: { id: 'b' }, model: 'two', constraint: { fallbackUsed: true } } })
+    expect(confirmFallback).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'b', model: 'two' }), input.signal)
+
+    confirmFallback.mockResolvedValueOnce(false)
+    expect(await f.runtime.resolvePreferred(input)).toEqual({ kind: 'blocked', reason: 'confirmation_declined' })
+
+    confirmFallback.mockClear()
+    expect(await f.runtime.resolvePreferred({ ...input, allowFallback: false })).toEqual({ kind: 'blocked', reason: 'offline' })
+    expect(await f.runtime.resolvePreferred({ ...input, routingPlan: { ...routingPlan, mode: 'fixed' } })).toEqual({ kind: 'blocked', reason: 'offline' })
+    f.setNetwork({ isConnected: false, isInternetReachable: false })
+    expect(await f.runtime.resolvePreferred(input)).toEqual({ kind: 'blocked', reason: 'offline' })
+    expect(confirmFallback).not.toHaveBeenCalled()
+
+    f.setNetwork({ isConnected: true, isInternetReachable: true })
+    expect(await f.runtime.resolvePreferred(input)).toMatchObject({ kind: 'ready', selection: { provider: { id: 'a' }, constraint: { fallbackUsed: false } } })
+    expect(confirmFallback).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['network only', 'offline'],
+    ['network and credential', 'candidate_changed'],
+    ['network and endpoint', 'candidate_changed'],
+  ] as const)('reports %s changes during LAN backup confirmation without retaining consent', async (change, reason) => {
+    const f = fixture()
+    f.providers[0].baseUrl = 'https://api.example.com/v1'
+    f.providers[1].baseUrl = 'http://192.168.1.2:3425/v1'
+    f.setNetwork({ isConnected: true, isInternetReachable: false })
+    const routingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'lan-backup', name: 'LAN backup',
+      mode: 'fallback', primary: preferred, backup: { providerId: 'b', model: 'two' }, crossProvider: 'ask' } as const
+    const confirmFallback = jest.fn(async () => true).mockImplementationOnce(async () => {
+      f.setNetwork({ isConnected: false, isInternetReachable: false })
+      if (change === 'network and credential') f.providers[1].apiKey = 'rotated-fixture-key'
+      if (change === 'network and endpoint') f.providers[1].baseUrl = 'http://192.168.1.3:3425/v1'
+      return true
+    })
+    const input = { ...request(), routingPlan, confirmFallback }
+    expect(await f.runtime.resolvePreferred(input)).toEqual({ kind: 'blocked', reason })
+    expect(confirmFallback).toHaveBeenCalledTimes(1)
+
+    f.setNetwork({ isConnected: true, isInternetReachable: false })
+    expect(await f.runtime.resolvePreferred(input)).toMatchObject({ kind: 'ready', selection: { provider: { id: 'b' } } })
+    expect(confirmFallback).toHaveBeenCalledTimes(2)
   })
 
   it('admits unknown under existing policy and reconsiders preferred every independent turn', async () => {

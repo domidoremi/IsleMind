@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as SecureStore from 'expo-secure-store'
+import { View } from 'react-native'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { ContextPanel } from '@/components/settings/ContextPanel'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
@@ -37,6 +38,7 @@ const mockDeniedEffect = jest.fn((..._args: unknown[]) => {
 })
 const mockLocalEmbeddingResolution = jest.fn(async () => undefined)
 function mockTranslate(key: string, values?: Record<string, unknown>) {
+  if (key === 'contextPanel.memoryReplacementPreview') return `${values?.current} -> ${values?.next}`
   const suffix = values?.title ?? values?.name ?? values?.count
   return suffix === undefined ? key : `${key}:${suffix}`
 }
@@ -274,12 +276,20 @@ afterEach(async () => {
 
 async function managementScreen(section: 'memory' | 'knowledge' = 'memory', focus?: 'import' | 'review') {
   const screen = await render(<IsleThemeProvider><IsleDialogProvider><SettingsEditBoundary>
-    <ContextPanel providers={[provider]} section={section} focus={focus} />
+    <View testID="fixture-knowledge-page"><ContextPanel providers={[provider]} section={section} focus={focus} /></View>
   </SettingsEditBoundary></IsleDialogProvider></IsleThemeProvider>)
   screens.push(screen)
+  if (section === 'knowledge') {
+    const add = screen.queryByLabelText('contextExperience.addKnowledge')
+    if (add && !add.props.accessibilityState.expanded) await fireEvent.press(add)
+    const tools = screen.queryByRole('button', { name: /^contextPanel\.knowledgeTools\./ })
+    if (tools && !tools.props.accessibilityState.expanded) await fireEvent.press(tools)
+  }
   return screen
 }
 type ManagementScreen = Awaited<ReturnType<typeof managementScreen>>
+// The inline error and transient toast share copy; assert the persistent page result.
+const page = (screen: ManagementScreen) => within(screen.getByTestId('fixture-knowledge-page'))
 const dialogPanel = (screen: ManagementScreen) =>
   within(screen.getByTestId(/^(?:dialog-experience-|animal-island-dialog-panel$)/))
 const freshRepository = () => createSqliteKnowledgeRepository(host.provider)
@@ -304,13 +314,13 @@ async function ready(screen: ManagementScreen, text: string) {
   expect(screen.queryByText('settingsSubsystem.loadFailed')).toBeNull()
 }
 async function pasteDraft(screen: ManagementScreen, title = 'New reviewed notes', text = 'New local knowledge without any supplier call.') {
-  await fireEvent.press(screen.getByRole('button', { name: /^contextPanel\.pasteTextKnowledge\./ }))
+  await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.pasteTextKnowledge' }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeTitle'), title)
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), text)
 }
 function itemRow(screen: ManagementScreen, text: string) {
   let node = screen.getByText(text).parent
-  while (node && !within(node).queryByLabelText('common.delete')) node = node.parent
+  while (node && !within(node).queryByLabelText('capabilityExperience.moreActions')) node = node.parent
   if (!node) throw new Error(`Missing asset row: ${text}`)
   return within(node)
 }
@@ -344,6 +354,8 @@ async function importText(screen: ManagementScreen) {
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importPastedText' }))
 }
 async function deleteDialog(screen: ManagementScreen, name: string) {
+  const row = itemRow(screen, name)
+  if (!row.queryByLabelText('common.delete')) await fireEvent.press(row.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(itemRow(screen, name).getByLabelText('common.delete'))
   await waitFor(() => expect(screen.getByText('contextPanel.deleteItemTitle')).toBeTruthy())
 }
@@ -458,7 +470,7 @@ it('retains a reviewed memory after an actual SQL write failure and retries the 
     if (fail && source.includes('INSERT INTO memories')) { fail = false; throw new Error('Owned memory write failed') }
   }
   await fireEvent.press(itemRow(screen, saved.pending.content).getByLabelText('contextPanel.confirmMemory'))
-  await waitFor(() => expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   expect(await persistedMemory(saved.pending.id)).toEqual(saved.pending)
   await fireEvent.press(itemRow(screen, saved.pending.content).getByLabelText('contextPanel.confirmMemory'))
   await waitFor(() => expect(itemRow(screen, saved.pending.content).getByLabelText('contextPanel.disableMemory')).toBeTruthy())
@@ -473,22 +485,37 @@ it('refuses an actual same-timestamp memory edit after page review and reads the
   const changed = await knowledgeRepository.saveMemory({ ...saved.pending, content: 'Concurrent unreviewed memory' })
   expect(changed.updatedAt).toBe(saved.pending.updatedAt)
   await fireEvent.press(itemRow(screen, saved.pending.content).getByLabelText('contextPanel.confirmMemory'))
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   await ready(screen, changed.content)
   expect(await persistedMemory(saved.pending.id)).toEqual(changed)
 })
 
-it('requires the actual reviewed active logical fact and preserves supersession provenance on explicit memory confirmation', async () => {
+it('previews the hidden active fact and only replaces it after explicit confirmation', async () => {
   const active = await knowledgeRepository.saveMemory(memory('fact-active', { status: 'active', subject: 'User', key: 'color', value: 'Blue' }))
-  const pending = await knowledgeRepository.saveMemory(memory('fact-pending', { subject: 'User', key: 'color', value: 'Amber' }))
-  const screen = await managementScreen()
+  const pending = await knowledgeRepository.saveMemory(memory('fact-pending', { sourceKind: 'imported', subject: 'User', key: 'color', value: 'Amber' }))
+  const screen = await managementScreen('memory', 'review')
   await ready(screen, pending.content)
-  await fireEvent.press(itemRow(screen, pending.content).getByLabelText('contextPanel.confirmMemory'))
-  await waitFor(() => expect(itemRow(screen, pending.content).getByLabelText('contextPanel.disableMemory')).toBeTruthy())
+  expect(screen.queryByText(active.content)).toBeNull()
+  const baseline = writes('INSERT INTO memories').length
+  const requestReplacement = async () => {
+    await fireEvent.press(itemRow(screen, pending.content).getByLabelText('contextPanel.confirmMemory'))
+    await waitFor(() => expect(dialogPanel(screen).getByText('contextPanel.replaceMemoryTitle')).toBeTruthy())
+    expect(dialogPanel(screen).getByText(`${active.content} -> ${pending.content}`, { exact: false })).toBeTruthy()
+  }
+
+  await requestReplacement()
+  expect(writes('INSERT INTO memories')).toHaveLength(baseline)
+  await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'common.cancel' }))
+  expect(await persistedMemory(active.id)).toEqual(active)
+  expect(await persistedMemory(pending.id)).toEqual(pending)
+  expect(writes('INSERT INTO memories')).toHaveLength(baseline)
+
+  await requestReplacement()
+  await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.replaceMemory' }))
+  await waitFor(() => expect(screen.queryByText(pending.content)).toBeNull())
   expect(await persistedMemory(active.id)).toMatchObject({ status: 'superseded' })
   expect(await persistedMemory(pending.id)).toMatchObject({ status: 'active', supersedesId: active.id })
   expect(await persistedMemory(pending.id)).not.toHaveProperty('conflictWithId')
-  expect(screen.queryByText(active.content)).toBeNull()
 })
 
 it('guards an actual memory clear with its reviewed snapshot and retains a newly added unseen memory', async () => {
@@ -595,6 +622,33 @@ it('cancels then confirms the actual nonempty pending-memory batch and reloads b
   expect(await persistedMemory(saved.active.id)).toEqual(saved.active)
 })
 
+it('previews only the affected memory replacement in a mixed batch and writes nothing if cancelled', async () => {
+  const active = await knowledgeRepository.saveMemory(memory('batch-fact-active', { status: 'active', subject: 'User', key: 'color', value: 'Blue' }))
+  const pending = await knowledgeRepository.saveMemory(memory('batch-fact-pending', { subject: 'User', key: 'color', value: 'Amber' }))
+  const independent = await knowledgeRepository.saveMemory(memory('batch-independent'))
+  const screen = await managementScreen()
+  await ready(screen, pending.content)
+  await reviewQueue(screen)
+  const baseline = writes('INSERT INTO memories').length
+
+  await fireEvent.press(screen.getByLabelText('contextPanel.confirmPendingMemoriesTitle:2'))
+  expect(dialogPanel(screen).getByText(`${active.content} -> ${pending.content}`, { exact: false })).toBeTruthy()
+  expect(dialogPanel(screen).queryByText(independent.content, { exact: false })).toBeNull()
+  expect(writes('INSERT INTO memories')).toHaveLength(baseline)
+  await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'common.cancel' }))
+  expect(await persistedMemory(active.id)).toEqual(active)
+  expect(await persistedMemory(pending.id)).toEqual(pending)
+  expect(await persistedMemory(independent.id)).toEqual(independent)
+  expect(writes('INSERT INTO memories')).toHaveLength(baseline)
+
+  await fireEvent.press(screen.getByLabelText('contextPanel.confirmPendingMemoriesTitle:2'))
+  await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.confirmPendingMemories:2' }))
+  await waitFor(() => expect(screen.getByText('contextPanel.pendingMemoriesConfirmed:2')).toBeTruthy())
+  expect(await persistedMemory(active.id)).toMatchObject({ status: 'superseded' })
+  expect(await persistedMemory(pending.id)).toMatchObject({ status: 'active', supersedesId: active.id })
+  expect(await persistedMemory(independent.id)).toMatchObject({ status: 'active' })
+})
+
 it('shows partial persistence truthfully when one actual pending-memory batch item changes after review', async () => {
   const saved = await seedPendingQueue()
   const screen = await managementScreen()
@@ -605,7 +659,7 @@ it('shows partial persistence truthfully when one actual pending-memory batch it
   const changed = await knowledgeRepository.saveMemory({ ...saved.modeled, sourceDetail: 'Changed after batch review' })
   expect(changed.updatedAt).toBe(saved.modeled.updatedAt)
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.confirmPendingMemories:2' }))
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   expect(await persistedMemory(saved.imported.id)).toMatchObject({ status: 'active' })
   expect(await persistedMemory(saved.modeled.id)).toEqual(changed)
   expect(screen.queryByText('contextPanel.pendingMemoriesConfirmed:2')).toBeNull()
@@ -629,6 +683,36 @@ it('rejects only the actual imported pending-memory filter after cancel and expl
   expect(await persistedMemory(saved.imported.id)).toBeUndefined()
   expect(await persistedMemory(saved.modeled.id)).toEqual(saved.modeled)
   expect(await persistedMemory(saved.active.id)).toEqual(saved.active)
+})
+
+it('keeps the entire rejected batch when one pending memory changes after review', async () => {
+  const saved = await seedPendingQueue()
+  const screen = await managementScreen()
+  await ready(screen, saved.imported.content)
+  await reviewQueue(screen)
+  await fireEvent.press(screen.getByLabelText('contextPanel.memoryReviewAll:2'))
+  const reject = async () => {
+    await fireEvent.press(screen.getByLabelText('contextPanel.rejectFilteredPendingMemoriesTitle:2'))
+    await waitFor(() => expect(dialogPanel(screen).getByText('contextPanel.rejectFilteredPendingMemoriesMessage')).toBeTruthy())
+  }
+  const confirm = async () => {
+    await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.rejectFilteredPendingMemories:2' }))
+  }
+
+  await reject()
+  const changed = await knowledgeRepository.saveMemory({ ...saved.modeled, sourceDetail: 'Changed after rejection review' })
+  expect(changed.updatedAt).toBe(saved.modeled.updatedAt)
+  await confirm()
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
+  expect(await persistedMemory(saved.imported.id)).toEqual(saved.imported)
+  expect(await persistedMemory(saved.modeled.id)).toEqual(changed)
+  expect(screen.queryByText('contextPanel.pendingMemoriesRejected:2')).toBeNull()
+
+  await ready(screen, saved.imported.content)
+  await reject()
+  await confirm()
+  await waitFor(() => expect(screen.getByText('contextPanel.pendingMemoriesRejected:2')).toBeTruthy())
+  expect(await freshRepository().listMemories()).toEqual([saved.active])
 })
 
 it('confirms only the actual filtered imported memory and leaves the other pending queue unapproved', async () => {
@@ -664,13 +748,15 @@ it('refuses unseen or changed active logical fact authority rather than silently
     status: 'active', subject: 'User', key: 'color', value: 'Blue',
   }))
   await fireEvent.press(itemRow(screen, pending.content).getByLabelText('contextPanel.confirmMemory'))
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   expect(await persistedMemory(pending.id)).toEqual(pending)
   expect(await persistedMemory(unseen.id)).toEqual(unseen)
   await ready(screen, unseen.content)
-  const changed = await knowledgeRepository.saveMemory({ ...unseen, sourceDetail: 'Unreviewed fact provenance' })
   await fireEvent.press(itemRow(screen, pending.content).getByLabelText('contextPanel.confirmMemory'))
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(dialogPanel(screen).getByText(`${unseen.content} -> ${pending.content}`, { exact: false })).toBeTruthy())
+  const changed = await knowledgeRepository.saveMemory({ ...unseen, sourceDetail: 'Unreviewed fact provenance' })
+  await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.replaceMemory' }))
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   await host.idle()
   expect(await persistedMemory(pending.id)).toEqual(pending)
   expect(await persistedMemory(unseen.id)).toEqual(changed)
@@ -692,6 +778,24 @@ it('cancels and then explicitly deletes a real memory from canonical and FTS sto
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
 })
 
+it('deletes the reviewed memory when only its retrieval hit time changes during confirmation', async () => {
+  const active = await knowledgeRepository.saveMemory(memory('recently-retrieved', { status: 'active' }))
+  const screen = await managementScreen()
+  await ready(screen, active.content)
+  await deleteDialog(screen, active.content)
+
+  const retrieved = await knowledgeRepository.searchMemories({
+    query: 'reviewed', limit: 1, statuses: ['active'], scopes: [active.scope],
+  })
+  expect(retrieved.map(hit => hit.id)).toEqual([active.id])
+  expect(await persistedMemory(active.id)).toEqual({ ...active, lastHitAt: expect.any(Number) })
+
+  await confirmDelete(screen)
+  await waitFor(() => expect(screen.queryByText(active.content)).toBeNull())
+  expect(await persistedMemory(active.id)).toBeUndefined()
+  expect(host.native.prepare('SELECT count(*) AS count FROM memory_fts WHERE id = ?').get(active.id).count).toBe(0)
+})
+
 it('rejects an actual memory deletion when its same-timestamp record changes during the real confirmation dialog', async () => {
   const saved = await seed()
   const screen = await managementScreen()
@@ -699,7 +803,7 @@ it('rejects an actual memory deletion when its same-timestamp record changes dur
   await deleteDialog(screen, saved.pending.content)
   const changed = await knowledgeRepository.saveMemory({ ...saved.pending, content: 'Concurrent deletion owner' })
   await confirmDelete(screen)
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   await ready(screen, changed.content)
   expect(await persistedMemory(saved.pending.id)).toEqual(changed)
 })
@@ -746,7 +850,7 @@ it('cancels an actual memory clear and refuses a later clear of same-timestamp c
   await clearDialog(screen, 'contextPanel.memoryCount:3')
   const changed = await knowledgeRepository.saveMemory({ ...saved.disabled, sourceDetail: 'Changed during clear review' })
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.clear' }))
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   expect(await persistedMemory(saved.pending.id)).toEqual(saved.pending)
   expect(await persistedMemory(saved.active.id)).toEqual(saved.active)
   expect(await persistedMemory(saved.disabled.id)).toEqual(changed)
@@ -805,7 +909,7 @@ it('retains an actual pasted draft after canonical SQL save failure and explicit
     if (fail && source.includes('INSERT OR REPLACE INTO knowledge_documents')) { fail = false; throw new Error('Document save failed') }
   }
   await importText(screen)
-  await waitFor(() => expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   expect(screen.getByLabelText('contextPanel.body').props.value).toBe('New local knowledge without any supplier call.')
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
   await waitFor(() => expect(screen.getByRole('button', { name: 'contextPanel.importPastedText' })).not.toBeDisabled())
@@ -825,7 +929,7 @@ it('records actual failed index synchronization as a retained error document and
     if (fail && source.includes('INSERT INTO chunk_embeddings')) { fail = false; throw new Error('Local index write failed') }
   }
   await importText(screen)
-  await waitFor(() => expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   const added = (await freshRepository().listDocuments()).find(document => document.id !== saved.document.id)!
   expect(added).toMatchObject({ title: 'New reviewed notes', status: 'error', error: 'Local index write failed', chunkCount: 1 })
   expect(await freshRepository().listChunks(added.id)).toHaveLength(1)
@@ -1015,7 +1119,7 @@ it('rejects an invalid actual picker filename after owning its copy and cleans t
   await ready(screen, saved.document.title)
   const uri = selectedFile('Invalid picker text', '../outside.md')
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
-  await waitFor(() => expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
@@ -1028,7 +1132,7 @@ it('retains the actual knowledge catalog after native text-read failure and retr
   const uri = selectedFile('Retry reviewed text')
   jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Owned native read failed'))
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
-  await waitFor(() => expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
   await waitFor(() => expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled())
   await fireEvent.press(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' }))
@@ -1130,7 +1234,7 @@ it('refuses an actual same-timestamp knowledge deletion after dialog review befo
   const before = indexedChunks(saved.document.id)
   const baseline = writes('DELETE FROM chunk_embeddings').length
   await confirmDelete(screen)
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   expect(await freshRepository().listDocuments()).toEqual([changed])
   expect(indexedChunks(saved.document.id)).toEqual(before)
   expect(writes('DELETE FROM chunk_embeddings')).toHaveLength(baseline)
@@ -1178,7 +1282,7 @@ it('refuses a stale actual knowledge clear without removing the reviewed canonic
   await knowledgeRepository.saveDocument(changed, await knowledgeRepository.listChunks(saved.document.id))
   const before = indexedChunks(saved.document.id)
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.clear' }))
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   await ready(screen, changed.title)
   expect(await freshRepository().listDocuments()).toEqual([changed])
   expect(indexedChunks(saved.document.id)).toEqual(before)
@@ -1197,6 +1301,8 @@ it('blocks actual file import after an initial SQL catalog failure until explici
   expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled()
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
   await ready(screen, saved.document.title)
+  const add = screen.queryByLabelText('contextExperience.addKnowledge')
+  if (add && !add.props.accessibilityState.expanded) await fireEvent.press(add)
   expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
   expect(await freshRepository().listDocuments()).toEqual([saved.document])
 })
@@ -1216,6 +1322,8 @@ it('keeps actual import admission closed while the first nonempty SQL catalog re
     expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled()
     release.resolve()
     await ready(screen, saved.document.title)
+    const add = screen.queryByLabelText('contextExperience.addKnowledge')
+    if (add && !add.props.accessibilityState.expanded) await fireEvent.press(add)
     expect(screen.getByRole('button', { name: 'contextPanel.importKnowledgeFile' })).not.toBeDisabled()
     expect(await freshRepository().listDocuments()).toEqual([saved.document])
   } finally { release.resolve(); await host.idle() }
@@ -1234,7 +1342,7 @@ it('retains partial actual pending-memory persistence behind failed catalog read
   }
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'contextPanel.confirmPendingMemories:2' }))
   await waitFor(() => expect(screen.getByText('settingsSubsystem.loadFailed')).toBeTruthy())
-  expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy()
+  expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy()
   expect(screen.queryByText('settingsSubsystem.operationReadbackFailed')).toBeNull()
   expect(screen.queryByText('contextPanel.pendingMemoriesConfirmed:2')).toBeNull()
   expect(await persistedMemory(saved.imported.id)).toMatchObject({ status: 'active' })
@@ -1388,7 +1496,7 @@ it('repairs actual knowledge indexes when a late canonical deletion conflict win
     }
   }
   await confirmDelete(screen)
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.conflict')).toBeTruthy())
   expect(changed).toBe(true)
   expect(await freshRepository().listDocuments()).toEqual([{ ...saved.document, sourceUri: 'Late canonical deletion owner' }])
   expect(await freshRepository().listChunks(saved.document.id)).toHaveLength(1)

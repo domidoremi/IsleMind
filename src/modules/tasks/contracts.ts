@@ -119,6 +119,8 @@ export interface TaskPolicyEvaluator {
 
 export interface CreateTaskInput extends TaskPolicyInput {
   taskId?: TaskId
+  /** Old request keys are checked only to fence ambiguous pre-upgrade effects. */
+  legacyIdempotencyKey?: string
 }
 
 export interface ConfirmTaskInput {

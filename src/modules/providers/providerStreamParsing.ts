@@ -1,7 +1,7 @@
 import type { MessageUsage } from '@/types/chatContracts'
 import type { ProviderType } from '@/types/providerContracts'
 import type { ProcessTrace, ReportedProviderExecution } from '@/core'
-import { extractReportedProviderExecution } from './providerReportedExecution'
+import { extractReportedProviderExecution, type ProviderReportedModelFilter } from './providerReportedExecution'
 
 import { asRecord, stringValue, stringifyReasoningDetails } from './providerJsonPolicy'
 import {
@@ -43,6 +43,7 @@ export interface ParsedProviderStreamChunk {
 }
 
 export interface ProviderStreamParseOptions {
+  allowReportedModel?: ProviderReportedModelFilter
   includeReasoning?: boolean
   /** Internal stream assembly only; remove indexes at the completion boundary. */
   preserveReplayIndexes?: boolean
@@ -208,7 +209,7 @@ export function createProviderStreamParsingPolicy(
     options: ProviderStreamParseOptions = {},
   ): ParsedProviderStreamChunk {
     const parsed = parseProviderStreamEventContent(json, providerType, options)
-    const reportedExecution = extractReportedProviderExecution(json)
+    const reportedExecution = extractReportedProviderExecution(json, options.allowReportedModel)
     return { ...parsed, ...(reportedExecution ? { reportedExecution } : {}),
       ...observeProviderStreamLifecycle(json, options.protocol ?? protocolForType(providerType)) }
   }

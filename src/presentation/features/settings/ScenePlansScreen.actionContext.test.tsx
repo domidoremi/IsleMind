@@ -76,6 +76,7 @@ const catalog: ScenePlanCatalog = { tools: [], knowledge: [], skills: [], skillV
 let persistence: SettingsStorePersistence
 let save: jest.Mock
 let port: ScenePlanWorkspacePort
+const conversations = { loadSummaryPage: async () => ({ summaries: [], hasMore: false }) }
 beforeEach(() => {
   save = jest.fn(async () => undefined)
   persistence = { settings: { load: async () => null, save }, providers: { load: async () => [], save: async () => undefined } }
@@ -108,7 +109,7 @@ const cases = [
 it.each(cases)('keeps duplicate scene preview, edit, save and delete assigned to the named item in %s',
   async (language, firstEdit, secondEdit, firstPreview, secondPreview, renamedSecondEdit) => {
     mockLanguage = language
-    const view = await render(<ScenePlansScreen port={port} onOpenConversation={() => undefined} />)
+    const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
     expect(view.getByLabelText(firstEdit)).toBeTruthy()
     expect(view.getByLabelText(secondEdit)).toBeTruthy()
     expect(view.getByLabelText(firstPreview)).toBeTruthy()
@@ -145,7 +146,7 @@ it.each(cases)('keeps duplicate scene preview, edit, save and delete assigned to
 it.each(cases)('updates scene operation numbers after reordering without changing the selected plan in %s',
   async (language, firstEdit, secondEdit, firstPreview, secondPreview) => {
     mockLanguage = language
-    const view = await render(<ScenePlansScreen port={port} onOpenConversation={() => undefined} />)
+    const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
     await act(async () => useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [plans[1], plans[0]] } })))
     expect(view.getByTestId('scene-edit-owned-second').props.accessibilityLabel).toBe(firstEdit)
     expect(view.getByTestId('scene-edit-owned-first').props.accessibilityLabel).toBe(secondEdit)

@@ -22,7 +22,7 @@ export interface HistoryVisualTokens {
   dangerBorder: string
 }
 
-export type HistoryEmptyStateKind = 'search-pending' | 'search-empty' | 'history-empty'
+export type HistoryEmptyStateKind = 'search-pending' | 'search-empty' | 'history-pending' | 'history-empty'
 
 interface HistoryEmptyStateFrameProps {
   themeId: CanonicalThemeId
@@ -63,7 +63,7 @@ export function HistoryEmptyStateFrame({
       actionBusy={actionBusy}
       actionDisabled={actionDisabled}
       onAction={onAction}
-      icon={kind === 'history-empty' ? 'conversation' : 'search'}
+      icon={kind.startsWith('history-') ? 'conversation' : 'search'}
     />
   )
 

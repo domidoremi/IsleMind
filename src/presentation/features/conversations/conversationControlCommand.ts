@@ -113,9 +113,6 @@ const controller = createConversationControlController({
   hasActiveStream,
   recoverProjection: recoverChatProjection,
   now: Date.now,
-  removeMessage(conversationId, messageId) {
-    useChatStore.getState().removeMessage(conversationId, messageId)
-  },
   reportReplyStartFailure(kind, error) {
     const fallbackKey = kind === 'retry' ? 'chatRunner.error.retryFailed' : 'chatRunner.error.regenerateFailed'
     useChatStore.getState().setError(describeUserFacingError(error, st, { headlineKey: fallbackKey }))
@@ -126,9 +123,6 @@ const controller = createConversationControlController({
     return st(key === 'recoveredStopped'
       ? 'chatRunner.trace.recoveredStopped'
       : 'chatRunner.trace.recoveredEmpty')
-  },
-  trimAfterMessage(conversationId, messageId) {
-    useChatStore.getState().trimAfterMessage(conversationId, messageId)
   },
   updateMessage(conversationId, messageId, updates) {
     useChatStore.getState().updateMessage(conversationId, messageId, updates)

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { fireEvent, render } from '@testing-library/react-native'
-import { Pressable, Text } from 'react-native'
+import { Platform, Pressable, Text } from 'react-native'
 import { ProviderFormModal } from '../ProviderSettingsContent'
 import { DEFAULT_PROVIDER_PRESET_ID } from '@/modules/providers'
 import { getProviderPreset } from '@/bootstrap/providerRegistry'
@@ -47,8 +47,7 @@ async function openProtocol(screen: Screen) {
 }
 function expectProtocol(screen: Screen, protocol: ProviderWireProtocol) {
   for (const value of protocols) {
-    expect(screen.getByLabelText(`providerSettings.protocol.${value}`)
-      .props.accessibilityState.selected).toBe(value === protocol)
+    expect(screen.getByRole('radio', { name: `providerSettings.protocol.${value}`, checked: value === protocol })).toBeEnabled()
   }
 }
 async function save(screen: Screen) {
@@ -59,6 +58,41 @@ async function save(screen: Screen) {
 beforeEach(() => {
   jest.clearAllMocks()
   mockConfirm.mockResolvedValue(true)
+})
+
+it('exposes a named protocol group with one Tab stop and saves the keyboard choice', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const submit = jest.fn().mockResolvedValue(undefined)
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await openProtocol(screen)
+    await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), urlFor('openai-compatible'))
+    const group = screen.getByTestId('provider-form-protocol')
+    const radio = (protocol: ProviderWireProtocol) => screen.getByRole('radio', { name: `providerSettings.protocol.${protocol}` })
+    expect(group).toHaveProp('accessibilityRole', 'radiogroup')
+    expect(group).toHaveProp('accessibilityLabel', 'providerSettings.protocol.title')
+    expect(radio('openai-compatible')).toBeChecked()
+    expect(radio('openai-compatible')).toHaveProp('tabIndex', 0)
+    expect(radio('anthropic-compatible')).toHaveProp('tabIndex', -1)
+    const focus = protocols.map(() => jest.fn())
+    const preventDefault = jest.fn()
+    await fireEvent(group, 'keyDown', { key: 'ArrowRight', preventDefault,
+      currentTarget: { querySelectorAll: () => focus.map(run => ({ focus: run })) } })
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(focus[0]).not.toHaveBeenCalled()
+    expect(focus[1]).toHaveBeenCalledTimes(1)
+    expect(radio('openai-compatible')).not.toBeChecked()
+    expect(radio('openai-compatible')).toHaveProp('tabIndex', -1)
+    expect(radio('anthropic-compatible')).toBeChecked()
+    expect(radio('anthropic-compatible')).toHaveProp('tabIndex', 0)
+    expect(submit).not.toHaveBeenCalled()
+    await save(screen)
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit.mock.calls[0][0]).toMatchObject({ wireProtocol: 'anthropic-compatible' })
+  } finally {
+    await screen.unmount()
+    platform.restore()
+  }
 })
 
 it('infers a new connection protocol from its address until a protocol is chosen', async () => {

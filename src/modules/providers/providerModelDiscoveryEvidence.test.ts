@@ -1,9 +1,11 @@
-import { describe, expect, it } from '@jest/globals'
+import { describe, expect, it, jest } from '@jest/globals'
 import type { AIProvider } from '@/types/providerContracts'
 import { createProviderModelDiscoveryAdapter, canApplyProviderModelDiscoveryAbsence } from './providerModelDiscoveryAdapter'
 import { mapAnthropicModels, mapGoogleModels, mapOpenAICompatibleModels } from './providerModelDiscoveryMapping'
 import { createProviderProbe } from './providerProbe'
 import { projectProviderModelTestHealth } from './providerModelTestHealthProjection'
+import { createProviderModelAvailabilityRuntime } from './providerModelAvailabilityRuntime'
+import type { ProviderModelAvailabilityRepository } from './providerModelAvailabilityContracts'
 import type { ProviderModelDiscoveryOptions } from './providerModelDiscoveryAdapter'
 
 const provider: AIProvider = { id: 'p', type: 'openai', name: 'Test', enabled: true, apiKey: 'test-only', apiKeySource: { kind: 'primary' }, baseUrl: 'https://api.openai.com/v1', models: [] }
@@ -70,7 +72,7 @@ describe('qualified discovery evidence', () => {
 
   it('consumes Anthropic pages and rejects nonadvancing/circular cursors and malformed page envelopes', async () => {
     const p = { ...provider, type: 'anthropic' as const, baseUrl: 'https://api.anthropic.com/v1' }
-    const successful = adapter([{ data: [{ id: 'a' }], has_more: true, last_id: 'a' }, { data: [{ id: 'b' }], has_more: false }])
+    const successful = adapter([{ data: [{ id: 'a' }], has_more: true, last_id: 'a', total: 2 }, { data: [{ id: 'b' }], has_more: false, total: 2 }])
     const result = await successful.value.discoverDetailed(p, options)
     expect(result.models.map((model) => model.id)).toEqual(['a', 'b'])
     expect(successful.urls[1]).toContain('after_id=a')
@@ -85,6 +87,47 @@ describe('qualified discovery evidence', () => {
       expect(partial.completeness).toBe('partial')
       expect(canApplyProviderModelDiscoveryAbsence(partial)).toBe(false)
     }
+  })
+
+  it.each(['truncated', 'capped'])('retains %s evidence from an earlier Anthropic page', async (flag) => {
+    const p = { ...provider, type: 'anthropic' as const, baseUrl: 'https://api.anthropic.com/v1' }
+    const paged = adapter([
+      { data: [{ id: 'a' }], has_more: true, last_id: 'a', [flag]: true },
+      { data: [{ id: 'b' }], has_more: false, total: 2 },
+    ])
+    const result = await paged.value.discoverDetailed(p, options)
+    expect(result).toMatchObject({ status: 'success', completeness: 'partial', pagination: 'exhausted', truncation: 'detected', advertisedModelIds: ['a', 'b'] })
+    expect(canApplyProviderModelDiscoveryAbsence(result)).toBe(false)
+  })
+
+  it('retains Anthropic truncation evidence when the next cursor is invalid', async () => {
+    const p = { ...provider, type: 'anthropic' as const, baseUrl: 'https://api.anthropic.com/v1' }
+    const paged = adapter([
+      { data: [{ id: 'a' }], has_more: true, last_id: 'a', truncated: true },
+      { data: [{ id: 'b' }], has_more: true, last_id: 'a' },
+    ])
+    const result = await paged.value.discoverDetailed(p, options)
+    expect(result).toMatchObject({ status: 'failure', failureReason: 'pagination', completeness: 'partial', pagination: 'incomplete', truncation: 'detected' })
+  })
+
+  it.each(['id', 'display_name', 'cursor'] as const)('rejects a paged catalog that echoes a saved key in %s', async field => {
+    const first = { data: [{ id: 'valid-first-page' }], has_more: true, last_id: 'valid-first-page' }
+    const item = { id: field === 'id' ? `echo:${provider.apiKey}` : 'valid-model',
+      display_name: field === 'display_name' ? `Echo ${provider.apiKey}` : 'Valid model' }
+    const second = { data: [item], has_more: field === 'cursor', last_id: field === 'cursor' ? provider.apiKey : item.id }
+    const paged = adapter([first, second, { data: [], has_more: false }])
+    const result = await paged.value.discoverDetailed({ ...provider, type: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' }, options)
+    expect(result).toMatchObject({ status: 'failure', valid: false, failureReason: 'malformed', models: [], advertisedModelIds: [] })
+    expect(canApplyProviderModelDiscoveryAbsence(result)).toBe(false)
+    expect(paged.urls).toHaveLength(2)
+    expect(JSON.stringify([result, paged.urls]).includes(provider.apiKey)).toBe(false)
+  })
+
+  it('allows safe upstream rows when an app-generated source label matches the configured key', async () => {
+    const clean = adapter([{ object: 'list', data: [{ id: 'ordinary-model' }] }])
+    const result = await clean.value.discoverDetailed({ ...provider, apiKey: 'inferred' }, options)
+    expect(result).toMatchObject({ status: 'success', advertisedModelIds: ['ordinary-model'] })
+    expect(canApplyProviderModelDiscoveryAbsence(result)).toBe(true)
   })
 
   it('keeps Google filtering, compatible endpoints, GitHub and MiMo from asserting missing access', async () => {
@@ -119,6 +162,51 @@ describe('qualified discovery evidence', () => {
     const controller = new AbortController()
     controller.abort()
     expect((await adapter([]).value.discoverDetailed(provider, { ...options, signal: controller.signal })).status).toBe('cancelled')
+  })
+
+  it('records only cancellation when a refresh is cancelled after a page and allows a clean retry', async () => {
+    const p = { ...provider, type: 'anthropic' as const, baseUrl: 'https://api.anthropic.com/v1' }
+    const scope = { ...options.scope!, protocolAdapterId: 'anthropic' as const }
+    const operation = options.operation!
+    const commit = jest.fn<ProviderModelAvailabilityRepository['commit']>(async () => ({ inserted: 1, deleted: false }))
+    const repository: ProviderModelAvailabilityRepository = {
+      ensureScope: async () => ({ ...scope, scopeId: operation.scopeId, epoch: operation.epoch, refreshOrder: 0 }),
+      getScope: async () => undefined, getCurrent: async () => undefined, listCurrent: async () => [],
+      beginOperation: jest.fn<ProviderModelAvailabilityRepository['beginOperation']>()
+        .mockResolvedValueOnce(operation).mockResolvedValueOnce({ ...operation, operationId: 'retry', orderToken: 2 }),
+      commit, queryHistory: async () => { throw new Error('Unexpected history query') },
+      invalidateProvider: async () => {}, invalidateAll: async () => {}, removeProvider: async () => {}, clear: async () => {},
+      cleanup: async () => ({ removed: 0, hasMore: false }),
+    }
+    const availability = createProviderModelAvailabilityRuntime({
+      repository, refresh: async () => {}, retest: async () => {}, now: () => 2, writeBatchSize: 2, queryPageSize: 2,
+    })
+    const controller = new AbortController()
+    const paged = adapter([], async (url, signal) => {
+      if (url.includes('after_id=')) {
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          controller.abort()
+        })
+      }
+      return new Response(JSON.stringify({ data: [{ id: 'cancelled-model' }], has_more: true, last_id: 'cancelled-model' }))
+    })
+    const cancelled = await availability.observeDiscovery(scope, (started) => paged.value.discoverDetailed(p, {
+      ...options, scope, operation: started, signal: controller.signal,
+    }))
+    expect(paged.urls).toHaveLength(2)
+    expect(cancelled).toMatchObject({ status: 'cancelled', advertisedModelIds: ['cancelled-model'] })
+    expect(commit.mock.calls.flatMap(([, rows]) => rows)).toEqual([
+      expect.objectContaining({ outcome: 'cancelled', evidence: { kind: 'operational', reason: 'cancelled' } }),
+    ])
+
+    commit.mockClear()
+    const retry = adapter([{ data: [{ id: 'retry-model' }], has_more: false }])
+    const result = await availability.observeDiscovery(scope, (started) => retry.value.discoverDetailed(p, { ...options, scope, operation: started }))
+    expect(result.status).toBe('success')
+    expect(commit).toHaveBeenCalledWith(expect.objectContaining({ operationId: 'retry' }), [
+      expect.objectContaining({ modelId: 'retry-model', evidence: { kind: 'discovery_present', accessAuthoritative: true } }),
+    ])
   })
 
   it('keeps one deadline across pages, preserves successful page evidence, and never retires on HTTP errors', async () => {

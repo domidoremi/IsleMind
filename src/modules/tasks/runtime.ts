@@ -52,7 +52,10 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
 
       try {
         const existing = await dependencies.persistence.findByIdempotencyKey(normalizedInput.idempotencyKey)
-        if (existing) return ok(existing)
+        if (existing) return existingTaskResult(existing, normalizedInput)
+        if (normalizedInput.legacyIdempotencyKey && await dependencies.persistence.findByIdempotencyKey(normalizedInput.legacyIdempotencyKey)) {
+          return err('invalid_request', 'A legacy task may already have executed this operation. Inspect its recorded effects before starting a new request.', { retryable: false })
+        }
       } catch {
         return err('persistence_failed', 'The task could not be loaded.', { retryable: true })
       }
@@ -71,7 +74,7 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       } catch {
         try {
           const existing = await dependencies.persistence.findByIdempotencyKey(normalizedInput.idempotencyKey)
-          if (existing) return ok(existing)
+          if (existing) return existingTaskResult(existing, normalizedInput)
         } catch {
           // The original persistence failure remains the useful result.
         }
@@ -609,12 +612,23 @@ function normalizeCreateInput(input: CreateTaskInput): CreateTaskInput | undefin
   const taskId = input.taskId && isValidTaskId(input.taskId) ? input.taskId : undefined
   const runId = input.runId && typeof input.runId === 'string' && input.runId.trim() ? input.runId : undefined
   if (!toolId || toolId.length > 256 || !idempotencyKey || idempotencyKey.length > 512 || (input.taskId && !taskId)) return undefined
+  const legacyKey = input.legacyIdempotencyKey
+  if (legacyKey !== undefined && (typeof legacyKey !== 'string' || !legacyKey || legacyKey.length > 512
+    || legacyKey.trim() !== legacyKey || legacyKey === idempotencyKey)) return undefined
   return {
     toolId,
     idempotencyKey,
     ...(taskId ? { taskId } : {}),
     ...(runId ? { runId } : {}),
+    ...(legacyKey ? { legacyIdempotencyKey: legacyKey } : {}),
   }
+}
+
+function existingTaskResult(task: Task, input: CreateTaskInput): Result<Task, 'invalid_request'> {
+  if (task.toolId !== input.toolId || task.runId !== input.runId || input.taskId !== undefined && task.id !== input.taskId) {
+    return err('invalid_request', 'The task idempotency key belongs to a different request.', { retryable: false })
+  }
+  return ok(task)
 }
 
 function normalizePolicy(value: TaskPolicyDecision): TaskPolicyDecision {

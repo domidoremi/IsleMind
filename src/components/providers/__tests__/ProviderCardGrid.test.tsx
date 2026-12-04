@@ -104,8 +104,8 @@ describe('ProviderCardGrid', () => {
 
     expect(view.getByTestId('provider-label-alpha').props.numberOfLines).toBe(1)
     expect(view.getByTestId('provider-label-alpha').props.ellipsizeMode).toBe('tail')
-    expect(view.getByTestId('provider-toggle-alpha').props.accessibilityState).toEqual({ expanded: true })
-    expect(view.getByTestId('provider-toggle-bravo').props.accessibilityState).toEqual({ expanded: false })
+    expect(view.getByTestId('provider-toggle-alpha').props.accessibilityState).toMatchObject({ expanded: true })
+    expect(view.getByTestId('provider-toggle-bravo').props.accessibilityState).toMatchObject({ expanded: false })
   })
 
   it('keeps the production connection row accessibility and out-of-row detail contracts', () => {
@@ -152,7 +152,8 @@ describe('ProviderCardGrid', () => {
     expect(rowSource).toContain("selectLabel={`${t('providerSettings.selectProvider')} ${providerDisplayName}`}")
     expect(rowSource).toContain("editLabel={`${t('common.edit')} ${providerDisplayName}`}")
     expect(rowSource).toContain('useMemo(() => summarizeProviderModelInventory(provider), [provider])')
-    expect(rowSource).toContain("provider.baseUrl?.trim() || t('providerSettings.baseUrl')")
+    expect(rowSource).toContain("providerSettingsEndpointOrigin(provider) || t('providerSettings.baseUrl')")
+    expect(rowSource).not.toContain('provider.baseUrl')
     expect(rowSource).not.toContain('getProviderSelectableModels(provider).length')
     expect(rowSource).not.toContain('<DeferredProviderDetails')
   })

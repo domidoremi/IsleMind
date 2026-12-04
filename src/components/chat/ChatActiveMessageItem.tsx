@@ -1,4 +1,4 @@
-import { memo, type Dispatch, type SetStateAction } from 'react'
+import { memo, useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MotiView } from 'moti'
 import { router } from 'expo-router'
@@ -10,6 +10,7 @@ import {
   regenerateLastConversationAssistant,
   retryConversationMessage,
   resumePausedConversationMessage,
+  stopConversationMessage,
 } from '@/presentation/features/conversations/conversationControlCommand'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { speakText } from '@/services/speech'
@@ -20,6 +21,9 @@ import { useChatStore } from '@/store/chatStore'
 import { contentReporting } from '@/bootstrap/contentReporting'
 
 import { MessageBubble } from './MessageBubble'
+import { AnswerVersionNavigator } from './AnswerVersionNavigator'
+import { ChatMessageFocusNotice } from './ChatMessageFocusNotice'
+import { conversationAnswerGroups, type ConversationAnswerGroup } from '@/modules/conversations'
 import { resolveMessageProviderIdentity } from './messageProviderIdentity'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import {
@@ -38,16 +42,20 @@ type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEm
 export interface ChatActiveMessageItemProps {
   conversationId: string
   message: Message
+  answerGroup?: ConversationAnswerGroup<Message>
+  answerBusy?: boolean
+  linkedMessage?: Message
+  onDismissLink?: () => void
   index: number
   motion: MotionIntensity
   viewportHeight: number
   provider: AIProvider | undefined
   modelId: string
   regenerableAssistantId?: string
-  actionSheetActive: boolean
+  activeActionMessageId: string | null
   onActionMessageChange: Dispatch<SetStateAction<string | null>>
   multiSelectActive: boolean
-  selected: boolean
+  selectedMessageIds: ReadonlySet<string>
   onToggleSelected: (message: Message) => void
   onLayoutChangeRequest: () => void
   dialog: ReturnType<typeof useIsleDialog>
@@ -65,17 +73,21 @@ export interface ChatActiveMessageItemProps {
 
 export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   conversationId,
-  message,
+  message: selectedMessage,
+  answerGroup,
+  answerBusy = false,
+  linkedMessage,
+  onDismissLink,
   index,
   motion,
   viewportHeight,
   provider,
   modelId,
   regenerableAssistantId,
-  actionSheetActive,
+  activeActionMessageId,
   onActionMessageChange,
   multiSelectActive,
-  selected,
+  selectedMessageIds,
   onToggleSelected,
   onLayoutChangeRequest,
   dialog,
@@ -91,6 +103,9 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   isRewinding = false,
 }: ChatActiveMessageItemProps) {
   const { t } = useTranslation()
+  const [previewAttemptId, setPreviewAttemptId] = useState<string>()
+  const message = linkedMessage ?? answerGroup?.messages.find(item => item.id === previewAttemptId) ?? selectedMessage
+  useEffect(() => setPreviewAttemptId(undefined), [selectedMessage.id])
   const isDraftConversation = useChatStore(state => state.draftConversationIds.has(conversationId))
   const capturedProvider = useSettingsStore((state) => message.providerId
     ? state.providers.find((item) => item.id === message.providerId)
@@ -102,16 +117,44 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     providers: capturedProvider ? [capturedProvider] : [],
   })
 
+  async function selectAnswer(item: Message) {
+    onActionMessageChange(null)
+    try {
+      await useChatStore.getState().selectAnswerVersion(conversationId, item.id)
+      setPreviewAttemptId(undefined)
+      onDismissLink?.()
+    } catch {
+      dialog.toast({ title: t('answerVersions.saveFailed'), tone: 'danger' })
+    }
+  }
+
   async function confirmRegenerate() {
     const confirmed = await dialog.confirm({
       title: t('chat.regenerateConfirmTitle', { defaultValue: '重新生成回复？' }),
-      message: t('chat.regenerateConfirmMessage', { defaultValue: '当前回复将被替换。' }),
+      message: t('chat.regenerateConfirmMessage'),
       confirmLabel: t('chat.regenerateConfirm', { defaultValue: '重新生成' }),
       cancelLabel: t('common.cancel'),
       tone: 'amber',
     })
     if (!confirmed) return
+    onDismissLink?.()
     await regenerateLastConversationAssistant(conversationId)
+  }
+
+  async function retryAnswer(item: Message) {
+    const current = useChatStore.getState().conversations.find(value => value.id === conversationId)
+    if (!current) return
+    const latest = conversationAnswerGroups(current).at(-1)
+    if (latest?.messages.some(value => value.id === item.id)) {
+      await retryConversationMessage(conversationId, item.id)
+      return
+    }
+    if (!await dialog.confirm({ title: t('answerVersions.branchRetry'), message: t('answerVersions.branchRetryDescription'),
+      confirmLabel: t('answerVersions.branchRetry'), cancelLabel: t('common.cancel'), tone: 'mint' })) return
+    const id = branchConversationFromMessage(conversationId, item.id)
+    if (!id) throw new Error('conversation_branch_unavailable')
+    router.push({ pathname: '/chat/[id]', params: { id, returnTo: 'chat' } })
+    await regenerateLastConversationAssistant(id)
   }
 
   async function confirmBranch(item: Message) {
@@ -133,12 +176,16 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
 
   return (
     <MotiView
+      testID={`chat-message-${message.id}`}
       animate={isRewinding
         ? { opacity: 0, translateY: motion === 'full' ? -8 : 0, scale: motion === 'full' ? 0.985 : 1 }
         : { opacity: 1, translateY: 0, scale: 1 }}
       transition={{ type: 'timing', duration: isRewinding && motion === 'full' ? 160 : 1 }}
       style={{ width: '100%' }}
     >
+      {linkedMessage && onDismissLink ? <ChatMessageFocusNotice preview={message.id !== selectedMessage.id}
+        canSelect={message.id !== selectedMessage.id && message.status === 'done'} disabled={answerBusy || multiSelectActive}
+        onSelect={() => void selectAnswer(message)} onDismiss={() => { setPreviewAttemptId(undefined); onDismissLink() }} /> : null}
       <MessageBubble
         conversationId={conversationId}
         message={message}
@@ -147,15 +194,19 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         viewportHeight={viewportHeight}
         providerBrand={resolveProviderBrand(messageIdentity.provider, messageIdentity.model)}
         isLastAssistant={message.id === regenerableAssistantId}
-        activeActionMessageId={actionSheetActive ? message.id : null}
+        activeActionMessageId={activeActionMessageId === message.id ? message.id : null}
         onActionMessageChange={onActionMessageChange}
         multiSelectActive={multiSelectActive}
-        selected={selected}
+        selected={selectedMessageIds.has(message.id)}
         onToggleSelected={onToggleSelected}
         onLayoutChangeRequest={onLayoutChangeRequest}
         onCopy={(item) => copyChatMessageText({ dialog, message: item, t })}
-        onCreateDocument={(item) => router.push({ pathname: '/documents/edit', params: { conversationId, messageId: item.id } })}
-        onReport={(item) => router.push({ pathname: '/report', params: { conversationId, messageId: item.id } })}
+        onCreateDocument={(item) => router.push({ pathname: '/documents/edit', params: {
+          conversationId: encodeURIComponent(conversationId), messageId: encodeURIComponent(item.id),
+        } })}
+        onReport={(item) => router.push({ pathname: '/report', params: {
+          conversationId: encodeURIComponent(conversationId), messageId: encodeURIComponent(item.id),
+        } })}
         reportingAvailable={Boolean(contentReporting.configuration)}
         onCopyProcessTrace={(item) => copyChatMessageProcessTrace({ dialog, message: item, t })}
         onCopyWorkArtifact={(item) => copyChatMessageWorkArtifact({ dialog, message: item, t })}
@@ -171,7 +222,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
           refreshSkills,
           t,
         })}
-        onRetry={(item) => void retryConversationMessage(conversationId, item.id).catch(() => {
+        onRetry={answerBusy ? undefined : (item) => void retryAnswer(item).catch(() => {
           dialog.toast({
             title: t('chat.retryFailed'),
             message: t('chat.retryFailedMessage'),
@@ -206,7 +257,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
             })
           }
         }}
-        onSpeak={(item) => void speakText(item.responseText ?? item.content, provider)}
+        onSpeak={(text) => void speakText(text, provider)}
         onQuote={quoteMessage}
         onBranch={isDraftConversation ? undefined : (item) => void confirmBranch(item).catch(() => {
           dialog.toast({ title: t('messageBubble.branchChatFailed'), tone: 'danger' })
@@ -216,6 +267,16 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onDelete={(item) => deleteChatMessageWithConfirmation({ conversationId, dialog, message: item, removeMessage, t })}
         onConfigure={openAgentWorkflowSettings}
       />
+      {answerGroup ? <AnswerVersionNavigator group={answerGroup} displayedMessage={message} busy={answerBusy} disabled={multiSelectActive} hidePreviewReturn={!!linkedMessage}
+        onStop={() => void Promise.resolve(stopConversationMessage(conversationId)).catch(() => {
+          dialog.toast({ title: t('chat.stopFailedMessage'), tone: 'danger' })
+        })}
+        onPreviewAttempt={item => {
+          onActionMessageChange(null)
+          setPreviewAttemptId(item?.id)
+          onDismissLink?.()
+        }}
+        onSelect={item => void selectAnswer(item)} /> : null}
     </MotiView>
   )
 })

@@ -29,7 +29,7 @@ beforeEach(() => {
   Platform.OS = 'android'
   appUpdateActivity.setForeground(true)
   useSettingsStore.setState({ ...initial,
-    updateSettings: (updates) => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, ...updates } }),
+    updateSettings: async (updates) => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, ...updates } }),
     settings: { ...initial.settings,
     autoUpdateCheckEnabled: true, apkUpdateChannel: 'stable', lastApkUpdateCheckAt: undefined,
   } }, true)

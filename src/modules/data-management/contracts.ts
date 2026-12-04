@@ -15,6 +15,8 @@ import type { SkillDefinition } from '@/types/skillContracts'
 import type { Mem0MemoryEnvelope } from '@/utils/mem0Interop'
 
 export interface PortableDataExportOptions {
+  /** Cancels publication before the backup file is handed off for export. */
+  signal?: AbortSignal
   /** Historical workspace export controls retained for portable schema v1. */
   tavern?: TavernExportOptions
   /** Optional category filter; omitted means a complete portable export. */
@@ -81,8 +83,12 @@ export const MAX_PORTABLE_DATA_IMPORT_BYTES = 64 * 1024 * 1024
 
 export interface PortableDataImportOptions {
   signal?: AbortSignal
+  /** Called after choosing and reading a local file, before validation or any durable write. */
+  onFileSelectionSettled?: () => void
   /** Called after validation and conflict discovery, before any durable write. */
   confirmRestore?: (preview: PortableDataRestorePreview) => boolean | Promise<boolean>
+  /** Called synchronously after acquiring the restore lock, before recovery work begins. */
+  onRestoreAdmitted?: () => void
 }
 
 export type PortableDataImportFailureReason =
@@ -95,15 +101,16 @@ export type PortableDataImportFailureReason =
   | 'operation_cancelled'
   | 'protected_storage_required'
   | 'persistence_failed'
+  | 'recovery_required'
+  | 'preview_changed'
+  | 'chat_reply_active'
 
 export type PortableDataImportResult =
-  | { ok: true; kind: 'islemind'; conversations: number }
+  | { ok: true; kind: 'islemind'; conversations: number; settingsRefreshPending?: true }
   | { ok: true; kind: 'mem0'; memories: number }
   | { ok: false; kind: 'invalid'; reason: PortableDataImportFailureReason }
 
-export interface PortableDataExportResult {
-  uri: string
-  publicUri?: string
+export interface PortableDataExportResult extends PortableDataTransferExportResult {
   tavernSnapshotAudits?: Record<string, TavernExportAudit>
 }
 
@@ -126,6 +133,15 @@ export type PortableDataTransferSelectionResult =
 export interface PortableDataTransferExportResult {
   uri: string
   publicUri?: string
+  /** A Downloads copy exists, but the optional system share sheet was unavailable or rejected. */
+  sharingFailed?: true
+}
+
+export class PortableImportRecoveryPendingError extends Error {
+  constructor() {
+    super('Portable import recovery requires attention.')
+    this.name = 'PortableImportRecoveryPendingError'
+  }
 }
 
 export interface PortableDataPayloadPort {
@@ -140,7 +156,10 @@ export interface PortableDataPayloadPort {
 }
 
 export interface PortableDataTransferPort {
-  exportJsonFile(json: string): Promise<PortableDataTransferExportResult>
+  exportJsonFile(
+    json: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<PortableDataTransferExportResult>
   selectJsonFile(
     options?: PortableDataImportOptions,
   ): Promise<PortableDataTransferSelectionResult>
@@ -163,6 +182,6 @@ export interface PortableDataApplication {
 export interface PortableDataApplicationDependencies {
   payload: PortableDataPayloadPort
   transfer: PortableDataTransferPort
-  projections: PortableDataProjectionPort
+  projections?: PortableDataProjectionPort
   reportProjectionRefreshFailure?: (error: unknown) => void | Promise<void>
 }

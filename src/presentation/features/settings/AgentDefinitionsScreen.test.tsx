@@ -1,11 +1,27 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { createAgentDefinition } from '@/modules/assistant-runtime'
 import { AgentDefinitionConflictError } from '@/modules/assistant-runtime'
-import { AgentDefinitionsScreen } from './AgentDefinitionsScreen'
+import { AgentDefinitionsScreen as AgentDefinitionsContent } from './AgentDefinitionsScreen'
+import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
+import type { ComponentProps } from 'react'
+import { Pressable } from 'react-native'
+import { useNavigationLeave } from '@/presentation/app-shell/AppNavigationContext'
+import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
+
+const mockOpenDestination = jest.fn()
+function GlobalNavigationProbe() {
+  const leave = useNavigationLeave()
+  return <Pressable testID="global-destination" onPress={() => { void leave(mockOpenDestination) }} />
+}
+
+function AgentDefinitionsScreen(props: ComponentProps<typeof AgentDefinitionsContent>) {
+  return <SettingsEditBoundary><AgentDefinitionsContent {...props} /><GlobalNavigationProbe /></SettingsEditBoundary>
+}
 import type { AIProvider } from '@/types/providerContracts'
 
 const mockTranslate = (key: string, values?: Record<string, unknown>) => values?.name ? `${key}:${values.name}` : key
 const mockConfirm = jest.fn().mockResolvedValue(true)
+const mockToast = jest.fn()
 const mockDispatch = jest.fn()
 const mockPreventRemove = jest.fn()
 jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }) }))
@@ -23,7 +39,7 @@ jest.mock('@/hooks/useTransparencyPreference', () => ({ useTransparencyPreferenc
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
-jest.mock('@/components/ui/isle', () => ({ ...jest.requireActual('@/components/ui/isle'), useIsleDialog: () => ({ confirm: mockConfirm }) }))
+jest.mock('@/components/ui/isle', () => ({ ...jest.requireActual('@/components/ui/isle'), useIsleDialog: () => ({ confirm: mockConfirm, toast: mockToast }) }))
 
 function fixture() {
   const original = createAgentDefinition({ id: 'agent', name: 'Research', providerId: 'provider', modelId: 'model' })
@@ -36,7 +52,7 @@ function fixture() {
   }
   return { original, management }
 }
-beforeEach(() => { jest.clearAllMocks(); mockConfirm.mockResolvedValue(true); mockState.providers = [mockProvider] })
+beforeEach(() => { jest.clearAllMocks(); mockToast.mockReset(); mockConfirm.mockResolvedValue(true); mockState.providers = [mockProvider] })
 
 it('starts with a selectable discovered group model rather than an internal placeholder ID', async () => {
   mockState.providers = [{ ...mockProvider, models: [], credentialGroups: [
@@ -48,6 +64,23 @@ it('starts with a selectable discovered group model rather than an internal plac
   await waitFor(() => expect(management.newDraft).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'group-model' })))
   expect(view.getByRole('button', { name: 'agents.fields.modelId · group-model' })).toBeTruthy()
   expect(view.queryByLabelText('agents.fields.modelId')).toBeNull()
+})
+
+it('protects the same draft through global navigation and keeps the filtered catalog on local return', async () => {
+  const { management } = fixture()
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await fireEvent.changeText(view.getByTestId('agent-definitions-search'), 'Research')
+  await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+  expect(view.queryByTestId('agent-definitions-search')).toBeNull()
+  expect(view.queryByRole('button', { name: 'agents.create' })).toBeNull()
+  await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Local draft')
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(view.getByTestId('global-destination'))
+  expect(mockOpenDestination).not.toHaveBeenCalled()
+  expect(view.getByLabelText('agents.fields.name').props.value).toBe('Local draft')
+  await fireEvent.press(view.getByRole('button', { name: 'common.back' }))
+  expect(view.getByTestId('agent-definitions-search').props.value).toBe('Research')
+  expect(management.save).not.toHaveBeenCalled()
 })
 
 it('renders saved definitions and management-only disclosure; explicit Save uses the expected revision', async () => {
@@ -62,6 +95,7 @@ it('renders saved definitions and management-only disclosure; explicit Save uses
   expect(management.save).not.toHaveBeenCalled()
   await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
   await waitFor(() => expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Updated' }), 1, expect.anything()))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved', tone: 'mint', replaceKey: expect.any(String) }))
   await view.unmount()
 })
 
@@ -80,6 +114,11 @@ it('imports a preview without saving and disables declared tools for text-only m
 })
 
 it('rejects invalid draft budgets locally and preserves a conflicted edit instead of overwriting', async () => {
+  let feedback = EMPTY_APP_TOAST_QUEUE
+  let id = 0
+  mockToast.mockImplementation((options: AppFeedbackOptions) => {
+    feedback = enqueueAppToast(feedback, { ...options, id: ++id, occurrences: 1 })
+  })
   const { management } = fixture()
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await waitFor(() => expect(view.getByText('Research')).toBeTruthy())
@@ -90,12 +129,15 @@ it('rejects invalid draft budgets locally and preserves a conflicted edit instea
   await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
   await waitFor(() => expect(view.getByText('agents.invalid')).toBeTruthy())
   expect(view.getByRole('alert')).toHaveTextContent('agents.invalid')
+  expect(feedback.active?.message).toBe('agents.invalid')
   expect(management.save).not.toHaveBeenCalled()
   await fireEvent.changeText(view.getByLabelText('agents.fields.tokens'), '1000')
   management.save.mockRejectedValueOnce(new AgentDefinitionConflictError())
   await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
   await waitFor(() => expect(view.getByText('agents.conflict')).toBeTruthy())
   expect(view.getByRole('alert')).toHaveTextContent('agents.conflict')
+  expect(feedback.active?.title).toBe('agents.conflict')
+  expect(feedback.pending).toEqual([])
   expect(view.getByLabelText('agents.fields.tokens').props.value).toBe('1000')
   await view.unmount()
 })
@@ -105,6 +147,7 @@ it('requires confirmation for local export and deletion, and does not act after 
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await waitFor(() => expect(view.getByText('Research')).toBeTruthy())
   mockConfirm.mockResolvedValue(false)
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
   await act(async () => { await Promise.resolve() })
   expect(management.exportSaved).not.toHaveBeenCalled()
@@ -183,9 +226,13 @@ it('blocks cached Agent reference choices while catalog reload is pending or fai
   expect(loadReferences).toHaveBeenCalledTimes(2)
   expect(chooseNotes()).toBeDisabled()
   expect(view.getByText('common.loading')).toBeTruthy()
+  expect(view.getByRole('button', { name: 'common.save' })).toBeDisabled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  expect(management.save).not.toHaveBeenCalled()
   await act(async () => { reject(new Error('read unavailable')); await pending.catch(() => undefined) })
   expect(view.getByText('settingsSubsystem.loadFailed')).toBeTruthy()
   expect(chooseNotes()).toBeDisabled()
+  expect(view.getByRole('button', { name: 'common.save' })).toBeEnabled()
   expect(management.save).not.toHaveBeenCalled()
   await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
   expect(chooseNotes()).toBeEnabled()
@@ -222,6 +269,7 @@ it.each([
   mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolve = settle }))
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await waitFor(() => expect(view.getByText('Research')).toBeTruthy())
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(view.getByRole('button', { name: label }))
   const options = mockConfirm.mock.calls[0][0]
   await view.unmount()

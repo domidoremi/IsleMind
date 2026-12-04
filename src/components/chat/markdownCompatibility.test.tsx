@@ -1,6 +1,11 @@
 import { Linking, Text } from 'react-native'
 import { fireEvent, render } from '@testing-library/react-native'
 import Markdown, { MarkdownIt as RendererMarkdownIt, type ASTNode, type RenderRules } from 'react-native-markdown-display'
+import { formatConversationSourceExcerpt } from '@/modules/conversations'
+import { openSourceExcerptLink } from '@/presentation/features/conversations/sourceExcerptNavigation'
+import { router } from 'expo-router'
+
+jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
 
 // Exercise the renderer's real parser/AST boundary, not a Markdown component mock.
 const MarkdownIt = require('markdown-it')
@@ -66,4 +71,30 @@ it('honors blocked native link callbacks and image placeholder rules used by doc
   } finally {
     open.mockRestore()
   }
+})
+
+it('opens an exact excerpt link inside the app through the real renderer, preserving encoded identities', async () => {
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined)
+  const source = { title: 'Saved [source]', conversationId: 'chat&a', messageId: 'older=reply', citationId: 'citation#1',
+    documentId: 'doc', chunkId: 'other-section', updatedAt: 42, scope: 'saved' as const,
+    availableText: 'Original passage', selectedText: 'Original passage' }
+  try {
+    const view = await render(<Markdown onLinkPress={openSourceExcerptLink}>{formatConversationSourceExcerpt(source)}</Markdown>)
+    await fireEvent.press(view.getByText('Saved [source]'))
+    expect(router.push).toHaveBeenLastCalledWith({ pathname: '/source', params: {
+      conversationId: 'chat%26a', messageId: 'older%3Dreply', citationId: 'citation%231',
+      documentId: 'doc', chunkId: 'other-section', capturedAt: '42', excerptScope: 'saved',
+    } })
+    expect(open).not.toHaveBeenCalled()
+  } finally { open.mockRestore() }
+})
+
+it('does not turn malformed source links into another target or remote preview', () => {
+  jest.mocked(router.push).mockClear()
+  for (const suffix of ['&url=https://example.com', '&messageId=another', '&capturedAt=NaN', '&chunkId=', '#other']) {
+    expect(openSourceExcerptLink('islemind://source?conversationId=c&messageId=m&citationId=s&excerptScope=saved' + suffix)).toBe(false)
+  }
+  expect(router.push).not.toHaveBeenCalled()
+  expect(openSourceExcerptLink('https://example.com/reference')).toBe(true)
+  expect(openSourceExcerptLink('islemind://source?conversationId=c&messageId=m&citationId=s')).toBe(true)
 })

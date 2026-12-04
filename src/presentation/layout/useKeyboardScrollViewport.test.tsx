@@ -120,6 +120,49 @@ it('does not undo manual reading while the keyboard is open', async () => {
   expect(f.scrollTo).not.toHaveBeenCalled()
 })
 
+it.each(['before frame', 'during measurement'] as const)('restores the viewport on hide when the input blurs %s', async phase => {
+  const f = await fixture()
+  await emit('keyboardDidShow')
+  await act(() => f.hook.result.current.onScrollLayout(layout(440)))
+  await flushFrame()
+  expect(f.hook.result.current.bottomInset).toBe(300)
+  expect(f.scrollTo).toHaveBeenLastCalledWith({ y: 358, animated: false })
+
+  let finishMeasure: ((x: number, y: number, width: number, height: number) => void) | undefined
+  if (phase === 'during measurement') f.measureFrame.mockImplementationOnce(callback => { finishMeasure = callback })
+  await act(() => listeners.get('keyboardDidHide')?.(keyboardEvent))
+  if (phase === 'during measurement') await flushFrame()
+  focusedInput = null
+  await act(() => f.hook.result.current.onInputBlur())
+  if (phase === 'during measurement') await act(() => finishMeasure?.(0, 110, 390, 740))
+  else await flushFrame()
+
+  expect(f.hook.result.current.bottomInset).toBe(0)
+  expect(f.hook.result.current.visibleHeight).toBe(740)
+  expect(f.scrollTo).toHaveBeenCalledTimes(1)
+  await act(() => f.hook.result.current.onScrollLayout(layout(740)))
+  await flushFrame()
+  expect(f.scrollTo).toHaveBeenLastCalledWith({ y: 120, animated: false })
+})
+
+it('updates the viewport without revealing an input that blurs before its measurement returns', async () => {
+  const f = await fixture()
+  await emit('keyboardDidShow')
+  let finishMeasure: ((x: number, y: number, width: number, height: number) => void) | undefined
+  f.input.measureInWindow.mockImplementationOnce(callback => { finishMeasure = callback })
+  await act(() => f.hook.result.current.onScrollLayout(layout(440)))
+  await flushFrame()
+  expect(finishMeasure).toBeDefined()
+
+  await act(() => {
+    f.hook.result.current.onInputBlur()
+    // Native can still report the old focused input while delivering blur.
+    finishMeasure?.(0, 700, 340, 76)
+  })
+  expect(f.hook.result.current.bottomInset).toBe(300)
+  expect(f.scrollTo).not.toHaveBeenCalled()
+})
+
 it('remeasures focus and field layout with an already-open keyboard without redundant scrolling', async () => {
   const f = await fixture()
   await emit('keyboardDidShow')

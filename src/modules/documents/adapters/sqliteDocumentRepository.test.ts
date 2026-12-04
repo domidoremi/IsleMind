@@ -1,6 +1,9 @@
 import { describe, expect, it } from '@jest/globals'
+import { captureConversationTextAttachments, createConversationComposerDraftPersistence, type ConversationComposerDraftEnvelope } from '@/modules/conversations'
+import { restoreDraftDocumentSelections } from '@/presentation/features/conversations/conversationDraftDocuments'
 import type { SqliteDatabase, SqliteDatabaseProvider, SqliteExecutor, SqliteValue } from '@/platform/storage'
-import { DOCUMENT_BODY_LIMIT, DOCUMENT_REVIEW_TEXT_LIMIT, SAVED_DOCUMENT_SCHEMA, DocumentConflictError, documentDraftFromMessage, parseDocumentReviewContext, parseSavedDocument, parseSavedDocuments, type DocumentReviewContext } from '../document'
+import { DOCUMENT_BODY_LIMIT, DOCUMENT_REVIEW_TEXT_LIMIT, DOCUMENT_TITLE_LIMIT, SAVED_DOCUMENT_SCHEMA, DocumentConflictError, documentDraftFromMessage, parseDocumentReviewContext, parseSavedDocument, parseSavedDocuments, type DocumentReviewContext } from '../document'
+import { readSavedDocumentAttachment } from '../documentAttachment'
 import { createSqliteDocumentRepository } from './sqliteDocumentRepository'
 
 function fixture() {
@@ -36,7 +39,7 @@ function fixture() {
     }),
   }
   const provider: SqliteDatabaseProvider = { get: async () => db }
-  const repository = () => createSqliteDocumentRepository({ databaseProvider: provider, createId: () => `document-${++sequence}`, now: () => 10 })
+  const repository = (databaseProvider: SqliteDatabaseProvider = provider) => createSqliteDocumentRepository({ databaseProvider, createId: () => `document-${++sequence}`, now: () => 10 })
   return { repository, db, setAfterRun: (callback?: typeof afterRun) => { afterRun = callback }, close: () => native.close() }
 }
 
@@ -68,6 +71,19 @@ describe('saved document ownership and persistence (host SQLite)', () => {
     expect(() => documentDraftFromMessage({ id: 'chat', title: 'Draft' }, { ...source, responseText: 'x'.repeat(DOCUMENT_BODY_LIMIT + 1) })).toThrow()
   })
 
+  it('keeps the same full-character answer title in the library and saved document', async () => {
+    const f = fixture()
+    try {
+      const title = 'x'.repeat(DOCUMENT_TITLE_LIMIT - 1)
+      const body = `${title}\u{1F4C4}\n\nKeep the full answer.`
+      const draft = documentDraftFromMessage({ id: 'chat', title: '' }, { ...source, responseText: body })
+      const repo = f.repository()
+      const saved = await repo.create(draft)
+      expect(await repo.list()).toEqual([expect.objectContaining({ id: saved.id, title })])
+      expect(await repo.get(saved.id)).toMatchObject({ title, body, origin: { originalText: body } })
+    } finally { f.close() }
+  })
+
   it('acknowledges detached content after commit and reconstructs edits with unchanged provenance in another adapter', async () => {
     const f = fixture()
     try {
@@ -91,6 +107,32 @@ describe('saved document ownership and persistence (host SQLite)', () => {
     } finally { f.close() }
   })
 
+  it.each(['list', 'get'] as const)('does not query saved documents when %s is cancelled during database open', async (operation) => {
+    const f = fixture()
+    try {
+      const saved = await f.repository().create({ title: 'Saved document', body: 'Body' })
+      const controller = new AbortController()
+      let open!: (db: SqliteDatabase) => void
+      const repo = f.repository({ get: () => new Promise(resolve => { open = resolve }) })
+      const pending = operation === 'list' ? repo.list({ signal: controller.signal }) : repo.get(saved.id, { signal: controller.signal })
+      controller.abort()
+
+      let documentQueries = 0
+      open({ ...f.db,
+        getFirst: (sql, parameters) => {
+          if (sql.includes('FROM saved_documents')) documentQueries += 1
+          return f.db.getFirst(sql, parameters)
+        },
+        getAll: (sql, parameters) => {
+          if (sql.includes('FROM saved_documents')) documentQueries += 1
+          return f.db.getAll(sql, parameters)
+        },
+      })
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      expect(documentQueries).toBe(0)
+    } finally { f.close() }
+  })
+
   it('allows one concurrent edit winner and prevents stale deletion or recreation after deletion', async () => {
     const f = fixture()
     try {
@@ -107,6 +149,34 @@ describe('saved document ownership and persistence (host SQLite)', () => {
       await a.remove(winner.id, winner.revision)
       await expect(b.save(winner.id, winner.revision, { title: 'Stale', body: 'not recreated' })).rejects.toBeInstanceOf(DocumentConflictError)
       expect(await a.get(saved.id)).toBeUndefined()
+    } finally { f.close() }
+  })
+
+  it('captures the renamed revision for a cold-restored reference without substituting a recreated title', async () => {
+    const f = fixture()
+    try {
+      const library = f.repository()
+      const original = await library.create({ title: 'Status report', body: 'Old report text.' })
+      let stored: ConversationComposerDraftEnvelope | null = null
+      const storage = { read: async () => stored, write: async (value: ConversationComposerDraftEnvelope) => { stored = value }, remove: async () => { stored = null } }
+      const openDrafts = () => createConversationComposerDraftPersistence({ storage })
+      const selection = { id: `saved-document:${original.id}`, documentId: original.id, name: original.title }
+      await openDrafts().save('chat', 'Review the report.', undefined, [selection])
+      const renamed = await library.save(original.id, original.revision, { title: 'Renamed report', body: 'New committed report text.' })
+
+      const restored = restoreDraftDocumentSelections((await openDrafts().load('chat'))?.documents)
+      expect(restored).toMatchObject([{ name: original.title, savedDocumentId: original.id }])
+      const reopenedLibrary = f.repository()
+      const capture = () => captureConversationTextAttachments(restored, (id, options) => readSavedDocumentAttachment(reopenedLibrary, id, options))
+      await expect(capture()).resolves.toMatchObject([{
+        id: selection.id, name: renamed.title,
+        textSnapshot: { documentId: original.id, revision: renamed.revision, title: renamed.title, text: renamed.body },
+      }])
+
+      await library.remove(renamed.id, renamed.revision)
+      const recreated = await library.create({ title: original.title, body: 'Different document with the old title.' })
+      expect(recreated.id).not.toBe(original.id)
+      await expect(capture()).rejects.toMatchObject({ reason: 'missing', documentId: original.id })
     } finally { f.close() }
   })
 
@@ -215,6 +285,26 @@ describe('saved document ownership and persistence (host SQLite)', () => {
       const newer = await repo.save(saved.id, saved.revision, { title: 'Newer', body: 'authoritative edit' })
       await expect(repo.replaceSnapshot(target, [sourceSnapshot, target])).rejects.toBeInstanceOf(DocumentConflictError)
       expect(await repo.get(saved.id)).toEqual(newer)
+    } finally { f.close() }
+  })
+
+  it('retries and rolls back a restore with distinct IDs that collate equally', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository()
+      const saved = await repo.create({ title: 'Local note', body: 'Keep this note on rollback' })
+      const before = await repo.loadSnapshot()
+      const target = [
+        { ...saved, id: 'caf\u00E9', revision: 'import:0', title: 'First imported note' },
+        { ...saved, id: 'cafe\u0301', revision: 'import:1', title: 'Second imported note' },
+      ]
+      await repo.replaceSnapshot(target, [before, target])
+      const reopened = f.repository()
+      expect(await reopened.get(target[0].id)).toEqual(target[0])
+      expect(await reopened.get(target[1].id)).toEqual(target[1])
+      await reopened.replaceSnapshot(target, [before, target])
+      await reopened.replaceSnapshot(before, [before, target])
+      expect(await reopened.loadSnapshot()).toEqual(before)
     } finally { f.close() }
   })
 

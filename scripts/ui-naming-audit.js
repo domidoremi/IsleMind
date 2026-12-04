@@ -47,6 +47,7 @@ for (const rootName of scanRoots) {
   for (const file of walk(path.join(root, rootName))) {
     const relative = rel(file)
     const normalized = relative.split(path.sep).join('/')
+    if (/\.(?:test|spec)\.[tj]sx?$/i.test(normalized) || /(?:^|\/)__tests__(?:\/|$)/i.test(normalized)) continue
     const text = fs.readFileSync(file, 'utf8')
     const isIsleImpl = normalized.startsWith('src/components/ui/isle/')
     const isUiCompat = normalized.startsWith('src/components/ui/') && !isIsleImpl

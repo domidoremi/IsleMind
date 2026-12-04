@@ -7,14 +7,32 @@ export interface AssistantConversationWorkspaceWritebackReceiptLookupInput {
   readonly assistantMessageId: string
 }
 
+export interface AssistantConversationWorkspaceWritebackRecoveryTarget
+  extends AssistantConversationWorkspaceWritebackReceiptLookupInput {
+  readonly workspaceId: string
+  readonly expectedAuthorityRevision: number
+  readonly idempotencyKey: string
+}
+
+export interface AssistantConversationWorkspaceWritebackRecoveryTargets {
+  readonly targets: readonly AssistantConversationWorkspaceWritebackRecoveryTarget[]
+  readonly invalidTargetCount: number
+}
+
 export interface AssistantConversationWorkspaceWritebackRecoveryDependencies {
+  listTargets(options: { readonly signal: AbortSignal }): Promise<AssistantConversationWorkspaceWritebackRecoveryTargets>
   lookupReceipt(
     input: AssistantConversationWorkspaceWritebackReceiptLookupInput,
     options: { readonly signal: AbortSignal },
   ): Promise<unknown>
   projectWorkspaceWritebackOutcome(
     projection: AssistantConversationWorkspaceWritebackOutcomeProjection,
-  ): void | Promise<void>
+    options: { readonly signal: AbortSignal },
+  ): Promise<'projected' | 'unchanged' | 'missing'>
+  markReconciled(
+    target: AssistantConversationWorkspaceWritebackRecoveryTarget,
+    options: { readonly signal: AbortSignal },
+  ): Promise<void>
 }
 
 export interface AssistantConversationWorkspaceWritebackRecoveryReport {
@@ -45,7 +63,8 @@ type ParsedLookupOutcome =
   | { readonly status: 'invalid' }
 
 /**
- * Reconciles only durable committed receipts for runs terminalized as interrupted.
+ * Reconciles committed receipts for interrupted runs independently of whether
+ * the run's state changed on this startup.
  * The dependency surface deliberately cannot resolve or execute a writeback.
  */
 export function createAssistantConversationWorkspaceWritebackRecoveryRuntime(
@@ -53,7 +72,6 @@ export function createAssistantConversationWorkspaceWritebackRecoveryRuntime(
 ) {
   return {
     async reconcile(
-      recoveredRuns: readonly AssistantRun[],
       options: { readonly signal: AbortSignal },
     ): Promise<AssistantConversationWorkspaceWritebackRecoveryReport> {
       const counts = {
@@ -64,31 +82,32 @@ export function createAssistantConversationWorkspaceWritebackRecoveryRuntime(
         failedReceiptCount: 0,
         skippedRunCount: 0,
       }
-      const checkedIdentities = new Set<string>()
-
-      for (const run of recoveredRuns) {
+      if (options.signal.aborted) return report('cancelled', counts)
+      let candidates: AssistantConversationWorkspaceWritebackRecoveryTargets
+      try {
+        candidates = await dependencies.listTargets(options)
+      } catch {
         if (options.signal.aborted) return report('cancelled', counts)
-        if (
-          run.status !== 'failed'
-          || run.failure?.code !== 'interrupted'
-          || !isIdentity(run.responseMessageId)
-        ) {
-          counts.skippedRunCount += 1
-          continue
-        }
+        counts.failedReceiptCount += 1
+        return report('completed', counts)
+      }
+      if (options.signal.aborted) return report('cancelled', counts)
+      counts.failedReceiptCount += candidates.invalidTargetCount
+      const checkedRuns = new Set<AssistantRun['id']>()
 
-        const identity = `${run.id}\u0000${run.conversationId}\u0000${run.responseMessageId}`
-        if (checkedIdentities.has(identity)) {
+      for (const target of candidates.targets) {
+        if (options.signal.aborted) return report('cancelled', counts)
+        if (checkedRuns.has(target.assistantRunId)) {
           counts.skippedRunCount += 1
           continue
         }
-        checkedIdentities.add(identity)
+        checkedRuns.add(target.assistantRunId)
         counts.checkedRunCount += 1
 
         const lookupInput = Object.freeze({
-          assistantRunId: run.id,
-          conversationId: run.conversationId,
-          assistantMessageId: run.responseMessageId,
+          assistantRunId: target.assistantRunId,
+          conversationId: target.conversationId,
+          assistantMessageId: target.assistantMessageId,
         })
         let candidate: unknown
         try {
@@ -100,7 +119,7 @@ export function createAssistantConversationWorkspaceWritebackRecoveryRuntime(
         }
         if (options.signal.aborted) return report('cancelled', counts)
 
-        const outcome = parseLookupOutcome(candidate, lookupInput)
+        const outcome = parseLookupOutcome(candidate, target)
         switch (outcome.status) {
           case 'none':
             counts.noReceiptCount += 1
@@ -132,21 +151,25 @@ export function createAssistantConversationWorkspaceWritebackRecoveryRuntime(
           occurredAt: receipt.createdAt,
         })
         try {
-          await dependencies.projectWorkspaceWritebackOutcome(projection)
-          counts.projectedReceiptCount += 1
+          const result = await dependencies.projectWorkspaceWritebackOutcome(projection, options)
+          if (result === 'projected') counts.projectedReceiptCount += 1
+          else counts.skippedRunCount += 1
+          if (options.signal.aborted) return report('cancelled', counts)
+          if (result !== 'missing') await dependencies.markReconciled(target, options)
         } catch {
+          if (options.signal.aborted) return report('cancelled', counts)
           counts.failedReceiptCount += 1
         }
       }
 
-      return report('completed', counts)
+      return report(options.signal.aborted ? 'cancelled' : 'completed', counts)
     },
   }
 }
 
 function parseLookupOutcome(
   candidate: unknown,
-  expected: AssistantConversationWorkspaceWritebackReceiptLookupInput,
+  expected: AssistantConversationWorkspaceWritebackRecoveryTarget,
 ): ParsedLookupOutcome {
   const value = readRecord(candidate)
   if (!value) return { status: 'invalid' }
@@ -167,7 +190,7 @@ function parseLookupOutcome(
 
 function readCommittedReceipt(
   candidate: unknown,
-  expected: AssistantConversationWorkspaceWritebackReceiptLookupInput,
+  expected: AssistantConversationWorkspaceWritebackRecoveryTarget,
 ): CommittedReceipt | undefined {
   const value = readRecord(candidate)
   if (!value) return undefined
@@ -175,16 +198,14 @@ function readCommittedReceipt(
     value.assistantRunId !== expected.assistantRunId
     || value.conversationId !== expected.conversationId
     || value.assistantMessageId !== expected.assistantMessageId
-    || !isIdentity(value.workspaceId)
-    || !isIdentity(value.idempotencyKey)
-    || !isNonNegativeSafeInteger(value.expectedAuthorityRevision)
+    || value.workspaceId !== expected.workspaceId
+    || value.idempotencyKey !== expected.idempotencyKey
+    || value.expectedAuthorityRevision !== expected.expectedAuthorityRevision
     || (value.outcomeStatus !== 'applied' && value.outcomeStatus !== 'no_changes')
     || !isNonNegativeSafeInteger(value.authorityRevision)
     || !isNonNegativeSafeInteger(value.createdAt)
-    || (value.outcomeStatus === 'applied'
-      && value.authorityRevision <= value.expectedAuthorityRevision)
-    || (value.outcomeStatus === 'no_changes'
-      && value.authorityRevision !== value.expectedAuthorityRevision)
+    || (value.outcomeStatus === 'applied' && value.authorityRevision <= expected.expectedAuthorityRevision)
+    || (value.outcomeStatus === 'no_changes' && value.authorityRevision !== expected.expectedAuthorityRevision)
   ) {
     return undefined
   }
@@ -192,9 +213,9 @@ function readCommittedReceipt(
     assistantRunId: expected.assistantRunId,
     conversationId: expected.conversationId,
     assistantMessageId: expected.assistantMessageId,
-    workspaceId: value.workspaceId,
-    expectedAuthorityRevision: value.expectedAuthorityRevision,
-    idempotencyKey: value.idempotencyKey,
+    workspaceId: expected.workspaceId,
+    expectedAuthorityRevision: expected.expectedAuthorityRevision,
+    idempotencyKey: expected.idempotencyKey,
     outcomeStatus: value.outcomeStatus,
     authorityRevision: value.authorityRevision,
     createdAt: value.createdAt,
@@ -215,10 +236,6 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | undefin
   } catch {
     return undefined
   }
-}
-
-function isIdentity(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0
 }
 
 function isNonNegativeSafeInteger(value: unknown): value is number {

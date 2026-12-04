@@ -61,16 +61,19 @@ export function createConversationRunUseCase(
     },
 
     async resumeModelOperation(input) {
+      if (input.cancellationSignal?.aborted) return err('cancelled', 'Continuation was cancelled.', { retryable: false })
       let session
       try {
         session = await dependencies.createModelOperationSession?.()
       } catch (error) {
+        if (input.cancellationSignal?.aborted) return err('cancelled', 'Continuation was cancelled.', { retryable: false })
         return err(
           'provider_failed',
           error instanceof Error ? error.message : 'The model operation catalog could not be restored.',
           { retryable: true },
         )
       }
+      if (input.cancellationSignal?.aborted) return err('cancelled', 'Continuation was cancelled.', { retryable: false })
       if (!session) {
         return err('provider_failed', 'The model operation catalog is unavailable.', { retryable: true })
       }

@@ -81,6 +81,21 @@ test('actual Google image serialization uses media accounting, not base64 text l
   expect(result.rawInputTokens).toBeGreaterThanOrEqual(1120)
 })
 
+test.each(['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-neon', 'gemini-4-hydrogen'])(
+  '%s admits images with the documented Gemini 4 resolution bounds', model => {
+    const part = buildGoogleAttachmentPart({ type: 'image', name: 'synthetic.png', mimeType: 'image/png', base64: 'AAAA' })
+    const measure = (resolution: string) => checkProviderContextCapacity({
+      body: { contents: [{ role: 'user', parts: [part] }], generationConfig: { maxOutputTokens: 65536, mediaResolution: resolution } },
+      contextWindow: 1048576, providerType: 'google', model,
+    })
+    const low = measure('MEDIA_RESOLUTION_LOW')
+    expect(low.mediaEstimated).toBe(true)
+    expect(low.rawInputTokens).toBeGreaterThanOrEqual(280)
+    expect(measure('MEDIA_RESOLUTION_HIGH').rawInputTokens - low.rawInputTokens).toBe(1120 - 280)
+    expect(measure('MEDIA_RESOLUTION_ULTRA_HIGH').rawInputTokens - low.rawInputTokens).toBeGreaterThanOrEqual(2240 - 280)
+  },
+)
+
 test.each(['inlineData', 'inline_data', 'fileData', 'file_data'])(
   'Google %s aliases reject unmeasured media and account for images', key => {
     const field = key.includes('_') ? 'mime_type' : 'mimeType'

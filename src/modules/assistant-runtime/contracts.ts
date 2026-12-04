@@ -13,10 +13,11 @@ import type {
   Result,
   StreamEvent,
 } from '@/core'
-import type { ProviderExecutionTarget, ProviderExecutionTargetObserver, ProviderGateway, ProviderGatewayOptions } from '@/modules/providers'
+import type { ProviderExecutionTarget, ProviderGateway, ProviderGatewayOptions } from '@/modules/providers'
 import type { AssistantConversationWorkspaceWritebackHandoff } from './workspaceWritebackContracts'
 import type { AgentDefinition, FrozenAgentDefinition } from './agentDefinition'
-import type { HarnessCheckpoint } from './harnessCheckpointTypes'
+import type { AssistantSummaryRecoveryBinding, HarnessCheckpoint } from './harnessCheckpointTypes'
+export type { AssistantSummaryRecoveryBinding } from './harnessCheckpointTypes'
 import type { ModelOperationBatch } from './application/modelOperationBatch'
 import type { HarnessPauseReason } from './harnessPauseReason'
 export type { HarnessPauseReason } from './harnessPauseReason'
@@ -88,6 +89,13 @@ export interface AssistantRunFailure {
   /** Validated provider classification, including callback-based runtime adapters. */
   providerErrorCode?: ChatErrorCode
   continuation?: AssistantActivityContinuationIdentity
+}
+
+export class AssistantToolRemoteCompactRequiredError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AssistantToolRemoteCompactRequiredError'
+  }
 }
 
 export function isAssistantRunFailureHttpStatus(value: unknown): value is number {
@@ -356,6 +364,8 @@ export interface AssistantContextPolicyReceipt {
   readonly threshold: number
   readonly source: 'conversation' | 'global' | 'default'
   readonly requestBudgetTokens: number
+  /** History estimate the planner compared to the threshold, before local packing. */
+  readonly estimatedPreCompactionTokens?: number
   readonly enabled: boolean
   readonly strategy: string
   readonly modelSummaryEnabled: boolean
@@ -464,7 +474,10 @@ export interface AssistantRunRepository {
   save(run: AssistantRun): Promise<void>
 }
 
-export type AssistantRunSummary = Pick<AssistantRun, 'id' | 'conversationId' | 'status' | 'engineVersion' | 'createdAt' | 'providerId' | 'model' | 'rootRunId' | 'parentRunId' | 'taskKind'>
+export type AssistantRunSummary = Pick<AssistantRun, 'id' | 'conversationId' | 'status' | 'engineVersion' | 'createdAt' | 'providerId' | 'model' | 'rootRunId' | 'parentRunId' | 'taskKind'> & {
+  /** Name captured by this run, never the current editable definition. */
+  readonly agentName?: string
+}
 
 export interface AssistantDelegationState {
   readonly children: readonly { readonly runId: AssistantRunId; readonly agentId: string; readonly role: 'delegate' | 'reviewer' }[]
@@ -510,6 +523,8 @@ export interface AssistantRunPersistence extends AssistantRunRepository, RunJour
 export interface AssistantRunProjectionEvent {
   run: AssistantRun
   journalEntry: RunJournalEntry
+  /** The persisted provider or model differs from the preceding run snapshot. */
+  readonly routeChanged?: true
 }
 
 export type AssistantRunProjection = (event: AssistantRunProjectionEvent) => void | Promise<void>
@@ -648,7 +663,13 @@ export interface AssistantActivityProviderContinuationResult {
 export interface AssistantActivityExecutionInput {
   readonly run: AssistantRun
   readonly signal: AbortSignal
-  readonly recordProviderExecutionTarget?: ProviderExecutionTargetObserver
+  /** When opted in, must succeed before dispatching the first main provider request. */
+  readonly checkpointFirstProviderDispatch?: (input: {
+    readonly request: ChatRequest
+    readonly contextReceipt: AssistantContextPlanReceipt
+    readonly summaryRecovery?: AssistantSummaryRecoveryBinding
+  }) => Promise<void>
+  readonly recordProviderExecutionTarget?: (target: ProviderExecutionTarget, contextSummaryAttemptId?: string) => Promise<void>
   /**
    * Persists one normalized, bounded provider event before terminal activity
    * completion. Trace events intentionally contain identifiers and lifecycle
@@ -688,6 +709,8 @@ export interface StartAssistantActivityRunInput {
   request?: ChatRequest
   /** Diagnostic-only receipt for the exact context plan used to prepare request. */
   contextReceipt?: AssistantContextPlanReceipt
+  /** Start without a provisional request and capture it through the executor instead. */
+  deferFirstRequestCapture?: boolean
   context: ContextSnapshot
   responseMessageId?: string
   workspaceWritebackHandoff?: AssistantConversationWorkspaceWritebackHandoff
@@ -728,7 +751,7 @@ export interface AssistantRunGovernance {
   recoverInterrupted?(isActiveRoot: (rootRunId: string) => boolean): Promise<void>
   created(run: AssistantRun): Promise<void>
   lifecycle(run: AssistantRun): Promise<void>
-  beforeAttempt(run: AssistantRun, target: ProviderExecutionTarget): Promise<void>
+  beforeAttempt(run: AssistantRun, target: ProviderExecutionTarget, contextSummaryAttemptId?: string): Promise<void>
   admissionPauseReason?(error: unknown): HarnessPauseReason | undefined
 }
 
@@ -759,6 +782,13 @@ export interface ResumeAssistantRunInput {
   readonly cancellationSignal?: AbortSignal
   readonly providerGatewayOptions?: Omit<ProviderGatewayOptions, 'signal'>
   readonly providerGateway?: ProviderGateway
+  /** Current admission for an undispatched, exact first summary request. No generic fallback. */
+  readonly bindSummaryRecovery?: (input: {
+    readonly run: AssistantRun
+    readonly checkpoint: HarnessCheckpoint & { readonly summaryRecovery: AssistantSummaryRecoveryBinding }
+    readonly contextReceipt: AssistantContextPlanReceipt
+    readonly signal: AbortSignal
+  }) => Promise<ProviderGateway | undefined>
   readonly onPersisted?: AssistantRunProjection
   /** Admission returns early; this disposable observer releases caller lifetimes. */
   readonly onSettled?: (result: Result<AssistantRun, AssistantRuntimeErrorCode>) => void | Promise<void>
@@ -797,11 +827,12 @@ function isReceiptBudget(value: unknown): boolean {
 function isReceiptContextPolicy(value: unknown): value is AssistantContextPolicyReceipt {
   return isRecord(value) && hasReceiptKeys(value, [
     'schema', 'mode', 'threshold', 'source', 'requestBudgetTokens', 'enabled', 'strategy', 'modelSummaryEnabled',
-  ]) && value.schema === 'islemind.context-policy-receipt.v1'
+  ], ['estimatedPreCompactionTokens']) && value.schema === 'islemind.context-policy-receipt.v1'
     && (value.mode === 'off' || value.mode === 'auto' || value.mode === 'required')
     && typeof value.threshold === 'number' && Number.isFinite(value.threshold) && value.threshold >= 0.1 && value.threshold <= 2
     && (value.source === 'conversation' || value.source === 'global' || value.source === 'default')
     && isBoundedReceiptNumber(value.requestBudgetTokens, 10_000_000)
+    && (value.estimatedPreCompactionTokens === undefined || isBoundedReceiptNumber(value.estimatedPreCompactionTokens, 10_000_000))
     && typeof value.enabled === 'boolean' && typeof value.modelSummaryEnabled === 'boolean'
     && isBoundedReceiptString(value.strategy, 160)
 }

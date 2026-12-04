@@ -4,9 +4,11 @@ import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { SettingsHelpButton } from './SettingsHelp'
 import { SavedSettingsField, useSettingsFieldSession } from './SettingsFieldSession'
 import { ToolDeclarationSettings } from './ToolDeclarationSettings'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Platform, StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { ContextAssetCard as ItemRow, ContextAssetList as ContextList } from './ContextAssetCard'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -41,6 +43,7 @@ import {
   localCapabilityEnabled,
   splitLocalModelViews,
   type KnowledgeDocumentRecord,
+  type KnowledgeMemoryMutationOptions,
   type KnowledgeMemoryRecord,
   type RagEvaluationRun,
 } from '@/modules/knowledge'
@@ -51,7 +54,7 @@ import { normalizeSettingsToolDeclarationMode } from '@/modules/settings'
 import { SEARCH_DIAGNOSTIC_QUERY, SEARCH_PROVIDER_OPTIONS, legacySearchModeForProvider, resolveSearchProvider } from '@/modules/integrations'
 import { SEARCH_PROVIDER_CREDENTIAL_FIELDS, searchProviderCredentialPresentation, searchProviderLabel } from '@/presentation/features/settings/searchProviderPresentation'
 import { filterAndSortKnowledgeDocuments, filterAndSortMemories, hasKnowledgeAssetFilters, hasMemoryAssetFilters, knowledgeAssetEmptyMessage, memoryAssetEmptyMessage, type KnowledgeSortMode, type KnowledgeStatusFocus, type MemorySortMode, type MemoryStatusFocus } from '@/services/contextAssetFilters'
-import { capabilityLabel, formatKnowledgeMeta, formatMemoryMeta, memoryReviewFocusKey } from '@/services/contextAssetFormatters'
+import { capabilityLabel, formatKnowledgeMeta } from '@/services/contextAssetFormatters'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IsleField, IslePressable, IsleProgress, IsleToggle, useIsleDialog } from '@/components/ui/isle'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import { filterPendingMemoriesForReview, buildMemoryReviewSummary, type MemoryReviewQueueFocus } from '@/utils/memoryReview'
@@ -64,17 +67,13 @@ import { runContextSelfTest as runContextSelfTestScenario, type ContextSelfTestS
 import { ContextDiagnosticsSection } from '@/components/settings/ContextDiagnosticsSection'
 import { MemoryReviewSection } from '@/components/settings/MemoryReviewSection'
 import { SettingsSummaryStrip, type SettingsSummaryItem } from '@/components/settings/SettingsSummaryStrip'
-import {
-  LiquidGlassContextSettingsLead,
-  MaterialContextSettingsLead,
-  MinimalContextSettingsLead,
-  MonetContextSettingsLead,
-} from '@/components/settings/theme-experiences/ContextSettingsExperiences'
+import { ContextSettingsLead } from '@/components/settings/theme-experiences/ContextSettingsExperiences'
 
 interface ContextPanelProps {
   providers: AIProvider[]
   section?: 'all' | 'context' | 'memory' | 'knowledge'
   focus?: 'import' | 'review'
+  onOpenKnowledge?: (documentId: string) => void
 }
 
 interface SelfTestResult {
@@ -136,7 +135,6 @@ async function listKnowledgeDocuments(): Promise<KnowledgeDocumentRecord[]> {
   return [...await knowledgeRepository.listDocuments()]
 }
 
-const updateMemoryStatus = (memory: KnowledgeMemoryRecord, status: MemoryItem['status'], catalog: readonly KnowledgeMemoryRecord[], signal: AbortSignal) => knowledgeRepository.updateMemoryStatus(memory.id, status, { ...knowledgeMemoryReviewMutationOptions(memory, catalog), signal })
 const deleteMemory = (memory: KnowledgeMemoryRecord, signal: AbortSignal) => knowledgeRepository.deleteMemory(memory.id, { expectedMemory: snapshotKnowledgeMemory(memory), signal })
 const clearMemories = (memories: readonly KnowledgeMemoryRecord[], signal: AbortSignal) => knowledgeRepository.clearMemories({ expectedMemories: memories.map(snapshotKnowledgeMemory), signal })
 const deleteKnowledgeDocument = (document: KnowledgeDocumentRecord, signal: AbortSignal) => deleteKnowledgeDocumentRecords(document.id, { expectedDocument: { ...document }, signal })
@@ -209,13 +207,13 @@ function countKnowledgeStatuses(documents: KnowledgeDocument[]) {
   }, { ready: 0, indexing: 0, failed: 0, empty: 0 })
 }
 
-export function ContextPanel({ providers, section = 'all', focus }: ContextPanelProps) {
+export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledge }: ContextPanelProps) {
   const { colors, canonicalThemeId } = useAppTheme()
   const { t } = useTranslation()
   const dialog = useIsleDialog()
   const lifetime = useSettingsLifetime()
   const motion = useMotionPreference(true)
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const compact = width / fontScale < 390
   const settings = useSettingsStore((state) => state.settings)
   const updateSettings = useSettingsStore((state) => state.updateSettings)
@@ -243,6 +241,8 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
   const [keysLoadRequest, setKeysLoadRequest] = useState(0)
   const [keysSaving, setKeysSaving] = useState(false)
   const keysSaveLock = useRef(false)
+  const searchSaveFeedbackKey = useId()
+  const searchSaveFeedbackPending = useRef(false)
   const keysBaseline = useRef<string[]>([])
   const keysDraft = [tavilyKey, googleSearchKey, bingSearchKey, customSearchKey, googleSearchCxDraft, customSearchEndpointDraft]
   const keysDirty = keysReady && keysDraft.some((value, index) => value !== keysBaseline.current[index])
@@ -260,6 +260,9 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
   useEffect(() => () => { catalogRead.current += 1 }, [])
   const [assetBusy, setAssetBusy] = useState(false)
   const [assetError, setAssetError] = useState<'failed' | 'conflict' | 'readback' | null>(null)
+  const assetFeedbackKey = useId()
+  const assetFeedbackPending = useRef(false)
+  const assetFeedbackReadback = useRef(false)
   const assetLock = useRef(false)
   const assetReadbackRequiredRef = useRef(true)
   const [assetReadbackRequired, setAssetReadbackRequired] = useState(true)
@@ -361,7 +364,6 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
   const showMemory = section === 'all' || section === 'memory'
   const showKnowledge = section === 'all' || section === 'knowledge'
   useSettingsDraft(showKnowledge && Boolean(plainTitle || plainText), importing, () => { setPlainTitle(''); setPlainText('') }, JSON.stringify([showKnowledge, plainTitle, plainText]))
-  const shouldPromoteKnowledgeImport = showKnowledge && section === 'knowledge' && focus === 'import'
   const pendingMemories = useMemo(() => memories.filter((memory) => memory.status === 'pending'), [memories])
   const memoryReviewSummary = useMemo(() => buildMemoryReviewSummary(memories), [memories])
   const memoryStatusCounts = useMemo(() => countMemoryStatuses(memories), [memories])
@@ -400,7 +402,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
   const hasMemoryFilters = hasMemoryAssetFilters(memoryStatusFocus, memoryReviewFocus, memoryFilter)
   const hasKnowledgeFilters = hasKnowledgeAssetFilters(knowledgeStatusFocus, knowledgeFilter)
   const filteredPendingMemories = useMemo(() => sortedMemories.filter((memory) => memory.status === 'pending'), [sortedMemories])
-  const canConfirmFilteredMemories = hasMemoryFilters && filteredPendingMemories.length > 0 && filteredPendingMemories.length < pendingMemories.length
+  const canConfirmFilteredMemories = hasMemoryFilters && filteredPendingMemories.length > 0
   const canRejectFilteredMemories = (hasMemoryFilters || memoryReviewFocus !== 'all') && filteredPendingMemories.length > 0
   const memoryEmptyMessage = memoryAssetEmptyMessage(memoryStatusFocus, memoryFilter, t)
   const knowledgeEmptyMessage = knowledgeAssetEmptyMessage(knowledgeStatusFocus, knowledgeFilter, t)
@@ -469,7 +471,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
       tone: (settings.ragMode ?? 'hybrid') === 'off' ? 'amber' as const : 'mint' as const,
     }] : []),
   ]
-  const knowledgeToolsVisible = knowledgeToolsOpen ?? (hasKnowledgeFilters || knowledgeStatusCounts.failed > 0 || knowledgeStatusCounts.empty > 0 || knowledgeRecoverySummary.recoverableDocuments > 0 || knowledgeRecoverySummary.failedJobs > 0)
+  const knowledgeToolsVisible = knowledgeToolsOpen ?? (knowledgeStatusFocus !== 'all')
   const isMinimal = canonicalThemeId === 'minimal'
   const isMaterial = canonicalThemeId === 'material'
   const isMonet = canonicalThemeId === 'monet'
@@ -578,7 +580,12 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     if (options?.requireModel || options?.clearModelReadback) {
       const modelsResult = await modelRead
       if (assetsResult === 'retired' || modelsResult === 'retired') return 'retired'
-      return assetsResult === 'ready' && modelsResult === 'ready' ? 'ready' : 'failed'
+      if (assetsResult !== 'ready' || modelsResult !== 'ready') return 'failed'
+    }
+    if (assetsResult === 'ready' && assetFeedbackReadback.current && !modelReadbackRequiredRef.current) {
+      assetFeedbackReadback.current = false
+      assetFeedbackPending.current = false
+      dialog.toast({ title: t('settingsWorkspace.saved'), tone: 'mint', replaceKey: assetFeedbackKey })
     }
     return assetsResult
   }
@@ -591,7 +598,17 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     const result = await refresh({ requireModel })
     if (signal.aborted) return false
     // A committed write with failed readback is not a failed write to repeat.
-    if (result === 'failed') setAssetError('readback')
+    if (result === 'failed') {
+      setAssetError('readback')
+      if (assetFeedbackPending.current) {
+        assetFeedbackReadback.current = true
+        dialog.toast({ title: t('settingsSubsystem.operationReadbackFailed'), tone: 'amber', replaceKey: assetFeedbackKey })
+      }
+    }
+    if (result === 'ready' && assetFeedbackPending.current) {
+      assetFeedbackPending.current = false
+      dialog.toast({ title: t('settingsWorkspace.saved'), tone: 'mint', replaceKey: assetFeedbackKey })
+    }
     return result === 'ready'
   }
 
@@ -608,7 +625,9 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     catch (error) {
       if (signal.aborted) return
       setAssetError(error instanceof KnowledgeRepositoryConflictError ? 'conflict' : 'failed')
-      // A batch can be partly persisted. Read it back rather than implying
+      assetFeedbackPending.current = true
+      dialog.toast({ title: t(error instanceof KnowledgeRepositoryConflictError ? 'settingsWorkspace.conflict' : 'settingsSubsystem.operationFailed'), tone: 'danger', replaceKey: assetFeedbackKey })
+      // Batch approval can be partly persisted. Read it back rather than implying
       // that every requested change either succeeded or was rolled back.
       await refresh()
     } finally { assetLock.current = false; if (!signal.aborted) setAssetBusy(false) }
@@ -636,6 +655,30 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     setShowAllKnowledge(true)
   }
 
+  function memoryReplacementMessage({ expectedActiveMemory: current, expectedMemory: next }: KnowledgeMemoryMutationOptions) {
+    return current && next ? t('contextPanel.memoryReplacementPreview', { current: current.content, next: next.content }) : undefined
+  }
+
+  async function toggleMemory(memory: ContextMemoryRecord, signal: AbortSignal) {
+    const status = memory.status === 'active' ? 'disabled' : 'active'
+    const options = { ...knowledgeMemoryReviewMutationOptions(memory, memories), signal }
+    const replacement = status === 'active' ? memoryReplacementMessage(options) : undefined
+    if (replacement) {
+      const confirmed = await dialog.confirm({
+        title: t('contextPanel.replaceMemoryTitle'),
+        message: replacement,
+        confirmLabel: t('contextPanel.replaceMemory'),
+        cancelLabel: t('common.cancel'),
+        tone: 'amber',
+        signal,
+      })
+      if (signal.aborted || !confirmed) return
+    }
+    await knowledgeRepository.updateMemoryStatus(memory.id, status, options)
+    if (signal.aborted) return
+    await refreshAfterAssetWrite(signal)
+  }
+
   async function confirmPendingMemories(signal: AbortSignal, targetMemories: ContextMemoryRecord[] = pendingMemories, filtered = false) {
     if (signal.aborted || !targetMemories.length || confirmingMemories) return
     const targets = targetMemories.map(memory => ({
@@ -644,7 +687,8 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     }))
     const confirmed = await dialog.confirm({
       title: t(filtered ? 'contextPanel.confirmFilteredPendingMemoriesTitle' : 'contextPanel.confirmPendingMemoriesTitle', { count: targetMemories.length }),
-      message: t('contextPanel.confirmPendingMemoriesMessage'),
+      message: [t('contextPanel.confirmPendingMemoriesMessage'), ...targets.map(target => memoryReplacementMessage(target.options))]
+        .filter(Boolean).join('\n\n'),
       confirmLabel: t(filtered ? 'contextPanel.confirmFilteredPendingMemories' : 'contextPanel.confirmPendingMemories', { count: targetMemories.length }),
       cancelLabel: t('common.cancel'),
       tone: 'mint',
@@ -661,6 +705,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
       dialog.toast({
         title: t('contextPanel.pendingMemoriesConfirmed', { count: targetMemories.length }),
         tone: 'mint',
+        replaceKey: assetFeedbackKey,
       })
     } finally {
       if (!signal.aborted) setConfirmingMemories(false)
@@ -681,14 +726,13 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     if (signal.aborted || !confirmed) return
     setConfirmingMemories(true)
     try {
-      const results = await Promise.allSettled(targets.map(memory => deleteMemory(memory, signal)))
-      const failed = results.find(result => result.status === 'rejected')
+      await clearMemories(targets, signal)
       if (signal.aborted) return
-      if (failed?.status === 'rejected') throw failed.reason
       if (!await refreshAfterAssetWrite(signal)) return
       dialog.toast({
         title: t('contextPanel.pendingMemoriesRejected', { count: targetMemories.length }),
         tone: 'amber',
+        replaceKey: assetFeedbackKey,
       })
     } finally {
       if (!signal.aborted) setConfirmingMemories(false)
@@ -727,7 +771,8 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     const currentSettings = useSettingsStore.getState().settings
     const current = [...currentKeys.map(key => key ?? ''), currentSettings.googleSearchCx ?? '', currentSettings.customSearchEndpoint ?? '']
     if (current.some((value, index) => value !== keysBaseline.current[index] && value !== keysDraft[index].trim())) {
-      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
+      searchSaveFeedbackPending.current = true
+      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber', replaceKey: searchSaveFeedbackKey })
       return
     }
     const nextGoogleSearchCx = googleSearchCxDraft.trim()
@@ -738,23 +783,34 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
       setBingSearchApiKey(bingSearchKey.trim()),
       setCustomSearchApiKey(customSearchKey.trim()),
     ])
-    const settingsUpdates: Partial<Pick<Settings, 'googleSearchCx' | 'customSearchEndpoint'>> = {}
-    if ((settings.googleSearchCx ?? '') !== nextGoogleSearchCx) settingsUpdates.googleSearchCx = nextGoogleSearchCx
-    if ((settings.customSearchEndpoint ?? '') !== nextCustomSearchEndpoint) settingsUpdates.customSearchEndpoint = nextCustomSearchEndpoint
-    if (Object.keys(settingsUpdates).length) {
-      updateSettings(settingsUpdates)
-      }
-      await flushPersistedSettings()
+    const latest = useSettingsStore.getState().settings
+    if ([latest.googleSearchCx ?? '', latest.customSearchEndpoint ?? ''].some((value, index) =>
+      value !== current[index + 4] && value !== [nextGoogleSearchCx, nextCustomSearchEndpoint][index])) {
+      searchSaveFeedbackPending.current = true
+      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber', replaceKey: searchSaveFeedbackKey })
+      return
+    }
+    // A failed disk write can already have updated memory. Each explicit retry
+    // must enqueue the reviewed configuration, not await the old rejected save.
+    updateSettings({ googleSearchCx: nextGoogleSearchCx, customSearchEndpoint: nextCustomSearchEndpoint })
+    await flushPersistedSettings()
 
     keysBaseline.current = [tavilyKey.trim(), googleSearchKey.trim(), bingSearchKey.trim(), customSearchKey.trim(), nextGoogleSearchCx, nextCustomSearchEndpoint]
     discardSearchDraft()
     if (savedResetTimerRef.current) clearTimeout(savedResetTimerRef.current)
     setSaved(true)
+    if (searchSaveFeedbackPending.current) {
+      searchSaveFeedbackPending.current = false
+      dialog.toast({ title: t('settingsWorkspace.saved'), tone: 'mint', replaceKey: searchSaveFeedbackKey })
+    }
     savedResetTimerRef.current = setTimeout(() => {
       savedResetTimerRef.current = null
       setSaved(false)
     }, 1408)
-    } catch { dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger' }) }
+    } catch {
+      searchSaveFeedbackPending.current = true
+      dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: searchSaveFeedbackKey })
+    }
     finally { keysSaveLock.current = false; setKeysSaving(false) }
   }
 
@@ -828,11 +884,17 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     setCancellingImport(false)
     setImportCancelled(false)
     try {
-      const provider = await getPrimaryConfiguredProvider({ settings: reviewedSettings, providers: reviewedProviders, signal: controller.signal })
+      const loadProvider = (signal: AbortSignal) => getPrimaryConfiguredProvider({ settings: reviewedSettings, providers: reviewedProviders, signal })
+      const provider = kind === 'text' ? await loadProvider(controller.signal) : undefined
       if (controller.signal.aborted) return
+      const options = { signal: controller.signal, settings: reviewedSettings }
       const result = kind === 'file'
-        ? await importKnowledgeFile(provider ?? undefined, provider ? getPolicyPreferredProviderModel(provider, reviewedSettings) : undefined, { signal: controller.signal, settings: reviewedSettings })
-        : await importKnowledgePlainText(plainTitle, plainText, provider ?? undefined, { signal: controller.signal, settings: reviewedSettings })
+        ? await importKnowledgeFile(undefined, undefined, { ...options, resolveProvider: async signal => {
+          // The picker must open during the browser gesture; access credentials after selection.
+          const configured = await loadProvider(signal)
+          return { provider: configured ?? undefined, model: configured ? getPolicyPreferredProviderModel(configured, reviewedSettings) : undefined }
+        } })
+        : await importKnowledgePlainText(plainTitle, plainText, provider ?? undefined, options)
       if (controller.signal.aborted) return
       if (kind === 'file' && !result.ok && result.reason === 'picker_cancelled') return
       operation.phase = 'readback'
@@ -842,11 +904,11 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
       }
       if (result.ok) {
         if (!await refreshAfterAssetWrite(controller.signal)) return
-        dialog.toast({ title: t('contextPanel.knowledgeUpdated'), message: result.message, tone: 'mint' })
+        dialog.toast({ title: t('contextPanel.knowledgeUpdated'), message: result.message, tone: 'mint', replaceKey: assetFeedbackKey })
       } else {
         const feedback = { title: t('settings.importSkipped'), message: result.message, tone: 'amber' as const }
         if (result.reason === 'pdf_capacity_unavailable') dialog.notice(feedback)
-        else dialog.toast(feedback)
+        else dialog.toast({ ...feedback, replaceKey: assetFeedbackKey })
         await refresh()
       }
     } catch (error) {
@@ -1460,6 +1522,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
   const assetsBlocked = modelStateRecoveryBlocked || modelReadbackRequired
   const knowledgeImportControls = showKnowledge ? (
     <KnowledgeImportSection
+      collapsible={documents.length > 0 && focus !== 'import'}
       importing={importing}
       blocked={assetsBlocked}
       cancelling={cancellingImport}
@@ -1474,12 +1537,12 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
     />
   ) : null
 
-  const summary = catalogState === 'ready' && contextSummaryItems.length ? <SettingsSummaryStrip items={contextSummaryItems} /> : undefined
+  const summary = showContext && catalogState === 'ready' && contextSummaryItems.length ? <SettingsSummaryStrip items={contextSummaryItems} /> : undefined
   const toggles = (
       <View style={{ gap: isMinimal ? 0 : 8, marginTop: isMinimal ? 0 : 10 }}>
         {showMemory ? (
           <IsleToggle
-            icon={<AppIcon name="reasoning" color={colors.text} size={18} />}
+            icon={foreground => <AppIcon name="reasoning" color={foreground} size={18} />}
             title={t('settings.longMemory')}
             description={!settings.memoryEnabled ? t('settingsSubsystem.paused') : undefined}
             active={!!settings.memoryEnabled}
@@ -1488,7 +1551,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
         ) : null}
         {showKnowledge ? (
           <IsleToggle
-            icon={<AppIcon name="knowledge" color={colors.text} size={18} />}
+            icon={foreground => <AppIcon name="knowledge" color={foreground} size={18} />}
             title={t('settings.localKnowledge')}
             description={!settings.knowledgeEnabled ? t('settingsSubsystem.paused') : undefined}
             active={!!settings.knowledgeEnabled}
@@ -1497,7 +1560,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
         ) : null}
         {showContext ? (
           <IsleToggle
-            icon={<AppIcon name="globe" color={colors.text} size={18} />}
+            icon={foreground => <AppIcon name="globe" color={foreground} size={18} />}
             title={t('settings.webSearch')}
             active={!!settings.webSearchEnabled}
             onPress={() => updateSettings({ webSearchEnabled: !settings.webSearchEnabled })}
@@ -1505,7 +1568,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
         ) : null}
         {showContext ? (
           <IsleToggle
-            icon={<AppIcon name="reasoning" color={colors.text} size={18} />}
+            icon={foreground => <AppIcon name="reasoning" color={foreground} size={18} />}
             title={t('settings.modelContextCompression')}
             description={t('settings.modelContextCompressionHint')}
             active={!!settings.modelContextCompressionEnabled}
@@ -1514,13 +1577,6 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
         ) : null}
       </View>
   )
-  const Lead = canonicalThemeId === 'monet'
-    ? MonetContextSettingsLead
-    : canonicalThemeId === 'material'
-      ? MaterialContextSettingsLead
-      : canonicalThemeId === 'liquid-glass'
-        ? LiquidGlassContextSettingsLead
-        : MinimalContextSettingsLead
   return (
     <View style={{ paddingBottom: showKnowledge ? 12 : 0 }}>
       {activeContextSection !== 'tools' ? <>
@@ -1554,7 +1610,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
       {catalogState === 'ready' && importReadbackRequired && !importing
         ? <IsleButton label={t('common.retry')} onPress={() => void refresh()} /> : null}
       </> : null}
-      {!activeContextSection ? <Lead section={section} summary={summary} toggles={toggles} compact={compact} /> : null}
+      {!activeContextSection ? <ContextSettingsLead section={section} summary={summary} toggles={toggles} compact={compact} /> : null}
       {showContext && !activeContextSection && Platform.OS === 'web' ? (
         <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground, fontSize: 14, lineHeight: 20, marginTop: 10 }}>
           {t('contextPanel.webCompactStorageWarning')}
@@ -1792,8 +1848,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
           summary: t(normalizeSettingsToolDeclarationMode(settings.toolDeclarationMode) === 'auto' ? 'toolDeclarations.auto' : 'toolDeclarations.full'),
           icon: 'workflow', content: <SettingsSection id="tool-declarations"><ToolDeclarationSettings session={fieldSession} /></SettingsSection> },
       ]} /> : null}
-      {shouldPromoteKnowledgeImport ? knowledgeImportControls : null}
-      {!shouldPromoteKnowledgeImport ? knowledgeImportControls : null}
+      {knowledgeImportControls}
 
       {showMemory && catalogState === 'ready' ? <ContextList
         title={t('contextPanel.memoryCount', { count: memories.length })}
@@ -1840,11 +1895,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
           onSetShowAllMemories={setShowAllMemories}
           onConfirmPendingMemories={(targetMemories, filtered) => void mutateAssets(signal => confirmPendingMemories(signal, targetMemories, filtered))}
           onRejectPendingMemories={(targetMemories) => void mutateAssets(signal => rejectPendingMemories(signal, targetMemories))}
-          onToggleMemory={(memory) => mutateAssets(async signal => {
-            await updateMemoryStatus(memory, memory.status === 'active' ? 'disabled' : 'active', memories, signal)
-            if (signal.aborted) return
-            await refreshAfterAssetWrite(signal)
-          })}
+          onToggleMemory={(memory) => mutateAssets(signal => toggleMemory(memory, signal))}
           onDeleteMemory={(memory) => mutateAssets(async signal => {
             await deleteMemory(memory, signal)
             if (signal.aborted) return
@@ -1854,6 +1905,7 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
           renderItemRow={({ key, title, description, meta, deleteName, trailing, onToggle, onDelete }) => (
             <ItemRow
               key={key}
+              testID={`memory-item-${key}`}
               title={title}
               description={description}
               meta={meta}
@@ -1878,8 +1930,29 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
           await refreshAfterAssetWrite(signal)
         })}
       >
+        {documents.length ? <IsleField
+                  label={t('contextPanel.knowledgeFilter')}
+                  style={{ marginBottom: 10 }}
+                  inputProps={{
+                    testID: 'knowledge-search',
+                    value: knowledgeFilter,
+                    onChangeText: setKnowledgeFilter,
+                    autoCapitalize: 'none',
+                    autoCorrect: false,
+                    placeholder: t('contextPanel.knowledgeFilterPlaceholder'),
+                  }}
+                /> : null}
         {documents.length ? (
           <>
+                {knowledgeStatusCounts.failed || knowledgeStatusCounts.empty ? (
+                  <Text testID="knowledge-readiness-warning" style={{ color: knowledgeStatusCounts.failed ? colors.ui.tone.danger.foreground : colors.ui.tone.warning.foreground, fontSize: 14, lineHeight: 20, marginBottom: 10 }}>
+                    {knowledgeStatusCounts.failed && knowledgeStatusCounts.empty
+                      ? t('contextPanel.knowledgeReadinessWarning', { failed: knowledgeStatusCounts.failed, empty: knowledgeStatusCounts.empty })
+                      : knowledgeStatusCounts.failed
+                        ? t('contextPanel.knowledgeFailedWarning', { failed: knowledgeStatusCounts.failed })
+                        : t('contextPanel.knowledgeEmptyWarning', { empty: knowledgeStatusCounts.empty })}
+                  </Text>
+                ) : null}
             <ContextDisclosureRow
               title={t('contextPanel.knowledgeTools')}
               detail={hasKnowledgeFilters
@@ -1910,15 +1983,6 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
                     </IslePressable>
                   ))}
                 </View>
-                {knowledgeStatusCounts.failed || knowledgeStatusCounts.empty ? (
-                  <Text testID="knowledge-readiness-warning" style={{ color: knowledgeStatusCounts.failed ? colors.ui.tone.danger.foreground : colors.ui.tone.warning.foreground, fontSize: 14, lineHeight: 20, marginBottom: 10 }}>
-                    {knowledgeStatusCounts.failed && knowledgeStatusCounts.empty
-                      ? t('contextPanel.knowledgeReadinessWarning', { failed: knowledgeStatusCounts.failed, empty: knowledgeStatusCounts.empty })
-                      : knowledgeStatusCounts.failed
-                        ? t('contextPanel.knowledgeFailedWarning', { failed: knowledgeStatusCounts.failed })
-                        : t('contextPanel.knowledgeEmptyWarning', { empty: knowledgeStatusCounts.empty })}
-                  </Text>
-                ) : null}
                 {knowledgeRecoverySummary.recoverableDocuments || knowledgeRecoverySummary.failedJobs ? (
                   <View testID="knowledge-recovery-summary" style={{ marginBottom: 10, padding: 10, ...assetCardSurface(colors, knowledgeRecoverySummary.failedDocuments || knowledgeRecoverySummary.failedJobs ? colors.ui.tone.danger.border : colors.ui.tone.warning.border) }}>
                     <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{t('contextPanel.knowledgeRecoveryTitle')}</Text>
@@ -1952,17 +2016,6 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
                     </View>
                   </View>
                 ) : null}
-                <IsleField
-                  label={t('contextPanel.knowledgeFilter')}
-                  style={{ marginBottom: 10 }}
-                  inputProps={{
-                    value: knowledgeFilter,
-                    onChangeText: setKnowledgeFilter,
-                    autoCapitalize: 'none',
-                    autoCorrect: false,
-                    placeholder: t('contextPanel.knowledgeFilterPlaceholder'),
-                  }}
-                />
                 <View testID="knowledge-sort-mode" style={{ marginBottom: 10 }}>
                   <Text style={{ color: colors.textTertiary, fontSize: 14, fontWeight: '700', marginBottom: 6 }}>{t('contextPanel.knowledgeSort')}</Text>
                   <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
@@ -2014,7 +2067,10 @@ export function ContextPanel({ providers, section = 'all', focus }: ContextPanel
         {visibleDocuments.map((document) => (
           <ItemRow
             key={document.id}
+            testID={`knowledge-item-${document.id}`}
+            onOpen={onOpenKnowledge ? () => onOpenKnowledge(document.id) : undefined}
             title={document.title}
+            statusLabel={t(document.status === 'ready' ? document.chunkCount > 0 ? 'contextPanel.knowledgeStatusReady' : 'contextPanel.knowledgeStatusEmpty' : document.status === 'extracting' ? 'contextPanel.knowledgeStatusIndexing' : 'contextPanel.knowledgeStatusFailed')}
             description={t('contextPanel.chunkDescription', { count: document.chunkCount, kb: Math.round(document.size / 1024) })}
             meta={formatKnowledgeMeta(document, t)}
             deleteName={document.title}
@@ -2128,125 +2184,6 @@ function ContextDisclosureRow({ title, detail, icon, open, onPress }: { title: s
   )
 }
 
-function ContextList({ title, empty, emptyDetail, emptyVisible = false, children, onClear }: { title: string; empty: string; emptyDetail?: string; emptyVisible?: boolean; children: React.ReactNode; onClear: () => Promise<void> }) {
-  const { colors, canonicalThemeId } = useAppTheme()
-  const dialog = useIsleDialog()
-  const lifetime = useSettingsLifetime()
-  const { t } = useTranslation()
-  const isMinimal = canonicalThemeId === 'minimal'
-  const isMaterial = canonicalThemeId === 'material'
-  const isLiquidGlass = canonicalThemeId === 'liquid-glass'
-  const subtleBorderWidth = isMinimal ? StyleSheet.hairlineWidth : 1
-  const borderColor = isLiquidGlass ? colors.ui.actionBar.itemBorder : canonicalThemeId === 'monet' ? colors.material.stroke : colors.ui.semantic.chrome.border
-  const emptySurface = isLiquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted
-  const confirmationLock = useRef(false)
-  const [confirming, setConfirming] = useState(false)
-  async function confirmClear() {
-    const signal = lifetime.current?.signal
-    if (!signal || signal.aborted || confirmationLock.current) return
-    confirmationLock.current = true
-    setConfirming(true)
-    try {
-      const confirmed = await dialog.confirm({
-        title: t('contextPanel.clearTitle', { title }),
-        message: t('contextPanel.clearConfirm'),
-        tone: 'danger',
-        confirmLabel: t('contextPanel.clear'),
-        cancelLabel: t('common.cancel'),
-        signal,
-      })
-      if (!signal.aborted && confirmed) await onClear()
-    } catch {
-      if (!signal.aborted) dialog.toast({ title: t('settingsSubsystem.operationFailed'), tone: 'amber' })
-    } finally {
-      confirmationLock.current = false
-      if (!signal.aborted) setConfirming(false)
-    }
-  }
-  if (isMinimal) {
-    return (
-      <View style={{ marginTop: 16 }}>
-        <View style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.semantic.chrome.border }}>
-          <Text style={{ flex: 1, minWidth: 0, color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{title}</Text>
-          <IslePressable onPress={() => void confirmClear()} disabled={emptyVisible || confirming} accessibilityState={{ busy: confirming }} accessibilityLabel={t('contextPanel.clearTitle', { title })} style={{ minWidth: 44, minHeight: 44, alignItems: 'flex-end', justifyContent: 'center', opacity: emptyVisible ? 0.45 : 1 }}>
-            <Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{t('contextPanel.clear')}</Text>
-          </IslePressable>
-        </View>
-        {emptyVisible ? (
-          <View style={{ minHeight: emptyDetail ? 58 : 44, paddingVertical: 9, justifyContent: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.semantic.chrome.border }}>
-            <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{empty}</Text>
-            {emptyDetail ? <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 2, fontWeight: '500' }}>{emptyDetail}</Text> : null}
-          </View>
-        ) : children}
-      </View>
-    )
-  }
-  if (isMaterial) {
-    return (
-      <View style={{ marginTop: 16, gap: 8 }}>
-        <View style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
-          <Text style={{ flex: 1, minWidth: 0, color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{title}</Text>
-          <IslePressable onPress={() => void confirmClear()} disabled={emptyVisible || confirming} accessibilityState={{ busy: confirming }} accessibilityLabel={t('contextPanel.clearTitle', { title })} style={{ minWidth: 44, minHeight: 44, alignItems: 'flex-end', justifyContent: 'center', opacity: emptyVisible ? 0.45 : 1 }}>
-            <Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{t('contextPanel.clear')}</Text>
-          </IslePressable>
-        </View>
-        {emptyVisible ? (
-          <View style={{ minHeight: emptyDetail ? 58 : 44, paddingHorizontal: 10, paddingVertical: 8, justifyContent: 'center', backgroundColor: colors.ui.semantic.surface.muted, borderLeftWidth: 3, borderLeftColor: colors.ui.section.divider }}>
-            <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{empty}</Text>
-            {emptyDetail ? <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 2, fontWeight: '500' }}>{emptyDetail}</Text> : null}
-          </View>
-        ) : children}
-      </View>
-    )
-  }
-  if (isLiquidGlass) {
-    return (
-      <View style={{ marginTop: 12, gap: 8 }}>
-        <View style={{ minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 2 }}>
-          <Text style={{ flex: 1, minWidth: 0, color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{title}</Text>
-          <IslePressable onPress={() => void confirmClear()} disabled={emptyVisible || confirming} accessibilityState={{ busy: confirming }} accessibilityLabel={t('contextPanel.clearTitle', { title })} style={{ width: 44, height: 44, borderRadius: colors.ui.radius.controlLarge, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.tone.danger.background, borderWidth: 1, borderColor: colors.ui.tone.danger.border, opacity: emptyVisible ? 0.45 : 1 }}>
-            <AppIcon name="delete" color={colors.ui.tone.danger.foreground} size={15} />
-          </IslePressable>
-        </View>
-        {emptyVisible ? (
-          <View style={{ minHeight: emptyDetail ? 64 : 48, borderRadius: colors.ui.radius.panel, paddingHorizontal: 12, paddingVertical: 10, justifyContent: 'center', backgroundColor: emptySurface, borderWidth: 1, borderColor, ...glassShadowStyle(colors) }}>
-            <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{empty}</Text>
-            {emptyDetail ? <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 2, fontWeight: '600', includeFontPadding: false }}>{emptyDetail}</Text> : null}
-          </View>
-        ) : children}
-      </View>
-    )
-  }
-  return (
-    <View style={{ marginTop: 10, gap: 7 }}>
-      <View style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 2 }}>
-        <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>
-          <Text style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false, textAlignVertical: 'center' }}>{title}</Text>
-        </View>
-        <IslePressable
-          onPress={() => void confirmClear()}
-          disabled={emptyVisible || confirming}
-          accessibilityState={{ busy: confirming }}
-          accessibilityLabel={t('contextPanel.clearTitle', { title })}
-          style={{ width: 44, height: 44, borderRadius: Math.min(colors.ui.radius.controlLarge, 8), alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.tone.danger.background, borderWidth: 1, borderColor: colors.ui.tone.danger.border, opacity: emptyVisible ? 0.45 : 1 }}
-        >
-          <AppIcon name="delete" color={colors.ui.tone.danger.foreground} size={15} />
-        </IslePressable>
-      </View>
-      {emptyVisible ? (
-        <View style={{ minHeight: emptyDetail ? 58 : 44, borderRadius: Math.min(colors.ui.radius.card, 8), paddingHorizontal: 9, paddingVertical: 8, justifyContent: 'center', backgroundColor: emptySurface, borderWidth: subtleBorderWidth, borderColor }}>
-          <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{empty}</Text>
-          {emptyDetail ? (
-            <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 2, fontWeight: '700', includeFontPadding: false }}>
-              {emptyDetail}
-            </Text>
-          ) : null}
-        </View>
-      ) : children}
-    </View>
-  )
-}
-
 function LocalModelRow({ view, busy, blocked, progress, onDownload, onDetails, onEnable, onDelete }: {
   view: LocalEmbeddingModelView
   busy: boolean
@@ -2259,7 +2196,7 @@ function LocalModelRow({ view, busy, blocked, progress, onDownload, onDetails, o
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const stackedStatus = width / fontScale < 600
   const canEnable = view.source !== 'none'
   const downloadable = isDownloadableLocalModel(view)
@@ -2360,7 +2297,7 @@ function LocalCapabilityRow({ view, settings, onDetails }: {
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const stackedStatus = width / fontScale < 600
   const capability = view.model.capability ?? 'embedding'
   const active = localCapabilityEnabled(capability, settings)
@@ -2404,114 +2341,9 @@ function LocalCapabilityRow({ view, settings, onDetails }: {
   )
 }
 
-interface ItemRowProps {
-  title: string
-  description: string
-  meta?: string
-  deleteName?: string
-  trailing?: string
-  onToggle?: () => Promise<void>
-  onDelete: () => Promise<void>
-}
-
-function ItemRow({ title, description, meta, deleteName, trailing, onToggle, onDelete }: ItemRowProps) {
-  const { colors, canonicalThemeId } = useAppTheme()
-  const { t } = useTranslation()
-  const dialog = useIsleDialog()
-  const lifetime = useSettingsLifetime()
-  const deletionLock = useRef(false)
-  const [deleting, setDeleting] = useState(false)
-
-  async function confirmDelete() {
-    const signal = lifetime.current?.signal
-    if (!signal || signal.aborted || deletionLock.current) return
-    deletionLock.current = true
-    setDeleting(true)
-    try {
-      const confirmed = await dialog.confirm({
-        title: t('contextPanel.deleteItemTitle'),
-        message: t('contextPanel.deleteItemConfirm', { title: deleteName || title }),
-        tone: 'danger',
-        confirmLabel: t('common.delete'),
-        cancelLabel: t('common.cancel'),
-        signal,
-      })
-      if (!signal.aborted && confirmed) await onDelete()
-    } catch {
-      if (!signal.aborted) dialog.toast({ title: t('settingsSubsystem.operationFailed'), tone: 'amber' })
-    } finally {
-      deletionLock.current = false
-      if (!signal.aborted) setDeleting(false)
-    }
-  }
-
-  if (canonicalThemeId === 'minimal') {
-    return (
-      <View style={{ paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.semantic.chrome.border }}>
-        <Text style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{title}</Text>
-        <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 3 }}>{description}</Text>
-        {meta ? <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 4 }}>{meta}</Text> : null}
-        <View style={{ flexDirection: 'row', gap: 12, marginTop: 8, flexWrap: 'wrap' }}>
-          {trailing && onToggle ? <IslePressable accessibilityLabel={trailing} onPress={() => void onToggle()} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '800' }}>{trailing}</Text></IslePressable> : null}
-          <IslePressable accessibilityLabel={t('common.delete')} onPress={() => void confirmDelete()} disabled={deleting} accessibilityState={{ busy: deleting }} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, fontWeight: '800' }}>{t('common.delete')}</Text></IslePressable>
-        </View>
-      </View>
-    )
-  }
-  if (canonicalThemeId === 'material') {
-    return (
-      <View style={{ paddingHorizontal: 9, paddingVertical: 9, marginBottom: 6, backgroundColor: colors.ui.semantic.surface.muted, borderLeftWidth: 3, borderLeftColor: colors.ui.section.divider }}>
-        <Text style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{`- ${title}`}</Text>
-        <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 3 }}>{description}</Text>
-        {meta ? <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 4 }}>{`  ${meta}`}</Text> : null}
-        <View style={{ flexDirection: 'row', gap: 12, marginTop: 7, flexWrap: 'wrap' }}>
-          {trailing && onToggle ? <IslePressable accessibilityLabel={trailing} onPress={() => void onToggle()} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '800' }}>{`toggle(${trailing})`}</Text></IslePressable> : null}
-          <IslePressable accessibilityLabel={t('common.delete')} onPress={() => void confirmDelete()} disabled={deleting} accessibilityState={{ busy: deleting }} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, fontWeight: '800' }}>delete()</Text></IslePressable>
-        </View>
-      </View>
-    )
-  }
-  if (canonicalThemeId === 'liquid-glass') {
-    return (
-      <View style={{ padding: 12, marginBottom: 9, borderRadius: colors.ui.radius.panel, backgroundColor: colors.ui.actionBar.itemBackground, borderWidth: 1, borderColor: colors.ui.actionBar.itemBorder, ...glassShadowStyle(colors) }}>
-        <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{title}</Text>
-        <Text numberOfLines={3} style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 4 }}>{description}</Text>
-        {meta ? <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 6 }}>{meta}</Text> : null}
-        <View style={{ flexDirection: 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-          {trailing && onToggle ? (
-            <IslePressable accessibilityLabel={trailing} onPress={() => void onToggle()} style={{ ...itemRowActionStyle, backgroundColor: colors.ui.actionBar.itemBackground, borderWidth: 1, borderColor: colors.ui.actionBar.itemBorder, borderRadius: colors.ui.radius.controlMiddle }}>
-              <Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '800' }}>{trailing}</Text>
-            </IslePressable>
-          ) : null}
-          <IslePressable accessibilityLabel={t('common.delete')} onPress={() => void confirmDelete()} disabled={deleting} accessibilityState={{ busy: deleting }} style={{ ...itemRowActionStyle, backgroundColor: colors.ui.tone.danger.background, borderWidth: 1, borderColor: colors.ui.tone.danger.border, borderRadius: colors.ui.radius.controlMiddle }}>
-            <Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, fontWeight: '800' }}>{t('common.delete')}</Text>
-          </IslePressable>
-        </View>
-      </View>
-    )
-  }
-  return (
-    <View style={{ padding: 10, marginBottom: 8, ...assetCardSurface(colors) }}>
-      <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{title}</Text>
-      <Text numberOfLines={3} style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 4 }}>{description}</Text>
-      {meta ? <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 6 }}>{meta}</Text> : null}
-      <View style={{ flexDirection: 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-        {trailing && onToggle ? (
-          <IslePressable accessibilityLabel={trailing} onPress={() => void onToggle()} style={{ ...itemRowActionStyle, ...rowActionSurface(colors) }}>
-            <Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '800' }}>{trailing}</Text>
-          </IslePressable>
-        ) : null}
-        <IslePressable accessibilityLabel={t('common.delete')} onPress={() => void confirmDelete()} disabled={deleting} accessibilityState={{ busy: deleting }} style={{ ...itemRowActionStyle, ...rowActionSurface(colors) }}>
-          <Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, fontWeight: '800' }}>{t('common.delete')}</Text>
-        </IslePressable>
-      </View>
-    </View>
-  )
-}
-
 function DebugStat({ label, value }: { label: string; value: string }) {
   const { colors, canonicalThemeId } = useAppTheme()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const statMinWidth = width < 390 ? 64 : 74
   if (canonicalThemeId === 'minimal') {
     return (

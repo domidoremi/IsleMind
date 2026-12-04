@@ -1,118 +1,370 @@
+import { isSavedDocumentIdentity } from '@/core'
+import { CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT, isSavedDocumentAttachmentId } from '../domain/conversationTextAttachments'
+
 export const CONVERSATION_COMPOSER_DRAFT_SCHEMA = 'islemind.composer-drafts.v1' as const
-export const CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH = 12_000
+export const CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH = 50_000
 export const CONVERSATION_COMPOSER_DRAFT_MAX_KEY_LENGTH = 128
 export const CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS = 24
 export const CONVERSATION_COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1_000
+export const CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX = 'composer-'
+const MAX_DEFERRED_DRAFTS = 24
 
 export interface ConversationComposerDraftRecord {
   key: string
   content: string
   updatedAt: number
+  documents?: ConversationComposerDraftDocument[]
+  submissionId?: string
+  /** Local deletion generation of a parked draft, retained when it becomes primary. */
+  recoveryGeneration?: string
+}
+
+/** A selection of an existing local document, not its body or send-time snapshot. */
+export interface ConversationComposerDraftDocument {
+  id: string
+  documentId: string
+  name: string
+}
+
+export type ConversationComposerDraftBase = Pick<ConversationComposerDraftRecord, 'content' | 'documents' | 'submissionId'> | null
+
+/** A restored editor shares this guard across its queued writes. Storage advances it only after a commit. */
+export class ConversationComposerDraftWriteGuard {
+  constructor(public base: ConversationComposerDraftBase) {}
+}
+
+export type ConversationComposerDraftExpectedBase = ConversationComposerDraftBase | ConversationComposerDraftWriteGuard
+
+export function matchesConversationComposerDraftBase(
+  current: ConversationComposerDraftRecord | undefined | null,
+  expected: ConversationComposerDraftBase,
+): boolean {
+  if (!current || !expected) return !current && expected === null
+  return current.content === expected.content && current.submissionId === expected.submissionId
+    && JSON.stringify(current.documents ?? []) === JSON.stringify(expected.documents ?? [])
+}
+
+export class ConversationComposerDraftConflictError extends Error {
+  constructor() { super('draft_base_changed') }
 }
 
 export interface ConversationComposerDraftEnvelope {
   schema: typeof CONVERSATION_COMPOSER_DRAFT_SCHEMA
   drafts: readonly ConversationComposerDraftRecord[]
+  deferredDrafts?: readonly ConversationComposerDraftRecord[]
 }
 
 export interface ConversationComposerDraftStoragePort {
   read(): Promise<unknown | null>
   write(envelope: ConversationComposerDraftEnvelope): Promise<void>
   remove(): Promise<void>
+  runExclusive?<Result>(work: () => Promise<Result>): Promise<Result>
 }
 
 export interface ConversationComposerDraftPersistence {
+  readonly tracksRecoveryGeneration?: boolean
+  append?(key: string, addition: string, ignoredSubmissionIds?: ReadonlySet<string>): Promise<void>
   load(key: string): Promise<ConversationComposerDraftRecord | null>
-  save(key: string, content: string, updatedAt?: number): Promise<void>
-  remove(key: string): Promise<void>
+  save(
+    key: string,
+    content: string,
+    updatedAt?: number,
+    documents?: readonly ConversationComposerDraftDocument[],
+    submissionId?: string,
+    ignoredSubmissionIds?: ReadonlySet<string>,
+    expectedBase?: ConversationComposerDraftExpectedBase,
+    /** Record the exact commit for a later retry, without requiring a match for this save. */
+    committedBase?: ConversationComposerDraftWriteGuard,
+  ): Promise<void>
+  remove(key: string, expectedSubmissionId?: string): Promise<void>
+  defer?(key: string, submissionId: string, content: string, documents: readonly ConversationComposerDraftDocument[]): Promise<void>
+  loadDeferred?(key: string): Promise<ConversationComposerDraftRecord | null>
+  promoteDeferred?(key: string, submissionId: string, ignoredSubmissionIds?: ReadonlySet<string>, adoptionId?: string): Promise<ConversationComposerDraftRecord | null>
+  removeDeferred?(key: string, expectedSubmissionId?: string): Promise<void>
   clear(): Promise<void>
+}
+
+type DeferredDraft = ConversationComposerDraftRecord & { submissionId: string }
+type DraftRecords = { drafts: ReadonlyMap<string, ConversationComposerDraftRecord>; deferredDrafts: readonly DeferredDraft[] }
+
+function draftMergeBase(
+  record: ConversationComposerDraftRecord | undefined,
+  ignoredSubmissionIds: ReadonlySet<string> | undefined,
+): ConversationComposerDraftRecord | undefined {
+  return record?.submissionId !== undefined && ignoredSubmissionIds?.has(record.submissionId) ? undefined : record
 }
 
 export function createConversationComposerDraftPersistence(dependencies: {
   storage: ConversationComposerDraftStoragePort
   now?: () => number
+  hasAcceptedSubmission?: (draftKey: string, submissionId: string) => Promise<boolean>
+  readRecoveryGeneration?: (draftKey: string) => Promise<string | null>
 }): ConversationComposerDraftPersistence {
   const now = dependencies.now ?? Date.now
-  let records: Map<string, ConversationComposerDraftRecord> | undefined
-  let loading: Promise<void> | undefined
+  const readRecoveryGeneration = dependencies.readRecoveryGeneration
+  let records: DraftRecords | undefined
+  let loading: Promise<DraftRecords> | undefined
   let mutationTail: Promise<void> = Promise.resolve()
 
-  async function ensureLoaded(): Promise<void> {
-    if (records) return
-    loading ??= (async () => {
-      const raw = await dependencies.storage.read()
-      records = new Map(
-        normalizeConversationComposerDraftEnvelope(raw, now())
-          .map((record) => [record.key, record] as const),
-      )
-    })().finally(() => {
-      loading = undefined
-    })
-    await loading
+  async function readRecords(): Promise<DraftRecords> {
+    const raw = await dependencies.storage.read()
+    const { drafts, deferredDrafts } = normalizeDraftEnvelope(raw, now())
+    return { drafts: new Map(drafts.map(record => [record.key, record])), deferredDrafts }
+  }
+
+  async function currentRecords(): Promise<DraftRecords> {
+    // Another tab can commit while this runtime is idle. Read under the shared lock before mutating.
+    if (dependencies.storage.runExclusive) return readRecords()
+    if (records) return records
+    loading ??= readRecords().then(snapshot => { records = snapshot; return snapshot }).finally(() => { loading = undefined })
+    return loading
   }
 
   function enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = mutationTail.then(operation, operation)
+    const run = () => dependencies.storage.runExclusive?.(operation) ?? operation()
+    const result = mutationTail.then(run, run)
     mutationTail = result.then(() => undefined, () => undefined)
     return result
   }
 
-  async function persist(): Promise<void> {
-    const current = records ?? new Map<string, ConversationComposerDraftRecord>()
-    if (!current.size) {
-      await dependencies.storage.remove()
-      return
-    }
-    const drafts = [...current.values()]
+  function activeDeferred(records: DraftRecords): readonly DeferredDraft[] {
+    const cutoff = now() - CONVERSATION_COMPOSER_DRAFT_TTL_MS
+    return records.deferredDrafts.filter(record => record.updatedAt >= cutoff)
+  }
+
+  async function persist(next: DraftRecords, editedKey?: string): Promise<void> {
+    const drafts = [...next.drafts.values()]
       .sort((left, right) => right.updatedAt - left.updatedAt || left.key.localeCompare(right.key))
       .slice(0, CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS)
-    await dependencies.storage.write({
-      schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA,
-      drafts,
-    })
+    const edited = editedKey === undefined ? undefined : next.drafts.get(editedKey)
+    // Reserve a slot for the acknowledged edit, even when timestamps tie.
+    if (edited && !drafts.includes(edited)) drafts[drafts.length - 1] = edited
+    const deferredDrafts = activeDeferred(next)
+    if (drafts.length || deferredDrafts.length) await dependencies.storage.write({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts,
+      ...(deferredDrafts.length ? { deferredDrafts } : {}) })
+    else await dependencies.storage.remove()
+    if (!dependencies.storage.runExclusive) records = { drafts: new Map(drafts.map(record => [record.key, record])), deferredDrafts }
+  }
+
+  async function wasAccepted(record: ConversationComposerDraftRecord | undefined): Promise<boolean> {
+    if (!record?.submissionId || !dependencies.hasAcceptedSubmission) return false
+    return dependencies.hasAcceptedSubmission(record.key, record.submissionId)
+  }
+
+  async function isRetiredRecovery(record: ConversationComposerDraftRecord | undefined): Promise<boolean> {
+    return record?.recoveryGeneration !== undefined && readRecoveryGeneration !== undefined
+      && await readRecoveryGeneration(record.key) !== record.recoveryGeneration
+  }
+
+  async function mergeBase(record: ConversationComposerDraftRecord | undefined, ignoredIds?: ReadonlySet<string>) {
+    const candidate = draftMergeBase(record, ignoredIds)
+    return await wasAccepted(candidate) || await isRetiredRecovery(candidate) ? undefined : candidate
   }
 
   return Object.freeze({
+    ...(readRecoveryGeneration ? { tracksRecoveryGeneration: true } : {}),
+    append(key: string, addition: string, ignoredSubmissionIds?: ReadonlySet<string>): Promise<void> {
+      return enqueue(async () => {
+        const normalizedKey = normalizeConversationComposerDraftKey(key)
+        if (!normalizedKey) throw new TypeError('invalid_draft_key')
+        const current = await currentRecords()
+        const drafts = new Map(current.drafts)
+        const previous = await mergeBase(drafts.get(normalizedKey), ignoredSubmissionIds)
+        drafts.set(normalizedKey, { key: normalizedKey, content: appendConversationDraftText(previous?.content ?? '', addition), updatedAt: now(),
+          ...(previous?.documents ? { documents: previous.documents } : {}) })
+        await persist({ ...current, drafts }, normalizedKey)
+      })
+    },
     async load(key: string): Promise<ConversationComposerDraftRecord | null> {
       const normalizedKey = normalizeConversationComposerDraftKey(key)
       if (!normalizedKey) return null
-      await ensureLoaded()
-      const record = records?.get(normalizedKey)
-      return record ? { ...record } : null
+      // A cold source append may still be committing when its composer mounts.
+      // Hydrate only after earlier mutations have committed or rolled back.
+      for (;;) {
+        const pending = mutationTail
+        await pending
+        const record = (await currentRecords()).drafts.get(normalizedKey)
+        let retired: boolean
+        let accepted: boolean
+        try {
+          accepted = await wasAccepted(record)
+          retired = !accepted && await isRetiredRecovery(record)
+        } catch (error) {
+          if (pending !== mutationTail) continue
+          // Do not restore an uncertain submission as ready to send again.
+          throw error
+        }
+        if (pending !== mutationTail) continue
+        if (retired) return null
+        if (record?.submissionId && accepted) {
+          const submissionId = record.submissionId
+          const cleanup = enqueue(async () => {
+            const current = await currentRecords()
+            const drafts = new Map(current.drafts)
+            if (drafts.get(normalizedKey)?.submissionId !== submissionId) return false
+            drafts.delete(normalizedKey)
+            await persist({ ...current, drafts })
+            return true
+          }).catch(() => true) // A cleanup failure does not make the confirmed submission a draft again.
+          const cleanupTail = mutationTail
+          // Another tab can replace the draft while the message lookup is in flight.
+          if (!(await cleanup) || cleanupTail !== mutationTail) continue
+          return null
+        }
+        return record ? copyDraft(record) : null
+      }
     },
 
-    save(key: string, content: string, updatedAt = now()): Promise<void> {
+    save(
+      key: string,
+      content: string,
+      updatedAt = now(),
+      documents?: readonly ConversationComposerDraftDocument[],
+      submissionId?: string,
+      ignoredSubmissionIds?: ReadonlySet<string>,
+      expectedBase?: ConversationComposerDraftExpectedBase,
+      committedBase?: ConversationComposerDraftWriteGuard,
+    ): Promise<void> {
+      const selections = documents === undefined ? undefined : normalizeConversationComposerDraftDocuments(documents)
+      if (documents !== undefined && selections?.length !== documents.length) return Promise.reject(new TypeError('invalid_draft_documents'))
       return enqueue(async () => {
         const normalizedKey = normalizeConversationComposerDraftKey(key)
         if (!normalizedKey) return
-        await ensureLoaded()
-        const nextRecords = records ?? new Map<string, ConversationComposerDraftRecord>()
+        // A rejected draft must never masquerade as a successful, shortened save.
+        if (content.length > CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH) throw new TypeError('draft_content_too_large')
+        const current = await currentRecords()
+        const drafts = new Map(current.drafts)
         const normalizedContent = normalizeConversationComposerDraftContent(content)
-        if (!normalizedContent.trim()) {
-          nextRecords.delete(normalizedKey)
+        const previous = drafts.get(normalizedKey)
+        const guardedWrite = expectedBase instanceof ConversationComposerDraftWriteGuard
+        const requiredBase = guardedWrite ? expectedBase.base : expectedBase
+        const base = requiredBase !== undefined || (selections === undefined && previous?.documents)
+          ? await mergeBase(previous, ignoredSubmissionIds) : undefined
+        if (requiredBase !== undefined && !matchesConversationComposerDraftBase(base, requiredBase)) {
+          throw new ConversationComposerDraftConflictError()
+        }
+        const nextDocuments = selections ?? base?.documents ?? []
+        if (!normalizedContent.trim() && !nextDocuments.length) {
+          drafts.delete(normalizedKey)
         } else {
-          nextRecords.set(normalizedKey, {
+          drafts.set(normalizedKey, {
             key: normalizedKey,
             content: normalizedContent,
             updatedAt: normalizeConversationComposerDraftTimestamp(updatedAt, now()),
+            ...(nextDocuments.length ? { documents: nextDocuments } : {}),
+            ...(submissionId ? { submissionId } : {}),
           })
         }
-        records = new Map(
-          [...nextRecords.entries()]
-            .sort((left, right) => right[1].updatedAt - left[1].updatedAt || left[0].localeCompare(right[0]))
-            .slice(0, CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS),
-        )
-        await persist()
+        await persist({ ...current, drafts }, normalizedKey)
+        if (guardedWrite) expectedBase.base = drafts.get(normalizedKey) ?? null
+        if (committedBase) committedBase.base = drafts.get(normalizedKey) ?? null
       })
     },
 
-    remove(key: string): Promise<void> {
+    remove(key: string, expectedSubmissionId?: string): Promise<void> {
       return enqueue(async () => {
         const normalizedKey = normalizeConversationComposerDraftKey(key)
         if (!normalizedKey) return
-        await ensureLoaded()
-        records?.delete(normalizedKey)
-        await persist()
+        const current = await currentRecords()
+        if (expectedSubmissionId !== undefined && current.drafts.get(normalizedKey)?.submissionId !== expectedSubmissionId) return
+        const drafts = new Map(current.drafts)
+        drafts.delete(normalizedKey)
+        await persist({ ...current, drafts })
+      })
+    },
+
+    defer(key: string, submissionId: string, content: string, documents: readonly ConversationComposerDraftDocument[]): Promise<void> {
+      const normalizedKey = normalizeConversationComposerDraftKey(key)
+      if (!normalizedKey || !normalizeSubmissionId(submissionId)) return Promise.reject(new TypeError('invalid_deferred_draft_identity'))
+      if (content.length > CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH) return Promise.reject(new TypeError('draft_content_too_large'))
+      const selections = normalizeConversationComposerDraftDocuments(documents)
+      if (selections.length !== documents.length) return Promise.reject(new TypeError('invalid_draft_documents'))
+      if (!content.trim() && !selections.length) return Promise.reject(new TypeError('empty_deferred_draft'))
+      // Capture ownership before waiting behind other draft writes. A later
+      // backup may restore this ID, but cannot adopt the old queued operation.
+      const admission = readRecoveryGeneration?.(normalizedKey)
+      void admission?.catch(() => undefined)
+      return enqueue(async () => {
+        const current = await currentRecords()
+        const generation = admission ? await admission : '0'
+        if (generation === null || (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey))) {
+          throw new Error('draft_owner_changed')
+        }
+        const active = activeDeferred(current)
+        const deferredDrafts = active.filter(record => record.key !== normalizedKey || (record.recoveryGeneration ?? '0') === generation)
+        const alreadyParked = deferredDrafts.some(record => record.key === normalizedKey && record.submissionId === submissionId)
+        const matchesPrimary = current.drafts.get(normalizedKey)?.submissionId === submissionId
+        if (alreadyParked && !matchesPrimary && active.length === deferredDrafts.length) return
+        if (!alreadyParked && deferredDrafts.length >= MAX_DEFERRED_DRAFTS) throw new Error('deferred_draft_limit_reached')
+        const drafts = new Map(current.drafts)
+        if (matchesPrimary) drafts.delete(normalizedKey)
+        await persist({ drafts, deferredDrafts: alreadyParked ? deferredDrafts : [...deferredDrafts, {
+          key: normalizedKey, submissionId, content, updatedAt: now(), ...(selections.length ? { documents: selections } : {}),
+          ...(readRecoveryGeneration ? { recoveryGeneration: generation } : {}),
+        }] })
+        if (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey)) throw new Error('draft_owner_changed')
+      })
+    },
+
+    loadDeferred(key: string): Promise<ConversationComposerDraftRecord | null> {
+      return enqueue(async () => {
+        const normalizedKey = normalizeConversationComposerDraftKey(key)
+        if (!normalizedKey) return null
+        const current = await currentRecords()
+        const active = activeDeferred(current)
+        if (!active.some(record => record.key === normalizedKey)) return null
+        const generation = readRecoveryGeneration ? await readRecoveryGeneration(normalizedKey) : '0'
+        if (generation === null) return null
+        const deferredDrafts = [...active]
+        let record: DeferredDraft | undefined
+        for (;;) {
+          const index = deferredDrafts.findIndex(item => item.key === normalizedKey && (item.recoveryGeneration ?? '0') === generation)
+          record = deferredDrafts[index]
+          if (!record || !await wasAccepted(record)) break
+          deferredDrafts.splice(index, 1)
+        }
+        if (deferredDrafts.length < active.length) await persist({ ...current, deferredDrafts })
+        if (record && readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey)) return null
+        return record ? copyDraft(record) : null
+      })
+    },
+
+    promoteDeferred(key: string, submissionId: string, ignoredSubmissionIds?: ReadonlySet<string>, adoptionId = submissionId): Promise<ConversationComposerDraftRecord | null> {
+      return enqueue(async () => {
+        const normalizedKey = normalizeConversationComposerDraftKey(key)
+        if (!normalizedKey || !normalizeSubmissionId(submissionId) || !normalizeSubmissionId(adoptionId)) return null
+        const current = await currentRecords()
+        const deferredDrafts = [...activeDeferred(current)]
+        if (!deferredDrafts.some(record => record.key === normalizedKey)) return null
+        const generation = readRecoveryGeneration ? await readRecoveryGeneration(normalizedKey) : '0'
+        if (generation === null) return null
+        const index = deferredDrafts.findIndex(record => record.key === normalizedKey && (record.recoveryGeneration ?? '0') === generation)
+        const parked = deferredDrafts[index]
+        if (!parked || parked.submissionId !== submissionId) return null
+        deferredDrafts.splice(index, 1)
+        // A local queue acknowledgement can retire the primary, but does not confirm the parked turn was written.
+        if (await wasAccepted(parked)) {
+          await persist({ ...current, deferredDrafts })
+          return null
+        }
+        if (await mergeBase(current.drafts.get(normalizedKey), ignoredSubmissionIds)) return null
+        if (readRecoveryGeneration && generation !== await readRecoveryGeneration(normalizedKey)) return null
+        const adopted = { ...parked, submissionId: adoptionId, ...(readRecoveryGeneration ? { recoveryGeneration: generation } : {}) }
+        const drafts = new Map(current.drafts).set(normalizedKey, adopted)
+        await persist({ drafts, deferredDrafts }, normalizedKey)
+        if (await isRetiredRecovery(adopted)) return null
+        return copyDraft(adopted)
+      })
+    },
+
+    removeDeferred(key: string, expectedSubmissionId?: string): Promise<void> {
+      return enqueue(async () => {
+        const normalizedKey = normalizeConversationComposerDraftKey(key)
+        if (!normalizedKey) return
+        const current = await currentRecords()
+        const deferredDrafts = current.deferredDrafts.filter(record => record.key !== normalizedKey
+          || (expectedSubmissionId !== undefined && record.submissionId !== expectedSubmissionId))
+        if (deferredDrafts.length !== current.deferredDrafts.length) await persist({ ...current, deferredDrafts })
       })
     },
 
@@ -128,8 +380,8 @@ export function createConversationComposerDraftPersistence(dependencies: {
             // The reset still owns the authoritative removal below.
           }
         }
-        records = new Map()
         await dependencies.storage.remove()
+        records = { drafts: new Map(), deferredDrafts: [] }
       })
     },
   })
@@ -139,27 +391,82 @@ export function normalizeConversationComposerDraftEnvelope(
   raw: unknown,
   now: number,
 ): readonly ConversationComposerDraftRecord[] {
-  if (!raw || typeof raw !== 'object') return []
-  const candidate = raw as { schema?: unknown; drafts?: unknown }
-  if (candidate.schema !== CONVERSATION_COMPOSER_DRAFT_SCHEMA || !Array.isArray(candidate.drafts)) return []
+  return normalizeDraftEnvelope(raw, now).drafts
+}
+
+function normalizeDraftEnvelope(raw: unknown, now: number) {
+  if (raw === null) return { drafts: [], deferredDrafts: [] }
+  const candidate = typeof raw === 'object' ? raw as { schema?: unknown; drafts?: unknown; deferredDrafts?: unknown } : undefined
+  if (candidate?.schema !== CONVERSATION_COMPOSER_DRAFT_SCHEMA || !Array.isArray(candidate.drafts)
+    || (candidate.deferredDrafts !== undefined && !Array.isArray(candidate.deferredDrafts))) {
+    throw new TypeError('invalid_draft_envelope')
+  }
 
   const unique = new Map<string, ConversationComposerDraftRecord>()
   for (const item of candidate.drafts) {
-    if (!item || typeof item !== 'object') continue
-    const value = item as Partial<ConversationComposerDraftRecord>
-    const key = normalizeConversationComposerDraftKey(value.key)
-    const content = normalizeConversationComposerDraftContent(value.content)
-    if (!key || !content.trim() || typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt)) continue
-    const updatedAt = normalizeConversationComposerDraftTimestamp(value.updatedAt, now)
-    if (now - updatedAt > CONVERSATION_COMPOSER_DRAFT_TTL_MS) continue
-    const next = { key, content, updatedAt }
-    const previous = unique.get(key)
-    if (!previous || next.updatedAt >= previous.updatedAt) unique.set(key, next)
+    const record = normalizeDraft(item, now)
+    if (!record) continue
+    const previous = unique.get(record.key)
+    if (!previous || record.updatedAt >= previous.updatedAt) unique.set(record.key, record)
   }
 
-  return [...unique.values()]
+  const drafts = [...unique.values()]
     .sort((left, right) => right.updatedAt - left.updatedAt || left.key.localeCompare(right.key))
     .slice(0, CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS)
+
+  const deferredDrafts: DeferredDraft[] = []
+  const seen = new Set<string>()
+  for (const item of candidate.deferredDrafts ?? []) {
+    const record = normalizeDraft(item, now)
+    if (!record?.submissionId) continue
+    const identity = JSON.stringify([record.key, record.submissionId])
+    if (seen.has(identity)) continue
+    if (deferredDrafts.length >= MAX_DEFERRED_DRAFTS) throw new TypeError('deferred_draft_limit_reached')
+    seen.add(identity)
+    deferredDrafts.push({ ...record, submissionId: record.submissionId })
+  }
+  return { drafts, deferredDrafts }
+}
+
+function normalizeDraft(item: unknown, now: number): ConversationComposerDraftRecord | undefined {
+  if (!item || typeof item !== 'object') return undefined
+  const value = item as Partial<ConversationComposerDraftRecord>
+  const key = normalizeConversationComposerDraftKey(value.key)
+  const content = normalizeConversationComposerDraftContent(value.content)
+  const documents = normalizeConversationComposerDraftDocuments(value.documents)
+  if (!key || (!content.trim() && !documents.length) || typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt)) return undefined
+  const updatedAt = normalizeConversationComposerDraftTimestamp(value.updatedAt, now)
+  if (now - updatedAt > CONVERSATION_COMPOSER_DRAFT_TTL_MS) return undefined
+  const submissionId = normalizeSubmissionId(value.submissionId)
+  const recoveryGeneration = value.recoveryGeneration
+  if (recoveryGeneration !== undefined && (typeof recoveryGeneration !== 'string' || !/^(?:0|[1-9]\d{0,18})$/.test(recoveryGeneration))) return undefined
+  return { key, content, updatedAt, ...(documents.length ? { documents } : {}), ...(submissionId ? { submissionId } : {}),
+    ...(recoveryGeneration !== undefined ? { recoveryGeneration } : {}) }
+}
+
+function normalizeSubmissionId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length && value.length <= 128 ? value : undefined
+}
+
+function copyDraft(record: ConversationComposerDraftRecord): ConversationComposerDraftRecord {
+  return { ...record, ...(record.documents ? { documents: record.documents.map(item => ({ ...item })) } : {}) }
+}
+
+function normalizeConversationComposerDraftDocuments(value: unknown): ConversationComposerDraftDocument[] {
+  if (!Array.isArray(value)) return []
+  const documents: ConversationComposerDraftDocument[] = []
+  const ids = new Set<string>()
+  const documentIds = new Set<string>()
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || !isSavedDocumentIdentity(item.documentId) || !isSavedDocumentAttachmentId(item.id, item.documentId)
+      || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 240
+      || ids.has(item.id) || documentIds.has(item.documentId)) continue
+    documents.push({ id: item.id, documentId: item.documentId, name: item.name })
+    ids.add(item.id)
+    documentIds.add(item.documentId)
+    if (documents.length >= CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT) break
+  }
+  return documents
 }
 
 export function normalizeConversationComposerDraftKey(value: unknown): string | null {
@@ -176,4 +483,10 @@ export function normalizeConversationComposerDraftContent(value: unknown): strin
 function normalizeConversationComposerDraftTimestamp(value: number, now: number): number {
   if (!Number.isFinite(value)) return now
   return Math.min(Math.max(0, value), now)
+}
+export function appendConversationDraftText(current: string, addition: string): string {
+  if (!addition.trim()) throw new TypeError('empty_draft_addition')
+  const next = current + (current ? '\n\n' : '') + addition
+  if (next.length > CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH) throw new TypeError('draft_addition_too_large')
+  return next
 }

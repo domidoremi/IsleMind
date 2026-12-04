@@ -57,3 +57,12 @@ test('JSON import retains an explicit compatible wire protocol but cannot invent
   expect(parsed.providers[0]).toMatchObject({ type: 'openai-compatible', wireProtocol: 'anthropic-compatible' })
   expect(parsed.providers[0].presetId).not.toBe('not-a-provider')
 })
+
+test('applies import access rules independently from the saved model selection and filters owner catalogs', () => {
+  const input = JSON.stringify({ name: 'Scoped', baseUrl: 'https://structured-import.invalid/v1', models: ['kept', 'blocked'], enabledModels: [],
+    credentialGroups: [{ apiKey: 'fixture-scoped', availableModels: ['kept', 'blocked'], modelCatalogKnown: true }] })
+  const parsed = parseProviderImportText(input, { accessSettings: { modelBlocklist: ['blocked'] } })
+  expect(parsed.providers).toHaveLength(1)
+  expect(parsed.providers[0]).toMatchObject({ models: ['kept'], enabledModels: [], credentialGroups: [{ availableModels: ['kept'], modelCatalogKnown: true }] })
+  expect(parseProviderImportText(input, { accessSettings: { providerBlocklist: ['*'] } }).providers).toEqual([])
+})

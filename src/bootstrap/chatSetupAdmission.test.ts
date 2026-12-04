@@ -14,7 +14,10 @@ jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => 
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({ cancelAllConversationAssistantDetachedWork: jest.fn(), cancelConversationAssistantDetachedWork: jest.fn() }))
 jest.mock('@/presentation/features/conversations/conversationMessageCommand', () => ({ sendConversationMessage: jest.fn() }))
-jest.mock('@/presentation/features/conversations/conversationStorePersistenceCommand', () => ({ writeActiveConversationSelection: jest.fn() }))
+jest.mock('@/presentation/features/conversations/conversationStorePersistenceCommand', () => ({
+  ...jest.requireActual('@/presentation/features/conversations/conversationStorePersistenceCommand'),
+  writeActiveConversationSelection: jest.fn(),
+}))
 
 const mockSettingsState = {
   settings: { defaultTemperature: 0.2, defaultMaxTokens: 128 } as Settings,
@@ -77,7 +80,7 @@ it.each([
   expect(dispatched.reasoningEffort).toBeUndefined()
   expect(updateConversation.mock.calls[0][1]).toHaveProperty('reasoningEffort', undefined)
   expect(useChatStore.getState().conversations[0].reasoningEffort).toBeUndefined()
-  const required = requiredFallbackCapabilities({ provider: selectedProvider, model: selectedModel.id, reasoningEffort: dispatched.reasoningEffort })
+  const required = requiredFallbackCapabilities({ reasoningEffort: dispatched.reasoningEffort })
   expect(required).not.toContain('reasoning')
   const fallback = buildProviderFallbackCandidates({ providers: [selectedProvider], original: { providerId: selectedProvider.id, model: selectedModel.id }, requiredCapabilities: required })
   // Retirement is independent of reasoning admission: the refreshed catalogue

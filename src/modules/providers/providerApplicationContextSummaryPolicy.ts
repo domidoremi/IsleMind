@@ -66,6 +66,7 @@ export interface ApplicationContextSummaryBudget {
 
 export type ApplicationContextSummaryFailureCode =
   | 'empty_summary'
+  | 'not_admitted'
   | 'timeout'
   | 'aborted'
   | 'concurrency_saturated'

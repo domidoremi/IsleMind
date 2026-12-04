@@ -1,16 +1,24 @@
 import type { ReactNode } from 'react'
-import { Linking, Platform, Text } from 'react-native'
+import { BackHandler, Dimensions, Linking, Platform, Text } from 'react-native'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import * as Clipboard from 'expo-clipboard'
 import type { KnowledgeLocalSource, KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import type { MessageCitation } from '@/types/contextContracts'
-import { createProviderCitationSupportBinder } from '@/core'
+import { createProviderCitationSupportBinder, type ProcessTrace } from '@/core'
+import { WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
+import { st } from '@/i18n/service'
 import { CanonicalSourceReader, type CanonicalSourceReaderProps } from './CanonicalSourceReader'
 import SourceDetailScreen from './SourceDetailScreen'
+import { registerConversationDraftAppender } from './conversationComposerDraftCommand'
+
+let mockSourceFocused = true
+const mockSourceExcerptPress: { current?: () => void } = {}
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }))
 jest.mock('expo-router', () => ({
-  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockSourceFocused ? effect() : undefined, [effect, mockSourceFocused]),
+  useIsFocused: () => mockSourceFocused,
   useLocalSearchParams: jest.fn(),
   router: { setParams: jest.fn(), canGoBack: () => false, replace: jest.fn() },
 }))
@@ -25,9 +33,10 @@ jest.mock('@/hooks/useAppTheme', () => ({
 }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = jest.requireActual('react-native')
-  const Button = ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}><Text>{label}</Text></Pressable>
-  )
+  const Button = ({ label, onPress, ...props }: { label: string; onPress: () => void; testID?: string }) => {
+    if (props.testID === 'source-excerpt-add') mockSourceExcerptPress.current = onPress
+    return <Pressable {...props} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}><Text>{label}</Text></Pressable>
+  }
   return {
     IsleButton: Button, IsleIconButton: Button, IslePanel: View, IsleChip: Text, IslePressable: Pressable,
     IsleSection: ({ title, children }: { title: string; children: ReactNode }) => <View><Text>{title}</Text>{children}</View>,
@@ -40,7 +49,6 @@ jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({
   ThemeDetailFrame: jest.fn(({ children, actions }: { children: ReactNode; actions: ReactNode }) => <>{actions}{children}</>),
 }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: jest.fn() }))
-jest.mock('@/components/chat/tracePresentation', () => ({ collectVisibleProcessTraces: () => [], normalizeTraceStatuses: () => [] }))
 jest.mock('react-native-webview', () => ({ WebView: jest.fn(() => null) }))
 
 const { useLocalSearchParams, router } = jest.requireMock('expo-router')
@@ -80,6 +88,57 @@ async function openSourcePicker(view: Awaited<ReturnType<typeof render>>) {
 }
 
 describe('CanonicalSourceReader', () => {
+  it('does not split emoji at a passage boundary and admits a rapid double press only once', async () => {
+    const source = documentSource()
+    source.chunks[1].content = 'a'.repeat(999) + '😀z'
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(source)
+    const append = jest.fn()
+    const unregister = registerConversationDraftAppender('conversation-a', append)
+    try {
+      const view = await render(<CanonicalSourceReader {...readerProps(read)} />)
+      await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+      await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+      expect(view.getByTestId('source-excerpt-selection').props.value).toBe('a'.repeat(999) + '😀')
+      await act(() => {
+        const press = mockSourceExcerptPress.current!
+        press(); press()
+      })
+      expect(append).toHaveBeenCalledTimes(1)
+    } finally { unregister() }
+  })
+  it('appends only the explicit shortened passage with exact section identity, without another source read', async () => {
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(documentSource())
+    const append = jest.fn()
+    const unregister = registerConversationDraftAppender('conversation-a', append)
+    try {
+      const view = await render(<CanonicalSourceReader {...readerProps(read)} />)
+      await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+      expect(view.getByTestId('source-excerpt-add')).toBeDisabled()
+      await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+      await fireEvent.changeText(view.getByTestId('source-excerpt-selection'), 'beyond the captured excerpt.')
+      await fireEvent.press(view.getByTestId('source-excerpt-add'))
+      expect(append).toHaveBeenCalledTimes(1)
+      expect(append.mock.calls[0][0]).toContain('chunkId=chunk-1')
+      expect(append.mock.calls[0][0]).toContain('> beyond the captured excerpt.')
+      expect(append.mock.calls[0][0]).not.toContain('日本語')
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(view.getByText('source.excerpt.added')).toBeTruthy()
+    } finally { unregister() }
+  })
+
+  it('keeps the selected passage visible when draft admission fails', async () => {
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(documentSource())
+    const unregister = registerConversationDraftAppender('conversation-a', () => { throw Error('draft too long') })
+    try {
+      const view = await render(<CanonicalSourceReader {...readerProps(read)} />)
+      await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+      await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+      await fireEvent.press(view.getByTestId('source-excerpt-add'))
+      expect(view.getByText('source.excerpt.failed')).toBeTruthy()
+      expect(view.getByTestId('source-excerpt-selection').props.value).toBe(documentSource().chunks[1].content)
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally { unregister() }
+  })
   it('shows the full exact cited section, not the ordinal match, and can show all retained sections', async () => {
     const source = documentSource()
     const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(source)
@@ -174,23 +233,98 @@ describe('CanonicalSourceReader', () => {
 })
 
 describe('SourceDetailScreen identity and URL boundaries', () => {
-  const load = jest.fn(async () => undefined)
+  const load = jest.fn(async (_id: string, _signal?: AbortSignal): Promise<void> => undefined)
   const toast = jest.fn()
   let citations: MessageCitation[]
   let content: string
   let responseText: string | undefined
+  let toolCalls: ProcessTrace[] | undefined
   beforeEach(() => {
+    mockSourceFocused = true
     citations = [citation]
     content = 'Current answer 日本語 😀'
     responseText = undefined
+    toolCalls = undefined
     jest.clearAllMocks()
     useIsleDialog.mockReturnValue({ toast })
     useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: citation.id })
-    useChatStore.mockImplementation((select: (state: unknown) => unknown) => select({ load,
-      conversations: [{ id: 'conversation-a', messages: [{ id: 'message-a', timestamp: 1_500, status: 'done', content, responseText, citations }] }],
+    useChatStore.mockImplementation((select: (state: unknown) => unknown) => select({ ensureLoaded: load,
+      conversations: [{ id: 'conversation-a', messages: [{ id: 'message-a', role: 'assistant', timestamp: 1_500, status: 'done', content, responseText, citations, toolCalls }] }],
     }))
   })
   afterEach(() => jest.restoreAllMocks())
+
+  it('reopens an excerpt in its exact saved section and discloses changed or removed source text', async () => {
+    const source = documentSource()
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(source)
+    const params = { conversationId: 'conversation-a', messageId: 'message-a', citationId: citation.id,
+      excerptScope: 'saved', documentId: 'document-a', chunkId: 'chunk-0', capturedAt: '1000' }
+    useLocalSearchParams.mockReturnValue(params)
+    const view = await render(<SourceDetailScreen readLocalSource={read} />)
+    expect(view.getByText(source.chunks[0].content)).toBeTruthy()
+    expect(view.queryByText(source.chunks[1].content)).toBeNull()
+    expect(view.getByText('source.excerpt.sourceChanged')).toBeTruthy()
+    expect(view.getByText('Captured excerpt')).toBeTruthy()
+    useLocalSearchParams.mockReturnValue({ ...params, chunkId: 'removed-section' })
+    await view.rerender(<SourceDetailScreen readLocalSource={read} />)
+    expect(view.getByText('source.excerpt.sectionMissing')).toBeTruthy()
+    expect(view.getByText(source.chunks[1].content)).toBeTruthy()
+    expect(read).toHaveBeenCalledTimes(1)
+    await act(() => ThemeDetailFrame.mock.lastCall[0].onBack())
+    expect(router.replace).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'conversation-a', messageId: 'message-a' } })
+  })
+
+  it('never uses excerpt URL parameters to read a document outside the captured citation', async () => {
+    const source = documentSource()
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(source)
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: citation.id,
+      excerptScope: 'saved', documentId: 'different-document', chunkId: 'chunk-0' })
+    const view = await render(<SourceDetailScreen readLocalSource={read} />)
+    expect(view.getByText(source.chunks[1].content)).toBeTruthy()
+    expect(view.queryByText(source.chunks[0].content)).toBeNull()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read.mock.calls[0][0]).toEqual({ type: 'knowledge', documentId: 'document-a' })
+  })
+
+  it('returns a cold source link to its exact message, including an interrupted or older version', async () => {
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(documentSource())
+    await render(<SourceDetailScreen readLocalSource={read} />)
+    await act(() => ThemeDetailFrame.mock.lastCall[0].onBack())
+    expect(router.replace).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'conversation-a', messageId: 'message-a' } })
+  })
+
+  it('loads a cold conversation by its ID, exposes failure and retry, and cancels a stale lookup', async () => {
+    const pending = deferred<void>()
+    load.mockRejectedValueOnce(new Error('Synthetic read failure')).mockReturnValueOnce(pending.promise)
+    useChatStore.mockImplementation((select: (state: unknown) => unknown) => select({ ensureLoaded: load, conversations: [] }))
+    const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    expect(load).toHaveBeenCalledWith('conversation-a', expect.any(AbortSignal))
+    expect(view.getByText('conversation.loadFailed')).toBeTruthy()
+    await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+    const oldSignal = load.mock.lastCall?.[1] as AbortSignal
+    expect(view.getByText('common.loading')).toBeTruthy()
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-b', messageId: 'message-b', citationId: citation.id })
+    await view.rerender(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    expect(oldSignal.aborted).toBe(true)
+    expect(load).toHaveBeenLastCalledWith('conversation-b', expect.any(AbortSignal))
+    await act(() => pending.resolve())
+    expect(view.queryByText('conversation.loadFailed')).toBeNull()
+  })
+
+  it('releases Android back ownership while a different page covers the reader', async () => {
+    jest.replaceProperty(Platform, 'OS', 'android')
+    const remove = jest.fn()
+    const add = jest.spyOn(BackHandler, 'addEventListener').mockReturnValue({ remove })
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(documentSource())
+    const view = await render(<SourceDetailScreen readLocalSource={read} />)
+    expect(add).toHaveBeenCalledWith('hardwareBackPress', expect.any(Function))
+    mockSourceFocused = false
+    await view.rerender(<SourceDetailScreen readLocalSource={read} />)
+    expect(remove).toHaveBeenCalledTimes(1)
+    mockSourceFocused = true
+    await view.rerender(<SourceDetailScreen readLocalSource={read} />)
+    expect(add).toHaveBeenCalledTimes(2)
+  })
 
   it('retains the loading status and wrapping across layouts, then retires the status when the source is ready', async () => {
     const dimensions = jest.spyOn(require('react-native').Dimensions, 'get')
@@ -221,19 +355,19 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
   })
 
   it('keeps the selected reader and expanded sections across wide, compact and large-text layouts without rereading', async () => {
-    const dimensions = jest.spyOn(require('react-native'), 'useWindowDimensions')
+    const dimensions = jest.spyOn(Dimensions, 'get')
     dimensions.mockReturnValue({ width: 1280, height: 900, fontScale: 1, scale: 1 })
     citations = [citation, { id: 'web-b', type: 'web', title: 'Web source', url: 'https://example.test/other' }]
     const source = documentSource()
     const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(source)
     const view = await render(<SourceDetailScreen readLocalSource={read} />)
     const column = view.getByTestId('source-reading-column')
+    expect(view.getByTestId('source-workspace')).toHaveStyle({ flexDirection: 'row' })
+    await fireEvent.press(view.getByRole('button', { name: 'source.showAllSavedSections' }))
     expect(view.queryByTestId('source-reader-label')).toBeNull()
     const commands = view.getByTestId('source-reader-commands')
     const actions = view.getByTestId('source-reader-actions')
     expect(within(actions).queryByText('source.currentSavedSource')).toBeNull()
-    expect(view.getByTestId('source-workspace')).toHaveStyle({ flexDirection: 'row' })
-    await fireEvent.press(view.getByRole('button', { name: 'source.showAllSavedSections' }))
     const section = view.getByText(source.chunks[0].content)
     for (const size of [
       { width: 1280, height: 900, fontScale: 1.6, scale: 1 },
@@ -269,6 +403,73 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     } else await waitFor(() => expect(view.getByTestId('source-copy-feedback')).toHaveTextContent('source.clipboardUnavailable'))
     expect(write).toHaveBeenCalledWith('Cited document\n\nCaptured excerpt')
     expect(toast).not.toHaveBeenCalled()
+  })
+
+  it.each(['missing source', 'hidden process', 'blank source'] as const)('does not offer to copy empty content: %s', async (target) => {
+    const address = { conversationId: 'conversation-a', messageId: 'message-a' }
+    if (target === 'hidden process') {
+      toolCalls = [{ id: 'signature', type: 'reasoning', title: 'Private marker', status: 'done', metadata: { hiddenSignature: true } }]
+      useLocalSearchParams.mockReturnValue({ ...address, kind: 'process', url: 'https://example.test/article' })
+    } else {
+      if (target === 'blank source') citations = [{ ...citation, title: ' ', excerpt: '\t' }]
+      useLocalSearchParams.mockReturnValue({ ...address, citationId: target === 'missing source' ? 'missing' : citation.id })
+    }
+    const write = jest.mocked(Clipboard.setStringAsync)
+    const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    const copy = view.queryByRole('button', { name: 'common.copy' })
+    if (copy) await fireEvent.press(copy)
+    expect(write).not.toHaveBeenCalled()
+    expect(copy).toBeNull()
+  })
+
+  it('keeps copy feedback scoped to the source text actually submitted to the clipboard', async () => {
+    const firstWrite = deferred<boolean>()
+    const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(firstWrite.promise).mockResolvedValueOnce(true)
+    const readLocalSource = async () => undefined
+    const view = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(write).toHaveBeenCalledWith('Cited document\n\nCaptured excerpt')
+
+    citations = [{ ...citation, excerpt: 'A replacement excerpt' }]
+    await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    await act(async () => firstWrite.resolve(true))
+    expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(await view.findByRole('button', { name: 'common.copied' })).toBeTruthy()
+    expect(write).toHaveBeenLastCalledWith('Cited document\n\nA replacement excerpt')
+  })
+
+  it('keeps copying a safe standalone Web link when no captured citation is available', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    const url = 'https://example.test/article'
+    useLocalSearchParams.mockReturnValue({ url })
+    const write = jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+    const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(write).toHaveBeenCalledWith(url)
+  })
+
+  it('displays and copies the work-artifact audit without the tool input or suggested draft', async () => {
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', kind: 'process' })
+    toolCalls = [{ id: 'artifact-audit', type: 'tool', title: 'UNVERIFIED_TITLE', status: 'done', content: 'UNVERIFIED_OUTPUT', metadata: {
+      source: 'work-artifact', contract: WORK_ARTIFACT_WORKFLOW_CONTRACT, qualityAuditOk: true, evidenceCount: 2,
+      primaryNextStep: 'UNVERIFIED_STEP', followUpPrompt: 'UNVERIFIED_DRAFT', inputSummary: 'UNVERIFIED_INPUT',
+    } }]
+    const write = jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>()
+    const view = await render(<SourceDetailScreen readLocalSource={read} />)
+    const evidence = st('trace.meta.evidence', { count: 2 })
+
+    expect(view.getByText('Agent work_artifact.summarize')).toBeTruthy()
+    expect(view.getByText(evidence, { exact: false })).toBeTruthy()
+    expect(view.queryByText('UNVERIFIED_', { exact: false })).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    const copied = write.mock.calls[0]?.[0]
+    expect(copied).toContain('Agent work_artifact.summarize')
+    expect(copied).toContain(evidence)
+    expect(copied).not.toContain('UNVERIFIED_')
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('never substitutes the first citation when the requested identity is missing', async () => {
@@ -429,7 +630,7 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
       if (identity === 'message') nextParams.messageId = 'message-b'
       if (identity === 'conversation') nextParams.conversationId = 'conversation-b'
       if (identity === 'url') citations = citations.map((item) => ({ ...item, url: secondUrl }))
-      useChatStore.mockImplementation((select: (state: unknown) => unknown) => select({ load,
+      useChatStore.mockImplementation((select: (state: unknown) => unknown) => select({ ensureLoaded: load,
         conversations: [{ id: nextParams.conversationId, messages: [{
           id: nextParams.messageId, timestamp: 1_500, status: 'done', content, citations,
         }] }],
@@ -525,6 +726,64 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(view.getByText('source.previewUnsupportedWebMessage')).toBeTruthy()
   })
 
+  it.each(['source changed', 'same source revisited', 'route blurred', 'unmounted'] as const)('does not launch an original after the capability check outlives its source: %s', async (departure) => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    const first = { ...citation, type: 'web', url: 'https://example.test/first' } as const
+    const second = { ...first, id: 'second', url: 'https://example.test/second' }
+    citations = [first, second]
+    const address = { conversationId: 'conversation-a', messageId: 'message-a' }
+    useLocalSearchParams.mockReturnValue({ ...address, citationId: first.id })
+    const capability = deferred<boolean>()
+    const canOpen = jest.spyOn(Linking, 'canOpenURL').mockReturnValueOnce(capability.promise).mockResolvedValue(true)
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined)
+    const screen = <SourceDetailScreen readLocalSource={async () => undefined} />
+    const view = await render(screen)
+    await fireEvent.press(view.getByRole('button', { name: 'source.openOriginal' }))
+    expect(canOpen).toHaveBeenCalledWith(first.url)
+    expect(open).not.toHaveBeenCalled()
+
+    if (departure === 'unmounted') await view.unmount()
+    else if (departure === 'route blurred') {
+      mockSourceFocused = false
+      await view.rerender(<SourceDetailScreen readLocalSource={async () => undefined} />)
+    } else {
+      useLocalSearchParams.mockReturnValue({ ...address, citationId: second.id })
+      await view.rerender(<SourceDetailScreen readLocalSource={async () => undefined} />)
+      if (departure === 'same source revisited') {
+        useLocalSearchParams.mockReturnValue({ ...address, citationId: first.id })
+        await view.rerender(<SourceDetailScreen readLocalSource={async () => undefined} />)
+      }
+    }
+    await act(async () => capability.resolve(true))
+    expect(open).not.toHaveBeenCalled()
+    expect(toast).not.toHaveBeenCalled()
+
+    if (departure === 'source changed') {
+      await fireEvent.press(view.getByRole('button', { name: 'source.openInBrowser' }))
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(open).toHaveBeenCalledWith(second.url)
+    }
+  })
+
+  it('does not show an old launch failure after switching sources', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    const firstUrl = 'https://example.test/first'
+    const secondUrl = 'https://example.test/second'
+    useLocalSearchParams.mockReturnValue({ url: firstUrl })
+    const result = deferred<void>()
+    const readLocalSource = async () => undefined
+    jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true)
+    const open = jest.spyOn(Linking, 'openURL').mockReturnValueOnce(result.promise.then(() => { throw new Error('Synthetic launch failure') }))
+    const view = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    await fireEvent.press(view.getByRole('button', { name: 'source.openInBrowser' }))
+    expect(open).toHaveBeenCalledWith(firstUrl)
+
+    useLocalSearchParams.mockReturnValue({ url: secondUrl })
+    await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    await act(async () => result.resolve())
+    expect(toast).not.toHaveBeenCalled()
+  })
+
   it('keeps the Web fallback scoped to the selected source and preserves the local reader', async () => {
     jest.replaceProperty(Platform, 'OS', 'web')
     citations = [
@@ -567,13 +826,13 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(view.queryByText('Captured excerpt')).toBeNull()
   })
 
-  it('keeps local source commands outside the reading list and browses metadata without extra reads', async () => {
+  it('scrolls local source commands with the reading list and browses metadata without extra reads', async () => {
     citations = [citation, { ...citation, id: 'another', documentId: 'document-b', title: 'Another document' }]
     const source = documentSource()
     const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(source)
     const view = await render(<SourceDetailScreen readLocalSource={read} />)
     const reader = within(view.getByTestId('canonical-source-reader'))
-    expect(reader.queryByRole('button', { name: 'source.refreshSavedSource' })).toBeNull()
+    expect(reader.getByRole('button', { name: 'source.refreshSavedSource' })).toBeTruthy()
     expect(view.getByTestId('source-reader-commands')).toBeTruthy()
     await openSourcePicker(view)
     expect(read).toHaveBeenCalledTimes(1)
@@ -614,6 +873,36 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(view.getByText('source.providerPassagesUnknown')).toBeTruthy()
     expect(view.queryByRole('button', { name: 'source.showProviderPassages' })).toBeNull()
     expect(view.queryByText('source.providerPassagesNotice')).toBeNull()
+  })
+
+  it('shows only literal provider passages that are still visible in the chat answer', async () => {
+    const hidden = 'Synthetic private draft'
+    const publicText = 'The visible answer'
+    const span = (text: string, partIndex: number) => ({ text, partIndex, startByte: 0, endByte: text.length })
+    responseText = `<think>${hidden}</think>${publicText}`
+    const providerSupport = createProviderCitationSupportBinder(responseText)([span(hidden, 0), span(publicText, 1)])!
+    citations = [{ id: 'web', type: 'web', title: 'Web source', providerSupport }]
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: 'web' })
+    const readLocalSource = async () => undefined
+    const view = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+
+    await fireEvent.press(view.getByRole('button', { name: 'source.showProviderPassages' }))
+    expect(view.getByText(publicText).props.selectable).toBe(true)
+    expect(view.queryByText(hidden)).toBeNull()
+    expect(view.queryByText('source.providerPassagesHistorical')).toBeNull()
+
+    responseText = `${publicText} with a later edit`
+    await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    expect(view.getByText('source.providerPassagesHistorical')).toBeTruthy()
+    expect(view.getByText(publicText)).toBeTruthy()
+    expect(view.queryByText(hidden)).toBeNull()
+
+    responseText = 'A replacement answer without either passage'
+    await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    expect(view.queryByRole('button', { name: 'source.showProviderPassages' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'source.hideProviderPassages' })).toBeNull()
+    expect(view.queryByText(publicText)).toBeNull()
+    expect(view.queryByText(hidden)).toBeNull()
   })
 
   it('does not display support from an ambiguous ID or carry the old panel to another source', async () => {

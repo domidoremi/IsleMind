@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
+import { Platform } from 'react-native'
 import type { MessageCitation } from '@/types/contextContracts'
 import { SourceCitationNavigation } from './SourceCitationNavigation'
 
@@ -6,6 +7,8 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require(
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
+const mockFocus = { restore: jest.fn(), cancel: jest.fn() }
+jest.mock('@/hooks/useAccessibilityFocus', () => ({ useAccessibilityFocus: () => mockFocus }))
 
 const citations: MessageCitation[] = [
   { id: 'a', type: 'knowledge', title: 'First source' },
@@ -69,6 +72,44 @@ it('opens the picker without changing the source and advances only to a unique n
   expect(onSelect).toHaveBeenCalledTimes(1)
   expect(onSelect).toHaveBeenCalledWith('b')
   expect(screen.getByTestId('source-citation-picker').props.accessibilityState.expanded).toBe(false)
+})
+
+it.each([false, true])('restores Android accessibility focus only when a selected row is hidden (wide: %s)', async wide => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const restore = mockFocus.restore.mockClear()
+  const onSelect = jest.fn()
+  try {
+    const screen = await render(<SourceCitationNavigation citations={citations} selectedId="a" wide={wide} onSelect={onSelect} />)
+    if (!wide) await fireEvent.press(screen.getByTestId('source-citation-picker'))
+    await fireEvent.press(screen.getByTestId('source-citation-1'))
+    expect(onSelect.mock.calls).toEqual([['b']])
+    expect(screen.getByTestId('source-citation-picker')).toHaveProp('accessibilityState', expect.objectContaining({ expanded: wide }))
+    expect(restore).toHaveBeenCalledTimes(wide ? 0 : 1)
+    if (!wide) expect(restore.mock.calls[0][0]).toHaveProperty('props.testID', 'source-citation-picker')
+  } finally {
+    platform.restore()
+  }
+})
+
+it.each([false, true])('does not take Web focus from another control (focus moved: %s)', async moved => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const restore = mockFocus.restore.mockClear()
+  const body = {}
+  const host = { body, activeElement: body }
+  const origin = { ownerDocument: host, contains: (element: unknown) => element === origin }
+  host.activeElement = origin
+  const onSelect = jest.fn(() => { host.activeElement = moved ? {} : body })
+  try {
+    const screen = await render(<SourceCitationNavigation citations={citations} selectedId="a" wide={false} onSelect={onSelect} />)
+    await fireEvent.press(screen.getByTestId('source-citation-picker'))
+    await fireEvent.press(screen.getByTestId('source-citation-1'), { currentTarget: origin })
+    expect(onSelect.mock.calls).toEqual([['b']])
+    expect(screen.queryByTestId('source-citation-1')).toBeNull()
+    expect(restore).toHaveBeenCalledTimes(moved ? 0 : 1)
+    if (!moved) expect(restore.mock.calls[0][0]).toHaveProperty('props.testID', 'source-citation-picker')
+  } finally {
+    platform.restore()
+  }
 })
 
 it('cancels a pending selection-reveal frame when the navigation is removed', async () => {

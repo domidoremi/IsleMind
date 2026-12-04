@@ -3,7 +3,7 @@ import { getModelConfig } from '@/types/modelCatalog'
 import { checkFinalProviderRequestCapacity, prepareFinalProviderRequestCapacity } from './providerContextCapacity'
 export { checkFinalProviderRequestCapacity } from './providerContextCapacity'
 import { getProviderConfigIssue } from '@/types/providerBaseUrls'
-import { chooseCredentialForModel, updateCredentialGroupHealth, providerForRuntimeFallback } from '@/modules/providers'
+import { bindProviderRuntimeCancellation, chooseCredentialForModel, updateCredentialGroupHealth, providerForRuntimeFallback } from '@/modules/providers'
 import { applyProviderModelParameterOverrides } from '@/modules/providers'
 import {
   buildSessionAffinityBinding,
@@ -37,7 +37,7 @@ import { resolveProviderStreamingPolicy } from '@/modules/providers'
 import { emitRuntimeGovernanceTrace, logPayloadPolicy, logProviderCompatibility, logProviderConformance, logProviderRouteDecision, logProxyPolicy, logUpstreamRequest, runtimeLogOptions } from '@/bootstrap/providerRuntimeDiagnostics'
 import { providerRuntimeError, type ProviderRuntimeError } from '@/modules/providers'
 import { type ProviderRuntimeHealthView } from '@/modules/providers'
-import type { ProviderRuntimeChatRequest, ProviderRuntimeTraceCallback } from '@/modules/providers'
+import type { ProviderCredentialSource, ProviderRuntimeChatRequest, ProviderRuntimeTraceCallback } from '@/modules/providers'
 import { providerRuntimeHealthRoute, resolveProviderRuntimeHealthView } from '@/bootstrap/providerRuntimeHealth'
 export const PROVIDER_ROUTE_DECISION_SNAPSHOT_SCHEMA = 'islemind.provider-route-decision-snapshot.v1'
 
@@ -176,6 +176,7 @@ export interface ProviderRuntimeRouteResolver {
 
 export interface ProviderRuntimePipelineInput {
   req: ProviderRuntimeChatRequest
+  fallbackCredentialSource?: ProviderCredentialSource
   controller: AbortController
   resolveRoute: ProviderRuntimeRouteResolver
   onTrace?: ProviderRuntimeTraceCallback
@@ -218,12 +219,91 @@ export interface ProviderRuntimePipelineBlocked {
 export type ProviderRuntimePipelineResult = ProviderRuntimePipelineReady | ProviderRuntimePipelineBlocked
 
 export async function prepareProviderRuntimePipeline(input: ProviderRuntimePipelineInput): Promise<ProviderRuntimePipelineResult> {
-  const requestedModel = input.req.requestedModel ?? input.req.model
-  const upstreamModel = resolveProviderModelAlias(input.req.provider, requestedModel)
-  const effectiveReq = upstreamModel === input.req.model && requestedModel === input.req.model
-    ? input.req
-    : { ...input.req, requestedModel, model: upstreamModel }
-  bindProviderRuntimeCancellation(effectiveReq.signal, input.controller)
+  // Stream and fallback callers already pass the execution controller's signal.
+  const release = bindProviderRuntimeCancellation(input.req.signal, input.controller)
+  try {
+    return await resolveProviderRuntimePipeline(input)
+  } finally {
+    release()
+  }
+}
+
+function resolveRuntimeModel(req: ProviderRuntimeChatRequest) {
+  const requestedModel = req.requestedModel ?? req.model
+  const upstreamModel = resolveProviderModelAlias(req.provider, requestedModel)
+  const effectiveReq = upstreamModel === req.model && requestedModel === req.model
+    ? req : { ...req, requestedModel, model: upstreamModel }
+  return { requestedModel, upstreamModel, effectiveReq }
+}
+
+function selectBoundRuntimeCredential(req: ProviderRuntimeChatRequest, requestedModel: string, source: ProviderCredentialSource) {
+  const provider = providerForRuntimeFallback({ provider: req.provider, model: requestedModel },
+    { providerId: req.provider.id, model: requestedModel, credentialSource: source })
+  return { apiKey: provider.apiKey, source }
+}
+
+function bindRuntimeChatRequest(effectiveReq: ProviderRuntimeChatRequest, selected: ReturnType<typeof selectBoundRuntimeCredential>) {
+  const req: ProviderRuntimeChatRequest = { ...applyProviderModelParameterOverrides(effectiveReq),
+    provider: { ...effectiveReq.provider, apiKey: selected.apiKey, apiKeySource: selected.source } }
+  if (req.requireOutputTokenBound && req.generationParameterSources.maxTokens !== 'explicit') {
+    req.generationParameterSources = { ...req.generationParameterSources, maxTokens: 'internal-policy' }
+  }
+  return req
+}
+
+function resolveRuntimeChatStream(req: ProviderRuntimeChatRequest) {
+  return resolveProviderStreamingPolicy({ provider: req.provider, requested: req.stream,
+    modelSupportsStreaming: getModelConfig(req.model, req.provider.type, req.provider).supportsStreaming }).stream
+}
+
+type RuntimeChatAssemblyPorts = Pick<ProviderRuntimePipelineInput, 'resolveRoute' | 'assembleProviderRoute' | 'hasWebSocketRuntime'>
+
+function assembleRuntimeChatRequest(runtimeReq: ProviderRuntimeChatRequest, stream: boolean, ports: RuntimeChatAssemblyPorts) {
+  const usesResponsesApi = usesOpenAIResponses(runtimeReq)
+  const routeAssembly = ports.assembleProviderRoute({ provider: runtimeReq.provider, model: runtimeReq.model,
+    stream, usesResponsesApi, settings: runtimeReq.settings, hasWebSocketRuntime: ports.hasWebSocketRuntime })
+  const { endpoint: url, transportSelection } = routeAssembly
+  const headers = getHeaders(runtimeReq.provider, { remoteCompactEligible: runtimeReq.remoteCompactEligible === true, model: runtimeReq.model })
+  const routeResult = ports.resolveRoute({ ...runtimeReq, stream }, {
+    endpoint: url, transport: transportSelection.transport, requestedTransportMode: transportSelection.requestedMode,
+    transportFallbackReason: transportSelection.fallbackReason,
+  })
+  const rawBody = optimizeProviderRequestBody(routeResult.body, { provider: runtimeReq.provider, model: runtimeReq.model,
+    reasoningEffort: runtimeReq.reasoningEffort, settings: runtimeReq.settings, fallbackMaxTokens: clampMaxTokens(runtimeReq) })
+  return { usesResponsesApi, routeAssembly, url, transportSelection, headers, routeResult, rawBody }
+}
+
+/** Deterministic direct HTTP preflight. No health, session, recovery, or logging ports. */
+export function prepareStatelessProviderChatHttpSample(req: ProviderRuntimeChatRequest, ports: RuntimeChatAssemblyPorts) {
+  const identity = req.executionConstraint?.identity
+  if (!identity || identity.providerId !== req.provider.id || identity.endpointVariant !== 'compatible'
+    || req.signal?.aborted || req.provider.type !== 'openai-compatible' || req.provider.wireProtocol === 'anthropic-compatible'
+    || req.settings?.sessionAffinityEnabled === true || req.settings?.cacheInjectionEnabled === true
+    || (req.settings?.proxyMode ?? 'off') !== 'off' || req.settings?.remoteCompactMode === 'required'
+    || req.remoteCompactEligible || req.remoteCompactFallback || req.previousResponseId
+    || req.webSearchMode === 'native' || req.structuredOutput || req.attachments?.length || req.providerToolDeclarations?.length
+    || req.messages.some(message => (message.role !== 'user' && message.role !== 'assistant') || typeof message.content !== 'string'
+      || message.toolCalls?.length || message.toolCallId || message.reasoningContent || message.responseItems?.length
+      || message.providerContentBlocks?.length || message.googleContentParts?.length)) return
+  const { requestedModel, upstreamModel, effectiveReq } = resolveRuntimeModel(req)
+  if (identity.model !== upstreamModel) return
+  const runtimeReq = bindRuntimeChatRequest(effectiveReq, selectBoundRuntimeCredential(req, requestedModel, identity.credentialSource))
+  if (!runtimeReq.provider.apiKey.trim() || getProviderConfigIssue(runtimeReq.provider, runtimeReq.provider.apiKey)
+    || getHostedProviderSupportIssue(runtimeReq.provider, 'chat') || isBedrockRuntimeProvider(runtimeReq.provider)) return
+  const prepared = assembleRuntimeChatRequest(runtimeReq, resolveRuntimeChatStream(runtimeReq), ports)
+  if (prepared.usesResponsesApi || prepared.transportSelection.transport !== 'http_sse' || !Array.isArray(prepared.rawBody.messages)
+    || prepared.routeResult.conformance.issues.some(issue => issue.severity === 'block')) return
+  const endpoint = new URL(prepared.url)
+  if (!['http:', 'https:'].includes(endpoint.protocol) || !endpoint.pathname.endsWith('/chat/completions')) return
+  if (evaluatePayloadRules({ body: prepared.rawBody, messages: runtimeReq.messages, mode: runtimeReq.settings?.payloadPolicyMode }).blocked) return
+  // Capacity recovery can rewrite history and consume a single-use recovery slot. A preview must never run it.
+  const { body } = prepareHttpJsonRequest({ provider: runtimeReq.provider, model: runtimeReq.model,
+    url: prepared.url, headers: prepared.headers, body: prepared.rawBody })
+  return { provider: runtimeReq.provider, model: runtimeReq.model, body }
+}
+
+async function resolveProviderRuntimePipeline(input: ProviderRuntimePipelineInput): Promise<ProviderRuntimePipelineResult> {
+  const { requestedModel, upstreamModel, effectiveReq } = resolveRuntimeModel(input.req)
   throwIfProviderRuntimePreparationAborted(input.controller.signal)
   const sessionAffinityEnabled = effectiveReq.settings?.sessionAffinityEnabled === true
   const sessionAffinityKey = sessionAffinityEnabled
@@ -281,18 +361,15 @@ export async function prepareProviderRuntimePipeline(input: ProviderRuntimePipel
       options: runtimeLogOptions(effectiveReq),
     })
   }
-  const constrainedProvider = input.req.executionConstraint ? providerForRuntimeFallback(
-    { provider: input.req.provider, model: requestedModel },
-    { providerId: input.req.provider.id, model: requestedModel, credentialSource: input.req.executionConstraint.identity.credentialSource },
-  ) : undefined
-  const credential = constrainedProvider ? {
-    apiKey: constrainedProvider.apiKey, source: constrainedProvider.apiKeySource!,
-    credentialGroupId: constrainedProvider.apiKeySource?.kind === 'group' ? constrainedProvider.apiKeySource.groupId : undefined,
-  } : chooseCredentialForModel(input.req.provider, requestedModel, {
+  // Fallback selection already picked a credential; do not re-run the saved or session preference.
+  const boundSource = input.req.executionConstraint?.identity.credentialSource ?? input.fallbackCredentialSource
+  const selection = boundSource ? selectBoundRuntimeCredential(input.req, requestedModel, boundSource)
+    : chooseCredentialForModel(input.req.provider, requestedModel, {
     targetCredentialGroupId: input.req.targetCredentialGroupId,
     preferredCredentialGroupId: sessionAffinity.reusable ? sessionAffinity.credentialGroupId : undefined,
     excludedCredentialGroupIds: sessionAffinityCoolingDownCredentialGroupIds,
   })
+  const credential = { ...selection, credentialGroupId: selection.source.kind === 'group' ? selection.source.groupId : undefined }
   const requestedAccess = resolveProviderModelAccess({ provider: input.req.provider, model: requestedModel, settings: input.req.settings })
   const upstreamAccess = requestedModel === upstreamModel
     ? requestedAccess
@@ -331,17 +408,7 @@ export async function prepareProviderRuntimePipeline(input: ProviderRuntimePipel
     return blocked('access', requestedModel, upstreamModel, effectiveReq, credential.credentialGroupId, providerRuntimeError(`access_policy_${access.reason}`, credential.credentialGroupId))
   }
 
-  const runtimeReq: ProviderRuntimeChatRequest = {
-    ...applyProviderModelParameterOverrides(effectiveReq),
-    provider: {
-      ...effectiveReq.provider,
-      apiKey: credential.apiKey,
-      apiKeySource: credential.source,
-    },
-  }
-  if (runtimeReq.requireOutputTokenBound && runtimeReq.generationParameterSources.maxTokens !== 'explicit') {
-    runtimeReq.generationParameterSources = { ...runtimeReq.generationParameterSources, maxTokens: 'internal-policy' }
-  }
+  const runtimeReq = bindRuntimeChatRequest(effectiveReq, selection)
   const issue = getProviderConfigIssue(runtimeReq.provider, runtimeReq.provider.apiKey)
   if (issue) {
     if (issue.code !== 'endpoint_unavailable') {
@@ -354,46 +421,14 @@ export async function prepareProviderRuntimePipeline(input: ProviderRuntimePipel
     effectiveReq.provider = updateCredentialGroupHealth(effectiveReq.provider, credential.credentialGroupId, false)
     return blocked('credential', requestedModel, upstreamModel, effectiveReq, credential.credentialGroupId, providerRuntimeError(hostedIssue.message, credential.credentialGroupId))
   }
-  const runtimeModelConfig = getModelConfig(runtimeReq.model, runtimeReq.provider.type, runtimeReq.provider.modelConfigs)
-  const streamingPolicy = resolveProviderStreamingPolicy({
-    provider: runtimeReq.provider,
-    requested: effectiveReq.stream,
-    modelSupportsStreaming: runtimeModelConfig.supportsStreaming,
-  })
-  const stream = streamingPolicy.stream
+  const stream = resolveRuntimeChatStream(runtimeReq)
   if (!runtimeReq.provider.apiKey.trim()) {
     effectiveReq.provider = updateCredentialGroupHealth(effectiveReq.provider, credential.credentialGroupId, false)
     return blocked('credential', requestedModel, upstreamModel, effectiveReq, credential.credentialGroupId, providerRuntimeError('missing_key', credential.credentialGroupId))
   }
 
-  const usesResponsesApi = usesOpenAIResponses(runtimeReq)
-  const routeAssembly = input.assembleProviderRoute({
-    provider: runtimeReq.provider,
-    model: runtimeReq.model,
-    stream,
-    usesResponsesApi,
-    settings: effectiveReq.settings,
-    hasWebSocketRuntime: input.hasWebSocketRuntime,
-  })
-  const url = routeAssembly.endpoint
-  const transportSelection = routeAssembly.transportSelection
-  const headers = getHeaders(runtimeReq.provider, {
-    remoteCompactEligible: runtimeReq.remoteCompactEligible === true,
-    model: runtimeReq.model,
-  })
-  const routeResult = input.resolveRoute({ ...runtimeReq, stream }, {
-    endpoint: url,
-    transport: transportSelection.transport,
-    requestedTransportMode: transportSelection.requestedMode,
-    transportFallbackReason: transportSelection.fallbackReason,
-  })
-  let rawBody = optimizeProviderRequestBody(routeResult.body, {
-    provider: runtimeReq.provider,
-    model: runtimeReq.model,
-    reasoningEffort: runtimeReq.reasoningEffort,
-    settings: runtimeReq.settings,
-    fallbackMaxTokens: clampMaxTokens(runtimeReq),
-  })
+  const { usesResponsesApi, routeAssembly, url, transportSelection, headers, routeResult, rawBody: assembledBody } =
+    assembleRuntimeChatRequest(runtimeReq, stream, input)
   void logProviderRouteDecision(effectiveReq, routeResult.decision)
   void logProviderCompatibility(effectiveReq)
   void logProviderConformance(effectiveReq, routeResult.conformance)
@@ -420,7 +455,7 @@ export async function prepareProviderRuntimePipeline(input: ProviderRuntimePipel
     )
   }
 
-  rawBody = prepareFinalProviderRequestCapacity({ req: runtimeReq, body: rawBody,
+  const rawBody = prepareFinalProviderRequestCapacity({ req: runtimeReq, body: assembledBody,
     signal: input.controller.signal, onTrace: input.onTrace }).body
   const payloadPolicy = evaluatePayloadRules({
     body: rawBody,
@@ -544,15 +579,6 @@ export async function prepareProviderRuntimePipeline(input: ProviderRuntimePipel
       body: rawBody,
     }),
   }
-}
-
-function bindProviderRuntimeCancellation(signal: AbortSignal | undefined, controller: AbortController): void {
-  if (!signal) return
-  if (signal.aborted) {
-    controller.abort(signal.reason)
-    return
-  }
-  signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true })
 }
 
 function throwIfProviderRuntimePreparationAborted(signal: AbortSignal): void {

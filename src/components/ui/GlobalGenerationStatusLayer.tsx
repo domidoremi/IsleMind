@@ -1,68 +1,35 @@
-import { StyleSheet, View } from 'react-native'
-import { usePathname, router } from 'expo-router'
+import { useContext } from 'react'
+import { View, StyleSheet, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
-import { useShallow } from 'zustand/react/shallow'
-
-import { AppStatusSurface } from './AppStatusSurface'
-import { useChatStore } from '@/store/chatStore'
-import { useChatStreamingStore } from '@/store/chatStreamingStore'
-import { resolveGlobalGenerationStatus } from './globalGenerationStatusState'
+import { AppFontContext, Text } from './AppText'
+import { AppIcon } from './AppIcon'
+import { IslePressable } from './isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import type { GlobalGenerationStatus } from './globalGenerationStatusState'
 
-/** A small, non-blocking handoff surface for streams that outlive the chat page. */
-export function GlobalGenerationStatusLayer() {
+/** In-flow navigation status: never overlays an editor's bottom actions. */
+export function GlobalGenerationStatusLayer({ status, collapsed = false, onOpen }: {
+  status: GlobalGenerationStatus | null
+  collapsed?: boolean
+  onOpen: (conversationId: string, control: GestureResponderEvent['currentTarget']) => void
+}) {
   const { t } = useTranslation()
-  const { isLiquidGlass } = useAppTheme()
-  const pathname = usePathname()
-  const activeStreams = useChatStreamingStore((state) => state.activeStreams)
-  const selectConversation = useChatStore((state) => state.select)
-  const status = useChatStore(useShallow((state) =>
-    resolveGlobalGenerationStatus(state.conversations, activeStreams)
-  ))
-  const onConversationSurface = pathname === '/' || pathname.startsWith('/chat/')
-
-  return (
-    <>
-      {status && !onConversationSurface ? (
-        <View
-          style={[styles.positioner, isLiquidGlass ? { elevation: 0 } : null]}
-          pointerEvents="box-none"
-        >
-          <AppStatusSurface
-            title={t('chat.systemStatusGeneratingTitle')}
-            message={t('chat.systemStatusGeneratingMessage', { conversation: status.conversationTitle || t('chat.newConversation'), activity: t('chat.generating') })}
-            tone="info"
-            icon="spark"
-            accessibilityRole="button"
-            accessibilityLiveRegion="polite"
-            accessibilityHint={t('chat.generatingShowTopBar')}
-            safeArea="bottom"
-            compact
-            onPress={() => {
-              selectConversation(status.conversationId)
-              router.replace('/')
-            }}
-            style={styles.surface}
-          />
-        </View>
-      ) : null}
-    </>
-  )
+  const { colors } = useAppTheme()
+  const fontFamily = useContext(AppFontContext)
+  if (!status) return null
+  const title = status.conversationTitle || t('chat.newConversation')
+  return <IslePressable testID="app-navigation-generation-status" accessibilityRole="button"
+    accessibilityLabel={t('chat.systemStatusGeneratingMessage', { conversation: title, activity: t('chat.generating') })}
+    accessibilityHint={t('chat.generatingShowTopBar')} accessibilityLiveRegion="polite"
+    onPress={event => onOpen(status.conversationId, event.currentTarget)}
+    style={{ minHeight: 48, padding: collapsed ? 10 : 12, marginTop: 12, gap: 10, flexDirection: 'row',
+      alignItems: 'center', justifyContent: collapsed ? 'center' : 'flex-start', borderRadius: colors.ui.radius.controlLarge,
+      backgroundColor: colors.ui.icon.accentBackground, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.ui.section.divider }}>
+    <AppIcon name="spark" size={20} color={colors.ui.icon.accentForeground} />
+    {!collapsed ? <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+      <Text style={{ color: colors.text, fontSize: 13, lineHeight: 19, fontWeight: '700', ...colors.design?.semantic.typography.label, fontFamily }}>{t('chat.generating')}</Text>
+      <Text numberOfLines={2} style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 18, ...colors.design?.semantic.typography.caption, fontFamily }}>{title}</Text>
+    </View> : null}
+    {!collapsed ? <AppIcon name="arrow-right" size={16} color={colors.textSecondary} /> : null}
+  </IslePressable>
 }
-
-const styles = StyleSheet.create({
-  positioner: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 14,
-    zIndex: 890,
-    elevation: 8,
-    alignItems: 'center',
-    paddingHorizontal: 14,
-  },
-  surface: {
-    width: '100%',
-    maxWidth: 520,
-  },
-})

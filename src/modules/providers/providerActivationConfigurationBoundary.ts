@@ -1,18 +1,20 @@
 import type { ProviderActivationPorts } from './providerActivationPorts'
-import { assertProviderConfiguration, snapshotProviderConfiguration } from './providerConfigurationMutation'
+import { assertProviderSelectionConfiguration, snapshotProviderConfiguration } from './providerConfigurationMutation'
 
 /** Each publication is conditional on the configuration captured before the remote work. */
-export function bindProviderActivationConfiguration(providerId: string, ports: ProviderActivationPorts): ProviderActivationPorts {
+export function bindProviderActivationConfiguration(providerId: string, ports: ProviderActivationPorts):
+  ProviderActivationPorts & { assertCurrentConfiguration?(): void } {
   if (!ports.readProviderConfiguration) return ports
   const read = ports.readProviderConfiguration
   let expected = snapshotProviderConfiguration(read(providerId)) ?? null
-  const assertCurrent = () => assertProviderConfiguration(read(providerId), expected)
+  const assertCurrent = () => assertProviderSelectionConfiguration(read(providerId), expected)
   const acceptOwnWrite = () => { expected = snapshotProviderConfiguration(read(providerId)) ?? null }
   return {
     ...ports,
+    assertCurrentConfiguration: assertCurrent,
     async updateProvider(id, updates, options) {
       assertCurrent()
-      await ports.updateProvider(id, updates, { ...options, expectedProvider: expected })
+      await ports.updateProvider(id, updates, { ...options, expectedProvider: expected, preserveCredentialHealth: true })
       acceptOwnWrite()
     },
     async hydrateProviderKey(id, options) {
@@ -24,7 +26,6 @@ export function bindProviderActivationConfiguration(providerId: string, ports: P
     async updateProviderCredentialGroupHealth(id, groupId, ok, options) {
       assertCurrent()
       await ports.updateProviderCredentialGroupHealth(id, groupId, ok, { ...options, expectedProvider: expected })
-      acceptOwnWrite()
     },
   }
 }

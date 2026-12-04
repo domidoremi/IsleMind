@@ -1,0 +1,207 @@
+import type { Conversation, Message } from '@/types/chatContracts'
+import { st } from '@/i18n/service'
+import { normalizeSearchText } from '@/utils/text'
+import { scanHistoryConversations } from './historySearch'
+
+function thread(messages: Message[], title = 'Project notes'): Conversation {
+  return {
+    id: 'search-fixture', title, providerId: null, model: null, systemPrompt: '',
+    temperature: 0.7, maxTokens: 512, createdAt: 1, updatedAt: 2, messages,
+  }
+}
+
+function assistant(content: string, responseText?: string): Message {
+  return { id: 'answer', role: 'assistant', content, responseText, status: 'done', timestamp: 2 }
+}
+
+function search(conversation: Conversation, query: string) {
+  const scan = scanHistoryConversations([conversation], normalizeSearchText(query), new Map(), st)
+  let yields = 0
+  let step = scan.next()
+  while (!step.done) {
+    yields++
+    step = scan.next()
+  }
+  return { results: step.value, yields }
+}
+
+it('yields repeatedly within one conversation before reaching a match after thousands of short messages', () => {
+  const target = 'Archived wording'
+  let reachedTarget = false
+  const messages = Array.from({ length: 4_000 }, (_, index): Message => ({
+    id: `message-${index}`, role: 'user', status: 'done', timestamp: index,
+    get content() {
+      // The middle messages are visited newest first, after the first two and last eight.
+      if (index !== 2) return 'Routine note'
+      reachedTarget = true
+      return target
+    },
+  }))
+  const conversation: Conversation = {
+    id: 'long-conversation', title: 'Notes', providerId: null, model: null, systemPrompt: '',
+    temperature: 0.7, maxTokens: 512, createdAt: 1, updatedAt: 2, messages,
+  }
+  const scan = scanHistoryConversations([conversation], target.toLowerCase(), new Map(), st)
+
+  for (let step = 0; step < 3; step++) {
+    expect(scan.next().done).toBe(false)
+    expect(reachedTarget).toBe(false)
+  }
+
+  let result = scan.next()
+  while (!result.done) result = scan.next()
+  expect(reachedTarget).toBe(true)
+  expect(result.value).toMatchObject([{ conversation: { id: conversation.id }, field: 'message', preview: target }])
+  expect(result.value[0].conversation).not.toHaveProperty('messages')
+})
+
+it('does not expose persisted diagnostic output as a search result or a row preview', () => {
+  const internalText = '{"contextPrompt":"synthetic diagnostic only"}'
+  const conversation: Conversation = {
+    id: 'diagnostic', title: 'Project notes', providerId: null, model: null, systemPrompt: '',
+    temperature: 0.7, maxTokens: 512, createdAt: 1, updatedAt: 2,
+    messages: [{ id: 'diagnostic-answer', role: 'assistant', content: internalText, status: 'done', timestamp: 2 }],
+  }
+  const collect = (query: string) => {
+    const scan = scanHistoryConversations([conversation], query, new Map(), st)
+    let step = scan.next()
+    while (!step.done) step = scan.next()
+    return step.value
+  }
+  expect(collect('synthetic diagnostic only')).toEqual([])
+  const results = collect('project notes')
+  expect(results).toHaveLength(1)
+  expect(results[0].conversation.preview).not.toContain('synthetic diagnostic only')
+})
+
+it('matches visible prose across nested and stray tags without including internals in excerpts', () => {
+  const content = `Public</reasoning><THINK>hidden alpha <thought>hidden beta</thought> hidden gamma</think> answer <\tISLEMIND_MCP_CALL action="sample">hidden delta</ islemind_mcp_call> confirmed <tool_call>hidden unfinished`
+  const conversation = thread([assistant(content)])
+  expect(search(conversation, 'hidden').results).toEqual([])
+  expect(search(conversation, 'public answer confirmed').results).toMatchObject([{
+    field: 'message', preview: 'Public answer confirmed',
+  }])
+})
+
+it('preserves searchable partial replies without replacing them with an error headline', () => {
+  const partial: Message = { ...assistant('Archived partial wording'), status: 'error', errorCode: 'network_error', errorHasPartialResponse: true }
+  expect(search(thread([partial]), 'archived partial wording').results[0]?.preview).toBe('Archived partial wording')
+  expect(search(thread([partial]), st('messageBubble.error.network_error')).results).toEqual([])
+})
+
+it('rebuilds the error from visible text without recovering details from an unclosed private block', () => {
+  const error: Message = { ...assistant('Old error wording\n(synthetic connection detail)'), status: 'error', errorCode: 'network_error' }
+  const currentHeadline = st('messageBubble.error.network_error')
+  expect(search(thread([error]), currentHeadline).results[0]?.preview).toContain('synthetic connection detail')
+  expect(search(thread([error]), 'old error wording').results).toEqual([])
+
+  const hidden = { ...error, content: 'Old <think>private error prelude\n(synthetic connection detail)' }
+  expect(search(thread([hidden]), currentHeadline).results[0]?.preview).toContain(currentHeadline)
+  expect(search(thread([hidden]), 'synthetic connection detail').results).toEqual([])
+
+  const diagnostic = { ...error, content: '{"contextPrompt":"synthetic diagnostic only"}', responseText: error.content }
+  expect(search(thread([diagnostic]), currentHeadline).results).toEqual([])
+  expect(search(thread([diagnostic]), 'synthetic diagnostic only').results).toEqual([])
+})
+
+it('keeps oversized legacy failure text on the sliced search path', () => {
+  const text = `Archived error ${'x'.repeat(8192 * 16)} retained detail`
+  const error: Message = { ...assistant(text), status: 'error', errorCode: 'network_error' }
+  const match = search(thread([error]), 'retained detail')
+  expect(match.results[0]?.preview).toContain('retained detail')
+  expect(match.yields).toBeGreaterThan(16)
+})
+
+it('does not index model operation input in assistant turns or remove a user-authored example', () => {
+  const operation = '<islemind_tool_call>synthetic private input</islemind_tool_call>'
+  const answer = assistant(`Public ${operation} answer.`)
+  expect(search(thread([answer]), 'synthetic private input').results).toEqual([])
+  expect(search(thread([answer]), 'public answer').results[0]?.preview).toBe('Public answer.')
+  const user: Message = { ...assistant(operation), role: 'user' }
+  expect(search(thread([user]), 'synthetic private input').results[0]?.preview).toContain(operation)
+})
+
+it('never turns unknown tags into hidden blocks, and honors an empty selected response', () => {
+  const text = 'Use <thinkingExample>literal instructions</thinkingExample> in the mockup.'
+  expect(search(thread([assistant(text)]), 'literal instructions').results[0]?.preview).toContain('literal instructions</thinkingExample>')
+  expect(search(thread([assistant('<think2>numbered example</think2>')]), 'numbered example').results[0]?.preview).toContain('numbered example')
+  expect(search(thread([assistant(text, '')]), 'literal instructions').results).toEqual([])
+})
+
+it('yields throughout a huge hidden span whose opening and closing tags straddle scan slices', () => {
+  const chunk = 8192
+  const prefix = `${'x'.repeat(chunk - 11)}Start <tool`
+  const open = '_call:args name="x > y">'
+  const marker = ' PRIVATE SEARCH FIXTURE '
+  const endOfHidden = chunk * 160 - 2
+  const padding = 'q'.repeat(endOfHidden - prefix.length - open.length - marker.length)
+  const message = `${prefix}${open}${marker}${padding}</TOOL_CALL> Budget \u{1F600} approved.`
+  const conversation = thread([assistant(message)])
+
+  const hidden = search(conversation, 'private search fixture')
+  const visible = search(conversation, 'start budget \u{1F600} approved.')
+  expect(hidden.results).toEqual([])
+  expect(visible.results[0]).toMatchObject({ field: 'message' })
+  expect(visible.results[0].preview).toContain('Start Budget \u{1F600} approved.')
+  expect(visible.results[0].preview).not.toMatch(/PRIVATE|tool_call/i)
+  expect(visible.yields).toBeGreaterThan(150)
+})
+
+it.each([
+  '<think><tool_call> private start </think> private middle </tool_call>',
+  '<think> private start </ think>',
+  '<tool_call> private start < /tool_call>',
+])('keeps unclosed private text hidden after malformed nesting or a malformed close (%s)', markup => {
+  const conversation = thread([assistant(`Public ${markup} uncertain tail`)])
+  expect(search(conversation, 'public').results[0]?.preview).toBe('Public')
+  expect(search(conversation, 'uncertain tail').results).toEqual([])
+})
+
+it('allows a title hit without re-reading the last message for a separate row preview', () => {
+  const lastMessage = assistant('')
+  const body = jest.fn(() => `<think>${'unpublished note '.repeat(16_000)}`)
+  Object.defineProperty(lastMessage, 'content', { get: body })
+  const conversation = thread([lastMessage], 'Release retrospective')
+  expect(search(conversation, conversation.title).results).toMatchObject([{
+    field: 'title', preview: conversation.title, conversation: { status: 'done' },
+  }])
+  expect(body).not.toHaveBeenCalled()
+})
+
+it('does not publish early matches before checking a late diagnostic in either assistant text field', () => {
+  const lateMarker = `${'a'.repeat(8192 * 4)}"missingEvidence"\n: ["internal note"]`
+  const answer = 'Visible roadmap review'
+  const embedded = thread([assistant(`${answer} ${lateMarker}`)])
+  const otherField = thread([assistant(lateMarker, answer)])
+  for (const conversation of [embedded, otherField]) {
+    const result = search(conversation, answer)
+    expect(result.yields).toBeGreaterThan(4)
+    expect(result.results).toEqual([])
+  }
+})
+
+it('rechecks a long diagnostic exposed by removing a tool block and streamed status', () => {
+  const payload = JSON.stringify({ sourceCount: 1, citationCount: 1, confidence: 0.5, note: `${'a'.repeat(8192 * 2)} fixture evidence` })
+  const text = `<think><tool_call>hidden arguments</tool_call></think>Thinking:...${' '.repeat(8192)}\n${payload}`
+  expect(search(thread([assistant(text)]), 'fixture evidence').results).toEqual([])
+  expect(search(thread([assistant(text)]), 'thinking').results).toEqual([])
+  const response = 'Explicit public answer'
+  expect(search(thread([assistant(text, response)]), response).results[0]?.preview).toBe(response)
+})
+
+it('keeps the localized Android receipt searchable without indexing raw fields or hidden label text', () => {
+  const alarm = (hour: number) => JSON.stringify({ target: 'alarm', opened: true, hour, minutes: 30, message: 'Morning <think>private alarm token</think>', extra: 'raw receipt fixture' })
+  const conversation = thread([assistant(alarm(6), alarm(7))])
+  expect(search(conversation, '07:30').results[0]?.preview).toContain('07:30')
+  for (const term of ['06:30', 'raw receipt fixture', 'private alarm token']) {
+    expect(search(conversation, term).results).toEqual([])
+  }
+  expect(search(thread([assistant(alarm(6), '')]), '06:30').results[0]?.preview).toContain('06:30')
+})
+
+it('suppresses unsupported assistant channel envelopes without hiding the same user-authored text', () => {
+  const body = `${' '.repeat(8192 - 4)}<|CHANNEL|>analysis<|message|>Private draft thought`
+  const response = assistant(body)
+  expect(search(thread([response]), 'private draft thought').results).toEqual([])
+  expect(search(thread([{ ...response, role: 'user' }]), 'private draft thought').results[0]?.preview).toContain('Private draft thought')
+})

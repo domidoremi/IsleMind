@@ -10,17 +10,18 @@ const originalResolve = Module._resolveFilename
 registerTypeScriptSupport()
 
 const {
+  admitComposerExternalSubmission,
   resolveAppliedInitialDraftKeyAfterSuccessfulSend,
   resolveComposerInitialDraft,
   resolveBlockedComposerDraftRecovery,
-  resolveExternalSubmitKey,
   restoreRejectedComposerAttachments,
   restoreRejectedComposerText,
 } = require('../src/components/chat/composerDraftState.ts')
 const { redirectSystemPath } = require('../app/+native-intent.tsx')
 const {
   bindConversationStorePersistence,
-  loadConversationRecords,
+  loadConversationHistoryPage,
+  loadConversationRecord,
   readActiveConversationSelection,
   releaseConversationStorePersistence,
   replaceConversationRecords,
@@ -96,8 +97,9 @@ async function run() {
   const deleteSource = chatStoreImplementationSource.match(/delete: \(id: string\) => \{[\s\S]*?\n  \},\n\n  rename:/)?.[0] ?? ''
   assert.ok(deleteSource.includes('deleteConversationRecord(id)'), 'single deletion addresses only its own record')
   assert.equal(deleteSource.includes('persistConversations('), false, 'single deletion cannot replace unloaded history')
-  assert.ok(deleteSource.includes('conversationReadRevision += 1'), 'single deletion invalidates earlier reads')
-  assert.match(deleteSource, /!state\.draftConversationIds\.has\(id\)[^\n]*deleteConversationRecord/, 'draft deletion does not mutate persistence')
+  // chatHistoryMutation.test.ts exercises the store end to end: discarding an
+  // unsent draft makes no record or selection writes, and stale initial,
+  // older-page, and background reads cannot restore a scoped deletion.
   const updateConversationSource = chatStoreImplementationSource.match(/updateConversation: \(id: string, updates: Partial<Conversation>\) => \{[\s\S]*?\n  \},\n\n  switchConversationModel:/)?.[0] ?? ''
   assert.ok(updateConversationSource.includes('persistConversationRecord(updated, id)'), 'single-conversation settings persist through the record upsert path')
   assert.equal(updateConversationSource.includes('persistConversations(updated)'), false, 'single-conversation settings do not replace the complete conversation table')
@@ -119,10 +121,12 @@ async function run() {
   assert.match(chatStoreSource, /trackConversationPersistence\([\s\S]*?redactSensitiveText\(detail\)[\s\S]*?storage\.sqliteSyncFailed/, 'conversation persistence failures are redacted and projected into visible Chat feedback')
   assert.equal(chatStoreSource.includes('getCurrentForMode'), false, 'chat state exposes no per-mode lookup')
   assert.equal(chatStoreSource.includes('buildModeCurrentIds'), false, 'chat store no longer reconstructs per-mode selections')
-  assert.ok(chatStoreSource.includes('resolveLoadedActiveConversationId'), 'chat store validates the one persisted active conversation id')
-  assert.match(chatStoreSource, /hydrateSqliteConversationsInBackground[\s\S]*?currentState\.conversations\.length > 0 \|\| currentState\.draftConversationIds\.size > 0[\s\S]*?return/, 'late background hydration cannot overwrite an active conversation or setup draft')
-  assert.match(chatStoreSource, /set\(\{ conversations: \[\],(?: draftConversationIds: new Set<string>\(\),)? currentId: null, isLoading: false/, 'confirmed empty persistence clears stale in-memory selection state')
-  assert.ok(chatStoreSource.includes('await writeActiveConversationSelection(null)'), 'confirmed empty persistence clears the stale active-conversation key through the bound port')
+  const loadSource = chatStoreImplementationSource.slice(chatStoreImplementationSource.indexOf('  load: '), chatStoreImplementationSource.indexOf('  loadMore: '))
+  for (const read of ['loadConversationHistoryPage', 'readActiveConversationSelection']) {
+    assert.match(loadSource, new RegExp(`\\b${read}\\(`), `Chat startup reads through ${read}`)
+  }
+  assert.match(loadSource, /\breadFirstOpenableConversation\(/, 'Chat startup validates selection through addressed hydration')
+  assert.doesNotMatch(chatStoreSource, /\b(?:loadConversationRecords|loadConversationPage|hydrateSqliteConversationsInBackground)\b/, 'Chat never uses the full-record browse or background fallback')
   assert.equal(chatStoreSource.includes('@/services/storage'), false, 'chat store no longer imports the legacy application-record service')
   assert.equal(chatStoreSource.includes('@/services/localDataStore'), false, 'chat store no longer imports the legacy conversation persistence service')
   assert.ok(chatStoreSource.includes("create: (providerId: string, model: string)"), 'new conversation creation accepts no historical mode authority')
@@ -219,7 +223,7 @@ async function run() {
     'resolveAppliedInitialDraftKeyAfterSuccessfulSend',
     'restoreRejectedComposerText',
     'restoreRejectedComposerAttachments',
-    'resolveExternalSubmitKey',
+    'admitComposerExternalSubmission',
   ]) {
     assert.ok(
       (composerSource.match(new RegExp(`\\b${helperName}\\b`, 'g')) ?? []).length >= 2,
@@ -384,27 +388,27 @@ async function run() {
   assert.equal(restoreRejectedComposerText('', 'Rejected text'), 'Rejected text', 'a rejected send restores its cleared text')
   assert.equal(restoreRejectedComposerText('Newer text', 'Rejected text'), 'Newer text', 'a rejected send preserves newer text')
   assert.deepEqual(restoreRejectedComposerAttachments([], [sentAttachment]), [sentAttachment], 'a rejected send restores its cleared attachments')
-  assert.deepEqual(restoreRejectedComposerAttachments([currentAttachment], [sentAttachment]), [currentAttachment], 'a rejected send preserves newer attachments')
+  assert.deepEqual(restoreRejectedComposerAttachments([currentAttachment], [sentAttachment]), [sentAttachment, currentAttachment], 'a rejected send restores its attachments alongside newer ones')
+  const updatedAttachment = { ...sentAttachment, name: 'Updated name' }
+  assert.deepEqual(restoreRejectedComposerAttachments([updatedAttachment], [sentAttachment]), [updatedAttachment], 'a rejected send does not replace or duplicate an attachment already in the draft')
 
-  assert.equal(
-    resolveExternalSubmitKey({ externalSubmitKey: 'runtime-repair', canSend: false }),
-    undefined,
-    'runtime repair waits until the draft is sendable',
-  )
-  assert.equal(
-    resolveExternalSubmitKey({ externalSubmitKey: 'runtime-repair', canSend: true }),
-    'runtime-repair',
-    'runtime repair is admitted when the draft becomes sendable',
-  )
-  assert.equal(
-    resolveExternalSubmitKey({
-      externalSubmitKey: 'runtime-repair',
-      consumedExternalSubmitKey: 'runtime-repair',
-      canSend: true,
-    }),
-    undefined,
-    'runtime repair submits only once for one key',
-  )
+  let replayIsCurrent = true
+  const replay = {
+    content: 'Verify the repaired connection with a regression test.',
+    isCurrent: () => replayIsCurrent,
+    onSettled: () => {},
+  }
+  const canceledReplay = { ...replay, isCurrent: () => false }
+  assert.equal(admitComposerExternalSubmission(replay, false), undefined, 'runtime repair waits until the editor is ready to send')
+  assert.equal(admitComposerExternalSubmission(canceledReplay, true), undefined, 'runtime repair never admits a stale request even when the editor is ready')
+  assert.equal(admitComposerExternalSubmission(replay, true), replay, 'runtime repair admits the current request with its own content')
+  assert.equal(admitComposerExternalSubmission(replay, true), undefined, 'runtime repair admits the same request object at most once')
+  const retriedReplay = { ...replay }
+  assert.equal(admitComposerExternalSubmission(retriedReplay, true), retriedReplay, 'runtime repair can explicitly retry identical content with a new request')
+  const switchedReplay = { ...replay }
+  assert.equal(admitComposerExternalSubmission(switchedReplay, false), undefined, 'runtime repair can wait before the conversation switches')
+  replayIsCurrent = false
+  assert.equal(admitComposerExternalSubmission(switchedReplay, true), undefined, 'becoming ready must recheck the repair request owner')
 
   const deepLinkSource = read('app/chat/[id].tsx')
   assert.equal(deepLinkSource.includes('resolveConversationProductMode(conversation)'), false, 'deep links do not restore historical mode execution selection')
@@ -460,18 +464,23 @@ async function run() {
 
 async function testConversationStorePersistenceBinding() {
   assert.throws(
-    () => loadConversationRecords(),
+    () => loadConversationHistoryPage(),
     /conversation_store_persistence_uninitialized/,
     'conversation persistence fails closed before bootstrap binding',
   )
 
   const records = Object.freeze([{ id: 'conversation-1' }])
+  const page = Object.freeze({ rows: [{ id: 'conversation-1', title: 'Fixture', updatedAt: 1, preview: '' }], hasMore: false })
   const replacement = Object.freeze([{ id: 'conversation-2' }])
   const calls = []
   const persistence = {
-    async loadRecords() {
-      calls.push(['loadRecords'])
-      return records
+    async loadHistoryPage(input) {
+      calls.push(['loadHistoryPage', input])
+      return page
+    },
+    async loadRecord(id) {
+      calls.push(['loadRecord', id])
+      return records.find(record => record.id === id)
     },
     async saveRecord(conversation) {
       calls.push(['saveRecord', conversation])
@@ -500,7 +509,8 @@ async function testConversationStorePersistenceBinding() {
       'conversation persistence rejects a competing bootstrap binding',
     )
 
-    assert.strictEqual(await loadConversationRecords(), records, 'record loading preserves the adapter result identity')
+    assert.strictEqual(await loadConversationHistoryPage({ limit: 2 }), page, 'history loading preserves the lightweight result identity')
+    assert.strictEqual(await loadConversationRecord(records[0].id), records[0], 'addressed loading preserves the exact record')
     await saveConversationRecord(records[0])
     await deleteConversationRecord(records[0].id)
     await replaceConversationRecords(replacement)
@@ -508,7 +518,8 @@ async function testConversationStorePersistenceBinding() {
     await writeActiveConversationSelection(null)
 
     assert.deepEqual(calls, [
-      ['loadRecords'],
+      ['loadHistoryPage', { limit: 2 }],
+      ['loadRecord', records[0].id],
       ['saveRecord', records[0]],
       ['deleteRecord', records[0].id],
       ['replaceRecords', replacement],
@@ -517,7 +528,7 @@ async function testConversationStorePersistenceBinding() {
     ], 'conversation persistence forwards each operation and exact input once')
 
     releaseConversationStorePersistence({ ...persistence })
-    assert.strictEqual(await loadConversationRecords(), records, 'a non-owner cannot release the active persistence binding')
+    assert.strictEqual(await loadConversationHistoryPage(), page, 'a non-owner cannot release the active persistence binding')
   } finally {
     releaseConversationStorePersistence(persistence)
   }
@@ -545,8 +556,13 @@ async function testConversationStorePersistenceSerialization() {
     releaseFirstSelectionMutation = resolve
   })
   const persistence = {
-    async loadRecords() {
-      return []
+    async loadHistoryPage(input) {
+      calls.push(['history', input])
+      return { rows: [], hasMore: false }
+    },
+    async loadRecord(id) {
+      calls.push(['record', id])
+      return undefined
     },
     async saveRecord(conversation) {
       activeMutations += 1
@@ -592,22 +608,27 @@ async function testConversationStorePersistenceSerialization() {
   try {
     const save = saveConversationRecord({ id: 'conversation-queued-save' })
     const deletion = deleteConversationRecord('conversation-queued-save')
+    const lateSave = saveConversationRecord({ id: 'conversation-queued-save' })
     const replace = replaceConversationRecords([{ id: 'conversation-queued-replace' }])
+    const history = loadConversationHistoryPage({ limit: 1 })
+    const addressed = loadConversationRecord('conversation-queued-replace')
     await Promise.resolve()
     await Promise.resolve()
     assert.deepEqual(calls, [
       ['save:start', 'conversation-queued-save'],
-    ], 'a full replacement waits for an in-flight record save')
+    ], 'a full replacement and startup reads wait for an in-flight record save')
 
     releaseFirstMutation()
-    await Promise.all([save, deletion, replace])
+    await Promise.all([save, deletion, lateSave, replace, history, addressed])
     assert.equal(maxActiveMutations, 1, 'conversation record and full-table mutations never overlap')
     assert.deepEqual(calls, [
       ['save:start', 'conversation-queued-save'],
       ['save:end', 'conversation-queued-save'],
       ['delete', 'conversation-queued-save'],
       ['replace', ['conversation-queued-replace']],
-    ], 'conversation mutations preserve invocation order')
+      ['history', { limit: 1 }],
+      ['record', 'conversation-queued-replace'],
+    ], 'queued reads observe earlier mutations without writing back a committed deletion')
 
     const firstSelection = writeActiveConversationSelection('selection-first')
     const latestSelection = writeActiveConversationSelection('selection-latest')

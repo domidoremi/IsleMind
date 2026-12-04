@@ -1,4 +1,5 @@
-import { createRunBudget, DEFAULT_RUN_BUDGET, reserveRunAttempt, reserveRunTool, runBudgetTotals, setRunBudgetActive, settleRunAttempt } from './runBudget'
+import { createRunBudget, DEFAULT_RUN_BUDGET, redeemRunMainHold, reserveRunAttempt, reserveRunAttemptWithMainHold,
+  reserveRunTool, runBudgetTotals, setRunBudgetActive, settleRunAttempt } from './runBudget'
 
 const reserve = (attemptId: string, runId = 'root') => ({ attemptId, runId, inputEstimate: 100, outputReservation: 200 })
 test('actual requests share reservations, including children, retries and fallback', () => {
@@ -8,6 +9,30 @@ test('actual requests share reservations, including children, retries and fallba
   expect(reserveRunAttempt(budget, reserve('initial'), 0)).toBe(budget)
   expect(() => reserveRunAttempt(budget, reserve('retry'), 0)).toThrow()
   expect(runBudgetTotals(budget, 0).reservedTokens).toBe(600)
+})
+
+test.each([
+  [1, 600, 'model_requests'],
+  [2, 599, 'tokens'],
+] as const)('optional work cannot consume the last comparison slot (%s requests, %s tokens)', (modelRequests, tokens, reason) => {
+  const budget = createRunBudget('root', { ...DEFAULT_RUN_BUDGET, modelRequests, tokens })
+  expect(() => reserveRunAttemptWithMainHold(budget, reserve('summary'), reserve('main'), 0)).toThrow(reason)
+  expect(reserveRunAttempt(budget, reserve('main'), 0).attempts.map(attempt => attempt.attemptId)).toEqual(['main'])
+  expect(budget.attempts).toEqual([])
+})
+
+test('redemption checks the protected input and output separately and preserves a provider overage', () => {
+  let budget = reserveRunAttemptWithMainHold(createRunBudget('root', { ...DEFAULT_RUN_BUDGET, tokens: 600 }),
+    reserve('summary'), reserve('main'), 0)
+  // Same combined total, but neither side can exceed its own promised bound.
+  for (const [inputEstimate, outputReservation] of [[101, 199], [99, 201]]) {
+    expect(() => redeemRunMainHold(budget, 'summary', { ...reserve('main'), inputEstimate, outputReservation }, 0)).toThrow('tokens')
+  }
+  budget = settleRunAttempt(budget, { attemptId: 'summary', sequence: 0, settled: true, complete: true,
+    usage: { source: 'provider', inputTokens: 101, outputTokens: 200 } })
+  expect(() => redeemRunMainHold(budget, 'summary', reserve('main'), 0)).toThrow('tokens')
+  expect(budget.mainRequestHolds).toHaveLength(1)
+  expect(runBudgetTotals(budget, 0)).toMatchObject({ modelRequests: 1, actualTokens: 301, reservedTokens: 0 })
 })
 test('complete cumulative usage replaces estimates exactly once; details are not added twice', () => {
   let budget = reserveRunAttempt(createRunBudget('root'), reserve('a'), 0)

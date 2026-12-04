@@ -38,6 +38,7 @@ jest.mock('react-native', () => {
   const React = require('react')
   return Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(original),
     useWindowDimensions: { value: () => mockDimensions },
+    Dimensions: { value: { get: () => mockDimensions, addEventListener: () => ({ remove() {} }) } },
     View: { value: React.forwardRef((props: any, ref: any) => { React.useImperativeHandle(ref, () => ({ measure: (done: (...args: number[]) => void) => done(0, 0, 390, mockContentHeight, 0, 0) })); return <original.View {...props} /> }) },
     ScrollView: { value: React.forwardRef((props: any, ref: any) => { React.useImperativeHandle(ref, () => ({ scrollTo: mockScroll })); return <original.View {...props} testID="scroll" /> }) },
   })
@@ -153,6 +154,18 @@ it('rejects a pending keyboard measurement after dragging, losing focus or unmou
   await screen.unmount()
   await act(() => unmounted?.(0, 620, 100, 48))
   expect(mockScroll).not.toHaveBeenCalled()
+})
+
+it('does not let an unrecognized section prevent a focused native input from clearing the keyboard', async () => {
+  const keyboard = nativeKeyboard()
+  mockParams = { section: 'unknown-section', locate: '1' }
+  const screen = await render(<SettingsPageShell title="Settings"><TextInput /></SettingsPageShell>)
+  await act(() => mockEvents.get('transitionEnd')?.())
+  await layoutScroll(screen)
+  await act(keyboard.show)
+  await act(keyboard.frames)
+  await act(() => keyboard.measurements.shift()?.(0, 620, 100, 48))
+  expect(mockScroll).toHaveBeenLastCalledWith({ y: 148, animated: true })
 })
 
 it('restores the task list offset after its native content height is available', async () => {

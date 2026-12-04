@@ -2,17 +2,23 @@ import { create } from 'zustand'
 import { normalizeModelRoutingPlans, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import type { ScenePlan } from '@/core/scenePlan'
 import { createScenePlanManagement } from '@/modules/settings'
+import { PortableImportRecoveryPendingError } from '@/modules/data-management'
 import { AppState } from 'react-native'
 import { getModelConfig } from '@/types/modelCatalog'
 import { getProviderConfigIssue, XIAOMI_MIMO_PAYG_BASE_URL, getXiaomiMimoOfficialBaseUrl, sanitizeProviderBaseUrl } from '@/types/providerBaseUrls'
-import type { AIProvider, ProviderCredentialGroup } from '@/types/providerContracts'
+import type { AIProvider, ProviderCredentialGroup, ProviderCredentialSource } from '@/types/providerContracts'
 import type { Settings, Language, ThemeId, ThemeMode } from '@/types/settingsContracts'
 import {
+  SETTINGS_SAVE_SUPERSEDED_BY_CLEAR_ERROR,
+  clearPersistedSettings,
+  getSettingsResetRevision,
+  isSettingsStorePersistenceBound,
   loadPersistedProviderMetadata,
   loadPersistedSettings,
-  flushPersistedSettings,
+  rejectSettingsSave,
   savePersistedProviderMetadata,
   savePersistedSettings,
+  settleSettingsWrites,
 } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import {
   OBSERVABILITY_SINK_API_KEY,
@@ -20,10 +26,11 @@ import {
   secureKeyValueStorage,
 } from '@/bootstrap/secureCredentialStorage'
 import { applyProviderPreset, detectProviderPreset, getProviderPreset, normalizeProviderSyncPolicy } from '@/bootstrap/providerRegistry'
-import { withoutProviderCredentialHealth, preserveProviderCredentialHealth, assertProviderSelectionConfiguration, assertProviderConfiguration, ProviderConfigurationConflictError, snapshotProviderConfiguration, normalizeProviderClientCompatibilityMode, normalizeProviderCredentialGroups, normalizeProviderPresetId, normalizeProviderPresetSelection, sanitizeProviderUsageQueryConfiguration, type ProviderConfigurationMutationOptions, type ProviderCredentialMutation, type ProviderCredentialMutationOptions } from '@/modules/providers'
+import { withoutProviderCredentialHealth, preserveProviderCredentialHealth, assertProviderSelectionConfiguration, assertProviderConfiguration, ProviderConfigurationConflictError, snapshotProviderConfiguration, normalizeProviderClientCompatibilityMode, normalizeProviderCredentialGroups, normalizeProviderPresetId, normalizeProviderPresetSelection, providerDeploymentEndpointKey, sanitizeProviderUsageQueryConfiguration, type ProviderConfigurationMutationOptions, type ProviderCredentialMutation, type ProviderCredentialMutationOptions } from '@/modules/providers'
 import { legacySearchModeForProvider, resolveSearchProvider } from '@/modules/integrations'
-import { clearHistoricalInjectedProviderModels, getProviderPreferredModel, hasRemoteProviderModelEvidence, isProviderConversationReady, normalizeProviderModelAliases } from '@/utils/providerModels'
+import { clearHistoricalInjectedProviderModels, getProviderManualModels, getProviderPreferredModel, hasRemoteProviderModelEvidence, isProviderConversationReady, normalizeProviderModelAliases } from '@/utils/providerModels'
 import { buildProviderModelConfigsForStorage, hasRedundantProviderModelStorage, normalizeCredentialGroupModelsForStorage, normalizeProviderModelsForStorage } from '@/utils/providerModelStorage'
+import { filterModelDeploymentObservations, parseProviderModelDeploymentConfiguration, parseProviderModelDeploymentObservations } from '@/types/modelDeployment'
 import { getPolicyPreferredProviderModel, providerHasPolicyAllowedModel } from '@/bootstrap/providerModelAccess'
 import { st } from '@/i18n/service'
 import { getSystemLanguage, setServiceLanguage } from '@/i18n/service'
@@ -32,29 +39,31 @@ import { normalizeThemeId } from '@/theme/colors'
 import { normalizeSettingsBackgroundIntensity, normalizeSettingsBackgroundMotion, normalizeSettingsBackgroundVariation, normalizeSettingsIdentityPreferences, normalizeSettingsLastPreferredModel, normalizeSettingsThemeAccent, normalizeSettingsThemeFamily, normalizeSettingsThemeMode, normalizeSettingsUpdateReminders, removeSettingsModelFavoritesForProviders, sanitizeSettingsUrlFields, setSettingsModelFavorite } from '@/modules/settings'
 import { removeProviderHealthRecordsByProviderId, clearProviderHealthSnapshot } from '@/bootstrap/providerHealthRepository'
 import { invalidateAllCompactStates, invalidateCompactStatesByProvider } from '@/bootstrap/providerCompactStateRepository'
-import { newProviderImports, providerModelScopeConfigurationChanged } from '@/modules/providers'
+import { hasCredentialModelCatalog, newProviderImports, providerModelScopeConfigurationChanged, retireProviderEndpointRetryState, withReportedModelDeploymentLimits } from '@/modules/providers'
 import { providerModelAvailabilityRuntime, withProviderModelAvailabilityChanges } from '@/bootstrap/providerModelAvailabilityRuntime'
+import { ProviderCredentialStorageError } from '@/modules/providers'
 
 interface SettingsState {
   settings: Settings
   providers: AIProvider[]
 
-  load: () => Promise<void>
-  updateSettings: (updates: Partial<Settings>) => void
+  load: (replacement?: typeof LOAD_RESTORED_SETTINGS) => Promise<void>
+  updateSettings: (updates: Partial<Settings>) => Promise<void>
   rememberPreferredModel: (providerId: string, model: string) => Promise<void>
   setModelFavorite: (providerId: string, modelId: string, favorite: boolean) => Promise<void>
   saveRoutingPlan: (plan: ModelRoutingPlan) => Promise<void>
   removeRoutingPlan: (id: string) => Promise<void>
   saveScenePlan: (plan: ScenePlan, expectedRevision: number | null) => Promise<ScenePlan>
   removeScenePlan: (id: string, expectedRevision: number) => Promise<void>
-  setTheme: (theme: ThemeMode) => void
-  setThemeId: (themeId: ThemeId) => void
-  setThemeAccent: (themeAccent: string | undefined) => void
-  setLanguage: (language: Language) => void
+  setTheme: (theme: ThemeMode) => Promise<void>
+  setThemeId: (themeId: ThemeId) => Promise<void>
+  setThemeAccent: (themeAccent: string | undefined) => Promise<void>
+  setLanguage: (language: Language) => Promise<void>
   addProvider: (provider: AIProvider) => Promise<void>
   addProviders: (providers: AIProvider[], options?: AddProvidersOptions) => Promise<AIProvider[]>
   updateProvider: (id: string, updates: Partial<AIProvider>, options?: ProviderEditOptions) => Promise<void>
   updateProviderPatches: (patches: ProviderPatch[], options?: ProviderUpdateOptions) => Promise<void>
+  recordProviderModelDeploymentFeedback: (input: ProviderModelDeploymentFeedback) => Promise<void>
   updateProviders: (ids: string[], updates: Partial<AIProvider>, options?: ProviderUpdateOptions) => Promise<void>
   flushProviderPersistence: () => Promise<void>
   compactProviderStorage: () => boolean
@@ -81,7 +90,9 @@ interface SettingsState {
   hydrateProviderKey: (id: string, options?: ProviderSelectionOptions) => Promise<AIProvider | null>
   getConfiguredProviders: (options?: ProviderSelectionOptions) => Promise<AIProvider[]>
   getPrimaryConfiguredProvider: (options?: ProviderSelectionOptions) => Promise<AIProvider | null>
-  clearAll: () => Promise<void>
+  clearSettingsRecord: (removeRecord: () => Promise<void>) => Promise<void>
+  clearProviderRecords: (removeRecords: (providers: readonly AIProvider[]) => Promise<void>) => Promise<void>
+  clearAll: (signal?: AbortSignal) => Promise<void>
 }
 
 export interface ProviderSelectionOptions {
@@ -117,21 +128,33 @@ interface AddProvidersOptions {
 }
 
 interface ProviderEditOptions extends ProviderUpdateOptions {
-  /** Rebase execution health only; all configuration still uses the captured mutation fence. */
+  /** Rebase execution health and observations; user configuration remains guarded. */
   preserveCredentialHealth?: boolean
+  clearDeploymentFeedbackModels?: readonly string[]
+  onAvailabilityScopeChanged?: () => void
 }
 
 interface ProviderUpdateOptions extends ProviderConfigurationMutationOptions {
   persist?: 'immediate' | 'deferred'
+  /** Recheck volatile request scope, including secure-credential changes, at metadata commit. */
+  checkCurrent?: () => void
 }
 
 interface ProviderCredentialHealthOptions extends ProviderUpdateOptions {
-  expectedCredential?: Pick<AIProvider, 'apiKey' | 'type' | 'baseUrl'>
+  expectedCredential?: { apiKey: string; endpointKey: string; isEndpointCurrent?: () => boolean }
 }
 
 interface ProviderPatch {
   id: string
   updates: Partial<AIProvider>
+}
+
+interface ProviderModelDeploymentFeedback {
+  expectedProvider: Readonly<AIProvider>
+  credentialSource?: ProviderCredentialSource
+  model: string
+  limits: Parameters<typeof withReportedModelDeploymentLimits>[2]
+  checkCurrent: () => void
 }
 
 const defaultSettings: Settings = {
@@ -282,9 +305,67 @@ let providerPersistenceQueue = Promise.resolve()
 let latestProviderPersistence = Promise.resolve()
 let latestProviderPersistenceFailed = false
 let providerMutationTail: Promise<unknown> = Promise.resolve()
+let providerCatalogCommitPending = false
+let providerCatalogCommitRevision = 0
+let providerCatalogRecovery: { guarded: AIProvider[]; original: AIProvider[] } | undefined
+let providerCatalogGuardNeedsRepair = false
+let providerResetInFlight: Promise<void> | undefined
+let providerResetRevision = 0
+let settingsLoadEpoch = { resetting: false }
+const LOAD_RESTORED_SETTINGS = Symbol('load restored settings')
+const activeSettingsEdits = new Set<Promise<unknown>>()
+let settingsRestoreInProgress = false
+let settingsRecoveryPending = false
 
-function enqueueProviderMutation<T>(mutate: () => Promise<T>): Promise<T> {
-  const operation = providerMutationTail.then(mutate)
+function settingsEditConflict(): Error | undefined {
+  if (settingsRecoveryPending) return new PortableImportRecoveryPendingError()
+  if (settingsRestoreInProgress) return new Error('A backup is being restored. Try saving again when it finishes.')
+}
+
+function runSettingsEdit<T>(edit: () => Promise<T>, replacement?: typeof LOAD_RESTORED_SETTINGS): Promise<T> {
+  if (replacement === LOAD_RESTORED_SETTINGS) return edit()
+  const conflict = settingsEditConflict()
+  if (conflict) return Promise.reject(conflict)
+  const operation = edit()
+  activeSettingsEdits.add(operation)
+  const settle = () => { activeSettingsEdits.delete(operation) }
+  void operation.then(settle, settle)
+  return operation
+}
+
+/** Called inside the portable recovery lock. Already admitted writes never take that lock. */
+export async function withSettingsRestore<T>(work: (controls: {
+  pending: boolean
+  refresh: () => Promise<void>
+  setPending: (pending: boolean) => void
+}) => Promise<T>): Promise<T> {
+  settingsRestoreInProgress = true
+  try {
+    await Promise.all([providerMutationTail, Promise.allSettled(activeSettingsEdits)])
+    await settleSettingsWrites()
+    // Legacy hydration may still be migrating connections after load() rejects.
+    await providerPersistenceQueue
+    providerCatalogRecovery = undefined
+    await flushPendingProviderPersistence()
+    return await work({
+      pending: settingsRecoveryPending,
+      async refresh() {
+        if (isSettingsStorePersistenceBound()) await useSettingsStore.getState().load(LOAD_RESTORED_SETTINGS)
+      },
+      setPending(pending) { settingsRecoveryPending = pending },
+    })
+  } finally {
+    settingsRestoreInProgress = false
+  }
+}
+
+function enqueueProviderMutation<T>(mutate: () => Promise<T>, retryCatalogRecovery = false): Promise<T> {
+  if (providerResetInFlight || settingsEditConflict()) return Promise.reject(new ProviderConfigurationConflictError())
+  const operation = providerMutationTail.then(() => {
+    // Even a key-only mutation can supersede permission to restore an old catalog.
+    if (!retryCatalogRecovery) providerCatalogRecovery = undefined
+    return mutate()
+  })
   providerMutationTail = operation.catch(() => undefined)
   return operation
 }
@@ -318,12 +399,13 @@ async function setSecureKey(key: string, value: string): Promise<void> {
   }
 }
 
-function persistSettingsSnapshot(settings: Settings, beforeSave?: Promise<void>): void {
-  void savePersistedSettings(settings, beforeSave)
+function createResetSettings(): Settings {
+  const language = resolveEffectiveLanguage(undefined, 'system', getSystemLanguage())
+  return sanitizeSettingsUrlFields({ ...defaultSettings, language, defaultProvider: null, providerCatalogVersion: PROVIDER_CATALOG_VERSION })
 }
 
 function persistProvidersSnapshot(providers: AIProvider[], mode: ProviderUpdateOptions['persist'] = 'immediate'): void {
-  if (mode === 'deferred') {
+  if (mode === 'deferred' && !providerCatalogCommitPending) {
     pendingProviderPersistenceSnapshot = providers
     if (providerPersistenceTimer) clearTimeout(providerPersistenceTimer)
     providerPersistenceTimer = setTimeout(() => {
@@ -354,9 +436,18 @@ async function flushPendingProviderPersistence(snapshot?: AIProvider[]): Promise
   await latestProviderPersistence
 }
 
+function enqueueProviderStorageOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const result = providerPersistenceQueue.then(operation)
+  providerPersistenceQueue = result.then(() => undefined, () => undefined)
+  return result
+}
+
 function enqueueProviderPersistence(providers: AIProvider[]): Promise<void> {
-  const write = providerPersistenceQueue.then(() => savePersistedProviderMetadata(providers))
-  providerPersistenceQueue = write.catch(() => undefined)
+  const rebase = providerCatalogCommitPending
+  const write = enqueueProviderStorageOperation(async () => {
+    await savePersistedProviderMetadata(rebase ? useSettingsStore.getState().providers : providers)
+    providerCatalogGuardNeedsRepair = false
+  })
   latestProviderPersistence = write
   latestProviderPersistenceFailed = false
   void write.catch(() => {
@@ -367,23 +458,157 @@ function enqueueProviderPersistence(providers: AIProvider[]): Promise<void> {
   return write
 }
 
+function retryProviderCatalogRecovery(): Promise<void> {
+  return enqueueProviderMutation(async () => {
+    providerCatalogCommitPending = true
+    try {
+      await enqueueProviderStorageOperation(async () => {
+        const recovery = providerCatalogRecovery
+        const read = () => useSettingsStore.getState().providers
+        if (!recovery || read() !== recovery.guarded) {
+          providerCatalogRecovery = undefined
+          return
+        }
+        const precedingWrite = latestProviderPersistence
+        providerCatalogCommitRevision++
+        try {
+          await savePersistedProviderMetadata(recovery.original)
+          // A synchronous provider edit may have queued a newer write while this one was pending.
+          if (read() === recovery.guarded) useSettingsStore.setState({ providers: recovery.original })
+          providerCatalogRecovery = undefined
+          if (latestProviderPersistence === precedingWrite) {
+            latestProviderPersistence = Promise.resolve()
+            latestProviderPersistenceFailed = false
+          }
+        } finally {
+          providerCatalogCommitRevision++
+        }
+      })
+    } finally {
+      providerCatalogCommitPending = false
+    }
+  }, true)
+}
+
+/** An interrupted cross-store write must not leave the old directory attached to a new key. */
+async function commitProviderCatalogMutation(
+  stagedGroups: ReadonlyMap<string, ReadonlySet<string | undefined>>,
+  mutations: readonly ProviderCredentialMutation[],
+  project: (providers: AIProvider[]) => AIProvider[],
+  options: ProviderCredentialMutationOptions,
+): Promise<void> {
+  if (pendingProviderPersistenceSnapshot) void flushPendingProviderPersistence().catch(() => undefined)
+  providerCatalogCommitPending = true
+  const precedingWrite = latestProviderPersistence
+  try {
+    await enqueueProviderStorageOperation(async () => {
+      providerCatalogCommitRevision++
+      const stage = (providers: AIProvider[]) => providers.map(provider => {
+        const groups = stagedGroups.get(provider.id)
+        if (!groups) return provider
+        const staged = withoutChangedGroupCatalogs(provider, provider, new Set([...groups].filter(id => id !== undefined)))
+        return normalizeProvider({ ...staged,
+          modelDeploymentObservations: filterModelDeploymentObservations(staged.modelDeploymentObservations, (_, item) => !groups.has(item.credentialGroupId)),
+          credentialGroups: staged.credentialGroups?.map(group =>
+          groups.has(group.id) ? { ...group, enabled: false } : group) }, provider)
+      })
+      const read = () => useSettingsStore.getState().providers
+      const publish = (providers: AIProvider[]) => useSettingsStore.setState({ providers })
+      const settled = () => {
+        providerCatalogGuardNeedsRepair = false
+        if (latestProviderPersistence !== precedingWrite) return
+        latestProviderPersistence = Promise.resolve()
+        latestProviderPersistenceFailed = false
+      }
+      let stageAttempted = false
+      try {
+        options.beforeMutation?.()
+        stageAttempted = true
+        await savePersistedProviderMetadata(stage(read()))
+        await providerCredentialStorage.applyMutations(mutations, {
+          ...options,
+          commitMetadata: async () => {
+            const current = read()
+            const next = project(current)
+            await savePersistedProviderMetadata(next)
+            await retireChangedProviderEndpoints(current, next)
+            // Rebase an unrelated reorder or health update that arrived while writing.
+            publish(read() === current ? next : project(read()))
+            settled()
+          },
+        })
+      } catch (error) {
+        if (stageAttempted) {
+          if (error instanceof ProviderCredentialStorageError && error.code === 'rollback_failed') {
+            try {
+              await savePersistedProviderMetadata(stage(read()))
+              settled()
+            } catch {
+              providerCatalogGuardNeedsRepair = true
+              if (latestProviderPersistence === precedingWrite) latestProviderPersistenceFailed = true
+            }
+            publish(stage(read()))
+          } else {
+            // A failed write may have stored either snapshot. Restore the old
+            // catalog only after credential storage confirms its rollback.
+            try { await savePersistedProviderMetadata(read()); settled() }
+            catch {
+              const original = read()
+              const guarded = stage(original)
+              if (latestProviderPersistence === precedingWrite) latestProviderPersistenceFailed = true
+              providerCatalogRecovery = { original, guarded }
+              publish(guarded)
+            }
+          }
+        }
+        throw error
+      } finally {
+        providerCatalogCommitRevision++
+      }
+    })
+  } finally {
+    providerCatalogCommitPending = false
+  }
+}
+
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: defaultSettings,
   providers: [],
 
-  load: async () => {
+  load: (replacement) => runSettingsEdit(async () => {
+    const loadEpoch = settingsLoadEpoch
+    if (loadEpoch.resetting) return
+    const resetRevision = getSettingsResetRevision()
+    const providerRevision = providerResetRevision
+    const catalogCommitRevision = providerCatalogCommitRevision
+    const persistMigration = replacement !== LOAD_RESTORED_SETTINGS
     const requiredHydration = Promise.all([
       loadPersistedSettings(),
-      loadPersistedProviderMetadata(),
+      // Loading legacy metadata can itself write a migration.
+      providerResetInFlight ? undefined : enqueueProviderStorageOperation(async () => {
+        providerCatalogRecovery = undefined
+        // An uncertain key must not be re-enabled by reloading a partially persisted commit.
+        if (providerCatalogGuardNeedsRepair) {
+          await savePersistedProviderMetadata(get().providers)
+          providerCatalogGuardNeedsRepair = false
+        }
+        return loadPersistedProviderMetadata({ persistMigration })
+      }),
     ])
-    const optionalHydration = Promise.all([
-      loadLanguagePreferenceSource(),
-      secureKeyValueStorage.getItem(OBSERVABILITY_SINK_API_KEY),
+    const preferenceHydration = Promise.all([
+      loadLanguagePreferenceSource({ strict: true }),
+      secureKeyValueStorage.getItem(OBSERVABILITY_SINK_API_KEY).then(
+        (key) => ({ configured: Boolean(key?.trim()) }),
+        (error: unknown) => ({ error }),
+      ),
     ])
-    // Observe optional rejection now, but required records decide admission first.
-    void optionalHydration.catch(() => undefined)
+    // Observe rejection now, but report core record failures first.
+    void preferenceHydration.catch(() => undefined)
     const [settings, providers] = await requiredHydration
-    const [languageSource, observabilitySinkApiKey] = await optionalHydration
+    const [languageSource, observability] = await preferenceHydration
+    if (loadEpoch !== settingsLoadEpoch || resetRevision !== getSettingsResetRevision()) return
+    const hydrateProviders = providers !== undefined && providerRevision === providerResetRevision && !providerResetInFlight
+      && catalogCommitRevision === providerCatalogCommitRevision
     const storedSettings = stripLegacySettingsFields(settings ? { ...defaultSettings, ...settings } : defaultSettings)
     const urlSettings = sanitizeSettingsUrlFields(storedSettings)
     const identitySettings = normalizeSettingsIdentityPreferences(urlSettings)
@@ -400,7 +625,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       searchProvider: settings?.searchProvider ?? (settings?.webSearchMode ? undefined : 'islemind'),
     })
     const providerCatalogMigrated = (rawSettings.providerCatalogVersion ?? PROVIDER_CATALOG_VERSION) < PROVIDER_CATALOG_VERSION
-    const savedProviders = providers ? [...providers] : []
+    const savedProviders = hydrateProviders && providers ? [...providers] : []
     const normalizedThemeId = normalizeThemeId(rawSettings.themeId)
     const normalizedThemeMode = normalizeSettingsThemeMode(rawSettings.theme) ?? defaultSettings.theme
     const normalizedThemeAccent = normalizeSettingsThemeAccent(rawSettings.themeAccent)
@@ -410,7 +635,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const normalizedBackgroundPreset = typeof rawSettings.backgroundPreset === 'number' && Number.isFinite(rawSettings.backgroundPreset)
       ? Math.max(0, Math.min(3, Math.round(rawSettings.backgroundPreset)))
       : undefined
-    const observabilitySinkApiKeyConfigured = !!observabilitySinkApiKey?.trim()
+    const observabilitySinkApiKeyConfigured = 'configured' in observability
+      ? observability.configured : rawSettings.observabilitySinkApiKeyConfigured
     const mergedSettings = sanitizeSettingsUrlFields({
       ...rawSettings,
       theme: normalizedThemeMode,
@@ -430,7 +656,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     })
     // Catalog changes normalize saved metadata; they cannot revoke credentials,
     // erase user configurations or replace an explicit model/provider selection.
-    const mergedProviders = mergeProviders(savedProviders)
+    const mergedProviders = hydrateProviders ? mergeProviders(savedProviders) : get().providers
     const providerIdentityMetadataMigrated = savedProviders.some((provider, index) => {
       const normalized = mergedProviders[index]
       return provider.presetId !== normalized?.presetId
@@ -445,6 +671,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       providers: mergedProviders,
     })
     setServiceLanguage(effectiveLanguage)
+    // Startup tolerates an optional read failure; its next edit still needs the saved settings and providers.
+    if ('error' in observability) throw observability.error
+    // Recovery owns the exact durable snapshots. Only normal loads migrate them.
+    if (!persistMigration) return
     const themeIdMigrated = rawSettings.themeId !== normalizedThemeId
     const themeModeMigrated = rawSettings.theme !== normalizedThemeMode
     const themeAccentMigrated = rawSettings.themeAccent !== normalizedThemeAccent
@@ -457,14 +687,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const settingsUpdateRemindersMigrated = rawSettings !== identitySettings
     const observabilitySecretStateMigrated = rawSettings.observabilitySinkApiKeyConfigured !== observabilitySinkApiKeyConfigured
     if (providerCatalogMigrated || themeModeMigrated || themeIdMigrated || themeAccentMigrated || backgroundEnvironmentMigrated || settingsUrlMigrated || settingsIdentityMigrated || settingsUpdateRemindersMigrated || observabilitySecretStateMigrated) {
-      persistSettingsSnapshot({ ...mergedSettings, defaultProvider })
+      void savePersistedSettings({ ...mergedSettings, defaultProvider })
     }
     if (providerIdentityMetadataMigrated || savedProviders.some(hasRedundantProviderModelStorage)) {
       persistProvidersSnapshot(mergedProviders, 'deferred')
     }
-  },
+  }, replacement),
 
   rememberPreferredModel: async (providerId: string, model: string) => {
+    const conflict = settingsEditConflict()
+    if (conflict) throw conflict
     const lastPreferredModel = normalizeSettingsLastPreferredModel({ schema: 'islemind.global-model-preference.v1', providerId, model })
     if (!lastPreferredModel) throw new TypeError('A complete model preference is required.')
     const settings = { ...get().settings, lastPreferredModel }
@@ -473,6 +705,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setModelFavorite: async (providerId: string, modelId: string, favorite: boolean) => {
+    const conflict = settingsEditConflict()
+    if (conflict) throw conflict
     const modelFavorites = setSettingsModelFavorite(get().settings.modelFavorites, { providerId, modelId, favorite })
     // A delayed UI retry cannot recreate a favorite for a deleted connection.
     // Portable restore can still retain references to temporarily absent IDs.
@@ -502,11 +736,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     await mutateRoutingPlans(state => (state.settings.modelRoutingPlans ?? []).filter(plan => plan.id !== id))
   },
 
-  saveScenePlan: (plan, expectedRevision) => scenePlanManagement.save(plan, expectedRevision),
-  removeScenePlan: (id, expectedRevision) => scenePlanManagement.remove(id, expectedRevision),
+  saveScenePlan: (plan, expectedRevision) => runSettingsEdit(() => scenePlanManagement.save(plan, expectedRevision)),
+  removeScenePlan: (id, expectedRevision) => runSettingsEdit(() => scenePlanManagement.remove(id, expectedRevision)),
 
   updateSettings: (updates: Partial<Settings>) => {
-    set((state) => {
+    const conflict = settingsEditConflict()
+    if (conflict) return rejectSettingsSave(conflict)
+    const state = get()
       const hasThemeAccentUpdate = Object.prototype.hasOwnProperty.call(updates, 'themeAccent')
       const hasThemeModeUpdate = Object.prototype.hasOwnProperty.call(updates, 'theme')
       const hasThemeFamilyUpdate = Object.prototype.hasOwnProperty.call(updates, 'themeId')
@@ -545,28 +781,29 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const routeSettingsChanged = Object.prototype.hasOwnProperty.call(updates, 'proxyMode')
         || Object.prototype.hasOwnProperty.call(updates, 'proxyBaseUrl')
       const beforeSave = routeSettingsChanged ? providerModelAvailabilityRuntime.invalidateAll() : undefined
-      persistSettingsSnapshot(updated, beforeSave)
-      return { settings: updated }
-    })
+      const saved = savePersistedSettings(updated, beforeSave)
+      set({ settings: updated })
+      return saved
   },
 
   setTheme: (theme: ThemeMode) => {
-    get().updateSettings({ theme })
+    return get().updateSettings({ theme })
   },
 
   setThemeId: (themeId: ThemeId) => {
-    get().updateSettings({ themeId })
+    return get().updateSettings({ themeId })
   },
 
   setThemeAccent: (themeAccent: string | undefined) => {
-    get().updateSettings({ themeAccent: normalizeSettingsThemeAccent(themeAccent) })
+    return get().updateSettings({ themeAccent: normalizeSettingsThemeAccent(themeAccent) })
   },
 
-  setLanguage: (language: Language) => {
-    void saveLanguagePreferenceSource('user')
+  setLanguage: (language: Language) => runSettingsEdit(async () => {
+    const saved = get().updateSettings({ language })
+    const source = saveLanguagePreferenceSource('user')
+    await settleSettingsResetWrites([source, saved])
     setServiceLanguage(language)
-    get().updateSettings({ language })
-  },
+  }),
 
   addProvider: async (provider: AIProvider) => {
     provider = snapshotProviderConfiguration(provider)
@@ -576,10 +813,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set((state) => {
       const updated = [normalizeProvider({ ...provider, apiKey: '' } as AIProvider), ...state.providers]
       persistProvidersSnapshot(updated)
-      if (!state.settings.defaultProvider) {
-        get().updateSettings({ defaultProvider: provider.id })
-      }
-      return { providers: updated }
+      if (state.settings.defaultProvider) return { providers: updated }
+      const settings = { ...state.settings, defaultProvider: provider.id }
+      void savePersistedSettings(settings)
+      return { providers: updated, settings }
     })
     })
     })
@@ -589,45 +826,51 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     updates = snapshotProviderConfiguration(updates)
     const captured = captureProviderMutationOptions(options)
     const preserveHealth = options?.preserveCredentialHealth === true
+    const clearModels = new Set(options?.clearDeploymentFeedbackModels)
+    if (preserveHealth) delete updates.modelDeploymentObservations
+    const withoutRuntimeEvidence = (provider: Readonly<AIProvider>) => ({ ...withoutProviderCredentialHealth(provider), modelDeploymentObservations: undefined })
     const expected = preserveHealth ? { ...captured,
-      expectedProvider: captured.expectedProvider ? withoutProviderCredentialHealth(captured.expectedProvider) : captured.expectedProvider,
-      expectedProviders: captured.expectedProviders?.map(withoutProviderCredentialHealth),
+      expectedProvider: captured.expectedProvider ? withoutRuntimeEvidence(captured.expectedProvider) : captured.expectedProvider,
+      expectedProviders: captured.expectedProviders?.map(withoutRuntimeEvidence),
     } : captured
     const beforeMutation = () => checkProviderMutation(
-      preserveHealth ? get().providers.map(withoutProviderCredentialHealth) : get().providers, id, expected,
+      preserveHealth ? get().providers.map(withoutRuntimeEvidence) : get().providers, id, expected,
     )
     const persist = options?.persist
+    const checkCurrent = options?.checkCurrent
+    const onAvailabilityScopeChanged = options?.onAvailabilityScopeChanged
     return enqueueProviderMutation(async () => {
     beforeMutation()
+    // Check the captured scope before this write can invalidate its own scope.
+    checkCurrent?.()
     const previous = get().providers.find((provider) => provider.id === id)
-    await withProviderModelAvailabilityChanges(providerModelScopeConfigurationChanged(previous, updates) ? [id] : [], async () => {
+    const scopeChanged = clearModels.size > 0 || providerSettingsScopeChanged(previous, updates)
+    await withProviderModelAvailabilityChanges(scopeChanged ? [id] : [], async () => {
     beforeMutation()
-    const replacedGroupIds = new Set<string>()
-    if (preserveHealth) {
-      const editedGroups = updates.credentialGroups?.filter(group => group.apiKey
-        && previous?.credentialGroups?.some(current => current.id === group.id)) ?? []
-      if (editedGroups.length) {
-        const stored = await providerCredentialStorage.getProviderCredentials(id, editedGroups.map(group => group.id),
-          { signal: captured.signal, beforeRead: beforeMutation })
-        beforeMutation()
-        for (const group of editedGroups) {
-          if (group.apiKey !== stored.credentialGroups.find(current => current.groupId === group.id)?.credential) replacedGroupIds.add(group.id)
-        }
-      }
-    }
-    await providerCredentialStorage.applyMutations(providerCredentialMutationsForUpdate(id, updates, previous), { signal: captured.signal, beforeMutation })
-    set((state) => {
-      beforeMutation()
-      const updated = state.providers.map((p) =>
-        p.id === id ? normalizeProvider({ ...p, ...updates,
+    const { replacedGroupIds, changedFeedbackScopes } = await compareProviderCredentialEdits(
+      id, updates, previous, captured.signal, beforeMutation,
+    )
+    const mutations = providerCredentialMutationsForUpdate(id, updates, previous)
+    const staged = providerCatalogMutationGroups(mutations, replacedGroupIds, changedFeedbackScopes)
+    const project = (providers: AIProvider[]) => providers.map((p) => {
+        if (p.id !== id) return p
+        const next: AIProvider = { ...p, ...updates,
           ...(preserveHealth && updates.credentialGroups ? {
             credentialGroups: preserveProviderCredentialHealth(updates.credentialGroups, p.credentialGroups, replacedGroupIds),
-          } : {}), apiKey: '' } as AIProvider) : p
-      )
-      persistProvidersSnapshot(updated, persist)
-      return { providers: updated }
+          } : {}), apiKey: '' }
+        next.modelDeploymentObservations = filterModelDeploymentObservations(next.modelDeploymentObservations,
+          (model, item) => !clearModels.has(model) && !staged.has(item.credentialGroupId))
+        return normalizeProvider(updates.credentialGroups ? withoutChangedGroupCatalogs(next, p, replacedGroupIds) : next, p)
     })
+    if (staged.size) {
+      await withProviderModelAvailabilityChanges(scopeChanged ? [] : [id], () =>
+        commitProviderCatalogMutation(new Map([[id, staged]]), mutations, project, { signal: captured.signal, beforeMutation }))
+      return
+    }
+    const commitMetadata = () => commitProviderMetadataEdit(project, persist)
+    await providerCredentialStorage.applyMutations(mutations, { signal: captured.signal, beforeMutation, commitMetadata })
     })
+    if (scopeChanged) onAvailabilityScopeChanged?.()
     })
   },
 
@@ -636,6 +879,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const captured = captureProviderMutationOptions(options)
     const signal = captured.signal
     const persist = options?.persist
+    const checkCurrent = options?.checkCurrent
     return enqueueProviderMutation(async () => {
     throwIfProviderOperationAborted(signal)
     const mergedPatches = new Map<string, Partial<AIProvider>>()
@@ -646,33 +890,72 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     if (!mergedPatches.size) return
 
     const beforeMutation = () => {
+      checkCurrent?.()
       for (const id of mergedPatches.keys()) checkProviderMutation(get().providers, id, captured)
     }
     beforeMutation()
     const currentProviders = get().providers
     const credentialMutations: ProviderCredentialMutation[] = []
+    const credentialEdits = new Map<string, Awaited<ReturnType<typeof compareProviderCredentialEdits>>>()
+    const stagedGroups = new Map<string, ReadonlySet<string | undefined>>()
     for (const [id, updates] of mergedPatches) {
-      credentialMutations.push(...providerCredentialMutationsForUpdate(
-        id,
-        updates,
-        currentProviders.find((provider) => provider.id === id),
-      ))
+      const previous = currentProviders.find((provider) => provider.id === id)
+      const edits = await compareProviderCredentialEdits(id, updates, previous, signal, beforeMutation)
+      credentialEdits.set(id, edits)
+      const mutations = providerCredentialMutationsForUpdate(id, updates, previous)
+      credentialMutations.push(...mutations)
+      const staged = providerCatalogMutationGroups(mutations, edits.replacedGroupIds, edits.changedFeedbackScopes)
+      if (staged.size) stagedGroups.set(id, staged)
     }
-    const changedScopes = [...mergedPatches].filter(([id, updates]) =>
-      providerModelScopeConfigurationChanged(currentProviders.find((provider) => provider.id === id), updates)).map(([id]) => id)
+    const changedScopes = [...mergedPatches].filter(([id, updates]) => stagedGroups.has(id) ||
+      providerSettingsScopeChanged(currentProviders.find((provider) => provider.id === id), updates)).map(([id]) => id)
     await withProviderModelAvailabilityChanges(changedScopes, async () => {
-    await providerCredentialStorage.applyMutations(credentialMutations, { signal, beforeMutation })
-
-    set((state) => {
-      const updated = state.providers.map((provider) => {
+    const project = (providers: AIProvider[]) => providers.map((provider) => {
         const updates = mergedPatches.get(provider.id)
-        return updates ? normalizeProvider({ ...provider, ...updates, apiKey: '' } as AIProvider) : provider
-      })
-      persistProvidersSnapshot(updated, persist)
-      return { providers: updated }
+        if (!updates) return provider
+        // Learned limits cannot rewrite the catalog captured for the current request.
+        if (Object.keys(updates).length === 1 && Object.hasOwn(updates, 'modelDeploymentObservations')) {
+          return { ...provider, modelDeploymentObservations: parseProviderModelDeploymentObservations(updates.modelDeploymentObservations) }
+        }
+        const edits = credentialEdits.get(provider.id)!
+        const next: AIProvider = { ...provider, ...updates, apiKey: '' }
+        const changed = stagedGroups.get(provider.id)
+        if (changed) next.modelDeploymentObservations = filterModelDeploymentObservations(next.modelDeploymentObservations,
+          (_, item) => !changed.has(item.credentialGroupId))
+        return normalizeProvider(updates.credentialGroups ? withoutChangedGroupCatalogs(next, provider, edits.replacedGroupIds) : next, provider)
+    })
+    if (stagedGroups.size) {
+      await commitProviderCatalogMutation(stagedGroups, credentialMutations, project, { signal, beforeMutation })
+      return
+    }
+    const commitMetadata = () => commitProviderMetadataEdit(project, persist)
+    await providerCredentialStorage.applyMutations(credentialMutations, { signal, beforeMutation, commitMetadata })
     })
     })
-    })
+  },
+
+  recordProviderModelDeploymentFeedback: async ({ expectedProvider, credentialSource, model, limits, checkCurrent }) => {
+    const expected = snapshotProviderConfiguration(expectedProvider)
+    credentialSource = snapshotProviderConfiguration(credentialSource)
+    limits = { ...limits }
+    return enqueueProviderMutation(() => providerCredentialStorage.applyMutations([], {
+      beforeMutation() {
+        checkCurrent()
+        assertProviderSelectionConfiguration(get().providers.find(provider => provider.id === expected.id), expected)
+      },
+      commitMetadata() {
+        set((state) => {
+          // Only evidence is rebased. The connection and selected credential still belong to the captured scope.
+          const updated = state.providers.map(provider => {
+            if (provider.id !== expected.id) return provider
+            const observed = withReportedModelDeploymentLimits({ ...provider, apiKeySource: credentialSource }, model, limits)
+            return { ...provider, modelDeploymentObservations: parseProviderModelDeploymentObservations(observed.modelDeploymentObservations) }
+          })
+          persistProvidersSnapshot(updated)
+          return { providers: updated }
+        })
+      },
+    }))
   },
 
   addProviders: async (providers: AIProvider[], options?: AddProvidersOptions) => {
@@ -692,7 +975,23 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     options?.onProgress?.({ completed: 0, total })
     await yieldToUi()
     throwIfProviderOperationAborted(signal)
-    await providerCredentialStorage.applyMutations(providers.flatMap(providerCredentialMutationsForAdd), { signal })
+    const normalized = providers.map((provider) => normalizeProvider({ ...provider, apiKey: '' } as AIProvider))
+    const existingIds = new Set(normalized.map((provider) => provider.id))
+    await providerCredentialStorage.applyMutations(providers.flatMap(providerCredentialMutationsForAdd), {
+      signal,
+      async commitMetadata() {
+        const retirement = retireChangedProviderEndpoints(get().providers, normalized)
+        if (retirement) await retirement
+        set((state) => {
+          const updated = [...normalized, ...state.providers.filter((provider) => !existingIds.has(provider.id))]
+          const defaultProvider = state.settings.defaultProvider ?? (options?.selectDefaultIfEmpty === false ? null : normalized[0]?.id ?? null)
+          const settings = sanitizeSettingsUrlFields({ ...state.settings, defaultProvider })
+          persistProvidersSnapshot(updated, options?.persist)
+          void savePersistedSettings(settings)
+          return { providers: updated, settings }
+        })
+      },
+    })
     for (let index = 0; index < providers.length; index += 1) {
       const provider = providers[index]
       const completed = index + 1
@@ -703,16 +1002,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         await yieldToUi()
       }
     }
-    set((state) => {
-      const normalized = providers.map((provider) => normalizeProvider({ ...provider, apiKey: '' } as AIProvider))
-      const existingIds = new Set(normalized.map((provider) => provider.id))
-      const updated = [...normalized, ...state.providers.filter((provider) => !existingIds.has(provider.id))]
-      const defaultProvider = state.settings.defaultProvider ?? (options?.selectDefaultIfEmpty === false ? null : normalized[0]?.id ?? null)
-      const settings = sanitizeSettingsUrlFields({ ...state.settings, defaultProvider })
-      persistProvidersSnapshot(updated, options?.persist)
-      persistSettingsSnapshot(settings)
-      return { providers: updated, settings }
-    })
     })
     return providers
     })
@@ -738,25 +1027,25 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
     beforeMutation()
     const targetIds = new Set(uniqueIds)
-    const changedScopes = get().providers.filter((provider) => targetIds.has(provider.id) && providerModelScopeConfigurationChanged(provider, updates)).map((provider) => provider.id)
+    const changedScopes = get().providers.filter((provider) => targetIds.has(provider.id) && providerSettingsScopeChanged(provider, updates)).map((provider) => provider.id)
     await withProviderModelAvailabilityChanges(changedScopes, async () => {
-    beforeMutation()
-    set((state) => {
-      const updated = state.providers.map((provider) =>
-        targetIds.has(provider.id) ? normalizeProvider({ ...provider, ...updates, apiKey: '' } as AIProvider) : provider
-      )
-      persistProvidersSnapshot(updated, persist)
-      return { providers: updated }
-    })
+    const project = (providers: AIProvider[]) => providers.map(provider => targetIds.has(provider.id)
+      ? normalizeProvider({ ...provider, ...updates, apiKey: '' }, provider) : provider)
+    await providerCredentialStorage.applyMutations([], { signal, beforeMutation,
+      commitMetadata: () => commitProviderMetadataEdit(project, persist) })
     })
     })
   },
 
   flushProviderPersistence: async () => {
+    if (providerResetInFlight || settingsEditConflict()) throw new ProviderConfigurationConflictError()
+    if (providerCatalogCommitPending) await providerPersistenceQueue
+    if (providerCatalogRecovery) await retryProviderCatalogRecovery()
     await flushPendingProviderPersistence()
   },
 
   compactProviderStorage: () => {
+    if (providerResetInFlight || settingsEditConflict()) return false
     const current = get().providers
     if (!current.some(hasRedundantProviderModelStorage)) return false
     const updated = current.map((provider) => normalizeProvider(provider))
@@ -766,6 +1055,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   reorderProviders: (providerIds: string[]) => {
+    if (providerResetInFlight || settingsEditConflict()) return
     set((state) => {
       const byId = new Map(state.providers.map((provider) => [provider.id, provider]))
       const ordered = providerIds
@@ -798,7 +1088,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [id]),
       })
       persistProvidersSnapshot(updated)
-      persistSettingsSnapshot(settings)
+      void savePersistedSettings(settings)
       return {
         providers: updated,
         settings,
@@ -825,7 +1115,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       allProviders.flatMap(providerCredentialDeletionMutations),
       { signal: captured.signal, beforeMutation },
     )
-    await clearProviderRuntimeState()
+    await clearProviderRuntimeState(allProviders)
     set((state) => {
       const ids = new Set(allProviders.map(provider => provider.id))
       const providers = state.providers.filter(provider => !ids.has(provider.id))
@@ -835,7 +1125,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [...ids]),
       })
       persistProvidersSnapshot(providers)
-      persistSettingsSnapshot(settings)
+      void savePersistedSettings(settings)
       return {
         providers,
         settings,
@@ -883,7 +1173,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [...invalidIds]),
       })
       persistProvidersSnapshot(updated)
-      persistSettingsSnapshot(settings)
+      void savePersistedSettings(settings)
       return { providers: updated, settings }
     })
     return invalidProviders.length
@@ -891,13 +1181,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setProviderApiKey: async (id: string, apiKey: string) => {
-    return enqueueProviderMutation(async () => {
-    if (apiKey) {
-      await providerCredentialStorage.setProviderCredential(id, apiKey)
-    } else {
-      await providerCredentialStorage.deleteProviderCredential(id)
-    }
-    })
+    return enqueueProviderMutation(() => setProviderCredentialWithFeedback(id, undefined, apiKey))
   },
 
   getSecureApiKey: async (id: string) => {
@@ -905,13 +1189,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setProviderCredentialGroupKey: async (providerId: string, groupId: string, apiKey: string) => {
-    return enqueueProviderMutation(async () => {
-    if (apiKey) {
-      await providerCredentialStorage.setCredentialGroupCredential(providerId, groupId, apiKey)
-    } else {
-      await providerCredentialStorage.deleteCredentialGroupCredential(providerId, groupId)
-    }
-    })
+    return enqueueProviderMutation(() => setProviderCredentialWithFeedback(providerId, groupId, apiKey))
   },
 
   getProviderCredentialGroupKey: async (providerId: string, groupId: string) => {
@@ -919,8 +1197,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   updateProviderCredentialGroupHealth: async (providerId: string, groupId: string | undefined, ok: boolean, options?: ProviderCredentialHealthOptions) => {
-    if (!groupId) return
+    if (!groupId || providerResetInFlight || settingsEditConflict()) return
     const expected = options?.expectedCredential && { ...options.expectedCredential }
+    const checkCurrent = options?.checkCurrent
+    const { expectedProvider, signal } = captureProviderMutationOptions(options)
     const update = () => set((state) => {
       const now = Date.now()
       const updated = state.providers.map((provider) => {
@@ -941,39 +1221,44 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       persistProvidersSnapshot(updated, options?.persist)
       return { providers: updated }
     })
-    if (!expected) { update(); return }
-    // Serialize with credential edits so a late result cannot mark a replacement key used or failed.
+    if (!expected && !checkCurrent && expectedProvider === undefined) { update(); return }
+    // Serialize with credential and endpoint edits before applying a late result.
     return enqueueProviderMutation(async () => {
+      throwIfProviderOperationAborted(signal)
+      checkCurrent?.()
       const provider = get().providers.find(item => item.id === providerId)
+      assertProviderSelectionConfiguration(provider, expectedProvider)
+      if (!expected) { update(); return }
       const group = provider?.credentialGroups?.find(item => item.id === groupId)
-      if (!provider || !group || provider.type !== expected.type || provider.baseUrl !== expected.baseUrl) return
+      if (!provider || !group || providerDeploymentEndpointKey(provider) !== expected.endpointKey) return
       const key = await providerCredentialStorage.getCredentialGroupCredential(providerId, groupId)
+      if (expected.isEndpointCurrent?.() === false) return
       if (!(key ?? group.apiKey ?? '').trim() || (key ?? group.apiKey ?? '').trim() !== expected.apiKey.trim()) return
       update()
     })
   },
 
-  setTavilyApiKey: async (apiKey: string) => {
-    await setSecureKey(TAVILY_KEY, apiKey)
-  },
+  setTavilyApiKey: (apiKey: string) => runSettingsEdit(() => setSecureKey(TAVILY_KEY, apiKey)),
 
   getTavilyApiKey: async () => {
     return secureKeyValueStorage.getItem(TAVILY_KEY)
   },
 
-  setGoogleSearchApiKey: async (apiKey: string) => setSecureKey(GOOGLE_SEARCH_KEY, apiKey),
+  setGoogleSearchApiKey: (apiKey: string) => runSettingsEdit(() => setSecureKey(GOOGLE_SEARCH_KEY, apiKey)),
   getGoogleSearchApiKey: async () => secureKeyValueStorage.getItem(GOOGLE_SEARCH_KEY),
-  setBingSearchApiKey: async (apiKey: string) => setSecureKey(BING_SEARCH_KEY, apiKey),
+  setBingSearchApiKey: (apiKey: string) => runSettingsEdit(() => setSecureKey(BING_SEARCH_KEY, apiKey)),
   getBingSearchApiKey: async () => secureKeyValueStorage.getItem(BING_SEARCH_KEY),
-  setCustomSearchApiKey: async (apiKey: string) => setSecureKey(CUSTOM_SEARCH_KEY, apiKey),
+  setCustomSearchApiKey: (apiKey: string) => runSettingsEdit(() => setSecureKey(CUSTOM_SEARCH_KEY, apiKey)),
   getCustomSearchApiKey: async () => secureKeyValueStorage.getItem(CUSTOM_SEARCH_KEY),
-  setObservabilitySinkApiKey: async (apiKey: string) => {
+  setObservabilitySinkApiKey: (apiKey: string) => runSettingsEdit(async () => {
     const trimmed = apiKey.trim()
     await setSecureKey(OBSERVABILITY_SINK_API_KEY, trimmed)
     const stored = await secureKeyValueStorage.getItem(OBSERVABILITY_SINK_API_KEY)
-    get().updateSettings({ observabilitySinkApiKeyConfigured: !!stored?.trim() })
-    await flushPersistedSettings()
-  },
+    const settings = { ...get().settings, observabilitySinkApiKeyConfigured: !!stored?.trim() }
+    const saved = savePersistedSettings(settings)
+    set({ settings })
+    await saved
+  }),
   getObservabilitySinkApiKey: async () => secureKeyValueStorage.getItem(OBSERVABILITY_SINK_API_KEY),
 
   hydrateProviderKey: async (id: string, options?: ProviderSelectionOptions) => {
@@ -983,6 +1268,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     if (!provider) return null
     const beforeRead = () => {
       throwIfProviderOperationAborted(signal)
+      if (settingsRecoveryPending) throw new PortableImportRecoveryPendingError()
       assertProviderSelectionConfiguration(get().providers.find(item => item.id === id), provider)
     }
     beforeRead()
@@ -995,7 +1281,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     })), get().providers.find(item => item.id === id)?.credentialGroups)
     const primaryGroup = credentialGroups.find((group) => group.enabled && group.apiKey?.trim())
     return normalizeProviderCredentialGroups({
-      ...provider, apiKey: apiKey?.trim() ? apiKey : primaryGroup?.apiKey ?? '', credentialGroups,
+      ...provider, modelDeploymentObservations: snapshotProviderConfiguration(get().providers.find(item => item.id === id)?.modelDeploymentObservations),
+      apiKey: apiKey?.trim() ? apiKey : primaryGroup?.apiKey ?? '', credentialGroups,
       apiKeySource: apiKey?.trim() ? { kind: 'primary' }
         : primaryGroup ? primaryGroup.source ?? { kind: 'group', groupId: primaryGroup.id } : { kind: 'none' },
     })
@@ -1040,42 +1327,78 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     return selected
   },
 
-  clearAll: async () => {
-    const resetLanguage = resolveEffectiveLanguage(undefined, 'system', getSystemLanguage())
-    const resetSettings = sanitizeSettingsUrlFields({ ...defaultSettings, language: resetLanguage, defaultProvider: null, providerCatalogVersion: PROVIDER_CATALOG_VERSION })
-    const providers = get().providers
-    const providerIds = new Set([...LEGACY_DEFAULT_PROVIDER_IDS, ...providers.map((provider) => provider.id)])
-    await Promise.all([
-      providerCredentialStorage.applyMutations([
-        ...Array.from(providerIds).map((providerId) => ({ providerId, credential: null })),
-        ...providers.flatMap((provider) => (provider.credentialGroups ?? []).map((group) => ({
-          providerId: provider.id,
-          groupId: group.id,
-          credential: null,
-        }))),
-      ]),
-      secureKeyValueStorage.removeItem(TAVILY_KEY),
-      secureKeyValueStorage.removeItem(GOOGLE_SEARCH_KEY),
-      secureKeyValueStorage.removeItem(BING_SEARCH_KEY),
-      secureKeyValueStorage.removeItem(CUSTOM_SEARCH_KEY),
-      secureKeyValueStorage.removeItem(OBSERVABILITY_SINK_API_KEY),
-      clearProviderRuntimeState(),
-      clearLanguagePreferenceSource(),
-    ])
-    setServiceLanguage(resetLanguage)
-    const resetProviders: AIProvider[] = []
-    set({ settings: resetSettings, providers: resetProviders })
-    await Promise.all([
-      savePersistedSettings(resetSettings),
-      flushPendingProviderPersistence(resetProviders),
-    ])
+  // Earlier connection edits may also write settings such as the default connection.
+  clearSettingsRecord: (removeRecord) => providerMutationTail.then(() => clearPersistedSettings(removeRecord, () => {
+    const settings = createResetSettings()
+    set({ settings })
+    setServiceLanguage(settings.language)
+  })),
+
+  clearProviderRecords: (removeRecords) => {
+    if (providerResetInFlight) return providerResetInFlight
+    const removal = providerMutationTail.then(async () => {
+      providerCatalogRecovery = undefined
+      // Settle even failed writes: current memory still identifies newly stored credentials.
+      await flushPendingProviderPersistence().catch(() => undefined)
+      await providerPersistenceQueue
+      const providers = get().providers
+      await removeRecords(providers)
+      retireProviderRetryState(providers.map(provider => provider.id))
+      providerCatalogGuardNeedsRepair = false
+      latestProviderPersistence = Promise.resolve()
+      latestProviderPersistenceFailed = false
+      providerResetRevision++
+      set({ providers: [] })
+    })
+    return providerResetInFlight = removal.finally(() => { providerResetInFlight = undefined })
   },
+
+  clearAll: (signal) => enqueueProviderMutation(async () => {
+    if (signal?.aborted) return
+    // A portable restore can finish writing before the settings projection reloads.
+    const savedProviders = await enqueueProviderStorageOperation(() => loadPersistedProviderMetadata())
+    if (signal?.aborted) return
+    // An overlapping load could republish old records or write a deferred migration.
+    settingsLoadEpoch = { resetting: true }
+    try {
+      const resetSettings = createResetSettings()
+      const providers = [...(savedProviders ?? []), ...get().providers]
+      await settleSettingsResetWrites([
+        providerCredentialStorage.applyMutations([
+          ...LEGACY_DEFAULT_PROVIDER_IDS.map(providerId => ({ providerId, credential: null })),
+          ...providers.flatMap(providerCredentialDeletionMutations),
+        ]),
+        secureKeyValueStorage.removeItem(TAVILY_KEY),
+        secureKeyValueStorage.removeItem(GOOGLE_SEARCH_KEY),
+        secureKeyValueStorage.removeItem(BING_SEARCH_KEY),
+        secureKeyValueStorage.removeItem(CUSTOM_SEARCH_KEY),
+        secureKeyValueStorage.removeItem(OBSERVABILITY_SINK_API_KEY),
+        clearProviderRuntimeState(providers),
+        clearLanguagePreferenceSource(),
+      ])
+      setServiceLanguage(resetSettings.language)
+      const resetProviders: AIProvider[] = []
+      set({ settings: resetSettings, providers: resetProviders })
+      await settleSettingsResetWrites([
+        savePersistedSettings(resetSettings),
+        flushPendingProviderPersistence(resetProviders),
+      ])
+    } finally {
+      settingsLoadEpoch = { resetting: false }
+    }
+  }),
 }))
 
 let routingPlanMutationTail: Promise<void> = Promise.resolve()
 
 function mutateRoutingPlans(change: (state: SettingsState) => ModelRoutingPlan[]): Promise<void> {
+  return runSettingsEdit(() => enqueueRoutingPlanMutation(change))
+}
+
+function enqueueRoutingPlanMutation(change: (state: SettingsState) => ModelRoutingPlan[]): Promise<void> {
+  const resetRevision = getSettingsResetRevision()
   const operation = routingPlanMutationTail.then(async () => {
+    if (resetRevision !== getSettingsResetRevision()) throw new Error(SETTINGS_SAVE_SUPERSEDED_BY_CLEAR_ERROR)
     const state = useSettingsStore.getState()
     const previous = state.settings.modelRoutingPlans
     const next = change(state)
@@ -1083,7 +1406,8 @@ function mutateRoutingPlans(change: (state: SettingsState) => ModelRoutingPlan[]
     try { await savePersistedSettings(useSettingsStore.getState().settings) }
     catch (error) {
       // Restore only this collection; a later explicit replacement owns its value.
-      if (JSON.stringify(useSettingsStore.getState().settings.modelRoutingPlans) === JSON.stringify(next)) {
+      if (resetRevision === getSettingsResetRevision()
+        && JSON.stringify(useSettingsStore.getState().settings.modelRoutingPlans) === JSON.stringify(next)) {
         useSettingsStore.setState(current => ({ settings: { ...current.settings, modelRoutingPlans: previous } }))
         // Later queued snapshots may contain the failed optimistic route. Repair
         // them after preserving unrelated settings, retaining the original error.
@@ -1100,6 +1424,7 @@ const scenePlanManagement = createScenePlanManagement({
   read: () => useSettingsStore.getState().settings.scenePlans ?? [],
   publish: scenePlans => useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans } })),
   persist: () => savePersistedSettings(useSettingsStore.getState().settings),
+  getResetRevision: getSettingsResetRevision,
 })
 
 function mergeProviders(saved: readonly AIProvider[]): AIProvider[] {
@@ -1118,7 +1443,7 @@ function stripLegacySettingsFields(settings: Settings): Settings {
   return currentSettings
 }
 
-function normalizeProvider(provider: AIProvider): AIProvider {
+function normalizeProvider(provider: AIProvider, previous?: AIProvider): AIProvider {
   const models = normalizeProviderModels(provider)
   const manualModels = normalizeProviderManualModels(provider, models)
   const modelAliases = normalizeProviderModelAliases(provider)
@@ -1136,6 +1461,8 @@ function normalizeProvider(provider: AIProvider): AIProvider {
   const detectedPresetId = provider.detectedPresetId ? normalizeProviderPresetId(provider.detectedPresetId) : detected.presetId
   const preset = getProviderPreset(presetId)
   const credentialGroups = sanitizeCredentialGroups(provider.credentialGroups, { ...provider, models, manualModels, modelAliases } as AIProvider)
+  const groupIds = new Set(credentialGroups?.map(group => group.id))
+  const upstreams = new Map(provider.modelConfigs?.map(config => [config.id, config.upstreamProvider?.id]))
   const normalized = applyProviderPreset({
     ...provider,
     apiKey: '',
@@ -1161,6 +1488,10 @@ function normalizeProvider(provider: AIProvider): AIProvider {
     usageQueryConfiguration: sanitizeProviderUsageQueryConfiguration(provider.usageQueryConfiguration),
     credentialGroups,
     modelConfigs: buildProviderModelConfigsForStorage({ ...provider, credentialGroups }, models, manualModels, modelAliases),
+    modelDeploymentOverrides: parseProviderModelDeploymentConfiguration(provider.modelDeploymentOverrides),
+    modelDeploymentObservations: providerDeploymentEndpointChanged(previous, provider) ? undefined : filterModelDeploymentObservations(
+      parseProviderModelDeploymentObservations(provider.modelDeploymentObservations), (model, item) =>
+        (item.credentialGroupId === undefined || groupIds.has(item.credentialGroupId)) && item.upstreamProviderId === upstreams.get(model)),
     lastTestStatus: provider.lastTestStatus ?? 'idle',
     lastModelSyncStatus: provider.lastModelSyncStatus ?? 'idle',
   } as AIProvider, presetId)
@@ -1170,6 +1501,66 @@ function normalizeProvider(provider: AIProvider): AIProvider {
     credentialGroups,
     modelAvailability: normalized.modelAvailability,
   })
+}
+
+function providerDeploymentEndpointChanged(previous: AIProvider | undefined, updates: Partial<AIProvider>): boolean {
+  return !!previous && providerDeploymentEndpointKey(previous) !== providerDeploymentEndpointKey({ ...previous, ...updates })
+}
+
+async function commitProviderMetadataEdit(project: (providers: AIProvider[]) => AIProvider[], persist: ProviderUpdateOptions['persist']) {
+  const read = () => useSettingsStore.getState().providers
+  const current = read()
+  const next = project(current)
+  const retirement = retireChangedProviderEndpoints(current, next)
+  if (retirement) await retirement
+  const updated = read() === current ? next : project(read())
+  persistProvidersSnapshot(updated, persist)
+  useSettingsStore.setState({ providers: updated })
+}
+
+/** Run inside the credential write queue so old route health cannot race endpoint replacement. */
+function retireChangedProviderEndpoints(previous: AIProvider[], next: AIProvider[]): Promise<void> | undefined {
+  const oldEndpoints = new Map(previous.map(provider => [provider.id, providerDeploymentEndpointKey(provider)]))
+  const changed = next.filter(provider => oldEndpoints.get(provider.id) !== undefined
+    && oldEndpoints.get(provider.id) !== providerDeploymentEndpointKey(provider))
+  if (!changed.length) return
+  return clearProviderEndpointHealth(changed.map(provider => provider.id))
+}
+
+function retireProviderRetryState(providerIds: readonly string[]): void {
+  for (const providerId of new Set(providerIds)) retireProviderEndpointRetryState(providerId)
+}
+
+async function clearProviderEndpointHealth(providerIds: readonly string[]): Promise<void> {
+  await settleSettingsResetWrites(providerIds.map(providerId => removeProviderHealthRecordsByProviderId(providerId)))
+  retireProviderRetryState(providerIds)
+}
+
+function providerSettingsScopeChanged(previous: AIProvider | undefined, updates: Partial<AIProvider>): boolean {
+  if (!previous || providerModelScopeConfigurationChanged(previous, updates) || providerDeploymentEndpointChanged(previous, updates)) return true
+  if (!Object.hasOwn(updates, 'modelConfigs')) return false
+  const upstreams = (provider: Pick<AIProvider, 'modelConfigs'>) => provider.modelConfigs?.flatMap(model =>
+    model.upstreamProvider ? [JSON.stringify([model.id, model.upstreamProvider.id])] : []).sort() ?? []
+  return JSON.stringify(upstreams(previous)) !== JSON.stringify(upstreams(updates))
+}
+
+async function setProviderCredentialWithFeedback(providerId: string, groupId: string | undefined, apiKey: string): Promise<void> {
+  const credential = apiKey || null
+  const mutations = [{ providerId, groupId, credential }]
+  const provider = useSettingsStore.getState().providers.find(item => item.id === providerId)
+  if (!provider?.modelDeploymentObservations) {
+    await providerCredentialStorage.applyMutations(mutations)
+    return
+  }
+  const before = groupId === undefined ? await providerCredentialStorage.getProviderCredential(providerId)
+    : await providerCredentialStorage.getCredentialGroupCredential(providerId, groupId)
+  if (before === credential) return
+  const groups = new Set(groupId === undefined ? [] : [groupId])
+  const scopes = new Set([groupId])
+  await withProviderModelAvailabilityChanges([providerId], () => commitProviderCatalogMutation(new Map([[providerId, scopes]]), mutations,
+    providers => providers.map(item => item.id === providerId ? normalizeProvider(withoutChangedGroupCatalogs({ ...item,
+      modelDeploymentObservations: filterModelDeploymentObservations(item.modelDeploymentObservations, (_, entry) => entry.credentialGroupId !== groupId),
+    }, item, groups), item) : item), {}))
 }
 
 function normalizeProviderBaseUrl(provider: AIProvider): string | undefined {
@@ -1208,6 +1599,30 @@ function providerCredentialMutationsForAdd(provider: AIProvider): ProviderCreden
   ]
 }
 
+async function compareProviderCredentialEdits(
+  id: string, updates: Partial<AIProvider>, previous: AIProvider | undefined,
+  signal: AbortSignal | undefined, beforeMutation: () => void,
+): Promise<{ replacedGroupIds: ReadonlySet<string>; changedFeedbackScopes: ReadonlySet<string | undefined> }> {
+  const previousIds = new Set(previous?.credentialGroups?.map(group => group.id))
+  const hasDeploymentEvidence = !!(previous?.modelDeploymentObservations || updates.modelDeploymentObservations)
+  const editedGroups = updates.credentialGroups?.filter(group => group.apiKey && (previousIds.has(group.id) || hasDeploymentEvidence)) ?? []
+  const comparePrimary = !!updates.apiKey && hasDeploymentEvidence
+  const replacedGroupIds = new Set<string>()
+  const changedFeedbackScopes = new Set<string | undefined>()
+  if (!editedGroups.length && !comparePrimary) return { replacedGroupIds, changedFeedbackScopes }
+
+  const stored = await providerCredentialStorage.getProviderCredentials(id, editedGroups.map(group => group.id), { signal, beforeRead: beforeMutation })
+  beforeMutation()
+  const storedGroups = new Map(stored.credentialGroups.map(group => [group.groupId, group.credential]))
+  const changedGroups = editedGroups.filter(group => group.apiKey !== storedGroups.get(group.id))
+  for (const group of changedGroups) {
+    if (previousIds.has(group.id)) replacedGroupIds.add(group.id)
+    if (hasDeploymentEvidence) changedFeedbackScopes.add(group.id)
+  }
+  if (comparePrimary && updates.apiKey !== stored.credential) changedFeedbackScopes.add(undefined)
+  return { replacedGroupIds, changedFeedbackScopes }
+}
+
 function providerCredentialMutationsForUpdate(
   providerId: string,
   updates: Partial<AIProvider>,
@@ -1231,6 +1646,11 @@ function providerCredentialMutationsForUpdate(
     }
   }
   return mutations
+}
+
+function providerCatalogMutationGroups(mutations: readonly ProviderCredentialMutation[], replaced: ReadonlySet<string>,
+  changedFeedbackScopes: ReadonlySet<string | undefined>): Set<string | undefined> {
+  return new Set([...replaced, ...changedFeedbackScopes, ...mutations.flatMap(mutation => mutation.groupId && mutation.credential === null ? [mutation.groupId] : [])])
 }
 
 function providerCredentialDeletionMutations(provider: AIProvider): ProviderCredentialMutation[] {
@@ -1293,20 +1713,28 @@ async function clearProviderArtifacts(provider: AIProvider, reason: string, opti
 }
 
 async function clearProviderRuntimeArtifacts(providerId: string, reason: string): Promise<void> {
-  await Promise.all([
-    removeProviderHealthRecordsByProviderId(providerId),
+  await settleSettingsResetWrites([
+    clearProviderEndpointHealth([providerId]),
     invalidateCompactStatesByProvider(providerId, reason),
   ])
   const { providerModelAvailabilityRuntime } = await import('@/bootstrap/providerModelAvailabilityRuntime')
   await providerModelAvailabilityRuntime.withProviderMutation(providerId, async () => undefined, true)
 }
 
-async function clearProviderRuntimeState(): Promise<void> {
-  await Promise.all([
+async function clearProviderRuntimeState(providers: readonly Pick<AIProvider, 'id'>[]): Promise<void> {
+  await settleSettingsResetWrites([
     clearProviderHealthSnapshot(),
     invalidateAllCompactStates('providers_cleared'),
     import('@/bootstrap/providerModelAvailabilityRuntime').then(({ providerModelAvailabilityRuntime }) => providerModelAvailabilityRuntime.clear()),
   ])
+  retireProviderRetryState(providers.map(provider => provider.id))
+}
+
+async function settleSettingsResetWrites(writes: readonly Promise<unknown>[]): Promise<void> {
+  // A rejected write must not release the recovery lock while sibling writes are still running.
+  const results = await Promise.allSettled(writes)
+  const failure = results.find(result => result.status === 'rejected')
+  if (failure) throw failure.reason
 }
 
 function isInvalidProviderConfiguration(provider: AIProvider): boolean {
@@ -1331,10 +1759,53 @@ function sanitizeCredentialGroups(groups: ProviderCredentialGroup[] | undefined,
   }))
 }
 
+function withoutChangedGroupCatalogs(next: AIProvider, previous: AIProvider, replacedGroupIds: ReadonlySet<string> = new Set()): AIProvider {
+  const previousGroups = new Map(previous.credentialGroups?.map(group => [group.id, group]))
+  const nextIds = new Set(next.credentialGroups?.map(group => group.id))
+  const deletedGroups = [...previousGroups.values()].filter(group => !nextIds.has(group.id))
+  if (!replacedGroupIds.size && !deletedGroups.some(group => hasCredentialModelCatalog(group) || group.invalidatedCatalogModels?.length)) return next
+
+  const removedModels = new Set<string>()
+  const deletedCatalogModels = deletedGroups.flatMap(group => [...(group.availableModels ?? []), ...catalogHistory(group.invalidatedCatalogModels)])
+  // Removed groups cannot carry their history, including across a save with no keys.
+  const invalidatedCatalogModels = uniqueStrings([...catalogHistory(previous.invalidatedCatalogModels),
+    ...catalogHistory(next.invalidatedCatalogModels), ...deletedCatalogModels])
+  for (const model of deletedCatalogModels) removedModels.add(model.trim())
+  const credentialGroups = (next.credentialGroups ?? []).map(group => {
+    if (!replacedGroupIds.has(group.id)) return group
+    const replaced = previousGroups.get(group.id)
+    for (const model of replaced?.availableModels ?? []) removedModels.add(model.trim())
+    // Keep the affected IDs separate from availability so an unknown key cannot revive them.
+    const earlier = catalogHistory(replaced?.invalidatedCatalogModels)
+    const invalidated = uniqueStrings([...earlier, ...(replaced?.availableModels ?? [])])
+    return { ...group, availableModels: [], modelCatalogKnown: false, invalidatedCatalogModels: invalidated.length ? invalidated : undefined,
+      lastUsedAt: undefined, lastFailureAt: undefined, failureCount: 0,
+      lastModelSyncAt: undefined, lastModelSyncStatus: undefined, lastModelSyncMessage: undefined, lastModelSyncCode: undefined }
+  })
+  for (const group of credentialGroups) {
+    for (const model of group.availableModels ?? []) removedModels.delete(model.trim())
+  }
+  const keepConfig = new Set([...getProviderManualModels(next), ...(next.modelAliases ?? []).map(alias => alias.model.trim())])
+  const enabledGroups = credentialGroups.filter(group => group.enabled)
+  return {
+    ...next, credentialGroups, invalidatedCatalogModels: invalidatedCatalogModels.length ? invalidatedCatalogModels : undefined,
+    models: next.models.filter(model => !removedModels.has(model.trim())),
+    modelConfigs: next.modelConfigs?.filter(config => !removedModels.has(config.id.trim()) || keepConfig.has(config.id.trim())),
+    modelCatalogKnown: credentialGroups.some(hasCredentialModelCatalog),
+    lastModelSyncStatus: enabledGroups.some(group => group.lastModelSyncStatus === 'ok') ? 'ok'
+      : enabledGroups.some(group => group.lastModelSyncStatus === 'bad') ? 'bad' : 'idle',
+    lastModelSyncAt: undefined, lastModelSyncMessage: undefined, lastModelSyncCode: undefined,
+  }
+}
+
+function catalogHistory(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
+}
+
 function normalizeProviderModels(provider: AIProvider): string[] {
   const models = normalizeProviderModelsForStorage(provider)
   const existing = models.filter((model) => {
-    const config = getModelConfig(model, provider.type, provider.modelConfigs)
+    const config = getModelConfig(model, provider.type, provider)
     return !config.deprecated
   })
   const seen = new Set<string>()
@@ -1346,9 +1817,14 @@ function normalizeProviderModels(provider: AIProvider): string[] {
 }
 
 function normalizeProviderManualModels(provider: AIProvider, normalizedModels: string[]): string[] {
-  const source = Array.isArray(provider.manualModels) ? provider.manualModels : hasRemoteProviderModelEvidence(provider) ? [] : normalizedModels
+  let source = Array.isArray(provider.manualModels) ? provider.manualModels : []
+  if (!Array.isArray(provider.manualModels) && !hasRemoteProviderModelEvidence(provider)) {
+    // A key still owns its catalog when disabled. Only infer unowned models as manual entries.
+    const ownedModels = new Set(provider.credentialGroups?.flatMap(group => group.availableModels?.map(model => model.trim()) ?? []))
+    source = normalizedModels.filter(model => !ownedModels.has(model))
+  }
   const cleaned = clearHistoricalInjectedProviderModels({ ...provider, models: source })
-  return uniqueStrings(cleaned.filter((model) => !getModelConfig(model, provider.type, provider.modelConfigs).deprecated))
+  return uniqueStrings(cleaned.filter((model) => !getModelConfig(model, provider.type, provider).deprecated))
 }
 
 function uniqueStrings(values: string[]): string[] {

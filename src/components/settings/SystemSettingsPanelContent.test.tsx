@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react-native'
-import { Linking, ScrollView } from 'react-native'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react-native'
+import { Dimensions, Linking, Platform, Pressable, ScrollView, Text, View } from 'react-native'
 import Constants from 'expo-constants'
+import { router } from 'expo-router'
+import { renderRouter } from 'expo-router/testing-library'
 import { AnimatePresence, MotiView } from 'moti'
 import { THEME_MOTION_DURATIONS } from '@/theme/themeTokens'
 import { SystemSettingsPanelContent } from './SystemSettingsPanelContent'
@@ -11,22 +13,37 @@ import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { clearAndroidStatusNotification, updateAndroidStatusNotification } from '@/bootstrap/androidStatusNotification'
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { IsleButton } from '@/components/ui/isle'
+import { createPortableDataApplication, PortableImportRecoveryPendingError, type PortableDataRestorePreview } from '@/modules/data-management'
+import { createAsyncStoragePortableImportRecoveryStore } from '@/platform/storage/portableImportRecoveryStore'
+import { changeAppLanguage } from '@/i18n'
 import type { ApkUpdateIgnoreState, ThemeBackgroundMotion } from '@/types/settingsContracts'
 import { CANONICAL_THEME_IDS } from '@/types/settingsContracts'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
 
 const mockExportData = jest.fn()
 const mockImportData = jest.fn()
+const mockClearData = jest.fn()
+const mockResetSettings = jest.fn()
+const mockReadObservabilityKey = jest.fn()
+const mockWriteObservabilityKey = jest.fn()
+const mockBuildDiagnostics = jest.fn()
+const mockLoadCatalog = jest.fn()
+const mockClearLog = jest.fn()
 const mockRuntimeLogRead = jest.fn()
 const mockClipboardWrite = jest.fn()
+const mockSetLanguage = jest.fn()
 jest.mock('expo-clipboard', () => ({ setStringAsync: (text: string) => mockClipboardWrite(text) }))
 jest.mock('@/platform/native/runtimeLog', () => ({
   readRuntimeLogText: () => mockRuntimeLogRead(),
   getRuntimeLogPath: () => 'file:///runtime-fixture.json',
   getRuntimeLogInfo: async () => ({ path: 'file:///runtime-fixture.json', size: 0, maxBytes: 1048576 }),
+  clearRuntimeLog: () => mockClearLog(),
 }))
+jest.mock('@/bootstrap/pluginManifest', () => ({ loadPluginManifestCatalogSnapshot: () => mockLoadCatalog(), emitPluginManifestCatalogSnapshotEvent: jest.fn() }))
+jest.mock('@/bootstrap/runtimeDiagnostics', () => ({ buildRuntimeDiagnosticsSummary: (...args: unknown[]) => mockBuildDiagnostics(...args) }))
+jest.mock('@/components/conversations/DeleteAllConversationsButton', () => ({ DeleteAllConversationsButton: () => null }))
 const mockTranslate = (key: string) => key
-const mockState = { providers: [], settings: {
+const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilitySinkApiKey: mockReadObservabilityKey, setObservabilitySinkApiKey: mockWriteObservabilityKey, settings: {
   theme: 'dark', themeId: 'material', language: 'zh-CN', backgroundMotion: undefined as ThemeBackgroundMotion | undefined,
   neverRemindUpdates: false, ignoredApkUpdate: undefined as ApkUpdateIgnoreState | undefined,
   autoApkDownloadEnabled: false, apkUpdateBannerEnabled: true,
@@ -34,7 +51,7 @@ const mockState = { providers: [], settings: {
 } }
 let mockMotion = 'full'
 const mockDialog = { toast: jest.fn(), confirm: jest.fn(), notice: jest.fn(), banner: jest.fn(), dismissBanner: jest.fn(),
-  hasPendingDialogs: () => false, subscribeDialogs: () => () => undefined }
+  hasPendingDialogs: () => false, subscribeDialogs: (_listener: () => void): (() => void) => () => undefined }
 const mockSettingsListeners = new Set<(state: typeof mockState) => void>()
 const mockUpdateSettings = jest.fn()
 const release: ApkReleaseInfo = {
@@ -59,6 +76,7 @@ jest.mock('@/store/settingsStore', () => ({
 jest.mock('@/presentation/features/settings/settingsStorePersistenceCommand', () => ({
   ...jest.requireActual('@/presentation/features/settings/settingsStorePersistenceCommand'),
   flushPersistedSettings: jest.fn().mockResolvedValue(undefined),
+  resetPersistedSettings: (signal: AbortSignal) => mockResetSettings(signal),
 }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   const family = mockState.settings.themeId
@@ -74,7 +92,7 @@ jest.mock('./SettingsPageShell', () => ({ SettingsPageShell: ({ children }: { ch
 jest.mock('@/core', () => ({ userFacingErrorDetail: String }))
 jest.mock('@/i18n', () => ({ changeAppLanguage: jest.fn() }))
 jest.mock('@/modules/integrations', () => ({ resolveSearchProvider: () => 'off' }))
-jest.mock('@/presentation/features/settings/portableDataCommand', () => ({ exportPortableDataToJsonFile: (...args: unknown[]) => mockExportData(...args), importPortableDataFromJsonFile: (...args: unknown[]) => mockImportData(...args) }))
+jest.mock('@/presentation/features/settings/portableDataCommand', () => ({ clearPortableApplicationData: () => mockClearData(), exportPortableDataToJsonFile: (...args: unknown[]) => mockExportData(...args), importPortableDataFromJsonFile: (...args: unknown[]) => mockImportData(...args) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
 jest.mock('expo-router', () => ({ router: { push: jest.fn(), replace: jest.fn() } }))
 jest.mock('expo-application', () => ({ nativeApplicationVersion: '1.0.0', nativeBuildVersion: '1' }))
@@ -102,7 +120,7 @@ jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput, View } = require('react-native')
   const React = require('react')
   return {
-    IslePressable: Pressable, IsleSearchField: TextInput, IsleField: TextInput,
+    IslePressable: Pressable, IsleSearchField: TextInput, IsleField: ({ label, inputProps }: any) => React.createElement(TextInput, { accessibilityLabel: label, ...inputProps }),
     IsleChip: Text, IsleButton: jest.fn(({ label, ...props }: { label: string }) => React.createElement(Pressable, { accessibilityRole: 'button', ...props }, React.createElement(Text, null, label))),
     IsleProgress: jest.requireActual('@/components/ui/isle/IsleKit').IsleProgress, IsleDisclosure: View, IsleToggle: View,
     ISLE_MIN_TOUCH_TARGET: 44, useIsleDialog: () => mockDialog,
@@ -122,6 +140,14 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockRuntimeLogRead.mockResolvedValue('runtime fixture')
   mockClipboardWrite.mockResolvedValue(true)
+  mockClearData.mockReset().mockResolvedValue(undefined)
+  mockResetSettings.mockReset().mockResolvedValue(undefined)
+  mockReadObservabilityKey.mockReset().mockResolvedValue('')
+  mockWriteObservabilityKey.mockReset().mockResolvedValue(undefined)
+  mockSetLanguage.mockReset().mockResolvedValue(undefined)
+  mockBuildDiagnostics.mockReset()
+  mockLoadCatalog.mockReset().mockResolvedValue({})
+  mockClearLog.mockReset().mockResolvedValue(undefined)
   mockMotion = 'full'
   mockState.settings.themeId = 'material'
   mockState.settings.backgroundMotion = undefined
@@ -455,7 +481,7 @@ it('keeps the appearance controls on parent-only renders', async () => {
 })
 
 it.each([[1, '47%'], [2, '100%']] as const)('sizes theme previews for %sx system text', async (fontScale, flexBasis) => {
-  jest.spyOn(require('react-native'), 'useWindowDimensions').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale })
+  jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale })
   const screen = await render(<SystemSettingsPanelContent panel="appearance" />)
   expect(screen.getByTestId('settings-theme-family-minimal')).toHaveStyle({ flexBasis })
 })
@@ -474,6 +500,26 @@ it('shows all five appearance sections on one page without task navigation', asy
   expect(mockUpdateSettings).not.toHaveBeenCalled()
 })
 
+it('keeps the current language when saving is refused and switches after a successful retry', async () => {
+  mockSetLanguage.mockRejectedValueOnce(new PortableImportRecoveryPendingError())
+  const retry = deferred<void>()
+  mockSetLanguage.mockReturnValueOnce(retry.promise)
+  const screen = await render(<SystemSettingsPanelContent panel="appearance" />)
+
+  await fireEvent.press(screen.getByLabelText('English'))
+  expect(mockSetLanguage).toHaveBeenCalledWith('en')
+  expect(changeAppLanguage).not.toHaveBeenCalled()
+  expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+  expect(mockDialog.toast).toHaveBeenLastCalledWith({ title: 'settingsSubsystem.operationFailed', tone: 'danger' })
+
+  await fireEvent.press(screen.getByLabelText('English'))
+  expect(changeAppLanguage).not.toHaveBeenCalled()
+  expect(mockDialog.toast).toHaveBeenCalledTimes(1)
+  await act(async () => { retry.resolve() })
+  expect(changeAppLanguage).toHaveBeenCalledWith('en')
+  expect(mockDialog.toast).toHaveBeenLastCalledWith({ title: 'settings.languageUpdated', message: 'English', tone: 'mint' })
+})
+
 
 it('serializes data operations and exposes a retryable export failure', async () => {
   let fail!: (error: Error) => void
@@ -489,10 +535,176 @@ it('serializes data operations and exposes a retryable export failure', async ()
   expect(screen.getByRole('button', { name: 'settings.exportJson' })).not.toBeDisabled()
 })
 
+it('cancels a waiting Web picker and keeps file-selection cancellation out of restore review', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const abortedResult = { ok: false, kind: 'invalid', reason: 'operation_cancelled' }
+  const read = deferred<void>()
+  const review = deferred<boolean>()
+  mockDialog.confirm.mockReturnValueOnce(review.promise)
+  const preview = { selection: { mode: 'selective' }, selectedCategories: ['documents'], counts: { documents: 0 }, conflicts: [], actions: [], missingDependencies: [], preserveSecureState: true }
+  mockImportData.mockImplementationOnce(options => new Promise(resolve => {
+    options.signal.addEventListener('abort', () => resolve(abortedResult), { once: true })
+  })).mockImplementationOnce(async options => {
+    await read.promise
+    options.onFileSelectionSettled()
+    await options.confirmRestore(preview)
+    return abortedResult
+  })
+  try {
+    const screen = await render(<SystemSettingsPanelContent panel="data" />)
+    const importButton = () => screen.getByRole('button', { name: 'settings.importJson' })
+    const cancel = () => screen.queryByRole('button', { name: 'common.cancel' })
+    const control = importButton()
+    await fireEvent.press(control)
+    expect(cancel() === control).toBe(true)
+    expect(cancel()).toBeEnabled()
+    await fireEvent.press(cancel()!)
+    expect(importButton() === control).toBe(true)
+    expect(importButton()).toBeEnabled()
+    expect(cancel()).toBeNull()
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+
+    await fireEvent.press(importButton())
+    expect(cancel()).toBeEnabled()
+    await act(() => read.resolve())
+    expect(mockDialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.restorePreviewTitle' }))
+    expect(cancel()).toBeNull()
+    expect(screen.queryByRole('button', { name: 'settings.cancelRestoreWait' })).toBeNull()
+    expect(importButton()).toBeDisabled()
+    await act(() => review.resolve(false))
+    expect(importButton()).toBeEnabled()
+  } finally {
+    platform.restore()
+  }
+})
+
+it.each([true, false])('returns Web import focus after the result closes when focus is lost: %s', async focusLost => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}, outside = {}
+  const ownerDocument = { body, activeElement: body }
+  const target = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = target }) }
+  let closeResult!: () => void
+  const unsubscribe = jest.fn()
+  const result = deferred<{ ok: false; kind: 'invalid'; reason: 'operation_cancelled' }>()
+  const pending = jest.spyOn(mockDialog, 'hasPendingDialogs').mockReturnValue(true)
+  const subscribe = jest.spyOn(mockDialog, 'subscribeDialogs').mockImplementation((handler: () => void) => {
+    closeResult = handler
+    return unsubscribe
+  })
+  mockImportData.mockReturnValueOnce(result.promise)
+  try {
+    const screen = await render(<SystemSettingsPanelContent panel="data" />)
+    const importButton = () => screen.getByRole('button', { name: 'settings.importJson' })
+    ownerDocument.activeElement = target
+    await fireEvent(importButton(), 'press', { target, currentTarget: ownerDocument })
+    ownerDocument.activeElement = focusLost ? body : outside
+    await act(() => result.resolve({ ok: false, kind: 'invalid', reason: 'operation_cancelled' }))
+    expect(importButton()).toBeEnabled()
+    expect(target.focus).not.toHaveBeenCalled()
+    pending.mockReturnValue(false)
+    await act(async () => {
+      closeResult()
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    })
+    expect(ownerDocument.activeElement).toBe(focusLost ? target : outside)
+    expect(target.focus).toHaveBeenCalledTimes(focusLost ? 1 : 0)
+    await screen.unmount()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+  } finally {
+    subscribe.mockRestore()
+    pending.mockRestore()
+    platform.restore()
+  }
+})
+
+it('cancels a confirmed Web restore only while the recovery lock is waiting', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const store = createAsyncStoragePortableImportRecoveryStore()
+  const holderEntered = deferred<void>()
+  const releaseHolder = deferred<void>()
+  const finishApply = deferred<void>()
+  const active = store.runExclusive(async () => { holderEntered.resolve(); await releaseHolder.promise })
+  const apply = jest.fn()
+  let pressStaleCancel = () => {}
+  const preview: PortableDataRestorePreview = {
+    schema: 'islemind.portable-backup.v2', selection: { mode: 'selective', categories: ['documents'] },
+    selectedCategories: ['documents'], conflictMode: 'merge',
+    counts: { settings: 0, providers: 0, models: 0, conversations: 0, workspaces: 0, knowledge: 0, skills: 0, mcp: 0, usage: 0, documents: 1 },
+    conflicts: [], actions: [], missingDependencies: [], safeRollbackRequired: true, secretsIncluded: false, preserveSecureState: true,
+  }
+  const application = createPortableDataApplication({
+    transfer: {
+      selectJsonFile: async () => ({ ok: true, json: '{}' }),
+      exportJsonFile: jest.fn(),
+    },
+    payload: {
+      exportJson: jest.fn(),
+      clearAllData: jest.fn(),
+      async importJson(_json, options = {}) {
+        if (!await options.confirmRestore?.(preview)) return { ok: false, kind: 'invalid', reason: 'operation_cancelled' }
+        try {
+          return await store.runExclusive(async () => {
+            options.onRestoreAdmitted?.()
+            pressStaleCancel()
+            apply(options.signal?.aborted)
+            await finishApply.promise
+            return { ok: false as const, kind: 'invalid' as const, reason: 'recovery_required' as const }
+          }, options.signal)
+        } catch (error) {
+          if (!options.signal?.aborted) throw error
+          return { ok: false, kind: 'invalid', reason: 'operation_cancelled' }
+        }
+      },
+    },
+  })
+  mockImportData.mockImplementationOnce(options => application.importFromJsonFileDetailed(options))
+    .mockImplementationOnce(options => application.importFromJsonFileDetailed(options))
+
+  try {
+    await holderEntered.promise
+    const screen = await render(<SystemSettingsPanelContent panel="data" />)
+    const importButton = () => screen.getByRole('button', { name: 'settings.importJson' })
+    const cancelWaiting = () => screen.getByRole('button', { name: 'settings.cancelRestoreWait' })
+    await fireEvent.press(importButton())
+    expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settings.waitingToRestore')
+    expect(cancelWaiting()).toBeEnabled()
+    await fireEvent.press(cancelWaiting())
+    expect(importButton()).toBeEnabled()
+    expect(screen.queryByTestId('portable-import-status')).toBeNull()
+    expect(apply).not.toHaveBeenCalled()
+    expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'settings.importSkipped', message: 'settings.importCancelledMessage',
+    }))
+
+    await fireEvent.press(importButton())
+    expect(cancelWaiting()).toBeEnabled()
+    const stale = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === 'settings.cancelRestoreWait')?.[0].onPress
+    expect(stale).toBeDefined()
+    pressStaleCancel = () => stale?.({} as Parameters<NonNullable<typeof stale>>[0])
+    await act(async () => { releaseHolder.resolve(); await active })
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(apply).toHaveBeenCalledWith(false)
+    expect(screen.queryByRole('button', { name: 'settings.cancelRestoreWait' })).toBeNull()
+    expect(importButton()).toBeDisabled()
+    expect(screen.getByTestId('portable-import-status')).toHaveTextContent('common.loading')
+
+    await act(() => finishApply.resolve())
+    expect(mockDialog.notice).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'settings.importRecoveryRequiredTitle' }))
+    expect(importButton()).toBeEnabled()
+  } finally {
+    releaseHolder.resolve()
+    finishApply.resolve()
+    await active
+    platform.restore()
+  }
+})
+
 it.each([
   ['selection_cancelled', 'settings.importCancelledMessage'],
   ['operation_cancelled', 'settings.importCancelledMessage'],
   ['invalid_json', 'settings.importInvalidJsonMessage'],
+  ['preview_changed', 'settings.importPreviewChangedMessage'],
+  ['chat_reply_active', 'settings.importChatReplyActiveMessage'],
   ['protected_storage_required', 'settings.importProtectedStorageRequiredMessage'],
 ])('reports %s accurately and releases the import controls', async (reason, message) => {
   mockImportData.mockResolvedValueOnce({ ok: false, kind: 'invalid', reason })
@@ -500,6 +712,30 @@ it.each([
   await fireEvent.press(screen.getByText('settings.importJson'))
   expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ message }))
   expect(screen.getByRole('button', { name: 'settings.importJson' })).toBeEnabled()
+})
+
+it('reports incomplete import recovery instead of saying the import was skipped', async () => {
+  mockImportData.mockResolvedValueOnce({ ok: false, kind: 'invalid', reason: 'recovery_required' })
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  await fireEvent.press(screen.getByText('settings.importJson'))
+  expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'settings.importRecoveryRequiredTitle',
+    message: 'settings.importRecoveryRequiredMessage',
+  }))
+})
+
+it.each([
+  { settingsRefreshPending: undefined, message: 'settings.importDoneMessage', tone: 'mint' },
+  { settingsRefreshPending: true, message: 'settings.importSettingsRefreshPendingMessage', tone: 'amber' },
+] as const)('reports a committed import with $tone feedback and releases the import controls', async ({ settingsRefreshPending, message, tone }) => {
+  mockImportData.mockResolvedValueOnce({ ok: true, kind: 'islemind', conversations: 0, settingsRefreshPending })
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  const importButton = screen.getByRole('button', { name: 'settings.importJson' })
+
+  await fireEvent.press(importButton)
+
+  expect(mockDialog.notice).toHaveBeenCalledWith({ title: 'settings.importDone', message, tone })
+  expect(importButton).not.toBeDisabled()
 })
 
 it('reports a browser backup as generated without presenting an expiring blob URL as a saved file', async () => {
@@ -510,6 +746,102 @@ it('reports a browser backup as generated without presenting an expiring blob UR
     title: 'settings.exportReady', message: 'settings.exportBrowserReadyMessage',
   }))
   expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeEnabled()
+})
+
+it('returns keyboard focus to the browser export action after its result closes', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pendingDialogs = jest.spyOn(mockDialog, 'hasPendingDialogs').mockReturnValue(true)
+  let onDialogChange: (() => void) | undefined
+  const subscription = jest.spyOn(mockDialog, 'subscribeDialogs').mockImplementation(listener => {
+    onDialogChange = listener
+    return () => { onDialogChange = undefined }
+  })
+  const body = {}
+  const ownerDocument = { body, activeElement: body }
+  const target = { ownerDocument, isConnected: true, focus: jest.fn() }
+  ownerDocument.activeElement = target
+  const publishing = deferred<{ uri: string }>()
+  mockExportData.mockReturnValueOnce(publishing.promise)
+  try {
+    const screen = await render(<SystemSettingsPanelContent panel="data" />)
+    const exportButton = screen.getByRole('button', { name: 'settings.exportJson' })
+    await fireEvent(exportButton, 'press', { target, currentTarget: ownerDocument })
+    expect(exportButton).toBeDisabled()
+    ownerDocument.activeElement = body
+    await act(() => publishing.resolve({ uri: 'blob:http://localhost/backup' }))
+    expect(onDialogChange).toBeDefined()
+    expect(target.focus).not.toHaveBeenCalled()
+
+    pendingDialogs.mockReturnValue(false)
+    onDialogChange?.()
+    await waitFor(() => expect(target.focus).toHaveBeenCalledTimes(1))
+  } finally {
+    subscription.mockRestore()
+    pendingDialogs.mockRestore()
+    platform.restore()
+  }
+})
+
+it('presents independently checked backup categories and exports only the checked categories', async () => {
+  mockExportData.mockResolvedValueOnce({ uri: 'blob:http://localhost/selected-backup' })
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  await fireEvent.press(screen.getByTestId('settings-task-selected-export'))
+  const editor = within(screen.getByTestId('settings-task-editor-selected-export'))
+  const categories = editor.getAllByRole('checkbox', { checked: true })
+  const documents = editor.getByRole('checkbox', { name: 'documents.title', checked: true })
+  expect(categories).toHaveLength(10)
+  for (const category of categories) await fireEvent.press(category)
+  const exportButton = editor.getByRole('button', { name: 'settings.exportSelectedJson' })
+  expect(exportButton).toBeDisabled()
+  expect(editor.getAllByRole('checkbox', { checked: false })).toHaveLength(10)
+
+  await fireEvent.press(documents)
+  expect(editor.getAllByRole('checkbox', { checked: true })).toHaveLength(1)
+  await fireEvent.press(exportButton)
+  expect(mockExportData).toHaveBeenCalledWith(expect.objectContaining({ selection: { mode: 'selective', categories: ['documents'] } }))
+})
+
+it('reports the saved Downloads backup even when the system share sheet did not open', async () => {
+  mockExportData.mockResolvedValueOnce({ uri: 'file:///app-private/backup.json', publicUri: 'content://media/downloads/fixture', sharingFailed: true })
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  const exportButton = screen.getByRole('button', { name: 'settings.exportJson' })
+
+  await fireEvent.press(exportButton)
+
+  expect(mockDialog.notice).toHaveBeenCalledWith({
+    title: 'settings.exportDone', message: 'settings.exportDownloadsWithoutSharing', tone: 'amber',
+  })
+  expect(exportButton).toBeEnabled()
+})
+
+it.each(['web', 'android'] as const)('does not dispatch a %s backup export after the page closes during preparation', async os => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const prepared = deferred<{ json: string }>()
+  const exportJson = jest.fn(() => prepared.promise)
+  const exportJsonFile = jest.fn(async (_json: string, _options?: { signal?: AbortSignal }) => ({ uri: os === 'web' ? 'blob:synthetic-backup' : 'file:///app-private/backup.json' }))
+  const application = createPortableDataApplication({
+    payload: { exportJson, importJson: jest.fn(), clearAllData: jest.fn() },
+    transfer: { exportJsonFile, selectJsonFile: jest.fn() },
+  })
+  mockExportData.mockImplementation(options => application.exportToJsonFileDetailed(options))
+  try {
+    const screen = await render(<SystemSettingsPanelContent panel="data" />)
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.exportJson' }))
+    expect(exportJson).toHaveBeenCalledTimes(1)
+    await screen.unmount()
+    await act(() => prepared.resolve({ json: '{"synthetic":true}' }))
+
+    expect(exportJsonFile).not.toHaveBeenCalled()
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+
+    const reopened = await render(<SystemSettingsPanelContent panel="data" />)
+    await fireEvent.press(reopened.getByRole('button', { name: 'settings.exportJson' }))
+    expect(exportJsonFile).toHaveBeenCalledTimes(1)
+    expect(exportJsonFile).toHaveBeenCalledWith('{"synthetic":true}', { signal: expect.objectContaining({ aborted: false }) })
+  } finally {
+    mockExportData.mockReset()
+    platform.restore()
+  }
 })
 
 it.each(['success', 'false', 'reject'] as const)('confirms a runtime-log copy only after a verified clipboard result: %s', async outcome => {
@@ -531,6 +863,288 @@ it('retains a readable failure when runtime-log reading fails before clipboard a
   await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
   expect(mockClipboardWrite).not.toHaveBeenCalled()
   expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.runtimeLogCopyFailed', tone: 'danger' }))
+})
+
+
+it('cancels import and suppresses its completion after the page unmounts', async () => {
+  const pending = deferred<any>()
+  mockImportData.mockReturnValueOnce(pending.promise)
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.importJson' }))
+  const options = mockImportData.mock.calls.at(-1)[0]
+  await screen.unmount()
+  expect(options.signal.aborted).toBe(true)
+  expect(await options.confirmRestore({})).toBe(false)
+  await act(() => pending.resolve({ ok: true, kind: 'islemind', conversations: 1 }))
+  expect(mockDialog.notice).not.toHaveBeenCalled()
+})
+
+it('does not export private workspace contents after a late confirmation', async () => {
+  const pending = deferred<boolean>()
+  mockDialog.confirm.mockReturnValueOnce(pending.promise)
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  await fireEvent.press(screen.getByTestId('settings-task-private-export'))
+  await fireEvent.press(screen.getAllByRole('button', { name: 'settings.exportTavernPrivateJson' }).at(-1)!)
+  await screen.unmount()
+  await act(() => pending.resolve(true))
+  expect(mockExportData).not.toHaveBeenCalled()
+})
+
+it('passes the reviewed restore plan and cancellation signal to the confirmation', async () => {
+  const preview = { selection: { mode: 'selective' }, selectedCategories: ['documents'], counts: { documents: 2 }, conflicts: [], actions: [], missingDependencies: [], preserveSecureState: true }
+  mockImportData.mockImplementationOnce(async options => {
+    await options.confirmRestore(preview)
+    return { ok: false, kind: 'invalid', reason: 'operation_cancelled' }
+  })
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.importJson' }))
+  const confirm = mockDialog.confirm.mock.calls.at(-1)[0]
+  expect(confirm).toMatchObject({ title: 'settings.restorePreviewTitle', signal: expect.any(AbortSignal) })
+  expect(confirm.renderBody().props.preview).toBe(preview)
+})
+
+it.each(['reset', 'clear'] as const)('serializes %s confirmation and waits for durable completion', async kind => {
+  const confirm = deferred<boolean>(), commit = deferred<void>()
+  mockDialog.confirm.mockReturnValueOnce(confirm.promise)
+  const command = kind === 'reset' ? mockResetSettings : mockClearData
+  command.mockReturnValueOnce(commit.promise)
+  const label = kind === 'reset' ? 'settings.resetSettings' : 'settings.clearData'
+  const screen = await render(<SystemSettingsPanelContent panel="danger" />)
+  const props = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === label)![0]
+  await act(() => { props.onPress?.({} as any); props.onPress?.({} as any) })
+  expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+  expect(command).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: label })).toBeDisabled()
+  await act(() => confirm.resolve(true))
+  expect(command).toHaveBeenCalledTimes(1)
+  if (kind === 'reset') expect(command).toHaveBeenCalledWith(mockDialog.confirm.mock.calls[0][0].signal)
+  expect(screen.queryByText(`maintenanceExperience.${kind}Done`)).toBeNull()
+  await act(() => commit.resolve())
+  expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
+  expect(screen.getByRole('button', { name: label })).toBeEnabled()
+})
+
+it.each(['reset', 'clear'] as const)('rejects late %s confirmation after leaving and reports failures without success', async kind => {
+  const confirm = deferred<boolean>()
+  mockDialog.confirm.mockReturnValueOnce(confirm.promise)
+  const command = kind === 'reset' ? mockResetSettings : mockClearData
+  const label = kind === 'reset' ? 'settings.resetSettings' : 'settings.clearData'
+  const screen = await render(<SystemSettingsPanelContent panel="danger" />)
+  await fireEvent.press(screen.getByRole('button', { name: label }))
+  await screen.unmount()
+  await act(() => confirm.resolve(true))
+  expect(command).not.toHaveBeenCalled()
+  command.mockRejectedValueOnce(new Error('persistence failed'))
+  const retry = await render(<SystemSettingsPanelContent panel="danger" />)
+  await fireEvent.press(retry.getByRole('button', { name: label }))
+  expect(retry.getByText('maintenanceExperience.maintenanceFailed')).toBeTruthy()
+  expect(retry.queryByText(`maintenanceExperience.${kind}Done`)).toBeNull()
+  expect(retry.getByRole('button', { name: label })).toBeEnabled()
+})
+
+it.each(['reset', 'clear'] as const)('reports that pending import recovery prevented %s and clears the notice after a successful retry', async kind => {
+  const command = kind === 'reset' ? mockResetSettings : mockClearData
+  command.mockRejectedValueOnce(new PortableImportRecoveryPendingError())
+  const screen = await render(<SystemSettingsPanelContent panel="danger" />)
+  const button = () => screen.getByRole('button', { name: kind === 'reset' ? 'settings.resetSettings' : 'settings.clearData' })
+  await fireEvent.press(button())
+  expect(screen.getByText(`maintenanceExperience.${kind}RecoveryPending`)).toHaveProp('accessibilityLiveRegion', 'polite')
+  expect(screen.queryByText(`maintenanceExperience.${kind}Done`)).toBeNull()
+  expect(screen.queryByText('maintenanceExperience.maintenanceFailed')).toBeNull()
+  expect(button()).toBeEnabled()
+
+  await fireEvent.press(button())
+  expect(command).toHaveBeenCalledTimes(2)
+  expect(screen.queryByText(`maintenanceExperience.${kind}RecoveryPending`)).toBeNull()
+  expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
+})
+
+it('does not treat unread logs as empty or offer duplicate diagnostic commands', async () => {
+  mockBuildDiagnostics.mockRejectedValueOnce(new Error('read failed'))
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  expect(screen.getByText('maintenanceExperience.logUnknown')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' })).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
+  expect(screen.getByText('settings.runtimeDiagnosticsRefreshFailed')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' })).toBeEnabled()
+})
+
+it('labels an earlier diagnostic snapshot when refresh fails', async () => {
+  mockBuildDiagnostics.mockResolvedValueOnce({ timeline: { repairPlan: { tasks: [] } }, log: { size: 100, maxBytes: 500, path: 'local' } })
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
+  expect(screen.getByText('maintenanceExperience.checkedAt')).toBeTruthy()
+  mockBuildDiagnostics.mockRejectedValueOnce(new Error('read failed'))
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' }))
+  expect(screen.getByText('maintenanceExperience.diagnosticsStale')).toBeTruthy()
+  expect(screen.getByText('settings.runtimeLogState')).toBeTruthy()
+})
+
+it('opens a runtime repair for an older saved chat by exact route ID without selecting from the cache', async () => {
+  const target = { kind: 'retry-chat', event: 'provider-request', conversationId: 'older-chat' }
+  mockBuildDiagnostics.mockResolvedValueOnce({ timeline: { repairPlan: {
+    tasks: [{ id: 'repair-older', action: 'retry-chat', target, severity: 'warning', issueCodes: ['temporary'],
+      sourceEventIds: ['event-1'], latestEventId: 'event-1', eventCount: 1, summary: 'Retry after review' }],
+    taskCount: 1, bySeverity: { critical: 0, warning: 1 },
+  } }, log: { size: 100, maxBytes: 500, path: 'local' } })
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await fireEvent.press(screen.getByTestId('settings-diagnostics-run'))
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeRepairTaskButton' }))
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: expect.objectContaining({
+    id: target.conversationId, returnTo: 'settings', source: 'runtime-repair', target: target.kind, latestEventId: 'event-1',
+  }) })
+  expect(mockDialog.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.runtimeRepairChatUnavailable' }))
+})
+
+it('opens the exact saved chat and preserves replay fields through Expo Router', async () => {
+  const { router: actualRouter, Stack, useLocalSearchParams } = jest.requireActual<typeof import('expo-router')>('expo-router')
+  jest.mocked(router.push).mockImplementationOnce(href => actualRouter.push(href))
+  const target = { kind: 'retry-chat', event: 'provider-request', conversationId: 'saved%2Fchat',
+    providerId: 'connection%2Fone', credentialGroupId: 'group%2Fone', model: 'model%2Fone' }
+  const evidence = { latestEventId: 'event%2Fone', summary: 'Rejected %2F in the route' }
+  mockBuildDiagnostics.mockResolvedValueOnce({ timeline: { repairPlan: {
+    tasks: [{ ...evidence, id: 'repair-saved', action: 'retry-chat', target, severity: 'warning', issueCodes: ['temporary'],
+      sourceEventIds: [evidence.latestEventId], eventCount: 1 }],
+    taskCount: 1, bySeverity: { critical: 0, warning: 1 },
+  } }, log: { size: 100, maxBytes: 500, path: 'local' } })
+  const chats = new Map([[target.conversationId, 'Selected saved chat'], ['saved/chat', 'Different saved chat']])
+  function ChatProbe() {
+    const { id, source, conversationId, providerId, credentialGroupId, model, latestEventId, summary, returnTo } = useLocalSearchParams<{
+      id: string; source?: string; conversationId?: string; providerId?: string; credentialGroupId?: string; model?: string;
+      latestEventId?: string; summary?: string; returnTo?: string;
+    }>()
+    return <View>
+      <Text testID="diagnostic-chat-hit">{chats.get(id) ?? 'Missing saved chat'}</Text>
+      <Text testID="diagnostic-chat-fields">{JSON.stringify({ source, conversationId, providerId, credentialGroupId, model, latestEventId, summary, returnTo })}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Return to diagnostics" onPress={() => actualRouter.back()} />
+    </View>
+  }
+  const screen = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'settings/system/diagnostics': () => <SystemSettingsPanelContent panel="diagnostics" />,
+    'chat/[id]': ChatProbe,
+  }, { initialUrl: '/settings/system/diagnostics' })
+  await fireEvent.press(screen.getByTestId('settings-diagnostics-run'))
+  await fireEvent.press(await screen.findByRole('button', { name: 'settings.runtimeRepairTaskButton' }))
+
+  expect(await screen.findByTestId('diagnostic-chat-hit')).toHaveTextContent(/^Selected saved chat$/)
+  expect(screen.getByTestId('diagnostic-chat-fields')).toHaveTextContent(JSON.stringify({
+    source: 'runtime-repair', conversationId: target.conversationId, providerId: target.providerId,
+    credentialGroupId: target.credentialGroupId, model: target.model, ...evidence, returnTo: 'settings',
+  }))
+  await fireEvent.press(screen.getByRole('button', { name: 'Return to diagnostics' }))
+  expect(await screen.findByRole('button', { name: 'settings.runtimeRepairTaskButton' })).toBeVisible()
+})
+
+it('stops late log reads from writing the clipboard after leaving', async () => {
+  const read = deferred<string>()
+  mockRuntimeLogRead.mockReturnValueOnce(read.promise)
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogCopy' }))
+  await screen.unmount()
+  await act(() => read.resolve('late log'))
+  expect(mockClipboardWrite).not.toHaveBeenCalled()
+})
+
+it('recovers from a key read failure and refuses to clear an externally changed key', async () => {
+  mockReadObservabilityKey.mockRejectedValueOnce(new Error('read unavailable'))
+  const screen = await render(<SystemSettingsPanelContent panel="governance" />)
+  await fireEvent.press(screen.getByTestId('settings-task-observability'))
+  await waitFor(() => expect(screen.getByText('maintenanceExperience.keyLoadFailed')).toBeTruthy())
+  expect(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeySave' })).toBeDisabled()
+  mockReadObservabilityKey.mockResolvedValueOnce('initial-local-key')
+  await fireEvent.press(screen.getByRole('button', { name: 'maintenanceExperience.retryKeyLoad' }))
+  await waitFor(() => expect(screen.getByLabelText('settings.observabilitySinkApiKey').props.value).toBe('initial-local-key'))
+  mockReadObservabilityKey.mockResolvedValueOnce('changed-local-key')
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeyClear' }))
+  expect(mockWriteObservabilityKey).not.toHaveBeenCalled()
+  expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy()
+  expect(screen.getByLabelText('settings.observabilitySinkApiKey').props.value).toBe('initial-local-key')
+})
+
+it('retains a key draft on persistence failure and accepts a verified retry', async () => {
+  const screen = await render(<SystemSettingsPanelContent panel="governance" />)
+  await fireEvent.press(screen.getByTestId('settings-task-observability'))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeySave' })).toBeEnabled())
+  await fireEvent.changeText(screen.getByLabelText('settings.observabilitySinkApiKey'), 'new-local-key')
+  jest.mocked(flushPersistedSettings).mockRejectedValueOnce(new Error('flush failed'))
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeySave' }))
+  expect(screen.getByText('settingsWorkspace.saveFailed')).toBeTruthy()
+  expect(screen.getByLabelText('settings.observabilitySinkApiKey').props.value).toBe('new-local-key')
+  mockReadObservabilityKey.mockResolvedValue('new-local-key')
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeySave' }))
+  expect(screen.queryByText('settingsWorkspace.saveFailed')).toBeNull()
+  expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.observabilitySinkApiKeySaved' }))
+})
+
+it('retries a key whose secure value committed before the combined settings command rejected', async () => {
+  let stored = '', configured = false, writes = 0
+  mockReadObservabilityKey.mockImplementation(async () => stored)
+  mockWriteObservabilityKey.mockImplementation(async value => {
+    stored = value
+    if (++writes === 1) throw new Error('settings flag write failed')
+    configured = Boolean(value)
+  })
+  const screen = await render(<SystemSettingsPanelContent panel="governance" />)
+  await fireEvent.press(screen.getByTestId('settings-task-observability'))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeySave' })).toBeEnabled())
+  await fireEvent.changeText(screen.getByLabelText('settings.observabilitySinkApiKey'), 'synthetic-retry-value')
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeySave' }))
+  expect(stored).toBe('synthetic-retry-value')
+  expect(configured).toBe(false)
+  expect(screen.getByText('settingsWorkspace.saveFailed')).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeySave' }))
+  expect(writes).toBe(2)
+  expect(configured).toBe(true)
+  expect(screen.queryByText('settingsWorkspace.conflict')).toBeNull()
+  expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.observabilitySinkApiKeySaved' }))
+})
+
+
+it('opens the workflow shortcut in the controlled governance workspace', async () => {
+  const screen = await render(<SystemSettingsPanelContent panel="governance" />)
+  await fireEvent.press(screen.getByTestId('settings-task-workflow'))
+  expect(screen.getByTestId('settings-task-editor-workflow')).toBeTruthy()
+})
+
+it('opens the actual group containing an unsaved field', async () => {
+  const screen = await render(<SystemSettingsPanelContent panel="governance" />)
+  await fireEvent.press(screen.getByTestId('settings-task-runtimeLimits'))
+  await fireEvent.changeText(screen.getByLabelText('settings.upstreamRequestTimeoutMs'), '54321')
+  await fireEvent.press(screen.getByTestId('settings-task-routing'))
+  expect(screen.queryByTestId('settings-task-editor-runtimeLimits')).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.unsaved' }))
+  expect(screen.getByTestId('settings-task-editor-runtimeLimits')).toBeTruthy()
+  expect(screen.getByLabelText('settings.upstreamRequestTimeoutMs').props.value).toBe('54321')
+})
+
+it('cancels a pending log-clear confirmation when the panel changes', async () => {
+  const confirmation = deferred<boolean>()
+  mockDialog.confirm.mockReturnValueOnce(confirmation.promise)
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await fireEvent.press(screen.container.queryAll(node => node.props.title === 'maintenanceExperience.logDetails')[0])
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogClear' }))
+  const signal = mockDialog.confirm.mock.calls[0][0].signal
+  await screen.rerender(<SystemSettingsPanelContent panel="appearance" />)
+  await act(() => confirmation.resolve(true))
+  expect(signal.aborted).toBe(true)
+  expect(mockClearLog).not.toHaveBeenCalled()
+})
+
+it('keeps log clearing a separate command and invalidates its previous snapshot', async () => {
+  mockBuildDiagnostics.mockResolvedValueOnce({ timeline: { repairPlan: { tasks: [] } }, log: { size: 100, maxBytes: 500, path: 'local' } })
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
+  await fireEvent.press(screen.container.queryAll(node => node.props.title === 'maintenanceExperience.logDetails')[0])
+  mockDialog.confirm.mockResolvedValueOnce(false)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogClear' }))
+  expect(mockClearLog).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogClear' }))
+  expect(mockClearLog).toHaveBeenCalledTimes(1)
+  expect(mockBuildDiagnostics).toHaveBeenCalledTimes(1)
+  expect(screen.getByText('maintenanceExperience.logUnknown')).toBeTruthy()
+  expect(screen.queryByText('maintenanceExperience.checkedAt')).toBeNull()
 })
 
 it.each(['monet', 'liquid-glass'])(

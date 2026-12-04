@@ -25,43 +25,41 @@ export function MessageActivityTimeline({ rows, notice, maxHeight, motion, activ
 }) {
   const { colors, canonicalThemeId } = useAppTheme()
   const { t } = useTranslation()
-  // Show real preparation/tool steps until the answer takes the screen. A
-  // user's choice after that transition survives subsequent streaming updates.
+  const [expanded, setExpanded] = useState(false)
   const paused = rows.some(row => row.state === 'paused')
-  const autoExpanded = active && !replyStarted && !paused
-  const [disclosure, setDisclosure] = useState<{ phase: boolean; expanded: boolean }>()
-  const expanded = disclosure?.phase === autoExpanded ? disclosure.expanded : autoExpanded
-  const current = paused ? undefined : [...rows].reverse().find(row => row.state === 'running')
+  const current = paused ? undefined : rows.findLast(row => row.state === 'running')
+  const busy = !paused && (active || !!current)
   const hasDetails = rows.length > 1 || rows.some(row => row.details.length > 0)
   const attention = rows.filter(row => row.state === 'error' || row.state === 'waiting' || row.state === 'incomplete' || row.state === 'paused')
   const cancelled = rows.some(row => row.state === 'cancelled')
-  const failed = rows.filter(row => row.state === 'error').length
-  const done = rows.filter(row => row.state === 'done').length
   const unfinished = rows.some(row => ['pending', 'incomplete', 'skipped'].includes(row.state))
-  const label = paused ? t('agentTasks.status.paused') : current ? messageActivityLabel(current, t)
-    : failed ? t('messageBubble.activity.failed', { count: failed })
+  const label = paused ? t('agentTasks.status.paused')
+    : current ? current.kind === 'command' ? t('messageBubble.activity.runningCommand') : messageActivityLabel(current, t)
+    : rows.some(row => row.state === 'error') ? t('messageBubble.activity.state.error')
       : rows.some(row => row.state === 'waiting') ? t('messageBubble.activity.state.waiting')
         : cancelled ? t('messageBubble.activity.state.cancelled')
           : unfinished ? t('messageBubble.activity.state.incomplete')
             : active ? t(`messageBubble.activity.${replyStarted ? 'generating' : 'working'}.active`)
-              : t('messageBubble.activity.completed', { count: done })
+              : t('messageBubble.activityTitle')
+  const visibleRows = expanded ? rows : hasDetails ? attention : rows.filter(row => row.state !== 'done')
   const grammar = resolveThemeComponentExpression(canonicalThemeId, 'aiResponse').motion
-  if (!rows.length && !notice) return null
+  if (!hasDetails && !visibleRows.length && !notice && !busy) return null
   return (
     <View testID="message-activity-timeline" onLayout={() => onLayoutChangeRequest?.()} style={{ width: '100%', minWidth: 0, marginBottom: 8, gap: 2 }}>
       {hasDetails ? <IslePressable testID="message-activity-toggle" haptic accessibilityRole="button"
-        accessibilityLabel={t('messageBubble.process', { summary: label })} accessibilityHint={t(expanded ? 'messageBubble.activity.collapseHistory' : 'messageBubble.activity.expandHistory')}
-        accessibilityState={{ expanded, busy: !paused && (active || Boolean(current)) }}
-        onPress={() => { setDisclosure({ phase: autoExpanded, expanded: !expanded }); onLayoutChangeRequest?.({ force: !expanded }) }}
+        accessibilityLabel={expanded ? t('messageBubble.activityTitle') : label}
+        accessibilityHint={t(expanded ? 'messageBubble.activity.collapseHistory' : 'messageBubble.activity.expandHistory')}
+        accessibilityState={{ expanded, busy }} accessibilityLiveRegion="polite"
+        onPress={() => { setExpanded(value => !value); onLayoutChangeRequest?.({ force: !expanded }) }}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: ISLE_MIN_TOUCH_TARGET }}>
-        <AnimatedProcessStatusText label={label} active={Boolean(current)} tone={colors.textSecondary}
+        <AnimatedProcessStatusText label={expanded ? t('messageBubble.activityTitle') : label} active={Boolean(current) && !expanded} tone={colors.textSecondary}
           icon={current ? 'loader' : paused ? 'stop' : attention.length ? 'warning' : cancelled ? 'stop' : 'history'} motion={motion} grammar={grammar}
-          statusMotionPhase={current?.kind === 'thinking' ? 'thinking' : 'active-stage'} stageStartedAt={current?.startedAt} />
+          statusMotionPhase={current?.kind === 'thinking' ? 'thinking' : 'active-stage'} />
         <AppIcon name={expanded ? 'collapse' : 'back-next'} color={colors.textTertiary} size={14} />
-      </IslePressable> : null}
-      {/* Once the reply starts, normal history is unmounted, not clipped.
-          Authorization and unsafe outcomes remain visible in either phase. */}
-      {(expanded || !hasDetails ? rows : attention).map(row => (
+      </IslePressable> : busy && !current ? <View accessible accessibilityLabel={label} accessibilityState={{ busy }} accessibilityLiveRegion="polite">
+        <Text style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 16 }}>{label}</Text>
+      </View> : null}
+      {visibleRows.map(row => (
         <MessageActivityItem key={row.id} row={row} maxHeight={maxHeight} motion={motion} onLayoutChangeRequest={onLayoutChangeRequest} />
       ))}
       {notice ? (

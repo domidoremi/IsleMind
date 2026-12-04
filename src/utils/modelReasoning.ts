@@ -1,13 +1,14 @@
 import type { ReasoningEffort } from '@/core'
 import { getModelConfig } from '@/types/modelCatalog'
-import type { AIProvider } from '@/types/providerContracts'
+import { modelFieldIsDeploymentDeclared } from '@/types/modelDeployment'
+import type { AIModel, AIProvider } from '@/types/providerContracts'
 import { getProviderCompatibilityEvidenceForProvider, getProviderFireworksReasoningEffortOptions, normalizeProviderFireworksReasoningEffort, providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/providers'
 import { normalizeModelId as normalizeSharedModelId } from '@/utils/modelId'
 export type ReasoningControlValue = ReasoningEffort | 'default'
 
 export function getReasoningEffortOptions(provider: AIProvider | undefined, model: string | undefined): ReasoningEffort[] {
   if (!provider || !model) return []
-  const config = getModelConfig(model, provider.type, provider.modelConfigs)
+  const config = getModelConfig(model, provider.type, provider)
   if (!providerAllowsReasoningControls(provider, config)) return []
   const canUseConfigReasoning = canUseModelReasoningMetadata(provider, config)
   // A generic catalog match must not replace this supplier's wire controls.
@@ -16,7 +17,8 @@ export function getReasoningEffortOptions(provider: AIProvider | undefined, mode
     return getFireworksReasoningEffortOptions(model)
   }
   if (config.reasoningMode === 'minimax-thinking') {
-    return canUseConfigReasoning && isMiniMaxThinkingModel(provider, model) ? config.reasoningEfforts ?? ['none', 'high'] : []
+    return canUseConfigReasoning && (config.fieldEvidence?.reasoningMode?.source === 'manual' || isMiniMaxThinkingModel(provider, model))
+      ? config.reasoningEfforts ?? ['none', 'high'] : []
   }
   if (canUseConfigReasoning) {
     if (config.reasoningEfforts?.length) return config.reasoningEfforts
@@ -73,37 +75,46 @@ export function providerSupportsReasoning(provider: AIProvider | undefined, mode
 }
 
 function providerAllowsReasoningControls(provider: AIProvider, config: ReturnType<typeof getModelConfig>): boolean {
+  if (config.reasoningMode === 'none' || config.reasoningEfforts?.length === 0 && modelFieldIsDeploymentDeclared(config, 'reasoningEfforts')) return false
   if (provider.capabilities?.reasoningEffort === false) return false
   const explicitDeclaration = provider.capabilities?.reasoningEffort === true ||
-    (config.source === 'remote' && Boolean(config.reasoningMode || config.reasoningEfforts?.length))
+    (modelFieldIsDeploymentDeclared(config, 'reasoningMode') && Boolean(config.reasoningMode || config.reasoningEfforts?.length))
   return providerCompatibilityCapabilityCanBeSentForProvider(provider, 'reasoning', explicitDeclaration)
 }
 
 function canUseModelReasoningMetadata(provider: AIProvider, config: ReturnType<typeof getModelConfig>): boolean {
   if (!config.reasoningMode && !config.reasoningEfforts?.length) return false
-  if (config.source === 'remote') return true
+  if (modelFieldIsDeploymentDeclared(config, 'reasoningMode')) return true
   if (providerModelConfigWasDeclared(provider, config.id)) return true
   return getProviderCompatibilityEvidenceForProvider(provider).auditState !== 'protocol-reference'
 }
 
 function providerModelConfigWasDeclared(provider: AIProvider, modelId: string): boolean {
-  return (provider.modelConfigs ?? []).some((item) => sameModelId(item.id, modelId))
+  return (provider.modelConfigs ?? []).some((item) => sameModelId(item.id, modelId) && modelConfigWasDeclared(item))
 }
 
 function providerModelReasoningWasDeclared(provider: AIProvider, modelId: string): boolean {
+  if (provider.modelDeploymentOverrides?.models[modelId]?.reasoningMode) return true
   return (provider.modelConfigs ?? []).some((item) =>
-    sameModelId(item.id, modelId) && Boolean(item.reasoningMode || item.reasoningEfforts?.length),
+    sameModelId(item.id, modelId) && modelConfigWasDeclared(item) && Boolean(item.reasoningMode || item.reasoningEfforts?.length),
   )
 }
 
+function modelConfigWasDeclared(config: AIModel): boolean {
+  // Storage adds catalog entries for selectable models. Those generated entries
+  // are not supplier declarations; retain remote and legacy untagged metadata.
+  return config.source !== 'built-in' && config.source !== 'inferred'
+}
+
 function sameModelId(left: string | undefined, right: string | undefined): boolean {
-  return Boolean(left && right && left.trim().toLowerCase() === right.trim().toLowerCase())
+  // A remote declaration belongs to the exact advertised model identifier.
+  return Boolean(left && right && left === right)
 }
 
 export function modelSupportsSamplingControls(provider: AIProvider | undefined, model: string | undefined, reasoningEffort?: ReasoningEffort): boolean {
   if (!provider || !model) return true
   if (modelDisallowsAnthropicSampling(model)) return false
-  const config = getModelConfig(model, provider.type, provider.modelConfigs)
+  const config = getModelConfig(model, provider.type, provider)
   if (config.maxTemperature !== undefined && config.maxTemperature <= 0) return false
   const canUseConfigReasoning = canUseModelReasoningMetadata(provider, config)
   if (isOpenAIReasoningModel(provider, model) || (canUseConfigReasoning && config.reasoningMode === 'openai-effort')) return false
@@ -151,28 +162,28 @@ export function getNextReasoningEffort(effort: ReasoningEffort | undefined, opti
 export function isOpenAIReasoningModel(provider: AIProvider, model: string): boolean {
   const normalized = normalizeModelId(model)
   if (provider.type !== 'openai') return false
-  return /^(o[1-9]|gpt-5)/.test(normalized)
+  return /^(o[1-9]|gpt-[56])/.test(normalized)
 }
 
 export function isClaudeThinkingModel(provider: AIProvider, model: string): boolean {
   if (provider.type !== 'anthropic' && provider.wireProtocol !== 'anthropic-compatible') return false
-  return /claude-(3[.-]7|sonnet-3[.-]7|fable-5|opus-5|sonnet-5|opus-4|sonnet-4|haiku-4|mythos)/.test(normalizeModelId(model))
+  return /claude-(3[.-]7|sonnet-3[.-]7|fable-5|opus-5|sonnet-5|haiku-5-5|opus-4|sonnet-4|haiku-4|mythos)/.test(normalizeModelId(model))
 }
 
 export function modelDisallowsAnthropicSampling(model: string): boolean {
   const normalized = normalizeModelId(model)
-  if (/^claude-(fable-5|mythos-5|mythos-preview|opus-5|sonnet-5)/.test(normalized)) return true
+  if (/^claude-(fable-5|mythos-5|mythos-preview|opus-5|sonnet-5|haiku-5-5)/.test(normalized)) return true
   const opusMatch = normalized.match(/^claude-opus-4-(\d+)/)
   return opusMatch ? Number(opusMatch[1]) >= 7 : false
 }
 
 export function isGeminiThinkingModel(provider: AIProvider, model: string): boolean {
   if (provider.type !== 'google') return false
-  return /^gemini-(2\.5|3)/i.test(normalizeModelId(model))
+  return /^gemini-(?:2\.5|3|4)(?:[.-]|$)/i.test(normalizeModelId(model))
 }
 
 export function isGeminiThinkingLevelModel(model: string): boolean {
-  return /^gemini-3/i.test(normalizeModelId(model))
+  return /^gemini-[34](?:[.-]|$)/i.test(normalizeModelId(model))
 }
 
 export function isDeepSeekThinkingModel(provider: AIProvider, model: string): boolean {
@@ -203,13 +214,13 @@ export function isKimiThinkingModel(provider: AIProvider, model: string): boolea
 
 export function isMiniMaxThinkingModel(provider: AIProvider, model: string): boolean {
   if (!isProviderFamily(provider, 'minimax', /minimax|mini[-_ ]?max|minimaxi|海螺/i)) return false
-  return normalizeModelId(model) === 'minimax-m3'
+  return /^minimax-m3(?:\.1-flash)?$/.test(normalizeModelId(model))
 }
 
 export function isXAIReasoningModel(provider: AIProvider, model: string): boolean {
   if (!isProviderFamily(provider, 'xai', /(^|[-_./])xai($|[-_./])|grok|api\.x\.ai/i)) return false
   const normalized = normalizeModelId(model)
-  if (/^grok-4\.(?:3|5|6)(?:[-.]|$)/.test(normalized) || /^grok-code-fast(?:-1)?(?:[-.]|$)/.test(normalized)) return true
+  if (/^grok-4\.(?:3|5|6|7)(?:[-.]|$)/.test(normalized) || /^grok-code-fast(?:-1)?(?:[-.]|$)/.test(normalized)) return true
   if (normalized.includes('non-reasoning')) return false
   return /^grok-4\.20(?:[.-]|$)/.test(normalized)
 }
@@ -324,8 +335,7 @@ export function isXiaomiMimoReasoningModel(provider: AIProvider, model: string):
   if (provider.type !== 'xiaomi-mimo') return false
   if (!provider.capabilities?.reasoningEffort) return false
   const normalized = normalizeModelId(model)
-  if (normalized.includes('tts')) return false
-  return /^mimo-v(2|2\.5)/.test(normalized)
+  return /^mimo-v(?:2\.6-(?:pro(?:-ultraspeed)?|flash)|2\.5(?:-pro)?|2-(?:pro|omni|flash))$/.test(normalized)
 }
 
 function isProviderFamily(provider: AIProvider, presetId: string, pattern: RegExp): boolean {

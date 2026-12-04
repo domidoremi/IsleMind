@@ -1,12 +1,18 @@
+import { act, fireEvent, render } from '@testing-library/react-native'
+import { KeyboardState, makeMutable } from 'react-native-reanimated'
+import { Keyboard, Platform, StyleSheet, View } from 'react-native'
 import { getColors } from '@/theme/colors'
-import { fireEvent, render } from '@testing-library/react-native'
-import { Platform, StyleSheet, View } from 'react-native'
 
 import {
   ComposerOverlay,
   MessageInput,
   SendButton,
 } from './FloatingComposerSurfaces'
+
+jest.mock('react-native-reanimated', () => {
+  const runtime = jest.requireActual('react-native-reanimated')
+  return { ...runtime, useAnimatedReaction: jest.fn(runtime.useAnimatedReaction) }
+})
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -86,7 +92,7 @@ const inputProps = {
   inputRef: { current: null },
   onSelectionChange: jest.fn(),
   onSubmitEditing: jest.fn(),
-  onContentSizeChange: jest.fn(),
+  onContentHeightChange: jest.fn(),
   onFocus: jest.fn(),
   onBlur: jest.fn(),
   reviewExpandVisible: false,
@@ -104,7 +110,187 @@ const inputProps = {
   },
 }
 
+describe('composer draft measurement', () => {
+  it('measures Android draft text outside the fixed input viewport while retaining its input', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' })
+    try {
+      const measured = jest.fn()
+      const screen = await render(<MessageInput {...inputProps} onContentHeightChange={measured} />)
+      const input = screen.getByTestId('message-input')
+      const measurement = screen.getByTestId('composer-text-measurement', { includeHiddenElements: true })
+      expect(input.props.onContentSizeChange).toBeUndefined()
+      expect(measurement.props.accessible).toBe(false)
+      expect(measurement.props.importantForAccessibility).toBe('no-hide-descendants')
+      expect(measurement.props.pointerEvents).toBe('none')
+      expect(StyleSheet.flatten(measurement.props.style).height).toBeUndefined()
+      await fireEvent(measurement, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 333, height: 68.363647 } } })
+      expect(measured).toHaveBeenLastCalledWith(68.363647)
+      await screen.rerender(<MessageInput {...inputProps} value="A longer restored draft" bodyHeight={68.363647} surfaceHeight={68.363647} onContentHeightChange={measured} />)
+      expect(screen.getByTestId('message-input')).toBe(input)
+      const next = screen.getByTestId('composer-text-measurement', { includeHiddenElements: true })
+      expect(next.props.children).toBe('A longer restored draft')
+      expect(StyleSheet.flatten(next.props.style).height).toBeUndefined()
+      await fireEvent(next, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 333, height: 224 } } })
+      expect(measured).toHaveBeenLastCalledWith(224)
+      await screen.unmount()
+    } finally { Object.defineProperty(Platform, 'OS', descriptor) }
+  })
+
+  it.each(['ios', 'web'])('uses input content measurements on %s', async platform => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: platform })
+    try {
+      const measured = jest.fn()
+      const screen = await render(<MessageInput {...inputProps} onContentHeightChange={measured} />)
+      expect(screen.queryByTestId('composer-text-measurement', { includeHiddenElements: true })).toBeNull()
+      await fireEvent(screen.getByTestId('message-input'), 'contentSizeChange', { nativeEvent: { contentSize: { width: 300, height: 140 } } })
+      expect(measured).toHaveBeenCalledWith(140)
+      await screen.unmount()
+    } finally { Object.defineProperty(Platform, 'OS', descriptor) }
+  })
+})
+
 describe('FloatingComposerSurfaces', () => {
+  it('follows a resized open native keyboard before the completed JS event arrives', async () => {
+    const nativeFrame = { height: makeMutable(337), state: makeMutable(KeyboardState.OPEN) }
+    const surface = () => <ComposerOverlay viewportWidth={393} horizontalPadding={12} keyboardLift={337}
+      keyboardMotion={{ durationMs: 0, easing: 'keyboard', phase: 'show', nativeFrame }}
+      sizeMode="compact" activityState="typing" motion="full"><MessageInput {...inputProps} /></ComposerOverlay>
+    const screen = await render(surface())
+    const input = screen.getByTestId('message-input')
+    await act(() => { nativeFrame.height.value = 257 })
+    await screen.rerender(surface())
+    expect(screen.getByTestId('composer-keyboard-frame')).toHaveAnimatedStyle({ transform: [{ translateY: -257 }] })
+    expect(screen.getByTestId('message-input')).toBe(input)
+    expect(input.props.selection).toEqual(inputProps.selection)
+    await screen.unmount()
+  })
+
+  it.each([false, true])('reconciles a late closing frame after rotation with keyboard visibility %s', async shown => {
+    jest.useFakeTimers()
+    let reactToFrame = () => {}
+    let previous: unknown = null
+    const reanimated = require('react-native-reanimated') as typeof import('react-native-reanimated')
+    const reaction = jest.spyOn(reanimated, 'useAnimatedReaction').mockImplementation((prepare, react) => {
+      reactToFrame = () => {
+        const current = prepare()
+        react(current, previous as typeof current | null)
+        previous = current
+      }
+    })
+    const visible = jest.spyOn(Keyboard, 'isVisible').mockReturnValue(shown)
+    const nativeFrame = { height: makeMutable(258), state: makeMutable(KeyboardState.OPEN) }
+    const surface = (width: number) => <ComposerOverlay viewportWidth={width} horizontalPadding={12} keyboardLift={0}
+      keyboardMotion={{ durationMs: 0, easing: 'keyboard', phase: 'hide', nativeFrame }}
+      sizeMode="compact" activityState="typing" motion="full"><MessageInput {...inputProps} /></ComposerOverlay>
+    try {
+      const screen = await render(surface(873))
+      await act(() => reactToFrame())
+      await screen.rerender(surface(873))
+      const input = screen.getByTestId('message-input')
+      await act(() => { nativeFrame.state.value = KeyboardState.CLOSING; reactToFrame() })
+      await screen.rerender(surface(393))
+      await act(() => { nativeFrame.state.value = KeyboardState.OPEN; reactToFrame() })
+      await act(() => jest.advanceTimersByTime(81))
+      await screen.rerender(surface(393))
+      expect(screen.getByTestId('composer-keyboard-frame')).toHaveAnimatedStyle({ transform: [{ translateY: shown ? -258 : 0 }] })
+      expect(screen.getByTestId('message-input')).toBe(input)
+      await screen.unmount()
+    } finally { reaction.mockRestore(); visible.mockRestore(); jest.useRealTimers() }
+  })
+
+  it('resumes native frames on reopening before the next completed keyboard event', async () => {
+    // Reanimated's Jest mock does not schedule reactions. Drive just that UI
+    // scheduler here while preserving the real consumer and shared values.
+    let reactToFrame = () => {}
+    let previous: unknown = null
+    const reanimated = require('react-native-reanimated') as typeof import('react-native-reanimated')
+    const reaction = jest.spyOn(reanimated, 'useAnimatedReaction').mockImplementation((prepare, react) => {
+      reactToFrame = () => {
+        const current = prepare()
+        react(current, previous as typeof current | null)
+        previous = current
+      }
+    })
+    const nativeFrame = { height: makeMutable(315), state: makeMutable(KeyboardState.OPEN) }
+    const surface = () => <ComposerOverlay viewportWidth={393} horizontalPadding={12} keyboardLift={0}
+      keyboardMotion={{ durationMs: 0, easing: 'keyboard', phase: 'hide', nativeFrame }}
+      sizeMode="compact" activityState="typing" motion="full"><MessageInput {...inputProps} /></ComposerOverlay>
+    try {
+      const screen = await render(surface())
+      await act(() => reactToFrame())
+      await screen.rerender(surface())
+      expect(screen.getByTestId('composer-keyboard-frame')).toHaveAnimatedStyle({ transform: [{ translateY: 0 }] })
+      const input = screen.getByTestId('message-input')
+      for (const [state, height] of [[KeyboardState.CLOSING, 80], [KeyboardState.OPEN, 337]]) {
+        await act(() => { nativeFrame.state.value = state; nativeFrame.height.value = height; reactToFrame() })
+        await screen.rerender(surface())
+        expect(screen.getByTestId('composer-keyboard-frame')).toHaveAnimatedStyle({ transform: [{ translateY: -height }] })
+        expect(screen.getByTestId('message-input')).toBe(input)
+      }
+    } finally { reaction.mockRestore() }
+  })
+
+  it('settles a cancelled native close at the hidden IME position without replacing the input', async () => {
+    const nativeFrame = { height: makeMutable(337), state: makeMutable(KeyboardState.OPEN) }
+    const surface = (shown: boolean) => <ComposerOverlay viewportWidth={393} horizontalPadding={12}
+      keyboardLift={shown ? 338 : 0}
+      keyboardMotion={{ durationMs: 0, easing: 'keyboard', phase: shown ? 'show' : 'hide', nativeFrame }}
+      sizeMode="compact" activityState="typing" motion="full"><MessageInput {...inputProps} /></ComposerOverlay>
+    const screen = await render(surface(true))
+    const input = screen.getByTestId('message-input')
+    // Observed on Android with TalkBack: a cancelled transition ends at OPEN,
+    // 315dp, while the completed hide event and system IME both report zero.
+    await act(() => { nativeFrame.height.value = 315 })
+    await screen.rerender(surface(false))
+    await screen.rerender(surface(false))
+    expect(screen.getByTestId('composer-keyboard-frame')).toHaveAnimatedStyle({ transform: [{ translateY: 0 }] })
+    expect(screen.getByTestId('message-input')).toBe(input)
+    expect(input.props.value).toBe('draft')
+    expect(input.props.selection).toEqual(inputProps.selection)
+  })
+
+  it('follows native IME frames before the completed event and retains the input through closing', async () => {
+    const nativeFrame = { height: makeMutable(0), state: makeMutable(KeyboardState.OPENING) }
+    const surface = () => (
+      <ComposerOverlay viewportWidth={393} horizontalPadding={12} keyboardLift={0}
+        keyboardMotion={{ durationMs: 0, easing: 'keyboard', phase: 'show', nativeFrame }}
+        sizeMode="compact" activityState="typing" motion="full">
+        <MessageInput {...inputProps} />
+      </ComposerOverlay>
+    )
+    const screen = await render(surface())
+    const input = screen.getByTestId('message-input')
+    for (const [state, height] of [
+      [KeyboardState.OPENING, 80], [KeyboardState.OPENING, 200], [KeyboardState.OPEN, 320],
+      [KeyboardState.CLOSING, 120], [KeyboardState.CLOSED, 0],
+    ]) {
+      await act(() => {
+        nativeFrame.state.value = state
+        nativeFrame.height.value = height
+      })
+      await screen.rerender(surface())
+      expect(screen.getByTestId('composer-keyboard-frame')).toHaveAnimatedStyle({ transform: [{ translateY: -height }] })
+      expect(screen.getByTestId('message-input')).toBe(input)
+      expect(input.props.value).toBe('draft')
+      expect(input.props.selection).toEqual(inputProps.selection)
+    }
+  })
+
+  it('keeps native text padding stable across compact height measurements', async () => {
+    const screen = await render(<MessageInput {...inputProps} />)
+    const input = screen.getByTestId('message-input')
+    for (const height of [48, 64, 48, 64]) {
+      await screen.rerender(<MessageInput {...inputProps} bodyHeight={height} surfaceHeight={height} />)
+      // Content-size notifications include padding; changing the measured height
+      // must not change that padding and start another layout feedback cycle.
+      expect(input).toHaveStyle({ paddingTop: 8, paddingBottom: 8 })
+      expect(screen.getByTestId('message-input')).toBe(input)
+      expect(input.props.selection).toEqual(inputProps.selection)
+    }
+  })
+
   it('only mounts editing actions that are visible in the current size', async () => {
     const screen = await render(<MessageInput {...inputProps} />)
     const input = screen.getByTestId('message-input')
@@ -129,8 +315,8 @@ describe('FloatingComposerSurfaces', () => {
     const screen = await render(<MessageInput {...inputProps} />)
     const input = screen.getByTestId('message-input')
     const compactStyle = StyleSheet.flatten(input.props.style)
-    expect(compactStyle.paddingTop).toBe(0)
-    expect(compactStyle.paddingBottom).toBe(0)
+    expect(compactStyle.paddingTop).toBe(8)
+    expect(compactStyle.paddingBottom).toBe(8)
     expect(compactStyle.textAlignVertical).toBe('center')
     expect(compactStyle.height).toBe(48)
     expect(compactStyle.backgroundColor).toBe('transparent')

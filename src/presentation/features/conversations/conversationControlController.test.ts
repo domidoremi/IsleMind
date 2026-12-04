@@ -1,5 +1,12 @@
 import { createConversationControlController, type ConversationControlDependencies } from './conversationControlController'
-import type { AssistantRun } from '@/modules/assistant-runtime'
+import {
+  CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR,
+  captureConversationRestoreWriteGuard,
+  isConversationStoreRestoreBlocked,
+  withConversationStoreRestore,
+} from './conversationStorePersistenceCommand'
+import { createAssistantConversationReplySessionRuntime, type AssistantRun } from '@/modules/assistant-runtime'
+import { appendConversationAnswerAttempt, isMessageResponseActive } from '@/modules/conversations'
 import type { Conversation, Message } from '@/types/chatContracts'
 
 function fixture() {
@@ -24,12 +31,10 @@ function fixture() {
     getLatestResponseRun: jest.fn(async () => run),
     hasActiveStream: () => live,
     recoverProjection: jest.fn(async () => undefined),
-    removeMessage: jest.fn(),
     reportReplyStartFailure: jest.fn(),
     settleRunningTraces: jest.fn(),
     startAssistantReplyAfterHistoryProjection: jest.fn(async () => undefined),
     traceText: key => key,
-    trimAfterMessage: jest.fn(),
     updateMessage: jest.fn(),
     upsertTrace: jest.fn(),
     now: () => 200,
@@ -45,6 +50,37 @@ it('reconstructs durable pause attention without cancelling or resuming its owne
   expect(fx.ports.updateMessage).not.toHaveBeenCalled()
   expect(fx.ports.finishCancelledTask).not.toHaveBeenCalled()
   expect(fx.message.status).toBe('streaming')
+})
+
+it.each(['empty', 'partial', 'reported'] as const)('stops live %s output without inventing or replacing usage', kind => {
+  const fx = fixture()
+  const abort = new AbortController()
+  fx.ports.getActiveStream = () => ({ controller: abort, messageId: fx.message.id })
+  fx.message.content = kind === 'partial' ? 'real partial answer' : ''
+  if (kind === 'reported') fx.message.usage = { source: 'provider', inputTokens: 8, outputTokens: 0 }
+  fx.ports.buildEstimatedUsage = jest.fn(() => ({ source: 'estimated', outputTokens: 4 }))
+  fx.controller.stop('owned-conversation')
+  expect(abort.signal.aborted).toBe(true)
+  const patch = jest.mocked(fx.ports.updateMessage).mock.calls.at(-1)![2]
+  expect(patch.usageAccounting).toBe('provider-attempts')
+  expect(patch.status).toBe('cancelled')
+  if (kind === 'empty') {
+    expect(patch.usage).toBeUndefined(); expect(patch.tokenCount).toBeUndefined()
+  } else if (kind === 'reported') {
+    expect(patch.usage).toEqual(fx.message.usage); expect(patch.tokenCount).toBe(0); expect(patch.estimatedTokens).toBe(false)
+  } else expect(patch.usage).toEqual({ source: 'estimated', outputTokens: 4 })
+  expect(fx.ports.buildEstimatedUsage).toHaveBeenCalledTimes(kind === 'partial' ? 1 : 0)
+})
+
+it('recovers an empty orphan without generating a billable estimate', async () => {
+  const fx = fixture()
+  jest.mocked(fx.ports.getLatestResponseRun).mockResolvedValue(undefined)
+  fx.ports.buildEstimatedUsage = jest.fn()
+  await fx.controller.recoverStale('owned-conversation')
+  expect(fx.ports.updateMessage).toHaveBeenCalledWith('owned-conversation', 'owned-message', expect.objectContaining({
+    status: 'cancelled', usage: undefined, tokenCount: undefined, estimatedTokens: undefined, usageAccounting: 'provider-attempts',
+  }))
+  expect(fx.ports.buildEstimatedUsage).not.toHaveBeenCalled()
 })
 
 it('keeps pause recovery behind a newly registered live stream', async () => {
@@ -64,4 +100,122 @@ it.each(['running', 'awaiting-confirmation'] as const)('does not orphan or pause
   await fx.controller.recoverStale('owned-conversation')
   expect(fx.ports.recoverProjection).not.toHaveBeenCalled()
   expect(fx.ports.finishCancelledTask).not.toHaveBeenCalled()
+})
+
+it('retries without deleting any answer, and coalesces concurrent restart requests', async () => {
+  const fx = fixture()
+  const conversation = fx.ports.getConversation('owned-conversation')!
+  fx.message.status = 'done'
+  fx.message.content = 'Original complete answer'
+  conversation.messages.unshift({ id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
+  const before = JSON.stringify(conversation)
+  await Promise.all([fx.controller.retry(conversation.id, fx.message.id), fx.controller.regenerateLastAssistant(conversation.id)])
+  expect(fx.ports.startAssistantReplyAfterHistoryProjection).toHaveBeenCalledTimes(1)
+  expect(fx.ports.startAssistantReplyAfterHistoryProjection).toHaveBeenCalledWith(conversation.id, fx.message.id)
+  expect(JSON.stringify(conversation)).toBe(before)
+})
+
+it.each(['retry', 'regenerate'] as const)('reports a failed %s with the action and exact error', async (kind) => {
+  const fx = fixture()
+  const conversation = fx.ports.getConversation('owned-conversation')!
+  fx.message.status = 'done'
+  conversation.messages.unshift({ id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
+  const failure = new Error('reply could not start')
+  jest.mocked(fx.ports.startAssistantReplyAfterHistoryProjection).mockRejectedValueOnce(failure)
+
+  const restarting = kind === 'retry' ? fx.controller.retry(conversation.id, fx.message.id)
+    : fx.controller.regenerateLastAssistant(conversation.id)
+  await expect(restarting).rejects.toBe(failure)
+  expect(fx.ports.startAssistantReplyAfterHistoryProjection).toHaveBeenCalledWith(conversation.id, fx.message.id)
+  expect(fx.ports.reportReplyStartFailure).toHaveBeenCalledTimes(1)
+  expect(fx.ports.reportReplyStartFailure).toHaveBeenCalledWith(kind, failure)
+})
+
+it('rejects retrying an older turn in place without trimming its later history', async () => {
+  const fx = fixture()
+  const conversation = fx.ports.getConversation('owned-conversation')!
+  fx.message.status = 'error'
+  conversation.messages.unshift({ id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
+  conversation.messages.push({ id: 'next', role: 'user', content: 'Followup', status: 'done', timestamp: 3 })
+  const before = JSON.stringify(conversation)
+  await expect(fx.controller.retry(conversation.id, fx.message.id)).rejects.toThrow('conversation_retry_requires_branch')
+  expect(fx.ports.startAssistantReplyAfterHistoryProjection).not.toHaveBeenCalled()
+  expect(JSON.stringify(conversation)).toBe(before)
+})
+
+describe.each(['send', 'retry'] as const)('portable restore during ordinary %s', (kind) => {
+  it.each(['before start', 'during stop', 'completed during stop'] as const)('retains the restored transcript (%s)', async timing => {
+    const fx = fixture()
+    const original = fx.ports.getConversation('owned-conversation')!
+    const user: Message = { id: 'question', role: 'user', status: 'done', content: 'Original question', timestamp: 1 }
+    fx.message.responseLifecycle = { stage: 'paused', startedAt: 100, stageStartedAt: 120, history: [] }
+    original.messages.unshift(user)
+    const restored = {
+      ...original,
+      messages: [
+        { ...user, content: 'Restored question' },
+        { ...fx.message, status: 'done' as const, content: 'Restored answer', responseLifecycle: undefined },
+      ],
+    }
+    let conversation = original
+    fx.ports.getConversation = () => conversation
+    fx.ports.getMessage = (_id, messageId) => conversation.messages.find(message => message.id === messageId)
+    let finishLookup!: () => void
+    const lookup = new Promise<undefined>(resolve => { finishLookup = () => resolve(undefined) })
+    jest.mocked(fx.ports.getLatestResponseRun).mockReturnValueOnce(lookup)
+
+    const stopConversationMessage = jest.fn(fx.controller.stop)
+    const appendMessage = jest.fn(async (_id: string, message: Message, options?: { answerVersionOf?: string }) => {
+      if (!isConversationStoreRestoreBlocked()) {
+        conversation = { ...conversation, ...appendConversationAnswerAttempt(conversation, message, options?.answerVersionOf) }
+      }
+    })
+    const setActiveStream = jest.fn()
+    const sessionPorts = {
+      stopConversationMessage, appendMessage, setActiveStream,
+      captureStartGuard: captureConversationRestoreWriteGuard,
+      getConversation: (_id: string, messageId?: string) => !messageId || conversation.messages.some(message =>
+        message.id === messageId && message.status === 'streaming') ? conversation : undefined,
+      now: () => 200, generateId: () => 'new-attempt', deferPersistenceUntilAdmission: true,
+      createRequestController: () => new AbortController(), startConversationTaskActivity: jest.fn(), setStreaming: jest.fn(),
+    }
+    const session = createAssistantConversationReplySessionRuntime(sessionPorts)
+    jest.mocked(fx.ports.startAssistantReplyAfterHistoryProjection).mockImplementation(async (conversationId, answerVersionOf) => {
+      await session.start({ conversationId, answerVersionOf })
+    })
+    const start = () => kind === 'send'
+      ? session.start({ conversationId: original.id })
+      : fx.controller.retry(original.id, fx.message.id)
+
+    if (timing === 'before start') {
+      await withConversationStoreRestore(async () => {
+        conversation = restored
+        await expect(start()).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+      })
+      expect(stopConversationMessage).not.toHaveBeenCalled()
+      expect(fx.ports.getLatestResponseRun).not.toHaveBeenCalled()
+    } else {
+      expect(original.messages.some(isMessageResponseActive)).toBe(false)
+      const starting = start()
+      expect(fx.ports.getLatestResponseRun).toHaveBeenCalledWith(original.id, fx.message.id)
+      expect(setActiveStream).not.toHaveBeenCalled()
+
+      await withConversationStoreRestore(async () => {
+        conversation = restored
+        if (timing === 'during stop') {
+          finishLookup()
+          await expect(starting).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+        }
+      })
+      if (timing === 'completed during stop') {
+        finishLookup()
+        await expect(starting).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+      }
+    }
+
+    expect(conversation).toBe(restored)
+    expect(appendMessage).not.toHaveBeenCalled()
+    expect(fx.ports.startAssistantReplyAfterHistoryProjection).not.toHaveBeenCalled()
+    expect(setActiveStream).not.toHaveBeenCalled()
+  })
 })

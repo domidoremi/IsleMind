@@ -1,7 +1,7 @@
 import { estimateTextTokens } from '@/core'
 import type { AIProvider } from '@/types/providerContracts'
 import { getModelConfig } from '@/types/modelCatalog'
-import { checkProviderContextCapacity, dashScopeAdditionalOutputReservation, MAX_PROVIDER_REQUEST_CODE_UNITS, ProviderContextCapacityError, getWireProviderType, providerContextOverflowMessage,
+import { checkProviderContextCapacity, dashScopeAdditionalOutputReservation, getGoogleGenerateContentOutputLimit, getOpenAIChatDefaultOutputLimit, MAX_PROVIDER_REQUEST_CODE_UNITS, ProviderContextCapacityError, getWireProviderType, providerContextOverflowMessage,
   resolveProviderLocalCompressionPrivacy, type ProviderRuntimeChatRequest, type ProviderRuntimeTraceCallback } from '@/modules/providers'
 import { summarizeContextPackingHistory, UNTRUSTED_HISTORY_SUMMARY_PREAMBLE } from '@/modules/assistant-runtime'
 import { assertExecutionResourcesAvailable } from './executionResources'
@@ -30,8 +30,9 @@ export function checkFinalProviderRequestCapacity(input: {
 }) {
   assertExecutionResourcesAvailable()
   const body = parseWireBody(input.body)
-  const capacity = getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+  const capacity = getModelConfig(input.model, input.provider.type, input.provider)
   const outputLimit = capacity.outputTokenLimit
+  const adapterOutputLimit = getOpenAIChatDefaultOutputLimit(input) ?? getGoogleGenerateContentOutputLimit(input)
   const wire = getWireProviderType(input.provider)
   const additionalOutputTokens = dashScopeAdditionalOutputReservation(input.provider, input.model, body)
   if (additionalOutputTokens === undefined) throw new ProviderContextCapacityError('reasoning_estimate_unavailable')
@@ -41,12 +42,13 @@ export function checkFinalProviderRequestCapacity(input: {
     contextWindow: capacity.contextWindow,
     // A remote model row may still contain inferred/clamped display defaults.
     // Only field-level provider/catalog evidence can bound an uncapped request.
-    modelMaxOutputTokens: outputLimit?.source === 'provider' || outputLimit?.source === 'catalog'
-      ? outputLimit.tokens : undefined }), calibrationKey }
+    modelMaxOutputTokens: adapterOutputLimit === undefined ? outputLimit?.tokens : outputLimit === undefined
+      ? adapterOutputLimit : Math.min(adapterOutputLimit, outputLimit.tokens) }), calibrationKey }
 }
 
 export function providerCapacityCompressionAllowed(req: ProviderRuntimeChatRequest): boolean {
-  return req.settings?.modelContextCompressionEnabled !== false
+  return req.settings?.remoteCompactMode !== 'required'
+    && req.settings?.modelContextCompressionEnabled !== false
     && resolveProviderLocalCompressionPrivacy(req.settings).allowed
     && (!req.conversationId || !providerRemoteCompactLifecycle.getCompactionGuardState(req.conversationId).autoDisabled)
 }
@@ -79,7 +81,7 @@ export function prepareFinalProviderRequestCapacity(input: {
   recoveryAttempts.set(input.signal, attempts)
   if (attempts.has(trigger) || !providerCapacityCompressionAllowed(input.req)) throw new ProviderContextCapacityError('context_capacity')
   attempts.add(trigger)
-  const model = getModelConfig(input.req.model, input.req.provider.type, input.req.provider.modelConfigs)
+  const model = getModelConfig(input.req.model, input.req.provider.type, input.req.provider)
   const recovered = summarizePlainHistory(body, Math.max(64, Math.min(
     trigger === 'server_overflow' ? 512 : 1024, Math.floor(model.contextWindow * 0.03),
   )))

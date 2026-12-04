@@ -1,0 +1,1000 @@
+{
+  "schema": "islemind.dependency-security-review.v1",
+  "reviewedAt": "2026-12-04T09:27:10.017Z",
+  "nextReview": "2026-12-11T00:00:00+09:00",
+  "scope": "Public advisory and exact lock/consumer review with isolated installs and focused behavior regressions. This is not release, APK/Web reachability, provider API, or all-collection Zod qualification.",
+  "reviewBy": "Codex; owner roles do not represent a human approval",
+  "inputs": {
+    "package.json": "f5fe9890bb454f5f3d3e409438cb87682db0e43b9e0cd157d0014c54643a6534",
+    "bun.lock": "f9247f136da754d733920c09c139b0f6a16022f805a1cadd7cdccd62601afa07",
+    "patches/react-native@0.86.3.patch": "67d3e6f11e13f91e24b7c90eefd15a574888990699c6519e1c62e72b3777225f",
+    "patches/expo-sqlite@57.0.3.patch": "db5e176f7de10577e4f70b056a439be18b8fb4dcfcebd72f5b427e4e9149fd86",
+    "patches/expo-clipboard@57.0.2.patch": "c35a67d76069be67a8955a1a33b898c3362b90d0aca814e83186d45599033564",
+    "patches/query-string@7.1.3.patch": "3193f716c924b84c4c420d28d9ab233dbc9de983f9042d106d5b2bfa4ad43127",
+    "patches/deepmerge@4.3.1.patch": "e3325bcfd1a109a1da85e71ca9d4f1f5bbeeda8157ea0d00ee78f930ba739901",
+    "patches/zod@3.25.76.patch": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f",
+    "patches/glob@13.0.7.patch": "992423c882b1818db41cdfa4174b747579d87f0c9c5993b6db825effeff10bde",
+    "patches/minimatch@10.2.6.patch": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590",
+    "../animal-island-ui/package.json": "9d2ac757a41af1730389c2cf2d8828dc86efeb9132d374c6d840fe8145a43e7a",
+    "scripts/fixtures/provider-maintenance-ledger.json": "e7a4aa82578ff6ef25886a52102f832d6deee05f84cbbec82ae187f708083be0"
+  },
+  "inputBindingUpdates": [
+    {
+      "date": "2026-12-05",
+      "path": "scripts/fixtures/provider-maintenance-ledger.json",
+      "previousSha256": "7875966be3e83aedc38208089c67cd3f32974a18c36d622aba8232ad2c758516",
+      "sha256": "e7a4aa82578ff6ef25886a52102f832d6deee05f84cbbec82ae187f708083be0",
+      "scope": "Mechanical inventory alignment from twelve to thirteen existing SQLite targets only; not a new advisory, provider-documentation or reachability review. Original reviewedAt, nextReview and expiry remain unchanged."
+    }
+  ],
+  "registryScan": {
+    "mode": "public-registry-online",
+    "isolation": "manifest-lock-patch-only; no dotenv or credentials; no lifecycle scripts",
+    "nodeVersion": "v24.22.3",
+    "scanner": {
+      "version": "1.4.2",
+      "expectedVersion": "1.4.2",
+      "binarySha256": "15277c59ccd6c6c20f8dc9716c2b59c1776320d606b6a8658f70be8799519ca4",
+      "exitCode": 1
+    },
+    "passed": true,
+    "decision": "reviewed-exceptions-remain",
+    "issues": [],
+    "reviewed": [
+      {
+        "id": "GHSA-qxr8-q827-836c",
+        "package": "glob",
+        "version": "13.0.7",
+        "severity": "moderate",
+        "decision": "time-bounded-exception",
+        "owner": "dependency-security-maintainer",
+        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "scope": "mitigated-tooling-static-review"
+      },
+      {
+        "id": "GHSA-g3hv-75wg-m249",
+        "package": "minimatch",
+        "version": "10.2.6",
+        "severity": "moderate",
+        "decision": "time-bounded-exception",
+        "owner": "dependency-security-maintainer",
+        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "scope": "mitigated-tooling-static-review"
+      },
+      {
+        "id": "GHSA-c859-jr93-m5j4",
+        "package": "minimatch",
+        "version": "10.2.6",
+        "severity": "moderate",
+        "decision": "time-bounded-exception",
+        "owner": "dependency-security-maintainer",
+        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "scope": "mitigated-tooling-static-review"
+      },
+      {
+        "id": "GHSA-mrhx-c7xc-m3w5",
+        "package": "zod",
+        "version": "3.25.76",
+        "severity": "high",
+        "decision": "time-bounded-exception",
+        "owner": "dependency-security-maintainer",
+        "expiresAt": "2026-12-11T00:00:00+09:00",
+        "scope": "mitigated-tooling-static-review"
+      }
+    ],
+    "advisories": {
+      "glob": [
+        {
+          "id": 1250818,
+          "url": "https://github.com/advisories/GHSA-qxr8-q827-836c",
+          "title": "Glob : `ignore` patterns lack the braceExpandMax limit applied to `pattern`",
+          "severity": "moderate",
+          "vulnerable_versions": ">=13.0.5 <=14.0.5",
+          "cwe": [
+            "CWE-400",
+            "CWE-405",
+            "CWE-770"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          }
+        }
+      ],
+      "minimatch": [
+        {
+          "id": 1244623,
+          "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+          "title": "minimatch has potential denial of service via globparts amplification",
+          "severity": "moderate",
+          "vulnerable_versions": ">=7.0.0 <11.0.1",
+          "cwe": [
+            "CWE-405"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          }
+        },
+        {
+          "id": 1251034,
+          "url": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+          "title": "minimatch: minimatch.escape() output matches more or less than the literal input",
+          "severity": "moderate",
+          "vulnerable_versions": ">=7.4.0 <=11.0.7",
+          "cwe": [
+            "CWE-116"
+          ],
+          "cvss": {
+            "score": 5.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:N"
+          }
+        }
+      ],
+      "zod": [
+        {
+          "id": 1243066,
+          "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+          "title": "Zod can exhaust memory while validating oversized constrained collections",
+          "severity": "high",
+          "vulnerable_versions": "<4.6.6",
+          "cwe": [
+            "CWE-770"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          }
+        }
+      ]
+    }
+  },
+  "compatibleUpgrades": [
+    {
+      "package": "glob",
+      "previousVersions": [
+        "13.0.6"
+      ],
+      "currentVersions": [
+        "13.0.7"
+      ],
+      "lockedVersions": [
+        "13.0.7",
+        "7.2.3"
+      ],
+      "lockedConsumers": [
+        "@expo/cli@57.0.27",
+        "@expo/config-plugins@57.0.9",
+        "@expo/config@57.0.9",
+        "@expo/fingerprint@0.20.13",
+        "@expo/metro-config@57.0.12",
+        "@jest/reporters@29.7.0",
+        "jest-config@29.7.0",
+        "jest-runtime@29.7.0",
+        "test-exclude@6.0.0"
+      ]
+    },
+    {
+      "package": "cross-spawn",
+      "previousVersions": [
+        "7.0.6"
+      ],
+      "currentVersions": [
+        "7.1.0"
+      ],
+      "lockedVersions": [
+        "7.1.0"
+      ],
+      "lockedConsumers": [
+        "@expo/spawn-async@1.8.0",
+        "@react-native/debugger-shell@0.86.3",
+        "eslint@9.39.5",
+        "execa@5.1.1"
+      ]
+    },
+    {
+      "package": "fast-xml-parser",
+      "previousVersions": [
+        "5.11.1"
+      ],
+      "currentVersions": [
+        "5.12.1"
+      ],
+      "lockedVersions": [
+        "5.12.1"
+      ],
+      "lockedConsumers": [
+        "workspace:."
+      ]
+    },
+    {
+      "package": "node-forge",
+      "previousVersions": [
+        "1.4.2"
+      ],
+      "currentVersions": [
+        "1.4.4"
+      ],
+      "lockedVersions": [
+        "1.4.4"
+      ],
+      "lockedConsumers": [
+        "@expo/cli@57.0.27",
+        "@expo/code-signing-certificates@0.0.6"
+      ]
+    },
+    {
+      "package": "terser",
+      "previousVersions": [
+        "5.51.2"
+      ],
+      "currentVersions": [
+        "5.51.3"
+      ],
+      "lockedVersions": [
+        "5.51.3"
+      ],
+      "lockedConsumers": [
+        "metro-minify-terser@0.84.5"
+      ]
+    },
+    {
+      "package": "ws",
+      "previousVersions": [
+        "7.5.13",
+        "8.21.3"
+      ],
+      "currentVersions": [
+        "7.5.14",
+        "8.23.0"
+      ],
+      "lockedVersions": [
+        "7.5.14",
+        "8.23.0"
+      ],
+      "lockedConsumers": [
+        "@expo/cli@57.0.27",
+        "@react-native/dev-middleware@0.86.3",
+        "jsdom@20.0.3",
+        "metro@0.84.5",
+        "react-devtools-core@6.1.5",
+        "react-native@0.86.3"
+      ]
+    }
+  ],
+  "xmlParserTransitives": {
+    "@nodable/entities": "3.1.0",
+    "fast-xml-builder": "1.3.2",
+    "is-unsafe": "2.0.3",
+    "strnum": "2.5.1"
+  },
+  "withdrawnAdvisories": [
+    "GHSA-gcqx-w48m-w2h4",
+    "GHSA-86w9-cpqp-85rv"
+  ],
+  "mitigations": [
+    {
+      "id": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "versions": [
+        "3.25.76"
+      ],
+      "scope": "mitigated-tooling-static-review",
+      "patch": {
+        "file": "patches/zod@3.25.76.patch",
+        "sha256": "5ff928c9dc0b176b93347593cf4080278536df6dc6f8de7fab574f7051e4f27f"
+      },
+      "expectedConsumers": [
+        "@expo/cli@57.0.27",
+        "eslint-plugin-react-hooks@7.1.1"
+      ],
+      "directProductionImports": [],
+      "mitigation": "Retained v3 CJS/ESM patch caps invalid issues, rejects oversized constrained arrays early and bounds async array fan-out; tested through root and zod/v3 entrypoints.",
+      "limitations": "Only v3 array validation paths are mitigated; shipped v4 entrypoints and all collection types are outside this patch. Expo CLI 57.0.27 requires ^3.25.76; Zod 4.6.6 is a breaking parent migration. This remains a registry advisory, not a complete vulnerability fix.",
+      "expiresAt": "2026-12-11T00:00:00+09:00"
+    },
+    {
+      "id": "GHSA-g3hv-75wg-m249",
+      "package": "minimatch",
+      "versions": [
+        "10.2.6"
+      ],
+      "scope": "mitigated-tooling-static-review",
+      "patch": {
+        "file": "patches/minimatch@10.2.6.patch",
+        "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+      },
+      "expectedConsumers": [
+        "@eslint/config-array@0.21.2",
+        "@eslint/eslintrc@3.3.7",
+        "@expo/fingerprint@0.20.13",
+        "@typescript-eslint/typescript-estree@8.70.0",
+        "eslint-plugin-react@7.37.5",
+        "eslint@9.39.5",
+        "glob@13.0.7",
+        "glob@7.2.3",
+        "test-exclude@6.0.0"
+      ],
+      "directProductionImports": [],
+      "mitigation": "Retained upstream preprocessing limits in CJS/ESM; glob public exports now use the official raw modules and the patched external minimatch instead of stale embedded bundles.",
+      "limitations": "Registry still flags 10.2.6; locked 3.1.5 is outside >=7.0.0 <11.0.1. Tests cover preprocessing and ordinary matching, not every downstream bundle or APK/Web artifact.",
+      "expiresAt": "2026-12-11T00:00:00+09:00"
+    },
+    {
+      "id": "GHSA-qxr8-q827-836c",
+      "package": "glob",
+      "versions": [
+        "13.0.7"
+      ],
+      "scope": "mitigated-tooling-static-review",
+      "patch": {
+        "file": "patches/glob@13.0.7.patch",
+        "sha256": "992423c882b1818db41cdfa4174b747579d87f0c9c5993b6db825effeff10bde"
+      },
+      "expectedConsumers": [
+        "@expo/cli@57.0.27",
+        "@expo/config-plugins@57.0.9",
+        "@expo/config@57.0.9",
+        "@expo/fingerprint@0.20.13",
+        "@expo/metro-config@57.0.12",
+        "@jest/reporters@29.7.0",
+        "jest-config@29.7.0",
+        "jest-runtime@29.7.0",
+        "test-exclude@6.0.0"
+      ],
+      "directProductionImports": [],
+      "mitigation": "Backported the upstream 14.0.6 Ignore braceExpandMax default and option forwarding into CJS/ESM raw modules; public exports use those modules. Tests cover Ignore construction/add and actual sync/async walk budgets.",
+      "limitations": "Compatible source backport does not change the registry-affected version. All locked glob consumers are reviewed tooling paths; no exact emitted-artifact or arbitrary-pattern safety claim.",
+      "expiresAt": "2026-12-11T00:00:00+09:00"
+    },
+    {
+      "id": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch",
+      "versions": [
+        "10.2.6"
+      ],
+      "scope": "mitigated-tooling-static-review",
+      "patch": {
+        "file": "patches/minimatch@10.2.6.patch",
+        "sha256": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590"
+      },
+      "expectedConsumers": [
+        "@eslint/config-array@0.21.2",
+        "@eslint/eslintrc@3.3.7",
+        "@expo/fingerprint@0.20.13",
+        "@typescript-eslint/typescript-estree@8.70.0",
+        "eslint-plugin-react@7.37.5",
+        "eslint@9.39.5",
+        "glob@13.0.7",
+        "glob@7.2.3",
+        "test-exclude@6.0.0"
+      ],
+      "directProductionImports": [],
+      "mitigation": "Backported upstream 11.0.8 escape handling of leading # and ! to CJS/ESM, including Windows no-escape mode. Regression checks escaped literal positive/negative matches and the noext safe failure.",
+      "limitations": "Registry still flags 10.2.6. Patch covers escape() leading comment/negation syntax, not every use of glob expressions or prebuilt downstream bundles; Windows noext cannot express ! and safely matches nothing.",
+      "expiresAt": "2026-12-11T00:00:00+09:00"
+    }
+  ],
+  "regressionVerification": {
+    "bun": "1.4.2",
+    "node": "v24.22.3",
+    "installation": "24-package fresh external snapshot; public registry, --ignore-scripts, empty credential profile; project node_modules was not created",
+    "checks": [
+      {
+        "command": "node --max-old-space-size=128 --test scripts/dependency-mitigation-regressions.cjs",
+        "passed": true,
+        "tests": 3
+      },
+      {
+        "command": "node scripts/dependency-backport-tests.js",
+        "passed": true
+      },
+      {
+        "command": "bounded probes for brace-expansion 1.1.21 and 5.0.12",
+        "passed": true,
+        "budget": "128 MiB / 5 seconds per process"
+      }
+    ],
+    "limitations": [
+      "The glob public main/module/exports use official raw modules; manually loading a residual index.min.js by absolute path bypasses this evidence.",
+      "Glob expansion budgets follow upstream matching behavior and may omit candidates when exhausted; this is not an explicit validation error.",
+      "The Zod v3 mitigation does not bound arbitrary schema CPU or cover v4 and every collection type."
+    ]
+  },
+  "officialSources": [
+    {
+      "id": "GHSA-37g9-w4hg-h9qr",
+      "url": "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
+      "apiUrl": "https://api.github.com/advisories/GHSA-37g9-w4hg-h9qr",
+      "retrievedAt": "2026-12-04T09:24:01.794Z",
+      "updatedAt": "2026-12-01T18:12:49Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "315354c3da6cc88d56dcfef2d62f96dca30f6540bb089448f29396d38d9ba6ac",
+      "vulnerabilities": [
+        {
+          "package": "ws",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 5.2.8",
+          "firstPatchedVersion": "5.2.8"
+        },
+        {
+          "package": "ws",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 6.0.0, < 6.2.7",
+          "firstPatchedVersion": "6.2.7"
+        },
+        {
+          "package": "ws",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 7.0.0, < 7.5.14",
+          "firstPatchedVersion": "7.5.14"
+        },
+        {
+          "package": "ws",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 8.0.0, < 8.23.0",
+          "firstPatchedVersion": "8.23.0"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-3g3m-2fjr-6pw4",
+      "url": "https://github.com/advisories/GHSA-3g3m-2fjr-6pw4",
+      "apiUrl": "https://api.github.com/advisories/GHSA-3g3m-2fjr-6pw4",
+      "retrievedAt": "2026-12-04T09:24:01.365Z",
+      "updatedAt": "2026-11-30T15:53:23Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "a94e57fc14b9c0eb63146a7b3286c3702b96fe65c40bd515f7c3d33888406f0e",
+      "vulnerabilities": [
+        {
+          "package": "glob",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 14.0.0, <= 14.0.1",
+          "firstPatchedVersion": "14.0.2"
+        },
+        {
+          "package": "glob",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 9.0.0, < 13.0.7",
+          "firstPatchedVersion": "13.0.7"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-474x-hrwr-fgx4",
+      "url": "https://github.com/advisories/GHSA-474x-hrwr-fgx4",
+      "apiUrl": "https://api.github.com/advisories/GHSA-474x-hrwr-fgx4",
+      "retrievedAt": "2026-12-04T09:24:01.745Z",
+      "updatedAt": "2026-11-10T21:09:45Z",
+      "withdrawnAt": null,
+      "severity": "low",
+      "responseSha256": "c85906287b409d457d17554677d4c85a5ededfb33246598d546c38db02914fbc",
+      "vulnerabilities": [
+        {
+          "package": "fast-xml-parser",
+          "ecosystem": "npm",
+          "vulnerableRange": "<= 5.11.2",
+          "firstPatchedVersion": "5.12.0"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-6889-vf6x-f3g5",
+      "url": "https://github.com/advisories/GHSA-6889-vf6x-f3g5",
+      "apiUrl": "https://api.github.com/advisories/GHSA-6889-vf6x-f3g5",
+      "retrievedAt": "2026-12-04T09:24:01.391Z",
+      "updatedAt": "2026-11-10T21:18:23Z",
+      "withdrawnAt": null,
+      "severity": "low",
+      "responseSha256": "696a0409576560af4da34cfc161f02ef9fdaf5095507732d5409a35ff493419a",
+      "vulnerabilities": [
+        {
+          "package": "node-forge",
+          "ecosystem": "npm",
+          "vulnerableRange": "<= 1.4.2",
+          "firstPatchedVersion": "1.4.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-68fv-2mgg-jv7q",
+      "url": "https://github.com/advisories/GHSA-68fv-2mgg-jv7q",
+      "apiUrl": "https://api.github.com/advisories/GHSA-68fv-2mgg-jv7q",
+      "retrievedAt": "2026-12-04T09:24:01.326Z",
+      "updatedAt": "2026-10-05T23:31:22Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "38003d8b446dd1423ceaec2983ef3325cdba068598f8c8980cef8518b55271c0",
+      "vulnerabilities": [
+        {
+          "package": "source-map-js",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 1.0.0, < 1.2.2",
+          "firstPatchedVersion": "1.2.2"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-6cv4-p8m7-4r25",
+      "url": "https://github.com/advisories/GHSA-6cv4-p8m7-4r25",
+      "apiUrl": "https://api.github.com/advisories/GHSA-6cv4-p8m7-4r25",
+      "retrievedAt": "2026-12-04T09:24:01.339Z",
+      "updatedAt": "2026-11-30T17:48:43Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "a8888464a64f21d6bc1ce6ab8b497b2bd65924ed6fc4683bd4e147306c16fdd9",
+      "vulnerabilities": [
+        {
+          "package": "node-forge",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 0.1.2, <= 1.4.2",
+          "firstPatchedVersion": "1.4.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-6j4f-fj2g-mc7p",
+      "url": "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+      "apiUrl": "https://api.github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+      "retrievedAt": "2026-12-04T09:24:01.756Z",
+      "updatedAt": "2026-09-29T23:44:59Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "6852344ce519f8283f229e5503335ba7723c413bf68af31e5bb34ef97b3bc168",
+      "vulnerabilities": [
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 4.0.0, < 5.0.10",
+          "firstPatchedVersion": "5.0.10"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 3.0.0, < 3.0.7",
+          "firstPatchedVersion": "3.0.7"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 2.0.0, < 2.1.5",
+          "firstPatchedVersion": "2.1.5"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 1.1.19",
+          "firstPatchedVersion": "1.1.19"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-6jpm-p5cq-9q44",
+      "url": "https://github.com/advisories/GHSA-6jpm-p5cq-9q44",
+      "apiUrl": "https://api.github.com/advisories/GHSA-6jpm-p5cq-9q44",
+      "retrievedAt": "2026-12-04T09:24:01.356Z",
+      "updatedAt": "2026-12-01T18:35:14Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "b715f16535273ffd33a6c487c5a995c5c4a78c1847a78c2aa7d9b2e22417961c",
+      "vulnerabilities": [
+        {
+          "package": "terser",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 4.8.2",
+          "firstPatchedVersion": "4.8.2"
+        },
+        {
+          "package": "terser",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 5.0.0, < 5.51.3",
+          "firstPatchedVersion": "5.51.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-7cfw-w2rf-f3jc",
+      "url": "https://github.com/advisories/GHSA-7cfw-w2rf-f3jc",
+      "apiUrl": "https://api.github.com/advisories/GHSA-7cfw-w2rf-f3jc",
+      "retrievedAt": "2026-12-04T09:24:01.402Z",
+      "updatedAt": "2026-12-01T23:35:25Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "dede9aa9dbd6c7f9d4421eca8f44a600e296fe646f26453feb67205ddb8093a4",
+      "vulnerabilities": [
+        {
+          "package": "fast-xml-parser",
+          "ecosystem": "npm",
+          "vulnerableRange": "<= 5.12.0",
+          "firstPatchedVersion": "5.12.1"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-86w9-cpqp-85rv",
+      "url": "https://github.com/advisories/GHSA-86w9-cpqp-85rv",
+      "apiUrl": "https://api.github.com/advisories/GHSA-86w9-cpqp-85rv",
+      "retrievedAt": "2026-12-04T09:24:01.331Z",
+      "updatedAt": "2026-12-01T17:52:44Z",
+      "withdrawnAt": "2026-12-01T17:52:43Z",
+      "severity": "high",
+      "responseSha256": "52c4d3ca286d711dacc17de86d8828b4f298636c278a2039f2a84df92cca4e47",
+      "vulnerabilities": [
+        {
+          "package": "node-forge",
+          "ecosystem": "npm",
+          "vulnerableRange": "<= 1.4.0",
+          "firstPatchedVersion": "1.4.1"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-c859-jr93-m5j4",
+      "url": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+      "apiUrl": "https://api.github.com/advisories/GHSA-c859-jr93-m5j4",
+      "retrievedAt": "2026-12-04T09:24:01.311Z",
+      "updatedAt": "2026-12-01T18:06:48Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "1b3527e0e73dade89754b924d5f586b431fedda4538e6e321fadafa34e15d763",
+      "vulnerabilities": [
+        {
+          "package": "minimatch",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 7.4.0, <= 11.0.7",
+          "firstPatchedVersion": "11.0.8"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-g3hv-75wg-m249",
+      "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+      "apiUrl": "https://api.github.com/advisories/GHSA-g3hv-75wg-m249",
+      "retrievedAt": "2026-12-04T09:24:01.390Z",
+      "updatedAt": "2026-11-04T16:50:04Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "14d9b589e41c55179a6798cdd160ee35e5e853e164f9dc67928615d03fec972f",
+      "vulnerabilities": [
+        {
+          "package": "minimatch",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 7.0.0, < 11.0.1",
+          "firstPatchedVersion": "11.0.1"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-gcqx-w48m-w2h4",
+      "url": "https://github.com/advisories/GHSA-gcqx-w48m-w2h4",
+      "apiUrl": "https://api.github.com/advisories/GHSA-gcqx-w48m-w2h4",
+      "retrievedAt": "2026-12-04T09:24:01.736Z",
+      "updatedAt": "2026-11-16T18:55:42Z",
+      "withdrawnAt": "2026-11-16T18:55:38Z",
+      "severity": "low",
+      "responseSha256": "2e5a69c368a4d27515b7e06069c1360e9929623a58e8893d12f5dde7a3d629d3",
+      "vulnerabilities": [
+        {
+          "package": "deepmerge",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 4.2.0, <= 4.3.1",
+          "firstPatchedVersion": null
+        }
+      ]
+    },
+    {
+      "id": "GHSA-gfr2-rv44-r23c",
+      "url": "https://github.com/advisories/GHSA-gfr2-rv44-r23c",
+      "apiUrl": "https://api.github.com/advisories/GHSA-gfr2-rv44-r23c",
+      "retrievedAt": "2026-12-04T09:24:01.339Z",
+      "updatedAt": "2026-10-20T20:28:46Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "26b3a48aeeac6e0efa67bb3b4a63b3e0e05e30d31afda92f90e58292e045b2ad",
+      "vulnerabilities": [
+        {
+          "package": "markdown-it",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 14.1.0, < 14.3.3",
+          "firstPatchedVersion": "14.3.3"
+        },
+        {
+          "package": "markdown-it",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 15.0.0, < 15.0.3",
+          "firstPatchedVersion": "15.0.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-ghv9-86vm-4v8m",
+      "url": "https://github.com/advisories/GHSA-ghv9-86vm-4v8m",
+      "apiUrl": "https://api.github.com/advisories/GHSA-ghv9-86vm-4v8m",
+      "retrievedAt": "2026-12-04T09:24:01.772Z",
+      "updatedAt": "2026-12-01T02:58:49Z",
+      "withdrawnAt": null,
+      "severity": "critical",
+      "responseSha256": "f115eb0a7013646e01197d33399f7d9b54d2b3458efd36edd490dcbf9749d9cc",
+      "vulnerabilities": [
+        {
+          "package": "cross-spawn",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 7.0.0, < 7.1.0",
+          "firstPatchedVersion": "7.1.0"
+        },
+        {
+          "package": "cross-spawn",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 6.0.7",
+          "firstPatchedVersion": "6.0.7"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-j8rw-jp99-435v",
+      "url": "https://github.com/advisories/GHSA-j8rw-jp99-435v",
+      "apiUrl": "https://api.github.com/advisories/GHSA-j8rw-jp99-435v",
+      "retrievedAt": "2026-12-04T09:24:01.495Z",
+      "updatedAt": "2026-11-10T21:14:26Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "f1d32ec1d21d06e55db915bb1c3d516bd1932965ec8caf151ca6f0510228320a",
+      "vulnerabilities": [
+        {
+          "package": "node-forge",
+          "ecosystem": "npm",
+          "vulnerableRange": "<= 1.4.2",
+          "firstPatchedVersion": "1.4.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-m6qr-m48x-3xhh",
+      "url": "https://github.com/advisories/GHSA-m6qr-m48x-3xhh",
+      "apiUrl": "https://api.github.com/advisories/GHSA-m6qr-m48x-3xhh",
+      "retrievedAt": "2026-12-04T09:24:01.376Z",
+      "updatedAt": "2026-12-04T00:14:11Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "9ba062adfcae10bdf58241112274e90dcf7d2466da8965cec71ba55ea0f552ac",
+      "vulnerabilities": [
+        {
+          "package": "cross-spawn",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 7.0.4, < 7.1.0",
+          "firstPatchedVersion": "7.1.0"
+        },
+        {
+          "package": "cross-spawn",
+          "ecosystem": "npm",
+          "vulnerableRange": "= 6.0.6",
+          "firstPatchedVersion": "6.0.7"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-mrhx-c7xc-m3w5",
+      "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+      "apiUrl": "https://api.github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+      "retrievedAt": "2026-12-04T09:24:01.421Z",
+      "updatedAt": "2026-10-23T18:26:52Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "079a8871f11e3c6f6456b1e55e4803ec92e3f5eb4beed4f70c350e6a0621da17",
+      "vulnerabilities": [
+        {
+          "package": "zod",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 4.6.6",
+          "firstPatchedVersion": "4.6.6"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-pqg4-j6r4-53mv",
+      "url": "https://github.com/advisories/GHSA-pqg4-j6r4-53mv",
+      "apiUrl": "https://api.github.com/advisories/GHSA-pqg4-j6r4-53mv",
+      "retrievedAt": "2026-12-04T09:24:01.305Z",
+      "updatedAt": "2026-10-06T13:40:37Z",
+      "withdrawnAt": null,
+      "severity": "critical",
+      "responseSha256": "51c63964df24b99cfec91423b4052770a701e7c4f6f7ce07655bcee603f55f0e",
+      "vulnerabilities": [
+        {
+          "package": "shell-quote",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 1.8.4, < 1.11.0",
+          "firstPatchedVersion": "1.11.0"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-q2hr-2g5m-vwhr",
+      "url": "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+      "apiUrl": "https://api.github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+      "retrievedAt": "2026-12-04T09:24:01.407Z",
+      "updatedAt": "2026-09-29T23:45:39Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "d88d3e47659eafe693782e7761a738313b8ec248ee1bf92ec2624edb37dc5680",
+      "vulnerabilities": [
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 4.0.0, < 5.0.12",
+          "firstPatchedVersion": "5.0.12"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 3.0.0, < 3.0.9",
+          "firstPatchedVersion": "3.0.9"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 2.0.0, < 2.1.7",
+          "firstPatchedVersion": "2.1.7"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 1.1.21",
+          "firstPatchedVersion": "1.1.21"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-qhr7-859c-m2p7",
+      "url": "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+      "apiUrl": "https://api.github.com/advisories/GHSA-qhr7-859c-m2p7",
+      "retrievedAt": "2026-12-04T09:24:01.795Z",
+      "updatedAt": "2026-09-29T23:45:19Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "bc4d85acf924542cfe5f304da34fb3a4f2353cc2948030685bf148315c42b25b",
+      "vulnerabilities": [
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 4.0.0, < 5.0.11",
+          "firstPatchedVersion": "5.0.11"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 3.0.0, < 3.0.8",
+          "firstPatchedVersion": "3.0.8"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 2.0.0, < 2.1.6",
+          "firstPatchedVersion": "2.1.6"
+        },
+        {
+          "package": "brace-expansion",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 1.1.20",
+          "firstPatchedVersion": "1.1.20"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-qr28-fpjm-wq7f",
+      "url": "https://github.com/advisories/GHSA-qr28-fpjm-wq7f",
+      "apiUrl": "https://api.github.com/advisories/GHSA-qr28-fpjm-wq7f",
+      "retrievedAt": "2026-12-04T09:24:01.438Z",
+      "updatedAt": "2026-10-29T16:41:29Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "aa70d38c3e689b5f16e105c1e74fbfb578e26514f46ee8657de4eaa7b3825768",
+      "vulnerabilities": [
+        {
+          "package": "decode-uri-component",
+          "ecosystem": "npm",
+          "vulnerableRange": "<= 0.5.0",
+          "firstPatchedVersion": "0.5.1"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-qxr8-q827-836c",
+      "url": "https://github.com/advisories/GHSA-qxr8-q827-836c",
+      "apiUrl": "https://api.github.com/advisories/GHSA-qxr8-q827-836c",
+      "retrievedAt": "2026-12-04T09:24:01.439Z",
+      "updatedAt": "2026-12-01T01:39:40Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "3276c54eb89a33345e9726f675e06f71c77d859981efb846aec42f74900b376f",
+      "vulnerabilities": [
+        {
+          "package": "glob",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 13.0.5, <= 14.0.5",
+          "firstPatchedVersion": "14.0.6"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-vc2v-76pw-4v95",
+      "url": "https://github.com/advisories/GHSA-vc2v-76pw-4v95",
+      "apiUrl": "https://api.github.com/advisories/GHSA-vc2v-76pw-4v95",
+      "retrievedAt": "2026-12-04T09:24:01.952Z",
+      "updatedAt": "2026-10-05T23:28:02Z",
+      "withdrawnAt": null,
+      "severity": "high",
+      "responseSha256": "98c322ec9a091c43dfebe8c0e64378268c82d931f8272b7536c84f553eee64c5",
+      "vulnerabilities": [
+        {
+          "package": "compression",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 1.8.2",
+          "firstPatchedVersion": "1.8.2"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-vfgh-jcmw-g37q",
+      "url": "https://github.com/advisories/GHSA-vfgh-jcmw-g37q",
+      "apiUrl": "https://api.github.com/advisories/GHSA-vfgh-jcmw-g37q",
+      "retrievedAt": "2026-12-04T09:24:01.341Z",
+      "updatedAt": "2026-10-20T20:08:20Z",
+      "withdrawnAt": null,
+      "severity": "low",
+      "responseSha256": "550096a9929c20296e345863392ebee19958c76f6b4566e042b0e5a5f63517f2",
+      "vulnerabilities": [
+        {
+          "package": "markdown-it",
+          "ecosystem": "npm",
+          "vulnerableRange": "< 14.3.3",
+          "firstPatchedVersion": "14.3.3"
+        },
+        {
+          "package": "markdown-it",
+          "ecosystem": "npm",
+          "vulnerableRange": ">= 15.0.0, < 15.0.3",
+          "firstPatchedVersion": "15.0.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-w4xr-hqv8-ch44",
+      "url": "https://github.com/advisories/GHSA-w4xr-hqv8-ch44",
+      "apiUrl": "https://api.github.com/advisories/GHSA-w4xr-hqv8-ch44",
+      "retrievedAt": "2026-12-04T09:24:01.334Z",
+      "updatedAt": "2026-11-10T21:17:15Z",
+      "withdrawnAt": null,
+      "severity": "medium",
+      "responseSha256": "893c27bee9fec9f39fc3194e29c431a077026a67797e136a1876ff09cba9e2de",
+      "vulnerabilities": [
+        {
+          "package": "node-forge",
+          "ecosystem": "npm",
+          "vulnerableRange": "<= 1.4.2",
+          "firstPatchedVersion": "1.4.3"
+        }
+      ]
+    },
+    {
+      "id": "GHSA-w73w-hhm4-q25p",
+      "url": "https://github.com/advisories/GHSA-w73w-hhm4-q25p",
+      "apiUrl": "https://api.github.com/advisories/GHSA-w73w-hhm4-q25p",
+      "retrievedAt": "2026-12-04T09:24:01.318Z",
+      "updatedAt": "2026-12-01T18:42:06Z",
+      "withdrawnAt": null,
+      "severity": "low",
+      "responseSha256": "4e46711dae8ecd92c13d2635d73e1320d1aabb312230aa20616a4f3de042bc88",
+      "vulnerabilities": [
+        {
+          "package": "node-forge",
+          "ecosystem": "npm",
+          "vulnerableRange": "<= 1.4.3",
+          "firstPatchedVersion": "1.4.4"
+        }
+      ]
+    }
+  ]
+}

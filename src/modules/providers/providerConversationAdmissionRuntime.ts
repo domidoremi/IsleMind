@@ -37,7 +37,7 @@ export interface ProviderConversationAdmissionDependencies<ModelConfig> {
   getModelConfig(
     model: string,
     providerType: AIProvider['type'],
-    modelConfigs: AIProvider['modelConfigs'],
+    modelConfigs: AIProvider['modelConfigs'] | AIProvider,
   ): ModelConfig
   resolveGenerationRequest(input: {
     readonly provider: AIProvider
@@ -135,17 +135,16 @@ export function createProviderConversationAdmissionRuntime<ModelConfig>(
       if (input.signal.aborted || outcome.kind === 'cancelled') return { kind: 'cancelled' }
       if (outcome.kind === 'blocked') {
         const reason = outcome.reason
-        const fallback = reason === 'offline' ? 'Offline. Your preferred model has not changed.'
-          : reason === 'provider_cooldown' ? 'Recent failures triggered a cooldown. Wait a moment and retry; your preferred model has not changed.'
-          : reason === 'policy_blocked' ? 'The request is blocked by provider or capability policy.'
-          : reason === 'confirmation_declined' ? 'Cross-provider fallback was not approved. Your preference has not changed.'
-          : reason === 'candidate_changed' ? 'The fallback candidate changed. Retry to evaluate the request again.'
-          : reason === 'invalid_configuration' ? 'Provider configuration needs attention.' : undefined
+        const messageKey = reason === 'offline' ? 'modelStatus.offline'
+          : reason === 'provider_cooldown' ? 'messageBubble.errorDescription.provider_cooldown'
+          : reason === 'policy_blocked' ? 'modelStatus.policyBlocked'
+          : reason === 'confirmation_declined' ? 'modelStatus.requestCancelled'
+          : reason === 'candidate_changed' ? 'modelStatus.candidateChanged'
+          : reason === 'invalid_configuration' ? 'modelStatus.configurationInvalid' : undefined
         return { kind: 'rejected', reason, code: reason === 'offline' ? 'network_error'
           : reason === 'disabled_provider' || reason === 'missing_key' || reason === 'model_unavailable' || reason === 'provider_cooldown' ? reason : 'unknown',
           providerId: preferredConversation.providerId,
-          ...(reason === 'provider_cooldown' ? { messageKey: 'messageBubble.errorDescription.provider_cooldown' } : {}),
-          ...(fallback ? { fallback } : {}) }
+          ...(messageKey ? { messageKey } : {}) }
       }
       outcome = snapshotPlainData(outcome)
       return ready(outcome.selection.provider, preferredConversation, input.settings,
@@ -241,7 +240,7 @@ export function createProviderConversationAdmissionRuntime<ModelConfig>(
     const modelConfig = dependencies.getModelConfig(
       upstreamModel,
       provider.type,
-      provider.modelConfigs,
+      provider,
     )
     const request = dependencies.resolveGenerationRequest({
       provider,

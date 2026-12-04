@@ -86,12 +86,25 @@ const props: ComponentProps<typeof MemoryReviewSection> = {
   onToggleMemory: jest.fn(), onDeleteMemory: jest.fn(), renderDebugStat: () => null, renderItemRow: () => null,
 }
 
+it('keeps search available while filters are closed and limits approval to the displayed pending set', async () => {
+  const confirm = jest.fn()
+  const screen = await render(<MemoryReviewSection {...props} onConfirmPendingMemories={confirm} />)
+  await fireEvent.press(screen.getByTestId('memory-filter-disclosure'))
+  expect(screen.getByTestId('memory-search').props.value).toBe('Local')
+  expect(screen.queryByLabelText('contextPanel.confirmPendingMemoriesTitle')).toBeNull()
+  await fireEvent.press(screen.getByLabelText('contextPanel.confirmFilteredPendingMemoriesTitle'))
+  expect(confirm).toHaveBeenCalledWith(props.filteredPendingMemories, true)
+  await fireEvent.press(screen.getByTestId('memory-review-disclosure'))
+  await fireEvent.changeText(screen.getByTestId('memory-search'), 'another phrase')
+  expect(props.onSetMemoryFilter).toHaveBeenCalledWith('another phrase')
+  expect(screen.queryByTestId('memory-review-summary')).toBeNull()
+})
+
 it('explicitly clears native busy state when a memory review is cancelled or finishes', async () => {
   const screen = await render(<MemoryReviewSection {...props} confirmingMemories />)
   const labels = [
     'contextPanel.confirmFilteredPendingMemoriesTitle',
     'contextPanel.rejectFilteredPendingMemoriesTitle',
-    'contextPanel.confirmPendingMemoriesTitle',
   ]
   for (const label of labels) {
     expect(screen.getByLabelText(label).props.accessibilityState.busy).toBe(true)
@@ -133,6 +146,23 @@ it('keeps import cancellation outside the folded draft and explicitly resets nat
     expect(screen.getByLabelText(label)).not.toBeDisabled()
   }
   await screen.unmount()
+})
+
+it('keeps cancellation reachable when import is collapsed and reopens an empty collection', async () => {
+  const onCancel = jest.fn()
+  const draft = { plainTitle: 'Next document', plainText: 'Retained text', onPlainTitleChange: jest.fn(),
+    onPlainTextChange: jest.fn(), onImportFile: jest.fn(), onImportPlainText: jest.fn(), onCancel }
+  const screen = await render(<KnowledgeImportSection {...draft} importing collapsible />)
+  expect(screen.queryByLabelText('contextPanel.importKnowledgeFile')).toBeNull()
+  await fireEvent.press(screen.getByLabelText('contextPanel.cancelKnowledgeImport'))
+  expect(onCancel).toHaveBeenCalledTimes(1)
+  await fireEvent.press(screen.getByLabelText('contextExperience.addKnowledge'))
+  await fireEvent.press(screen.getByLabelText(/contextPanel.pasteTextKnowledge/))
+  expect(screen.getByLabelText('contextPanel.body').props.value).toBe('Retained text')
+  await fireEvent.press(screen.getByLabelText('contextExperience.addKnowledge'))
+  await screen.rerender(<KnowledgeImportSection {...draft} importing={false} collapsible={false} />)
+  expect(screen.getByLabelText('contextPanel.importKnowledgeFile')).not.toBeDisabled()
+  expect(screen.getByLabelText('contextPanel.body').props.value).toBe('Retained text')
 })
 
 it.each([

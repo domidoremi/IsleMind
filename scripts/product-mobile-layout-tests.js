@@ -55,7 +55,11 @@ function registerTypeScriptSupport() {
 }
 
 function assertPagerNavigationIntentSourceContract(switchToSource) {
-  assert.match(switchToSource, /if \(next === 'home' && pathname !== MAIN_PAGER_PATH_BY_PAGE\.home\)[\s\S]*router\.replace\(MAIN_PAGER_PATH_BY_PAGE\.home\)\s*return\s*\}[\s\S]*setMountedPages\([\s\S]*setPreviousPage\(page\)[\s\S]*setTransitionDirection\([\s\S]*setPage\(next\)/, 'compatibility-alias returns hand off to the root before mounting a disposable composer; root navigation retains the local pager')
+  const rootReturn = /if \(next === 'home' && pathname !== MAIN_PAGER_PATH_BY_PAGE\.home\) \{[\s\S]*?recordMainPagerNavigationIntent\(MAIN_PAGER_PATH_BY_PAGE\.home\)\s*router\.dismissTo\(MAIN_PAGER_PATH_BY_PAGE\.home\)\s*return\s*\}/
+  assert.match(switchToSource, rootReturn, 'compatibility-alias returns resume the retained root and composer before mounting another home page')
+  const ordinarySwitchSource = switchToSource.replace(rootReturn, '')
+  assert.match(ordinarySwitchSource, /setMountedPages\([\s\S]*setPreviousPage\(page\)[\s\S]*setTransitionDirection\([\s\S]*setPage\(next\)/, 'ordinary pager switches keep their mounted pages and transition state')
+  return ordinarySwitchSource
 }
 
 function assertPagerTransitionSourceContract() {
@@ -65,9 +69,9 @@ function assertPagerTransitionSourceContract() {
   assert.match(source, /const MAIN_PAGER_PATH_BY_PAGE:[\s\S]*history: '\/conversations'[\s\S]*home: '\/'[\s\S]*settings: '\/settings'/, 'pager centralizes compatible aliases')
   assert.match(source, /const resolvedInitialPage = routePage \?\? initialPage[\s\S]*const \[page, setPage\] = useState<MainPagerPage>\(resolvedInitialPage\)/, 'top-level aliases seed one durable pager instance instead of becoming a second live navigation authority')
   assert.match(source, /useState<ReadonlySet<MainPagerPage>>[\s\S]*new Set\(\[resolvedInitialPage\]\)/, 'pager mounts only the route-resolved first page')
-  assert.match(source, /if \(!mountedPages\.has\(item\.id\) && item\.id !== page\) return null[\s\S]*?<PagerPage[\s\S]*?active=\{active\}[\s\S]*?direction=\{direction\}[\s\S]*?\{item\.node\}[\s\S]*?<\/PagerPage>/, 'visited pages stay mounted while unvisited heavy trees remain deferred')
-  assertPagerNavigationIntentSourceContract(switchToSource)
-  assert.doesNotMatch(switchToSource, /router\.(?:push|dismissTo)/, 'ordinary top-level navigation does not create or destroy duplicate native stack screens')
+  assert.match(source, /if \(!mountedPages\.has\(item\.id\) && item\.id !== page\) return null[\s\S]*?<PagerPage[\s\S]*?active=\{focused && active\}[\s\S]*?direction=\{direction\}[\s\S]*?\{item\.node\}[\s\S]*?<\/PagerPage>/, 'visited pages stay mounted while unvisited heavy trees remain deferred')
+  const ordinarySwitchSource = assertPagerNavigationIntentSourceContract(switchToSource)
+  assert.doesNotMatch(ordinarySwitchSource, /router\.(?:push|replace|dismissTo)/, 'ordinary top-level navigation does not create or destroy duplicate native stack screens')
   assert.doesNotMatch(source, /transitionRequest|readinessToken|handlePagerPageReady|requestPagerPageChild|withTiming|withSpring|GestureDetector|Animated\.View/, 'pager avoids readiness handshakes and feature-owned animation primitives')
   assert.match(source, /<IsleMotionFrame[\s\S]*role="page"[\s\S]*direction=\{direction\}[\s\S]*importantForAccessibility=\{active \? 'auto' : 'no-hide-descendants'\}[\s\S]*pointerEvents=\{active \? 'auto' : 'none'\}/, 'semantic page motion preserves touch and accessibility isolation')
   assert.match(source, /function blurActivePagerFocus\(\)[\s\S]*activeElement[\s\S]*activeElement\.blur/, 'pager clears focused Web controls before hiding the previous page')
@@ -75,13 +79,13 @@ function assertPagerTransitionSourceContract() {
   assert.doesNotMatch(source, /MainPagerExperience|AppTopBar|ThemeNavigationDrawer|shellNavigation/, 'pager does not own global header chrome or navigation drawers')
   assert.doesNotMatch(source, /accessibilityRole="tablist"|accessibilityRole="tab"/, 'the main header does not restore a full-width segmented tab control')
   assert.match(source, /styles\.opaqueFallback[\s\S]*colors\.background\.canvas/, 'pager has an opaque canvas fallback that matches the immersive screen')
-  assert.match(source, /<RetainedHomeScreenContent[\s\S]*?active=\{page === 'home'\}/, 'Home work follows settled active state')
+  assert.match(source, /<RetainedHomeScreenContent[\s\S]*?active=\{focused && page === 'home'\}/, 'Home work follows settled active state')
   assert.match(source, /const showHome = useCallback\(\(\) => switchToRef\.current\('home'\), \[\]\)[\s\S]*const showHistory = useCallback[\s\S]*const showSettings = useCallback/, 'retained pages receive stable navigation callbacks')
   assert.doesNotMatch(source, /import \{ (?:ConversationsScreenContent|SettingsScreenContent) \} from '\.\/(?:ConversationsScreenContent|SettingsScreenContent)'/, 'unvisited History and Settings modules stay out of the synchronous Chat startup graph')
   assert.match(source, /const LazyConversationsScreenContent = createLazyComponent\([\s\S]*import\('\.\/ConversationsScreenContent'\)[\s\S]*const LazySettingsScreenContent = createLazyComponent\([\s\S]*import\('\.\/SettingsScreenContent'\)/, 'History and Settings begin loading only when their retained page first renders')
   assert.match(source, /const RetainedConversationsScreenContent = memo\(LazyConversationsScreenContent\)[\s\S]*const RetainedHomeScreenContent = memo\(HomeScreenContent\)[\s\S]*const RetainedSettingsScreenContent = memo\(LazySettingsScreenContent\)/, 'retained pager boundaries skip parent-only updates after their modules load')
-  assert.match(source, /<RetainedConversationsScreenContent[\s\S]*active=\{page === 'history'\}[\s\S]*onHome=\{showHome\}[\s\S]*<RetainedHomeScreenContent[\s\S]*active=\{page === 'home'\}/, 'pager renders its heavy retained pages through the memoized boundaries')
-  assert.match(source, /<RetainedSettingsScreenContent onHome=\{showHome\} \/>/, 'the retained Settings tree does not re-render for pager visibility changes')
+  assert.match(source, /<RetainedConversationsScreenContent[\s\S]*active=\{focused && page === 'history'\}[\s\S]*onHome=\{showHome\}[\s\S]*<RetainedHomeScreenContent[\s\S]*active=\{focused && page === 'home'\}/, 'pager renders its heavy retained pages through the memoized boundaries')
+  assert.match(source, /<RetainedSettingsScreenContent onHome=\{resumeConversation\} \/>/, 'the retained Settings tree does not re-render for pager visibility changes')
 }
 
 function run() {
@@ -301,7 +305,9 @@ function assertSourceIntegration() {
   const appConfig = JSON.parse(fs.readFileSync(path.join(root, 'app.json'), 'utf8'))
   const mainPagerSource = fs.readFileSync(path.join(root, 'src/components/main/MainPagerShell.tsx'), 'utf8')
   const historyScreenSource = fs.readFileSync(path.join(root, 'src/components/main/ConversationsScreenContent.tsx'), 'utf8')
-  assert.match(historyScreenSource, /if \(!active \|\| !deferredSearchReady\) return \{ index: \[\], source: null \}/, 'inactive History does not build a full-text search index in the background')
+  const historySearchSource = fs.readFileSync(path.join(root, 'src/components/main/history/useHistorySearch.ts'), 'utf8')
+  assert.match(historyScreenSource, /const scanQuery = active &&[^\n]+\? normalizedQuery : ''[\s\S]*useHistorySearch\(scanQuery,/, 'inactive History does not supply a query to the full-text scanner')
+  assert.match(historySearchSource, /loadConversationHistorySearchPage\(\{ cursor, limit: SEARCH_PAGE_SIZE, signal \}\)[\s\S]*controller\.abort\(\)/, 'History owns a cancellable search cursor separate from browsing')
   const chatHeaderSource = fs.readFileSync(path.join(root, 'src/components/chat/FloatingChrome.tsx'), 'utf8')
   const chatPersistentHeaderSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatPersistentHeader.tsx'), 'utf8')
   const chatSetupSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatSetupWorkspace.tsx'), 'utf8')
@@ -330,12 +336,11 @@ function assertSourceIntegration() {
   for (const forbiddenMarker of ['modeDrafts', 'PRODUCT_MODE_PAGE', 'buildTopBarModeAccessibility']) {
     assert.equal(mainPagerSource.includes(forbiddenMarker), false, `main pager does not restore ${forbiddenMarker}`)
   }
-  assert.ok(historyScreenSource.includes('common.backToChat') && historyScreenSource.includes('conversation.title') && historyScreenSource.includes('chat.newConversation'), 'History owns return, title, search, and new conversation actions')
-  const historyEmptyStateSource = historyScreenSource.match(/kind="history-empty"[\s\S]*?\/>/)?.[0] ?? ''
-  assert.doesNotMatch(historyEmptyStateSource, /actionLabel|actionGlyph|onAction/, 'History empty state does not duplicate the persistent new-conversation action')
+  assert.ok(historyScreenSource.includes('common.backToChat') && historyScreenSource.includes('appNavigation.destinations.history') && historyScreenSource.includes('chat.newConversation'), 'History owns return, title, search, and new conversation actions')
+  assert.match(historyScreenSource, /history-empty[\s\S]*?(chat\.newConversation)/, 'empty History offers a direct way to start a chat')
   assert.match(settingsScreenSource, /<SettingsNavigationContent[\s\S]*shellNavigation=\{shellNavigation\}[\s\S]*onHome=\{onHome\}/, 'Settings forwards shell navigation and return to its shared navigation content')
   assert.ok(settingsNavigationSource.includes('common.backToChat') && settingsNavigationSource.includes("t('settings.title')") && settingsNavigationSource.includes("accessibilityLabel={t('settings.search')}"), 'Settings navigation owns accessible return, title, and search actions')
-  assert.ok(chatHeaderSource.includes("t('conversation.title')") && chatPersistentHeaderSource.includes('chat.newConversation') && chatPersistentHeaderSource.includes('settings.title'), 'Chat owns the conversation entry, new conversation, and settings header actions')
+  assert.ok(chatHeaderSource.includes('navigationOnLeft={!leadingChromeIsBack}') && chatPersistentHeaderSource.includes('<AppNavigationButton />') && chatPersistentHeaderSource.includes('chat.newConversation'), 'Chat uses the shared menu and keeps a direct new-conversation action')
   assert.match(chatPersistentHeaderSource, /width: ISLE_MIN_TOUCH_TARGET,[\s\S]*height: ISLE_MIN_TOUCH_TARGET/, 'Chat header navigation exposes physical 44dp controls')
   assert.ok(chatHeaderSource.includes('onOpenModelPicker') && chatHeaderSource.includes('<ChatAiConfigurationSheet') && chatSetupSource.includes('<ChatAiConfigurationSheet') && chatAiConfigurationSource.includes('chat-ai-configuration-panel'), 'Chat model triggers reach one unified AI configuration sheet')
   assert.ok(chatAiConfigurationSource.includes('resolveProductMobileChatConfigurationSheetLayout') && chatAiConfigurationSource.includes('height: sheetLayout.height') && chatAiConfigurationSource.includes("maxHeight: '100%'") && chatAiConfigurationSource.includes('<KeyboardAvoidingView'), 'AI configuration uses shared viewport-safe sheet geometry and keyboard-aware containment')
@@ -366,8 +371,8 @@ function assertSourceIntegration() {
   assert.match(mcpSettingsSource, /function McpDisclosureRow[\s\S]*minHeight: ISLE_MIN_TOUCH_TARGET/, 'MCP disclosure rows expose physical 44dp targets')
   assert.ok(isleKitSource.includes('export const ISLE_MIN_TOUCH_TARGET = 44'), 'shared controls expose one canonical 44dp touch target')
   assert.match(isleKitSource, /export function IsleButton\([\s\S]*const minimumButtonHeight = resolveMinimumTouchTargetHeight\(height, flattenedStyle, ISLE_MIN_TOUCH_TARGET\)/, 'shared buttons resolve a physical 44dp minimum target after flattening feature styles')
-  assert.match(isleKitSource, /style,\s*\{ minHeight: minimumButtonHeight \}/, 'shared buttons apply the resolved minimum after feature styles so compact overrides cannot shrink the target')
-  assert.match(isleKitSource, /export function IsleInput\([\s\S]*const inputMinimumHeight = multiline \? 76 : Math\.max\(height, ISLE_MIN_TOUCH_TARGET\)[\s\S]*minHeight: Math\.max\(inputMinimumHeight, fieldTokens\?\.minHeight \?\? inputMinimumHeight\)/, 'single-line input shells expose a physical 44dp minimum before applying a larger theme-owned field height')
+  assert.match(isleKitSource, /style,\s*(?:palette\.liquidGlass \? glassShadowStyle[^\n]+\n\s*)?\{ minHeight: minimumButtonHeight \},?\s*\]/, 'shared buttons apply the resolved minimum last so feature and theme styles cannot shrink the target')
+  assert.match(isleKitSource, /export function IsleInput\([\s\S]*const inputMinimumHeight = multiline \? multilineMinHeight : Math\.max\(height, ISLE_MIN_TOUCH_TARGET\)[\s\S]*minHeight: Math\.max\(inputMinimumHeight, fieldTokens\?\.minHeight \?\? inputMinimumHeight\)/, 'single-line input shells expose a physical 44dp minimum before applying a larger theme-owned field height')
   assert.match(isleKitSource, /ISLE_INPUT_CLEAR_BUTTON_SIZE = 26[\s\S]*width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET[\s\S]*width: ISLE_INPUT_CLEAR_BUTTON_SIZE, height: ISLE_INPUT_CLEAR_BUTTON_SIZE/, 'input clear actions wrap a compact visual icon in a physical 44dp control')
   assert.match(isleKitSource, /export function IsleSwitch\([\s\S]*const touchWidth = Math\.max\(width, ISLE_MIN_TOUCH_TARGET\)[\s\S]*width: touchWidth,[\s\S]*height: ISLE_MIN_TOUCH_TARGET[\s\S]*top: trackTop, left: trackLeft, width, height/, 'shared switches preserve compact track geometry inside a physical 44dp control')
   assert.match(isleKitSource, /Collapse as IsleCollapse/, 'collapse implementation belongs to the RN fork')
@@ -378,14 +383,14 @@ function assertSourceIntegration() {
   assert.match(isleKitSource, /export function IsleSelect\([\s\S]*style=\{\{ minHeight: ISLE_MIN_TOUCH_TARGET/, 'shared select options expose a physical 44dp target')
 
   const switchToSource = mainPagerSource.match(/function switchTo\(next: MainPagerPage\) \{[\s\S]*?\n  \}/)?.[0] ?? ''
-  assertPagerNavigationIntentSourceContract(switchToSource)
-  assert.doesNotMatch(switchToSource, /router\.(?:push|dismissTo)/, 'ordinary pager switches do not churn native route screens')
-  assert.match(mainPagerSource, /if \(!mountedPages\.has\(item\.id\) && item\.id !== page\) return null[\s\S]*?<PagerPage[\s\S]*?key=\{item\.id\}[\s\S]*?active=\{active\}[\s\S]*?direction=\{direction\}[\s\S]*?\{item\.node\}[\s\S]*?<\/PagerPage>/, 'visited page trees retain state while unvisited pages stay out of the initial render')
+  const ordinarySwitchSource = assertPagerNavigationIntentSourceContract(switchToSource)
+  assert.doesNotMatch(ordinarySwitchSource, /router\.(?:push|replace|dismissTo)/, 'ordinary pager switches do not churn native route screens')
+  assert.match(mainPagerSource, /if \(!mountedPages\.has\(item\.id\) && item\.id !== page\) return null[\s\S]*?<PagerPage[\s\S]*?key=\{item\.id\}[\s\S]*?active=\{focused && active\}[\s\S]*?direction=\{direction\}[\s\S]*?\{item\.node\}[\s\S]*?<\/PagerPage>/, 'visited page trees retain state while unvisited pages stay out of the initial render')
   assert.doesNotMatch(mainPagerSource, /transitionRequest|readinessToken|handlePagerPageReady|requestPagerPageChild|withTiming|withSpring|GestureDetector|Animated\.View/, 'pager uses the semantic motion wrapper instead of feature-owned animation primitives')
   assert.match(mainPagerSource, /styles\.opaqueFallback[\s\S]*colors\.background\.canvas/, 'pager keeps an opaque canvas fallback behind moving pages')
-  assert.match(mainPagerSource, /<RetainedHomeScreenContent[\s\S]*?active=\{page === 'home'\}/, 'Home refresh work follows the settled active page, not the visual target')
+  assert.match(mainPagerSource, /<RetainedHomeScreenContent[\s\S]*?active=\{focused && page === 'home'\}/, 'Home refresh work follows the settled active page, not the visual target')
   assert.match(mainPagerSource, /<RetainedConversationsScreenContent[\s\S]*onHome=\{showHome\}/, 'History keeps its direct Home-return action')
-  assert.match(mainPagerSource, /<RetainedSettingsScreenContent onHome=\{showHome\} \/>/, 'Settings keeps a stable direct Home-return action without visibility-driven re-renders')
+  assert.match(mainPagerSource, /<RetainedSettingsScreenContent onHome=\{resumeConversation\} \/>/, 'Settings keeps a stable direct Home-return action without visibility-driven re-renders')
   assert.match(settingsNavigationSource, /export const SettingsNavigationContent = memo\(function SettingsNavigationContent/, 'the retained Settings tree memoizes parent-only pager updates')
   assert.doesNotMatch(settingsScreenSource + settingsNavigationSource, /usePathname/, 'returning to Settings does not introduce route-driven scroll resets')
   assert.match(settingsPageSource, /resetScroll: \(restoreList = false\) => \{[\s\S]*?cancel\(\)[\s\S]*?if \(!restoreList\) taskListOffset\.current = scrollOffset\.current/, 'explicit task navigation captures the list before content shrinks')
@@ -450,6 +455,7 @@ function assertSourceIntegration() {
   const persistentHeaderSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatPersistentHeader.tsx'), 'utf8')
   const floatingChromeStateSource = fs.readFileSync(path.join(root, 'src/components/chat/chatFloatingChromeState.ts'), 'utf8')
   const chatOptionsSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatOptionsPanel.tsx'), 'utf8')
+  const chatModelListSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatConversationModelList.tsx'), 'utf8')
   const runtimeRepairIntentSource = fs.readFileSync(path.join(root, 'src/components/chat/RuntimeRepairIntentCard.tsx'), 'utf8')
   const messageBubbleSource = fs.readFileSync(path.join(root, 'src/components/chat/MessageBubble.tsx'), 'utf8')
   const messageSourcesSource = fs.readFileSync(path.join(root, 'src/components/chat/MessageSources.tsx'), 'utf8')
@@ -464,7 +470,8 @@ function assertSourceIntegration() {
   assert.ok(chatEmptyStateSource.includes("from '@/presentation/layout/productMobileLayout'"), 'Chat empty state imports shared mobile layout metrics')
   assert.ok(floatingComposerSource.includes("from '@/presentation/layout/productMobileLayout'"), 'floating composer imports shared mobile layout metrics')
   assert.match(chatMessageListScrollStateSource, /import \{[^}]*Keyboard[^}]*\} from 'react-native'[\s\S]*const handleListTouchStart = useCallback\(\(\) => \{[\s\S]*Keyboard\.dismiss\(\)[\s\S]*lockPagerGestureForMessageScroll\(\)/, 'touching the active message area blurs a composer input whose Android keyboard was already hidden')
-  assert.match(chatSetupWorkspaceSource, /<ScrollView[\s\S]{0,500}onTouchStart=\{\(\) => \{ if \(!Keyboard\.isVisible\(\)\) Keyboard\.dismiss\(\) \}\}/, 'setup content clears stale focus only after the keyboard is hidden, not on every touch while writing')
+  const chatEntryScrollView = chatSetupWorkspaceSource.match(/<ScrollView\s+testID="chat-entry-scroll"[\s\S]*?<\/ScrollView>/)?.[0] ?? ''
+  assert.match(chatEntryScrollView, /onTouchStart=\{\(\) => \{ if \(!Keyboard\.isVisible\(\)\) Keyboard\.dismiss\(\) \}\}/, 'setup content clears stale focus only after the keyboard is hidden, not on every touch while writing')
   assert.ok(chatWorkspaceKeyboardSource.includes('resolveProductMobileComposerLayout(windowWidth'), 'chat workspace keyboard helper uses shared composer clearance metrics')
   assert.ok(floatingComposerSource.includes('resolveProductMobileComposerLayout(composerWindowWidth'), 'floating composer resolves its own safe-area layout metrics')
   assert.match(programErrorBannerSource, /programErrorDismissAccessibilityLabel[\s\S]*width: ISLE_MIN_TOUCH_TARGET[\s\S]*height: ISLE_MIN_TOUCH_TARGET/, 'program error dismissal exposes a real 44dp accessibility target')
@@ -479,7 +486,9 @@ function assertSourceIntegration() {
   )
   assert.match(floatingComposerSource, /const modelStatusLabel = conversation\.routingPlan\?\.name \?\? \(provider[\s\S]*resolveChatModelDisplayName[\s\S]*t\('chat\.configure'\)[\s\S]*const modelStatusAccessibilityLabel = provider[\s\S]*\? modelStatusLabel[\s\S]*t\('chat\.configureProviders'\)/, 'Composer uses the selected routing plan or a compact model label while preserving descriptive setup accessibility')
   assert.ok(chatOptionsSource.includes('SETTINGS_IDENTITY_DISPLAY_NAME_MAX_LENGTH') && chatOptionsSource.includes('numberOfLines={1}'), 'model alias editing stays bounded and canonical identity text truncates on narrow screens')
-  assert.match(chatOptionsSource, /selectProviderAccessibilityHint[\s\S]*minHeight: ISLE_MIN_TOUCH_TARGET[\s\S]*selectModelAccessibilityHint[\s\S]*minHeight: ISLE_MIN_TOUCH_TARGET/, 'AI configuration provider and model chips expose physical 44dp targets')
+  assert.match(chatModelListSource, /chat-model-connections-toggle[\s\S]*?style=\{styles\.iconAction\}[\s\S]*?iconAction: \{ width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET/, 'connection filtering uses a physical 44dp target')
+  assert.match(chatModelListSource, /testID=\{`chat-model-option-\$\{model\.key\}`\}[\s\S]*?accessibilityLabel=\{\[name, model\.connectionLabel, groupLabel\][\s\S]*?style=\{styles\.modelAction\}/, 'model rows provide disambiguated names and use the shared layout')
+  assert.ok(Number(chatModelListSource.match(/modelAction: \{[^}]*minHeight: (\d+)/)?.[1]) >= 44, 'model rows expose physical 44dp targets')
   assert.match(runtimeRepairIntentSource, /function RuntimeRepairIntentButton[\s\S]*minHeight: ISLE_MIN_TOUCH_TARGET/, 'runtime repair actions expose physical 44dp targets')
   assert.match(apiKeyPanelSource, /<IsleSearchField accessibilityLabel=\{t\('providerSettings\.searchModels'\)\}/, 'model search uses the shared theme-aware 44dp search input')
   assert.match(apiKeyPanelSource, /clearAccessibilityLabel=\{t\('common\.clearSearch'\)\}[\s\S]*onClear=\{\(\) => setModelQuery\(''\)\}/, 'model search provides the shared accessible clear action')
@@ -487,13 +496,13 @@ function assertSourceIntegration() {
   assert.match(providerSettingsSource, /advancedInterfaceSettings[\s\S]{0,500}minHeight: ISLE_MIN_TOUCH_TARGET/, 'provider advanced settings disclosure exposes a physical 44dp target')
   assert.match(messageBubbleSource, /<MessageSources\s/, 'message bubbles render their captured sources through the source-list component')
   assert.match(messageSourcesSource, /accessibilityLabel=\{t\('messageBubble\.openCapturedSource'[\s\S]*minHeight: ISLE_MIN_TOUCH_TARGET/, 'captured source links expose physical 44dp targets')
-  assert.match(messageActivityTimelineSource, /messageBubble\.process[\s\S]{0,1000}minHeight: ISLE_MIN_TOUCH_TARGET/, 'the shared message process disclosure exposes a physical 44dp target')
+  assert.match(messageActivityTimelineSource, /testID="message-activity-toggle"[\s\S]{0,1000}minHeight: ISLE_MIN_TOUCH_TARGET/, 'the shared message process disclosure exposes a physical 44dp target')
   assert.match(messageActivityTimelineSource, /minHeight: canExpand \? ISLE_MIN_TOUCH_TARGET/, 'individual expandable activities retain physical 44dp targets')
   assert.ok(messageBubbleSource.includes('<MessageActivityTimeline') && messageActivityTimelineSource.includes('messageActivityLabel(current, t)'), 'message status is delegated to the shared real-activity timeline')
   assert.equal(messageBubbleSource.includes('<ProcessAnchor'), false, 'reply process status does not render the retired circular anchor')
   assert.equal(messageBubbleSource.includes('function ProcessSpinner'), false, 'reply process status does not retain the circular spinner implementation')
-  assert.match(messageActivityTimelineSource, /const paused = rows\.some\(row => row\.state === 'paused'\)[\s\S]*const current = paused \? undefined : \[\.\.\.rows\]\.reverse\(\)\.find\(row => row\.state === 'running'\)/, 'paused activity suppresses stale running rows; otherwise the latest actual running activity takes priority over the terminal summary')
-  assert.match(messageActivityTimelineSource, /const label = paused \? t\('agentTasks\.status\.paused'\) : current \? messageActivityLabel\(current, t\)/, 'the explicit paused lifecycle takes priority over a stale running label')
+  assert.match(messageActivityTimelineSource, /const paused = rows\.some\(row => row\.state === 'paused'\)[\s\S]*const current = paused \? undefined : rows\.findLast\(row => row\.state === 'running'\)/, 'paused activity suppresses stale running rows; otherwise the latest actual running activity takes priority over the terminal summary')
+  assert.match(messageActivityTimelineSource, /const label = paused \? t\('agentTasks\.status\.paused'\)\s*: current \? current\.kind === 'command' \? t\('messageBubble\.activity\.runningCommand'\) : messageActivityLabel\(current, t\)/, 'the explicit paused lifecycle takes priority over a stale running label')
   assert.doesNotMatch(emptyStateSource, /from=\{\{|<MotiView/, 'empty states render immediately without automatic mount animation')
   assert.doesNotMatch(globalGenerationStatusSource, /from=|<AnimatePresence|<MotiView/, 'global generation status renders immediately without entrance or exit animation')
   assert.doesNotMatch(providerSettingsSource, /from=\{\{ opacity: 0, translateY: (?:6|8|32) \}\}/, 'provider progress cards and modal shells do not restore automatic mount animation')
@@ -522,7 +531,7 @@ function assertSourceIntegration() {
   assert.equal(resolveProductMobileMessageListLayout(1440).readingColumnMaxWidth, PRODUCT_MOBILE_READING_COLUMN_MAX_WIDTH, 'the message-list layout publishes the shared reading column')
   assert.ok(PRODUCT_MOBILE_READING_COLUMN_MAX_WIDTH < 1440, 'the reading column stays narrower than a desktop viewport so a wide window still reads as one column')
   assert.ok(
-    chatActiveMessageVirtualListSource.includes('maxWidth: messageListLayout.readingColumnMaxWidth')
+    chatActiveMessageVirtualListSource.includes('maxWidth: Math.max(0, messageListLayout.readingColumnMaxWidth - messageListLayout.horizontalPadding * 2)')
       && chatActiveMessageVirtualListSource.includes("alignSelf: 'center'"),
     'the canvas caps and centres its content box at the reading column instead of spanning the viewport',
   )
@@ -545,8 +554,9 @@ function assertSourceIntegration() {
     chatActiveMessageListSource.includes('messageListLayout.conversationNavigationDockClearance')
       && chatActiveMessageListSource.includes('messageListContentBottomPadding = mobileConversationNavigationEnabled')
       && chatActiveMessageListSource.includes('messageListBottomPadding + conversationNavigationViewportClearance')
-      && !chatActiveMessageListSource.includes('marginBottom: messageListViewportBottomInset'),
-    'the floating navigation dock overlays the message list: the viewport frame stays stable and composer/navigation clearance is reserved as scroll content padding instead of resizing the list',
+      && chatActiveMessageListSource.includes('messageListBottomPadding + (expandedMobileNavigationVisible ? conversationNavigationViewportClearance')
+      && chatActiveMessageListSource.includes('marginBottom: -messageListClipBottom'),
+    'composer and measured navigation clearance clip the reader while equal negative margins retain the list frame and scroll content padding',
   )
   assert.match(chatActiveMessageVirtualListSource, /paddingBottom: messageListBottomPadding/, 'virtualized message list consumes the composed bottom clearance')
   assert.ok(chatActiveNavigationRailSource.includes('<AnimatePresence>') && chatActiveNavigationRailSource.includes('showAssistantNavigation && assistantNavigationFloatingVisible && activeAssistantNavigationItem'), 'hidden conversation navigation unmounts instead of lingering as a disabled subtree')
@@ -558,7 +568,7 @@ function assertSourceIntegration() {
   assert.equal(chatActiveMessageFeedStateSource.includes("from '@/product/modeHandoff'"), false, 'message feed state does not restore product-mode handoff derivation')
   assert.ok(chatWorkspaceSource.includes('composerLayout.messageListBottomPadding'), 'message list bottom padding clears composer through shared metrics')
   assert.ok(floatingComposerSource.includes('composerLayout.innerBottomPadding'), 'floating composer safe-area padding uses shared metrics')
-  assert.ok(chatSetupWorkspaceSource.includes('resolveProductMobileChatSetupLayout') && chatSetupWorkspaceSource.includes("justifyContent: 'flex-start'") && chatSetupWorkspaceSource.includes('marginBottom: composerBottomInset + keyboardLift') && chatSetupWorkspaceSource.includes('setupHeaderBottom + setupLayout.contentHeaderGap'), 'Chat setup reserves Composer and keyboard space in the viewport and starts below local header chrome in portrait and landscape')
+  assert.ok(chatSetupWorkspaceSource.includes('resolveProductMobileChatSetupLayout') && chatSetupWorkspaceSource.includes('marginBottom: composerBottomInset + keyboardLift') && chatSetupWorkspaceSource.includes('setupHeaderBottom + setupLayout.contentHeaderGap'), 'Chat setup reserves Composer and keyboard space in the viewport and clears local header chrome in portrait and landscape')
   assert.ok(chatEmptyStateSource.includes('showDecoration={setupLayout.showIntroDecoration}') && chatEmptyStateSource.includes('showDescription={setupLayout.showIntroDescription}'), 'short landscape setup removes visual-only intro density while retaining the full accessible description')
   assert.ok(chatActiveMessageListSource.includes("from './ChatActiveMessageFeed'") && chatActiveMessageFeedSource.includes("from './ChatActiveMessageVirtualList'") && chatActiveMessageVirtualListSource.includes("from './ChatActiveMessageItem'") && chatActiveMessageItemSource.includes("from './MessageBubble'"), 'message bubble actions stay behind the active message feed, virtual list, and item surfaces')
   assert.ok(chatActiveMessageVirtualListSource.includes("from './ChatActiveMessageEmptyState'") && chatActiveMessageEmptyStateSource.includes("from './ChatEmptyState'"), 'empty conversation rendering stays behind the active message virtual-list and Chat empty-state surfaces')
@@ -580,8 +590,8 @@ function assertSourceIntegration() {
   assert.ok(chatEmptyStateSource.includes('projection.accessibility.minimumTouchTarget'), 'Chat readiness rendering consumes its tested 44dp touch-target projection')
   assert.ok(chatSetupWorkspaceSource.includes('multimodalPolicy={setupState.setupMultimodalPolicy}'), 'setup Composer retains provider/media readiness')
   assert.ok(chatSetupWorkspaceSource.includes('onConfigure={openAiConfiguration}') && chatSetupWorkspaceSource.includes('<ChatAiConfigurationSheet') && chatSetupWorkspaceSource.includes("initialView={setupNeedsConfiguration ? 'providers' : 'configuration'}") && chatSetupWorkspaceSource.includes('autoOpenProviderAdd={!setupState.hasEnabledProvider}'), 'the entry connection opens the first useful provider or model view in the unified AI panel')
-  assert.ok(chatSetupWorkspaceSource.includes('<ChatEntryTasks') && chatEntryTasksSource.includes('useChatEntryTasks(draftPresence, onStarter)') && chatEntryTasksSource.includes('onPress={task.prepare}'), 'new Chat selects tasks separately from preparing the protected draft')
-  assert.match(chatEntryTasksSource, /choice: \{ minHeight: 44/, 'entry task choices retain physical 44dp touch targets')
+  assert.ok(chatSetupWorkspaceSource.includes('<ChatEntryTasks') && chatEntryTasksSource.includes('onPress={() => onStarter(starter)}') && chatWorkspaceSource.includes('applyQuickStartDraft(t(starter.promptKey), [], true)'), 'new Chat fills a starter only into a still-empty draft')
+  assert.match(chatEntryTasksSource, /choice: \{ minHeight: ISLE_MIN_TOUCH_TARGET/, 'entry task choices use the shared touch target')
   assert.doesNotMatch(chatSetupWorkspaceSource, /<ChatEmptyState/, 'the rebuilt entry does not retain the legacy empty-state configuration inventory')
   assert.ok(
     floatingComposerSource.includes('ModelMenu') &&
@@ -687,8 +697,8 @@ function assertSourceIntegration() {
     'composer separates the full-width draft from stable lower dock actions',
   )
   assert.ok(composerSource.includes('COMPOSER_DOCK_CONTROL_SIZE = ISLE_MIN_TOUCH_TARGET'), 'composer dock actions consume the shared 44dp touch geometry')
-  assert.match(composerSource, /flexDirection: composerGeometry.controlsStacked \? 'column' : 'row'/, 'narrow composer explicitly stacks its measured input and control rows')
-  assert.match(composerSource, /testID="composer-control-row"[^>]*flexDirection: 'row'[^>]*width: composerGeometry.controlsStacked \? '100%' : undefined/, 'the full-width native control row contributes its own height instead of overflowing a wrapped dock')
+  assert.match(composerSource, /const stackControlRow = composerGeometry\.controlsStacked && !wrapWebControls[\s\S]*?testID="composer-input-dock"[\s\S]*?flexDirection: stackControlRow \? 'column' : 'row',[\s\S]*?flexWrap: wrapWebControls \? 'wrap' : 'nowrap'/, 'narrow native composer stacks its rows; narrow Web composer wraps its existing controls')
+  assert.match(composerSource, /testID="composer-control-row"[^>]*flexDirection: 'row'[^>]*width: stackControlRow \? '100%' : undefined,[\s\S]*?!composerGeometry\.controlsStacked && middleAccessory \? \{ width: '40%', maxWidth: 280 \}/, 'stacked controls own their row height; inline controls reserve draft space throughout the width animation')
   assert.match(composerSource, /key="message-input"[^>]*width: composerGeometry.controlsStacked \? '100%' : undefined/, 'the input keeps a stable keyed parent and receives the full narrow row')
   assert.ok(composerSource.includes('composerWindowWidth < PRODUCT_MOBILE_COMPOSER_COMPACT_BREAKPOINT'), 'composer attachment density shares the tested compact breakpoint with its context rail')
   assert.ok(composerSource.includes('const showSendAction = true'), 'Composer keeps a visible disabled send surface before a draft exists')
@@ -713,7 +723,7 @@ function assertSourceIntegration() {
   assert.equal(conversationsScreenSource.includes('accessibilityRole="tablist"'), false, 'history screen does not expose a mode-filter tablist')
   assert.equal(conversationsScreenSource.includes('accessibilityRole="tab"'), false, 'history screen does not expose mode-filter tabs')
   assert.equal(conversationsScreenSource.includes('firstSearchResultActionHasMatch'), false, 'history search does not add a redundant inline open-result button')
-  assert.ok(conversationsScreenSource.includes("t('conversation.historyCount', { count: conversations.length })") && conversationsScreenSource.includes("fontSize: 13, lineHeight: 18, fontWeight: '600'"), 'embedded history relies on the shell title and keeps only a compact count row')
+  assert.ok(conversationsScreenSource.includes('showHistoryListSummary = searchActive || searchPending'), 'history shows the result count during search without adding a default count row')
   assert.ok(conversationsScreenSource.includes('width: SCROLL_TOP_ACTION_SIZE') && conversationsScreenSource.includes('accessibilityValue={currentConversationActionAccessibilityValue}'), 'current-conversation navigation is an icon-sized control with its position retained for accessibility')
   assert.ok(conversationsScreenSource.includes('<IsleSearchField') && searchFieldSource.includes('style={{ width: 44, height: 44'), 'history search dismissal exposes a shared real 44dp target')
   assert.ok(conversationsScreenSource.includes('!listInteractionActiveRef.current'), 'history current-conversation floating action stays hidden during programmatic scroll/reveal')

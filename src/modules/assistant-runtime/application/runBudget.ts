@@ -29,11 +29,15 @@ export interface RunBudgetAttempt {
   complete: boolean
   usage?: ProviderUsage
 }
+export type RunAttemptReservation = Pick<RunBudgetAttempt, 'attemptId' | 'runId' | 'inputEstimate' | 'outputReservation'>
+export type RunAttemptTokenBound = Pick<RunAttemptReservation, 'inputEstimate' | 'outputReservation'>
 export interface RunBudgetSnapshot {
   schema: 'islemind.run-budget.v1'
   rootRunId: string
   limits: RunBudgetLimits
   attempts: RunBudgetAttempt[]
+  /** The ID belongs to the real auxiliary attempt; the hold has never been dispatched. */
+  mainRequestHolds?: RunAttemptReservation[]
   toolOperationIds: string[]
   activeMs: number
   activeSince?: number
@@ -84,18 +88,54 @@ export function runBudgetTotals(budget: RunBudgetSnapshot, now: number) {
   }
 }
 
-export function reserveRunAttempt(budget: RunBudgetSnapshot, attempt: Omit<RunBudgetAttempt, 'sequence' | 'settled' | 'complete'>, now: number): RunBudgetSnapshot {
+function isTokenBound(bound: RunAttemptTokenBound): boolean {
+  return [bound.inputEstimate, bound.outputReservation].every(value => Number.isSafeInteger(value) && value >= 0)
+}
+
+export function reserveRunAttempt(budget: RunBudgetSnapshot, attempt: RunAttemptReservation, now: number): RunBudgetSnapshot {
   const existing = budget.attempts.find((item) => item.attemptId === attempt.attemptId)
   if (existing) {
     if (existing.runId !== attempt.runId || existing.inputEstimate !== attempt.inputEstimate || existing.outputReservation !== attempt.outputReservation) throw new Error('Attempt identity reused')
     return budget
   }
   assertRunBudgetAdmission(budget, now)
-  if (![attempt.inputEstimate, attempt.outputReservation].every((value) => Number.isSafeInteger(value) && value >= 0)) throw new RunBudgetAdmissionError('estimate_unavailable')
+  if (!isTokenBound(attempt)) throw new RunBudgetAdmissionError('estimate_unavailable')
   const totals = runBudgetTotals(budget, now)
-  if (totals.modelRequests >= budget.limits.modelRequests) throw new RunBudgetAdmissionError('model_requests')
-  if (totals.chargedTokens + attempt.inputEstimate + attempt.outputReservation > budget.limits.tokens) throw new RunBudgetAdmissionError('tokens')
+  const holds = budget.mainRequestHolds ?? []
+  if (totals.modelRequests + holds.length >= budget.limits.modelRequests) throw new RunBudgetAdmissionError('model_requests')
+  const heldTokens = holds.reduce((sum, hold) => sum + hold.inputEstimate + hold.outputReservation, 0)
+  if (totals.chargedTokens + heldTokens + attempt.inputEstimate + attempt.outputReservation > budget.limits.tokens) throw new RunBudgetAdmissionError('tokens')
   return { ...budget, attempts: [...budget.attempts, { ...attempt, sequence: -1, settled: false, complete: false }] }
+}
+
+export function reserveRunAttemptWithMainHold(budget: RunBudgetSnapshot, auxiliary: RunAttemptReservation,
+  main: RunAttemptTokenBound, now: number): RunBudgetSnapshot {
+  if (!isTokenBound(main)) throw new RunBudgetAdmissionError('estimate_unavailable')
+  const holds = budget.mainRequestHolds ?? []
+  if (!isHoldIdentity(auxiliary.attemptId) || !isHoldIdentity(auxiliary.runId)
+    || budget.attempts.some(attempt => attempt.attemptId === auxiliary.attemptId)
+    || holds.some(hold => hold.runId === auxiliary.runId)) throw new Error('Invalid auxiliary attempt or duplicate main request hold')
+  return reserveRunAttempt({ ...budget, mainRequestHolds: [...holds, { attemptId: auxiliary.attemptId, runId: auxiliary.runId,
+    inputEstimate: main.inputEstimate, outputReservation: main.outputReservation }] }, auxiliary, now)
+}
+
+export function redeemRunMainHold(budget: RunBudgetSnapshot, auxiliaryAttemptId: string,
+  main: RunAttemptReservation, now: number): RunBudgetSnapshot {
+  const hold = budget.mainRequestHolds?.find(item => item.attemptId === auxiliaryAttemptId)
+  if (!hold || hold.runId !== main.runId) throw new Error('Missing or mismatched main request hold')
+  if (budget.attempts.some(attempt => attempt.attemptId === main.attemptId)) throw new Error('Main attempt identity reused')
+  if (!isTokenBound(main)) throw new RunBudgetAdmissionError('estimate_unavailable')
+  if (main.inputEstimate > hold.inputEstimate || main.outputReservation > hold.outputReservation) throw new RunBudgetAdmissionError('tokens')
+  return reserveRunAttempt(releaseRunMainHold(budget, main.runId, auxiliaryAttemptId), main, now)
+}
+
+export function releaseRunMainHold(budget: RunBudgetSnapshot, runId: string, auxiliaryAttemptId: string): RunBudgetSnapshot {
+  const holds = budget.mainRequestHolds
+  const hold = holds?.find(item => item.attemptId === auxiliaryAttemptId)
+  if (!hold) return budget
+  if (hold.runId !== runId) throw new Error('Main request hold belongs to another run')
+  const remaining = holds!.filter(item => item !== hold)
+  return { ...budget, mainRequestHolds: remaining.length ? remaining : undefined }
 }
 
 export function settleRunAttempt(budget: RunBudgetSnapshot, update: RunAttemptUsageUpdate): RunBudgetSnapshot {
@@ -171,6 +211,10 @@ function mergePartialUsage(old: ProviderUsage | undefined, next: ProviderUsage |
   return usage
 }
 
+function isHoldIdentity(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512
+}
+
 export function decodeRunBudget(value: string): RunBudgetSnapshot {
   if (value.length > 512_000) throw new Error('Run budget storage exceeds limit')
   const parsed = JSON.parse(value) as RunBudgetSnapshot
@@ -189,6 +233,17 @@ export function decodeRunBudget(value: string): RunBudgetSnapshot {
       || typeof attempt.complete !== 'boolean' || typeof attempt.settled !== 'boolean') throw new Error('Invalid persisted attempt')
     sanitizeUsage(attempt.usage)
     ids.add(attempt.attemptId)
+  }
+  if (parsed.mainRequestHolds !== undefined) {
+    const holds = parsed.mainRequestHolds
+    if (!Array.isArray(holds) || parsed.attempts.length + holds.length > parsed.limits.modelRequests) throw new Error('Invalid main request holds')
+    const attemptOwners = new Map(parsed.attempts.map(attempt => [attempt.attemptId, attempt.runId]))
+    const runs = new Set<string>()
+    for (const hold of holds) {
+      if (!hold || !isHoldIdentity(hold.attemptId) || !isHoldIdentity(hold.runId) || runs.has(hold.runId)
+        || attemptOwners.get(hold.attemptId) !== hold.runId || !isTokenBound(hold)) throw new Error('Invalid main request hold')
+      runs.add(hold.runId)
+    }
   }
   if (!parsed.toolOperationIds.every((id) => typeof id === 'string') || new Set(parsed.toolOperationIds).size !== parsed.toolOperationIds.length) throw new Error('Invalid persisted tools')
   return parsed

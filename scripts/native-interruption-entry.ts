@@ -418,6 +418,7 @@ async function command(name: string, args: Record<string, string>): Promise<unkn
     await useChatStore.getState().flushStreamingMessage(conversationId, responseMessageId)
     const runtime = createPlainChatRuntime({
       conversation: useChatStore.getState().conversations.find((item) => item.id === conversationId)!,
+      responseMessageId,
       // Normal reply admission hydrates SecureStore credentials before this
       // factory. Supply the fixture credential at that same factory boundary.
       provider: { ...useSettingsStore.getState().providers.find((item) => item.id === 'e4-provider')!,

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { act, fireEvent, render } from '@testing-library/react-native'
 import { Platform, StyleSheet, Text, View } from 'react-native'
 import { Collapse, Image, Modal, Tag, useTheme } from 'animal-island-ui-rn'
@@ -12,11 +13,35 @@ import { IsleTag } from './Tag'
 import { IsleThemeProvider } from './IsleThemeProvider'
 import { IsleSearchField } from './SearchField'
 import { IsleButton as AppButton, IsleChip as AppChip } from './Controls'
-import { IsleIconButton } from './Primitives'
+import { IsleIconButton, IsleToggle } from './Primitives'
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 
 let mockWebInputHost: { style: { height: string; minHeight: string; flex: string }; readonly scrollHeight: number } | undefined
 let mockNativeSelectChange: (value: string) => void
+function webSelectFocus() {
+  const body = {}, outside = {}
+  const ownerDocument = { body, activeElement: body, URL: 'https://example.test/scenes' }
+  const option = { ownerDocument, isConnected: true }
+  const trigger = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = trigger }) }
+  return { body, outside, ownerDocument, option, trigger }
+}
+let mockWebSelectFocus: ReturnType<typeof webSelectFocus> | undefined
+jest.mock('@/components/ui/PressableScale', () => {
+  const actual = jest.requireActual<typeof import('@/components/ui/PressableScale')>('@/components/ui/PressableScale')
+  return { ...actual, PressableScale: ({ ref, ...props }: React.ComponentProps<typeof actual.PressableScale>) => {
+    const React = require('react') as typeof import('react')
+    const focus = mockWebSelectFocus
+    const trigger = focus?.trigger
+    const option = props.accessibilityLabel === 'Alpha' ? focus?.option : undefined
+    React.useImperativeHandle(focus ? ref : undefined, () => trigger as unknown as View, [trigger])
+    React.useLayoutEffect(() => () => {
+      if (!option) return
+      option.isConnected = false
+      if (option.ownerDocument.activeElement === option) option.ownerDocument.activeElement = option.ownerDocument.body
+    }, [option])
+    return <actual.PressableScale {...props} ref={focus ? undefined : ref} />
+  } }
+})
 jest.mock('animal-island-ui-rn', () => {
   const actual = jest.requireActual('animal-island-ui-rn')
   return { ...actual, Input: (props: any) => {
@@ -58,6 +83,30 @@ beforeEach(() => {
   setTheme()
   jest.mocked(useMotionPreference).mockReturnValue('none')
 })
+
+it.each(CANONICAL_THEME_IDS.flatMap(family => (['light', 'dark'] as const).map(mode => ({ family, mode }))))(
+  'keeps the $family $mode switch icon readable as its state changes without activating disabled actions',
+  async ({ family, mode }) => {
+    setTheme(family, mode)
+    const colors = getColors(mode, family)
+    const press = jest.fn()
+    const tree = (active: boolean, disabled = false) => <IsleThemeProvider>
+      <IsleToggle title="Automatic checks" active={active} disabled={disabled} onPress={press}
+        icon={foreground => <Text testID="switch-icon" style={{ color: foreground }}>↻</Text>} />
+    </IsleThemeProvider>
+    const screen = await render(tree(false))
+    expect(screen.getByTestId('switch-icon')).toHaveStyle({ color: colors.ui.icon.accentForeground })
+    await fireEvent.press(screen.getByRole('switch', { name: 'Automatic checks' }))
+    expect(press).toHaveBeenCalledTimes(1)
+    await screen.rerender(tree(true))
+    expect(screen.getByTestId('switch-icon')).toHaveStyle({ color: colors.ui.control.primaryForeground })
+    expect(screen.getByRole('switch', { name: 'Automatic checks' }).props.accessibilityState.checked).toBe(true)
+    await screen.rerender(tree(true, true))
+    await fireEvent.press(screen.getByRole('switch', { name: 'Automatic checks' }))
+    expect(press).toHaveBeenCalledTimes(1)
+    await screen.unmount()
+  },
+)
 
 it.each(CANONICAL_THEME_IDS)('keeps the action label and icon slot stable through pending and success in %s', async family => {
   setTheme(family)
@@ -395,6 +444,54 @@ it('maps app option values to the fork and cannot select disabled choices', asyn
   expect(onChange).not.toHaveBeenCalled()
   await fireEvent.press(screen.getByText('Available'))
   expect(onChange).toHaveBeenCalledWith('on')
+})
+
+it.each([
+  { action: 'keyboard choice', expected: 'trigger' },
+  { action: 'unfocused pointer choice', expected: 'body' },
+  { action: 'choice that moves focus', expected: 'outside' },
+  { action: 'choice that navigates', expected: 'body' },
+  { action: 'choice that unmounts the selector', expected: 'body' },
+  { action: 'disable without a choice', expected: 'body' },
+] as const)('preserves Web select focus for $action', async ({ action, expected }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  setTheme('monet', 'dark')
+  const focus = mockWebSelectFocus = webSelectFocus()
+  const { ownerDocument, option, trigger, body, outside } = focus
+  const onChange = jest.fn()
+  function Form({ disabled = false }: { disabled?: boolean }) {
+    const [value, setValue] = useState('beta')
+    if (value === 'alpha' && action === 'choice that unmounts the selector') return null
+    return <IsleThemeProvider><IsleSelect value={value} disabled={disabled} options={[
+      { label: 'Alpha', value: 'alpha' }, { label: 'Beta', value: 'beta' },
+    ]} onChange={next => {
+      onChange(next)
+      setValue(next)
+      if (action === 'choice that moves focus') ownerDocument.activeElement = outside
+      if (action === 'choice that navigates') ownerDocument.URL = 'https://example.test/another-page'
+    }} /></IsleThemeProvider>
+  }
+  try {
+    const screen = await render(<Form />)
+    await fireEvent.press(screen.getByRole('button', { name: 'Beta' }))
+    const pointer = action === 'unfocused pointer choice'
+    ownerDocument.activeElement = pointer ? body : option
+    if (action === 'disable without a choice') {
+      await screen.rerender(<Form disabled />)
+      expect(onChange).not.toHaveBeenCalled()
+    } else {
+      await fireEvent(screen.getByRole('button', { name: 'Alpha' }), 'press', pointer
+        ? { target: option, currentTarget: option }
+        : { target: option, currentTarget: ownerDocument, key: 'Enter' })
+      expect(onChange).toHaveBeenCalledWith('alpha')
+    }
+    expect(screen.queryByTestId('theme-dropdown-monet')).toBeNull()
+    expect(ownerDocument.activeElement).toBe(focus[expected])
+    expect(trigger.focus).toHaveBeenCalledTimes(expected === 'trigger' ? 1 : 0)
+  } finally {
+    mockWebSelectFocus = undefined
+    platform.restore()
+  }
 })
 
 it('keeps the unselected native scene target accessible through the built fork', async () => {

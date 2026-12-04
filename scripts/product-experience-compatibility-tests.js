@@ -153,11 +153,11 @@ function run() {
   assert.equal(messageBubbleSource.includes('function ThinkingStatusText'), false, 'thinking does not branch into a separate dot-only status style')
   assert.match(messageBubbleSource, /const MESSAGE_ACTION_PRIMARY_LIMIT = 5[\s\S]*const primaryActions = prioritizedActions\.slice\(0, MESSAGE_ACTION_PRIMARY_LIMIT\)/, 'message action sheet limits the primary view to five high-frequency commands')
   assert.match(messageBubbleSource, /const secondaryActions = \[[\s\S]*messageBubble\.copyProcessTrace[\s\S]*messageBubble\.multiSelect[\s\S]*common\.delete[\s\S]*const overflowActions/, 'secondary and destructive commands move behind the more-actions view')
-  assert.match(messageBubbleSource, /messageBubble\.moreActionsCount[\s\S]*setShowMore\(true\)/, 'the primary action view exposes a labelled more-actions command')
-  assert.match(messageBubbleSource, /function MessageActionSheetRow[\s\S]*accessibilityRole="menuitem"[\s\S]*minHeight: 50/, 'message action rows expose accessible touch-sized targets')
+  assert.match(messageBubbleSource, /label: t\('messageBubble\.moreActions'\)[\s\S]*?onPress: \(\) => setShowMore\(true\)/, 'the primary action view exposes a labelled more-actions command without an item count')
+  assert.match(messageBubbleSource, /function MessageActionSheetRow[\s\S]*accessibilityRole=\{Platform\.OS === 'web' \? 'button' : 'menuitem'\}[\s\S]*minHeight: 50/, 'message action rows expose platform-appropriate accessible touch-sized targets')
   assert.match(messageBubbleSource, /action\('delete',[\s\S]*danger: true/, 'message deletion remains visually isolated as a dangerous action')
   assert.match(messageBubbleSource, /function canShowActionBar\([\s\S]*?canCopyProcessTrace[\s\S]*?canQuoteMessage[\s\S]*?return hasCommonActions/, 'message action admission preserves trace and quote commands')
-  assert.doesNotMatch(messageBubbleSource, /message\.usage|message\.tokenCount|messageBubble\.usage(?:Details|Provider|Estimated|TokenCount|Input|Output|Total|Reasoning|Duration)/, 'message bubbles do not render response usage, provider-source, or token-detail metadata')
+  assert.doesNotMatch(messageBubbleSource, /message\.usage\b|message\.tokenCount\b|messageBubble\.usage(?:Details|Provider|Estimated|TokenCount|Input|Output|Total|Reasoning|Duration)/, 'message bubbles keep token-detail fields in the receipt and request reader')
   for (const marker of ['onSendToAgent', 'onSummarizeInChat', 'onBringIntoTavern']) {
     assert.equal(messageBubbleSource.includes(marker), false, `message actions do not restore ${marker}`)
   }
@@ -166,7 +166,7 @@ function run() {
   assert.match(messageBubbleSource, /function WorkArtifactQuickActions\([\s\S]*?minHeight: 44,\s*flexShrink: 0,/, 'work-artifact quick-action rows reserve a non-shrinking 44dp layout height')
   assert.match(messageBubbleSource, /canConfirmAction && !multiSelectActive[\s\S]*?<PendingActionQuickAction onPress=\{\(\) => onConfirmAction\?\.\(message\)\}/, 'confirmable pending actions expose a direct message-level confirmation control')
   assert.match(messageBubbleSource, /function PendingActionQuickAction\([\s\S]*?testID="message-pending-action-confirm"[\s\S]*?minHeight: 44,/, 'pending-action confirmation remains discoverable, accessible, and touch-sized without a message long press')
-  assert.match(messageBubbleSource, /useMemo\(\(\) => collectMessageActivityRows\(displayMessage, processTraces\), \[displayMessage, processTraces\]\)/, 'recorded activity projection is memoized rather than rebuilt for unrelated bubble changes')
+  assert.match(messageBubbleSource, /useMemo\(\s*\(\) => collectMessageActivityRows\(displayMessage, processTraces, replyStarted\),\s*\[displayMessage, processTraces, replyStarted\]\s*\)/, 'recorded activity projection is memoized and refreshes when the visible reply starts')
   assert.match(activityRowsSource, /const traceRows = new Map\(visibleTraces\.map[\s\S]*safeActivitySummary\(entry\.summary\)/, 'activity details are assembled once per visible trace and reasoning uses sanitized display summaries')
   const chatIdentitySource = fs.readFileSync(path.join(root, 'src/components/chat/ChatWorkspace.tsx'), 'utf8')
   assert.ok(chatIdentitySource.includes('resolveChatAssistantDisplayName') && chatIdentitySource.includes('getMessageActivityLabel(streamingMessage, t, assistantDisplayName)'), 'live activity naming uses the configured assistant identity at the workspace boundary')
@@ -227,27 +227,34 @@ function assertSourceIntegration() {
   assert.match(providerSettingsSource, /const providerAttention = providerModelAccessHasRules \? <SettingsSummaryStrip/, 'provider overview only adds a policy notice when access rules actually apply')
   assert.match(providerSettingsSource, /providers\.length \? <View[\s\S]*?testID="provider-search"/, 'provider search is absent when no connection exists')
   assert.match(providerSettingsSource, /batchActionsOpen \? <View testID="provider-management-actions"[\s\S]*?batchMode \? <>/, 'sort and batch operations mount only after opening management and selection controls')
-  assert.equal((providerSettingsSource.match(/<IsleOverlayPressable accessible=\{false\} accessibilityRole="none"/g) ?? []).length, 2, 'provider add and import sheets keep touch-dismiss backdrops out of the accessibility tree')
+  const backdropSource = fs.readFileSync(path.join(root, 'src/components/ui/AppBackdrop.tsx'), 'utf8')
+  assert.match(backdropSource, /Platform\.OS === 'web'[\s\S]*?const webPointer = \{ onClick: disabled \? undefined : onPress \}[\s\S]*?return <View aria-hidden[^\n]*\{\.\.\.webPointer\}/, 'shared Web backdrops dismiss on click after pointer focus changes and respect disabled state')
+  assert.doesNotMatch(backdropSource, /onResponderRelease|tabIndex|accessibilityRole="button"/, 'backdrop dismissal does not add a keyboard stop or restore the early responder handler')
+  assert.match(backdropSource, /return <Pressable accessible=\{false\} accessibilityRole="none" importantForAccessibility="no-hide-descendants"/, 'shared native backdrops keep pointer dismissal outside the accessibility tree')
+  assert.equal((providerSettingsSource.match(/<AppBackdrop onPress=\{closeWithoutSubmit\}/g) ?? []).length, 2, 'provider add and import sheets use the shared accessible backdrop boundary')
   assert.doesNotMatch(providerSettingsSource, /<IsleOverlayPressable accessibilityLabel=\{t\('dialog\.close'\)\} accessibilityRole="button" onPress=\{(?:closeWithoutSubmit|onClose)\}/, 'provider sheets do not announce duplicate backdrop close buttons alongside their visible close controls')
   assert.match(providerSettingsSource, /function ProviderFormModal[\s\S]*?<View\s+accessibilityViewIsModal\s+style=\{\{ maxHeight: sheetMaxHeight[\s\S]*?function countLogicalTextLines/, 'provider add sheet isolates screen-reader focus inside the modal surface')
   assert.match(providerSettingsSource, /function ProviderImportModal[\s\S]*?<View\s+accessibilityViewIsModal\s+style=\{\{[\s\S]*?function clipboardReadFailureMessage/, 'provider import sheet isolates screen-reader focus inside the modal surface')
   const chatAiConfigurationSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatAiConfigurationSheet.tsx'), 'utf8')
-  assert.match(chatAiConfigurationSource, /<Pressable[\s\S]*?accessible=\{false\}[\s\S]*?accessibilityRole="none"[\s\S]*?onPress=\{closeCurrentView\}[\s\S]*?backgroundColor: colors\.backdrop/, 'AI configuration keeps its touch-dismiss backdrop out of the accessibility tree')
+  assert.match(chatAiConfigurationSource, /<AppBackdrop\s+onPress=\{closeCurrentView\}[\s\S]*?backgroundColor: colors\.backdrop/, 'AI configuration uses the shared accessible backdrop boundary')
   assert.doesNotMatch(chatAiConfigurationSource, /accessibilityLabel=\{t\('dialog\.closeLayer'\)\}/, 'AI configuration announces only its visible close control')
   assert.match(chatAiConfigurationSource, /<View testID="chat-ai-configuration-panel" accessibilityViewIsModal/, 'AI configuration isolates screen-reader focus inside the modal surface')
-  assert.match(providerSettingsSource, /<Pressable accessible=\{false\} accessibilityRole="none" onPress=\{\(\) => void requestSheetClose\(\)\}/, 'provider detail keeps its touch-dismiss backdrop out of the accessibility tree')
+  assert.match(providerSettingsSource, /<AppBackdrop onPress=\{\(\) => void requestSheetClose\(\)\}/, 'provider detail uses the shared accessible backdrop boundary')
   assert.match(providerSettingsSource, /<View accessibilityViewIsModal style=\{\{ flex: 1, justifyContent: 'flex-end' \}\}>/, 'provider detail isolates screen-reader focus inside the modal surface')
   const floatingComposerSource = fs.readFileSync(path.join(root, 'src/components/chat/FloatingComposer.tsx'), 'utf8')
-  assert.match(floatingComposerSource, /function ReasoningPickerPopover[\s\S]*?<Pressable accessible=\{false\} accessibilityRole="none" onPress=\{onClose\}/, 'reasoning selection announces only its visible close control')
-  assert.match(floatingComposerSource, /function ReasoningPickerPopover[\s\S]*?<View accessibilityViewIsModal/, 'reasoning selection isolates screen-reader focus inside the modal surface')
+  const reasoningBarSource = fs.readFileSync(path.join(root, 'src/components/chat/ComposerReasoningBar.tsx'), 'utf8')
+  assert.match(floatingComposerSource, /middleAccessory=\{showReasoningControl && reasoningAvailable \? <ComposerReasoningBar/, 'reasoning selection stays in the retained composer when the model provides choices')
+  assert.match(reasoningBarSource, /testID="chat-reasoning-bar" accessible focusable accessibilityRole="adjustable"[\s\S]*?accessibilityActions=\{\[\{ name: 'increment' \}, \{ name: 'decrement' \}, \{ name: 'activate' \}\]\}/, 'inline reasoning selection exposes native adjustment and activation actions')
+  assert.match(reasoningBarSource, /onKeyDown:[\s\S]*?event\.key === 'ArrowRight'[\s\S]*?event\.key === 'Home'[\s\S]*?event\.key === 'End'/, 'inline reasoning selection supports keyboard adjustment')
   const workspaceReviewSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatWorkspaceReviewSheet.tsx'), 'utf8')
-  assert.match(workspaceReviewSource, /<IsleOverlayPressable[\s\S]*?accessible=\{false\}[\s\S]*?accessibilityRole="none"[\s\S]*?onPress=\{onClose\}/, 'workspace review announces only its visible close control')
+  assert.match(workspaceReviewSource, /<AppBackdrop\s+onPress=\{onClose\}/, 'workspace review uses the shared accessible backdrop boundary')
   assert.match(workspaceReviewSource, /<MotiView[\s\S]*?accessibilityViewIsModal[\s\S]*?testID="chat-workspace-review-sheet"/, 'workspace review isolates screen-reader focus inside the modal surface')
   const messageActionSource = fs.readFileSync(path.join(root, 'src/components/chat/MessageBubble.tsx'), 'utf8')
-  assert.match(messageActionSource, /function MessageActionSheet[\s\S]*?<Pressable[\s\S]*?accessible=\{false\}[\s\S]*?accessibilityRole="none"[\s\S]*?onPress=\{onClose\}/, 'message actions announce only the sheet close control')
-  assert.match(messageActionSource, /testID="message-action-sheet"[\s\S]*?accessibilityRole="menu"[\s\S]*?accessibilityViewIsModal/, 'message actions isolate screen-reader focus inside the modal menu')
+  assert.match(messageActionSource, /function MessageActionSheet[\s\S]*?<AppBackdrop\s+onPress=\{onClose\}/, 'message actions use the shared accessible backdrop boundary')
+  assert.match(messageActionSource, /testID="message-action-sheet"\s*accessibilityRole=\{isWeb \? undefined : 'menu'\}\s*accessibilityLabel=\{isWeb \? undefined : actionsLabel\}\s*accessibilityViewIsModal=\{isWeb \? undefined : true\}/, 'native message actions expose a labelled modal menu while Web uses the enclosing dialog')
+  assert.match(messageActionSource, /<Modal[\s\S]*?accessibilityLabel=\{isWeb \? actionsLabel : undefined\}[\s\S]*?onShow=\{focusFirstAction\}/, 'Web message actions label the dialog and focus its first action when opened')
   const usageStatisticsSource = fs.readFileSync(path.join(root, 'src/components/settings/UsageStatisticsContent.tsx'), 'utf8')
-  assert.match(usageStatisticsSource, /function UsageSheet[\s\S]*?<Pressable accessible=\{false\} accessibilityRole="none" style=\{StyleSheet\.absoluteFill\} onPress=\{onClose\}/, 'usage sheets announce only their visible close control')
+  assert.match(usageStatisticsSource, /function UsageSheet[\s\S]*?<AppBackdrop style=\{StyleSheet\.absoluteFill\} onPress=\{onClose\}/, 'usage sheets use the shared accessible backdrop boundary')
   assert.match(usageStatisticsSource, /function UsageSheet[\s\S]*?<MotiView[\s\S]*?accessibilityViewIsModal/, 'usage sheets isolate screen-reader focus inside the modal surface')
   const isleKitSource = fs.readFileSync(path.join(root, 'src/components/ui/isle/IsleKit.tsx'), 'utf8')
   assert.match(isleKitSource, /Modal as IsleModal/, 'shared modal is the RN fork implementation')
@@ -278,12 +285,12 @@ function assertSourceIntegration() {
   const runtimeDiagnosticsDetailsSource = fs.readFileSync(path.join(root, 'src/components/settings/RuntimeDiagnosticsDetails.tsx'), 'utf8')
   assert.ok(
     settingsScreenSource.includes('<SettingsNavigationContent') &&
-      settingsNavigationSource.includes('<WorkspaceChoice') &&
       settingsNavigationSource.includes('useWorkspaceLayout()') &&
-      settingsNavigationSource.includes('SETTINGS_TASK_AREAS.map') &&
+      settingsNavigationSource.includes('settingGroups.map') &&
+      settingsNavigationSource.includes('SETTINGS_DESTINATIONS.filter') &&
       workspaceLayoutSource.includes('width / scale') &&
       workspaceLayoutSource.includes('fontScale'),
-    'settings home uses retained task navigation with font-aware layout and shared choices'
+    'settings home groups direct destinations, preserves legacy category routes, and uses shared layout'
   )
   assert.equal((settingsNavigationSource.match(/<IsleSearchField /g) ?? []).length, 1, 'settings home exposes one search entry for settings and capabilities')
   assert.match(settingsNavigationSource, /buildSettingsIndex\(key => t\(key\)\)[\s\S]*searchSettingsIndex\(index, settled\)/, 'settings search covers the complete localized registry regardless of category')
@@ -340,16 +347,16 @@ function assertSourceIntegration() {
   assert.match(preferenceSettingsSource, /SavedSettingsField[\s\S]*?settingKey="assistantDisplayName"/, 'preference identity uses an explicit saved field')
   assert.match(preferenceSettingsSource, /alwaysVisible=\{\['identity', 'interaction', 'generation'\]\}[\s\S]*id: 'workflow'/, 'daily preferences remain visible while advanced workflow boundaries use the shared task disclosure')
   const expectedWorkflowLabels = {
-    en: { singular: 'Workflow', plural: 'Workflows' },
-    ja: { singular: 'ワークフロー', plural: 'ワークフロー' },
-    'zh-CN': { singular: '工作流', plural: '工作流' },
+    en: { preference: 'Automatic actions', skills: 'Workflows' },
+    ja: { preference: '自動実行', skills: 'ワークフロー' },
+    'zh-CN': { preference: '自动执行', skills: '工作流' },
   }
   for (const locale of ['en', 'ja', 'zh-CN']) {
     const localeSource = fs.readFileSync(path.join(root, `src/i18n/resources/${locale}.json`), 'utf8')
     const localeData = JSON.parse(localeSource)
     assert.doesNotMatch(localeSource, /"assistantDisplayNamePlaceholder"\s*:\s*"(?:Coca|IsleMind)"/, `${locale} keeps the optional assistant name visibly unset by default`)
-    assert.equal(localeData.preferences.agentWorkflow, expectedWorkflowLabels[locale].singular, `${locale} uses Workflow-neutral singular settings copy`)
-    assert.equal(localeData.skills.agentWorkflows, expectedWorkflowLabels[locale].plural, `${locale} uses Workflow-neutral plural settings copy`)
+    assert.equal(localeData.preferences.agentWorkflow, expectedWorkflowLabels[locale].preference, `${locale} uses concise automatic-action settings copy`)
+    assert.equal(localeData.skills.agentWorkflows, expectedWorkflowLabels[locale].skills, `${locale} uses Workflow-neutral skills copy`)
   }
 
   const workflowPresentationSource = fs.readFileSync(path.join(root, 'src/components/chat/workflowPresentation.ts'), 'utf8')
@@ -383,13 +390,15 @@ function assertSourceIntegration() {
   const chatEmptyStateSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatEmptyState.tsx'), 'utf8')
   const streamingIntentSheetSource = fs.readFileSync(path.join(root, 'src/components/chat/StreamingIntentSheet.tsx'), 'utf8')
   assert.ok(chatWorkspaceSource.includes('resolveChatMultimodalPolicy') && chatWorkspaceSource.includes('runtimeMultimodalPolicy'), 'chat workspace gates media entry points by product mode and current provider/model')
-  assert.ok(chatWorkspaceSource.includes('resolveChatAssistantDisplayName') && chatWorkspaceSource.includes('const chatComposerPlaceholder = \'\''), 'Chat identity remains available while the composer stays visually empty')
+  assert.ok(chatWorkspaceSource.includes('resolveChatAssistantDisplayName') && chatWorkspaceSource.includes('t(CHAT_PRESENTATION_CATALOG.composerPlaceholderKey)'), 'Chat keeps the assistant identity and uses a localized composer cue')
   assert.ok(chatWorkspaceSource.includes('getMessageActivityLabel(streamingMessage, t, assistantDisplayName)'), 'Chat accessibility and system activity projection use the same resolved assistant identity')
-  assert.match(chatWorkspaceSource, /const applyQuickStartDraft = useCallback\([\s\S]*?\}, \[markChromeActive\]\)/, 'Chat keeps the high-fanout Composer draft callback stable across workspace state changes')
-  assert.match(chatActiveMessageVirtualListSource, /actionSheetActive=\{activeActionMessageId === message\.id\}/, 'message actions project global menu state into a per-row boolean')
+  const chatDraftSessionSource = fs.readFileSync(path.join(root, 'src/components/chat/useChatWorkspaceDraftSession.ts'), 'utf8')
+  assert.match(chatWorkspaceSource, /const applyQuickStartDraft = useCallback\([\s\S]*?\}, \[markChromeActive, retainQuickStartDraft\]\)/, 'Chat keeps the Composer draft callback bound to stable retained-session actions')
+  assert.match(chatDraftSessionSource, /const actions = useMemo\([\s\S]*?\}\), \[conversationId, epoch\]\)/, 'retained draft actions stay stable until their conversation ownership changes')
+  assert.match(chatActiveMessageVirtualListSource, /activeActionMessageId=\{activeActionMessageId === message\.id \|\|[\s\S]*?groupsBySelectedId\.get\(message\.id\)\?\.messages\.some\([\s\S]*?\? activeActionMessageId : null\}/, 'message actions project menu state only to its answer row and retained versions')
   assert.doesNotMatch(chatActiveMessageVirtualListSource, /<ChatActiveMessageItem[\s\S]*?activeActionMessageId=\{activeActionMessageId\}/, 'message cells never receive the global action message id')
   assert.match(chatActiveMessageItemSource, /export const ChatActiveMessageItem = memo\(function ChatActiveMessageItem/, 'message cells skip parent-driven renders when their row inputs are unchanged')
-  assert.match(chatActiveMessageItemSource, /activeActionMessageId=\{actionSheetActive \? message\.id : null\}/, 'message cells preserve the controlled MessageBubble action contract')
+  assert.match(chatActiveMessageItemSource, /activeActionMessageId=\{activeActionMessageId === message\.id \? message\.id : null\}/, 'message cells preserve the controlled MessageBubble action contract for the currently displayed version')
   assert.match(chatActiveMessageItemSource, /retryConversationMessage\([\s\S]*?catch\(\(\) => \{[\s\S]*?chat\.retryFailed[\s\S]*?chat\.retryFailedMessage/, 'message retry failures remain visible and localized')
   assert.match(chatActiveMessageItemSource, /dialog\.confirm\([\s\S]*?regenerateLastConversationAssistant\([\s\S]*?catch\(\(\) => \{[\s\S]*?chat\.regenerateFailed[\s\S]*?chat\.regenerateFailedMessage/, 'message regeneration requires confirmation and keeps failures visible and localized')
   for (const actionName of ['safeStopMessage', 'repairAgentEvidenceFromMessage', 'confirmActionFromMessage']) {
@@ -400,17 +409,17 @@ function assertSourceIntegration() {
   assert.doesNotMatch(chatWorkspaceLifecycleSource, /recoverStaleConversationMessages\([^)]*\)\.catch\(\(\) => \{\}\)/, 'conversation recovery never silently swallows activation or foreground failures')
   const providerHealthStateSource = fs.readFileSync(path.join(root, 'src/components/chat/chatWorkspaceProviderHealthState.ts'), 'utf8')
   assert.match(providerHealthStateSource, /setProviderHealth\(null\)[\s\S]*resolveConversationHealth\([\s\S]*\.catch\(\(\) => \{[\s\S]*code: 'unknown'/, 'provider health clears stale conversation state and visibly projects resolution failures')
-  assert.match(chatSetupWorkspaceSource, /const setupContentTopPadding = setupLayout\.compactLandscape[\s\S]*?setupHeaderBottom \+ setupLayout\.contentHeaderGap[\s\S]*?: Math\.max\(setupHeaderBottom, compactViewport \? 68 : 80\)/, 'setup empty state derives short-landscape clearance from the shared mobile layout policy')
-  assert.match(chatSetupWorkspaceSource, /<ScrollView[\s\S]*?style=\{\{ flex: 1, marginBottom: composerBottomInset \+ keyboardLift \}\}[\s\S]*?keyboardShouldPersistTaps="handled"[\s\S]*?contentContainerStyle=\{\{[\s\S]*?flexGrow: 1,[\s\S]*?alignItems: 'center',[\s\S]*?justifyContent: 'flex-start',[\s\S]*?paddingTop: setupContentTopPadding,[\s\S]*?paddingBottom: 24,/, 'setup content owns a real viewport above Composer and keyboard, starts below the header, and keeps only reading padding')
+  assert.match(chatSetupWorkspaceSource, /const setupContentTopPadding = setupLayout\.compactLandscape[\s\S]*?setupHeaderBottom \+ setupLayout\.contentHeaderGap[\s\S]*?: Math\.max\(setupHeaderBottom \+ 12, compactViewport \? 68 : 80\)/, 'setup empty state derives chrome clearance from the measured header and shared mobile layout policy')
+  assert.match(chatSetupWorkspaceSource, /testID="chat-entry-scroll"[\s\S]*?aria-hidden=\{hideSetupContent\}[\s\S]*?marginBottom: composerBottomInset \+ keyboardLift[\s\S]*?Platform\.OS === 'web' && hideSetupContent \? \{ display: 'none' \}[\s\S]*?pointerEvents=\{hideSetupContent \? 'none' : 'auto'\}[\s\S]*?paddingTop: setupContentTopPadding/, 'setup content clears measured chrome and is not interactive when hidden in compact editing')
   assert.ok(chatActiveComposerDockSource.includes('<StreamingIntentSheet') && chatActiveComposerDockSource.includes('keyboardLift={keyboardLift}'), 'the active composer forwards the current keyboard lift to the streaming-intent sheet')
-  assert.match(streamingIntentSheetSource, /const bottomOffset = Math\.max\(0, keyboardLift\) \+ Math\.max\(insets\.bottom, 10\) \+ 106/, 'the streaming-intent sheet remains above the keyboard and bottom safe area')
-  assert.match(streamingIntentSheetSource, /function IntentAction\([\s\S]*accessibilityRole="button"[\s\S]*accessibilityHint=\{description\}[\s\S]*numberOfLines=\{2\}/, 'streaming-intent actions expose button semantics, descriptive hints, and bounded two-line copy')
+  assert.match(streamingIntentSheetSource, /paddingBottom: Math\.max\(insets\.bottom, 10\) \+ Math\.max\(0, keyboardLift\)[\s\S]*?maxHeight: Math\.max\(120, height - Math\.max\(insets\.top, 12\) - Math\.max\(insets\.bottom, 10\) - Math\.max\(0, keyboardLift\)\)/, 'the streaming-intent sheet stays inside the safe viewport above the keyboard')
+  assert.match(streamingIntentSheetSource, /function IntentAction\([\s\S]*accessibilityRole="button"[\s\S]*accessibilityHint=\{description\}[\s\S]*minHeight: 72,[\s\S]*<Text style=[\s\S]*?\{description\}/, 'streaming-intent actions expose touch-sized buttons and readable descriptions')
   assert.ok(chatActiveMessageVirtualListSource.includes('paddingTop: conversation.messages.length ? 0 : emptyConversationTopPadding'), 'the active message list owns the empty-state top inset')
   assert.match(chatActiveMessageVirtualListSource, /const emptyConversationMinHeight = Math\.max\(\s*0,\s*viewportHeight - emptyConversationTopPadding - messageListBottomPadding,\s*\)/, 'the active empty state derives a stable minimum height from the available message region')
   assert.ok(chatActiveMessageVirtualListSource.includes('minHeight={emptyConversationMinHeight}') && !chatActiveMessageVirtualListSource.includes('topPadding={emptyConversationTopPadding}'), 'the active message list passes available height without duplicating its top inset')
   assert.ok(chatActiveMessageEmptyStateSource.includes('minHeight={Math.max(0, minHeight)}') && !chatActiveMessageEmptyStateSource.includes('topPadding'), 'the active empty-state adapter clamps available height without restoring top padding')
   const emptyConversationStateSource = chatEmptyStateSource.match(/export function ChatConversationEmptyState\([\s\S]*$/)?.[0] ?? ''
-  assert.match(emptyConversationStateSource, /width: '100%',\s*minHeight: resolveChatConversationEmptyStateMinHeight\(minHeight\),\s*paddingHorizontal: 20,\s*alignItems: colors\.ui\.experience\.layout === 'editorial' \? 'stretch' : 'center',\s*justifyContent: 'center',/, 'active empty-state content uses the editorial width while default themes stay centered in the clamped region')
+  assert.match(emptyConversationStateSource, /const availableHeight = resolveChatConversationEmptyStateMinHeight\(minHeight\)[\s\S]*?width: '100%',\s*minHeight: availableHeight,\s*paddingHorizontal: 20,\s*alignItems: colors\.ui\.experience\.layout === 'editorial' \? 'stretch' : 'center',\s*justifyContent: 'center',/, 'active empty-state content uses the editorial width while default themes stay centered in the clamped region')
   assert.doesNotMatch(emptyConversationStateSource, /paddingTop:\s*topPadding|\bheight:\s*minHeight/, 'active empty-state content keeps list-owned insets and can grow on short keyboard viewports')
   assert.ok(chatEmptyStateSource.includes('projection.mediaReady') && chatEmptyStateSource.includes('projection.generationReady') && chatEmptyStateSource.includes('projection.generationTotal'), 'Chat readiness rendering consumes the executable media and generation projection')
   assert.ok(chatEmptyStateSource.includes('getChatMediaGenerationGateMetadata') && chatEmptyStateSource.includes('projection.generationGateIds'), 'Chat readiness details retain named future generation gates')
@@ -427,7 +436,7 @@ function assertSourceIntegration() {
 
   const composerSource = fs.readFileSync(path.join(root, 'src/components/chat/Composer.tsx'), 'utf8')
   assert.ok(composerSource.includes('multimodalPolicy?.unavailableCount') && composerSource.includes('hasBlockedAttachment'), 'composer exposes capability-aware media controls and blocks unsupported draft attachments')
-  assert.match(composerSource, /const attachment = await picker\(\)[\s\S]*?if \(attachment\) \{[\s\S]*?markDraftChanged\(\)[\s\S]*?setAttachments\(\(items\) => \[\.\.\.items, attachment\]\)[\s\S]*?\}[\s\S]*?catch \{[\s\S]*?dialog\.toast\(\{[\s\S]*?chat\.attachmentPickerFailed[\s\S]*?chat\.attachmentPickerFailedMessage/, 'composer keeps intentional picker cancellation quiet while surfacing real picker failures')
+  assert.match(composerSource, /const isCurrent = captureDraftOwner\(\)[\s\S]*?const attachment = await picker\(\)[\s\S]*?const restoring = pendingDeferredRestore\(\)[\s\S]*?if \(restoring\) await restoring[\s\S]*?if \(attachment && isCurrent\(\)\) \{\s*markDraftAttachmentsChanged\(isTemporaryDraftAttachment\(attachment\)\)[\s\S]*?setAttachments\(\(items\) => \[\.\.\.items, attachment\]\)[\s\S]*?\}[\s\S]*?catch \{\s*if \(!isCurrent\(\)\) return[\s\S]*?dialog\.toast\(\{[\s\S]*?chat\.attachmentPickerFailed[\s\S]*?chat\.attachmentPickerFailedMessage/, 'composer keeps cancellation and stale picker results quiet, waits for restoration, and surfaces current picker failures')
   assert.ok(!composerSource.includes('getChatMediaGenerationGateMetadata') && !composerSource.includes('generationGateSummary'), 'composer omits the removed visible future-generation gate paragraph')
   assert.ok(!composerSource.includes('generationReadinessSummary') && !composerSource.includes('multimodalCapabilityNoticeWithGenerationGate'), 'composer leaves readiness ratios in the action-triggered boundary explanation')
   for (const forbiddenAction of ['onGenerateImage', 'onGenerateVideo', 'generateImage', 'generateVideo']) {
@@ -491,10 +500,12 @@ function assertSourceIntegration() {
   assert.match(dialogSource, /const dialogMaxHeight = Math\.max\(240, height - modalPaddingTop - modalPaddingBottom\)[\s\S]*paddingTop: modalPaddingTop,[\s\S]*paddingBottom: modalPaddingBottom,[\s\S]*maxHeight: dialogMaxHeight/, 'shared dialogs stay inside the current viewport and both safe-area edges')
   assert.ok(dialogSource.includes("behavior={Platform.OS === 'ios' ? 'padding' : 'height'}"), 'shared dialogs avoid the keyboard on iOS and Android')
   assert.ok(dialogSource.includes('accessibilityViewIsModal'), 'shared dialogs expose modal accessibility containment')
-  assert.match(dialogSource, /<Pressable[\s\S]*?accessible=\{false\}[\s\S]*?accessibilityRole="none"[\s\S]*?onPress=\{\(\) => closeDialog\(false\)\}[\s\S]*?backgroundColor: colors\.backdrop/, 'the touch-dismiss backdrop stays out of the accessibility tree because every dialog exposes explicit close and action controls')
-  assert.doesNotMatch(dialogSource, /<Pressable[\s\S]*?accessibilityLabel=\{t\('dialog\.closeLayer'\)\}[\s\S]*?closeDialog\(false\)/, 'shared dialogs do not announce an unreachable duplicate backdrop close button')
-  assert.equal((dialogSource.match(/<DialogScrollableContent/g) ?? []).length, 4, 'the four app-owned dialogs retain scrollable bodies')
-  assert.match(dialogSource, /<NativeModal[\s\S]*?contentInsets=[\s\S]*?footer=/, 'the fork-owned fifth dialog uses the library scroll body and fixed actions')
+  assert.match(dialogSource, /const closeRenderedDialog = \(value: boolean\) => \{\s*if \(dialog\) closeDialog\(dialog\.id, value\)/, 'rendered dialog callbacks retain the identity of the dialog they close')
+  assert.match(dialogSource, /const closeDialog = useCallback\(\(id: number, value: boolean\) => \{\s*const active = dialogQueueRef\.current\[0\]\s*if \(active\?\.id !== id\) return/, 'a stale dialog callback cannot close the next queued dialog')
+  assert.match(dialogSource, /<AppBackdrop\s+onPress=\{\(\) => closeRenderedDialog\(false\)\}[\s\S]*?backgroundColor: colors\.backdrop/, 'shared dialogs use the accessible backdrop boundary alongside explicit close and action controls')
+  assert.doesNotMatch(dialogSource, /<Pressable[\s\S]*?accessibilityLabel=\{t\('dialog\.closeLayer'\)\}[\s\S]*?closeRenderedDialog\(false\)/, 'shared dialogs do not announce an unreachable duplicate backdrop close button')
+  assert.equal((dialogSource.match(/<DialogScrollableContent/g) ?? []).length, 5, 'the four app-owned theme dialogs and Web Animal Island dialog retain scrollable bodies')
+  assert.match(dialogSource, /islandDialog && Platform\.OS !== 'web' \? \([\s\S]*?<NativeModal[\s\S]*?contentInsets=[\s\S]*?footer=/, 'the native Animal Island dialog uses the library scroll body and fixed actions')
   assert.match(dialogSource, /function DialogScrollableContent[\s\S]*keyboardDismissMode="on-drag"[\s\S]*keyboardShouldPersistTaps="handled"[\s\S]*style=\{\{ flexShrink: 1 \}\}/, 'dialog content scrolls without blocking embedded form controls')
   assert.match(dialogSource, /resolveAppFeedbackTimeout\(durationMs, AccessibilityInfo\)[\s\S]*setTimeout\(\(\) => dismissToast\(activeToast\.id\), recommendedDurationMs\)/, 'toast dismissal resolves the system accessibility timeout before scheduling dismissal')
   assert.doesNotMatch(dialogSource, /AccessibilityInfo\.getRecommendedTimeoutMillis\(/, 'the Dialog provider does not directly call an optional platform accessibility method')
@@ -552,14 +563,17 @@ function assertSourceIntegration() {
   assert.ok(contextPanelSource.includes("searchCredentialsConfiguredCount > 0"), 'context settings treats configured search credentials as a meaningful summary trigger')
   const searchConfigSaveSource = contextPanelSource.match(/async function saveTavilyKey\(\) \{[\s\S]*?\n  \}/)?.[0] ?? ''
   assert.ok(searchConfigSaveSource.includes('googleSearchCxDraft.trim()') && searchConfigSaveSource.includes('customSearchEndpointDraft.trim()'), 'search configuration trims local non-secret drafts at explicit save time')
-  assert.ok(searchConfigSaveSource.includes("updateSettings(settingsUpdates)"), 'search configuration commits non-secret drafts through one explicit Settings update')
+  assert.match(searchConfigSaveSource, /updateSettings\(\{ googleSearchCx: nextGoogleSearchCx, customSearchEndpoint: nextCustomSearchEndpoint \}\)[\s\S]*?await flushPersistedSettings\(\)/, 'search configuration explicitly saves reviewed non-secret drafts and waits for persistence')
+  assert.equal((searchConfigSaveSource.match(/\bupdateSettings\(/g) ?? []).length, 1, 'search configuration commits non-secret drafts through one explicit Settings update')
   assert.doesNotMatch(contextPanelSource, /onChangeText: \(customSearchEndpoint\) => updateSettings/, 'custom search endpoint input does not persist the complete Settings snapshot per keypress')
   assert.doesNotMatch(contextPanelSource, /case 'googleSearchCx':[\s\S]{0,160}updateSettings/, 'Google CX input does not persist the complete Settings snapshot per keypress')
   assert.match(contextPanelSource, /useEffect\(\(\) => \{ if \(!keysDirty\) \{[\s\S]*?setCustomSearchEndpointDraft\(settings\.customSearchEndpoint \?\? ''\)[\s\S]*?\}, \[settings\.customSearchEndpoint\]\)/, 'custom search endpoint follows imported settings only when no local draft would be overwritten')
   assert.match(contextPanelSource, /<SavedSettingsField[\s\S]*?settingKey="localModelDownloadMirrorBaseUrl"[\s\S]*?normalize=\{value => value\.trim\(\)\}[\s\S]*?onCommit=\{value => updateSettings\(\{ localModelDownloadMirrorBaseUrl: value \}\)\}/, 'local-model mirror normalizes a field-session draft and persists only on explicit save')
   assert.doesNotMatch(contextPanelSource, /on(?:Blur|SubmitEditing): commitLocalModelMirror/, 'leaving or submitting the mirror input does not silently save the draft')
   assert.doesNotMatch(contextPanelSource, /onChangeText: \(localModelDownloadMirrorBaseUrl\) => updateSettings/, 'local-model mirror input does not persist the complete Settings snapshot per keypress')
-  assert.match(contextPanelSource, /function ContextList\([\s\S]*?minHeight: 44,[\s\S]*?style=\{\{ width: 44, height: 44,/, 'context knowledge and memory clear controls reserve explicit 44dp rows and hit targets')
+  const contextAssetSource = fs.readFileSync(path.join(root, 'src/components/settings/ContextAssetCard.tsx'), 'utf8')
+  assert.match(contextPanelSource, /ContextAssetList as ContextList/, 'knowledge and memory collections use the shared record-owned asset list')
+  assert.match(contextAssetSource, /function ContextAssetList\([\s\S]*?accessibilityLabel=\{clearLabel\}[\s\S]*?onPress=\{\(\) => void removal\.confirm\(\)\} style=\{\{ minHeight: 44,/, 'knowledge and memory clear controls retain their record identity and 44dp touch height')
 
   const resetSource = fs.readFileSync(path.join(root, 'src/bootstrap/portableDataReset.ts'), 'utf8')
   assert.ok(resetSource.includes('portableDataResetRuntime'), 'bootstrap exposes the target-owned full local data cleanup seam')

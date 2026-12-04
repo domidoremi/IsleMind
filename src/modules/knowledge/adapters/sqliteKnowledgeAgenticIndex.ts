@@ -8,8 +8,10 @@ import {
 } from '@/platform/storage'
 import * as v from 'valibot'
 import type {
+  KnowledgeChunkHitReference,
   KnowledgeChunkRecord,
   KnowledgeDocumentRepository,
+  KnowledgeFtsSearchPort,
   KnowledgeRepositoryOperationOptions,
 } from '../contracts'
 import {
@@ -58,6 +60,7 @@ const graphRelationRowSchema = v.object({
 
 const graphChunkRowSchema = v.object({
   id: v.string(),
+  retrievalRevision: v.string(),
   documentId: v.string(),
   title: v.string(),
   content: v.string(),
@@ -116,6 +119,8 @@ export interface KnowledgeAgenticSearchHit {
   sourceReason: string
 }
 
+type AgenticCandidate = KnowledgeAgenticSearchHit & { hitReference?: KnowledgeChunkHitReference }
+
 export interface KnowledgeAgenticSynchronizationResult {
   documentCount: number
   chunkCount: number
@@ -147,7 +152,7 @@ export interface KnowledgeAgenticIndex {
 }
 
 export interface SqliteKnowledgeAgenticIndexDependencies {
-  repository: KnowledgeDocumentRepository
+  repository: KnowledgeDocumentRepository & Pick<KnowledgeFtsSearchPort, 'markFtsHits'>
   clock?: Clock
 }
 
@@ -317,7 +322,7 @@ export function createSqliteKnowledgeAgenticIndex(
     const techniques = normalizeTechniques(input.techniques)
     if (!query || !techniques.length) return []
     const value = await database(input.signal)
-    const batches: KnowledgeAgenticSearchHit[][] = []
+    const batches: AgenticCandidate[][] = []
     for (const technique of techniques) {
       throwIfAborted(input.signal)
       batches.push(technique === 'raptor'
@@ -325,8 +330,13 @@ export function createSqliteKnowledgeAgenticIndex(
         : await searchGraph(value, query, limit, input.signal))
     }
     const results = rerankKnowledgeSources(query, mergeAgenticKnowledgeCandidates(batches), limit)
-    await touchHits(value, results, normalizeTimestamp(clock.now(), 'hit timestamp'), input.signal)
-    return results
+    // RAPTOR summaries do not identify a source chunk version; only GraphRAG
+    // evidence that read the original chunk can update its hit time.
+    await dependencies.repository.markFtsHits(
+      results.flatMap(({ hitReference }) => hitReference ? [hitReference] : []),
+      { signal: input.signal },
+    )
+    return results.map(({ hitReference: _reference, ...result }) => result)
   }
 
   async function listJobs(
@@ -609,7 +619,7 @@ async function searchGraph(
   query: string,
   limit: number,
   signal?: AbortSignal,
-): Promise<KnowledgeAgenticSearchHit[]> {
+): Promise<AgenticCandidate[]> {
   const entityRows = await getAll(
     database,
     `SELECT documentId, name, score, chunkIdsJson
@@ -670,7 +680,7 @@ async function searchGraph(
   const placeholders = chunkIds.map(() => '?').join(',')
   const chunkRows = await getAll(
     database,
-    `SELECT chunk.id, chunk.documentId, chunk.title, chunk.content, chunk.ordinal, chunk.chunkIndex,
+    `SELECT chunk.id, chunk.retrievalRevision, chunk.documentId, chunk.title, chunk.content, chunk.ordinal, chunk.chunkIndex,
             chunk.semanticBoundary, chunk.headingPathJson, chunk.qualityScore, chunk.createdAt,
             document.sourceUri, document.rawPath
      FROM knowledge_chunks AS chunk
@@ -740,7 +750,7 @@ function normalizeGraphRelationRow(row: Record<string, unknown>) {
 function normalizeGraphChunkRow(
   row: Record<string, unknown>,
   matches: ReadonlyMap<string, GraphMatch>,
-): KnowledgeAgenticSearchHit {
+): AgenticCandidate {
   const result = v.safeParse(graphChunkRowSchema, row)
   if (!result.success) throw new KnowledgeAgenticIndexDataError()
   const value = result.output
@@ -754,6 +764,7 @@ function normalizeGraphChunkRow(
   return {
     id,
     chunkId: id,
+    hitReference: { id, retrievalRevision: value.retrievalRevision },
     documentId,
     type: 'knowledge',
     title: value.title,
@@ -771,18 +782,6 @@ function normalizeGraphChunkRow(
     retrievalStage: 'graphrag',
     sourceReason: `graphrag:${[...match.entities.slice(0, 3), ...match.relations.slice(0, 2)].join(',')}`,
   }
-}
-
-async function touchHits(
-  database: SqliteExecutor,
-  sources: readonly KnowledgeAgenticSearchHit[],
-  now: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  const ids = [...new Set(sources.map((source) => source.chunkId).filter((id): id is string => Boolean(id)))]
-  if (!ids.length) return
-  const placeholders = ids.map(() => '?').join(',')
-  await run(database, `UPDATE knowledge_chunks SET lastHitAt = ? WHERE id IN (${placeholders})`, [now, ...ids], signal)
 }
 
 async function writeJob(

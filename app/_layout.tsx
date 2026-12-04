@@ -2,7 +2,6 @@ import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
 import '../src/devLogFilters'
 import '../src/theme/webGlobalStyles'
 import 'react-native-gesture-handler'
-import { useFonts } from 'expo-font'
 import * as Clipboard from 'expo-clipboard'
 import * as Network from 'expo-network'
 import type { ErrorBoundaryProps, NativeStackNavigationOptions } from 'expo-router'
@@ -18,8 +17,11 @@ import { useNavigationTrigger } from '@/components/navigation/AnimatedNavigation
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { AppStatusSurface } from '@/components/ui/AppStatusSurface'
 import { useBootstrap } from '@/hooks/useBootstrap'
+import { useModelsDevSync } from '@/hooks/useModelsDevSync'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { useAppFontsReady } from '@/theme/useAppFontsReady'
+import { AppNavigationProvider } from '@/presentation/app-shell/AppNavigationProvider'
 import { resolveStackTransitionOptions } from '@/presentation/app-shell/stackTransitionOptions'
 import { IsleScreen } from '@/components/ui/isle'
 import { IsleButton } from '@/components/ui/isle'
@@ -27,7 +29,6 @@ import { IslePanel } from '@/components/ui/isle'
 import { IsleDialogProvider } from '@/components/ui/isle'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
 import { initI18n } from '@/i18n'
-import { GlobalGenerationStatusLayer } from '@/components/ui/GlobalGenerationStatusLayer'
 import { GlobalApkUpdatePrompt } from '@/components/updates/GlobalApkUpdatePrompt'
 import { useAppUpdateActivityBridge } from '@/components/updates/useAppUpdateActivityBridge'
 import { GlobalSystemStatusNotificationLayer } from '@/components/ui/GlobalSystemStatusNotificationLayer'
@@ -48,12 +49,9 @@ const SETTINGS_PROVIDER_SCREEN_OPTIONS: NativeStackNavigationOptions = {
 
 export default function RootLayout() {
   const boot = useBootstrap()
-  const [fontsLoaded, fontError] = useFonts({
-    NotoSansSC: require('../assets/fonts/NotoSansSC.ttf'),
-    NotoSerifSC: require('../assets/fonts/NotoSerifSC.ttf'),
-    LXGWWenKai: require('../assets/fonts/LXGWWenKai.ttf'),
-  })
-  const appReady = boot.ready && (fontsLoaded || Boolean(fontError))
+  useModelsDevSync(boot.ready)
+  const fontsReady = useAppFontsReady()
+  const appReady = boot.ready && fontsReady
   const updateActivityTouchHandlers = useAppUpdateActivityBridge({ ready: appReady, execution: assistantExecutionHost })
   useEffect(() => {
     if (!boot.ready || Platform.OS !== 'android') return
@@ -87,7 +85,7 @@ export default function RootLayout() {
       <IsleThemeProvider>
       <IsleDialogProvider updateNotice={boot.ready ? qaUpdateMessage : null}>
         {appReady ? (
-          <Stack
+          <AppNavigationProvider><Stack
             initialRouteName="index"
             screenOptions={{
               headerShown: false,
@@ -98,16 +96,16 @@ export default function RootLayout() {
             <Stack.Screen name="settings/context" options={stackTransitionOptions} />
             <Stack.Screen name="settings/memory" options={stackTransitionOptions} />
             <Stack.Screen name="settings/knowledge" options={stackTransitionOptions} />
+            <Stack.Screen name="settings/knowledge/[documentId]" options={stackTransitionOptions} />
             <Stack.Screen name="settings/preferences" options={stackTransitionOptions} />
             <Stack.Screen name="settings/skills" options={stackTransitionOptions} />
             <Stack.Screen name="settings/mcp" options={stackTransitionOptions} />
             <Stack.Screen name="settings/providers" options={{ ...stackTransitionOptions, ...SETTINGS_PROVIDER_SCREEN_OPTIONS }} />
-          </Stack>
+          </Stack></AppNavigationProvider>
         ) : (
           <BootFallback status={boot.status} failure={boot.failure} onRetry={boot.retry} />
         )}
         {boot.ready ? <GlobalSystemStatusNotificationLayer /> : null}
-        {boot.ready ? <GlobalGenerationStatusLayer /> : null}
         {appReady ? <GlobalApkUpdatePrompt update={boot.availableApkUpdate} /> : null}
         {boot.ready ? <AndroidNetworkRecoverySurface recovery={networkRecovery} /> : null}
       </IsleDialogProvider>
@@ -267,6 +265,7 @@ function BootFallback({
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }}>
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 }}>
           <AppStatusSurface
+            testID="app-startup-blocked"
             title={t('app.pageUnavailable')}
             tone="danger"
             icon="warning"
@@ -274,7 +273,7 @@ function BootFallback({
             accessibilityLiveRegion="assertive"
             message={failure.message}
             detail={t('app.pageUnavailableReference', { reference: failure.reference })}
-            actionLabel={t('common.retry')}
+            actionLabel={t(failure.reference === 'BOOT-PORTABLE-RECOVERY' ? 'bootstrap.retryPortableRecovery' : 'common.retry')}
             onAction={onRetry}
             selectableMessage
             style={{ width: '100%', maxWidth: 520 }}
@@ -288,7 +287,7 @@ function BootFallback({
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }}>
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 }}>
         <AppLoadingIndicator color={colors.primary} />
-        <Text accessibilityRole="text" style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 18, fontWeight: '800', marginTop: 12, textAlign: 'center' }}>
+        <Text accessibilityRole="text" style={[colors.design?.semantic.typography.label, { color: colors.textSecondary, marginTop: 12, textAlign: 'center' }]}>
           {t('app.starting')}
         </Text>
       </View>
@@ -552,16 +551,16 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
             <View style={{ width: 48, height: 48, borderRadius: colors.ui.radius.controlLarge, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.tone.danger.background }}>
               <AppIcon name="warning" color={colors.error} size={22} strokeWidth={appIconStroke.strong} />
             </View>
-            <Text style={{ color: colors.text, fontSize: 20, lineHeight: 26, fontWeight: '800', marginTop: 14 }}>
+            <Text style={[colors.design?.semantic.typography.title, { color: colors.text, marginTop: 14 }]}>
               {t('app.pageUnavailable')}
             </Text>
-            <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 8 }}>
+            <Text style={[colors.design?.semantic.typography.body, { color: colors.textSecondary, marginTop: 8 }]}>
               {t('app.pageUnavailableMessage')}
             </Text>
-            <Text style={{ color: colors.textTertiary, fontSize: 11, lineHeight: 16, marginTop: 10 }}>
+            <Text style={[colors.design?.semantic.typography.caption, { color: colors.textTertiary, marginTop: 10 }]}>
               {t('app.pageUnavailableReference', { reference: reference.current })}
             </Text>
-            <Text selectable numberOfLines={6} style={{ color: colors.textTertiary, fontSize: 11, lineHeight: 16, marginTop: 6 }}>
+            <Text selectable numberOfLines={6} style={[colors.design?.semantic.typography.caption, { color: colors.textTertiary, marginTop: 6 }]}>
               {t('app.pageUnavailableDetails', { details: errorDetails })}
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 16 }}>

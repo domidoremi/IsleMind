@@ -10,6 +10,7 @@ export function resolveGlobalGenerationStatus(
   conversations: ReadonlyArray<{ id: string; title?: string; messages: ReadonlyArray<{ id: string; role: string; status?: string; responseLifecycle?: { stage?: string } }> }>,
   activeStreams: ReadonlyMap<string, boolean>,
 ): GlobalGenerationStatus | null {
+  if (activeStreams.size === 0) return null
   for (const conversation of conversations) {
     const message = conversation.messages.find((item) =>
       isMessageResponseActive(item) &&

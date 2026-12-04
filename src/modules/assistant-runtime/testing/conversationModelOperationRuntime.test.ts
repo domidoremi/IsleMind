@@ -1,13 +1,38 @@
 import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, type ChatRequest } from '@/core'
 import { createAgentDefinition, freezeAgentDefinition } from '../agentDefinition'
+import { createAssistantConversationDetachedWorkRegistry } from '../application/assistantConversationDetachedWorkRegistry'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, type ModelOperationDescriptor } from '@/modules/integrations'
 import { createConversationModelOperationSession, type ConversationModelOperationRuntimeInput, type ConversationModelOperationSessionDependencies } from '@/bootstrap/conversationModelOperationRuntime'
 import { resolveAgentModelBinding } from '@/bootstrap/agentModelBinding'
 import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
+import { createProviderGateway } from '@/modules/providers'
+import { MODEL_OPERATION_CONFIRMATION_TTL_MS } from '../contracts'
 import { createAssistantRuntime } from '../runtime'
 import { createInMemoryRunStore } from './inMemoryRunStore'
 import { DELEGATE_OPERATION } from '../agentCollaboration'
+
+test.each([
+  ['cancelConversation', 'original'],
+  ['cancelConversation', 'different'],
+  ['cancelAll', 'original'],
+  ['cancelAll', 'different'],
+] as const)('%s leaves new work (%s ID) cancellable after the old lease releases', (cancel, workId) => {
+  const registry = createAssistantConversationDetachedWorkRegistry()
+  const conversationId = 'conversation'
+  const oldLease = registry.acquire({ conversationId, workId: 'original' })
+
+  if (cancel === 'cancelConversation') registry.cancelConversation(conversationId)
+  else registry.cancelAll()
+  expect(oldLease.signal.aborted).toBe(true)
+
+  const newLease = registry.acquire({ conversationId, workId })
+  oldLease.release()
+  expect(newLease.signal.aborted).toBe(false)
+
+  registry.cancelConversation(conversationId)
+  expect(newLease.signal.aborted).toBe(true)
+})
 
 async function fixture(permission: 'read-only' | 'read-write' = 'read-write', includeTrustedRead = false) {
   const descriptors: ModelOperationDescriptor[] = [includeTrustedRead ? KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST.id : 'first', 'second'].map((id) => ({ id, name: id, description: id,
@@ -47,8 +72,8 @@ function batchTurn(f: Awaited<ReturnType<typeof fixture>>) {
   })) }
 }
 
-test.each([true, false, 'cancel-after-restart'] as const)('Rich activity exposes durable confirmation and applies only the reviewed decision (%s)', async decision => {
-  const approved = decision === true
+test.each([true, false, 'cancel-after-restart', 'cancel-during-run-read'] as const)('Rich activity exposes durable confirmation and applies only the reviewed decision (%s)', async decision => {
+  const approved = decision === true || decision === 'cancel-during-run-read'
   const f = await fixture('read-write')
   const persistence = createInMemoryRunStore()
   const runId = asAssistantRunId('rich-confirmation-' + approved)
@@ -90,12 +115,92 @@ test.each([true, false, 'cancel-after-restart'] as const)('Rich activity exposes
     expect(providerTurns).toBe(0)
     return
   }
+  if (decision === 'cancel-during-run-read') {
+    let entered!: () => void, release!: () => void
+    const readStarted = new Promise<void>(resolve => { entered = resolve })
+    const readAllowed = new Promise<void>(resolve => { release = resolve })
+    const read = persistence.get
+    jest.spyOn(persistence, 'get').mockImplementationOnce(async id => {
+      entered()
+      await readAllowed
+      return read(id)
+    })
+    const work = createAssistantConversationDetachedWorkRegistry()
+    const lease = work.acquire({ conversationId: f.request.conversationId, workId: `approval-resume:${runId}` })
+    const attempt = runtime.resumeModelOperation({ runId, session: f.session, approved, cancellationSignal: lease.signal,
+      continuationToken: pending.continuationToken, continuationDigest: pending.continuationDigest })
+    try {
+      await expect(Promise.race([readStarted.then(() => true), attempt.then(() => false)])).resolves.toBe(true)
+      work.cancelConversation(f.request.conversationId)
+      // An ordinary Stop cannot acquire the run while the resume lookup owns it.
+      expect(await runtime.cancel(runId)).toMatchObject({ ok: false, error: { code: 'run_already_exists' } })
+      release()
+      await expect(attempt).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } })
+      expect(f.executeExternal).not.toHaveBeenCalled()
+      expect(providerTurns).toBe(0)
+      expect((await persistence.list(runId)).map(entry => entry.type)).not.toContain('run.confirmation-resolved')
+    } finally {
+      release()
+      lease.release()
+    }
+    return
+  }
   const resumed = await runtime.resumeModelOperation({ runId, session: f.session, approved,
     continuationToken: pending.continuationToken, continuationDigest: pending.continuationDigest })
   expect(resumed.ok && resumed.value.status).toBe('succeeded')
   expect(f.executeExternal).toHaveBeenCalledTimes(approved ? 1 : 0)
   expect(providerTurns).toBe(1)
 })
+
+test.each(['unsupported', 'supported', 'declined', 'expired'] as const)(
+  'preflights an authenticated Rich confirmation against its bound continuation gateway (%s)', async decision => {
+    const f = await fixture('read-write')
+    const persistence = createInMemoryRunStore()
+    const runId = asAssistantRunId('rich-compaction-confirmation')
+    const turn = f.turn()
+    const request = { ...turn.request, requestedCapabilities: [decision === 'supported' ? 'native-search' : 'remote-compact'] }
+    const adapterStream = jest.fn(async function* () { yield { type: 'text-delta' as const, text: 'Finished.' } })
+    const gateway = createProviderGateway([{ providerId: request.providerId, capabilities: ['chat', 'native-search'], stream: adapterStream }])
+    const createRuntime = (now = Date.now) => createAssistantRuntime({ persistence, clock: { now }, ids: { next: () => runId }, providerGateway: gateway })
+    const initial = await createRuntime().executeActivity({ runId, kind: 'chat', conversationId: request.conversationId,
+      providerId: request.providerId, model: request.model, request,
+      context: { schema: 'islemind.context-snapshot.v1', id: asContextSnapshotId('context'), createdAt: 1,
+        conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+      executor: { async execute({ continueProviderTurns }) {
+        await continueProviderTurns!({ request, session: f.session, calls: turn.calls, reasoningReplay: [], outputText: '', stream: adapterStream })
+        return {}
+      } },
+    })
+    expect(initial).toMatchObject({ ok: true, value: { status: 'awaiting-confirmation' } })
+    const saved = (await persistence.get(runId))!
+    const pending = saved.pendingModelOperation!
+    const resume = jest.spyOn(f.session, 'resume')
+    const recovered = createRuntime(decision === 'expired' ? () => pending.requestedAt + MODEL_OPERATION_CONFIRMATION_TTL_MS + 1 : Date.now)
+    const input = { runId, session: f.session, approved: decision !== 'declined',
+      continuationToken: pending.continuationToken, continuationDigest: pending.continuationDigest }
+    if (decision === 'unsupported') {
+      await expect(recovered.resumeModelOperation({ ...input, continuationDigest: 'stale' })).resolves.toMatchObject({ ok: false, error: { code: 'run_not_active' } })
+      await expect(recovered.resumeModelOperation(input)).resolves.toMatchObject({ ok: false, error: { code: 'provider_failed' } })
+      expect(resume).not.toHaveBeenCalled()
+      expect(f.executeExternal).not.toHaveBeenCalled()
+      expect(adapterStream).not.toHaveBeenCalled()
+      expect(await persistence.get(runId)).toEqual(saved)
+      expect((await persistence.list(runId)).map(entry => entry.type)).not.toContain('run.confirmation-resolved')
+      await expect(recovered.cancel(runId)).resolves.toMatchObject({ ok: true, value: { status: 'cancelled' } })
+      return
+    }
+    const result = await recovered.resumeModelOperation(input)
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(f.executeExternal).toHaveBeenCalledTimes(decision === 'supported' ? 1 : 0)
+    if (decision === 'supported') {
+      expect(result).toMatchObject({ ok: true, value: { status: 'succeeded' } })
+      expect(adapterStream).toHaveBeenCalledTimes(1)
+    } else {
+      expect(adapterStream).not.toHaveBeenCalled()
+      expect((await persistence.list(runId)).find(entry => entry.type === 'run.confirmation-resolved')?.data).toMatchObject({ approved: false })
+    }
+  },
+)
 
 test('batch dispatch advances exactly once per checkpoint and replays the original native group once', async () => {
   const f = await fixture('read-only')

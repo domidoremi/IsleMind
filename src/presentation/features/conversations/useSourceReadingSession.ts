@@ -11,14 +11,14 @@ export type SourceReadingSession = {
 /** Numeric reading positions belong to this open route, never to the source record. */
 export function useSourceReadingSession(identity: string) {
   const positions = useRef(new Map<string, number>())
-  const active = useRef(identity)
-  active.current = identity
+  const committedSession = useRef<SourceReadingSession | null>(null)
   const chrome = useReadingChrome(identity)
   const update = chrome.update
   const session = useMemo<SourceReadingSession>(() => ({
     offset: key => positions.current.get(JSON.stringify([identity, key])) ?? 0,
     report: (key, position) => {
-      if (active.current !== identity) return
+      // Returning to a source reuses its position, but not its old event callbacks.
+      if (committedSession.current !== session) return
       const entry = JSON.stringify([identity, key])
       positions.current.delete(entry)
       positions.current.set(entry, position.offset)
@@ -26,6 +26,10 @@ export function useSourceReadingSession(identity: string) {
       update(position.offset, position.contentHeight, position.viewportHeight)
     },
   }), [identity, update])
+  useLayoutEffect(() => {
+    committedSession.current = session
+    return () => { committedSession.current = null }
+  }, [session])
   return { chrome, session }
 }
 

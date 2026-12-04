@@ -23,6 +23,24 @@ const base = {
 } as const
 
 describe('resolveFloatingComposerGeometry', () => {
+  it.each(['compact', 'review', 'large'] as const)('reserves a full scaled text row before a new native measurement in %s mode', sizeMode => {
+    const lineHeight = 26 * 1.6
+    const geometry = resolveFloatingComposerGeometry({ ...base, lineHeight, sizeMode, activityState: 'idle', measuredContentHeight: 48 })
+    expect(geometry.bodyViewportHeight).toBeGreaterThanOrEqual(lineHeight + base.verticalPadding)
+    expect(geometry.messageInputHeight).toBeGreaterThanOrEqual(geometry.bodyViewportHeight)
+    expect(geometry.bodyScrollEnabled).toBe(false)
+  })
+
+  it.each(['review', 'large'] as const)('keeps a long %s draft scrollable above a landscape keyboard', sizeMode => {
+    const geometry = resolveFloatingComposerGeometry({ ...base, viewportWidth: 873, viewportHeight: 393,
+      keyboardLift: 255, compactEditing: true, sizeMode, activityState: 'typing', measuredContentHeight: 900, visualLineCount: 30 })
+    expect(geometry.messageInputHeight).toBe(48)
+    expect(geometry.bodyScrollEnabled).toBe(true)
+    expect(geometry.reviewExpandVisible).toBe(false)
+    expect(geometry.toolbarVisible).toBe(false)
+    expect(geometry.controlsStacked).toBe(false)
+  })
+
   it.each([320, 360])('moves controls below the input at %spx in every activity state', (viewportWidth) => {
     for (const activityState of ['idle', 'focused', 'typing', 'sending'] as const) {
       const geometry = resolveFloatingComposerGeometry({ ...base, viewportWidth, sizeMode: 'compact', activityState })
@@ -40,22 +58,30 @@ describe('resolveFloatingComposerGeometry', () => {
     expect(narrow.largeHeightCap + narrow.controlRowHeight).toBeCloseTo(wide.largeHeightCap)
   })
 
-  it('centers a visibly compact Idle composer and expands Focused', () => {
+  it.each([320, 360, 390])('keeps the complete control row available while idle at %spx', viewportWidth => {
+    const geometry = resolveFloatingComposerGeometry({ ...base, viewportWidth, sizeMode: 'compact', activityState: 'idle' })
+    expect(geometry.overlayWidth).toBe(viewportWidth - base.horizontalPadding * 2)
+    expect(geometry.controlsStacked).toBe(true)
+  })
+
+  it('centers a visibly compact Idle composer and expands Focused on a wide canvas', () => {
     const idle = resolveFloatingComposerGeometry({
       ...base,
+      viewportWidth: 600,
       sizeMode: 'compact',
       activityState: 'idle',
     })
     const focused = resolveFloatingComposerGeometry({
       ...base,
+      viewportWidth: 600,
       sizeMode: 'compact',
       activityState: 'focused',
     })
     expect(idle.overlayWidth).toBeLessThan(focused.overlayWidth)
     expect(idle.horizontalInset).toBeCloseTo(
-      (base.viewportWidth - idle.overlayWidth) / 2,
+      (600 - idle.overlayWidth) / 2,
     )
-    expect(focused.overlayWidth).toBe(base.viewportWidth - base.horizontalPadding * 2)
+    expect(focused.overlayWidth).toBe(600 - base.horizontalPadding * 2)
   })
 
   it('keeps Review full width even when activity returns to Idle', () => {

@@ -63,7 +63,7 @@ export type PortableImportRecoveryBlobStorageAdapter =
 
 export interface PortableImportRecoveryStore {
   readonly lockScope: 'cross-context' | 'runtime-only'
-  runExclusive<Value>(work: () => Promise<Value>): Promise<Value>
+  runExclusive<Value>(work: () => Promise<Value>, signal?: AbortSignal): Promise<Value>
   readEnvelope(): Promise<PortableImportRecoveryEnvelopeV1 | undefined>
   writeEnvelope(
     envelope: PortableImportRecoveryEnvelopeV1,
@@ -228,8 +228,8 @@ export function createAsyncStoragePortableImportRecoveryStore(
 
   return Object.freeze({
     lockScope: webLocks ? 'cross-context' : 'runtime-only',
-    runExclusive<Value>(work: () => Promise<Value>): Promise<Value> {
-      return runWithWebOrRuntimeLock(PORTABLE_IMPORT_RECOVERY_LOCK_NAME, work, webLocks)
+    runExclusive<Value>(work: () => Promise<Value>, signal?: AbortSignal): Promise<Value> {
+      return runWithWebOrRuntimeLock(PORTABLE_IMPORT_RECOVERY_LOCK_NAME, work, webLocks, signal)
     },
     readEnvelope,
     async writeEnvelope(
@@ -337,7 +337,7 @@ function recoveryBlobKey(operationId: string, participantId: string): string {
 interface PortableImportRecoveryWebLockManager {
   request<Value>(
     name: string,
-    options: { mode: 'exclusive' },
+    options: { mode: 'exclusive'; signal?: AbortSignal },
     callback: () => Promise<Value>,
   ): Promise<Value>
 }
@@ -352,15 +352,32 @@ function runWithWebOrRuntimeLock<Value>(
   name: string,
   work: () => Promise<Value>,
   webLocks: PortableImportRecoveryWebLockManager | undefined,
+  signal?: AbortSignal,
 ): Promise<Value> {
-  if (webLocks) return webLocks.request(name, { mode: 'exclusive' }, work)
+  if (signal?.aborted) return Promise.reject(signal.reason)
+  const enter = () => {
+    if (signal?.aborted) throw signal.reason
+    return work()
+  }
+  if (webLocks) return webLocks.request(name, { mode: 'exclusive', signal }, enter)
 
   const previous = fallbackLockTails.get(name) ?? Promise.resolve()
-  const scheduled = previous.then(work, work)
+  let stopWaitingForAbort: (() => void) | undefined
+  const scheduled = previous.then(() => {
+    stopWaitingForAbort?.()
+    return enter()
+  })
+  // A canceled waiter can return early, but later callers must still wait for the current holder.
   const tail = scheduled.then(() => undefined, () => undefined)
   fallbackLockTails.set(name, tail)
   void tail.finally(() => {
     if (fallbackLockTails.get(name) === tail) fallbackLockTails.delete(name)
   })
-  return scheduled
+  if (!signal) return scheduled
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    stopWaitingForAbort = () => signal.removeEventListener('abort', onAbort)
+    signal.addEventListener('abort', onAbort, { once: true })
+    void scheduled.then(resolve, reject)
+  })
 }

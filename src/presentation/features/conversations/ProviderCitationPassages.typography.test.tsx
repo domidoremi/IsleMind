@@ -74,7 +74,7 @@ it.each(cases)('uses provider passage typography and retains reading state in $f
     const colors = getColors(mockMode, mockFamily)
     return <AppTextThemeContext.Provider value={{ colors, mode: mockMode }}>
       <AppFontContext.Provider value={fontFamily}>
-        <ProviderCitationPassages value={value} answerText={answerText} />
+        <ProviderCitationPassages value={value} message={{ role: 'assistant', status: 'done', content: answerText }} />
       </AppFontContext.Provider>
     </AppTextThemeContext.Provider>
   }

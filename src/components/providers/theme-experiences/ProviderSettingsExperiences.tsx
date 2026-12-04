@@ -10,7 +10,7 @@ import { WorkspaceHeader } from '@/presentation/layout/WorkspaceHeader'
 
 export interface ProviderSettingsExperienceProps {
   title: string
-  subtitle: string
+  subtitle?: string
   backLabel: string
   addLabel: string
   compact: boolean
@@ -19,6 +19,7 @@ export interface ProviderSettingsExperienceProps {
   attention?: ReactNode
   activation?: ReactNode
   tools?: ReactNode
+  navigation?: ReactNode
   children: ReactNode
 }
 
@@ -27,19 +28,20 @@ function ProviderSettingsExperience({ family, props }: { family: string; props: 
   const glass = family === 'liquid-glass'
   const open = family === 'minimal' || family === 'monet' || family === 'material'
   const radius = colors.design?.semantic.radius.extraLarge ?? colors.ui.radius.panel
-  return <View testID={`provider-settings-experience-${family}`} style={{ width: '100%', maxWidth: 860, alignSelf: 'center', gap: 18 }}>
+  return <View testID={`provider-settings-experience-${family}`} style={{ width: '100%', maxWidth: 760, alignSelf: 'center', gap: 10 }}>
     <WorkspaceHeader title={props.title} subtitle={props.subtitle} compact={props.compact} leading={
       <IslePressable accessibilityRole="button" accessibilityLabel={props.backLabel} onPress={props.onBack}
         style={{ width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }}>
         <AppIcon name="back-previous" color={colors.text} size={20} />
       </IslePressable>
     } trailing={<>
-      <PageFeedbackIndicator />
+      <PageFeedbackIndicator compact />
       <IslePressable testID="provider-add" accessibilityRole="button" accessibilityLabel={props.addLabel} onPress={props.onAdd}
         style={{ minWidth: ISLE_MIN_TOUCH_TARGET, minHeight: ISLE_MIN_TOUCH_TARGET, paddingHorizontal: 12, borderRadius: 14, backgroundColor: colors.ui.control.primaryBackground, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
         <AppIcon name="add" color={colors.ui.control.primaryForeground} size={20} />
-        {!props.compact ? <Text style={{ color: colors.ui.control.primaryForeground, fontSize: 14, fontWeight: '600' }}>{props.addLabel}</Text> : null}
+        <Text numberOfLines={1} style={{ color: colors.ui.control.primaryForeground, fontSize: 14, fontWeight: '600', flexShrink: 1 }}>{props.addLabel}</Text>
       </IslePressable>
+      {props.navigation}
     </>} />
     {props.attention}
     {props.activation}

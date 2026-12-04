@@ -7,7 +7,8 @@ import { MotiView } from 'moti'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { AppIcon, appIconStroke, type AppIconName } from '@/components/ui/AppIcon'
-import { ISLE_MIN_TOUCH_TARGET, IsleOverlayPressable, IslePressable } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
+import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 
@@ -156,9 +157,7 @@ export function ChatWorkspaceReviewSheet({
       onRequestClose={onClose}
     >
       <View style={styles.modalRoot}>
-        <IsleOverlayPressable
-          accessible={false}
-          accessibilityRole="none"
+        <AppBackdrop
           onPress={onClose}
           style={[StyleSheet.absoluteFill, { backgroundColor: colors.backdrop }]}
         />

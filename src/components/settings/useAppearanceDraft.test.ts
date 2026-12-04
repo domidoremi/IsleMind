@@ -6,7 +6,8 @@ import type { GestureResponderEvent } from 'react-native'
 let mockSettings: { theme: 'light' | 'dark' | 'system'; themeId: 'minimal' | 'monet'; themeAccent?: string }
 let mockController: AbortController
 const mockFlush = jest.fn()
-jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: mockSettings }) } }))
+const mockUpdate = jest.fn((selection: ThemeSelection) => { Object.assign(mockSettings, selection) })
+jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: mockSettings, updateSettings: mockUpdate }) } }))
 jest.mock('@/presentation/features/settings/settingsStorePersistenceCommand', () => ({ flushPersistedSettings: () => mockFlush() }))
 jest.mock('./SettingsEditBoundary', () => ({
   useSettingsDraft: jest.fn(),
@@ -28,6 +29,7 @@ const select = jest.fn(async (selection: ThemeSelection, _event?: GestureRespond
 })
 beforeEach(() => {
   jest.clearAllMocks(); mockFlush.mockResolvedValue(undefined)
+  mockUpdate.mockImplementation(selection => { Object.assign(mockSettings, selection) })
   mockSettings = { theme: 'light', themeId: 'minimal' }; mockController = new AbortController()
   select.mockImplementation(async (selection, _event, canCommit) => {
     if (canCommit && !canCommit()) return false
@@ -91,6 +93,34 @@ it('preserves a failed write as unsaved and permits a durable retry even when me
   expect(hook.result.current.saved).toBe(false)
   await act(async () => { expect(await hook.result.current.apply()).toBe(true) })
   expect(hook.result.current.saved).toBe(true)
+  expect(hook.result.current.error).toBeUndefined()
+})
+
+it.each(['apply', 'choose'] as const)('enqueues a new disk save when %s retries an unchanged live appearance', async action => {
+  let latestSave = Promise.resolve()
+  let writes = 0
+  let durable = { ...mockSettings }
+  mockUpdate.mockImplementation(selection => {
+    Object.assign(mockSettings, selection)
+    latestSave = ++writes === 1 ? Promise.reject(new Error('disk unavailable')) : Promise.resolve().then(() => { durable = { ...mockSettings } })
+    void latestSave.catch(() => undefined)
+  })
+  select.mockImplementation(async (selection, _event, canCommit) => {
+    if (canCommit && !canCommit()) return false
+    if (Object.entries(selection).some(([key, value]) => mockSettings[key as keyof typeof mockSettings] !== value)) mockUpdate(selection)
+    return true
+  })
+  mockFlush.mockImplementation(() => latestSave)
+  const hook = await setup()
+  await act(() => hook.result.current.edit({ themeAccent: '#abc' }))
+  const commit = () => action === 'choose' ? hook.result.current.choose({ theme: 'dark' }) : hook.result.current.apply()
+  await act(async () => { expect(await commit()).toBe(false) })
+  expect(writes).toBe(1)
+  expect(durable).toEqual({ theme: 'light', themeId: 'minimal' })
+  await act(async () => { expect(await commit()).toBe(true) })
+  expect(writes).toBe(2)
+  expect(durable).toEqual(action === 'choose' ? { theme: 'dark', themeId: 'minimal', themeAccent: undefined } : { theme: 'light', themeId: 'minimal', themeAccent: '#AABBCC' })
+  expect(hook.result.current.draft.themeAccent).toBe('#AABBCC')
   expect(hook.result.current.error).toBeUndefined()
 })
 

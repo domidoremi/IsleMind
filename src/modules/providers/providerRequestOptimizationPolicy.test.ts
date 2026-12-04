@@ -25,6 +25,39 @@ describe('provider request cache optimization', () => {
     })
   })
 
+  it.each([
+    'us.anthropic.claude-opus-5-5-v1:0',
+    'us.anthropic.claude-sonnet-5-5-v1:0',
+    'us.anthropic.claude-fable-5-2-v1:0',
+  ])('does not add unsupported disabled thinking to %s', (model) => {
+    const policy = createProviderRequestOptimizationPolicy({
+      isAwsBedrockProvider: () => true,
+      isBedrockRuntimeProvider: () => true,
+      providerReasoningCanBeSent: () => true,
+    })
+    const body = { max_tokens: 16384, output_config: { format: { type: 'json_schema', schema: { type: 'object' } } } }
+    expect(policy.optimizeRequestBody(body, {
+      provider: { id: 'bedrock', name: 'Bedrock', type: 'anthropic' }, model,
+      reasoningEffort: 'none',
+      settings: { bedrockRequestOptimizerEnabled: true, thinkingOptimizerEnabled: true },
+    })).toEqual(body)
+  })
+
+  it('allows the Bedrock optimizer to disable Haiku 5.5 thinking', () => {
+    const policy = createProviderRequestOptimizationPolicy({
+      isAwsBedrockProvider: () => true,
+      isBedrockRuntimeProvider: () => true,
+      providerReasoningCanBeSent: () => true,
+    })
+    const result = policy.optimizeRequestBody({ max_tokens: 16384 }, {
+      provider: { id: 'bedrock', name: 'Bedrock', type: 'anthropic' },
+      model: 'us.anthropic.claude-haiku-5-5-v1:0', reasoningEffort: 'none',
+      settings: { bedrockRequestOptimizerEnabled: true, thinkingOptimizerEnabled: true },
+    })
+    expect(result.thinking).toEqual({ type: 'disabled' })
+    expect(result.output_config).toBeUndefined()
+  })
+
   it('preserves existing cache breakpoints and adds only missing text breakpoints', () => {
     const body = {
       system: 'stable system prefix',

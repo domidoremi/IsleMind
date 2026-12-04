@@ -15,7 +15,7 @@ import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
 import { conversationPersistence } from './conversationPersistence'
 import { portableKnowledgeSnapshot } from './knowledgePortableSnapshot'
 import { importPortableApplicationDataWithRecovery } from './portableImportRecovery'
-import { usagePortableSnapshotRepository } from './usageStatisticsRuntime'
+import { loadUsagePortableSnapshotForExport, usagePortableSnapshotRepository } from './usageStatisticsRuntime'
 import { documentLibrary } from './documentLibrary'
 import { agentDefinitionRepository } from './agentDefinitionRepository'
 import {
@@ -46,11 +46,10 @@ export const portableDataPayloadRuntime = createPortableDataPayloadRuntime({
     exportActiveScopeLinks: exportTavernActiveScopeLinks,
     exportSnapshots: exportTavernSnapshots,
   },
-  usage: usagePortableSnapshotRepository,
+  usage: { ...usagePortableSnapshotRepository, load: loadUsagePortableSnapshotForExport },
   documents: documentLibrary,
   recovery: {
-    importApplication: (plan, options = {}) =>
-      importPortableApplicationDataWithRecovery(plan, { signal: options.signal }),
+    importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options),
   },
   now: () => Date.now(),
   reportFailure: (failure) => logStorageOperationFailure(failure),

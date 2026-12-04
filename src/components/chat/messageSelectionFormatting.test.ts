@@ -5,7 +5,7 @@ import ja from '@/i18n/resources/ja.json'
 import zhCN from '@/i18n/resources/zh-CN.json'
 import type { Message } from '@/types/chatContracts'
 
-import { formatSelectedMessagesForExport } from './messageSelectionFormatting'
+import { buildQuotedMessageDraft, buildSelectedMessagesExportFileName, formatSelectedMessagesForExport } from './messageSelectionFormatting'
 
 const MarkdownIt = require('markdown-it')
 const i18n = createInstance()
@@ -24,12 +24,29 @@ beforeAll(async () => {
   t = await i18n.init({ lng: 'en', resources: { en: { translation: en }, ja: { translation: ja }, 'zh-CN': { translation: zhCN } } })
 })
 
+it('keeps the export filename within its directory when a restored conversation ID is used', () => {
+  expect(buildSelectedMessagesExportFileName('会话', 'imported/2026')).toBe('imported-2026-messages.md')
+  expect(buildSelectedMessagesExportFileName(undefined, '::::::::')).toBe('conversation-messages.md')
+})
+
 it('keeps ordinary Copy formatting, response precedence and empty-response behavior unchanged', () => {
   const expected = `## 1. Assistant · ${new Date(message.timestamp).toLocaleString()}\n\nAnswer [1].`
   expect(formatSelectedMessagesForExport([message], t)).toBe(expected)
   expect(formatSelectedMessagesForExport([{ ...message, citations: [] }], t, { includeSources: true })).toBe(expected)
   expect(formatSelectedMessagesForExport([{ ...message, responseText: '' }], t)).toContain(t('messageBubble.emptyResponse'))
   expect(formatSelectedMessagesForExport([], t, { includeSources: true })).toBe('')
+})
+
+it('quotes the public assistant answer but keeps protocol code written by the user verbatim', () => {
+  const internal = '<THINK>Private outer <think>Private inner</THINK> Private tail</think>'
+  const assistant = { ...message, responseText: `${internal}\nAnswer [1].` }
+  const legacy = { ...message, responseText: undefined, content: `${internal}\nLegacy answer.` }
+  const user: Message = { ...message, role: 'user', responseText: undefined, content: '```xml\n<think>Literal user example</think>\n```' }
+  const before = JSON.stringify([assistant, legacy, user])
+  expect(buildQuotedMessageDraft(assistant, t)).toBe('Quote Assistant:\n> Answer [1].\n\n')
+  expect(buildQuotedMessageDraft(legacy, t)).toBe('Quote Assistant:\n> Legacy answer.\n\n')
+  expect(buildQuotedMessageDraft(user, t)).toBe('Quote User:\n> ```xml\n> <think>Literal user example</think>\n> ```\n\n')
+  expect(JSON.stringify([assistant, legacy, user])).toBe(before)
 })
 
 it('keeps each message’s captured order, including repeated titles, without global reference definitions or private source bodies', () => {

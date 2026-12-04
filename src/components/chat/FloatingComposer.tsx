@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native'
+import { buildSameModelRoutingPlans, resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { useCompactKeyboardEditing } from '@/presentation/layout/useCompactKeyboardEditing'
+import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent } from 'react'
+import { KeyboardAvoidingView, Platform, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 import type { EdgeInsets } from 'react-native-safe-area-context'
@@ -22,6 +26,7 @@ import { getProviderModelSource } from '@/utils/providerModelSources'
 import { PRODUCT_MOBILE_COMPOSER_COMPACT_BREAKPOINT, resolveProductMobileComposerLayout } from '@/presentation/layout/productMobileLayout'
 import type { ChatMultimodalPolicy } from '@/presentation/features/chat/chatMultimodalPolicy'
 import { ComposerToolButton } from './FloatingComposerControls'
+import { ChatComposerRetentionContext } from './useChatWorkspaceRetention'
 import { useComposerReasoningControl } from './useComposerReasoningControl'
 import { ComposerReasoningBar } from './ComposerReasoningBar'
 import { RuntimeRepairIntentCard, type RuntimeRepairIntent } from './RuntimeRepairIntentCard'
@@ -31,20 +36,25 @@ import { ComposerOverlay, ModelMenu, ModelSelector, type ModelMenuItem } from '.
 import { resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
 import { COMPOSER_INPUT_MIN_HEIGHT } from './floatingComposerGeometry'
 import type { ComposerKeyboardMotion } from './chatWorkspaceKeyboard'
-import type { ComposerDraftPresence } from './composerDraftState'
+import type { ComposerDraftPresence, ComposerExternalSubmission, ComposerSendResult } from './composerDraftState'
 
 export type ComposerPanel = 'prompt' | 'more' | 'reasoning' | null
 
 const QUICK_TOOL_HIT_SLOP = { top: 8, right: 6, bottom: 8, left: 6 }
+function RetainedComposer(props: ComponentProps<typeof Composer>) {
+  return useContext(ChatComposerRetentionContext) ? <Composer key={props.draftPersistenceKey} {...props} /> : null
+}
+
 export function FloatingComposer({
   insets,
   streaming,
+  showAppNavigation = false,
   pendingNotice,
   initialDraft,
   initialDraftKey,
   initialAttachments,
   restoreInitialDraftIfEmpty,
-  externalSubmitKey,
+  externalSubmission,
   runtimeRepairIntent,
   commands,
   references,
@@ -64,6 +74,8 @@ export function FloatingComposer({
   onReasoningChange,
   onSystemPromptChange,
   onOpenModelPicker,
+  showModelSelector = true,
+  onModelSelectorPress,
   switchableProviders,
   modelAccessSettings,
   onSwitchModel,
@@ -94,12 +106,13 @@ export function FloatingComposer({
 }: {
   insets: EdgeInsets
   streaming: boolean
+  showAppNavigation?: boolean
   pendingNotice?: string
   initialDraft?: string
   initialDraftKey?: string | number
   initialAttachments?: Attachment[]
   restoreInitialDraftIfEmpty?: boolean
-  externalSubmitKey?: string | number
+  externalSubmission?: ComposerExternalSubmission
   runtimeRepairIntent?: RuntimeRepairIntent
   commands: ComposerCommand[]
   references: CommandReference[]
@@ -119,6 +132,8 @@ export function FloatingComposer({
   onReasoningChange: (effort: Conversation['reasoningEffort']) => void
   onSystemPromptChange: (systemPrompt: string) => void
   onOpenModelPicker: () => void
+  showModelSelector?: boolean
+  onModelSelectorPress?: () => void
   switchableProviders?: AIProvider[]
   modelAccessSettings?: ModelAccessSettings
   onSwitchModel?: (provider: AIProvider, model: string, routingPlan?: Conversation['routingPlan']) => boolean
@@ -135,8 +150,8 @@ export function FloatingComposer({
   disabled: boolean
   onStop: () => void
   onReferenceSelected: (reference: CommandReference) => void
-  onSend: (content: string, attachments: Attachment[]) => Promise<void> | void
-  onSendWhileStreaming: (content: string, attachments: Attachment[]) => Promise<void> | void
+  onSend: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult> | ComposerSendResult
+  onSendWhileStreaming: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult> | ComposerSendResult
   onInteract?: () => void
   onInteractEnd?: () => void
   onInputFocus?: () => void
@@ -151,6 +166,7 @@ export function FloatingComposer({
 }) {
   const { colors, isLiquidGlass, canonicalThemeId, isDark } = useAppTheme()
   const { t } = useTranslation()
+  const compactEditing = useCompactKeyboardEditing()
   const [composerPresentation, setComposerPresentation] =
     useState<ComposerPresentationState>({
       sizeMode: 'compact',
@@ -160,13 +176,16 @@ export function FloatingComposer({
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [modelSelectorAnchor, setModelSelectorAnchor] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
   const modelSelectorRef = useRef<View>(null)
+  const toolsTriggerRef = useRef<View>(null)
+  const firstToolRef = useRef<View>(null)
+  const focusToolsOnOpen = useRef(false)
   const modelDisplayAliases = useSettingsStore((state) => state.settings.modelDisplayAliases)
   const routingPlans = useSettingsStore((state) => state.settings.modelRoutingPlans)
   const transientConversation = useChatStore((state) => state.draftConversationIds.has(conversation.id))
   const {
     width: composerWindowWidth,
     height: composerWindowHeight,
-  } = useWindowDimensions()
+  } = useWorkspaceViewport()
   const draftPersistenceKey = conversation.id === '__setup__' || transientConversation
     ? '__setup__'
     : conversation.id
@@ -177,6 +196,11 @@ export function FloatingComposer({
   const promptOpen = panel === 'prompt'
   const toolsOpen = panel === 'more'
   const reasoningOpen = panel === 'reasoning'
+  useLayoutEffect(() => {
+    if (!toolsOpen || !focusToolsOnOpen.current) return
+    focusToolsOnOpen.current = false
+    firstToolRef.current?.focus()
+  }, [toolsOpen])
   const reasoningControlDisabled = disabled || streaming || composerPresentation.activityState === 'sending'
   const { options: reasoningOptions, value: availableReasoningEffort } = useComposerReasoningControl({
     provider, model: conversation.model ?? '', value: reasoningEffort,
@@ -256,12 +280,17 @@ export function FloatingComposer({
       }
     })
     const current = conversation.routingPlan
-    const plans = current ? [current, ...(routingPlans ?? []).filter(plan => JSON.stringify(plan) !== JSON.stringify(current))] : routingPlans ?? []
+    const saved = current ? [current, ...(routingPlans ?? []).filter(plan => JSON.stringify(plan) !== JSON.stringify(current))] : routingPlans ?? []
+    const generated = buildSameModelRoutingPlans(switchableProviders ?? [], modelAccessSettings, model => t('routing.allMatchingGroup', { model }), saved)
+    const plans = [...saved, ...generated.slice(0, 12)]
     const planned: ModelMenuItem[] = plans.flatMap((plan, index) => {
-      const primary = switchableProviders?.find(item => item.id === plan.primary.providerId)
-      if (!primary?.enabled || !resolveProviderModelAliasAccess({ provider: primary, model: plan.primary.model, settings: modelAccessSettings }).allowed) return []
-      return [{ id: `routing:${plan.id}:${index}`, providerId: primary.id, providerLabel: `${t('routing.title')} · ${primary.name}`,
-        model: plan.primary.model, modelLabel: plan.name, brand: resolveProviderBrand(primary, plan.primary.model), routingPlan: plan }]
+      const selection = resolveRoutingPlanSelection(plan, switchableProviders ?? [], modelAccessSettings)
+      if (!selection) return []
+      const primary = selection.provider
+      return [{ id: `routing:${plan.id}:${index}`, providerId: primary.id, providerLabel: plan.group
+        ? `${t('routing.members', { count: plan.group.members.length })} · ${t(`routing.strategyName.${plan.group.strategy}`)}`
+        : `${t('routing.title')} · ${primary.name}`,
+        model: selection.model, modelLabel: plan.name, brand: resolveProviderBrand(primary, selection.model), routingPlan: plan }]
     })
     return [...planned, ...regular]
   }, [modelAccessSettings, modelDisplayAliases, switchableProviders, t, routingPlans, conversation.routingPlan])
@@ -319,7 +348,10 @@ export function FloatingComposer({
   const renderQuickPanelDoneButton = () => (
     <IslePressable
       haptic
-      onPress={() => onPanelChange(null)}
+      onPress={() => {
+        if (Platform.OS === 'web') toolsTriggerRef.current?.focus()
+        onPanelChange(null)
+      }}
       accessibilityRole="button"
       accessibilityLabel={t('common.done')}
       accessibilityHint={t('chat.closeQuickPanelAccessibilityHint')}
@@ -332,6 +364,7 @@ export function FloatingComposer({
 
   const renderOutputModeButton = ({ iconOnly = false, compact = false, maxWidth }: { iconOnly?: boolean; compact?: boolean; maxWidth?: number } = {}) => (
     <ComposerToolButton
+      ref={toolsOpen && !outputModeFixed ? firstToolRef : undefined}
       label={t('chat.quickOutput')}
       stateLabel={outputStatusLabel}
       accessibilityHint={t('chat.quickOutputAccessibilityHint')}
@@ -358,6 +391,7 @@ export function FloatingComposer({
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
         {showOutputControl ? renderOutputModeButton({ compact: true }) : null}
         <ComposerToolButton
+          ref={!showOutputControl || outputModeFixed ? firstToolRef : undefined}
           label={t('chat.quickPrompt')}
           stateLabel={promptStatusLabel}
           accessibilityHint={t('chat.quickPromptAccessibilityHint')}
@@ -389,8 +423,8 @@ export function FloatingComposer({
   const renderComposerContextRail = () => (
     <View
       style={{
-        width: composerPresentation.activityState === 'idle' ? 64 : 60,
-        minWidth: composerPresentation.activityState === 'idle' ? 64 : 60,
+        width: ISLE_MIN_TOUCH_TARGET,
+        minWidth: ISLE_MIN_TOUCH_TARGET,
         maxWidth: modelSelectorMaxWidth,
         flexShrink: 0,
       }}
@@ -421,7 +455,8 @@ export function FloatingComposer({
           ellipsizeMode="middle"
           onPress={() => {
             onPanelChange(null)
-            handleOpenModelMenu()
+            if (onModelSelectorPress) onModelSelectorPress()
+            else handleOpenModelMenu()
           }}
         />
       </View>
@@ -430,6 +465,7 @@ export function FloatingComposer({
 
   const renderComposerToolsTrigger = () => (
     <ComposerToolButton
+      ref={toolsTriggerRef}
       testID="chat-composer-tools-trigger"
       iconOnly
       label={t('chat.quickTools')}
@@ -438,8 +474,13 @@ export function FloatingComposer({
       accessibilityState={{ expanded: toolsOpen || promptOpen }}
       active={toolsOpen || promptOpen}
       activeSurface="quiet"
-      onPress={() => {
+      onPress={(event: GestureResponderEvent) => {
         const quickPanelOpen = toolsOpen || promptOpen
+        if (Platform.OS === 'web' && !quickPanelOpen) {
+          // The tools are visually above the trigger and precede it in Tab order.
+          const press = (event?.nativeEvent ?? event) as unknown as Event | undefined
+          focusToolsOnOpen.current = press?.type === 'keyup' || (press?.type === 'click' && (press as globalThis.MouseEvent).detail === 0)
+        }
         onPanelChange(quickPanelOpen ? null : 'more')
       }}
     >
@@ -516,12 +557,13 @@ export function FloatingComposer({
           {runtimeRepairIntent ? (
             <RuntimeRepairIntentCard
               intent={runtimeRepairIntent}
-              onSubmit={onRuntimeRepairSubmit}
+              onSubmit={disabled || externalSubmission ? undefined : onRuntimeRepairSubmit}
               onApplyDraft={onRuntimeRepairApplyDraft}
               onDismiss={onRuntimeRepairDismiss}
             />
           ) : null}
-          <Composer
+          <RetainedComposer
+            compactEditing={compactEditing}
             disabled={disabled}
             streaming={streaming}
             pendingNotice={pendingNotice}
@@ -530,26 +572,27 @@ export function FloatingComposer({
             initialAttachments={initialAttachments}
             restoreInitialDraftIfEmpty={restoreInitialDraftIfEmpty}
             draftPersistenceKey={draftPersistenceKey}
-            externalSubmitKey={externalSubmitKey}
+            externalSubmission={externalSubmission}
             commands={commands}
             references={references}
             multimodalPolicy={multimodalPolicy}
             utilitiesOpen={toolsOpen}
+            utilitiesTriggerRef={toolsTriggerRef}
             showInlineUtilities={false}
             showInlineVoice={false}
             showCommandAction={false}
-            leadingAccessory={renderComposerContextRail()}
-            middleAccessory={showReasoningControl ? <ComposerReasoningBar
+            leadingAccessory={showModelSelector ? renderComposerContextRail() : undefined}
+            middleAccessory={showReasoningControl && reasoningAvailable ? <ComposerReasoningBar
               modelKey={`${provider?.id}:${conversation.model}`}
-              options={reasoningAvailable ? reasoningOptions : []}
+              options={reasoningOptions}
               value={availableReasoningEffort}
               disabled={reasoningControlDisabled}
               onChange={onReasoningChange}
               onExpand={() => onPanelChange('reasoning')}
               compact={composerPresentation.sizeMode === 'compact' && composerPresentation.activityState === 'idle'}
             /> : null}
-            controlActive={reasoningOpen}
-            trailingAccessory={renderComposerToolsTrigger()}
+            controlActive={reasoningAvailable && reasoningOpen}
+            trailingAccessory={<View style={{ flexDirection: 'row' }}>{renderComposerToolsTrigger()}{compactEditing || showAppNavigation ? <AppNavigationButton /> : null}</View>}
             onStop={onStop}
             placeholder={inputPlaceholder}
             onClearPending={onClearPending}

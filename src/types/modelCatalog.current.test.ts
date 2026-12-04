@@ -41,6 +41,81 @@ describe('current provider model catalog', () => {
       expect(getModelConfig(id, 'anthropic').reasoningEfforts).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
     }
     expect(getModelConfig('claude-fable-5-1', 'anthropic').reasoningEfforts).not.toContain('none')
+    for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5']) {
+      expect(getModelConfig(id, 'anthropic').reasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    }
+    expect(getModelConfig('claude-haiku-5-5', 'anthropic').reasoningEfforts).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+  })
+
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol'])(
+    '%s uses the API context limit and excludes unsupported thinking off', (id) => {
+      expect(getModelConfig(id, 'openai')).toMatchObject({
+        contextWindow: 1050000, maxOutputTokens: 128000, supportsVision: true,
+        preferredEndpoint: 'responses', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      })
+    },
+  )
+
+  it.each(['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-sol'])(
+    '%s retains documented thinking off', (id) => {
+      expect(getModelConfig(id, 'openai').reasoningEfforts).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+    },
+  )
+
+  it.each([
+    ['gemini-4-carbon', ['low', 'medium', 'high']],
+    ['gemini-4-argon', ['low', 'medium', 'high']],
+    ['gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
+    ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
+  ] as const)('%s records the shared context and output cap supported by the REST adapter', (id, efforts) => {
+    // https://aistudio.google.com/docs/long-decode?generate-content=true
+    // 1M output needs a continuation loop; the current adapter sends one hop.
+    const config = getModelConfig(id, 'google')
+    expect(config).toMatchObject({
+      contextWindow: 1048576, maxOutputTokens: 65536, maxTemperature: 0,
+      supportsVision: true, supportsFiles: true, supportsTools: true,
+      reasoningMode: 'gemini-thinking-level', reasoningEfforts: efforts,
+      source: 'built-in', deprecated: false, verifiedAt: '2026-11-26',
+    })
+    expect(DEFAULT_MODELS.find(model => model.id === id)).toBeDefined()
+  })
+
+  it('records the current Gemini image model and official lifecycle changes', () => {
+    expect(getModelConfig('gemini-nano-banana-2.1', 'google')).toMatchObject({
+      contextWindow: 131072, maxOutputTokens: 32768, chatCompatible: false, deprecated: false,
+    })
+    for (const [id, replacement] of [
+      ['gemini-3.5-flash', 'gemini-3.6-flash'], ['gemini-3.7-flash', 'gemini-3.8-flash'],
+      ['gemini-2.5-pro', 'gemini-3.8-flash'], ['gemini-2.5-flash', 'gemini-3.5-flash-lite'],
+    ]) {
+      expect(getModelConfig(id, 'google')).toMatchObject({
+        deprecated: true, deprecatedReason: expect.stringContaining(replacement),
+      })
+    }
+    expect(getModelConfig('gemini-3.7-flash', 'google').reasoningEfforts).toEqual(['low', 'medium', 'high'])
+    expect(getModelConfig('gemini-2.5-flash-lite', 'google').deprecated).toBe(false)
+  })
+
+  it('records current Qwen, Kimi, MiniMax and Grok limits and effort controls', () => {
+    expect(getModelConfig('qwen4-max')).toMatchObject({
+      contextWindow: 1000000, maxOutputTokens: 262144, supportsVision: true,
+      reasoningMode: 'openai-effort', reasoningEfforts: ['none', 'low', 'high', 'xhigh'],
+    })
+    expect(getModelConfig('qwen3.8-max').maxOutputTokens).toBe(131072)
+    for (const id of ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed']) {
+      expect(getModelConfig(id)).toMatchObject({
+        contextWindow: 1048576, maxOutputTokens: 1048576, supportsVision: true,
+        reasoningMode: 'openai-effort', reasoningEfforts: ['low', 'high', 'max'],
+      })
+    }
+    expect(getModelConfig('MiniMax-M3.1-Flash')).toMatchObject({
+      contextWindow: 1000000, maxOutputTokens: 524288, defaultMaxTokens: 131072,
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    })
+    expect(getModelConfig('grok-4.7')).toMatchObject({
+      contextWindow: 500000, maxOutputTokens: 500000, supportsVision: true, preferredEndpoint: 'responses',
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+    })
   })
 
   it('keeps the old DeepSeek Flash alias deprecated but exposes its current vision capability', () => {
@@ -94,7 +169,7 @@ describe('current provider model catalog', () => {
       deprecated: true,
     })
     expect(getModelConfig('kimi-k3', 'openai-compatible')).toMatchObject({
-      contextWindow: 1000000,
+      contextWindow: 1048576,
       reasoningMode: 'openai-effort',
       reasoningEfforts: ['low', 'high', 'max'],
     })
@@ -150,6 +225,8 @@ describe('current provider model catalog', () => {
   })
 
   it('keeps retired compatibility IDs visible but deprecated', () => {
+    expect(getModelConfig('claude-opus-4-5', 'anthropic')).toMatchObject({ deprecated: true, deprecatedReason: expect.stringContaining('2027-01-22') })
+    expect(getModelConfig('claude-sonnet-4-5-20250929', 'anthropic')).toMatchObject({ deprecated: true, deprecatedReason: expect.stringContaining('2026-11-30') })
     expect(getModelConfig('deepseek-chat', 'openai-compatible').deprecated).toBe(true)
     expect(getModelConfig('kimi-k2-turbo-preview', 'openai-compatible').deprecated).toBe(true)
     expect(getModelConfig('mimo-v2-flash', 'xiaomi-mimo').deprecated).toBe(true)

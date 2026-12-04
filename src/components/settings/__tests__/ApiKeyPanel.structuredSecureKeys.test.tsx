@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { ApiKeyPanel } from '../ApiKeyPanel'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
@@ -62,9 +62,9 @@ afterEach(() => {
 async function importDraft(screen: Awaited<ReturnType<typeof render>>) {
   await waitFor(() => expect(mockHydrate).toHaveBeenCalled())
   await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
-  const draft = JSON.stringify({ baseUrl: 'https://batch.example.test/v1', credentialGroups: [
-    { id: 'imported-existing', label: 'Imported existing', apiKey: 'stored-key-a', enabled: true },
-    { id: 'imported-new', label: 'Imported new', apiKey: 'new-key-c', enabled: true },
+  const draft = JSON.stringify({ baseUrl: 'https://batch.example.test/v1', models: ['duplicate-catalog-only', 'model-c'], credentialGroups: [
+    { id: 'imported-existing', label: 'Imported existing', apiKey: 'stored-key-a', enabled: true, availableModels: ['duplicate-catalog-only'] },
+    { id: 'imported-new', label: 'Imported new', apiKey: 'new-key-c', enabled: true, availableModels: ['model-c'] },
   ], credentialSelection: { strategy: 'balanced', preferredGroupId: 'imported-existing' } })
   await fireEvent.changeText(screen.getByLabelText('providerSettings.tokens'), draft)
 }
@@ -72,17 +72,19 @@ async function importDraft(screen: Awaited<ReturnType<typeof render>>) {
 it('reuses a securely stored key when structured import selects it as preferred and retains existing ownership and health', async () => {
   const original = fixture()
   const screen = await render(<Panel />)
+  await fireEvent.press(within(screen.getByTestId('provider-credential-key-a')).getByRole('button', { name: /^apiKeyPanel\.disableCredential · / }))
   await importDraft(screen)
   expect(mockUpdate).not.toHaveBeenCalled()
   await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
   await waitFor(() => expect(mockFlush).toHaveBeenCalledTimes(1))
   const [, patch, options] = mockUpdate.mock.calls[0]
   expect(patch.credentialGroups).toHaveLength(3)
-  expect(patch.credentialGroups.slice(0, 2)).toEqual(original.credentialGroups)
-  expect(patch.credentialGroups[2]).toMatchObject({ label: 'Imported new', apiKey: 'new-key-c', enabled: true })
+  expect(patch.credentialGroups.slice(0, 2)).toEqual([{ ...original.credentialGroups![0], enabled: false }, original.credentialGroups![1]])
+  expect(patch.credentialGroups[2]).toMatchObject({ label: 'Imported new', apiKey: 'new-key-c', enabled: true, availableModels: ['model-c'] })
   expect(patch.credentialSelection).toEqual({ strategy: 'balanced', preferredGroupId: 'key-a' })
   expect(patch.enabledModels).toEqual(original.enabledModels)
   expect(patch.models).toEqual(original.models)
+  expect(patch.manualModels).toEqual(original.manualModels)
   expect(options).toMatchObject({ expectedProvider: original, preserveCredentialHealth: true })
 })
 

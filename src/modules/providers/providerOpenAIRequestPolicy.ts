@@ -1,9 +1,11 @@
 import type { ReasoningEffort } from '@/core'
 import type { Attachment } from '@/types/chatContracts'
 import type { AIModel, AIProvider } from '@/types/providerContracts'
+import { modelReasoningIsExplicitlyDisabled } from '@/types/modelDeployment'
 import type { WebSearchMode } from '@/types/settingsContracts'
-import { dashScopePreservesThinkingByDefault, dashScopeSupportsMaxCompletionTokens, isDashScopeChatContract } from './providerDashScopePolicy'
+import { dashScopePreservesThinkingByDefault, dashScopeSupportsMaxCompletionTokens, isDashScopeChatContract, isDashScopeEffortModel } from './providerDashScopePolicy'
 import { isLocalAIChatReplayContract } from './providerLocalAIReasoningReplay'
+import { isMiniMaxEffortModel } from './providerOpenAICompatibleThinking'
 
 export interface OpenAIRequestInput {
   provider: AIProvider
@@ -95,6 +97,23 @@ export function getOpenAIChatMaxTokensField(req: OpenAIRequestInput): 'max_compl
   return 'max_tokens'
 }
 
+/** Effective bound when no output parameter is sent, not an app default.
+ * Reviewed 2026-11-26: https://platform.kimi.ai/docs/api/chat
+ */
+export function getOpenAIChatDefaultOutputLimit(req: OpenAIRequestInput): number | undefined {
+  if (req.provider.type !== 'openai-compatible' || req.provider.wireProtocol === 'anthropic-compatible') return undefined
+  if (!['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'].includes(req.model)) return undefined
+  const preset = req.provider.presetId ?? req.provider.detectedPresetId
+  if (preset && preset !== 'custom-endpoint') return preset === 'moonshot' ? 131072 : undefined
+  try {
+    const url = new URL(req.provider.baseUrl ?? '')
+    return url.protocol === 'https:' && ['api.moonshot.ai', 'api.moonshot.cn'].includes(url.hostname.toLowerCase()) &&
+      /^\/v1(?:\/|$)/.test(url.pathname) ? 131072 : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function createOpenAIRequestPolicy(dependencies: OpenAIRequestPolicyDependencies): OpenAIRequestPolicy {
   const isProvider = (kind: OpenAIProviderIdentity, provider: AIProvider): boolean => dependencies.isProvider(kind, provider)
   const isReasoningModel = (kind: OpenAIReasoningModelKind, provider: AIProvider, model: string): boolean => dependencies.isReasoningModel(kind, provider, model)
@@ -110,6 +129,7 @@ export function createOpenAIRequestPolicy(dependencies: OpenAIRequestPolicyDepen
   }
 
   const providerReasoningCanBeSent = (provider: AIProvider, modelConfig: AIModel): boolean => (
+    !modelReasoningIsExplicitlyDisabled(modelConfig) &&
     dependencies.providerCompatibilityCapabilityCanBeSentForProvider(
       provider,
       'reasoning',
@@ -125,6 +145,8 @@ export function createOpenAIRequestPolicy(dependencies: OpenAIRequestPolicyDepen
 
   function normalizeOpenAIReasoningEffort(req: OpenAIRequestInput): ReasoningEffort | undefined {
     const modelConfig = dependencies.resolveModelConfig(req.model, req.provider)
+    if (modelConfig.fieldEvidence?.reasoningMode?.source === 'manual' && modelConfig.reasoningMode !== 'openai-effort'
+      && !modelConfig.reasoningMode?.endsWith('-reasoning-effort')) return undefined
     if (
       !req.reasoningEffort ||
       !providerReasoningCanBeSent(req.provider, modelConfig) ||
@@ -133,6 +155,11 @@ export function createOpenAIRequestPolicy(dependencies: OpenAIRequestPolicyDepen
 
     const supported = () => dependencies.getReasoningEffortOptions(req.provider, req.model)
     const effort = req.reasoningEffort
+    if (isDashScopeChatContract(req.provider) && modelConfig.reasoningMode === 'openai-effort' && isDashScopeEffortModel(req.model)) {
+      if (effort === 'none') return undefined
+      if (effort === 'minimal' || effort === 'low') return 'low'
+      return effort === 'max' || effort === 'xhigh' ? 'xhigh' : 'high'
+    }
     if (modelConfig.upstreamProvider && modelConfig.source === 'remote' && modelConfig.reasoningMode === 'openai-effort') {
       return supported().includes(effort) ? effort : undefined
     }
@@ -209,10 +236,10 @@ export function createOpenAIRequestPolicy(dependencies: OpenAIRequestPolicyDepen
       if ((effort === 'xhigh' || effort === 'max') && options.includes('high')) return 'high'
       return options.includes('medium') ? 'medium' : options[0]
     }
-    if (effort === 'none') return undefined
     if (req.provider.type !== 'openai' && modelConfig.reasoningMode !== 'openai-effort') return undefined
     if (modelConfig.reasoningMode === 'openai-effort' && dependencies.isLMStudioProvider(req.provider) && modelConfig.preferredEndpoint !== 'responses') return undefined
     const options = supported()
+    if (effort === 'none') return options.includes('none') ? 'none' : undefined
     if (!options.length) return undefined
     if (options.includes(effort)) return effort
     if (effort === 'minimal' && options.includes('low')) return 'low'
@@ -288,6 +315,7 @@ export function createOpenAIRequestPolicy(dependencies: OpenAIRequestPolicyDepen
     if (isReasoningModel('fireworks', req.provider, req.model)) return msg.toolCalls?.length ? 'reasoning_content' : undefined
     if (isReasoningModel('kimi', req.provider, req.model) || isReasoningModel('xai', req.provider, req.model)) return 'reasoning_content'
     if (isProvider('moonshot', req.provider) && modelConfig.reasoningMode === 'openai-effort') return 'reasoning_content'
+    if (isProvider('minimax', req.provider) && isMiniMaxEffortModel(req.model)) return 'reasoning_content'
     return undefined
   }
 

@@ -1,3 +1,4 @@
+import { throwIfAborted } from '@/core/abortSignal'
 import type { AIProvider } from '@/types/providerContracts'
 import { ProviderHttpError } from './providerOperationResult'
 import { safeProviderResponseText } from './providerTransportUtils'
@@ -9,6 +10,7 @@ export interface ProviderAudioTranscriptionInput {
   fileName?: string
   model?: string
   language?: string
+  signal?: AbortSignal
 }
 
 export interface ProviderSpeechInput {
@@ -37,6 +39,7 @@ export interface ProviderMediaAdapter {
 export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDependencies): ProviderMediaAdapter {
   return {
     async transcribe(input) {
+      throwIfAborted(input.signal)
       const model = input.model ?? 'whisper-1'
       const provider = dependencies.selectProvider(input.provider, model)
       assertConfigured(provider, dependencies)
@@ -75,6 +78,7 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
         method: 'POST',
         headers: omitContentTypeHeader(dependencies.resolveHeaders(provider)),
         body: form,
+        signal: input.signal,
       }, dependencies.timeoutMs)
       if (!response.ok) throw new ProviderHttpError(response.status, await safeProviderResponseText(response))
       const json = await response.json() as { text?: unknown }

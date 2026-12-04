@@ -1,6 +1,7 @@
-import { Keyboard, View, useWindowDimensions } from 'react-native'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { useCompactKeyboardEditing } from '@/presentation/layout/useCompactKeyboardEditing'
+import { Keyboard, Platform, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
-import { router } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { useState, type Dispatch, type SetStateAction } from 'react'
 import type { EdgeInsets } from 'react-native-safe-area-context'
@@ -120,16 +121,21 @@ export function ChatSetupWorkspace({
 }: ChatSetupWorkspaceProps) {
   const { colors, canonicalThemeId, isDark } = useAppTheme()
   const { t } = useTranslation()
+  const compactEditing = useCompactKeyboardEditing()
   const [draftPresence, setDraftPresence] = useState<ComposerDraftPresence>('loading')
-  const { width: setupViewportWidth, height: setupViewportHeight } = useWindowDimensions()
+  const { width: setupViewportWidth, height: setupViewportHeight } = useWorkspaceViewport()
   const setupLayout = resolveProductMobileChatSetupLayout(
     setupViewportWidth,
     setupViewportHeight,
   )
-  const setupHeaderBottom = visualTopInset + topChromeInset + CHAT_SETUP_HEADER_HEIGHT
+  const [measuredHeaderHeight, setMeasuredHeaderHeight] = useState(0)
+  // Theme materials and large text can make the real chrome taller than 58dp.
+  const setupHeaderBottom = Math.max(measuredHeaderHeight, visualTopInset + topChromeInset + CHAT_SETUP_HEADER_HEIGHT)
   const setupContentTopPadding = setupLayout.compactLandscape
     ? setupHeaderBottom + setupLayout.contentHeaderGap
-    : Math.max(setupHeaderBottom, compactViewport ? 68 : 80)
+    : Math.max(setupHeaderBottom + 12, compactViewport ? 68 : 80)
+  const hideSetupContent = compactEditing || (keyboardVisible &&
+    setupViewportHeight - composerBottomInset - keyboardLift - setupContentTopPadding < 112)
   const chatSystemPromptPlaceholder = t(CHAT_PRESENTATION_CATALOG.systemPromptPlaceholderKey)
   const setupModelTitle = setupState.setupConversation.routingPlan?.name ?? getProviderDisplayModel(setupState.homeProvider, setupState.setupConversation.model)
   const openAiConfiguration = () => {
@@ -150,25 +156,26 @@ export function ChatSetupWorkspace({
 
   const setupChrome = (
     <View
+      testID="chat-entry-header"
+      onLayout={event => setMeasuredHeaderHeight(event.nativeEvent.layout.height)}
       pointerEvents="box-none"
       style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 40, paddingHorizontal: 8, paddingTop: visualTopInset + topChromeInset, paddingBottom: 4 }}
     >
       <ChatPersistentHeader
         themeId={canonicalThemeId}
         colors={colors}
-        title={setupModelTitle}
-        subtitle={t('chat.newConversation')}
-        modelIcon={<ProviderBrandIcon brand={resolveProviderBrand(setupState.homeProvider, setupState.setupConversation.model ?? '')} size={18} variant={isDark ? 'onDark' : 'onLight'} />}
-        modelStatusColor={setupState.hasAvailableModel ? colors.ui.tone.success.foreground : colors.ui.tone.warning.foreground}
+        title={setupNeedsConfiguration ? t('chat.newConversation') : setupModelTitle}
+        modelIcon={!setupNeedsConfiguration ? <ProviderBrandIcon brand={resolveProviderBrand(setupState.homeProvider, setupState.setupConversation.model ?? '')} size={18} variant={isDark ? 'onDark' : 'onLight'} /> : undefined}
         modelMenuOpen={showOptions}
         leadingGlyph="conversation"
-        leadingLabel={t('conversation.title')}
+        leadingLabel={t('appNavigation.destinations.history')}
         onLeadingPress={goHistory}
-        onModelPress={openAiConfiguration}
+        onModelPress={setupNeedsConfiguration && showSetupEmptyState ? undefined : openAiConfiguration}
         modelAccessibilityLabel={`${t('chat.model')}: ${setupModelTitle}`}
         modelAccessibilityHint={t('chat.quickModelAccessibilityHint')}
-        onNewConversation={onNewConversation}
+        onNewConversation={showSetupEmptyState ? undefined : onNewConversation}
         onSettings={goSettings}
+        navigationOnLeft
         settingsTransitionActive={settingsTransitionActive}
       />
     </View>
@@ -177,23 +184,28 @@ export function ChatSetupWorkspace({
   const setupContent = showSetupEmptyState ? (
           <ScrollView
             testID="chat-entry-scroll"
-            style={{ flex: 1, marginBottom: composerBottomInset + keyboardLift }}
+            aria-hidden={hideSetupContent}
+            accessibilityElementsHidden={hideSetupContent}
+            importantForAccessibility={hideSetupContent ? 'no-hide-descendants' : 'auto'}
+            style={[
+              { flex: 1, marginBottom: composerBottomInset + keyboardLift, opacity: hideSetupContent ? 0 : 1 },
+              Platform.OS === 'web' && hideSetupContent ? { display: 'none' } : null,
+            ]}
+            pointerEvents={hideSetupContent ? 'none' : 'auto'}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
             onTouchStart={() => { if (!Keyboard.isVisible()) Keyboard.dismiss() }}
             contentContainerStyle={{
               flexGrow: 1,
               alignItems: 'center',
-              justifyContent: 'flex-start',
+              justifyContent: 'center',
               paddingHorizontal: 20,
               paddingTop: setupContentTopPadding,
               paddingBottom: 24,
             }}
           >
             <ChatEntryTasks title={chatEmptyTitle} ready={setupState.hasAvailableModel} hasProvider={setupState.hasEnabledProvider}
-              modelTitle={setupModelTitle} providerName={setupState.homeProvider?.name} draftPresence={draftPresence} composing={keyboardVisible}
-              onStarter={onStarter} onConfigure={openAiConfiguration} onHistory={goHistory}
-              onDocuments={() => router.push('/documents')} />
+              draftPresence={draftPresence} composing={keyboardVisible} onStarter={onStarter} onConfigure={openAiConfiguration} />
           </ScrollView>
         ) : (
           <View style={{ flex: 1 }} />
@@ -222,7 +234,9 @@ export function ChatSetupWorkspace({
           onReasoningChange={setupState.setSetupReasoningEffort}
           systemPrompt={setupState.setupSystemPrompt}
           onSystemPromptChange={setupState.setSetupSystemPrompt}
-          inputPlaceholder={setupNeedsConfiguration ? t('chat.setupDraftPlaceholder') : chatComposerPlaceholder}
+          inputPlaceholder={chatComposerPlaceholder}
+          showModelSelector={!showSetupEmptyState || compactEditing}
+          onModelSelectorPress={setupNeedsConfiguration ? openAiConfiguration : undefined}
           systemPromptPlaceholder={chatSystemPromptPlaceholder}
           onOpenModelPicker={openAiConfiguration}
           switchableProviders={setupState.quickModelProviders}
@@ -235,9 +249,9 @@ export function ChatSetupWorkspace({
           disabled={false}
           onStop={() => undefined}
           onReferenceSelected={() => undefined}
-          onSend={(content, attachments) => {
+          onSend={(content, attachments, draftSubmissionId) => {
             collapseQuickTools()
-            return setupState.submitSetup(content, attachments)
+            return setupState.submitSetup(content, attachments, draftSubmissionId)
           }}
           onSendWhileStreaming={(content, attachments) => {
             collapseQuickTools()
@@ -292,7 +306,11 @@ export function ChatSetupWorkspace({
         provider={setupState.homeProvider}
         switchableProviders={setupState.quickModelProviders}
         settings={modelAccessSettings}
-        onSwitchModel={setupState.switchSetupProviderModel}
+        onSwitchModel={(provider, model, plan, intent) => {
+          const changed = setupState.switchSetupProviderModel(provider, model, plan, intent)
+          if (changed && intent !== 'routing-preference') setShowOptions(false)
+          return changed
+        }}
         onDraftChange={(updates) => {
           if ('reasoningEffort' in updates) setupState.setSetupReasoningEffort(updates.reasoningEffort)
         }}

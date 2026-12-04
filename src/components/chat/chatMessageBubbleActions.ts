@@ -12,15 +12,15 @@ import { IsleButton } from '@/components/ui/isle'
 import { agentConfirmationExpiry, agentConfirmationPreview } from '@/presentation/features/agents/agentRunPresentation'
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
 import { buildAndroidUndoPromptContext } from '@/services/chatAndroidUndoPrompt'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Message } from '@/types/chatContracts'
 import { summarizeWorkArtifact } from '@/utils/workArtifact'
 
 import {
+  buildWorkArtifactContinuationPrompt,
   buildWorkflowContinuationPrompt,
   buildWorkflowEvidenceRepairPrompt,
   buildWorkflowSkillSaveConfirmOptions,
-  readCompletedWorkArtifactTraceFollowUpPrompt,
-  readValidatedWorkArtifactBodyFollowUpPrompt,
 } from './workflowPresentation'
 import { collectVisibleProcessTraces, formatProcessTraceForCopy } from './tracePresentation'
 
@@ -49,7 +49,7 @@ export function copyChatMessageText({
   message: Message
   t: TFunction
 }) {
-  return copyConversationMessageFinalText(message).then(() => true, () => false)
+  return copyConversationMessageFinalText(message).catch(() => false)
 }
 
 export async function copyChatMessageProcessTrace({
@@ -68,12 +68,13 @@ export async function copyChatMessageProcessTrace({
 
 export async function copyChatMessageWorkArtifact({
   message,
+  t,
 }: {
   dialog: ChatMessageActionDialog
   message: Message
   t: TFunction
 }): Promise<boolean> {
-  const workArtifact = summarizeWorkArtifact(message.responseText ?? message.content)
+  const workArtifact = summarizeWorkArtifact(readVisibleChatMessageText(message, t))
   if (!workArtifact.hasWorkArtifact || !workArtifact.handoffText.trim()) {
     return false
   }
@@ -91,9 +92,7 @@ export function continueChatMessageWorkArtifact({
   onApplyStarter: ApplyStarterDraft
   t: TFunction
 }) {
-  const traceFollowUpPrompt = readCompletedWorkArtifactTraceFollowUpPrompt(message)
-  const bodyFollowUpPrompt = readValidatedWorkArtifactBodyFollowUpPrompt(message)
-  const continuePrompt = traceFollowUpPrompt || bodyFollowUpPrompt
+  const continuePrompt = buildWorkArtifactContinuationPrompt(message, t)
   if (!continuePrompt) {
     dialog.toast({ title: t('messageBubble.copyWorkArtifactEmpty'), tone: 'amber' })
     return

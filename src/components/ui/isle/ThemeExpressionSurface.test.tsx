@@ -7,6 +7,20 @@ import type { CanonicalThemeId } from '@/types/settingsContracts'
 import { GlassSurfaceActivity } from './GlassSurface'
 import { ThemeExpressionSurface } from './ThemeExpressionSurface'
 
+it.each(['chrome', 'composer'] as const)('keeps Minimal %s text readable above a scrolled conversation', async kind => {
+  for (const mode of ['light', 'dark'] as const) {
+    const colors = getColors(mode, 'minimal')
+    const view = await render(<ThemeExpressionSurface family="minimal" colors={colors} kind={kind} testID="readable-floating-surface">
+      <Text>Read or write here</Text>
+    </ThemeExpressionSurface>)
+    const style = StyleSheet.flatten(view.getByTestId('readable-floating-surface').props.style)
+    expect(style.backgroundColor).toBe(colors.design!.semantic.surface.chrome.background)
+    expect(style.backgroundColor).not.toBe('transparent')
+    expect(style.borderWidth).toBe(0)
+    await view.unmount()
+  }
+})
+
 it.each(['chrome', 'composer'] as const)(
   'retains the native %s content host through hidden-page theme transitions',
   async kind => {

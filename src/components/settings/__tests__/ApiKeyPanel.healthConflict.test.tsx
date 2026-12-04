@@ -1,8 +1,10 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { ApiKeyPanel } from '@/components/settings/ApiKeyPanel'
+import { chooseCredentialForModel } from '@/modules/providers'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
 import { providerCredentialStorage } from '@/bootstrap/secureCredentialStorage'
+import { getProviderSelectableModels } from '@/utils/providerModels'
 
 const mockToast = jest.fn()
 const mockUpdate = jest.fn()
@@ -76,11 +78,12 @@ beforeEach(() => {
   }] })
 })
 
-it.each(['name', 'group label', 'disable key'] as const)('saves %s after reply telemetry and retains current health', async edit => {
+it.each(['name', 'group label', 'disable key', 'preferred key'] as const)('saves %s after reply telemetry and retains current health', async edit => {
   const screen = await render(<Panel initialView="connection" />)
   if (edit === 'name') await fireEvent.changeText(screen.getByDisplayValue('Fixture connection'), 'Saved name')
   if (edit === 'group label') await fireEvent.changeText(screen.getByDisplayValue('Key A'), 'Saved key label')
-  if (edit === 'disable key') await fireEvent.press(screen.getAllByLabelText('apiKeyPanel.disabled')[0])
+  if (edit === 'disable key') await fireEvent.press(within(screen.getByTestId('provider-credential-key-a')).getByRole('button', { name: /^apiKeyPanel\.disableCredential · / }))
+  if (edit === 'preferred key') await fireEvent.press(screen.getByTestId('provider-credential-preferred-key-b'))
   await act(async () => {
     await initialState.updateProviderCredentialGroupHealth('fixture', 'key-a', true)
     await initialState.updateProviderCredentialGroupHealth('fixture', 'key-b', false)
@@ -96,8 +99,73 @@ it.each(['name', 'group label', 'disable key'] as const)('saves %s after reply t
   if (edit === 'name') expect(saved.name).toBe('Saved name')
   if (edit === 'group label') expect(saved.credentialGroups![0].label).toBe('Saved key label')
   if (edit === 'disable key') expect(saved.credentialGroups![0].enabled).toBe(false)
+  if (edit === 'preferred key') expect(saved.credentialSelection!.preferredGroupId).toBe('key-b')
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
   await screen.unmount()
+})
+
+it.each(['delete', 'disable', 'prefer'] as const)('preserves a batched %s when deleting another key before the next render', async action => {
+  const id = `fixture-batched-${action}`
+  const keys = ['key-a', 'key-b', 'key-c']
+  const original = {
+    ...fixture(), id, credentialSelection: { strategy: 'balanced' as const, preferredGroupId: 'key-a' },
+    credentialGroups: keys.map((key, index) => ({ id: key, enabled: true, label: `Key ${index + 1}`, apiKey: '' })),
+  }
+  useSettingsStore.setState({ providers: [original], hydrateProviderKey: initialState.hydrateProviderKey })
+  for (const key of keys) await providerCredentialStorage.setCredentialGroupCredential(id, key, `synthetic-${key}`)
+  const screen = await render(<Panel />)
+  const row = (key: string) => within(screen.getByTestId(`provider-credential-${key}`))
+  const secondAction = {
+    delete: /^common\.delete · /,
+    disable: /^apiKeyPanel\.disableCredential · /,
+    prefer: /^apiKeyPanel\.preferCredential · /,
+  }[action]
+  const clickB = row('key-b').getByRole('button', { name: secondAction }).props.onClick
+  const deleteA = row('key-a').getByRole('button', { name: /^common\.delete · / }).props.onClick
+  await act(() => {
+    clickB({ nativeEvent: {} })
+    deleteA({ nativeEvent: {} })
+  })
+
+  const selected = (key: string) => screen.getByTestId(`provider-credential-preferred-${key}`).props.accessibilityState.selected
+  expect(screen.queryByTestId('provider-credential-key-a')).toBeNull()
+  if (action === 'delete') expect(screen.queryByTestId('provider-credential-key-b')).toBeNull()
+  if (action === 'disable') expect(row('key-b').getByRole('button', { name: /^apiKeyPanel\.enableCredential · / })).toBeEnabled()
+  if (action === 'prefer') expect(selected('key-b')).toBe(true)
+  expect(useSettingsStore.getState().providers[0]).toBe(original)
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(await providerCredentialStorage.getCredentialGroupCredential(id, 'key-a')).toBe('synthetic-key-a')
+
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  const saved = useSettingsStore.getState().providers[0]
+  expect(saved.credentialGroups?.map(({ id, enabled }) => [id, enabled])).toEqual(action === 'delete'
+    ? [['key-c', true]] : [['key-b', action !== 'disable'], ['key-c', true]])
+  expect(saved.credentialSelection?.preferredGroupId).toBe(action === 'prefer' ? 'key-b' : undefined)
+  expect(await providerCredentialStorage.getCredentialGroupCredential(id, 'key-a')).toBeNull()
+  expect(await providerCredentialStorage.getCredentialGroupCredential(id, 'key-b')).toBe(action === 'delete' ? null : 'synthetic-key-b')
+  expect(await providerCredentialStorage.getCredentialGroupCredential(id, 'key-c')).toBe('synthetic-key-c')
+  await screen.unmount()
+})
+
+it.each([{ catalog: [] }, { catalog: ['catalog-only-model'] }])('preserves the confirmed primary catalog $catalog when saving after a failed refresh', async ({ catalog }) => {
+  const id = 'fixture-legacy-catalog-edit'
+  await providerCredentialStorage.setProviderCredential(id, 'synthetic-legacy-primary')
+  useSettingsStore.setState({ hydrateProviderKey: initialState.hydrateProviderKey, providers: [{ ...fixture(), id,
+    models: catalog, modelCatalogKnown: true, lastModelSyncStatus: 'bad',
+  }] })
+  const screen = await render(<Panel />)
+  await fireEvent.changeText(screen.getByDisplayValue('Fixture connection'), 'Updated connection name')
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+
+  const saved = (await useSettingsStore.getState().hydrateProviderKey(id))!
+  expect(saved).toMatchObject({ name: 'Updated connection name', models: catalog, modelCatalogKnown: true,
+    lastModelSyncStatus: 'bad', manualModels: ['fixture-model'],
+    credentialGroups: [{ source: { kind: 'primary' }, availableModels: catalog }],
+  })
+  expect(getProviderSelectableModels(saved)).toEqual([...catalog, 'fixture-model'])
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' }))
 })
 
 it.each(['label', 'preference', 'name'] as const)('keeps a real concurrent %s edit and preserves the unsaved local draft', async field => {
@@ -114,6 +182,45 @@ it.each(['label', 'preference', 'name'] as const)('keeps a real concurrent %s ed
   expect(useSettingsStore.getState().providers[0]).toEqual(latest)
   expect(screen.getByDisplayValue('Local draft')).toBeTruthy()
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  await screen.unmount()
+})
+
+it('rebases a reverted local edit to the saved key state before restoring the preferred key', async () => {
+  const id = 'fixture-key-rebase'
+  const provider = useSettingsStore.getState().providers[0]
+  useSettingsStore.setState({ hydrateProviderKey: initialState.hydrateProviderKey, providers: [{ ...provider, id,
+    enabled: true, models: ['shared', 'preferred-only'], manualModels: [], enabledModels: ['shared', 'preferred-only'],
+    credentialGroups: provider.credentialGroups!.map(group => ({ ...group, modelCatalogKnown: true,
+      availableModels: group.id === 'key-a' ? ['shared', 'preferred-only'] : ['shared'],
+    })),
+  }] })
+  await providerCredentialStorage.setCredentialGroupCredential(id, 'key-a', 'synthetic-rebase-a')
+  await providerCredentialStorage.setCredentialGroupCredential(id, 'key-b', 'synthetic-rebase-b')
+  const screen = await render(<Panel />)
+  const keyA = () => within(screen.getByTestId('provider-credential-key-a'))
+  const route = async () => {
+    const current = (await useSettingsStore.getState().hydrateProviderKey(id))!
+    return { shared: chooseCredentialForModel(current, 'shared').source,
+      exclusive: chooseCredentialForModel(current, 'preferred-only').source, models: getProviderSelectableModels(current) }
+  }
+  const preferred = { kind: 'group', groupId: 'key-a' }
+  expect(await route()).toEqual({ shared: preferred, exclusive: preferred, models: ['shared', 'preferred-only'] })
+
+  await fireEvent.changeText(keyA().getByDisplayValue('Key A'), 'Draft label')
+  await act(async () => {
+    const current = useSettingsStore.getState().providers[0]
+    await initialState.updateProvider(id, { credentialGroups: current.credentialGroups!.map(group => group.id === 'key-a'
+      ? { ...group, enabled: false } : group) }, { expectedProvider: current })
+  })
+  expect(await route()).toEqual({ shared: { kind: 'group', groupId: 'key-b' }, exclusive: { kind: 'none' }, models: ['shared'] })
+  await fireEvent.changeText(keyA().getByDisplayValue('Draft label'), 'Key A')
+
+  await fireEvent.press(keyA().getByRole('button', { name: /^apiKeyPanel\.enableCredential · / }))
+  expect(screen.getByTestId('provider-credential-preferred-key-a').props.accessibilityState.selected).toBe(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(await route()).toEqual({ shared: preferred, exclusive: preferred, models: ['shared', 'preferred-only'] })
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
   await screen.unmount()
 })
 

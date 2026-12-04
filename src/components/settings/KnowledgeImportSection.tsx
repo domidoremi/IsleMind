@@ -7,8 +7,10 @@ import { AppIcon } from '@/components/ui/AppIcon'
 import { ISLE_MIN_TOUCH_TARGET, IsleField, IslePressable, ThemeExpressionRegion } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 
 interface KnowledgeImportSectionProps {
+  collapsible?: boolean
   importing: boolean
   blocked?: boolean
   cancelling?: boolean
@@ -23,6 +25,7 @@ interface KnowledgeImportSectionProps {
 }
 
 export function KnowledgeImportSection({
+  collapsible = false,
   importing,
   blocked = false,
   cancelling = false,
@@ -39,6 +42,8 @@ export function KnowledgeImportSection({
   const motion = useMotionPreference(true)
   const { t } = useTranslation()
   const [pasteOpen, setPasteOpen] = useState(false)
+  const [expanded, setExpanded] = useState<boolean>()
+  const open = !collapsible || expanded === true
   const importDisabled = importing || blocked
   const pasteTitle = t('contextPanel.pasteTextKnowledge')
   const pasteDraftSummary = plainText.trim()
@@ -46,29 +51,34 @@ export function KnowledgeImportSection({
     : null
   const subtleBorderWidth = colors.ui.monet ? 1 : StyleSheet.hairlineWidth
   const foldoutPanelStyle = {
-    borderRadius: Math.min(colors.ui.radius.card, 8),
-    padding: 10,
-    backgroundColor: colors.ui.liquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted,
-    borderWidth: subtleBorderWidth,
-    borderColor: colors.ui.liquidGlass ? colors.ui.actionBar.itemBorder : colors.ui.semantic.chrome.border,
+    padding: 0,
+    gap: 12,
   } as const
 
   return (
     <ThemeExpressionRegion componentId="knowledge">
+      <WorkspaceSurface role="support" style={{ marginTop: 16, gap: 8 }}>
+      {collapsible ? <IslePressable accessibilityRole="button" accessibilityLabel={t('contextExperience.addKnowledge')}
+        accessibilityState={{ expanded: open }} onPress={() => setExpanded(!open)}
+        style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <AppIcon name="add" color={colors.ui.icon.accentForeground} size={18} />
+        <Text style={[colors.design!.semantic.typography.label, { flex: 1, color: colors.text }]}>{t('contextExperience.addKnowledge')}</Text>
+        <AppIcon name={open ? 'collapse' : 'back-next'} color={colors.textSecondary} size={16} />
+      </IslePressable> : null}
+      {open ? <>
       <IslePressable
         haptic
         accessibilityRole="button"
         accessibilityLabel={t('contextPanel.importKnowledgeFile')}
         accessibilityState={{ disabled: importDisabled, busy: importing }}
-        onPress={onImportFile}
+        onPress={() => { setExpanded(true); onImportFile() }}
         disabled={importDisabled}
         style={{
-          marginTop: 10,
           minHeight: 48,
           backgroundColor: colors.ui.control.primaryBackground,
           borderWidth: subtleBorderWidth,
           borderColor: colors.ui.control.primaryBorder,
-          borderRadius: Math.min(colors.ui.radius.controlLarge, 8),
+          borderRadius: colors.design!.semantic.radius.medium,
           alignItems: 'center',
           justifyContent: 'center',
           flexDirection: 'row',
@@ -81,6 +91,7 @@ export function KnowledgeImportSection({
           {importing ? t('contextPanel.importing') : t('contextPanel.importKnowledgeFile')}
         </Text>
       </IslePressable>
+      </> : null}
 
       {importing && onCancel ? <IslePressable
         accessibilityRole="button"
@@ -98,17 +109,18 @@ export function KnowledgeImportSection({
         {t('contextPanel.knowledgeImportCancelled')}
       </Text> : null}
 
-      <IslePressable
+      {open ? <><IslePressable
         haptic
         accessibilityRole="button"
         accessibilityLabel={pasteDraftSummary ? `${pasteTitle}. ${pasteDraftSummary}` : pasteTitle}
         accessibilityState={{ expanded: pasteOpen }}
-        onPress={() => setPasteOpen((value) => !value)}
+        onPress={() => { setExpanded(true); setPasteOpen((value) => !value) }}
         style={{
           marginTop: 10,
           minHeight: ISLE_MIN_TOUCH_TARGET,
-          borderRadius: Math.min(colors.ui.radius.controlLarge, 8),
+          borderRadius: colors.design!.semantic.radius.medium,
           paddingHorizontal: 12,
+          paddingVertical: 10,
           flexDirection: 'row',
           alignItems: 'center',
           gap: 8,
@@ -145,7 +157,7 @@ export function KnowledgeImportSection({
               onChangeText: onPlainTextChange,
               multiline: true,
               placeholder: t('contextPanel.body'),
-              style: { minHeight: 60, maxHeight: 116 },
+              style: { minHeight: 160, maxHeight: 280, textAlignVertical: 'top' },
             }}
           />
           <IslePressable
@@ -164,7 +176,7 @@ export function KnowledgeImportSection({
               backgroundColor: colors.ui.control.primaryBackground,
               borderWidth: subtleBorderWidth,
               borderColor: colors.ui.control.primaryBorder,
-              borderRadius: Math.min(colors.ui.radius.controlLarge, 8),
+              borderRadius: colors.design!.semantic.radius.medium,
               marginTop: 10,
               opacity: importDisabled || !plainText.trim() ? 0.45 : 1,
             }}
@@ -176,6 +188,8 @@ export function KnowledgeImportSection({
           </IslePressable>
         </MotiView>
       ) : null}
+      </> : null}
+      </WorkspaceSurface>
     </ThemeExpressionRegion>
   )
 }

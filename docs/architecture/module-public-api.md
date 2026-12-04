@@ -13,6 +13,7 @@ Consumers import only `@/modules/<owner>`. A module's `domain/`, `application/`,
 | `@/modules/assistant-runtime` | Assistant Runtime | Chat run lifecycle, streaming, journals, cancellation, context orchestration, and recovery |
 | `@/modules/conversations` | Conversations | Conversation/message lifecycle, Chat reply entry, drafts, and persistence contracts |
 | `@/modules/data-management` | Data Management | Portable export/import/reset plans and recovery participants |
+| `@/modules/desktop-link` | Desktop Link | Desktop Bridge identities, capability snapshots, remote draft/outbox contracts and policy, remote command status, and no-replay recovery policy |
 | `@/modules/diagnostics` | Diagnostics | Redacted runtime events, sink policy, bounded previews, and diagnostic projections |
 | `@/modules/documents` | Documents | Editable saved Markdown, immutable captured origin, scoped review/proposal policy, strict portable decoding and revision-fenced repository |
 | `@/modules/integrations` | Integrations | MCP, built-in, Android, web, and model-operation contracts |
@@ -38,7 +39,7 @@ Consumers import only `@/modules/<owner>`. A module's `domain/`, `application/`,
 - Settings owns optional `lastPreferredModel` (`islemind.global-model-preference.v1`, providerId/model) in the existing settings record. Explicit Chat/setup selection updates it through the existing serialized settings save path; skill application, fallback, discovery and hydration do not. It is independent of `defaultProvider` and of the Conversation save transaction; failures are surfaced without rolling back a successful Conversation choice. Portable payload writers use version 2 and accept version 1; the backup wrapper remains version 2. Unsupported preference/payload versions cannot start an import.
 - Settings owns additive `modelFavorites` in that same record: at most 128 connection-ID/requested-model-ID pairs, including routing aliases. Case and Unicode code points remain exact; display names and upstream targets are not identities. Explicit stars use the existing serialized settings save queue and surface failures for retry. Explicit connection deletion prunes its pairs; catalog omission alone does not. Current portable settings snapshots carry an explicit empty array, while an omitted legacy field preserves the target during selective restore. Favorites do not update default/Conversation preferences, credentials, enablement or historical attribution.
 - Chat AI configuration projects the local Providers catalog into All/Favorites/connection scopes, with a 24-model page and connection/source grouping. Current models retain their original group. Search covers connection/model IDs, aliases, saved names and source labels. Visible upstream targets share local evidence reads in batches of four; configuration/search changes discard obsolete results. Existing selection and dispatch policies remain authoritative; browsing and stars do not start provider refresh, probe or generation.
-- Assistant Runtime's `ContextCapacityView` adds optional `sources`, `sourceMessageIds` and `manifestId` from the existing durable context receipt. The pure projection explicitly selects metadata fields and copies arrays; it exposes no source bodies or read authority. Bootstrap may add a separate provider input count only for one exactly attributed successful Chat attempt. Chat's workspace-local draft reader feeds a local, event-free preview of loaded text and current settings; retrieval, tool declarations and attachment bodies remain unmeasured until dispatch. Preview and source expansion grant no persistence, tool or provider effects. Existing view/receipt schema versions and Settings context consumers remain compatible.
+- Assistant Runtime's `ContextCapacityView` adds optional `sources`, `sourceMessageIds` and `manifestId` from the existing durable context receipt. The pure projection explicitly selects metadata fields and copies arrays; it exposes no source bodies or read authority. Bootstrap may add a separate provider input count only for one exactly attributed successful Chat attempt. Chat's workspace-local reader feeds a local, event-free draft preview. Explicit draft preview/refresh captures selected committed Documents through the existing capture boundary; current and historical snapshots enter the request-text projection and message estimate once. Binary attachments, knowledge retrieval and tool declarations remain unmeasured. Preview metadata contains IDs, saved title/update time and sizes, not bodies; only the Composer owner may remove its exact current attachment object. Cancellation discards late reads. Preview grants no persistence, tool or provider effects. Existing view/receipt schema versions and Settings context consumers remain compatible.
 - Diagnostics exposes `UsageRecordRepository.findRunAttempts(runId, providerId)` and `UsageStatisticsService.runAttempts` for exact run/connection metadata reads, bounded to 500 records with an explicit truncation flag. SQLite uses existing stored identities and indexes without a migration. Context counts remain unknown for a truncated result, malformed matching records, ambiguous successes or missing attribution; latest-per-provider lookup cannot establish run uniqueness. The reader does not import legacy messages, run retention or infer missing run IDs.
 - Settings exposes offline update-catalog tools only through asynchronous `loadUpdateCatalogTools` and exported types. The public index does not eagerly export the private selector or load signature/catalog code into startup. Verification needs independently pinned repository/channel/keys and returns frozen metadata evidence; current-time artifact selection, exact change/release inclusion and compare-and-set checkpoint proposal are effect-free. Bootstrap must separately bind any future cryptographic/checkpoint/transport adapters. This API grants no download, installation, restart, OTA, applied-state or publication authority; the APK root coordinator and native effect boundary remain separate.
 - Settings normalizes the foreground-check interval/channel, default-off preparation, optional progress banner and channel-bound successful-check timestamp in its existing persistence record. These preferences are independent of never-remind and installed-bound per-target ignore. The scheduled-check adapter consumes those settings only after hydration and cache cleanup; the root delivery projection owns transient preparation/approval/cancellation state, not persisted installation acknowledgement.
@@ -86,6 +87,7 @@ Consumers import only `@/modules/<owner>`. A module's `domain/`, `application/`,
 - Bootstrap's explicit-model index factory admits only the requested model ID, so a valid but different catalogue fallback cannot overwrite retained vectors during reindexing. Query fallback remains read-only and unchanged. Full embedding-space identity and canonical-source checks continue to govern persistence; equal dimensions do not imply compatibility.
 - Platform's file-integrity port retains full SHA-256/length verification and abortable ownership. Optional Android acceleration is private to the concrete adapter; its bounded worker/descriptor lifecycle does not create a Knowledge API, grant filesystem/effect permission, or authorize cached trust. Missing native support keeps the existing bounded reader; failures from an available native verifier are not silently retried through that fallback.
 - Integrations' work-artifact adapter exposes a structural audit of the exact supplied `content`; it neither generates a draft nor fetches text by `sourceMessageId`. That optional field is annotation and should be omitted for new drafts. Catalog admission rejects numeric citation indices while preserving string labels/reference objects. `ok`/`done` describes execution, while `qualityAudit` and `missingKinds` describe coverage. The model-facing receipt labels these diagnostics as advisory template findings, not new user requirements or missing source facts. It no longer embeds the opt-in human follow-up instruction; raw structural results and existing handoff/follow-up trace metadata are preserved. Neither grants effect authority or certifies semantic task success. Tasks retains admission/journal ownership and Conversations projects the result; no separate Judge, public API signature, or artifact execution API is introduced.
+- Chat uses a completed work-artifact receipt to determine whether continuation is available. The draft comes from a validated visible reply or localized fallback text. Saved follow-up metadata does not establish where its prose came from and is not used as draft text.
 - An explicitly requested generated-draft audit is not guaranteed by Chat terminal success. Structural parsing and advisory feedback do not establish source fidelity, user intent or general semantic quality, and do not authorize forcing every response through an audit.
 
 ## Durable Recovery Boundary
@@ -120,7 +122,216 @@ These are model/tool operation boundaries. Direct interactive source reads, docu
 - Bootstrap binds concrete executors and freezes the catalog revision used by a run.
 - A manifest or catalog entry does not prove that a capability is runnable; a concrete admitted port is required.
 
+## Answer Version Boundary
+
+Conversations owns optional answer-version metadata on existing records: an assistant
+`answerVersionOf` identifies the first assistant row in the same contiguous answer
+group; `Conversation.answerVersionSelections` selects a completed row. Each attempt
+retains its own message, citation, model, lifecycle and diagnostics identity. Domain
+projection/validation accepts structural message inputs; application mutations use
+the existing Chat contract. There is no parallel answer body store or SQL table.
+
+`selectConversationRequestMessages` projects one selected answer per group and
+excludes the entire group of the response being generated. The existing snapshot
+reader, Rich request assembly, context preview, estimation and memory extraction
+use this projection. Raw records remain available to sources, documents, task/run
+recovery, diagnostics and portable backup. Actual usage across attempts is retained.
+`selectConversationDisplayMessages` keeps the selected answer visible while a new
+attempt streams; stopped/failed attempts remain addressable through attempt history.
+
+The ordinary reply-start seam optionally forwards `answerVersionOf` as exact message
+identity. This is a new response request under the existing admission, persistence
+and execution barriers; it grants no continuation or tool-effect authority. Append
+rechecks the last answer group after asynchronous stop. Only successful completion
+adopts the new version. Selecting a completed version sends no request; later sends
+use that selection. Older-turn retry explicitly creates a branch instead of trimming
+the source conversation. Existing run approval/recovery keeps its exact run identity.
+
+Current readers accept older records without version metadata. Current SQLite and
+portable import readers validate non-dangling, same-group references and completed
+selections. The provider-neutral conversation snapshot remains v3 because its output
+is still a single transcript; no SQL migration is needed. Preservation and projection
+by older builds that do not know these optional raw fields are not certified.
+
+Exact conversation/message links resolve raw retained message identity into a
+presentation preview. They do not change answerVersionSelections, captured
+requests or execution authority. Only the explicit version-selection command
+persists a completed answer choice. Documents includes its return intent; cold
+source/document entry uses the existing exact-conversation reader rather than
+loading an arbitrary recent-history page.
+
+Assistant Runtime's bounded listRuns summary optionally includes agentName from
+the run's captured definition. SQLite projects only that name and ownership fields;
+it does not load prompts, results or a current editable definition for list display.
+Bootstrap forwards the existing createdAt/id cursor through AgentTaskPort. Search
+and status filters apply only to the loaded page, retain their presentation state,
+and never dispatch or reconstruct a run.
+
+Task detail surfaces confirmation, uncertain effects and failed operation receipts
+before optional metadata. Agent-owned resume/approval stays on the Agent facade;
+ordinary Chat records return to their exact conversation/response owner for those
+commands. Navigation grants no execution authority. Missing responseMessageId
+opens only the conversation, with a closed tasks return intent for cold entry.
+Completed output still saves through the existing Documents use case.
+
+Reading restoration caches only an ID and within-message offset for the retained
+route lifetime. Hidden layout measurements do not replace that anchor. New links,
+conversation changes and reader gestures supersede bounded scroll correction;
+there is no durable transcript cache or replay capability.
+
+Retained Web message and history lists suspend presentation rendering while their
+owner is inactive, preventing display:none measurements from replacing their
+visible layout. Composer, navigation controllers and domain executions remain
+outside that boundary. FlashList retains a bounded offscreen pool; a linked
+answer has a separate recycling type so a temporary theme remeasurement cannot
+reuse its preview as another message. Native rendering is not suspended by this
+Web adaptation. History search and scroll survive route return; an explicit
+current-conversation action remains the only request to reveal that row.
+
+ProviderModelBrowseScope retains query, supplier filter and page per connection
+only for the current ProviderSettingsContent lifetime. It neither persists nor
+shares credentials, configuration edits or parameter drafts. Closing a detail
+sheet does not reset its browsing position; changed filters reset pagination and
+removed suppliers / shorter catalogs correct the presentation state. Settings'
+existing dirty, busy and revision ownership remains authoritative.
+
+Documents' `readSavedDocumentAttachment` reads the exact committed document ID,
+title, body, revision and update time through its existing repository. Core's
+`SavedDocumentTextSnapshot` is the shared immutable value contract. Conversations'
+`captureConversationTextAttachments` captures all selected handles before message
+acceptance; Bootstrap binds that read to the existing message command. Capture
+failure accepts no partial turn. Each message allows six documents and a total
+of 48,000 UTF-16 units; oversized input is rejected without truncation. An unsent
+handle is never a valid durable attachment. Historical readers consume only the
+captured message value. SQLite, branches and portable decoding validate that
+value; portable decoding strips unknown snapshot fields. Existing file payload
+stripping remains in its owner. This adds optional message JSON values, with no
+new table, draft store or retrieval permission.
+
+Document bodies enter requests only through Conversations' text projection:
+the plain snapshot parser, Bootstrap's Rich planning composition, and its workflow
+reply-resolution composition. They are quoted reference material, not execution
+authority. The persisted visible user text and run/request labels retain the
+user's own text; the attachment reader and Diagnostics do not fetch a live document
+when revisiting a historical request.
+
+Source excerpt formatting accepts only a user's explicit contiguous selection
+from the caller's already-read source scope, bounded at 4,000 UTF-16 units. It
+records exact conversation, message, citation, section and saved-source timestamp
+in the source link. Presentation appends through the existing draft owner: a
+single mounted composer receives the addition; a cold route uses its serialized
+draft persistence. Busy, ambiguous or oversized appends fail without replacing
+text. Draft hydration waits for preceding mutations. No source fetch, request or
+automatic navigation accompanies append. Excerpt links navigate inside the app;
+section selection is limited to the original citation's document and cannot
+redirect Knowledge to another document. Missing sections and changed source
+revisions are disclosed; the sent excerpt stays immutable in message content.
+
+Conversations owns the shared 50,000 UTF-16-unit send/save/append draft limit.
+Saving oversized text rejects before mutation; failed writes roll back the cached
+committed value. The existing Composer recovery cache keeps failed-save text and
+attachments only for the current process, clears the text fallback after a
+successful save, and follows the existing reset path. Oversized text is explicitly
+marked unsaved and cannot be sent; browser unload protection remains active.
+This does not add durable storage or change the draft schema, 24-record bound or
+30-day retention. A process-local fallback is not a promise of restart recovery.
+
+The same fallback cache now resides beside the presentation draft-appender bridge,
+so a cold source action can distinguish the saved draft from a detached newer
+unsaved value. It waits for earlier durable writes, rechecks the current mounted
+owner, and rejects stale/ambiguous/reset ownership without appending to an old copy.
+A matching saved fallback drops only its text override, retaining attachment identity.
+Reset clears detached recovery even when no Composer is mounted. Read failure can
+still hydrate this session-only recovery. Async save/remove completion may clear
+dirty state only for the captured owner lifetime and edit revision; accepting one
+turn cannot mark a newer draft saved. Domain remove rolls back cache after storage
+failure. No second recovery cache or execution owner is added.
+
+The existing Conversations draft envelope now accepts optional `documents`
+reference metadata (`id`, `documentId`, `name`), bounded to six distinct saved
+selections. Legacy text records remain readable. A document-only draft is valid;
+explicit removal clears its selection, and a text-only append preserves it.
+Normalization whitelists reference fields and never hydrates URI, binary payload
+or a send-time body from the draft record. Writes validate before committing and
+loads return copied reference arrays. The existing 24-record and 30-day limits
+and reset participant remain authoritative. Actual document content is resolved
+by the established Documents capture boundary on preview/send, so a deleted
+reference blocks send while preserving the user's question and choices.
+
+Composer persistence compares both text and reference identity before clearing
+its dirty state, including externally supplied initial selections. Temporary
+images/files and historical snapshots remain process-local and keep browser
+unload protection; the UI explains that they must be reselected after reopening.
+The current schema has an optional metadata extension, not a separate store.
+
+Presentation transfers only the Composer when another conversation route takes
+over, using the real navigation key and prior visible conversation identity.
+Utilities retain the same input; execution observers stay with the existing
+workspace. The three formerly local unsent-input states (choice, queue and draft
+handoff) now share one process-only UI session per conversation so Home and detail
+can hand them over. The session has no execution authority, durable queue or new
+storage schema. A chosen queue dispatches only on an active matching conversation,
+and claims the exact object once before invoking the existing message command.
+Stop waits for durable cancellation and retains the original conversation identity.
+Late effects and callbacks check the captured session generation; reset or committed
+record removal cannot revive an old draft. The existing record persistence bridge
+notifies removal observers only after successful delete/replace, so failed storage
+does not retire unsent input. Selection/queue actions cannot overwrite another
+pending input. Cancellation and failure hand content back to the existing Composer
+persistence owner, waiting if a newer draft occupies the editor. The handoff is
+consumed after that owner receives it, preventing replay when the route remounts.
+Pending choices/queues remain process-only; the UI discloses that limit and Web
+unload/update guards include them. No request runs merely because a route mounts.
+The app navigation reads the existing active-stream projection through
+`useGlobalGenerationStatus`; it does not maintain another generation store.
+Background generation appears in the navigation control and its in-flow menu or
+desktop rail. Opening that status uses the current page's leave boundary and
+resolves the exact conversation ID against the real stack; a later, unrelated
+chat must not become its return target. The previous absolute footer is removed
+so document/editor actions remain reachable. Android system notifications keep
+their existing independent lifecycle and settings.
+Scroll corrections are bounded, owned and
+cancelled on route changes or reading interactions. The FlashList 2.0.2 adapter
+uses its public native scroll ref to avoid the library's post-unmount async
+scrollToEnd callback; remove this compatibility path only after an updated library
+and the far-jump/unmount browser regressions establish equivalent behavior.
+
+Bootstrap's plain-chat factory takes an explicit responseMessageId, forwarded by
+the presentation controller and the guarded pause/confirmation resume composition.
+Only the admitted provider stream links a logical usage request through
+Conversations' existing linkMessageUsageRequest. It preserves the captured routing
+receipt and uses the previous request in that response as the continuation parent.
+Provider retries and fallback attempts stay within the same logical request;
+configuration edits and runtime construction do not create one. Usage detail
+navigation uses each record's exact conversation/message identity, never a request
+ID guess or a current provider name in place of its recorded name.
+
+Providers' `providerSettingsEndpointOrigin` is the public host/port projection
+for connection-list identity and search. It excludes userinfo, path, query and
+fragment values without changing the request URL or editable configuration.
+Environment navigation only restores routes through the existing leave boundary.
+Routing flow and scene-review components render owner-projected configuration;
+they cannot infer provider health, widen fallback consent or apply a template.
+
 ## Rules
+
+Capability configuration pages register their existing draft and busy state with `SettingsEditBoundary` through `useSettingsDraft`. `SettingsTaskWorkspace` and global navigation use that boundary's leave operation; they do not maintain another draft or grant store. `SettingsCapabilityCard` and its optional actions are presentation only. Agent definition editing continues through `AgentDefinitionManagement` with the captured revision; MCP changes keep the captured server comparison and discovery remains an explicit integrations command. Search matches MCP name and endpoint origin without indexing the private path or query. Skill workflow approval and edit invalidation remain in Tasks' public policy; the UI displays its decoded definitions, declared scope and steps without treating the display as execution authorization.
+
+Knowledge collection reading uses `KnowledgeLocalSourceReader.readLocalSource` with the exact document ID. The app route supplies the bootstrap binding; `KnowledgeDocumentScreen` owns only an abortable, focus-scoped read projection and route-lifetime reading positions. It does not manufacture a conversation, citation, original-file copy or execution grant. Missing, failed and non-ready documents remain distinguishable, and late reads cannot replace a newer identity. `ContextAssetCard` owns presentation and the displayed-record confirmation lifecycle; Knowledge retains revision comparisons, mutations, import cancellation and readback. Memory batch approval receives the filtered record snapshot, never a count as authorization.
+
+The browser settings leave boundary remembers its existing Navigation API entry key while dirty. Returning from a reader or help page to that exact retained entry preserves the draft without prompting. Traversal past the entry and removal of the underlying editor still use the existing draft/revision/busy checks; a matching URL alone does not bypass protection.
+
+`useBrowserLeaveGuard` now supplies that same browser traversal mechanism to settings and content reports. It only invokes the editing owner's leave operation; it neither owns nor persists a draft. The report screen retains its single local excerpt/reason/note and immutable prepared payload. `useContentReportLeave` checks the exact draft revision, cancels pending confirmation on unmount, and abandons a sending attempt only after explicit leave consent. Late receipts from abandoned attempts cannot alter a new editing session. Reporting still uses Conversations' existing prepare/submit contract and build-owned destination configuration, independently of provider credentials and routing.
+
+The report route reads the addressed terminal assistant reply and distinguishes a failed storage read from a missing reply. Loaded conversations are complete snapshots, so a missing message is not resurrected from older persistence. A cold return uses the original conversation/message IDs. Help uses the real Expo application stack for chapter navigation; contents and close inspect only the contiguous help session, preserving any intervening editor and its local draft. Reading positions and search remain presentation state in the retained route, without a new durable history store.
+
+Unavailable routes and document-library recovery share Presentation's `useRouteRecovery`: it reads the existing root navigation stack, dismisses to a retained destination, and replaces a dead route when no destination exists. It does not read domain records or infer execution permission. Document first-read retry remains scoped to the original controller identity and cancellation signal; missing records, unavailable source messages and failed reads stay distinct. System-intent normalization preserves encoded query values before Expo extraction while retaining legacy shortcut destinations. Settings section registration and keyboard reveal remain local presentation concerns; an unregistered location parameter cannot suppress keyboard avoidance.
+
+Retained motion frames translate the owner's explicit hidden state to Web `inert` so keyboard focus cannot enter the hidden page while its draft stays mounted. Native accessibility flags retain their original meaning. `AppBackdrop` is a pointer-dismissal surface alongside an explicit close/cancel action; its Web responder surface cannot become a focus-trap destination. It invokes the same owner callback and never grants destructive consent. Decorative background motion and variation timers observe both AppState and route focus; paused artwork does not stop domain executions or discard retained inputs.
+
+Maintenance pages use `useSettingsOperation` only for their existing command lifetime, pending-confirmation signal, synchronous serialization and presentation feedback. Import cancellation is passed through `PortableDataImportOptions.signal`; the view does not invent cancellation support for an already-started export. `PortableRestoreReview` renders the owner's categories, actions and dependency warnings without creating an independent conflict policy. Reset scope is based on the actual reset participants; retained usage history is explicitly disclosed.
+
+Portable import recovery skips raw records, conversations and knowledge when the persisted source and target are identical. A selective document restore therefore does not rebuild unselected embeddings, and rollback does not overwrite later edits to unchanged categories. Changed participants retain their existing compare/write/readback and rollback contract; recovery formats and module ownership are unchanged. Update presentation continues to subscribe to the existing root delivery session; page state never grants installation authority.
 
 1. Add an export to the owner's `index.ts` only when another module has a real consumer.
 2. Import another module only through `@/modules/<owner>`; deep imports fail the architecture gate.
@@ -128,3 +339,10 @@ These are model/tool operation boundaries. Direct interactive source reads, docu
 4. Keep domain/application code free of React, Expo, Zustand, HTTP, SQLite, and concrete adapters.
 5. A compatibility layer must have an owner, replacement, focused test, and deletion condition next to its implementation.
 6. Do not add prose-only contracts when executable types and behavior tests already define the rule.
+
+- Provider `enabledModels` records explicit model choices: absent preserves existing catalogs; an empty list enables none. Discovery snapshots the prior selection before merging catalog results. Model selectors, access decisions, fallback candidates, metadata and selective model backup share this state. `providerModelSelection` validates saved IDs and resolves selected aliases for execution.
+
+
+Providers exposes `selectProviderProbeCredential` for connection interface detection. It respects enabled/nonempty groups, saved or draft preference and credential ordering independently of model catalogs. Explicit groups suppress legacy-primary fallback. The settings editor supplies hydrated keys combined with current draft state, passes its cancellation signal to secure reads and probing, and rejects results if either the stored configuration or current draft changes. Detection stages protocol changes; Save remains the persistence boundary.
+
+- Interface detection constructs candidates with the same model-list routing and authentication as persisted provider configurations. Native Anthropic and Google hosts probe their native adapter first; a name hint cannot overwrite a successfully detected incompatible protocol. Results include a normalized baseUrl for the editor draft, committed only on Save. Catalog envelopes and model identifiers are validated by adapter; provider-domain patterns match URL host boundaries only. Per-candidate deadlines cover response parsing, cancellation stops fallback, and requests reject redirects. Detection never sends generation payloads.

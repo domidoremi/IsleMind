@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Platform, Pressable as MockPressable, Text, TextInput } from 'react-native'
 import { act, fireEvent, render } from '@testing-library/react-native'
+import { installNavigationApiBrowserHistory } from '@/presentation/app-shell/navigationApiBrowserHistory'
 import { SettingsEditBoundary, useSettingsDraft, useSettingsLeave } from './SettingsEditBoundary'
 
 const mockConfirm = jest.fn()
@@ -12,7 +13,8 @@ const mockNavigation = { dispatch: mockDispatch }
 const mockTranslate = (key: string) => key
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => mockDialog }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
-jest.mock('expo-router', () => ({ useNavigation: () => mockNavigation }))
+jest.mock('expo-router', () => ({ useNavigation: () => mockNavigation, useRoute: () => ({ key: 'settings-editor' }) }))
+jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => jest.requireActual('@/presentation/app-shell/useBrowserLeaveGuard.web'))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 function Form({ busy = false }: { busy?: boolean }) {
   const [draft, setDraft] = useState('')
@@ -136,28 +138,53 @@ it('does not let an old page prompt discard a newly mounted editor', async () =>
   expect(screen.getByTestId('draft').props.value).toBe('replacement draft')
 })
 
-function browserFixture() {
+function browserFixture(deferReplay = false) {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const originalPlatform = Platform.OS
   const traverse = (key: string, sameDocument = true, navigationType = 'traverse') => Object.assign(
     new Event('navigate', { cancelable: true }), { navigationType, destination: { key, sameDocument } },
   )
   const replayed: Event[] = []
-  const navigation = Object.assign(new EventTarget(), { traverseTo: jest.fn((key: string) => {
+  const navigation = Object.assign(new EventTarget(), { currentEntry: { key: 'editor-entry' }, traverseTo: jest.fn((key: string) => {
+    if (!deferReplay) replay(key)
+    return { finished: Promise.resolve() }
+  }) })
+  function replay(key: string) {
     const event = traverse(key)
     replayed.push(event)
     navigation.dispatchEvent(event)
-    return { finished: Promise.resolve() }
-  }) })
+    return event
+  }
   const browser = Object.assign(new EventTarget(), { navigation })
   Object.defineProperty(globalThis, 'window', { configurable: true, value: browser })
   Platform.OS = 'web'
-  return { browser, navigation, traverse, replayed, restore() {
+  const dispose = installNavigationApiBrowserHistory(navigation as unknown as Navigation, () => ({ routes: [{ key: 'settings-editor' }] }))
+  return { browser, navigation, traverse, replay, replayed, restore() {
+    dispose()
     Platform.OS = originalPlatform
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
     else Reflect.deleteProperty(globalThis, 'window')
   } }
 }
+
+it('returns to the retained editor entry without prompting while still guarding traversal past it', async () => {
+  const browser = browserFixture()
+  const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  try {
+    await fireEvent.changeText(screen.getByTestId('draft'), 'retained import draft')
+    browser.navigation.currentEntry = { key: 'reader-entry' }
+    const backToEditor = browser.traverse('editor-entry')
+    await act(async () => { browser.navigation.dispatchEvent(backToEditor) })
+    expect(backToEditor.defaultPrevented).toBe(false)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(screen.getByTestId('draft').props.value).toBe('retained import draft')
+    const pastEditor = browser.traverse('another-entry-with-the-same-url')
+    await act(async () => { browser.navigation.dispatchEvent(pastEditor) })
+    expect(pastEditor.defaultPrevented).toBe(true)
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('draft').props.value).toBe('retained import draft')
+  } finally { await screen.unmount(); browser.restore() }
+})
 
 it('holds browser history traversal until discard is confirmed, without losing the draft on cancel', async () => {
   const browser = browserFixture()
@@ -175,7 +202,24 @@ it('holds browser history traversal until discard is confirmed, without losing t
     expect(browser.navigation.traverseTo).toHaveBeenCalledTimes(1)
     expect(browser.navigation.traverseTo).toHaveBeenCalledWith('previous-entry')
     expect(browser.replayed[0].defaultPrevented).toBe(false)
-    expect(screen.getByTestId('draft').props.value).toBe('')
+    // This fixture dispatches navigation events without ever removing the route.
+    expect(screen.getByTestId('draft').props.value).toBe('unsaved browser draft')
+  } finally { await screen.unmount(); browser.restore() }
+})
+
+it('blocks a delayed replay if the editor changes after consent', async () => {
+  const browser = browserFixture(true)
+  browser.navigation.traverseTo.mockImplementationOnce(() => ({ finished: new Promise<void>(() => {}) }))
+  const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  try {
+    await fireEvent.changeText(screen.getByTestId('draft'), 'reviewed draft')
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => { browser.navigation.dispatchEvent(browser.traverse('previous-entry')) })
+    expect(browser.navigation.traverseTo).toHaveBeenCalledWith('previous-entry')
+    await fireEvent.changeText(screen.getByTestId('draft'), 'edited after consent')
+    expect(browser.replay('previous-entry').defaultPrevented).toBe(true)
+    expect(screen.getByTestId('draft').props.value).toBe('edited after consent')
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
   } finally { await screen.unmount(); browser.restore() }
 })
 

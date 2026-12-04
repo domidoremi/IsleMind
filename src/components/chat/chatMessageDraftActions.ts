@@ -1,6 +1,10 @@
 import type { TFunction } from 'i18next'
 import { LayoutAnimation, Platform } from 'react-native'
 
+import {
+  getConversationStoreRestoreRevision,
+  isConversationStoreRestoreBlocked,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Attachment, Conversation, Message } from '@/types/chatContracts'
 
 import {
@@ -72,7 +76,7 @@ export function editUserChatMessageDraft({
   message,
   updateConversation,
   onBeforeTrim,
-  onTrimComplete,
+  onTrimSettled,
   trimDelayMs = 0,
   ...state
 }: MessageDraftActionState & {
@@ -80,14 +84,20 @@ export function editUserChatMessageDraft({
   message: Message
   updateConversation: (conversationId: string, updates: Partial<Conversation>) => void
   onBeforeTrim?: (messageId: string, removedMessageIds: string[]) => void
-  onTrimComplete?: (messageId: string) => void
+  onTrimSettled?: (messageId: string) => void
   trimDelayMs?: number
 }): ReturnType<typeof setTimeout> | undefined {
+  if (isConversationStoreRestoreBlocked()) return undefined
+  const restoreRevision = getConversationStoreRestoreRevision()
   const plan = buildChatMessageEditPlan(conversation, message)
   if (!plan) return undefined
   onBeforeTrim?.(plan.messageId, plan.removedMessageIds)
 
   const commit = () => {
+    if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) {
+      onTrimSettled?.(plan.messageId)
+      return
+    }
     if (Platform.OS === 'android') {
       LayoutAnimation.configureNext({
         duration: 180,
@@ -106,7 +116,7 @@ export function editUserChatMessageDraft({
         toastKey: 'messageBubble.editInserted',
       },
     })
-    onTrimComplete?.(plan.messageId)
+    onTrimSettled?.(plan.messageId)
   }
 
   if (trimDelayMs > 0) return setTimeout(commit, trimDelayMs)

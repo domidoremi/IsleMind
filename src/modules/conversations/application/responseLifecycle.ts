@@ -5,7 +5,7 @@ import type {
   ResponseLifecycleStage,
 } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
-import { redactSensitiveText } from '@/core'
+import { redactSensitiveText, stripPrivateProtocolText } from '@/core'
 
 export const RESPONSE_LIFECYCLE_STAGES: readonly ResponseLifecycleStage[] = [
   'preparing',
@@ -43,10 +43,11 @@ export function createResponseLifecycle(
 ): MessageResponseLifecycle {
   const start = finiteTimestamp(startedAt, Date.now())
   const safeStage = isResponseLifecycleStage(stage) ? stage : 'preparing'
+  const summary = safeSummary(options.summary)
   const entry: MessageResponseLifecycleEntry = {
     stage: safeStage,
     startedAt: start,
-    ...(safeSummary(options.summary) ? { summary: safeSummary(options.summary) } : {}),
+    ...(summary ? { summary } : {}),
     ...(safeTraceId(options.traceId) ? { traceId: safeTraceId(options.traceId) } : {}),
     ...(isTerminalResponseLifecycleStage(safeStage) ? { completedAt: start } : {}),
   }
@@ -295,11 +296,12 @@ function normalizeHistory(
     const entryCompletedAt = candidate.completedAt === undefined
       ? undefined
       : Math.max(entryStartedAt, finiteTimestamp(candidate.completedAt, entryStartedAt))
+    const summary = safeSummary(candidate.summary)
     entries.push({
       stage: candidate.stage,
       startedAt: entryStartedAt,
       ...(entryCompletedAt === undefined ? {} : { completedAt: entryCompletedAt }),
-      ...(safeSummary(candidate.summary) ? { summary: safeSummary(candidate.summary) } : {}),
+      ...(summary ? { summary } : {}),
       ...(safeTraceId(candidate.traceId) ? { traceId: safeTraceId(candidate.traceId) } : {}),
     })
   }
@@ -348,12 +350,7 @@ function trimHistory(history: MessageResponseLifecycleEntry[]): MessageResponseL
 
 function safeSummary(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
-  const normalized = redactSensitiveText(value)
-    // An explicitly supplied summary can still arrive wrapped in provider
-    // protocol markup. Drop the entire private block, not only its tags.
-    .replace(/<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
-    .replace(/<(?:tool_call|islemind_mcp_call)\b[^>]*>[\s\S]*?(?:<\/(?:tool_call|islemind_mcp_call)\s*>|$)/gi, '')
-    .replace(/<\/?(?:think|thinking|thought|reasoning|tool_call|islemind_mcp_call)\b[^>]*>/gi, '')
+  const normalized = redactSensitiveText(stripPrivateProtocolText(value))
     .replace(/\s+/g, ' ')
     .trim()
   if (!normalized) return undefined

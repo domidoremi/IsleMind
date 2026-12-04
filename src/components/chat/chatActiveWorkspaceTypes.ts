@@ -23,6 +23,9 @@ import type { CompressionSummary } from './compressionSummary'
 import type { ComposerKeyboardMotion } from './chatWorkspaceKeyboard'
 
 export interface ChatActiveWorkspaceProps {
+  active?: boolean
+  focusMessageId?: string
+  onDismissMessageFocus?: () => void
   conversation: Conversation
   provider: AIProvider | undefined
   providerHealth: ConversationHealth | null

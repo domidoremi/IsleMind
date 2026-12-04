@@ -2,10 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { ProviderSettingsContent } from '@/components/providers/ProviderSettingsContent'
 import { IsleDialogProvider } from '@/components/ui/isle'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
+import { chooseCredentialForModel, countProviderCredentialsForModel, getProviderApiEndpoint, getProviderRequestHeaders } from '@/modules/providers'
 import { useSettingsStore } from '@/store/settingsStore'
 import {
   bindSettingsStorePersistence,
@@ -14,6 +15,8 @@ import {
 } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import type { AIProvider } from '@/types/providerContracts'
 import { APPLICATION_DATA_STORAGE_KEYS } from './applicationDataRecords'
+import { getPolicyAllowedProviderModels } from './providerModelAccess'
+import { providerRequestSerializer } from './providerRequestBinding'
 import { settingsStorePersistence } from './settingsStorePersistence'
 
 const mockAvailabilityChange = jest.fn(async (_ids: readonly string[], mutation: () => Promise<unknown>) => mutation())
@@ -21,6 +24,8 @@ const mockActivation = jest.fn()
 const mockDiscovery = jest.fn()
 jest.mock('expo-router', () => ({
   useNavigation: jest.fn(),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+  useNavigationContainerRef: () => ({ getRootState: () => ({ routes: [{ name: 'settings/providers' }], index: 0 }) }),
   router: { back: jest.fn(), canGoBack: () => true, push: jest.fn() },
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
@@ -325,6 +330,99 @@ async function reviewImport(screen: Awaited<ReturnType<typeof managementScreen>>
   expect(screen.queryByDisplayValue(new RegExp(credential))).toBeNull()
 }
 
+it('keeps an explicit compatible protocol over a name guess in the import preview, persisted configuration and request', async () => {
+  const screen = await managementScreen()
+  const endpoint = 'https://protocol-fixture.invalid/v1'
+  const name = 'OpenAI gateway review fixture'
+  const model = 'relay/fixture-model'
+  await reviewImport(screen, JSON.stringify({ name, baseUrl: endpoint, wireProtocol: 'anthropic-compatible',
+    apiKey: credential, models: [model] }))
+  const reviewedProtocol = screen.queryByText('providerSettings.protocol.anthropic-compatible')?.props.children
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.import' }))
+  await waitFor(() => expect(screen.queryByTestId('provider-import-review')).toBeNull())
+  const saved = savedProviders().find(provider => provider.name === name)!
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).not.toContain(credential)
+  await screen.unmount()
+  useSettingsStore.setState({ settings: initial.settings, providers: [] })
+  await useSettingsStore.getState().load()
+  const provider = (await useSettingsStore.getState().hydrateProviderKey(saved.id))!
+  const route = providerRequestSerializer.serialize({ provider, model,
+    messages: [{ role: 'user', content: 'Review this fixture' }], generationParameterSources: {} })
+
+  expect({
+    reviewedProtocol, preset: saved.presetId, savedProtocol: saved.wireProtocol, reloadedProtocol: provider.wireProtocol,
+    endpoint: getProviderApiEndpoint(provider), version: getProviderRequestHeaders(provider)['anthropic-version'],
+    requestProtocol: route.decision.protocol,
+  }).toEqual({
+    reviewedProtocol: 'providerSettings.protocol.anthropic-compatible', preset: 'custom-endpoint',
+    savedProtocol: 'anthropic-compatible', reloadedProtocol: 'anthropic-compatible',
+    endpoint: `${endpoint}/messages`, version: '2023-06-01', requestProtocol: 'anthropic-compatible',
+  })
+  expect(route.body).toMatchObject({ model, messages: [{ role: 'user', content: [{ type: 'text', text: 'Review this fixture' }] }] })
+})
+
+it.each([
+  { kind: 'group catalogs only', models: undefined, manualModels: undefined, manual: [] },
+  { kind: 'overlapping top-level models', models: ['only-a', 'shared', 'manual-fixture'], manualModels: undefined, manual: ['manual-fixture'] },
+  { kind: 'explicit manual overlap', models: ['only-a', 'shared'], manualModels: ['only-a'], manual: ['only-a'] },
+  { kind: 'explicit empty manual list', models: ['only-a', 'manual-fixture'], manualModels: [], manual: [] },
+  { kind: 'verified root catalog', models: ['only-a', 'root-cache'], manualModels: undefined, manual: [], modelCatalogKnown: true },
+  { kind: 'invalidated catalog history', models: ['only-a', 'replaced-key-cache', 'deleted-key-cache', 'manual-fixture'],
+    manualModels: undefined, manual: ['manual-fixture'], withInvalidatedHistory: true },
+])('keeps imported model ownership consistent after disabling the preferred key ($kind)', async ({
+  models, manualModels, manual, modelCatalogKnown, withInvalidatedHistory,
+}) => {
+  const screen = await managementScreen()
+  const name = 'Key catalog fixture'
+  const backupKey = 'synthetic-catalog-backup'
+  await reviewImport(screen, JSON.stringify({
+    name, baseUrl: 'https://key-catalog-fixture.invalid/v1', models, manualModels, modelCatalogKnown,
+    invalidatedCatalogModels: withInvalidatedHistory ? ['deleted-key-cache'] : undefined,
+    credentialGroups: [
+      { id: 'preferred', label: 'Preferred fixture', apiKey: credential, enabled: true,
+        availableModels: ['only-a', 'shared'], modelCatalogKnown: true,
+        invalidatedCatalogModels: withInvalidatedHistory ? ['replaced-key-cache'] : undefined },
+      { id: 'backup', label: 'Backup fixture', apiKey: backupKey, enabled: true,
+        availableModels: ['only-b', 'shared'], modelCatalogKnown: true },
+    ],
+    credentialSelection: { strategy: 'least-recently-used', preferredGroupId: 'preferred' },
+  }))
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.import' }))
+  await waitFor(() => expect(screen.queryByTestId('provider-import-review')).toBeNull())
+  const saved = savedProviders().find(provider => provider.name === name)!
+  expect(saved.manualModels).toEqual(manual)
+  const preferred = saved.credentialGroups!.find(group => group.label === 'Preferred fixture')!
+  const backup = saved.credentialGroups!.find(group => group.label === 'Backup fixture')!
+  const before = (await useSettingsStore.getState().hydrateProviderKey(saved.id))!
+  expect(countProviderCredentialsForModel(before, 'shared')).toBe(2)
+  expect(chooseCredentialForModel(before, 'shared')).toMatchObject({ credentialGroupId: preferred.id, apiKey: credential })
+
+  await fireEvent.press(screen.getByRole('button', { name: `common.edit ${name}` }))
+  const preferredRow = within(await screen.findByTestId(`provider-credential-${preferred.id}`))
+  await fireEvent.press(preferredRow.getByRole('button', { name: /^apiKeyPanel\.disableCredential · / }))
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(savedProviders().find(provider => provider.id === saved.id)?.credentialGroups)
+    .toContainEqual(expect.objectContaining({ id: preferred.id, enabled: false, apiKey: '' })))
+  await screen.unmount()
+  useSettingsStore.setState({ settings: initial.settings, providers: [] })
+  await useSettingsStore.getState().load()
+  const provider = (await useSettingsStore.getState().hydrateProviderKey(saved.id))!
+
+  expect(provider.credentialSelection?.preferredGroupId).toBe(preferred.id)
+  expect(provider.credentialGroups?.map(group => ({
+    id: group.id, enabled: group.enabled, catalog: [...(group.availableModels ?? [])].sort(), known: group.modelCatalogKnown,
+  }))).toEqual([
+    { id: preferred.id, enabled: false, catalog: ['only-a', 'shared'], known: true },
+    { id: backup.id, enabled: true, catalog: ['only-b', 'shared'], known: true },
+  ])
+  expect(countProviderCredentialsForModel(provider, 'only-a')).toBe(0)
+  expect(chooseCredentialForModel(provider, 'only-a')).toEqual({ credentialGroupId: undefined, apiKey: '', source: { kind: 'none' } })
+  expect(countProviderCredentialsForModel(provider, 'shared')).toBe(1)
+  expect(chooseCredentialForModel(provider, 'shared')).toEqual({ credentialGroupId: backup.id, apiKey: backupKey, source: { kind: 'group', groupId: backup.id } })
+  expect(provider.manualModels).toEqual(manual)
+  expect(getPolicyAllowedProviderModels(provider).sort()).toEqual([...manual, 'only-b', 'shared'].sort())
+})
+
 it('composes selected-file bounded reading, local review, explicit import, verified credentials and fresh JSON reload without automatic discovery', async () => {
   const input = importText('Selected file provider')
   const file = new File([input], 'provider.json', { type: 'application/json', lastModified: 0 })
@@ -356,7 +454,9 @@ it('composes selected-file bounded reading, local review, explicit import, verif
   await screen.unmount()
   useSettingsStore.setState({ settings: initial.settings, providers: [] })
   await useSettingsStore.getState().load()
-  await expect(useSettingsStore.getState().hydrateProviderKey(imported.id)).resolves.toMatchObject({ apiKey: credential })
+  await expect(useSettingsStore.getState().hydrateProviderKey(imported.id)).resolves.toMatchObject({
+    apiKey: credential, manualModels: ['imported-model'],
+  })
 })
 
 it('keeps actual same-name endpoint duplicates skipped until an explicit Keep Both choice and preserves the selected model on serialized reload', async () => {
@@ -366,7 +466,7 @@ it('keeps actual same-name endpoint duplicates skipped until an explicit Keep Bo
   expect(screen.getByRole('button', { name: 'providerSettings.import' })).toBeDisabled()
   expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).toBe(before)
   expect(secureRecords.size).toBe(0)
-  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.importKeepBoth' }))
+  await fireEvent.press(screen.getByRole('radio', { name: 'providerSettings.importKeepBoth' }))
   await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.import' }))
   await waitFor(() => expect(screen.queryByTestId('provider-import-review')).toBeNull())
   const providers = savedProviders()

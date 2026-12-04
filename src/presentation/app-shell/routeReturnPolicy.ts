@@ -1,6 +1,6 @@
-export type RouteReturnIntent = 'chat' | 'history' | 'settings' | 'scenes'
+export type RouteReturnIntent = 'chat' | 'history' | 'settings' | 'documents' | 'tasks' | 'scenes'
 
-export type RouteReturnPath = '/' | '/conversations' | '/settings' | '/settings/scenes'
+export type RouteReturnPath = '/' | '/conversations' | '/settings' | '/documents' | '/agent' | '/settings/scenes'
 
 export type RouteReturnAction =
   | { kind: 'back' }
@@ -11,11 +11,13 @@ const ROUTE_RETURN_PATH_BY_INTENT: Readonly<Record<RouteReturnIntent, RouteRetur
   history: '/conversations',
   settings: '/settings',
   scenes: '/settings/scenes',
+  documents: '/documents',
+  tasks: '/agent',
 }
 
 export function resolveRouteReturnIntent(value: string | readonly string[] | undefined): RouteReturnIntent | undefined {
   const candidate = Array.isArray(value) ? value[0] : value
-  if (candidate === 'chat' || candidate === 'history' || candidate === 'settings' || candidate === 'scenes') return candidate
+  if (candidate === 'chat' || candidate === 'history' || candidate === 'settings' || candidate === 'documents' || candidate === 'tasks' || candidate === 'scenes') return candidate
   return undefined
 }
 

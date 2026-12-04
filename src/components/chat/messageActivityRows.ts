@@ -1,9 +1,10 @@
 import type { ProcessTrace } from '@/core'
 import { sanitizeTraceDisplayText as safeActivityText } from '@/core'
 import { isMessageResponseActive, safeResponseLifecycleSummary } from '@/modules/conversations'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Message, MessageResponseLifecycleEntry, ResponseLifecycleStage } from '@/types/chatContracts'
 import type { TFunction } from 'i18next'
-import { formatProcessTraceForDisplay, isAgentIntentTrace, isAgentPlanTrace, isAgentWorkflowEnvelopeTrace } from './tracePresentation'
+import { formatProcessTraceForDisplay, isAgentIntentTrace, isAgentPlanTrace, isAgentWorkflowEnvelopeTrace, isWorkArtifactAuditTrace, metadataSummaryForTrace } from './tracePresentation'
 
 export type MessageActivityState = ProcessTrace['status'] | 'waiting' | 'incomplete' | 'paused'
 export type MessageActivityKind = ResponseLifecycleStage | 'command' | 'edit' | 'search' | 'retrieval' | 'tool' | 'tool_request'
@@ -24,7 +25,11 @@ export interface MessageActivityRow {
 
 /** Project recorded events, not a fabricated checklist. A trace keeps its identity
  * when its result arrives, so expanding one activity never opens another one. */
-export function collectMessageActivityRows(message: Message, traces: ProcessTrace[]): MessageActivityRow[] {
+export function collectMessageActivityRows(
+  message: Message,
+  traces: ProcessTrace[],
+  replyStarted = Boolean(readVisibleChatMessageText(message).trim()),
+): MessageActivityRow[] {
   const paused = message.responseLifecycle?.stage === 'paused'
   // Workflow bookkeeping uses the historical "reasoning" trace type too. It
   // is not model thinking and must not produce several meaningless "Completed"
@@ -42,7 +47,7 @@ export function collectMessageActivityRows(message: Message, traces: ProcessTrac
     if (entry.traceId && internalTraceIds.has(entry.traceId)) continue
     if (entry.stage === 'completed' || entry.stage === 'error' || entry.stage === 'cancelled') continue
     // The response body itself displays generation once text has arrived.
-    if (entry.stage === 'generating' && (message.responseText ?? message.content).trim()) continue
+    if (entry.stage === 'generating' && replyStarted) continue
     const next = history[index + 1]
     const matches = visibleTraces.filter(trace => matchesLifecycleActivity(trace, entry, next))
     if (matches.length) {
@@ -85,7 +90,7 @@ export function collectMessageActivityRows(message: Message, traces: ProcessTrac
   if (paused && !rows.some(row => row.kind === 'paused')) {
     rows.push({ id: 'pause', kind: 'paused', state: 'paused', details: [] })
   }
-  if (!rows.length && isMessageResponseActive(message)) {
+  if (!rows.length && !replyStarted && isMessageResponseActive(message)) {
     rows.push({ id: 'request', kind: message.status === 'sending' ? 'preparing' : 'waiting', state: 'running', details: [] })
   }
   if ((message.status === 'error' || message.status === 'cancelled') && !rows.some(row => row.state === message.status)) {
@@ -143,7 +148,8 @@ function unsettledState(status: Message['status'], paused = false): MessageActiv
 }
 
 function activityForTrace(trace: ProcessTrace, messageStatus: Message['status'], paused: boolean): MessageActivityRow {
-  const metadata = trace.metadata ?? {}
+  const workArtifactAudit = isWorkArtifactAuditTrace(trace)
+  const metadata = (workArtifactAudit ? undefined : trace.metadata) ?? {}
   const permissionPending = metadata.errorCode === 'permission_required' || metadata.code === 'permission_required' ||
     metadata.decision === 'confirm' || metadata.decision === 'ask'
   const cancelled = trace.status === 'cancelled' || metadata.errorCode === 'cancelled' || metadata.code === 'confirmation_declined' ||
@@ -160,7 +166,10 @@ function activityForTrace(trace: ProcessTrace, messageStatus: Message['status'],
     ? safeActivityText(kind === 'edit' ? metadata.filePath ?? metadata.path : undefined, 120) || toolName || safeActivityText(display.title, 120)
     : undefined
   const details: MessageActivityDetail[] = []
-  if (kind === 'thinking') {
+  if (workArtifactAudit) {
+    const summary = metadataSummaryForTrace(trace)
+    if (summary) details.push({ kind: 'summary', text: summary })
+  } else if (kind === 'thinking') {
     // Only explicit provider display summaries are eligible. Never expose raw
     // reasoning, including private blocks inside an otherwise safe summary.
     const summary = safeActivitySummary(display.content)

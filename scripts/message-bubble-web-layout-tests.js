@@ -27,6 +27,8 @@ const stubs = {
   'moti': { MotiView: web.View },
   'expo-haptics': {},
   'expo-clipboard': {},
+  'expo-router': { router: { push: () => assert.fail('rendering a message must not navigate') } },
+  'expo-blur': { BlurView: web.View, BlurTargetView: web.View },
   'react-i18next': { useTranslation: () => ({ t: key => key, i18n: { language: 'zh-CN' } }) },
   '@/i18n/service': { st: key => key },
   '@/hooks/useAppTheme': { useAppTheme: () => theme },
@@ -71,9 +73,13 @@ require.extensions['.js'] = (module, filename) => /react-native-markdown-display
   ? compile(module, filename) : originalJs(module, filename)
 
 async function main() {
+  const svgRoot = path.dirname(require.resolve('react-native-svg/package.json'))
+  // Metro resolves .web variants automatically; this standalone Node harness does not.
+  stubs['react-native-svg'] = require(path.join(svgRoot, 'lib/commonjs/elements.web.js'))
   stubs['@/modules/conversations'] = {
     ...require('../src/modules/conversations/application/responseLifecycle.ts'),
     ...require('../src/modules/conversations/application/lifecycleActivityTimeline.ts'),
+    ...require('../src/modules/conversations/application/messageUsageExecution.ts'),
   }
   const { getColors } = require('../src/theme/colors.ts')
   const { MessageBubble } = require('../src/components/chat/MessageBubble.tsx')

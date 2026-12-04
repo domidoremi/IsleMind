@@ -24,6 +24,7 @@ import type {
   ProviderRuntimeError,
   ProviderToolCall,
 } from '@/modules/providers'
+import { ProviderContextCapacityError, ProviderExecutionTargetObserverError } from '@/modules/providers'
 import { conversationAssistantDetachedWorkRegistry } from '@/bootstrap/conversationAssistantDetachedWorkRegistry'
 import { conversationAssistantMessageProjection, commitConversationAssistantSuccessProjection, projectConversationAssistantFailure } from '@/bootstrap/conversationAssistantMessageProjection'
 import { runConversationMemoryExtraction } from '@/bootstrap/conversationMemoryExtractionRuntime'
@@ -41,7 +42,7 @@ import { useChatStore } from '@/store/chatStore'
 import { mergeMessageWithStreamingTraceSnapshot, useChatStreamingStore } from '@/store/chatStreamingStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { BoundConversation as Conversation, Message, MessageUsage } from '@/types/chatContracts'
-import { hasConversationModelPreference } from '@/modules/conversations'
+import { hasConversationModelPreference, selectConversationRequestMessages } from '@/modules/conversations'
 import type {
   MessageCitation,
   RagEvaluationResult,
@@ -188,7 +189,10 @@ export const conversationAssistantFinalizationRuntime =
       )
     },
     extractMemory(input) {
-      return runConversationMemoryExtraction(input)
+      const conversation = useChatStore.getState().conversations.find(item => item.id === input.conversationId)
+      return runConversationMemoryExtraction({ ...input, messages: selectConversationRequestMessages({
+        messages: input.messages, answerVersionSelections: conversation?.answerVersionSelections,
+      }) })
     },
     projectProviderModelFailure(input) {
       const errorCode = resolveProviderErrorCode(input.error)
@@ -268,34 +272,40 @@ function recordConversationTrace(
 export function projectConversationWorkspaceWritebackOutcome(
   projection: AssistantConversationWorkspaceWritebackOutcomeProjection,
 ): void {
-  const startedAt = projection.occurredAt ?? Date.now()
   recordConversationTrace(
     projection.conversationId,
     projection.assistantMessageId,
-    completeTrace({
-      id: `workspace-writeback:${projection.assistantRunId}`,
-      type: 'system',
-      title: st('chatRunner.trace.workspaceWritebackTitle'),
-      content: st(workspaceWritebackContentKey(projection.status)),
-      status: workspaceWritebackTraceStatus(projection.status),
-      startedAt,
-      ...(projection.origin === 'recovered' ? { completedAt: startedAt } : {}),
-      metadata: {
-        assistantRunId: projection.assistantRunId,
-        workspaceId: projection.workspaceId,
-        repositoryAuthorityRevision: projection.repositoryAuthorityRevision,
-        status: projection.status,
-        origin: projection.origin,
-        ...(projection.code ? { code: projection.code } : {}),
-        ...(projection.authorityRevision === undefined
-          ? {}
-          : { authorityRevision: projection.authorityRevision }),
-        ...(projection.actualAuthorityRevision === undefined
-          ? {}
-          : { actualAuthorityRevision: projection.actualAuthorityRevision }),
-      },
-    }),
+    createConversationWorkspaceWritebackTrace(projection),
   )
+}
+
+export function createConversationWorkspaceWritebackTrace(
+  projection: AssistantConversationWorkspaceWritebackOutcomeProjection,
+): ProcessTrace {
+  const startedAt = projection.occurredAt ?? Date.now()
+  return completeTrace({
+    id: `workspace-writeback:${projection.assistantRunId}`,
+    type: 'system',
+    title: st('chatRunner.trace.workspaceWritebackTitle'),
+    content: st(workspaceWritebackContentKey(projection.status)),
+    status: workspaceWritebackTraceStatus(projection.status),
+    startedAt,
+    ...(projection.origin === 'recovered' ? { completedAt: startedAt } : {}),
+    metadata: {
+      assistantRunId: projection.assistantRunId,
+      workspaceId: projection.workspaceId,
+      repositoryAuthorityRevision: projection.repositoryAuthorityRevision,
+      status: projection.status,
+      origin: projection.origin,
+      ...(projection.code ? { code: projection.code } : {}),
+      ...(projection.authorityRevision === undefined
+        ? {}
+        : { authorityRevision: projection.authorityRevision }),
+      ...(projection.actualAuthorityRevision === undefined
+        ? {}
+        : { actualAuthorityRevision: projection.actualAuthorityRevision }),
+    },
+  })
 }
 
 function workspaceWritebackContentKey(
@@ -339,7 +349,9 @@ function workspaceWritebackTraceStatus(
 }
 
 function resolveProviderErrorCode(error: ProviderRuntimeError) {
-  return error.chatErrorCode ?? classifyChatError(error.message)
+  const cause = error instanceof ProviderExecutionTargetObserverError ? error.cause : undefined
+  const capacityCode = cause instanceof ProviderContextCapacityError ? cause.chatErrorCode : undefined
+  return capacityCode ?? error.chatErrorCode ?? classifyChatError(error.message)
 }
 
 function isTaggedExternalToolManifest(

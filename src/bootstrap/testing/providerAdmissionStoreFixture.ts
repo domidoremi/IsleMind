@@ -3,6 +3,7 @@ import type { SqliteDatabase, SqliteDatabaseProvider, SqliteExecutor, SqliteValu
 import type { SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import type { ProviderExecutionTarget, ProviderRuntimeChatRequest } from '@/modules/providers'
 import type { HttpSseExecutionInput, ProviderRuntimeChatExecutionInput } from '../providerRuntimeExecutor'
+import type { ProviderUsageAttemptInput } from '../usageStatisticsRuntime'
 
 export function deferred<Value>() {
   let resolve!: (value: Value) => void
@@ -82,12 +83,12 @@ function createHostPorts() {
 }
 
 /** Real bootstrap/store/SQL/credential owners; only platform and external effects are replaced. */
-export async function loadProviderAdmissionStoreFixture() {
+export async function loadProviderAdmissionStoreFixture({ persistUsage = false } = {}) {
   jest.resetModules()
   const host = createHostPorts()
   const network = { online: true }
   const effects = {
-    usage: jest.fn(async () => undefined),
+    usage: jest.fn<Promise<void>, [ProviderUsageAttemptInput]>(async () => undefined),
     log: jest.fn(async () => undefined),
     event: jest.fn(),
     streamWire: jest.fn(),
@@ -113,7 +114,8 @@ export async function loadProviderAdmissionStoreFixture() {
   jest.doMock('../providerRemoteCompactLifecycle', () => ({
     providerRemoteCompactLifecycle: { getCompactionGuardState: () => ({ autoDisabled: false }) },
   }))
-  jest.doMock('../usageStatisticsRuntime', () => ({ recordProviderUsageAttempt: effects.usage }))
+  if (persistUsage) jest.dontMock('../usageStatisticsRuntime')
+  else jest.doMock('../usageStatisticsRuntime', () => ({ recordProviderUsageAttempt: effects.usage }))
   jest.doMock('@/platform/native/runtimeLog', () => ({ appendRuntimeLog: effects.log }))
   jest.doMock('@/services/runtimeEvents', () => ({ emitRuntimeEvent: effects.event }))
   const providers = require('@/modules/providers') as typeof import('@/modules/providers')
@@ -147,10 +149,15 @@ export async function loadProviderAdmissionStoreFixture() {
   }))
   const settingsPersistence = require('@/presentation/features/settings/settingsStorePersistenceCommand') as
     typeof import('@/presentation/features/settings/settingsStorePersistenceCommand')
-  const saveProviders = jest.fn(async (_value: readonly AIProvider[]) => undefined)
+  let providerRecord: string | undefined
+  const providerMetadata = providers.createProviderMetadataPersistence({
+    read: async () => providerRecord ? JSON.parse(providerRecord) : [],
+    write: async value => { providerRecord = JSON.stringify(value) },
+  })
+  const saveProviders = jest.fn((value: readonly AIProvider[]) => providerMetadata.save(value))
   const saveSettings = jest.fn(async () => undefined)
   const persistence: SettingsStorePersistence = {
-    providers: { load: async () => [], save: saveProviders },
+    providers: { load: providerMetadata.load, save: saveProviders },
     settings: { load: async () => null, save: saveSettings },
   }
   settingsPersistence.bindSettingsStorePersistence(persistence)
@@ -195,15 +202,17 @@ export type ProviderAdmissionStoreFixture = Awaited<ReturnType<typeof loadProvid
 export async function prepareStoreExecution(
   fixture: ProviderAdmissionStoreFixture,
   credential: 'primary' | 'group' = 'primary',
+  { type, presetId, model, baseUrl = 'https://example.invalid/v1' }:
+  Pick<AIProvider, 'type' | 'presetId' | 'baseUrl'> & { model: string } = { type: 'openai', model: 'gpt-4o' },
 ) {
   const store = fixture.useSettingsStore
   await store.getState().addProvider({
-    id: 'fixture-provider', name: 'Reviewed provider', type: 'openai',
-    baseUrl: 'https://example.invalid/v1', enabled: true, apiKey: '', models: ['gpt-4o'],
+    id: 'fixture-provider', name: 'Reviewed provider', type, presetId,
+    baseUrl, enabled: true, apiKey: '', models: [model],
     lastModelSyncStatus: 'ok',
     ...(credential === 'group' ? { credentialGroups: [{
       id: 'default', label: 'Real default group', enabled: true, apiKey: '',
-      availableModels: ['gpt-4o'], source: { kind: 'group' as const, groupId: 'default' },
+      availableModels: [model], source: { kind: 'group' as const, groupId: 'default' },
     }] } : {}),
   })
   await store.getState().setProviderApiKey('fixture-provider', 'synthetic-primary-key')
@@ -213,7 +222,7 @@ export async function prepareStoreExecution(
   const controller = new AbortController()
   const catalog = fixture.providers.snapshotProviderConfiguration(store.getState().providers)
   const admission = await fixture.resolution.resolvePreferred({
-    preferred: { providerId: 'fixture-provider', model: 'gpt-4o' }, signal: controller.signal,
+    preferred: { providerId: 'fixture-provider', model }, signal: controller.signal,
     providers: catalog, settings: store.getState().settings, allowFallback: false,
     ...(credential === 'group' ? { targetCredentialGroupId: 'default' } : {}),
   })
@@ -222,7 +231,7 @@ export async function prepareStoreExecution(
   const observer = jest.fn(async (target: ProviderExecutionTarget) => { targets.push(target) })
   const req: ProviderRuntimeChatRequest = {
     provider: admission.selection.provider, model: admission.selection.model,
-    requestedModel: 'gpt-4o', messages: [{ role: 'user', content: 'fixture request' }],
+    requestedModel: model, messages: [{ role: 'user', content: 'fixture request' }],
     generationParameterSources: { maxTokens: 'explicit' }, maxTokens: 100,
     settings: { ...store.getState().settings }, signal: controller.signal,
     executionConstraint: admission.selection.constraint, fallbackProviders: [admission.selection.provider],
@@ -240,7 +249,7 @@ export async function prepareStoreExecution(
   const input: HttpSseExecutionInput = {
     req, controller, stream: false, url: 'https://example.invalid/v1/chat/completions',
     headers: { Authorization: `Bearer ${req.provider.apiKey}` },
-    body: JSON.stringify({ model: 'gpt-4o', messages: req.messages, max_tokens: 100 }),
+    body: JSON.stringify({ model: req.model, messages: req.messages, max_tokens: 100 }),
     ...(credential === 'group' ? { credentialGroupId: 'default' } : {}),
     resolveRoute: fixture.requestBinding.providerRequestSerializer.serialize,
     buildFallbackCandidates: fixture.buildProviderFallbackCandidates,

@@ -123,6 +123,13 @@ async function openDatabase(name: string): Promise<SqliteDatabase> {
   })
 }
 
+export function isWebSqliteAccessHandleConflict(error: unknown): boolean {
+  if (typeof document === 'undefined' || !(error instanceof Error)) return false
+  // Expo wraps the worker's DOMException in an Error on the main thread.
+  return (error.name === 'NoModificationAllowedError' || error.message.startsWith('NoModificationAllowedError:'))
+    && error.message.includes('createSyncAccessHandle')
+}
+
 /** A previous page's SQLite worker can briefly retain its OPFS file handles. */
 export async function retryWebSqliteOpen<Value>(open: () => Promise<Value>): Promise<Value> {
   const delays = [100, 250]
@@ -131,10 +138,7 @@ export async function retryWebSqliteOpen<Value>(open: () => Promise<Value>): Pro
       return await open()
     } catch (error) {
       const wait = delays[attempt]
-      if (typeof document === 'undefined' || wait === undefined || !(error instanceof Error)) throw error
-      // Expo wraps the worker's DOMException in an Error when crossing the worker boundary.
-      const fileLocked = error.name === 'NoModificationAllowedError' || error.message.startsWith('NoModificationAllowedError:')
-      if (!fileLocked || !error.message.includes('createSyncAccessHandle')) throw error
+      if (wait === undefined || !isWebSqliteAccessHandleConflict(error)) throw error
       await new Promise<void>(resolve => setTimeout(resolve, wait))
     }
   }

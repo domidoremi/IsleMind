@@ -1,4 +1,4 @@
-import { StyleSheet } from 'react-native'
+import { Platform, StyleSheet } from 'react-native'
 import { fireEvent, render } from '@testing-library/react-native'
 import { createInstance, type TFunction } from 'i18next'
 import en from '@/i18n/resources/en.json'
@@ -7,7 +7,12 @@ import zhCN from '@/i18n/resources/zh-CN.json'
 import type { MessageCitation } from '@/types/contextContracts'
 import { MessageSources } from './MessageSources'
 
+type FocusDocument = { body: object; activeElement: object }
+type FocusNode = { ownerDocument: FocusDocument; isConnected: boolean; focus: jest.Mock }
+type MockPressableProps = Parameters<typeof import('@/components/ui/PressableScale').PressableScale>[0]
+type MockView = import('react-native').View
 const mockPush = jest.fn()
+let mockCreateFocusNode: ((label: string) => FocusNode) | undefined
 let mockT: TFunction
 const i18n = createInstance()
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }))
@@ -17,6 +22,25 @@ jest.mock('@/hooks/useAppTheme', () => ({
 }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
+jest.mock('@/components/ui/PressableScale', () => {
+  const actual = jest.requireActual<typeof import('@/components/ui/PressableScale')>('@/components/ui/PressableScale')
+  const React = require('react') as typeof import('react')
+  const { Pressable } = require('react-native') as typeof import('react-native')
+  function FocusPressable({ ref, haptic, interactionProfile, ...props }: MockPressableProps) {
+    const label = props.accessibilityLabel ?? (React.isValidElement<{ children: string }>(props.children) ? props.children.props.children : '')
+    const [host] = React.useState(() => mockCreateFocusNode!(label))
+    React.useImperativeHandle(ref, () => host as unknown as MockView, [host])
+    React.useLayoutEffect(() => {
+      host.isConnected = true
+      return () => {
+        host.isConnected = false
+        if (host.ownerDocument.activeElement === host) host.ownerDocument.activeElement = host.ownerDocument.body
+      }
+    }, [host])
+    return <Pressable {...props} />
+  }
+  return { ...actual, PressableScale: (props: MockPressableProps) => mockCreateFocusNode ? <FocusPressable {...props} /> : <actual.PressableScale {...props} /> }
+})
 
 const citations: MessageCitation[] = Array.from({ length: 7 }, (_, index) => ({
   id: `source-${index}`, type: 'knowledge', title: `Source ${index + 1}`, documentId: `document-${index}`,
@@ -29,6 +53,7 @@ beforeAll(async () => {
   await i18n.init({ lng: 'en', resources: { en: { translation: en }, ja: { translation: ja }, 'zh-CN': { translation: zhCN } } })
 })
 beforeEach(() => { mockPush.mockClear(); mockT = i18n.getFixedT('en') })
+afterEach(() => { jest.restoreAllMocks(); mockCreateFocusNode = undefined })
 
 it('offers direct non-first source selection without opening a default or passing a URL override', async () => {
   const before = JSON.stringify(citations)
@@ -54,6 +79,41 @@ it('reveals only three additional sources per action and collapses without navig
   expect(view.getByText('Source 7')).toBeTruthy()
   await fireEvent.press(view.getByText('Show fewer sources'))
   expect(view.queryByText('Source 4')).toBeNull()
+  expect(mockPush).not.toHaveBeenCalled()
+})
+
+it.each(['source', 'fewer', 'outside'] as const)('keeps Web focus through the final reveal and collapse (%s)', async destination => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}, outside = {}
+  const ownerDocument: FocusDocument = { body, activeElement: body }
+  const controls = new Map<string, FocusNode>()
+  const list = destination === 'fewer' ? [...citations.slice(0, 6), { ...citations[6], id: '' }] : citations
+  mockCreateFocusNode = label => {
+    const node: FocusNode = { ownerDocument, isConnected: false, focus: jest.fn(() => { ownerDocument.activeElement = node }) }
+    controls.set(label, node)
+    return node
+  }
+  const view = await render(<MessageSources {...props} citations={list} />)
+  const press = (label: string, trigger: FocusNode) => fireEvent(view.getByText(label), 'press', { key: ' ', target: trigger, currentTarget: ownerDocument })
+  const more = controls.get('Show more sources (3)')!
+  expect(more.isConnected).toBe(true)
+  ownerDocument.activeElement = more
+  await press('Show more sources (3)', more)
+  expect(ownerDocument.activeElement).toBe(more)
+
+  if (destination === 'outside') ownerDocument.activeElement = outside
+  await press('Show more sources (1)', more)
+  expect(view.queryByText('Show more sources (1)')).toBeNull()
+  expect(more.isConnected).toBe(false)
+  const fewer = controls.get('Show fewer sources')!
+  const destinationControl = destination === 'source' ? controls.get(sourceLabel('Source 7'))! : fewer
+  expect(destinationControl.isConnected).toBe(true)
+  expect(ownerDocument.activeElement).toBe(destination === 'outside' ? outside : destinationControl)
+
+  ownerDocument.activeElement = fewer
+  await press('Show fewer sources', fewer)
+  expect(view.queryByText('Source 7')).toBeNull()
+  expect(ownerDocument.activeElement).toBe(controls.get('Show more sources (3)'))
   expect(mockPush).not.toHaveBeenCalled()
 })
 

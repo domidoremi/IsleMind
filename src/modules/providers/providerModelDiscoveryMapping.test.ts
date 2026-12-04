@@ -3,6 +3,17 @@ import type { AIProvider } from '@/types/providerContracts'
 import { getReasoningEffortOptions, normalizeFireworksReasoningEffort } from '@/utils/modelReasoning'
 import { mapOpenAICompatibleModels } from './providerModelDiscoveryMapping'
 
+it.each([{ max_model_len: 8192 }, { metadata: { max_model_len: '16384' } }])('reads self-hosted context limits from vLLM metadata: %j', fields => {
+  const [model] = mapOpenAICompatibleModels({ data: [{ id: 'self-hosted', ...fields }] }, 'openai-compatible')
+  expect(model.contextWindow).toBe('max_model_len' in fields ? 8192 : 16384)
+  expect(model.fieldEvidence?.contextWindow?.source).toBe('provider')
+})
+
+it.each([0, -1, 2.5, '8192tokens', '4096.5', ''])('ignores invalid context metadata instead of declaring a provider limit: %j', value => {
+  const [model] = mapOpenAICompatibleModels({ data: [{ id: 'self-hosted', metadata: { max_model_len: value } }] }, 'openai-compatible')
+  expect(model.fieldEvidence?.contextWindow?.source).toBe('inferred')
+})
+
 it.each(['novita', 'fireworks', 'custom-endpoint'] as const)(
   'does not import another supplier reasoning controls into %s discovery',
   providerPresetId => {

@@ -5,10 +5,14 @@ import type { Conversation, Message } from '@/types/chatContracts'
 let mockConversations: Conversation[]
 let mockSequence = 0
 const mockUpdateMessage = jest.fn()
+const mockTransition = jest.fn()
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({
-  conversations: mockConversations, updateMessage: mockUpdateMessage,
+  conversations: mockConversations, updateMessage: mockUpdateMessage, transitionMessageLifecycle: mockTransition,
 }) } }))
-jest.mock('@/modules/conversations', () => jest.requireActual('@/modules/conversations/application/messageUsageExecution'))
+jest.mock('@/modules/conversations', () => ({
+  ...jest.requireActual('@/modules/conversations/application/messageUsageExecution'),
+  ...jest.requireActual('@/modules/conversations/application/responseLifecycle'),
+}))
 jest.mock('./usageExecutionIdentity', () => ({ nextUsageExecutionId: (prefix: string) => `${prefix}-${++mockSequence}` }))
 
 function request(): ProviderRuntimeChatRequest {
@@ -21,6 +25,7 @@ function message(id: string, role: Message['role'] = 'assistant'): Message {
 }
 beforeEach(() => {
   mockSequence = 0
+  mockTransition.mockReset()
   mockConversations = [{ id: 'conversation', messages: [message('user', 'user'), message('answer'), message('newer-answer')] },
     { id: 'other-conversation', messages: [message('answer')] }] as Conversation[]
   mockUpdateMessage.mockReset().mockImplementation((conversationId, messageId, patch) => {
@@ -59,6 +64,26 @@ it('adds continuation requests to the same response with the previous request as
     logicalRequestId: 'request-3', parentRequestId: 'request-2', messageId: 'answer',
   } })
   expect(mockConversations[0].messages[1].usageExecution?.requestIds).toEqual(['request-2', 'request-3'])
+})
+
+it('records only the first submitted attempt on the exact reply and preserves the caller observer', () => {
+  const original = { ...request(), onRequestDispatched: jest.fn() }
+  const bound = attributeConversationUsageRequest(original, 'conversation', 'answer')
+  expect(mockTransition).not.toHaveBeenCalled()
+  bound.onRequestDispatched?.()
+  bound.onRequestDispatched?.()
+  expect(mockTransition.mock.calls).toEqual([
+    ['conversation', 'answer', 'sending', { at: expect.any(Number) }],
+    ['conversation', 'answer', 'waiting', { at: expect.any(Number) }],
+  ])
+  expect(original.onRequestDispatched).toHaveBeenCalledTimes(2)
+})
+
+it('does not reopen a reply cancelled before an old submission notification arrives', () => {
+  const bound = attributeConversationUsageRequest(request(), 'conversation', 'answer')
+  mockConversations[0].messages[1].status = 'cancelled'
+  bound.onRequestDispatched?.()
+  expect(mockTransition).not.toHaveBeenCalled()
 })
 
 it.each(['missing-conversation', 'missing-message', 'user', 'cancelled', 'mismatched-conversation'])('does not fabricate attribution for %s', kind => {

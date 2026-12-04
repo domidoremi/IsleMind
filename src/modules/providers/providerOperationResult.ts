@@ -15,6 +15,13 @@ export interface ProviderOperationResultMessages {
   redact(value: string): string
 }
 
+export class ProviderOperationFailure extends Error {
+  constructor(public readonly code: ProviderOperationCode, message: string) {
+    super(message)
+    this.name = 'ProviderOperationFailure'
+  }
+}
+
 export class ProviderHttpError extends Error {
   constructor(
     public status: number,
@@ -100,6 +107,7 @@ export function createProviderOperationResultPolicy(messages: ProviderOperationR
 
   function providerFetchFailure<T>(error: unknown, credentialGroupId?: string): ProviderOperationResult<T> {
     if (error instanceof ProviderHttpError) return failure<T>(classifyHttpStatus(error.status, error.responseText), formatProviderHttpError(error.status, error.responseText), undefined, credentialGroupId)
+    if (error instanceof ProviderOperationFailure) return failure<T>(error.code, messages.redact(error.message), undefined, credentialGroupId)
     if (error instanceof Error && error.name === 'AbortError') return failure<T>('timeout', t('providerOperation.timeout'), undefined, credentialGroupId)
     const message = error instanceof Error ? error.message : ''
     if (/failed to fetch|network|network request failed/i.test(message)) return failure<T>('network_error', t('providerOperation.networkError'), undefined, credentialGroupId)

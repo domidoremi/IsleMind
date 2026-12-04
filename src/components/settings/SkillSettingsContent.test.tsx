@@ -3,6 +3,7 @@ import { SkillSettingsContent } from './SkillSettingsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import type { AIProvider } from '@/types/providerContracts'
 import { PROVIDER_PRESETS } from '@/modules/providers'
+import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
 
 let mockSkills: any[] = []
 let mockEnabled = true
@@ -66,8 +67,30 @@ jest.mock('@/components/ui/isle', () => {
     useIsleDialog: () => ({ toast: mockToast, notice: mockToast, confirm: mockConfirm }),
   }
 })
+
+it('keeps catalog search and its list when an edited skill is saved or discarded', async () => {
+  mockSkills.push({ ...mockSkills[0], id: 'other', name: 'Another skill', tags: ['research'] })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.changeText(screen.getByTestId('skill-catalog-search'), 'research')
+  expect(screen.queryByText('Saved skill')).toBeNull()
+  await fireEvent.press(screen.getByLabelText('common.edit'))
+  await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Unsaved')
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  expect(screen.getByLabelText('skills.systemPrompt').props.value).toBe('Unsaved')
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  expect(screen.getByTestId('skill-catalog-search').props.value).toBe('research')
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByLabelText('common.edit'))
+  await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Saved revision')
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(screen.getByTestId('skill-catalog-search').props.value).toBe('research')
+  expect(screen.getByText('Saved revision')).toBeTruthy()
+})
 beforeEach(() => {
   jest.clearAllMocks()
+  mockToast.mockReset()
   mockEnabled = true
   mockProviders = []
   mockList.mockReset().mockImplementation(async () => mockSkills)
@@ -84,6 +107,33 @@ beforeEach(() => {
   mockReferences.mockReset().mockResolvedValue({ tools: [], knowledge: [] })
   mockSkills = [{ id: 'existing', name: 'Saved skill', systemPrompt: 'Existing prompt', tags: [], layer: 'base', priority: 0, updatedAt: 1 }]
   mockUpsert.mockImplementation(async skill => { mockSkills = [...mockSkills.filter(item => item.id !== skill.id), skill]; return skill })
+})
+
+it('updates save feedback after invalid fields are corrected, a write fails, and the same draft is retried', async () => {
+  let feedback = EMPTY_APP_TOAST_QUEUE
+  let id = 0
+  mockToast.mockImplementation((options: AppFeedbackOptions) => {
+    feedback = enqueueAppToast(feedback, { ...options, id: ++id, occurrences: 1 })
+  })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-edit'))
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(feedback.active?.title).toBe('skills.promptRequired')
+  await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Keep the original instructions')
+  await fireEvent.press(screen.getByText('settingsWorkspace.advanced'))
+  await fireEvent.changeText(screen.getByLabelText('skills.variables'), '{}')
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(feedback.active?.title).toBe('skills.variablesInvalid')
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByLabelText('skills.variables'), '[]')
+  mockUpsert.mockRejectedValueOnce(new Error('write failed'))
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(feedback.active?.title).toBe('settingsWorkspace.saveFailed')
+  expect(feedback.pending).toEqual([])
+  expect(screen.getByLabelText('skills.systemPrompt').props.value).toBe('Keep the original instructions')
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(feedback.active?.title).toBe('skills.created')
+  expect(feedback.pending).toEqual([])
 })
 
 it('does not reuse a previous successful reference catalog while a reopened editor reload is pending or failed', async () => {
@@ -131,6 +181,8 @@ it('has one saved-skill entry and drops the editing object on a clean return bef
   expect(screen.getAllByText('Saved skill')).toHaveLength(1)
   await fireEvent.press(screen.getByLabelText('common.edit'))
   expect(screen.getByLabelText('skills.name').props.value).toBe('Saved skill')
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  expect(screen.getByText('Saved skill')).toBeTruthy()
   await fireEvent.press(screen.getByLabelText('common.back'))
   await fireEvent.press(screen.getByTestId('settings-task-edit'))
   expect(screen.getByLabelText('skills.name').props.value).toBe('')
@@ -206,6 +258,7 @@ it('does not delete a skill after the pending confirmation loses its screen life
   mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolve = settle }))
   const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(screen.getByLabelText('common.delete'))
   const options = mockConfirm.mock.calls[0][0]
   await screen.unmount()
@@ -266,7 +319,7 @@ it('keeps a newly saved skill visible when the initial catalog read finishes lat
   await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Saved prompt')
   await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
   await act(async () => { resolve([]); await Promise.resolve() })
-  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  expect(screen.getByTestId('settings-task-editor-saved')).toBeTruthy()
   expect(screen.getByText('New saved skill')).toBeTruthy()
 })
 
@@ -275,6 +328,7 @@ it('does not start file export or sharing after a pending clipboard copy loses i
   mockClipboardWrite.mockImplementationOnce(() => new Promise<void>(settle => { resolve = settle }))
   const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(screen.getByLabelText('common.share'))
   await screen.unmount()
   await act(async () => { resolve(); await Promise.resolve() })
@@ -288,6 +342,7 @@ it.each(['success', 'false', 'reject'] as const)('confirms a native export clipb
   else mockClipboardWrite.mockResolvedValueOnce(outcome === 'success')
   const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(screen.getByLabelText('common.share'))
   expect(mockShare).not.toHaveBeenCalled()
   expect(mockFileDelete).toHaveBeenCalled()
@@ -302,6 +357,7 @@ it('reports native sharing separately from a clipboard copy that did not succeed
   mockClipboardWrite.mockResolvedValueOnce(false)
   const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(screen.getByLabelText('common.share'))
   expect(mockShare).toHaveBeenCalledTimes(1)
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.exportSharePrepared', tone: 'mint' }))
@@ -313,6 +369,7 @@ it('cleans its bounded temporary export and never opens sharing after a cancelle
   mockFileWrite.mockImplementationOnce(() => new Promise<void>(settle => { resolve = settle }))
   const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(screen.getByLabelText('common.share'))
   const uri = mockFileWrite.mock.calls[0][0]
   expect(uri).toMatch(/^file:\/\/\/owned-cache\/Saved-skill-[\w.-]+\.isleskill$/)
@@ -366,10 +423,37 @@ it('keeps a failed file-import save retryable instead of reporting it as malform
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+it('rejects an oversized browser file without reading it and can import a smaller file next', async () => {
+  const { readUtf8ImportFile, MAX_IMPORT_TEXT_FILE_BYTES } = jest.requireActual('@/platform/native/boundedImportFile')
+  const readLarge = jest.fn(async () => 'oversized')
+  const readSmall = jest.fn(async () => 'payload')
+  const pick = (uri: string, size: number, read: () => Promise<string>) => async ({ base64 = true }) => {
+    // Expo's web picker reads the file as Base64 before resolving by default.
+    if (base64) await read()
+    return { canceled: false, assets: [{ uri, size, name: 'local.isleskill', file: { size, text: read } }] }
+  }
+  mockPicker.mockImplementationOnce(pick('blob:large', MAX_IMPORT_TEXT_FILE_BYTES + 1, readLarge))
+    .mockImplementationOnce(pick('blob:small', 7, readSmall))
+  mockImportRead.mockImplementationOnce(readUtf8ImportFile).mockImplementationOnce(readUtf8ImportFile)
+  mockImport.mockReturnValue({ ok: true, skill: { ...mockSkills[0], id: 'imported' } })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-import'))
+  await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+  expect(readLarge).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'error.fileTooLarge' }))
+  expect(mockUpsert).not.toHaveBeenCalled()
+
+  await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+  expect(readSmall).toHaveBeenCalledTimes(1)
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'imported' }), expect.anything())
+})
+
 it('does not export outside its owned directory when an imported skill has an unsafe fallback ID', async () => {
   mockSkills = [{ ...mockSkills[0], name: '?', id: '../../private/data' }]
   const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
   await fireEvent.press(screen.getByLabelText('common.share'))
   const uri = mockFileWrite.mock.calls[0][0]
   expect(uri).toMatch(/^file:\/\/\/owned-cache\/[\w.-]+\.isleskill$/)

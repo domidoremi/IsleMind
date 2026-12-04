@@ -1,0 +1,182 @@
+import { act, renderHook } from '@testing-library/react-native'
+import { notifyConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
+import { bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import type { ConversationStorePersistencePort } from '@/modules/conversations'
+import type { Attachment, Conversation } from '@/types/chatContracts'
+import { discardChatWorkspaceDraftSession, useChatWorkspaceDraftSession } from './useChatWorkspaceDraftSession'
+import { applyStreamingIntentDraft, cancelPendingStreamingMessage, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
+
+const conversation: Conversation = { id: 'original', title: 'Original', providerId: 'fixture', model: 'fixture',
+  systemPrompt: '', temperature: 0.7, maxTokens: 1024, messages: [], createdAt: 0, updatedAt: 0 }
+const attachment: Attachment = { id: 'original-document', savedDocumentId: 'doc-1', type: 'text', uri: '',
+  name: '同名文档', mimeType: 'text/plain', size: 0 }
+const payload = () => ({ conversationId: conversation.id, content: '中文 😀 {{NAME_ab12cd34}}',
+  attachments: [attachment], requestedOutput: 'reply' as const })
+const draft = () => ({ ...payload(), settle: jest.fn() })
+const queued = () => ({ ...payload(), intent: 'queue' as const })
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
+beforeEach(() => notifyConversationComposerDraftReset())
+afterEach(() => notifyConversationComposerDraftReset())
+
+it('hands one unsent queue from Home to detail without leaking it into another chat or sending twice', async () => {
+  const sendMessage = jest.fn(async (_input: unknown) => undefined)
+  const run = ({ id, active, streaming }: { id: string; active: boolean; streaming: boolean }) => {
+    const session = useChatWorkspaceDraftSession(id)
+    usePendingStreamingMessageDispatch({ ...session, active, isStreaming: streaming,
+      conversation: { ...conversation, id }, onApplyStarter: session.applyQuickStartDraft, sendMessage })
+    return session
+  }
+  const home = await renderHook(run, { initialProps: { id: conversation.id, active: true, streaming: true } })
+  await act(() => home.result.current.setPendingStreamingMessage(queued()))
+  await home.rerender({ id: 'other', active: false, streaming: false })
+  expect(home.result.current.pendingStreamingMessage).toBeNull()
+  expect(sendMessage).not.toHaveBeenCalled()
+  await home.unmount()
+  const detail = await renderHook(run, { initialProps: { id: conversation.id, active: false, streaming: false } })
+  expect(detail.result.current.pendingStreamingMessage?.attachments[0]).toBe(attachment)
+  await detail.rerender({ id: conversation.id, active: true, streaming: false })
+  await renderHook(run, { initialProps: { id: conversation.id, active: true, streaming: false } })
+  expect(sendMessage).toHaveBeenCalledTimes(1)
+  expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversation, content: draft().content, attachments: [attachment] }))
+})
+
+it('restores a late send failure to the original chat after the workspace switches and unmounts', async () => {
+  const send = deferred<void>()
+  const run = (id: string) => {
+    const session = useChatWorkspaceDraftSession(id)
+    usePendingStreamingMessageDispatch({ ...session, active: true, isStreaming: false, conversation: { ...conversation, id },
+      onApplyStarter: session.applyQuickStartDraft, sendMessage: () => send.promise })
+    return session
+  }
+  const owner = await renderHook(run, { initialProps: conversation.id })
+  await act(() => owner.result.current.setPendingStreamingMessage(queued()))
+  await owner.rerender('other')
+  await act(async () => { send.reject(new Error('save failed')); await send.promise.catch(() => {}) })
+  expect(owner.result.current.quickStartDraft).toBeNull()
+  await owner.unmount()
+  const original = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  expect(original.result.current.quickStartDraft).toEqual(expect.objectContaining({ content: draft().content,
+    attachments: [attachment], restoreIfEmpty: true }))
+})
+
+it('returns a cancelled queue once, preserves an existing handoff, and consumes it across route remounts', async () => {
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  await act(() => {
+    owner.result.current.applyQuickStartDraft('current draft', [], true)
+    owner.result.current.setPendingStreamingMessage(queued())
+  })
+  const cancel = { pending: owner.result.current.pendingStreamingMessage, onApplyStarter: owner.result.current.applyQuickStartDraft,
+    setPendingStreamingMessage: owner.result.current.setPendingStreamingMessage }
+  await act(() => { expect(cancelPendingStreamingMessage(cancel)).toBe(true); expect(cancelPendingStreamingMessage(cancel)).toBe(false) })
+  expect(owner.result.current.drafts.map(item => item.content)).toEqual(['current draft', draft().content])
+  await act(() => owner.result.current.consumeQuickStartDraft(owner.result.current.quickStartDraft!.key))
+  expect(owner.result.current.quickStartDraft?.attachments?.[0]).toBe(attachment)
+  await act(() => owner.result.current.consumeQuickStartDraft(owner.result.current.quickStartDraft!.key))
+  await owner.unmount()
+  const otherRoute = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  expect(otherRoute.result.current.quickStartDraft).toBeNull()
+})
+
+it('rejects replacing an outstanding queued or choosing draft without losing the first selection', async () => {
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  const first = draft()
+  await act(() => owner.result.current.setIntentDraft(first))
+  expect(() => owner.result.current.setIntentDraft(draft())).toThrow('streaming_draft_already_pending')
+  expect(owner.result.current.intentDraft).toMatchObject(first)
+  await act(() => { owner.result.current.setPendingStreamingMessage(queued()); owner.result.current.setIntentDraft(null) })
+  expect(() => owner.result.current.setIntentDraft(draft())).toThrow('streaming_draft_already_pending')
+  expect(() => owner.result.current.setPendingStreamingMessage(queued())).toThrow('streaming_draft_already_pending')
+  expect(owner.result.current.pendingStreamingMessage?.attachments[0]).toBe(attachment)
+})
+
+it.each([true, false])('binds Stop acknowledgement (%s) and a failed send to the original editor', async success => {
+  const stop = deferred<boolean>()
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  const intentDraft = draft()
+  await act(() => owner.result.current.setIntentDraft(intentDraft))
+  const failure = new Error('storage failed')
+  const sendMessage = jest.fn(async () => { throw failure })
+  const input = { conversation, draft: owner.result.current.intentDraft, intent: 'interrupt' as const,
+    getLatestConversation: () => conversation, stopStreaming: () => stop.promise, sendMessage,
+    scrollToLatestMessage: jest.fn(),
+    setIntentDraft: owner.result.current.setIntentDraft, setPendingStreamingMessage: owner.result.current.setPendingStreamingMessage }
+  await act(() => { expect(applyStreamingIntentDraft(input)).toBe(true); expect(applyStreamingIntentDraft(input)).toBe(false) })
+  expect(owner.result.current.intentDraft?.processing).toBe('interrupt')
+  await owner.rerender('other')
+  await act(async () => { stop.resolve(success); await stop.promise })
+  expect(sendMessage).toHaveBeenCalledTimes(success ? 1 : 0)
+  expect(owner.result.current.quickStartDraft).toBeNull()
+  await owner.rerender(conversation.id)
+  expect(intentDraft.settle.mock.calls).toEqual([[success ? { error: failure } : false]])
+  expect(owner.result.current.quickStartDraft).toBeNull()
+  expect(owner.result.current.intentDraft).toBeNull()
+})
+
+it('does not revive a stopped or failed draft after global reset; an idle owner can accept a new draft', async () => {
+  const stop = deferred<boolean>()
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  const idle = await renderHook(useChatWorkspaceDraftSession, { initialProps: 'idle' })
+  const intentDraft = draft()
+  await act(() => owner.result.current.setIntentDraft(intentDraft))
+  const obsoleteRestore = owner.result.current.applyQuickStartDraft
+  const sendMessage = jest.fn(async () => undefined)
+  await act(() => applyStreamingIntentDraft({ conversation, draft: owner.result.current.intentDraft, intent: 'interrupt',
+    getLatestConversation: () => conversation, stopStreaming: () => stop.promise, sendMessage,
+    scrollToLatestMessage: jest.fn(), setIntentDraft: owner.result.current.setIntentDraft,
+    setPendingStreamingMessage: owner.result.current.setPendingStreamingMessage }))
+  await act(() => notifyConversationComposerDraftReset())
+  await act(async () => { stop.resolve(true); await stop.promise; obsoleteRestore('must not return') })
+  expect(sendMessage).not.toHaveBeenCalled()
+  expect(intentDraft.settle.mock.calls).toEqual([[false]])
+  expect(owner.result.current.quickStartDraft).toBeNull()
+  await act(() => idle.result.current.applyQuickStartDraft('new after reset'))
+  expect(idle.result.current.quickStartDraft?.content).toBe('new after reset')
+})
+
+it('retires only the deleted conversation, including late callbacks after its pending item was claimed', async () => {
+  const original = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  const other = await renderHook(useChatWorkspaceDraftSession, { initialProps: 'other' })
+  const lateOriginal = original.result.current.applyQuickStartDraft
+  const lateOther = other.result.current.applyQuickStartDraft
+  await act(() => discardChatWorkspaceDraftSession(conversation.id))
+  await act(() => { lateOriginal('deleted content'); lateOther('still available') })
+  expect(original.result.current.quickStartDraft).toBeNull()
+  expect(other.result.current.quickStartDraft?.content).toBe('still available')
+})
+
+it('refuses an effect with a retired queue snapshot after reset, even before its route receives a new render', async () => {
+  const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+  await act(() => owner.result.current.setPendingStreamingMessage(queued()))
+  const pendingStreamingMessage = owner.result.current.pendingStreamingMessage
+  await act(() => notifyConversationComposerDraftReset())
+  const sendMessage = jest.fn(async () => undefined)
+  await renderHook(() => usePendingStreamingMessageDispatch({ active: true, conversation, isStreaming: false,
+    pendingStreamingMessage, sendMessage, onApplyStarter: jest.fn(), setPendingStreamingMessage: jest.fn() }))
+  expect(sendMessage).not.toHaveBeenCalled()
+})
+
+it('preserves the queue on delete failure and retires it only after the existing record owner commits', async () => {
+  const deletion = jest.fn().mockRejectedValueOnce(new Error('disk failed')).mockResolvedValue(undefined)
+  const persistence = { deleteRecord: deletion } as unknown as ConversationStorePersistencePort
+  bindConversationStorePersistence(persistence)
+  try {
+    const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
+    await act(() => owner.result.current.setPendingStreamingMessage(queued()))
+    const oldSnapshot = owner.result.current.pendingStreamingMessage!
+    const lateRestore = owner.result.current.applyQuickStartDraft
+    await act(async () => { await expect(deleteConversationRecord(conversation.id)).rejects.toThrow('disk failed') })
+    expect(owner.result.current.pendingStreamingMessage).toBe(oldSnapshot)
+    expect(oldSnapshot.isCurrent?.()).toBe(true)
+    await act(async () => { await deleteConversationRecord(conversation.id) })
+    expect(owner.result.current.pendingStreamingMessage).toBeNull()
+    expect(oldSnapshot.isCurrent?.()).toBe(false)
+    await act(() => lateRestore('deleted content must not return'))
+    expect(owner.result.current.quickStartDraft).toBeNull()
+  } finally { releaseConversationStorePersistence(persistence) }
+})

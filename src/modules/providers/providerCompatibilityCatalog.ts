@@ -1,4 +1,5 @@
 import type { AIModel, AIProvider, ProviderPresetId, ProviderType, ProviderWireProtocol } from '@/types/providerContracts'
+import { modelFieldIsDeploymentDeclared } from '@/types/modelDeployment'
 export type ProviderCompatibilityAuditState =
   | 'conformance-ready'
   | 'docs-mapped'
@@ -1384,10 +1385,13 @@ export function providerCompatibilityCapabilityExplicitlyDeclaredByProvider(
 
 export function providerCompatibilityReasoningExplicitlyDeclaredForModel(
   provider: Pick<AIProvider, 'capabilities'>,
-  modelConfig: Pick<AIModel, 'source' | 'reasoningMode' | 'reasoningEfforts'>
+  modelConfig: Pick<AIModel, 'source' | 'reasoningMode' | 'reasoningEfforts' | 'fieldEvidence'>
 ): boolean {
+  if (modelConfig.reasoningMode === 'none' || modelConfig.reasoningEfforts?.length === 0
+    && modelFieldIsDeploymentDeclared(modelConfig, 'reasoningEfforts')) return false
   return provider.capabilities?.reasoningEffort === true ||
-    (modelConfig.source === 'remote' && Boolean(modelConfig.reasoningMode || modelConfig.reasoningEfforts?.length))
+    (modelFieldIsDeploymentDeclared(modelConfig, 'reasoningMode')
+      && Boolean(modelConfig.reasoningMode || modelConfig.reasoningEfforts?.length))
 }
 
 function providerCompatibilityEvidenceMatchesProvider(

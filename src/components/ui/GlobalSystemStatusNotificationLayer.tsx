@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { clearAndroidStatusNotification, updateAndroidStatusNotification } from '@/bootstrap/androidStatusNotification'
+import { buildConversationDeepLink } from '@/presentation/app-shell/conversationDeepLink'
 import { useChatStore } from '@/store/chatStore'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -49,12 +50,11 @@ function EnabledSystemStatusNotificationLayer({
   const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
-    if (clearTimer.current) {
-      clearTimeout(clearTimer.current)
-      clearTimer.current = null
-    }
-
     if (activeStatus) {
+      if (clearTimer.current) {
+        clearTimeout(clearTimer.current)
+        clearTimer.current = null
+      }
       const conversation = conversations.find((item) => item.id === activeStatus.conversationId)
       const message = conversation?.messages.find((item) => item.id === activeStatus.messageId)
       const title = activeStatus.conversationTitle || t('conversation.untitled')
@@ -67,7 +67,7 @@ function EnabledSystemStatusNotificationLayer({
         message: t('chat.systemStatusGeneratingMessage', { conversation: title, activity }),
         shortText: activity,
         conversationId: activeStatus.conversationId,
-        deepLink: `islemind://chat/${activeStatus.conversationId}`,
+        deepLink: buildConversationDeepLink('islemind://chat', activeStatus.conversationId),
         indeterminate: true,
         ongoing: true,
         requestPromotedOngoing: true,
@@ -79,7 +79,7 @@ function EnabledSystemStatusNotificationLayer({
     if (!previous) return
     const conversation = conversations.find((item) => item.id === previous.conversationId)
     const completedMessage = conversation?.messages.find((item) => item.id === previous.messageId)
-    if (!completedMessage) {
+    if (!completedMessage || completedMessage.responseLifecycle?.stage === 'paused') {
       tracked.current = null
       void notificationDispatcher.clear({ owner: previous.owner })
       return
@@ -109,7 +109,7 @@ function EnabledSystemStatusNotificationLayer({
       message,
       shortText: preview,
       conversationId: previous.conversationId,
-      deepLink: `islemind://chat/${previous.conversationId}`,
+      deepLink: buildConversationDeepLink('islemind://chat', previous.conversationId),
       indeterminate: false,
       ongoing: false,
       requestPromotedOngoing: false,

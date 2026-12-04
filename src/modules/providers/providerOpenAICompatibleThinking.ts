@@ -1,11 +1,17 @@
 import type { ReasoningEffort } from '@/core'
 import type { AIModel, AIProvider } from '@/types/providerContracts'
+import { modelReasoningIsExplicitlyDisabled } from '@/types/modelDeployment'
+import { isDashScopeChatContract, isDashScopeEffortModel } from './providerDashScopePolicy'
 
 // DeepSeek's current API maps minimal to low and medium/xhigh to high.
 export function normalizeDeepSeekReasoningEffort(effort?: ReasoningEffort): 'none' | 'low' | 'high' | 'max' {
   if (effort === 'none') return 'none'
   if (effort === 'minimal' || effort === 'low') return 'low'
   return effort === 'max' ? 'max' : 'high'
+}
+
+export function isMiniMaxEffortModel(model: string): boolean {
+  return model.toLowerCase().split('/').at(-1) === 'minimax-m3.1-flash'
 }
 
 export interface OpenAICompatibleThinkingRequestLike {
@@ -69,6 +75,7 @@ export function createOpenAICompatibleThinkingPolicy(
     request: OpenAICompatibleThinkingRequestLike,
     modelConfig: AIModel,
   ): boolean {
+    if (modelReasoningIsExplicitlyDisabled(modelConfig)) return false
     const explicitDeclaration = dependencies.reasoningExplicitlyDeclaredForModel(
       request.provider,
       modelConfig,
@@ -85,6 +92,7 @@ export function createOpenAICompatibleThinkingPolicy(
   ): { type: 'enabled' | 'disabled'; effort?: 'low' | 'high' | 'max' } | undefined {
     const modelConfig = dependencies.resolveModelConfig(request.model, request.provider)
     if (!providerReasoningCanBeSent(request, modelConfig)) return undefined
+    if (modelConfig.fieldEvidence?.reasoningMode?.source === 'manual' && modelConfig.reasoningMode !== 'deepseek-thinking') return undefined
     if (
       modelConfig.reasoningMode !== 'deepseek-thinking' &&
       !dependencies.isDeepSeekThinkingModel(request.provider, request.model)
@@ -103,6 +111,13 @@ export function createOpenAICompatibleThinkingPolicy(
     if (!request.reasoningEffort) return undefined
     const modelConfig = dependencies.resolveModelConfig(request.model, request.provider)
     if (!providerReasoningCanBeSent(request, modelConfig)) return undefined
+    if (modelConfig.reasoningMode === 'openai-effort') {
+      return isDashScopeChatContract(request.provider) &&
+        isDashScopeEffortModel(request.model) && request.reasoningEffort === 'none'
+        ? { enabled: false }
+        : undefined
+    }
+    if (modelConfig.fieldEvidence?.reasoningMode?.source === 'manual' && modelConfig.reasoningMode !== 'dashscope-thinking') return undefined
     if (
       modelConfig.reasoningMode !== 'dashscope-thinking' &&
       !dependencies.isDashScopeThinkingModel(request.provider, request.model)
@@ -124,6 +139,7 @@ export function createOpenAICompatibleThinkingPolicy(
     if (!request.reasoningEffort) return undefined
     const modelConfig = dependencies.resolveModelConfig(request.model, request.provider)
     if (!providerReasoningCanBeSent(request, modelConfig)) return undefined
+    if (modelConfig.fieldEvidence?.reasoningMode?.source === 'manual' && modelConfig.reasoningMode !== 'siliconflow-thinking-budget') return undefined
     if (
       modelConfig.reasoningMode !== 'siliconflow-thinking-budget' &&
       !dependencies.isSiliconFlowReasoningModel(request.provider, request.model)
@@ -142,6 +158,7 @@ export function createOpenAICompatibleThinkingPolicy(
     if (!request.reasoningEffort) return undefined
     const modelConfig = dependencies.resolveModelConfig(request.model, request.provider)
     if (!providerReasoningCanBeSent(request, modelConfig)) return undefined
+    if (modelConfig.fieldEvidence?.reasoningMode?.source === 'manual' && modelConfig.reasoningMode !== 'kimi-thinking') return undefined
     if (
       modelConfig.reasoningMode !== 'kimi-thinking' &&
       !dependencies.isKimiThinkingModel(request.provider, request.model)
@@ -196,7 +213,7 @@ export function createOpenAICompatibleThinkingPolicy(
     if (!providerReasoningCanBeSent(request, modelConfig)) return undefined
     if (
       modelConfig.reasoningMode !== 'minimax-thinking' ||
-      !dependencies.isMiniMaxThinkingModel(request.provider, request.model)
+      !(modelConfig.fieldEvidence?.reasoningMode?.source === 'manual' || dependencies.isMiniMaxThinkingModel(request.provider, request.model))
     ) {
       return undefined
     }

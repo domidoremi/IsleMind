@@ -1,31 +1,216 @@
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
+import * as Sharing from 'expo-sharing'
+import { Platform } from 'react-native'
+import { publishPortableJsonFileToDownloads } from './androidDownloadsPublisher'
 import { createExpoPortableDataTransferPort } from './expoPortableDataTransfer'
 
 jest.mock('react-native', () => ({ Platform: { OS: 'web' } }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(), writeAsStringAsync: jest.fn(), deleteAsync: jest.fn(async () => undefined), EncodingType: { UTF8: 'utf8' },
+  documentDirectory: 'file:///documents/',
 }))
-jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn() }))
+jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest.fn() }))
 jest.mock('./androidDownloadsPublisher', () => ({ publishPortableJsonFileToDownloads: jest.fn() }))
 
 const port = createExpoPortableDataTransferPort({ maxImportBytes: 64, exportDialogTitle: () => 'Export', now: () => new Date('2026-10-08T00:00:00Z') })
 beforeEach(() => jest.clearAllMocks())
 
-it('reads a browser-selected File without sending its data URL to the native filesystem', async () => {
-  const file = { size: 13, text: jest.fn(async () => '{"version":1}') }
-  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ name: 'qa.json', uri: 'data:application/json;base64,e30=', size: file.size, file }] } as never)
-  await expect(port.selectJsonFile()).resolves.toEqual({ ok: true, json: '{"version":1}' })
-  expect(file.text).toHaveBeenCalledTimes(1)
-  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+const createBrowserPickerInput = () => Object.assign(new EventTarget(), {
+  files: [] as Pick<File, 'size' | 'text'>[], showPicker: jest.fn(), click: jest.fn(), remove: jest.fn(),
 })
 
-it('enforces actual UTF-8 size even when picker metadata understates a browser file', async () => {
-  const file = { size: 1, text: jest.fn(async () => '中'.repeat(30)) }
-  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ name: 'qa.json', uri: 'data:application/json;base64,e30=', size: 1, file }] } as never)
-  await expect(port.selectJsonFile()).resolves.toEqual({ ok: false, reason: 'file_too_large' })
-  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+describe('browser backup selection', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  let input: ReturnType<typeof createBrowserPickerInput>
+  const createElement = jest.fn()
+
+  beforeEach(() => {
+    input = createBrowserPickerInput()
+    createElement.mockReset().mockReturnValue(input)
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement, body: { appendChild: jest.fn() } } })
+  })
+
+  afterEach(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'document', descriptor)
+    else Reflect.deleteProperty(globalThis, 'document')
+  })
+
+  it('reads the selected local File without invoking Expo or its filesystem', async () => {
+    const file = { size: 13, text: jest.fn(async () => '{"version":1}') }
+    const selection = port.selectJsonFile()
+    input.files = [file]
+    input.dispatchEvent(new Event('change'))
+    await expect(selection).resolves.toEqual({ ok: true, json: '{"version":1}' })
+    expect(file.text).toHaveBeenCalledTimes(1)
+    expect(input.remove).toHaveBeenCalledTimes(1)
+    expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled()
+    expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  })
+
+  it('enforces the actual UTF-8 size when the file metadata understates it', async () => {
+    const selection = port.selectJsonFile()
+    input.files = [{ size: 1, text: jest.fn(async () => '中'.repeat(30)) }]
+    input.dispatchEvent(new Event('change'))
+    await expect(selection).resolves.toEqual({ ok: false, reason: 'file_too_large' })
+  })
+
+  it('cancels a silent picker, ignores late selection, and permits a fresh attempt', async () => {
+    const controller = new AbortController()
+    const blocked = port.selectJsonFile({ signal: controller.signal })
+    expect(input.showPicker).toHaveBeenCalledTimes(1)
+    controller.abort()
+    await expect(blocked).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
+    expect(input.remove).toHaveBeenCalledTimes(1)
+
+    const second = createBrowserPickerInput()
+    createElement.mockReturnValueOnce(second)
+    const retry = port.selectJsonFile()
+    const lateFile = { size: 2, text: jest.fn(async () => '{}') }
+    input.files = [lateFile]
+    input.dispatchEvent(new Event('change'))
+    input.dispatchEvent(new Event('cancel'))
+    expect(lateFile.text).not.toHaveBeenCalled()
+    expect(input.remove).toHaveBeenCalledTimes(1)
+    second.files = [{ size: 2, text: async () => '[]' }]
+    second.dispatchEvent(new Event('change'))
+    await expect(retry).resolves.toEqual({ ok: true, json: '[]' })
+  })
+
+  it('reports picker denial and releases the input', async () => {
+    input.showPicker.mockImplementationOnce(() => { throw new DOMException('Picker blocked', 'NotAllowedError') })
+    await expect(port.selectJsonFile()).resolves.toEqual({ ok: false, reason: 'picker_failed' })
+    expect(input.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not wait for a stalled local read after cancellation', async () => {
+    let finishRead!: (text: string) => void
+    const text = jest.fn(() => new Promise<string>(resolve => { finishRead = resolve }))
+    const controller = new AbortController()
+    const selection = port.selectJsonFile({ signal: controller.signal })
+    input.files = [{ size: 2, text }]
+    input.dispatchEvent(new Event('change'))
+    expect(text).toHaveBeenCalledTimes(1)
+    expect(input.remove).toHaveBeenCalledTimes(1)
+
+    controller.abort()
+    await expect(selection).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
+    finishRead('{}')
+  })
+
+  it('handles native browser cancellation and releases the input', async () => {
+    const selection = port.selectJsonFile()
+    input.dispatchEvent(new Event('cancel'))
+    await expect(selection).resolves.toEqual({ ok: false, reason: 'selection_cancelled' })
+    expect(input.remove).toHaveBeenCalledTimes(1)
+  })
+})
+
+it('preserves the native picker, bounded read, and temporary-copy cleanup', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const uri = 'file:///cache/qa.json'
+  try {
+    jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ name: 'qa.json', uri, size: 2, lastModified: 0 }] })
+    jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('{}')
+    await expect(port.selectJsonFile()).resolves.toEqual({ ok: true, json: '{}' })
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledWith(expect.objectContaining({ copyToCacheDirectory: true }))
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+  } finally {
+    platform.restore()
+  }
+})
+
+it.each(['unavailable', 'availability error', 'share sheet error'] as const)('preserves the Android Downloads result when sharing is %s', async stage => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const json = '{"savedDocuments":[{"id":"synthetic-doc","body":"Keep the exact document body."}]}'
+  const filename = 'islemind-export-2026-10-08T00-00-00-000Z.json'
+  const uri = `file:///documents/${filename}`
+  const publicUri = `file:///storage/emulated/0/Download/${filename}`
+  const failure = new Error('System share is unavailable')
+  try {
+    jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce(publicUri)
+    if (stage === 'unavailable') jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(false)
+    else if (stage === 'availability error') jest.mocked(Sharing.isAvailableAsync).mockRejectedValueOnce(failure)
+    else {
+      jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(true)
+      jest.mocked(Sharing.shareAsync).mockRejectedValueOnce(failure)
+    }
+
+    await expect(port.exportJsonFile(json)).resolves.toEqual({ uri, publicUri, sharingFailed: true })
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(uri, json, { encoding: 'utf8' })
+    expect(publishPortableJsonFileToDownloads).toHaveBeenCalledTimes(1)
+    expect(publishPortableJsonFileToDownloads).toHaveBeenCalledWith(uri, filename)
+    expect(Sharing.shareAsync).toHaveBeenCalledTimes(stage === 'share sheet error' ? 1 : 0)
+  } finally {
+    platform.restore()
+  }
+})
+
+it('reports the Android sharing error if no Downloads file was published', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const failure = new Error('No share sheet')
+  try {
+    jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce(null)
+    jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(true)
+    jest.mocked(Sharing.shareAsync).mockRejectedValueOnce(failure)
+    await expect(port.exportJsonFile('{}')).rejects.toBe(failure)
+  } finally {
+    platform.restore()
+  }
+})
+
+it('does not report an Android export when neither Downloads nor sharing is available', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  try {
+    jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce(null)
+    jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(false)
+
+    await expect(port.exportJsonFile('{}')).rejects.toThrow()
+    expect(Sharing.shareAsync).not.toHaveBeenCalled()
+  } finally {
+    platform.restore()
+  }
+})
+
+it.each(['file write', 'Downloads publication', 'sharing availability', 'share sheet'] as const)('stops later Android export effects when cancelled during %s', async stage => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const controller = new AbortController()
+  const json = '{"savedDocuments":[{"id":"synthetic-doc","body":"Original\u2028text"}]}'
+  let entered!: () => void
+  let release!: () => void
+  const reachedStage = new Promise<void>(resolve => { entered = resolve })
+  const resume = new Promise<void>(resolve => { release = resolve })
+  const pause = async <Value>(current: typeof stage, result: Value) => {
+    if (stage === current) { entered(); await resume }
+    return result
+  }
+  try {
+    jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(() => pause('file write', undefined))
+    jest.mocked(publishPortableJsonFileToDownloads).mockImplementation(() => pause('Downloads publication', 'content://media/downloads/fixture'))
+    jest.mocked(Sharing.isAvailableAsync).mockImplementation(() => pause('sharing availability', true))
+    jest.mocked(Sharing.shareAsync).mockImplementation(() => pause('share sheet', undefined))
+    const pending = port.exportJsonFile(json, { signal: controller.signal })
+    const finished = pending.then(() => undefined, error => error)
+    expect(await Promise.race([reachedStage.then(() => true), finished.then(() => false)])).toBe(true)
+    controller.abort()
+    release()
+    await expect(finished).resolves.toMatchObject({ name: 'AbortError' })
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]).toBe(json)
+    expect(publishPortableJsonFileToDownloads).toHaveBeenCalledTimes(stage === 'file write' ? 0 : 1)
+    expect(Sharing.isAvailableAsync).toHaveBeenCalledTimes(stage === 'sharing availability' || stage === 'share sheet' ? 1 : 0)
+    expect(Sharing.shareAsync).toHaveBeenCalledTimes(stage === 'share sheet' ? 1 : 0)
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  } finally {
+    release()
+    jest.mocked(FileSystem.writeAsStringAsync).mockReset()
+    jest.mocked(publishPortableJsonFileToDownloads).mockReset()
+    jest.mocked(Sharing.isAvailableAsync).mockReset()
+    jest.mocked(Sharing.shareAsync).mockReset()
+    platform.restore()
+  }
 })
 
 it('exports through a browser download and releases its temporary blob URL', async () => {

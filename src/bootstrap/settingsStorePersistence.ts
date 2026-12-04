@@ -1,7 +1,9 @@
 import { createProviderMetadataPersistence } from '@/modules/providers'
 import { createSettingsPersistence } from '@/modules/settings'
 import {
+  bindResetSettings,
   bindSettingsStorePersistence,
+  releaseResetSettings,
   releaseSettingsStorePersistence,
   type SettingsStorePersistence,
 } from '@/presentation/features/settings/settingsStorePersistenceCommand'
@@ -26,9 +28,19 @@ export const settingsStorePersistence: SettingsStorePersistence = Object.freeze(
 
 let initialized = false
 
+async function resetSettings(signal: AbortSignal): Promise<void> {
+  const [{ withSettledPortableImport }, { useSettingsStore }] = await Promise.all([
+    import('./portableImportRecovery'), import('@/store/settingsStore'),
+  ])
+  return withSettledPortableImport(async () => {
+    if (!signal.aborted) await useSettingsStore.getState().clearAll(signal)
+  })
+}
+
 export function initializeSettingsStorePersistence(): void {
   if (initialized) return
   bindSettingsStorePersistence(settingsStorePersistence)
+  bindResetSettings(resetSettings)
   initialized = true
 }
 
@@ -44,6 +56,7 @@ const metroHotModule = typeof module === 'undefined'
 
 if (__DEV__) {
   metroHotModule?.hot?.dispose(() => {
+    releaseResetSettings(resetSettings)
     releaseSettingsStorePersistence(settingsStorePersistence)
     initialized = false
   })

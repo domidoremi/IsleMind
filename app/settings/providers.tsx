@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { BackHandler, Platform, View } from 'react-native'
-import { router, useLocalSearchParams } from 'expo-router'
+import { router, useLocalSearchParams, useFocusEffect } from 'expo-router'
 import type { IsleBackgroundState } from '@/components/ui/isle'
 import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
 import { resolveSettingsChildReturnAction } from '@/presentation/app-shell/routeReturnPolicy'
@@ -27,14 +27,14 @@ export default function ProviderSettingsScreen() {
     router.replace(action.pathname)
   }, [params.returnTo])
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return undefined
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       navigateBackFromProviderSettings()
       return true
     })
     return () => subscription.remove()
-  }, [navigateBackFromProviderSettings])
+  }, [navigateBackFromProviderSettings]))
 
   return (
     <ThemeDetailFrame

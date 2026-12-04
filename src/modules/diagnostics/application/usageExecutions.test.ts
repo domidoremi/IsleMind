@@ -1,5 +1,5 @@
 import type { UsageRecord, UsageRecordRepository } from '../contracts'
-import { projectUsageRequests, projectUsageConversations } from './usageRequests'
+import { projectUsageRequests, projectUsageConversations, projectUsageRequestPage } from './usageRequests'
 import { summarizeUsageRecords, knownUsageTotal } from './usageSummary'
 import { createUsageStatisticsService } from './usageStatistics'
 import { createResponseUsageReceiptCache } from './responseUsageReceipts'
@@ -31,6 +31,31 @@ it('groups explicit calls and retains unlinked historical attempts despite a sha
     .toMatchObject({ logicalRequestCount: 1, legacyAttemptCount: 1, requestCount: 2 })
 })
 
+it('projects one page without reading off-page measurements and retains all logical request IDs', () => {
+  const readOlderMeasurements = jest.fn(() => ({ totalTokens: 5 }))
+  const older = attempt('old', { execution: { ...attempt('template').execution!, logicalRequestId: 'old-call' } })
+  Object.defineProperty(older, 'tokens', { get: readOlderMeasurements })
+  const first = attempt('first', { execution: { ...attempt('template').execution!, logicalRequestId: 'shared', requestStartedAt: 100 } })
+  const last = attempt('last', { execution: { ...first.execution!, requestStartedAt: 150 }, occurredAt: 200, completedAt: 250,
+    attemptReason: 'fallback', providerId: 'direct', status: 'success', tokens: { totalTokens: 11 } })
+  const history = attempt('shared', { execution: undefined })
+  const input = [last, older, history, first]
+
+  const firstPage = projectUsageRequestPage(input, 0, 2)
+  expect(firstPage.page).toMatchObject({ total: 3, hasMore: true, requests: [
+    { reference: { kind: 'request', id: 'shared' }, occurredAt: 100, status: 'success', attemptCount: 2,
+      failoverCount: 1, summary: { totalTokens: 11 } },
+    { reference: { kind: 'attempt', id: 'shared' }, occurredAt: 100, attemptCount: 1 },
+  ] })
+  expect(firstPage.logicalRequestIds).toEqual(['shared', 'old-call'])
+  expect(readOlderMeasurements).not.toHaveBeenCalled()
+
+  const lastPage = projectUsageRequestPage(input, 2, 2)
+  expect(lastPage.page).toMatchObject({ total: 3, hasMore: false, requests: [
+    { reference: { kind: 'request', id: 'old-call' }, summary: { totalTokens: 5 } },
+  ] })
+})
+
 it('keeps failed retry costs unknown and computes whole-call first text from the recorded request start', () => {
   const records = [
     attempt('first'),
@@ -53,14 +78,31 @@ it('keeps failed retry costs unknown and computes whole-call first text from the
 })
 
 it('counts a fallback target once when its capacity recovery makes several attempts', () => {
-  const fallback = attempt('fallback', { providerId: 'direct', requestedModel: 'chosen',
+  const fallback = attempt('fallback', { providerId: 'direct', requestedModel: 'chosen', credentialGroupId: 'group-b',
     originalProviderId: 'gateway', originalModel: 'auto', occurredAt: 250, completedAt: 300,
     attemptReason: 'fallback', failoverCount: 1 })
   const recovery = { ...fallback, id: 'recovery', attemptIdentity: 'recovery', occurredAt: 400, completedAt: 500,
     attempt: 1, attemptReason: 'rectification' as const }
-  expect(projectUsageRequests([attempt('first'), fallback, recovery])[0]).toMatchObject({ failoverCount: 1, retryCount: 1 })
+  expect(projectUsageRequests([attempt('first', { credentialGroupId: 'group-a' }), fallback, recovery])[0])
+    .toMatchObject({ failoverCount: 1, retryCount: 1 })
   expect(summarizeUsageRecords([fallback, recovery]).failoverCount).toBe(1)
 })
+
+it('counts retries on the same credential group without counting a route switch', () => {
+  const records = [attempt('first', { credentialGroupId: 'group-a' }), attempt('retry', {
+    credentialGroupId: 'group-a', occurredAt: 250, completedAt: 350, attempt: 1, attemptReason: 'retry',
+  })]
+  expect(summarizeUsageRecords(records)).toMatchObject({ requestCount: 2, retryCount: 1, failoverCount: 0 })
+})
+
+it.each([[undefined, 'group-b'], ['group-a', undefined]])(
+  'does not infer a credential switch without both group identities (%s → %s)', (first, next) => {
+    const records = [attempt('first', { credentialGroupId: first }), attempt('fallback', {
+      credentialGroupId: next, occurredAt: 250, completedAt: 350, attempt: 1, attemptReason: 'fallback',
+    })]
+    expect(summarizeUsageRecords(records).failoverCount).toBe(0)
+  },
+)
 
 it('deduplicates a known wire attempt without merging different requests or filling unknown token fields', () => {
   const earlier = attempt('early', { attemptIdentity: 'same-wire' })

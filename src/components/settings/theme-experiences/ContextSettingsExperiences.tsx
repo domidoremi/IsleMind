@@ -2,12 +2,22 @@ import type { ReactNode } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { GlassSurface } from '@/components/ui/isle/GlassSurface'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 
 export interface ContextSettingsLeadProps {
   section: 'all' | 'context' | 'memory' | 'knowledge'
   summary?: ReactNode
   toggles: ReactNode
   compact: boolean
+}
+
+/** Theme material can change while the controls retain one host path. */
+export function ContextSettingsLead({ summary, toggles }: ContextSettingsLeadProps) {
+  const { canonicalThemeId } = useAppTheme()
+  return <WorkspaceSurface role="support" testID={`context-settings-experience-${canonicalThemeId}`} style={{ gap: 16 }}>
+    <View key="controls">{toggles}</View>
+    {summary ? <View key="summary">{summary}</View> : null}
+  </WorkspaceSurface>
 }
 
 export function MinimalContextSettingsLead({ summary, toggles }: ContextSettingsLeadProps) {

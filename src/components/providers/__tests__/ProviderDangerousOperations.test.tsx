@@ -10,6 +10,7 @@ import type { ActivationJobState } from '@/store/activationJobStore'
 
 let mockTheme: CanonicalThemeId = 'minimal'
 let mockActivationJob: ActivationJobState | null = null
+const mockTranslate = jest.fn((key: string, _options?: Record<string, unknown>) => key)
 const mockConfirm = jest.fn()
 const mockToast = jest.fn()
 const mockRemove = jest.fn()
@@ -21,10 +22,11 @@ const mockFlushSettings = jest.fn()
 const mockPanel = jest.fn()
 const mockReferencesLoad = jest.fn()
 jest.mock('@/bootstrap/providerConnectionReferences', () => ({ providerConnectionReferenceRuntime: { load: (...args: unknown[]) => mockReferencesLoad(...args) } }))
-jest.mock('expo-router', () => ({ useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, []), useNavigation: jest.fn(), router: { back: jest.fn(), canGoBack: () => true } }))
+jest.mock('expo-router', () => ({ useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, []), useNavigation: jest.fn(), useNavigationContainerRef: () => ({ getRootState: () => undefined }),
+  router: { back: jest.fn(), canGoBack: () => true, push: jest.fn(), dismissTo: jest.fn() } }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', mockTheme), canonicalThemeId: mockTheme, mode: 'light', isDark: false }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -273,6 +275,49 @@ it('keeps selected deletions serial and stops further mutations after unmount du
   expect(mockRemove).toHaveBeenCalledWith('shown', { expectedProvider: provider('shown'), signal: expect.any(AbortSignal) })
   expect(mockFlushSettings).toHaveBeenCalledTimes(1)
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.deleteSupplierDone' }))
+})
+
+
+it('identifies the selected connection against unselected namesakes without exposing URL credentials', async () => {
+  const first = { ...provider('first'), name: 'Gateway', baseUrl: 'https://user:private@shared.example/v1?token=hidden' }
+  const second = { ...provider('second'), name: 'Gateway', baseUrl: 'https://shared.example/alternate' }
+  useSettingsStore.setState({ providers: [first, second] })
+  const screen = await managementScreen()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.selectionMode' }))
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'providerSettings.selectProvider Gateway · shared.example · 1' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.deleteSelected' }))
+  const prompt = mockConfirm.mock.calls.at(-1)![0]
+  expect(prompt.title).toBe('providerSettings.deleteConnectionsTitle')
+  expect(mockTranslate).toHaveBeenCalledWith('providerSettings.deleteConnectionsTitle', { count: 1 })
+  expect(prompt.message).toContain('Gateway · shared.example · 1')
+  expect(prompt.message).not.toContain('Gateway · shared.example · 2')
+  for (const secret of ['user:', 'private', 'hidden', '/v1', 'alternate']) expect(prompt.message).not.toContain(secret)
+  expect(mockReferencesLoad).toHaveBeenCalledWith(['first'], expect.any(AbortSignal))
+  expect(mockRemove).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it('lists every reviewed connection and deletes only its snapshot after a new connection arrives', async () => {
+  const selected = [provider('Alpha'), provider('Beta')]
+  useSettingsStore.setState({ providers: [...selected, provider('Unselected')] })
+  const confirmation = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirmation.promise)
+  const screen = await managementScreen()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.selectionMode' }))
+  for (const p of selected) await fireEvent.press(screen.getByRole('checkbox', { name: 'providerSettings.selectProvider ' + p.name }))
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.deleteSelected' }))
+  const prompt = mockConfirm.mock.calls.at(-1)![0]
+  expect(prompt.message).toContain('Alpha')
+  expect(prompt.message).toContain('Beta')
+  expect(prompt.message).not.toContain('Unselected')
+  expect(mockTranslate).toHaveBeenCalledWith('providerSettings.deleteConnectionsTitle', { count: 2 })
+  expect(mockRemove).not.toHaveBeenCalled()
+  await act(() => useSettingsStore.setState({ providers: [...selected, provider('Unselected'), provider('Arrived later')] }))
+  await act(() => confirmation.resolve(true))
+  expect(mockRemove.mock.calls.map(([id]) => id)).toEqual(['Alpha', 'Beta'])
+  for (const p of selected) expect(mockRemove).toHaveBeenCalledWith(p.id, { expectedProvider: p, signal: expect.any(AbortSignal) })
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ message: 'providerSettings.deleteConnectionsDoneMessage' }))
+  await screen.unmount()
 })
 
 it.each(['providerSettings.clearAll', 'providerSettings.clearInvalid'])('keeps the %s invoker focusable during reference loading and review while rejecting duplicate prompts', async label => {

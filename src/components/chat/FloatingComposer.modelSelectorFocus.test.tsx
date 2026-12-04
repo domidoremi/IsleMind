@@ -1,10 +1,14 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
 import { Platform } from 'react-native'
 import type { ComponentProps } from 'react'
+import type { ModelRoutingPlan, ReasoningEffort } from '@/core'
+import type { AIProvider } from '@/types/providerContracts'
 
 import { FloatingComposer } from './FloatingComposer'
+import type { ModelMenuItem } from './FloatingComposerSurfaces'
 
 const mockMeasureInWindow = jest.fn()
+let mockReasoningOptions: ReasoningEffort[] = []
 jest.mock('react-native', () => {
   const runtime = jest.requireActual('react-native')
   const React = require('react')
@@ -19,9 +23,6 @@ jest.mock('react-native', () => {
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
-}))
-jest.mock('@/bootstrap/providerModelAccess', () => ({
-  resolveProviderModelAliasAccess: () => true,
 }))
 jest.mock('@/hooks/useAppTheme', () => ({
   useAppTheme: () => ({
@@ -51,14 +52,18 @@ jest.mock('@/components/ui/isle', () => ({
 jest.mock('./chatModelSelection', () => ({ buildModelQuickOptions: () => [] }))
 jest.mock('./chatIdentityPresentation', () => ({ resolveChatModelDisplayName: () => 'Model' }))
 jest.mock('./useComposerReasoningControl', () => ({
-  useComposerReasoningControl: () => ({ options: [], value: undefined }),
+  useComposerReasoningControl: ({ value }: { value?: ReasoningEffort }) => ({ options: mockReasoningOptions, value }),
 }))
-jest.mock('./ComposerReasoningBar', () => ({ ComposerReasoningBar: () => null }))
+jest.mock('./ComposerReasoningBar', () => ({
+  ComposerReasoningBar: ({ value }: { value?: ReasoningEffort }) => require('react').createElement(require('react-native').View, {
+    testID: 'reasoning-control', accessibilityValue: { text: value },
+  }),
+}))
 jest.mock('./FloatingComposerControls', () => ({ ComposerToolButton: () => null }))
 jest.mock('./RuntimeRepairIntentCard', () => ({ RuntimeRepairIntentCard: () => null }))
 jest.mock('./Composer', () => ({
-  Composer: ({ leadingAccessory }: { leadingAccessory: unknown }) =>
-    require('react').createElement(require('react-native').View, null, leadingAccessory),
+  Composer: ({ leadingAccessory, middleAccessory }: { leadingAccessory: unknown; middleAccessory: unknown }) =>
+    require('react').createElement(require('react-native').View, null, leadingAccessory, middleAccessory),
 }))
 jest.mock('./FloatingComposerSurfaces', () => ({
   ComposerOverlay: ({ children }: { children: unknown }) =>
@@ -70,10 +75,15 @@ jest.mock('./FloatingComposerSurfaces', () => ({
   }) => require('react').createElement(require('react-native').Pressable, {
     testID, onPress, accessibilityRole: 'button', accessibilityLabel,
   }),
-  ModelMenu: ({ visible, anchor }: { visible: boolean; anchor: unknown }) => visible
+  ModelMenu: ({ visible, anchor, items, selectedId, onSelect }: {
+    visible: boolean; anchor: unknown; items: ModelMenuItem[]; selectedId?: string; onSelect: (item: ModelMenuItem) => boolean
+  }) => visible
     ? require('react').createElement(require('react-native').View, {
       testID: 'focus-test-model-menu', accessibilityValue: { text: JSON.stringify(anchor) },
-    })
+    }, items.map(item => require('react').createElement(require('react-native').Pressable, {
+      key: item.id, accessibilityRole: 'radio', accessibilityLabel: item.modelLabel,
+      accessibilityState: { checked: item.id === selectedId }, onPress: () => onSelect(item),
+    })))
     : null,
 }))
 
@@ -96,9 +106,9 @@ function props(): ComponentProps<typeof FloatingComposer> {
   }
 }
 
-async function mount(platform: string) {
+async function mount(platform: string, overrides: Partial<ComponentProps<typeof FloatingComposer>> = {}) {
   Object.defineProperty(Platform, 'OS', { configurable: true, value: platform })
-  const input = props()
+  const input = { ...props(), ...overrides }
   let measured: ((x: number, y: number, width: number, height: number) => void) | undefined
   const measureInWindow = mockMeasureInWindow.mockReset().mockImplementation(callback => { measured = callback })
   const screen = await render(<FloatingComposer {...input} />)
@@ -110,7 +120,24 @@ async function mount(platform: string) {
 }
 
 const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!
-afterEach(() => Object.defineProperty(Platform, 'OS', originalPlatform))
+afterEach(() => {
+  Object.defineProperty(Platform, 'OS', originalPlatform)
+  mockReasoningOptions = []
+})
+
+it('shows reasoning in the composer only when the selected model has choices', async () => {
+  const input = { ...props(), showReasoningControl: true }
+  const screen = await render(<FloatingComposer {...input} />)
+  expect(screen.queryByTestId('reasoning-control')).toBeNull()
+
+  mockReasoningOptions = ['low', 'high']
+  await screen.rerender(<FloatingComposer {...input} showReasoning reasoningEffort="high" />)
+  expect(screen.getByTestId('reasoning-control').props.accessibilityValue.text).toBe('high')
+
+  mockReasoningOptions = []
+  await screen.rerender(<FloatingComposer {...input} showReasoning />)
+  expect(screen.queryByTestId('reasoning-control')).toBeNull()
+})
 
 it('keeps Web focus on mouse down and opens only after the click measures the selector', async () => {
   const { input, screen, measureInWindow, finishMeasurement } = await mount('web')
@@ -131,6 +158,33 @@ it('keeps Web focus on mouse down and opens only after the click measures the se
   expect(screen.getByTestId('focus-test-model-menu').props.accessibilityValue.text)
     .toBe(JSON.stringify({ x: 26, y: 357, width: 44, height: 44 }))
   expect(input.onOpenModelPicker).not.toHaveBeenCalled()
+})
+
+it('offers the expanded matching group from the quick menu without altering the active group', async () => {
+  const model = 'gpt-4o-mini'
+  const providers: AIProvider[] = ['a', 'b', 'c'].map(id => ({ id, name: id, type: 'openai', apiKey: '', enabled: true,
+    models: [model], manualModels: [model] }))
+  const members = providers.slice(0, 2).map(provider => ({ providerId: provider.id, model }))
+  const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'saved', name: 'Saved group', mode: 'group',
+    primary: members[0], crossProvider: 'allow', group: { model, members, strategy: 'priority' } }
+  const onSwitchModel = jest.fn(() => true)
+  const conversation = { ...props().conversation, providerId: 'a', model, routingPlan: plan }
+  const { input, screen, finishMeasurement } = await mount('web', { conversation, provider: providers[0],
+    switchableProviders: providers.slice(0, 2), onSwitchModel })
+
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await finishMeasurement()
+  expect(screen.getByRole('radio', { name: 'Saved group' }).props.accessibilityState.checked).toBe(true)
+  expect(screen.queryByRole('radio', { name: 'routing.allMatchingGroup' })).toBeNull()
+
+  await screen.rerender(<FloatingComposer {...input} switchableProviders={providers} />)
+  expect(screen.getByRole('radio', { name: 'Saved group' }).props.accessibilityState.checked).toBe(true)
+  expect(onSwitchModel).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('radio', { name: 'routing.allMatchingGroup' }))
+  expect(onSwitchModel).toHaveBeenCalledTimes(1)
+  expect(onSwitchModel).toHaveBeenCalledWith(providers[0], model, expect.objectContaining({ crossProvider: 'ask',
+    group: { model, strategy: 'round-robin', members: [...members, { providerId: 'c', model }] },
+  }))
 })
 
 it('preserves the Web middle and right mouse button defaults without opening a menu', async () => {

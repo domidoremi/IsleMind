@@ -1,4 +1,5 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import type { ChatMessageFocus } from './chatMessageFocus'
 import type { FlashListRef } from '@shopify/flash-list'
 
 import type { useIsleDialog } from '@/components/ui/isle'
@@ -23,6 +24,7 @@ type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEm
 
 export interface ChatActiveMessageFeedProps {
   conversation: Conversation
+  messageFocus?: ChatMessageFocus
   provider: AIProvider | undefined
   multimodalPolicy: ChatMultimodalPolicy
   memoryStatus: ChatBoundaryMemoryStatus
@@ -57,6 +59,7 @@ export interface ChatActiveMessageFeedProps {
 
 export function ChatActiveMessageFeed({
   conversation,
+  messageFocus,
   provider,
   multimodalPolicy,
   memoryStatus,
@@ -103,7 +106,9 @@ export function ChatActiveMessageFeed({
 
   return (
     <ChatActiveMessageVirtualList
+      key={conversation.id}
       conversation={conversation}
+      messageFocus={messageFocus}
       provider={provider}
       multimodalPolicy={multimodalPolicy}
       memoryStatus={memoryStatus}

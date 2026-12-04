@@ -39,6 +39,28 @@ it('lets an explicit appearance save own its error receipt without granting undo
   expect(hook.result.current.canUndo).toBe(false)
   expect(mockToast).not.toHaveBeenCalled()
 })
+it('replaces failed-save feedback only after a successful retry and keeps normal saves quiet', async () => {
+  const hook = await renderHook(usePreferenceUndo)
+  await act(() => hook.result.current.updateSettings({ assistantDisplayName: 'First' }))
+  expect(mockToast).not.toHaveBeenCalled()
+  mockFlush.mockRejectedValueOnce(new Error('disk unavailable'))
+  await act(() => hook.result.current.updateSettings({ assistantDisplayName: 'Reviewed' }))
+  const failure = mockToast.mock.calls[0][0]
+  expect(failure).toEqual(expect.objectContaining({ title: 'settingsWorkspace.saveFailed', replaceKey: expect.any(String) }))
+  await act(() => hook.result.current.updateSettings({ assistantDisplayName: 'Reviewed' }))
+  expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsWorkspace.saved', tone: 'mint', replaceKey: failure.replaceKey })
+  expect(hook.result.current.canUndo).toBe(true)
+})
+it.each(['superseded', 'unmounted'])('ignores late failure feedback from a %s save', async lifecycle => {
+  let reject!: (error: Error) => void
+  mockFlush.mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no }))
+  const hook = await renderHook(usePreferenceUndo)
+  await act(() => hook.result.current.updateSettings({ assistantDisplayName: 'Earlier' }))
+  if (lifecycle === 'superseded') await act(() => hook.result.current.updateSettings({ assistantDisplayName: 'Current' }))
+  else await hook.unmount()
+  await act(() => reject(new Error('late failure')))
+  expect(mockToast).not.toHaveBeenCalled()
+})
 it('undoes untouched fields only, including protection against an ABA edit', async () => {
   const hook = await renderHook(usePreferenceUndo)
   await act(() => hook.result.current.updateSettings({ hapticsEnabled: false, commandPaletteEnabled: false }))

@@ -1,3 +1,5 @@
+export const WORKSPACE_LIST_MAX_WIDTH = 760
+
 export function resolveWorkspaceLayout({ width, height, fontScale = 1 }: { width: number; height: number; fontScale?: number }) {
   const scale = Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1
   const wide = width / scale >= 1080 && height / scale >= 480

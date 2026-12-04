@@ -1,22 +1,33 @@
 import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/tasks'
 import type { Attachment, Conversation, Message, MessageUsage } from '@/types/chatContracts'
 import { assertConversationUnlocked } from '@/services/conversationLock'
+import { assertCapturedTextAttachments } from '@/modules/conversations'
+import {
+  captureConversationRestoreWriteGuard,
+  readForConversationWrite,
+} from './conversationStorePersistenceCommand'
 
 export interface ConversationMessageInput {
   conversation: Conversation
   content: string
   attachments?: Attachment[]
+  /** When supplied by the Composer, the durable message ID also acknowledges its draft submission. */
+  draftSubmissionId?: string
+  /** Acknowledges the saved user turn before reply startup. Does not acknowledge the reply. */
+  onUserMessageCommitted?: (messageId: string) => void
   workflowId?: string
   requestedOutput?: ConversationChatWorkflowRuntimeRequestedOutput
 }
 
 export interface ConversationMessageStore {
   setError(error: string | null): void
-  addMessage(conversationId: string, message: Message): void | Promise<void>
+  commitUserMessage(conversationId: string, message: Message): Promise<Conversation>
   getConversation(conversationId: string): Conversation | undefined
+  getPendingHistoryRemoval(conversationId: string): Promise<unknown> | undefined
 }
 
 export interface ConversationMessageControllerDependencies {
+  prepareAttachments?: (attachments: readonly Attachment[], options?: { signal?: AbortSignal }) => Promise<Attachment[]>
   buildEstimatedUsage(
     inputMessages: Pick<Message, 'role' | 'content' | 'attachments'>[],
     outputText: string,
@@ -42,13 +53,22 @@ export function createConversationMessageController(
 ): ConversationMessageController {
   return {
     async send(input) {
+      const assertRestoreUnchanged = captureConversationRestoreWriteGuard()
+      assertRestoreUnchanged()
       assertConversationUnlocked(input.conversation.id)
-      const attachments = input.attachments ?? []
+      const selected = input.attachments ?? []
+      const { prepareAttachments } = dependencies
+      const attachments = !prepareAttachments ? selected : selected.some(item => item.savedDocumentId !== undefined)
+        ? await readForConversationWrite(signal => prepareAttachments(selected, { signal }))
+        : await prepareAttachments(selected)
+      assertRestoreUnchanged()
+      assertConversationUnlocked(input.conversation.id)
+      assertCapturedTextAttachments(attachments)
       const content = dependencies.normalizeContent(input.content)
       if (!content && attachments.length === 0) return
 
       const userMessage: Message = {
-        id: dependencies.createMessageId(),
+        id: input.draftSubmissionId ?? dependencies.createMessageId(),
         role: 'user',
         content,
         attachments,
@@ -57,25 +77,31 @@ export function createConversationMessageController(
       }
 
       dependencies.store.setError(null)
-      const durability = dependencies.store.addMessage(
+      const committed = await dependencies.store.commitUserMessage(
         input.conversation.id,
         userMessage,
       )
 
-      const projectedConversation = dependencies.store.getConversation(input.conversation.id)
-      if (!projectedConversation) throw new Error('conversation_user_projection_missing')
-      const projectedUserMessages = projectedConversation.messages.filter((message) => message.id === userMessage.id)
+      const projectedUserMessages = committed.messages.filter((message) => message.id === userMessage.id)
       if (projectedUserMessages.length !== 1 || projectedUserMessages[0] !== userMessage) {
         throw new Error('conversation_user_projection_missing')
       }
 
-      // The exact store mutation that accepted this user turn is the dispatch
-      // barrier. Provider effects cannot begin while that SQLite write is
-      // pending or after it has failed.
-      await durability
+      // This submission is durable even if a subsequently queued history
+      // removal prevents its reply from starting.
+      input.onUserMessageCommitted?.(userMessage.id)
+      while (true) {
+        const removal = dependencies.store.getPendingHistoryRemoval(input.conversation.id)
+        if (!removal) break
+        await removal
+      }
+      assertRestoreUnchanged()
+      assertConversationUnlocked(input.conversation.id)
+      const current = dependencies.store.getConversation(input.conversation.id)
+      if (!current?.messages.includes(userMessage)) throw new Error('conversation_user_projection_missing')
 
       await dependencies.dispatchLegacyMessage({
-        conversation: projectedConversation,
+        conversation: committed,
         content,
         attachments,
         ...(input.workflowId !== undefined ? { workflowId: input.workflowId } : {}),

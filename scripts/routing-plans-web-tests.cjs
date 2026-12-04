@@ -11,6 +11,7 @@ const args = process.argv.slice(2)
 const option = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback
 const output = path.resolve(root, option('--output', `test-evidence/routing-plans-2026-11-06/browser-${Date.now()}`))
 const webRoot = path.resolve(root, option('--web-root', 'test-evidence/routing-plans-2026-11-06/web'))
+const groupOnly = args.includes('--group-only')
 for (const target of [output, webRoot]) assert.ok(target.startsWith(root + path.sep), 'Use workspace exports and disposable evidence')
 assert.ok(!fs.existsSync(output), 'Preserve prior evidence; use a fresh output directory')
 fs.mkdirSync(output, { recursive: true })
@@ -27,6 +28,61 @@ const providers = ['a', 'b'].map((id, index) => ({ id, name: index ? '备用连�
   wireProtocol: 'openai-compatible', baseUrl: `https://${id}.fixture.invalid/v1`, enabled: true, apiKey: '', models: ['gpt-4o-mini'], manualModels: ['gpt-4o-mini'], lastModelSyncStatus: 'ok' }))
 const results = { webRoot, isolatedBrowserData: true, nativeAcceptance: false, liveProviderRequests: 0, pages: [], pageErrors: [], blockedExternalHosts: [] }
 
+async function checkSameModelGroup(page, origin) {
+  const model = 'gpt-4o-mini'
+  const alias = 'qa-local-alias'
+  const name = 'QA reviewed group'
+  const at = id => page.getByTestId(id)
+  const readPlans = () => page.evaluate(() => JSON.parse(localStorage.getItem('@islemind/settings')).modelRoutingPlans)
+  await at('routing-add').click()
+  await at('routing-name').fill(name)
+  await at('routing-mode-group').press('Enter')
+  await at('routing-choose-primary').click()
+  await at(`routing-target-b-${alias}`).click()
+  assert.equal(await at('routing-group-member-a').getAttribute('aria-checked'), 'true')
+  assert.equal(await at('routing-group-member-b').getAttribute('aria-checked'), 'true')
+  assert.equal(await at('routing-group-member-c').getAttribute('aria-checked'), 'true')
+  await at('routing-group-member-c').press('Space')
+  assert.equal(await at('routing-group-member-c').getAttribute('aria-checked'), 'false')
+  await at('routing-group-strategy-priority').press('End')
+  assert.equal(await at('routing-group-strategy-health-first').getAttribute('aria-checked'), 'true')
+  await at('routing-save').click()
+  await at('routing-add').waitFor()
+  const plans = await readPlans()
+  assert.equal(plans.length, 1)
+  const [plan] = plans
+  const primary = { providerId: 'b', model: alias }
+  assert.equal(plan.name, name)
+  assert.equal(plan.mode, 'group')
+  assert.equal(plan.crossProvider, 'ask')
+  assert.deepEqual(plan.primary, primary)
+  assert.deepEqual(plan.group, { model, strategy: 'health-first', members: [primary, { providerId: 'a', model }] })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await at(`routing-saved-${plan.id}`).waitFor()
+  await at(`routing-edit-${plan.id}`).click()
+  assert.equal(await at('routing-group-member-c').getAttribute('aria-checked'), 'false')
+  assert.equal(await at('routing-group-strategy-health-first').getAttribute('aria-checked'), 'true')
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)
+  assert.equal(overflow, false)
+
+  await page.goto(origin + '/', { waitUntil: 'domcontentloaded' })
+  const selector = page.getByRole('button').and(at('chat-model-control'))
+  const openPlans = async () => {
+    await selector.click()
+    await at('chat-conversation-options').click()
+    await at('chat-routing-plans-toggle').click()
+  }
+  await openPlans()
+  await at(`routing-plan-choice-${plan.id}-0`).click()
+  await page.waitForFunction(name => document.querySelector('[data-testid="chat-model-control"]')?.getAttribute('aria-label')?.includes(name), name)
+  await openPlans()
+  const allMatches = zh.routing.allMatchingGroup.replace('{{model}}', model)
+  await page.getByRole('button', { name: new RegExp(`^${allMatches} ·`) }).click()
+  await page.waitForFunction(name => document.querySelector('[data-testid="chat-model-control"]')?.getAttribute('aria-label')?.includes(name), allMatches)
+  assert.deepEqual(await readPlans(), plans, 'selecting all matches must not overwrite the saved subset')
+  return { save: true, reload: true, exactAlias: true, preservedSubset: true, savedSelection: true, allMatches: true, keyboard: true, overflow }
+}
+
 async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${server.address().port}`
@@ -34,9 +90,10 @@ async function main() {
   try {
     const families = args.includes('--matrix') ? worklist.families : ['minimal']
     const modes = args.includes('--matrix') ? worklist.modes : ['light']
-    for (const family of families) for (const mode of modes) for (const width of [390, 1280, 320]) {
+    for (const family of families) for (const mode of modes) for (const width of groupOnly ? [390] : [390, 1280, 320]) {
       const name = `${family}-${mode}-${width}`
-      const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce', colorScheme: mode })
+      const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce', colorScheme: mode, serviceWorkers: 'block' })
+      await context.routeWebSocket('**/*', route => route.close())
       await context.route('**/*', route => {
         const url = new URL(route.request().url())
         if (url.origin === origin || ['data:', 'blob:'].includes(url.protocol)) return route.continue()
@@ -47,10 +104,11 @@ async function main() {
         if (localStorage.getItem('routing-fixture')) return
         localStorage.setItem('routing-fixture', '1')
         localStorage.setItem('@islemind/settings', JSON.stringify({ theme: mode, themeId: family, language: 'zh-CN',
-          defaultProvider: 'a', autoUpdateCheckEnabled: false, backgroundMotion: 'static', webSearchEnabled: false, searchProvider: 'off', modelRoutingPlans: [] }))
-        localStorage.setItem('@islemind/language-source', JSON.stringify('user'))
+          defaultProvider: 'a', autoCheckApkUpdate: false, backgroundMotion: 'static', webSearchEnabled: false, searchProvider: 'off', modelRoutingPlans: [] }))
+        localStorage.setItem('@islemind/language-source', 'user')
         localStorage.setItem('@islemind/providers', JSON.stringify(providers))
-      }, { providers, family, mode })
+      }, { providers: groupOnly ? [providers[0], { ...providers[1], modelAliases: [{ alias: 'qa-local-alias', model: 'gpt-4o-mini' }], enabledModels: ['qa-local-alias'] },
+        { ...providers[0], id: 'c', name: 'QA Connection C', baseUrl: 'https://c.fixture.invalid/v1' }] : providers, family, mode })
       const page = await context.newPage()
       page.on('pageerror', error => results.pageErrors.push({ family, mode, width, message: error.message }))
       try {
@@ -58,6 +116,10 @@ async function main() {
         await page.getByTestId('routing-add').waitFor({ timeout: 60000 })
         await page.waitForFunction(({ family, mode }) => document.documentElement.dataset.themeId === family
           && document.documentElement.dataset.themeMode === mode, { family, mode })
+        if (groupOnly) {
+          results.pages.push({ family, mode, width, ...await checkSameModelGroup(page, origin) })
+          continue
+        }
         await page.getByTestId('routing-add').click()
         await page.getByTestId('routing-name').fill('稳定研究')
         await page.getByTestId('routing-mode-fallback').press('Home')
@@ -96,6 +158,7 @@ async function main() {
         await page.getByTestId('chat-model-selector').click()
         await page.getByRole('button', { name: zh.chat.aiConfiguration, exact: true }).click()
         await page.getByTestId('chat-routing-plans').waitFor()
+        await page.getByTestId('chat-routing-plans-toggle').click()
         await page.getByText(zh.routing.snapshotHint, { exact: true }).waitFor()
         await page.screenshot({ path: path.join(output, `selected-${name}.png`), fullPage: true })
         results.pages.push({ family, mode, width, save: true, reload: true, select: true, scopeHint: true, keyboard: true, overflow })
@@ -118,7 +181,7 @@ async function main() {
       } finally { await context.close() }
     }
     assert.deepEqual(results.pageErrors, [])
-    assert.deepEqual(results.blockedExternalHosts, [])
+    assert.deepEqual(groupOnly ? results.blockedExternalHosts.filter(host => host !== 'models.dev') : results.blockedExternalHosts, [])
     console.log(JSON.stringify({ cases: results.pages.length, errors: results.pageErrors.length, externalRequests: results.blockedExternalHosts.length }))
   } finally {
     fs.writeFileSync(path.join(output, 'browser-results.json'), JSON.stringify(results, null, 2))

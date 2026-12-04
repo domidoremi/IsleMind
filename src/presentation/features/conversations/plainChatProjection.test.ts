@@ -1,7 +1,8 @@
 import { createPlainChatProjection, projectPendingModelOperation, recoverChatProjection } from './plainChatProjection'
 import type { PlainChatProjectionInput } from './plainChatController'
 import type { AssistantRun, HarnessPauseReason, PendingModelOperation } from '@/modules/assistant-runtime'
-import { HARNESS_ENGINE_VERSION } from '@/modules/assistant-runtime'
+import { createHarnessCheckpoint, HARNESS_ENGINE_VERSION } from '@/modules/assistant-runtime'
+import { CHAT_REQUEST_SCHEMA } from '@/core'
 import type { Message } from '@/types/chatContracts'
 
 let mockMessage: Message
@@ -138,7 +139,36 @@ it.each(['failed', 'cancelled'] as const)('reconstructs partial output without f
   await recoverChatProjection({ ...run, status, result: undefined, checkpoint: { outputText: output, streamEventCount: 2 } })
   expect(mockMessage.content).toBe(output)
   expect(mockMessage.status).toBe(status === 'failed' ? 'error' : 'cancelled')
+  expect(mockMessage.usage).toEqual({ source: 'estimated', outputTokens: output.length })
   expect(mockFlushMessage).toHaveBeenCalledTimes(1)
+})
+
+it.each(['failed', 'cancelled'] as const)('keeps an empty %s response unmeasured after recovery', async status => {
+  await recoverChatProjection({ ...run, status, result: undefined, checkpoint: undefined })
+  expect(mockMessage.usage).toBeUndefined()
+  expect(mockMessage.tokenCount).toBeUndefined()
+  expect(mockMessage.estimatedTokens).toBeUndefined()
+  expect(mockMessage.usageAccounting).toBe('provider-attempts')
+})
+
+it.each(['failed', 'cancelled', 'succeeded'] as const)('retains durable provider usage when recovering a %s response', async status => {
+  mockMessage.usage = { source: 'provider', inputTokens: 19, outputTokens: 2 }
+  await recoverChatProjection({ ...run, status })
+  expect(mockMessage.usage).toEqual({ source: 'provider', inputTokens: 19, outputTokens: 2 })
+  expect(mockMessage.estimatedTokens).toBe(false)
+  expect(mockMessage.tokenCount).toBe(2)
+})
+
+it('persists partial provider usage before terminalization and never invents a total', async () => {
+  const project = createPlainChatProjection({ conversation: { id: 'conversation-gap' }, assistantMessageId: 'message-gap' } as PlainChatProjectionInput, jest.fn())
+  await project({ conversationId: run.conversationId, run: { ...run, status: 'running' }, journalEntry: {
+    schema: 'islemind.assistant-run-journal-entry.v1', runId: run.id, sequence: 8, occurredAt: 20, type: 'stream.event',
+    data: { eventType: 'usage', inputTokens: 19 },
+  } })
+  expect(mockMessage.usage).toEqual({ source: 'provider', inputTokens: 19 })
+  await project({ conversationId: run.conversationId, run: { ...run, journalSequence: 9, status: 'cancelled', result: undefined } })
+  expect(mockMessage.usage).toEqual({ source: 'provider', inputTokens: 19 })
+  expect(mockMessage.tokenCount).toBeUndefined()
 })
 
 it.each([
@@ -281,6 +311,51 @@ it.each(['operation', 'confirmation', 'pending-decision', 'complete', 'reconcili
     await recoverChatProjection(durable)
     expect(mockLifecycle).toHaveBeenLastCalledWith('conversation-gap', 'message-gap', 'paused',
       expect.objectContaining({ traceId: `harness-pause:${run.id}` }))
+    expect(mockFinishTask).not.toHaveBeenCalled()
+  },
+)
+
+function pausedSavedSummary(): AssistantRun {
+  const durable = pausedRun('process_restart')
+  return { ...durable, lifecycleCheckpoint: createHarnessCheckpoint({
+    request: { schema: CHAT_REQUEST_SCHEMA, conversationId: durable.conversationId, providerId: durable.providerId, model: durable.model,
+      messages: [{ id: 'summary', role: 'system', text: 'Saved summary' }], generationParameterSources: {} },
+    summaryRecovery: { schema: 'islemind.application-summary-recovery.v1', bodyDigest: 'a'.repeat(64),
+      identity: { providerId: durable.providerId, model: durable.model, protocolAdapterId: 'openai-compatible-chat',
+        endpointVariant: 'compatible', credentialSource: { kind: 'group', groupId: 'original' } },
+      scope: { scopeId: 'original-slot', epoch: 'initial-epoch' } },
+    phase: 'provider', recovery: 'reconciliation-required', waitingReason: 'process_restart', effectCertainty: 'none',
+    stepIndex: 0, outputText: '', streamEventCount: 0, requiresOperationSession: false, steering: [],
+  }) }
+}
+
+it('publishes an actionable pause for an exact saved summary before the first dispatch', async () => {
+  const durable = pausedSavedSummary()
+  await recoverChatProjection(durable)
+  expect(mockLifecycle).toHaveBeenLastCalledWith('conversation-gap', 'message-gap', 'paused',
+    expect.objectContaining({ traceId: `harness-pause-v1:${durable.id}:${durable.journalSequence}` }))
+  expect(mockFlushMessage).toHaveBeenCalledWith('conversation-gap', 'message-gap')
+  expect(mockFinishTask).not.toHaveBeenCalled()
+})
+
+it.each(['route recorded', 'stream started', 'cancellation requested', 'invalid binding'] as const)(
+  'keeps a saved-summary pause non-actionable when %s', async variant => {
+    const durable = pausedSavedSummary()
+    const checkpoint = durable.lifecycleCheckpoint!
+    if (variant === 'route recorded') {
+      const { protocolAdapterId, endpointVariant, credentialSource } = checkpoint.summaryRecovery!.identity
+      durable.routeDetails = { schema: 'islemind.assistant-run-route-details.v1', attemptId: 'already-attempted',
+        protocolAdapterId, endpointVariant, credentialSource, scope: checkpoint.summaryRecovery!.scope }
+    } else if (variant === 'stream started') {
+      durable.checkpoint = { outputText: '', streamEventCount: 1 }
+    } else if (variant === 'cancellation requested') {
+      durable.cancellationRequestedAt = 45
+    } else {
+      durable.lifecycleCheckpoint = { ...checkpoint, summaryRecovery: { ...checkpoint.summaryRecovery!, bodyDigest: 'invalid' } }
+    }
+    await recoverChatProjection(durable)
+    expect(mockLifecycle).toHaveBeenLastCalledWith('conversation-gap', 'message-gap', 'paused',
+      expect.objectContaining({ traceId: `harness-pause:${durable.id}` }))
     expect(mockFinishTask).not.toHaveBeenCalled()
   },
 )

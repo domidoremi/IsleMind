@@ -1,5 +1,5 @@
 import type { DocumentSummary } from '@/modules/documents'
-import { buildDocumentCatalogRows, selectDocumentSummaries } from './documentLibraryPresentation'
+import { buildDocumentCatalogRows, createDocumentSummarySelector } from './documentLibraryPresentation'
 
 const documents: DocumentSummary[] = [
   { id: 'b', title: 'Beta', updatedAt: 10, createdAt: 1 },
@@ -8,18 +8,22 @@ const documents: DocumentSummary[] = [
 ]
 
 it('sorts summaries by recency with a deterministic title tie-breaker without mutating storage order', () => {
-  expect(selectDocumentSummaries(documents, '', 'updated', 'en').map(row => row.id)).toEqual(['a', 'c', 'b'])
+  expect(createDocumentSummarySelector(documents, 'updated', 'en')('').map(row => row.id)).toEqual(['a', 'c', 'b'])
   expect(documents.map(row => row.id)).toEqual(['b', 'a', 'c'])
 })
 
-it('sorts matching titles without reading bodies or changing the search text', () => {
-  expect(selectDocumentSummaries(documents, '  A  ', 'title', 'en').map(row => row.id)).toEqual(['a', 'c', 'b'])
-  expect(selectDocumentSummaries(documents, 'idea', 'updated', 'en').map(row => row.id)).toEqual(['c'])
+it('keeps title order when successive queries narrow, replace, or clear the matches', () => {
+  const select = createDocumentSummarySelector(documents, 'title', 'en')
+  expect(select('  A  ').map(row => row.id)).toEqual(['a', 'c', 'b'])
+  expect(select('idea').map(row => row.id)).toEqual(['c'])
+  expect(select('beta').map(row => row.id)).toEqual(['b'])
+  expect(select(' ').map(row => row.id)).toEqual(['a', 'c', 'b'])
+  expect(select('idea').map(row => row.id)).toEqual(['c'])
 })
 
 it('breaks identical titles and timestamps by identity', () => {
   const rows = [{ ...documents[0], id: 'z' }, { ...documents[0], id: 'x' }]
-  expect(selectDocumentSummaries(rows, '', 'title', 'en').map(row => row.id)).toEqual(['x', 'z'])
+  expect(createDocumentSummarySelector(rows, 'title', 'en')('').map(row => row.id)).toEqual(['x', 'z'])
 })
 
 it('groups recent summary rows by local-day boundaries and preserves their order', () => {

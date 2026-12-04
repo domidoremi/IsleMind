@@ -3,7 +3,8 @@ import type { AIModel, AIProvider, ProviderCapabilities, ProviderCredentialGroup
 import { extractUserFacingErrorDetail } from '@/core'
 import { getModelConfig, mergeModelConfig, sortModelConfigs } from '@/types/modelCatalog'
 import { parseProviderCredentialSelection, selectProviderCredential, updateProviderCredentialHealth, type ProviderCredentialSource } from './providerCredentials'
-import { isProviderModelManuallyConfigured, primaryCredentialModelCatalog } from './providerModelCatalog'
+import { credentialCanUseProviderModel, isProviderModelManuallyConfigured, primaryCredentialModelCatalog } from './providerModelCatalog'
+import { ProviderOperationFailure } from './providerOperationResult'
 
 export interface ProviderCredentialGroupMessages {
   defaultToken: string
@@ -19,10 +20,11 @@ export interface ProviderCredentialGroupNormalizationOptions {
 
 export interface CredentialSyncDeps {
   fetchModels: (provider: AIProvider, group: ProviderCredentialGroup, signal?: AbortSignal) => Promise<Pick<AIModel, 'id' | 'name' | 'provider'>[] | AIModel[]>
-  delay?: (ms: number) => Promise<void> | void
+  delay?: (ms: number, signal?: AbortSignal) => Promise<void> | void
   jitter?: () => number
   now?: () => number
   signal?: AbortSignal
+  assertCurrentConfiguration?(): void
   resolveCapabilities?: (provider: AIProvider) => ProviderCapabilities | undefined
   messages?: ProviderCredentialGroupMessages
 }
@@ -144,6 +146,14 @@ export function mergeCredentialModelAvailability(groups: ProviderCredentialGroup
   return Array.from(byModel.values()).sort((a, b) => a.modelId.localeCompare(b.modelId))
 }
 
+/** Configured eligibility, before request-time health and availability checks. */
+export function countProviderCredentialsForModel(provider: AIProvider, modelId: string): number {
+  const normalized = normalizeProviderCredentialGroups(provider)
+  const upstream = resolveCredentialModelAlias(provider, modelId)
+  return normalized.credentialGroups!.filter(group => group.enabled && !!group.apiKey?.trim()
+    && credentialCanUseProviderModel(normalized, group, modelId, upstream)).length
+}
+
 export function chooseCredentialForModel(
   provider: AIProvider,
   modelId: string,
@@ -163,6 +173,7 @@ export function chooseCredentialForModel(
     includeSource: true,
     selectionPolicy: normalized.credentialSelection,
     allowUnlistedModel: isProviderModelManuallyConfigured(provider, modelId, upstreamModel),
+    invalidatedCatalogModels: normalized.invalidatedCatalogModels,
   })
   return {
     credentialGroupId: selected.credentialId,
@@ -188,24 +199,31 @@ export async function runCredentialGroupModelSync(provider: AIProvider, deps: Cr
   const syncedConfigsByGroup: AIModel[][] = new Array(groups.length)
   const configsById = new Map<string, AIModel>()
   const requestCache = new Map<string, Promise<Pick<AIModel, 'id' | 'name' | 'provider'>[] | AIModel[]>>()
+  // Catalog access does not prove generation health, which controls balanced credential selection.
   const syncEnabledGroup = async (group: ProviderCredentialGroup, index: number): Promise<void> => {
     throwIfCredentialSyncAborted(deps.signal)
+    // A configuration edit invalidates the run, rather than failing one key.
+    deps.assertCurrentConfiguration?.()
     try {
       const remote = await fetchModelsForCredentialGroup(provider, group, deps, requestCache)
       throwIfCredentialSyncAborted(deps.signal)
       const remoteModels = uniqueModelIds(remote.map((model) => model.id))
       const remoteById = new Map(remote.map((model) => [model.id.trim(), model]))
       const configs = remoteModels.map((modelId) => mergeModelConfig(modelId, provider.type, remoteById.get(modelId)))
+      // An unknown key cannot inherit models dropped by a complete refresh.
+      const previousInvalidated = Array.isArray(group.invalidatedCatalogModels) ? group.invalidatedCatalogModels : []
+      const invalidated = [...new Set([...previousInvalidated, ...(group.availableModels ?? [])])]
+        .filter(id => !remoteById.has(id))
       syncedConfigsByGroup[index] = configs
       nextGroups[index] = {
         ...group,
         availableModels: configs.map((item) => item.id),
         modelCatalogKnown: true,
+        invalidatedCatalogModels: invalidated.length ? invalidated : undefined,
         lastModelSyncAt: now(),
         lastModelSyncStatus: 'ok',
         lastModelSyncMessage: messages.modelsFetched(configs.length),
         lastModelSyncCode: 'ok',
-        failureCount: 0,
       }
     } catch (error) {
       if (isAbortError(error) || deps.signal?.aborted) throw abortError()
@@ -219,8 +237,7 @@ export async function runCredentialGroupModelSync(provider: AIProvider, deps: Cr
         lastModelSyncAt: now(),
         lastModelSyncStatus: 'bad',
         lastModelSyncMessage: message,
-        lastModelSyncCode: 'unknown',
-        failureCount: (group.failureCount ?? 0) + 1,
+        lastModelSyncCode: error instanceof ProviderOperationFailure ? error.code : 'unknown',
       }
     }
   }
@@ -230,7 +247,7 @@ export async function runCredentialGroupModelSync(provider: AIProvider, deps: Cr
         nextGroups[index] = group
         return
       }
-      if (index > 0) await wait(nextCredentialSyncDelay(policy, jitter))
+      if (index > 0) await wait(nextCredentialSyncDelay(policy, jitter), deps.signal)
       throwIfCredentialSyncAborted(deps.signal)
       await syncEnabledGroup(group, index)
     })
@@ -240,7 +257,7 @@ export async function runCredentialGroupModelSync(provider: AIProvider, deps: Cr
         nextGroups[index] = group
         continue
       }
-      if (index > 0) await wait(nextCredentialSyncDelay(policy, jitter))
+      if (index > 0) await wait(nextCredentialSyncDelay(policy, jitter), deps.signal)
       throwIfCredentialSyncAborted(deps.signal)
       await syncEnabledGroup(group, index)
     }
@@ -261,9 +278,20 @@ export async function runCredentialGroupModelSync(provider: AIProvider, deps: Cr
       configsById.set(modelId, getModelConfig(modelId, provider.type, previous ? [previous] : []))
     }
   }
-  const modelConfigs = sortModelConfigs(Array.from(configsById.values()), provider.type)
+  // Manual models and alias targets may still use stored metadata without belonging to a key catalog.
+  const configuredModelConfigs: AIModel[] = []
+  for (const modelId of uniqueModelIds([
+    ...(provider.manualModels ?? []), ...(provider.modelAliases ?? []).map(alias => alias.model),
+  ])) {
+    const previous = previousConfigs.get(modelId)
+    if (previous && !configsById.has(modelId)) configuredModelConfigs.push(previous)
+  }
+  const modelConfigs = sortModelConfigs([...configsById.values(), ...configuredModelConfigs], provider.type)
   const synced = syncedConfigsByGroup.some(configs => configs !== undefined)
-  const models = synced ? modelConfigs.map((item) => item.id) : provider.models
+  const failureCodes = new Set(nextGroups.filter(group => group.enabled && group.lastModelSyncStatus === 'bad')
+    .map(group => group.lastModelSyncCode))
+  const syncCode = synced ? 'ok' : failureCodes.size === 1 ? [...failureCodes][0] ?? 'unknown' : 'unknown'
+  const models = synced ? modelConfigs.map(config => config.id).filter(id => configsById.has(id)) : provider.models
   const merged: AIProvider = {
     ...provider,
     credentialGroups: nextGroups,
@@ -273,6 +301,7 @@ export async function runCredentialGroupModelSync(provider: AIProvider, deps: Cr
     modelCatalogKnown: synced || provider.modelCatalogKnown === true || provider.lastModelSyncStatus === 'ok',
     lastModelSyncAt: now(),
     lastModelSyncStatus: synced ? 'ok' as const : 'bad' as const,
+    lastModelSyncCode: syncCode,
     lastModelSyncMessage: nextGroups.map((group) => `${group.label}: ${group.lastModelSyncMessage ?? messages.notSynced}`).join('\n'),
   }
   const resolvedCapabilities = deps.resolveCapabilities?.(provider)
@@ -329,8 +358,21 @@ function nextCredentialSyncDelay(
   return Math.round(policy.minDelayMs + span * jitter())
 }
 
-function defaultDelay(ms: number): Promise<void> {
-  return new Promise((resolve) => setExecutionTimeout(resolve, ms))
+function defaultDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  let abort: (() => void) | undefined
+  return new Promise<void>((resolve, reject) => {
+    throwIfCredentialSyncAborted(signal)
+    const timer = setExecutionTimeout(resolve, ms)
+    if (!signal) return
+    abort = () => {
+      timer.cancel()
+      reject(abortError())
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+  }).finally(() => {
+    if (abort) signal?.removeEventListener('abort', abort)
+  })
 }
 
 function normalizeSyncConcurrency(value: number | undefined): number {

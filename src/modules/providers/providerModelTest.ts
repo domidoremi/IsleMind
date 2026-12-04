@@ -22,6 +22,7 @@ export interface ProviderModelTestOptions {
   checkParameters?: boolean
   timeoutMs?: number
   signal?: AbortSignal
+  assertCurrentConfiguration?(): void
 }
 
 export interface ProviderModelTestRequest {
@@ -106,6 +107,7 @@ export function createProviderModelTest(dependencies: ProviderModelTestDependenc
   return {
     async testDetailed(provider, model, apiKey, options = {}) {
       throwIfProviderModelTestAborted(options.signal)
+      options.assertCurrentConfiguration?.()
       const upstreamModel = dependencies.resolveUpstreamModel(provider, model)
       if (!apiKey.trim() && !isCredentiallessLocalProvider(provider)) {
         return failure('missing_key', dependencies.messages.saveApiKeyFirst)
@@ -147,6 +149,7 @@ export function createProviderModelTest(dependencies: ProviderModelTestDependenc
           apiKey,
           timeoutMs: options.timeoutMs ?? dependencies.defaultTimeoutMs,
           signal: options.signal,
+          ...(options.assertCurrentConfiguration ? { assertCurrentConfiguration: options.assertCurrentConfiguration } : {}),
         })
         if (probeResult.evidence.classification === 'cancelled') {
           throw createProviderModelTestAbortError(options.signal?.reason)

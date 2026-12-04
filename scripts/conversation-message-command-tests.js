@@ -40,6 +40,7 @@ async function main() {
   await testSettingsLikeTextUsesModelPath(commandModule)
   await testLegacyDelegation(commandModule)
   await testUserMessageDurabilityPrecedesDispatch(commandModule)
+  await testDurableUserProjectionRetiredBeforeDispatch(commandModule)
   await testRuntimeDelegationAwaitsAndPropagates(commandModule)
   await testProjectedConversationFailClosed(commandModule)
   await testAttachmentAndEmptyInputBoundaries(commandModule)
@@ -52,9 +53,9 @@ async function main() {
   await testRecoveredConfirmationCancellation(controlModule)
   await testStaleRecoveryCommitsBuffersAndIsIdempotent(controlModule)
   await testStaleRecoveryUsesDurableOwner(controlModule)
-  await testRetryStopsBeforeTrimAndAwaitsReplyStart(controlModule)
+  await testRetryPreservesHistoryAndAwaitsReplyStart(controlModule)
   await testCancelledEmptyReplyCanRestart(controlModule)
-  await testRegenerateStopsBeforeExactRemovalAndAwaitsReplyStart(controlModule)
+  await testRegeneratePreservesHistoryAndAwaitsReplyStart(controlModule)
   await testControlReplyStartFailuresPropagate(controlModule)
 
   console.log('Conversation message-command tests passed')
@@ -91,7 +92,7 @@ function testConversationAssistantMessageProjection(module) {
   assert.deepEqual(providerPlan.messagePatch.usage, { inputTokens: 7, outputTokens: 3, cachedInputTokens: 2, source: 'provider', totalTokens: 10 })
   assert.deepEqual(providerPlan.messagePatch, {
     status: 'done', providerId: 'provider', model: 'model', content: 'complete', responseText: 'complete', citations: [citation], completedAt: 100,
-    durationMs: 20, usage: providerPlan.messagePatch.usage, estimatedTokens: false, tokenCount: 3,
+    durationMs: 20, usage: providerPlan.messagePatch.usage, usageAccounting: 'provider-attempts', estimatedTokens: false, tokenCount: 3,
   })
   assert.deepEqual(providerPlan.taskCompletion, { status: 'done', metadata: { providerId: 'provider', model: 'model', outputTokens: 3, totalTokens: 10 } })
   assert.equal(estimationInputs.length, 0, 'provider usage is retained without estimation')
@@ -107,8 +108,8 @@ function testConversationAssistantMessageProjection(module) {
     conversation, message: assistant, content: 'explicit failure', errorCode: 'rate_limited', providerId: 'provider-error', completedAt: 110,
   })
   assert.equal(failurePlan.kind, 'project')
-  assert.equal(failurePlan.messagePatch.content, 'explicit failure', 'explicit failure content wins over streamed content')
-  assert.equal(failurePlan.messagePatch.responseText, 'explicit failure')
+  assert.equal(failurePlan.messagePatch.content, 'streamed', 'partial answer survives separately from failure guidance')
+  assert.equal(failurePlan.messagePatch.responseText, 'streamed')
   assert.equal(failurePlan.messagePatch.errorCode, 'rate_limited')
   assert.equal(failurePlan.messagePatch.errorProviderId, 'provider-error')
   assert.equal(failurePlan.messagePatch.durationMs, 30)
@@ -1043,25 +1044,27 @@ async function testFinalMessageClipboardAction(messageActionModule) {
   })
 
   const responseMessage = Object.freeze({
+    role: 'assistant',
+    status: 'done',
     content: 'fallback content',
     responseText: '  final response  ',
     untrustedMetadata: 'opaque',
   })
   const responseSnapshot = { ...responseMessage }
-  await controller.copyFinalText(responseMessage)
+  assert.equal(await controller.copyFinalText(responseMessage), true)
   assert.deepEqual(writes, ['  final response  '], 'responseText takes precedence and is written without trimming')
   assert.deepEqual(responseMessage, responseSnapshot, 'copying final text does not mutate the input message')
 
-  await controller.copyFinalText({ content: '  content fallback  ', untrustedMetadata: 'opaque' })
+  await controller.copyFinalText({ role: 'assistant', status: 'done', content: '  content fallback  ', untrustedMetadata: 'opaque' })
   assert.deepEqual(
     writes,
     ['  final response  ', '  content fallback  '],
     'an absent responseText falls back to the original untrimmed content regardless of unrelated metadata',
   )
 
-  await controller.copyFinalText({ content: 'forbidden fallback', responseText: '' })
-  await controller.copyFinalText({ content: 'forbidden fallback', responseText: ' \n\t ' })
-  await controller.copyFinalText({ content: ' \r\n ' })
+  assert.equal(await controller.copyFinalText({ ...responseMessage, responseText: '' }), false)
+  assert.equal(await controller.copyFinalText({ ...responseMessage, responseText: ' \n\t ' }), false)
+  assert.equal(await controller.copyFinalText({ role: 'user', status: 'done', content: ' \r\n ' }), false)
   assert.equal(writes.length, 2, 'empty or whitespace-only selected text performs no clipboard write')
 
   const clipboardFailure = new Error('clipboard unavailable')
@@ -1069,7 +1072,7 @@ async function testFinalMessageClipboardAction(messageActionModule) {
     async writeText() { return false },
   })
   await assert.rejects(
-    deniedController.copyFinalText({ content: 'copy me' }),
+    deniedController.copyFinalText(responseMessage),
     /clipboard/i,
     'an explicit unsuccessful clipboard result must reach the UI failure handler',
   )
@@ -1079,7 +1082,7 @@ async function testFinalMessageClipboardAction(messageActionModule) {
     },
   })
   await assert.rejects(
-    failingController.copyFinalText({ content: 'copy me' }),
+    failingController.copyFinalText(responseMessage),
     (error) => error === clipboardFailure,
     'clipboard rejection identity propagates unchanged',
   )
@@ -1375,7 +1378,7 @@ async function testStaleRecoveryCommitsBuffersAndIsIdempotent(controlModule) {
   assert.equal(fixture.flushes.length, 1, 'stale buffers are flushed once')
 }
 
-async function testRetryStopsBeforeTrimAndAwaitsReplyStart(controlModule) {
+async function testRetryPreservesHistoryAndAwaitsReplyStart(controlModule) {
   let releaseStart
   const startDone = new Promise((resolve) => {
     releaseStart = resolve
@@ -1386,7 +1389,6 @@ async function testRetryStopsBeforeTrimAndAwaitsReplyStart(controlModule) {
       createControlMessage('assistant-old', 'assistant', 'done', { content: 'Old answer.' }),
       createControlMessage('user-agent', 'user', 'done', { content: 'Agent request.', untrustedMetadata: 'opaque' }),
       createControlMessage('assistant-retry', 'assistant', 'streaming', { content: 'partial' }),
-      createControlMessage('assistant-after', 'assistant', 'done', { content: 'later' }),
     ])],
     activeStreams: {
       'conversation-retry': { messageId: 'assistant-retry', bufferedText: ' reply' },
@@ -1401,21 +1403,9 @@ async function testRetryStopsBeforeTrimAndAwaitsReplyStart(controlModule) {
   await Promise.resolve()
 
   assert.equal(settled, false, 'retry remains pending until the mode-free reply starter settles')
-  assert.ok(
-    fixture.events.indexOf('clear-streaming:conversation-retry:assistant-retry')
-      < fixture.events.indexOf('trim:conversation-retry:user-agent'),
-    'retry stops and flushes before truncating history',
-  )
-  assert.ok(
-    fixture.events.indexOf('trim:conversation-retry:user-agent')
-      < fixture.events.indexOf('start:conversation-retry'),
-    'retry starts only after truncating to the nearest preceding user',
-  )
-  assert.deepEqual(fixture.getConversation('conversation-retry').messages.map((message) => message.id), [
-    'user-old',
-    'assistant-old',
-    'user-agent',
-  ])
+  assert.ok(fixture.events.indexOf('clear-streaming:conversation-retry:assistant-retry') < fixture.events.indexOf('start:conversation-retry'), 'retry flushes and stops before starting a new attempt')
+  assert.equal(fixture.events.some(event => event.startsWith('trim:') || event.startsWith('remove:')), false)
+  assert.deepEqual(fixture.getConversation('conversation-retry').messages.map(message => message.id), ['user-old', 'assistant-old', 'user-agent', 'assistant-retry'])
 
   releaseStart()
   await retry
@@ -1433,15 +1423,12 @@ async function testCancelledEmptyReplyCanRestart(controlModule) {
 
   assert.equal(fixture.events.length, 0, 'cancelled messages do not restart automatically')
   await fixture.controller.retry('conversation-cancelled', 'assistant-cancelled')
-  assert.deepEqual(fixture.getConversation('conversation-cancelled').messages, [user], 'retry preserves the user request, not the cancelled response')
+  assert.deepEqual(fixture.getConversation('conversation-cancelled').messages.map(message => message.id), [user.id, 'assistant-cancelled'], 'retry preserves the stopped attempt and its request identity')
   assert.equal(fixture.events.filter(event => event === 'start:conversation-cancelled').length, 1)
-  assert.ok(
-    fixture.events.indexOf('trim:conversation-cancelled:user-cancelled') < fixture.events.indexOf('start:conversation-cancelled'),
-    'explicit retry uses fresh reply startup, not pending tool-operation approval',
-  )
+  assert.equal(fixture.events.some(event => event.startsWith('trim:') || event.startsWith('remove:')), false)
 }
 
-async function testRegenerateStopsBeforeExactRemovalAndAwaitsReplyStart(controlModule) {
+async function testRegeneratePreservesHistoryAndAwaitsReplyStart(controlModule) {
   let releaseStart
   const startDone = new Promise((resolve) => {
     releaseStart = resolve
@@ -1465,19 +1452,10 @@ async function testRegenerateStopsBeforeExactRemovalAndAwaitsReplyStart(controlM
   await Promise.resolve()
 
   assert.equal(settled, false, 'regenerate remains pending until the mode-free reply starter settles')
-  assert.ok(
-    fixture.events.indexOf('clear-streaming:conversation-regenerate:assistant-final')
-      < fixture.events.indexOf('remove:conversation-regenerate:assistant-final'),
-    'regenerate stops and flushes before removing history',
-  )
-  assert.ok(
-    fixture.events.indexOf('remove:conversation-regenerate:assistant-final')
-      < fixture.events.indexOf('start:conversation-regenerate'),
-  )
-  assert.deepEqual(fixture.getConversation('conversation-regenerate').messages.map((message) => message.id), [
-    'assistant-orphan',
-    'user-tavern',
-  ], 'regenerate removes exactly the final assistant')
+  assert.ok(fixture.events.indexOf('clear-streaming:conversation-regenerate:assistant-final') < fixture.events.indexOf('start:conversation-regenerate'), 'regenerate drains buffers before a new attempt')
+  assert.equal(fixture.events.some(event => event.startsWith('trim:') || event.startsWith('remove:')), false)
+  assert.deepEqual(fixture.getConversation('conversation-regenerate').messages.map(message => message.id), ['assistant-orphan', 'user-tavern', 'assistant-final'])
+  assert.equal(fixture.getConversation('conversation-regenerate').messages.at(-1).content, 'partial ending')
 
   releaseStart()
   await regenerate
@@ -1489,7 +1467,7 @@ async function testRegenerateStopsBeforeExactRemovalAndAwaitsReplyStart(controlM
     ])],
   })
   await fallbackFixture.controller.regenerateLastAssistant('conversation-fallback')
-  assert.ok(fallbackFixture.events.includes('start:conversation-fallback'), 'regenerate starts the mode-free ordinary reply when no preceding user exists')
+  assert.equal(fallbackFixture.events.includes('start:conversation-fallback'), false, 'an orphan assistant is not a new request')
 }
 
 async function testControlReplyStartFailuresPropagate(controlModule) {
@@ -1767,8 +1745,9 @@ function createControlFixture(controlModule, options = {}) {
       events.push(`settle:${conversationId}:${messageId}`)
     },
     async startAssistantReplyAfterHistoryProjection(...args) {
-      assert.equal(args.length, 1, 'retry and regenerate pass only conversation identity to reply startup')
-      const [conversationId] = args
+      assert.equal(args.length, 2, 'restart passes conversation and exact answer identity without replay authority')
+      const [conversationId, answerVersionOf] = args
+      assert.ok(findConversation(conversationId)?.messages.some(message => message.id === answerVersionOf))
       events.push(`start:${conversationId}`)
       await options.startReply?.(conversationId)
     },
@@ -1906,12 +1885,12 @@ async function testLegacyDelegation(commandModule) {
   assert.equal(Object.hasOwn(projectedUserMessage, 'productMode'), false, 'historical metadata cannot create product-mode message state')
   assert.notEqual(fixture.legacyInputs[0].conversation, conversation, 'runtime receives the latest store snapshot rather than the stale caller snapshot')
   assert.equal(fixture.legacyInputs[0].conversation.messages.filter((message) => message === projectedUserMessage).length, 1, 'runtime receives the projected user message exactly once')
-  assert.deepEqual(fixture.events, [
+  assert.deepEqual(fixture.events.slice(0, 3), [
     'error:null',
-    'add:message-1',
+    'commit:message-1',
     'get:conversation-1',
-    'dispatch',
-  ], 'model-first dispatch preserves error-clear, projection, snapshot-read, and runtime order')
+  ], 'model-first dispatch clears errors, commits the turn, and checks that it is still current')
+  assert.equal(fixture.events.at(-1), 'dispatch', 'model-first dispatch follows projection validation')
 }
 
 async function testUserMessageDurabilityPrecedesDispatch(commandModule) {
@@ -1920,12 +1899,15 @@ async function testUserMessageDurabilityPrecedesDispatch(commandModule) {
     releaseDurability = resolve
   })
   const fixture = createFixture(commandModule, {
-    addMessageDurability: () => durabilityGate,
+    commitDurability: () => durabilityGate,
   })
+  const receipts = []
   let settled = false
   const pending = fixture.command.send({
     conversation: createConversation(),
     content: 'Persist before dispatch.',
+    draftSubmissionId: 'draft-1',
+    onUserMessageCommitted: (id) => receipts.push(id),
   }).then(() => {
     settled = true
   })
@@ -1933,31 +1915,64 @@ async function testUserMessageDurabilityPrecedesDispatch(commandModule) {
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(settled, false, 'send remains pending while the accepted user message is not durable')
   assert.equal(fixture.legacyInputs.length, 0, 'provider dispatch cannot begin before the exact user-message write settles')
+  assert.deepEqual(receipts, [], 'a pending write has no draft receipt')
   assert.deepEqual(fixture.events, [
     'error:null',
-    'add:message-1',
-    'get:conversation-1',
-  ], 'projection is verified synchronously while durable persistence remains the effect barrier')
+    'commit:draft-1',
+  ], 'the current projection is not checked until the write commits')
 
   releaseDurability()
   await pending
   assert.equal(settled, true)
+  assert.deepEqual(receipts, ['draft-1'], 'the successful write acknowledges the exact draft submission')
   assert.equal(fixture.legacyInputs.length, 1, 'provider dispatch starts once user durability is established')
   assert.equal(fixture.events.at(-1), 'dispatch')
 
   const persistenceFailure = new Error('user-message persistence failed')
+  const rejectedReceipts = []
   const rejected = createFixture(commandModule, {
-    addMessageDurability: () => Promise.reject(persistenceFailure),
+    commitDurability: () => Promise.reject(persistenceFailure),
   })
   await assert.rejects(
     rejected.command.send({
       conversation: createConversation(),
       content: 'Do not dispatch me.',
+      draftSubmissionId: 'draft-2',
+      onUserMessageCommitted: (id) => rejectedReceipts.push(id),
     }),
     (error) => error === persistenceFailure,
     'the exact persistence failure remains visible to the sender',
   )
+  assert.deepEqual(rejectedReceipts, [], 'a failed write leaves its draft unacknowledged')
   assert.equal(rejected.legacyInputs.length, 0, 'a failed user-message write permanently fences provider dispatch for that turn')
+}
+
+async function testDurableUserProjectionRetiredBeforeDispatch(commandModule) {
+  for (const [label, retire] of [
+    ['conversation removed', () => undefined],
+    ['user message removed', (conversation) => ({ ...conversation, messages: [] })],
+    ['user message replaced with the same ID', (conversation) => ({
+      ...conversation,
+      messages: [{ ...conversation.messages[0] }],
+    })],
+  ]) {
+    const receipts = []
+    const fixture = createFixture(commandModule, {
+      getConversation({ conversationId, projectedMessages }) {
+        const snapshot = { ...createConversation(), id: conversationId, messages: projectedMessages }
+        return retire(snapshot)
+      },
+    })
+
+    await assert.rejects(fixture.command.send({
+      conversation: createConversation(),
+      content: 'Do not reply to a removed turn.',
+      draftSubmissionId: 'draft-retired',
+      onUserMessageCommitted: (id) => receipts.push(id),
+    }), { message: 'conversation_user_projection_missing' }, `${label}: refuse to start a reply`)
+    assert.deepEqual(receipts, ['draft-retired'], `${label}: the exact submission was saved before the projection retired`)
+    assert.equal(fixture.legacyInputs.length, 0, `${label}: durable write completion must not dispatch a retired projection`)
+  }
 }
 
 async function testAttachmentAndEmptyInputBoundaries(commandModule) {
@@ -2044,12 +2059,12 @@ async function testProjectedConversationFailClosed(commandModule) {
   assert.equal(missingFixture.legacyInputs.length, 0, 'a missing projected snapshot never reaches the runtime')
   assert.deepEqual(missingFixture.events, [
     'error:null',
-    'add:message-1',
+    'commit:message-1',
     'get:conversation-1',
   ], 'missing projection fails after one projection and before runtime dispatch')
 
   const duplicateFixture = createFixture(commandModule, {
-    getConversation({ conversationId, projectedMessages }) {
+    getCommittedConversation({ conversationId, projectedMessages }) {
       return {
         ...createConversation(),
         id: conversationId,
@@ -2602,8 +2617,8 @@ function testProductionMessageRuntimeBoundary() {
     'the message bubble exposes only Chat-neutral workflow-skill save names',
   )
   assert.ok(
-    messageBubbleActionsSource.includes("title: t('common.copyFailed'), message: t('chat.clipboardUnavailable'), tone: 'danger'"),
-    'message copy rejection preserves the visible danger toast',
+    messageBubbleActionsSource.includes('copyConversationMessageFinalText(message).catch(() => false)'),
+    'copy returns a verifiable result to the inline message feedback owner',
   )
   assert.ok(
     messageBubbleActionsSource.includes("title: t('messageBubble.confirmAgentActionFailed')"),
@@ -2633,10 +2648,10 @@ function testProductionMessageRuntimeBoundary() {
   assert.equal(bindingSource.includes("from '@/bootstrap/"), false, 'the presentation binding remains independent of bootstrap')
   assert.equal(bindingSource.includes("from '@/services/"), false, 'the presentation binding remains independent of legacy services')
   assert.doesNotMatch(bindingSource, /LegacyAssistantReplyStartInput|ProductInteractionMode|\bproductMode\b/, 'ordinary and confirmed presentation reply-start contracts remain mode-free')
-  assert.match(bindingSource, /export type ConversationReplyRuntimeStart = \(conversationId: string\) => Promise<void>/, 'the ordinary presentation runtime accepts only conversation identity')
-  assert.match(bindingSource, /await start\(conversationId\)/, 'the ordinary presentation seam forwards only conversation identity')
+  assert.match(bindingSource, /export type ConversationReplyRuntimeStart = \(conversationId: string, answerVersionOf\?: string\) => Promise<void>/, 'ordinary startup accepts conversation and optional exact answer identity')
+  assert.match(bindingSource, /await start\(conversationId, answerVersionOf\)/, 'the ordinary seam forwards the exact answer target')
   assert.doesNotMatch(controlControllerSource, /LegacyAssistantReplyStartInput|ProductInteractionMode|\bproductMode\b/, 'retry and regenerate expose no historical mode input')
-  assert.match(controlControllerSource, /startAssistantReplyAfterHistoryProjection\(conversationId\)[^]*?reportReplyStartFailure\('retry', error\)[^]*?startAssistantReplyAfterHistoryProjection\(conversationId\)[^]*?reportReplyStartFailure\('regenerate', error\)/, 'retry and regenerate preserve awaited one-argument startup and failure ordering')
+  assert.match(controlControllerSource, /startAssistantReplyAfterHistoryProjection\(conversationId, messageId\)[^]*?reportReplyStartFailure\(kind, error\)/, 'retry and regenerate await the shared starter and preserve failure reporting')
   assert.equal(replyDispatchControllerSource.includes("from '@/bootstrap/"), false, 'the dispatch controller remains independent of bootstrap')
   assert.equal(replyDispatchControllerSource.includes("from '@/services/"), false, 'the dispatch controller remains independent of legacy services')
   assert.equal(replyDispatchControllerSource.includes("from '@/store/"), false, 'the dispatch controller remains independent of concrete stores')
@@ -2663,7 +2678,7 @@ function testProductionMessageRuntimeBoundary() {
   assert.match(adapterSource, /startOrdinaryReply: startConversationAssistantReplyAfterHistoryProjection/, 'workflow fallback uses the target ordinary reply starter')
   assert.match(assistantReplyBootstrapSource, /createAssistantConversationReplyStartRuntime\(\{[\s\S]*?conversationAssistantReplySessionRuntime[\s\S]*?conversationAssistantProviderAdmissionRuntime[\s\S]*?conversationAssistantDurableExecutionRuntime/, 'bootstrap composes reply startup through the durable Chat execution runtime')
   assert.doesNotMatch(assistantReplyBootstrapSource, /ProductInteractionMode|@\/modules\/workspaces|\bproductMode\b/, 'ordinary reply bootstrap accepts and forwards no caller-selected mode')
-  assert.match(assistantReplyBootstrapSource, /startConversationAssistantReplyAfterHistoryProjection\(\s*conversationId: string,?\s*\)[^]*?\.start\(\{\s*conversationId,?\s*\}\)/, 'ordinary reply bootstrap forwards only conversation identity to Assistant Runtime')
+  assert.match(assistantReplyBootstrapSource, /startConversationAssistantReplyAfterHistoryProjection\(\s*conversationId: string,\s*answerVersionOf\?: string,\s*\)[^]*?\.start\(\{\s*conversationId,\s*\.\.\.\(answerVersionOf \? \{ answerVersionOf \} : \{\}\),\s*\}\)/, 'ordinary reply bootstrap forwards an optional answer identity without caller-selected execution mode')
   assert.ok(adapterSource.includes("from '@/presentation/features/conversations/conversationReplyDispatchController'"), 'bootstrap composes the presentation-owned post-user dispatch controller')
   assert.equal(
     (adapterSource.match(/bindConversationMessageRuntime\(conversationMessageRuntime\)/g) ?? []).length,
@@ -2691,13 +2706,15 @@ function testProductionMessageRuntimeBoundary() {
   assert.ok(adapterSource.includes('dispatchAfterUserProjection: conversationReplyDispatchController.dispatch'), 'bootstrap composes post-user dispatch into the installed runtime')
   assert.ok(adapterSource.includes('startAfterHistoryProjection: startUserRequestedAssistantReply'), 'history retry enters explicit foreground resource readmission')
   assert.ok(adapterSource.includes('startAssistantReply: startUserRequestedAssistantReply'), 'typed sends use the same explicit resource readmission')
-  assert.match(adapterSource, /async function startUserRequestedAssistantReply\(conversationId: string\): Promise<void> \{\s*assistantExecutionHost\.prepareUserResume\(\)\s*await startConversationAssistantReplyAfterHistoryProjection\(conversationId\)\s*\}/, 'foreground resource readmission precedes the unchanged target reply starter')
+  assert.match(adapterSource, /async function startUserRequestedAssistantReply\(conversationId: string, answerVersionOf\?: string\): Promise<void> \{\s*assistantExecutionHost\.prepareUserResume\(\)\s*await startConversationAssistantReplyAfterHistoryProjection\(conversationId, answerVersionOf\)\s*\}/, 'foreground resource readmission precedes the unchanged target reply starter')
   assert.match(adapterSource, /const startUserRequestedChatWorkflowReply: typeof startConversationChatWorkflowReply = async \(\.\.\.args\) => \{\s*assistantExecutionHost\.prepareUserResume\(\)\s*await startConversationChatWorkflowReply\(\.\.\.args\)\s*\}/, 'explicit structured workflow starts recheck resources without changing workflow arguments')
   assert.ok(adapterSource.includes('startConfirmedWorkflowReply: startUserRequestedChatWorkflowReply'), 'bootstrap composes confirmed workflow startup into the installed runtime')
   assert.ok(adapterSource.includes('async resumePendingModelOperation(conversationId, assistantMessageId, runId, approved, identity, signal)'), 'bootstrap composes identity- and lifetime-bound same-run model-operation resume into the installed runtime')
   assert.match(adapterSource, /const reviewedIdentity = \{ continuationToken: identity\.continuationToken, continuationDigest: identity\.continuationDigest \}/, 'bootstrap captures primitive reviewed identity before credential hydration')
   assert.match(adapterSource, /resumeConversationModelOperation\(\{[^}]*approved,\s*\.\.\.reviewedIdentity,/, 'bootstrap forwards the captured continuation identity to runtime admission')
-  assert.ok(adapterSource.includes('...(signal ? { cancellationSignal: signal } : {})'), 'bootstrap retains the chat lifetime through canonical resume admission')
+  // conversationReplyStart.test.ts exercises caller lifetime and history removal
+  // through the actual binding, including cancellation at the Harness boundary.
+  assert.match(adapterSource, /resumeConversationModelOperation\(\{[^}]*cancellationSignal: controller\.signal,/, 'bootstrap passes the resume controller to canonical approval admission')
   assert.ok(adapterSource.includes('listConversationToolManifests,'), 'bootstrap composes the neutral tool catalog into the installed runtime')
   assert.ok(
     adapterSource.includes('saveApprovedWorkflowSkillSuggestion,'),
@@ -2811,6 +2828,18 @@ function createFixture(commandModule, options = {}) {
   let now = 100
   const runtimeConversationBase = options.runtimeConversation ?? createConversation()
 
+  function readProjectedConversation(conversationId, override) {
+    const projectedMessages = messages
+      .filter((entry) => entry.conversationId === conversationId)
+      .map((entry) => entry.message)
+    if (override) return override({ conversationId, projectedMessages })
+    return {
+      ...runtimeConversationBase,
+      id: conversationId,
+      messages: [...runtimeConversationBase.messages, ...projectedMessages],
+    }
+  }
+
   const command = commandModule.createConversationMessageController({
     buildEstimatedUsage(inputMessages, outputText) {
       return {
@@ -2842,25 +2871,17 @@ function createFixture(commandModule, options = {}) {
         events.push(`error:${String(error)}`)
         errors.push(error)
       },
-      addMessage(conversationId, message) {
-        events.push(`add:${message.id}`)
+      async commitUserMessage(conversationId, message) {
+        events.push(`commit:${message.id}`)
+        await options.commitDurability?.({ conversationId, message })
         messages.push({ conversationId, message })
-        return options.addMessageDurability?.({ conversationId, message })
+        return readProjectedConversation(conversationId, options.getCommittedConversation)
       },
       getConversation(conversationId) {
         events.push(`get:${conversationId}`)
-        const projectedMessages = messages
-          .filter((entry) => entry.conversationId === conversationId)
-          .map((entry) => entry.message)
-        if (options.getConversation) {
-          return options.getConversation({ conversationId, projectedMessages })
-        }
-        return {
-          ...runtimeConversationBase,
-          id: conversationId,
-          messages: [...runtimeConversationBase.messages, ...projectedMessages],
-        }
+        return readProjectedConversation(conversationId, options.getConversation)
       },
+      getPendingHistoryRemoval() { return undefined },
     },
   })
 

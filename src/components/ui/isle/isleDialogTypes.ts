@@ -21,6 +21,8 @@ export interface ConfirmOptions {
 }
 export interface NoticeOptions {
   title: string
+  /** Retires this explanation when its owning operation or page ends. */
+  signal?: AbortSignal
   message?: string
   tone?: DialogTone
   actionLabel?: string

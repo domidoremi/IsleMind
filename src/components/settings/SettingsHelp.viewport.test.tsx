@@ -22,6 +22,7 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: jest.fn() }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
+jest.mock('@/presentation/app-shell/AppNavigationButton', () => ({ AppNavigationButton: () => null }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput, View } = require('react-native')
   return {

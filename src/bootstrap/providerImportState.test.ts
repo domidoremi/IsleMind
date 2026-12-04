@@ -61,6 +61,50 @@ test('keeps an explicitly unknown catalog even when cached models and a prior su
     .toMatchObject({ availableModels: ['model'], modelCatalogKnown: false })
 })
 
+test('keeps the tail of a large imported invalidation list on its own key', () => {
+  const invalidatedCatalogModels = Array.from({ length: 16_384 }, (_, index) => `former-model-${index}`)
+  const result = parseProviderImportText(JSON.stringify(connection({
+    credentialGroups: [
+      { apiKey: pausedKey, availableModels: ['Model'] },
+      { apiKey: unknownKey, availableModels: [], invalidatedCatalogModels },
+    ],
+  })))
+  expect(result.providers).toHaveLength(1)
+  const [untouched, replaced] = result.providers[0].credentialGroups!
+  expect(untouched.invalidatedCatalogModels).toBeUndefined()
+  expect(replaced.invalidatedCatalogModels).toHaveLength(invalidatedCatalogModels.length)
+  expect(replaced.invalidatedCatalogModels?.at(-1)).toBe(invalidatedCatalogModels.at(-1))
+  expect(replaced.availableModels).toEqual([])
+})
+
+test('imports deleted-key history at the connection without creating group ownership', () => {
+  const removed = connection({ models: [], credentialGroups: [], apiKey: undefined, modelCatalogKnown: false,
+    invalidatedCatalogModels: [' formerly-listed ', 'formerly-listed', 'Formerly-Listed'] })
+  const unrelated = { ...connection(), name: 'Unrelated import fixture' }
+  const result = parseProviderImportText(JSON.stringify([removed, unrelated]))
+  expect(result.providers).toHaveLength(2)
+  expect(result.providers[0]).toMatchObject({ models: [], credentialGroups: [], invalidatedCatalogModels: ['formerly-listed', 'Formerly-Listed'] })
+  expect(result.providers[1].invalidatedCatalogModels).toBeUndefined()
+  const malformed = parseProviderImportText(JSON.stringify({ ...removed, invalidatedCatalogModels: 'formerly-listed' }))
+  expect(malformed.providers).toHaveLength(0)
+  expect(malformed.warnings.length).toBeGreaterThan(0)
+})
+
+test.each([
+  ['scalar', () => 'former-model'],
+  ['non-string member', () => ['former-model', 42]],
+  ['blank model', () => ['  ']],
+  ['control character', () => ['model\nother']],
+  ['overlong model', () => ['m'.repeat(1025)]],
+  ['too many entries', () => Array.from({ length: 16_385 }, () => 'former-model')],
+])('rejects an import with a %s in its invalidated catalog instead of discarding the field', (_kind, invalidated) => {
+  const result = parseProviderImportText(JSON.stringify(connection({
+    credentialGroups: [{ apiKey: unknownKey, invalidatedCatalogModels: invalidated() }],
+  })))
+  expect(result.providers).toHaveLength(0)
+  expect(result.warnings.length).toBeGreaterThan(0)
+})
+
 test('uses structured key groups without activating a leftover legacy primary key', () => {
   const result = parseProviderImportText(JSON.stringify(connection({
     apiKey: 'synthetic-legacy-import-leftover',

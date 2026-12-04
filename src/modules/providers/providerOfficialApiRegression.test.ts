@@ -1,3 +1,4 @@
+import { AbortController as NativeAbortController } from 'abort-controller'
 import type { AIProvider } from '@/types/providerContracts'
 import { getProviderConfigIssue } from '@/types/providerBaseUrls'
 import { isChatReasoningReplay } from '@/core'
@@ -185,6 +186,21 @@ describe('official Cohere transcription request requirements', () => {
     const form = request.mock.calls[0][1]?.body as unknown as SyntheticFormData
     expect(form.fields[0]).toEqual(['model', 'whisper-1'])
     expect(form.fields.map(([name]) => name)).toEqual(['model', 'file'])
+  })
+
+  it('passes the React Native signal to the selected transcription request', async () => {
+    const controller = new NativeAbortController()
+    const signal = controller.signal as unknown as AbortSignal
+    await expect(adapter.transcribe({ ...input, signal })).resolves.toBe('Synthetic transcript')
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request.mock.calls[0][1]?.signal).toBe(signal)
+  })
+
+  it('does not dispatch transcription when the React Native signal is already aborted', async () => {
+    const controller = new NativeAbortController()
+    controller.abort()
+    await expect(adapter.transcribe({ ...input, signal: controller.signal as unknown as AbortSignal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(request).not.toHaveBeenCalled()
   })
 
   it('does not turn a display name into Cohere-specific parameter evidence', async () => {

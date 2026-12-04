@@ -8,7 +8,7 @@ import { UsageStatisticsContent, type UsageStatisticsContentProps } from './Usag
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: jest.fn() }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: jest.fn() }) }))
+jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: jest.fn() }), useFocusEffect: () => {} }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: () => {} }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
@@ -25,7 +25,7 @@ jest.mock('@/components/ui/isle', () => {
 it.each(CANONICAL_THEME_IDS)('themes the request detail overlay in %s without replacing its contents', async family => {
   const value: UsageStatisticsContentProps = {
     summary: { requests: '0', inputTokens: '0', outputTokens: '0', averageLatency: '-', errorRate: '-' }, trends: [],
-    filters: { dateRange: '30d', provider: 'all', model: 'all', status: 'all', requestSource: 'all', includeEstimates: false },
+    filters: { dateRange: '30d', provider: 'all', status: 'all', requestSource: 'all', includeEstimates: false },
     filterOptions: { dateRanges: [], providers: [], models: [], statuses: [], requestSources: [] },
     onFiltersChange: jest.fn(), activeTab: 'requests', onTabChange: jest.fn(), requests: [], providers: [], models: [],
     onRequestPress: jest.fn(), onCloseRequestDetail: jest.fn(), pricingOverrides: [], pricingProviderOptions: [], pricingModelOptions: [],

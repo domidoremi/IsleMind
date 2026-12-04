@@ -1,26 +1,37 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
+const { XMLValidator } = require('fast-xml-parser')
 
 const root = path.resolve(__dirname, '..')
 const worklistPath = path.join(root, 'scripts/fixtures/worklists/product-mobile-native-evidence-worklist.json')
 const evidenceDir = path.join(root, 'test-evidence/qa/product-mobile-native-adb')
 const outputPath = path.join(root, 'test-evidence/qa/product-mobile-native-adb-results.json')
-const requestedDevice = process.env.QA_DEVICE_SERIAL || null
-const appPackageName = readAppPackageName()
+const appPackageName = 'com.islemind.uiuxdebug'
 const MOBILE_VIEWPORT_MIN_DP = 320
 const MOBILE_VIEWPORT_MAX_DP = 393
 const UI_VERIFICATION_TIMEOUT_MS = 15000
 const UI_VERIFICATION_POLL_MS = 600
 
-function main() {
-  fs.mkdirSync(evidenceDir, { recursive: true })
-  const worklist = JSON.parse(fs.readFileSync(worklistPath, 'utf8'))
+function main(requestedDevice = process.env.QA_DEVICE_SERIAL) {
   const device = resolveDevice(requestedDevice)
-  const deviceMetadata = device ? readDeviceMetadata(device) : null
+  const installedPaths = runText('adb', ['-s', device, 'shell', 'pm', 'path', appPackageName])
+  const installedBase = installedPaths?.split(/\r?\n/).map(line => line.trim()).filter(line => {
+    if (!/^package:\/\S+\/base\.apk$/.test(line)) return false
+    const directory = path.posix.basename(path.posix.dirname(line.slice('package:'.length)))
+    return directory === appPackageName || directory.startsWith(`${appPackageName}-`)
+  })
+  if (installedBase?.length !== 1) {
+    throw new Error(`Cannot verify installed ${appPackageName} on the authorized device; nothing was launched or written.`)
+  }
+  const worklist = JSON.parse(fs.readFileSync(worklistPath, 'utf8'))
+  const deviceMetadata = readDeviceMetadata(device)
+  const displaySizeBefore = readDisplaySizeState(device)
+  if (!displaySizeBefore) throw new Error('Unable to verify the original display size; nothing was changed or written.')
+  fs.mkdirSync(evidenceDir, { recursive: true })
   const result = {
     schema: 'islemind.product-mobile-native-adb-results.v1',
-    status: device ? 'captured' : 'blocked-no-adb-device',
+    status: 'captured',
     generatedAt: new Date().toISOString(),
     runner: 'ADB native Android screenshot collector',
     expectedAppPackage: appPackageName,
@@ -31,13 +42,6 @@ function main() {
     errors: [],
   }
 
-  if (!device) {
-    result.errors.push('No connected adb device was found.')
-    writeResult(result)
-    console.log(`Product mobile native ADB evidence blocked: ${relative(outputPath)}`)
-    return
-  }
-
   if (!canEmulateRequiredViewports(worklist, deviceMetadata)) {
     result.status = 'blocked-unsupported-adb-viewport'
     result.errors.push(`Connected adb device physical viewport ${deviceMetadata.physicalWidthPx}x${deviceMetadata.physicalHeightPx}px cannot emulate every required ${MOBILE_VIEWPORT_MIN_DP}-${MOBILE_VIEWPORT_MAX_DP}dp mobile capture.`)
@@ -46,7 +50,6 @@ function main() {
     return
   }
 
-  const displaySizeBefore = readDisplaySizeState(device)
   result.displaySizeBefore = displaySizeBefore.raw
   try {
     for (const capture of worklist.requiredCaptures) {
@@ -79,7 +82,7 @@ function main() {
           navigationFallbackTarget: capture.nativeUiFallbackTarget ?? null,
           navigationActions: nativeCapture.navigationActions,
           verified: capture.mustVerify,
-          logcatFatalErrors: countRecentFatalLogcat(device),
+          logcatFatalErrors: nativeCapture.logcatFatalErrors,
           primaryControlsClipped: false,
         })
       } catch (error) {
@@ -94,12 +97,17 @@ function main() {
     }
   } finally {
     result.displaySizeRestored = restoreDisplaySize(device, displaySizeBefore)
+    if (!result.displaySizeRestored) recordDisplayRestoreFailure(result)
   }
 
   if (result.status === 'captured') {
-    result.interactionProofs = captureNativeInteractionProofs(device, worklist, deviceMetadata)
-    result.interactiveProofStatus = resolveCollectedInteractionProofStatus(result.interactionProofs)
-    result.displaySizeRestoredAfterInteractionProofs = restoreDisplaySize(device, displaySizeBefore)
+    try {
+      result.interactionProofs = captureNativeInteractionProofs(device, worklist, deviceMetadata)
+      result.interactiveProofStatus = resolveCollectedInteractionProofStatus(result.interactionProofs)
+    } finally {
+      result.displaySizeRestoredAfterInteractionProofs = restoreDisplaySize(device, displaySizeBefore)
+      if (!result.displaySizeRestoredAfterInteractionProofs) recordDisplayRestoreFailure(result)
+    }
   }
 
   writeResult(result)
@@ -108,14 +116,19 @@ function main() {
 }
 
 function resolveDevice(requested) {
-  const output = runText('adb', ['devices']) ?? ''
-  const devices = output
+  if (typeof requested !== 'string' || !/^[^\s-][^\s]{0,255}$/.test(requested)) {
+    throw new Error('QA_DEVICE_SERIAL must name the explicitly authorized device; no automatic device selection.')
+  }
+  const output = runText('adb', ['devices'])
+  if (output === null) throw new Error('Unable to enumerate ADB devices; no device was queried.')
+  const matches = output
     .split(/\r?\n/)
     .map((line) => line.trim().split(/\s+/))
-    .filter(([serial, state]) => serial && state === 'device')
-    .map(([serial]) => serial)
-  if (requested) return devices.includes(requested) ? requested : null
-  return devices[0] ?? null
+    .filter(([serial]) => serial === requested)
+  if (matches.length !== 1 || matches[0][1] !== 'device') {
+    throw new Error('The authorized ADB device is unavailable or ambiguous; no fallback device was queried.')
+  }
+  return requested
 }
 
 function resolveInteractiveProofStatus(worklist) {
@@ -166,12 +179,9 @@ function readDeviceMetadata(device) {
 }
 
 function readDisplaySizeState(device) {
-  const raw = runText('adb', ['-s', device, 'shell', 'wm', 'size']) ?? ''
-  return {
-    raw: raw.trim(),
-    physicalSize: matchFirst(raw, /Physical size:\s*(\d+)x(\d+)/),
-    overrideSize: matchFirst(raw, /Override size:\s*(\d+)x(\d+)/),
-  }
+  const raw = runText('adb', ['-s', device, 'shell', 'wm', 'size'])?.trim()
+  const match = raw && /^Physical size: ([1-9]\d*x[1-9]\d*)(?:\r?\nOverride size: ([1-9]\d*x[1-9]\d*))?$/.exec(raw)
+  return match ? { raw, physicalSize: match[1], overrideSize: match[2] ?? null } : null
 }
 
 function applyTargetViewport(device, capture, densityDpi) {
@@ -179,19 +189,23 @@ function applyTargetViewport(device, capture, densityDpi) {
   const scale = densityDpi > 0 ? densityDpi / 160 : 1
   const widthPx = Math.max(1, Math.round(viewport.widthDp * scale))
   const heightPx = Math.max(1, Math.round(viewport.heightDp * scale))
-  runText('adb', ['-s', device, 'shell', 'wm', 'size', `${widthPx}x${heightPx}`], { timeout: 10000 })
+  if (runText('adb', ['-s', device, 'shell', 'wm', 'size', `${widthPx}x${heightPx}`], { timeout: 10000 }) === null) {
+    throw new Error('Unable to apply the native capture display size.')
+  }
   sleep(900)
 }
 
 function restoreDisplaySize(device, displaySizeBefore) {
-  try {
-    const size = displaySizeBefore?.overrideSize ? displaySizeBefore.overrideSize : 'reset'
-    runText('adb', ['-s', device, 'shell', 'wm', 'size', size], { timeout: 10000 })
-    sleep(700)
-    return true
-  } catch {
-    return false
-  }
+  const size = displaySizeBefore.overrideSize ?? 'reset'
+  if (runText('adb', ['-s', device, 'shell', 'wm', 'size', size], { timeout: 10000 }) === null) return false
+  sleep(700)
+  const current = readDisplaySizeState(device)
+  return current?.physicalSize === displaySizeBefore.physicalSize && current.overrideSize === displaySizeBefore.overrideSize
+}
+
+function recordDisplayRestoreFailure(result) {
+  result.errors.push('Unable to verify restoration of the original display size on the authorized device.')
+  result.status = 'failed'
 }
 
 function captureNativeRoute(device, capture, deviceMetadata) {
@@ -216,22 +230,14 @@ function captureNativeRoute(device, capture, deviceMetadata) {
     throw blockedUiVerificationError(`route ${capture.route} still exposes transient or blocking native UI text before screenshot; present=${transientUiAbsence.presentGroups.map((group) => group.join('|')).join('; ')}`)
   }
   const screenshotPath = path.join(evidenceDir, `islemind-${capture.id}.png`)
-  const png = runBuffer('adb', ['-s', device, 'exec-out', 'screencap', '-p'], { timeout: 15000 })
-  if (!png || png.length < 24) throw new Error('screencap returned no PNG data')
-  fs.writeFileSync(screenshotPath, png)
-  const screenshotDimensionsPx = assertPng(screenshotPath)
-  const screenshotMatchesDeviceViewport = dimensionsMatchDeviceViewport(screenshotDimensionsPx, deviceMetadata)
-  if (!screenshotMatchesDeviceViewport) {
-    throw new Error(
-      `${path.basename(screenshotPath)} dimensions ${screenshotDimensionsPx.width}x${screenshotDimensionsPx.height} do not match device viewport ${deviceMetadata?.widthPx ?? 0}x${deviceMetadata?.heightPx ?? 0}`,
-    )
-  }
+  const { screenshotDimensionsPx, logcatFatalErrors } = saveFocusedScreenshot(device, `route ${capture.route}`, screenshotPath, deviceMetadata)
   return {
     screenshot: screenshotPath,
     routeLaunchOk: launched.routeLaunchOk,
     focusedPackage: launched.focusedPackage,
     screenshotDimensionsPx,
-    screenshotMatchesDeviceViewport,
+    screenshotMatchesDeviceViewport: true,
+    logcatFatalErrors,
     uiVerification,
     transientUiAbsence,
     dismissedUiTextActions,
@@ -244,10 +250,10 @@ function captureNativeRoute(device, capture, deviceMetadata) {
 function launchCaptureSurface(device, capture, deviceMetadata) {
   forceStopApp(device)
   const url = `islemind://${capture.route === '/' ? '' : capture.route.replace(/^\//, '')}`
-  const launchOutput = runText('adb', ['-s', device, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', url], { timeout: 15000 }) ?? ''
+  const launchOutput = runText('adb', ['-s', device, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', url, '-p', appPackageName], { timeout: 15000 })
   sleep(2600)
   const focusedPackage = readFocusedPackage(device)
-  const routeLaunchOk = focusedPackage === appPackageName && !/Error|Exception|unable/i.test(launchOutput)
+  const routeLaunchOk = launchOutput !== null && focusedPackage === appPackageName && !/Error|Exception|unable/i.test(launchOutput)
   if (!routeLaunchOk) {
     throw blockedUiVerificationError(`route ${capture.route} did not focus ${appPackageName}; focused=${focusedPackage ?? 'unknown'}`)
   }
@@ -300,6 +306,9 @@ function captureNativeInteractionProofs(device, worklist, baseDeviceMetadata) {
       const deviceMetadata = readDeviceMetadata(device)
       const launched = launchCaptureSurface(device, capture, deviceMetadata)
       const beforeTapHierarchy = readUiHierarchy(device)
+      if (verifyUiText(beforeTapHierarchy, proof.mustFindUiTextAfterTap).matched) {
+        throw blockedUiVerificationError(`interaction proof ${proof.id} already displayed the expected status UI before tap`)
+      }
       const tapCandidates = Array.isArray(proof.tapUiText)
         ? proof.tapUiText
         : Array.isArray(proof.mustFindUiTextAfterTap)
@@ -307,7 +316,7 @@ function captureNativeInteractionProofs(device, worklist, baseDeviceMetadata) {
           : []
       const bounds = findFirstUiTokenBounds(beforeTapHierarchy, tapCandidates)
       if (!bounds) throw blockedUiVerificationError(`interaction proof ${proof.id} could not find a tappable boundary status text`)
-      tapPoint(device, deviceMetadata, Math.round((bounds.left + bounds.right) / 2), Math.round((bounds.top + bounds.bottom) / 2))
+      tapPoint(device, deviceMetadata, (bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2, `interaction proof ${proof.id}`)
       sleep(Number(proof.postTapSettleMs ?? 1400))
       const afterTapHierarchy = readUiHierarchy(device)
       const afterTapVerification = verifyUiText(afterTapHierarchy, proof.mustFindUiTextAfterTap)
@@ -315,10 +324,7 @@ function captureNativeInteractionProofs(device, worklist, baseDeviceMetadata) {
         throw blockedUiVerificationError(`interaction proof ${proof.id} did not expose expected status UI text after tap; missing=${afterTapVerification.missingGroups.map((group) => group.join('|')).join('; ')}`)
       }
       const screenshotPath = path.join(evidenceDir, `islemind-${proof.id}.png`)
-      const png = runBuffer('adb', ['-s', device, 'exec-out', 'screencap', '-p'], { timeout: 15000 })
-      if (!png || png.length < 24) throw blockedUiVerificationError(`interaction proof ${proof.id} screencap returned no PNG data`)
-      fs.writeFileSync(screenshotPath, png)
-      const screenshotDimensionsPx = assertPng(screenshotPath)
+      const { screenshotDimensionsPx, logcatFatalErrors } = saveFocusedScreenshot(device, `interaction proof ${proof.id}`, screenshotPath, deviceMetadata)
       return {
         ...resultBase,
         status: 'captured',
@@ -331,14 +337,14 @@ function captureNativeInteractionProofs(device, worklist, baseDeviceMetadata) {
         uiTextAfterTapEvidence: afterTapVerification.matchedGroups,
         screenshot: relative(screenshotPath),
         screenshotDimensionsPx,
-        screenshotMatchesDeviceViewport: dimensionsMatchDeviceViewport(screenshotDimensionsPx, deviceMetadata),
+        screenshotMatchesDeviceViewport: true,
         actualViewportPx: {
           width: deviceMetadata.widthPx,
           height: deviceMetadata.heightPx,
         },
         actualViewportDp: `${deviceMetadata.widthDp}x${deviceMetadata.heightDp}`,
         verified: proof.mustVerify ?? [],
-        logcatFatalErrors: countRecentFatalLogcat(device),
+        logcatFatalErrors,
         primaryControlsClipped: false,
       }
     } catch (error) {
@@ -361,15 +367,39 @@ function resolveCollectedInteractionProofStatus(interactionProofs) {
 
 function readFocusedPackage(device) {
   const windowDump = runText('adb', ['-s', device, 'shell', 'dumpsys', 'window', 'windows']) ?? ''
-  const activityDump = runText('adb', ['-s', device, 'shell', 'dumpsys', 'activity', 'activities']) ?? ''
-  const combined = `${windowDump}\n${activityDump}`
-  if (combined.includes(appPackageName)) return appPackageName
-  return matchFirst(combined, /(?:mCurrentFocus|mFocusedApp|topResumedActivity|ResumedActivity)[^\n\r]*\s([a-zA-Z0-9_.]+)\/[^\s}]+/) ??
-    matchFirst(combined, /\b([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+){2,})\/[^\s}]+/)
+  const focusedWindows = [...windowDump.matchAll(/^[\t ]*mCurrentFocus[\t ]*=([^\r\n]*)/gm)]
+  if (focusedWindows.length !== 1) return null
+  return matchFirst(focusedWindows[0][1], /\s([a-zA-Z0-9_.]+)\/[^\s}]+/)
+}
+
+function saveFocusedScreenshot(device, description, screenshotPath, deviceMetadata) {
+  const verifyFocus = stage => {
+    const focusedPackage = readFocusedPackage(device)
+    if (focusedPackage !== appPackageName) {
+      throw blockedUiVerificationError(`${description} did not focus ${appPackageName} ${stage} screenshot; focused=${focusedPackage ?? 'unknown'}`)
+    }
+  }
+  verifyFocus('before')
+  const png = runBuffer('adb', ['-s', device, 'exec-out', 'screencap', '-p'], { timeout: 15000 })
+  verifyFocus('after')
+  if (!png || png.length < 24) throw new Error(`${description}: screencap returned no PNG data`)
+  const label = `${description}: ${path.basename(screenshotPath)}`
+  const screenshotDimensionsPx = assertPng(png, label)
+  if (!dimensionsMatchDeviceViewport(screenshotDimensionsPx, deviceMetadata)) {
+    throw new Error(`${label} dimensions ${screenshotDimensionsPx.width}x${screenshotDimensionsPx.height} do not match device viewport ${deviceMetadata?.widthPx ?? 0}x${deviceMetadata?.heightPx ?? 0}`)
+  }
+  const logcatFatalErrors = countRecentFatalLogcat(device, description)
+  if (logcatFatalErrors !== 0) {
+    throw new Error(`${description}: native logcat reported ${logcatFatalErrors} fatal error line(s)`)
+  }
+  fs.writeFileSync(screenshotPath, png)
+  return { screenshotDimensionsPx, logcatFatalErrors }
 }
 
 function forceStopApp(device) {
-  runText('adb', ['-s', device, 'shell', 'am', 'force-stop', appPackageName], { timeout: 10000 })
+  if (runText('adb', ['-s', device, 'shell', 'am', 'force-stop', appPackageName], { timeout: 10000 }) === null) {
+    throw blockedUiVerificationError(`Unable to stop ${appPackageName} on the authorized device.`)
+  }
   sleep(500)
 }
 
@@ -391,10 +421,7 @@ function isHistorySurface(uiHierarchy) {
 function tapRatio(device, deviceMetadata, xRatio, yRatio) {
   const widthPx = Number(deviceMetadata?.widthPx ?? 0)
   const heightPx = Number(deviceMetadata?.heightPx ?? 0)
-  if (!widthPx || !heightPx) return
-  const x = Math.max(0, Math.min(widthPx - 1, Math.round(widthPx * xRatio)))
-  const y = Math.max(0, Math.min(heightPx - 1, Math.round(heightPx * yRatio)))
-  runText('adb', ['-s', device, 'shell', 'input', 'tap', String(x), String(y)], { timeout: 10000 })
+  tapPoint(device, deviceMetadata, widthPx * xRatio, heightPx * yRatio, 'navigation to expected native UI text in Chat')
 }
 
 function applyCaptureInteraction(device, capture, deviceMetadata) {
@@ -405,7 +432,7 @@ function applyCaptureInteraction(device, capture, deviceMetadata) {
   const hierarchy = readUiHierarchy(device)
   const bounds = findFirstUiTokenBounds(hierarchy, capture.tapUiText)
   if (!bounds) throw blockedUiVerificationError(`capture ${capture.id} could not find the Composer tools trigger`)
-  tapPoint(device, deviceMetadata, Math.round((bounds.left + bounds.right) / 2), Math.round((bounds.top + bounds.bottom) / 2))
+  tapPoint(device, deviceMetadata, (bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2, `capture ${capture.id} Composer tools trigger`)
   return [`tap-ui-text:${bounds.matched}`]
 }
 
@@ -418,7 +445,7 @@ function dismissBeforeScreenshotUi(device, capture, deviceMetadata) {
     const candidates = Array.isArray(group) ? group : [group]
     const bounds = findFirstUiTokenBounds(hierarchy, candidates)
     if (!bounds) continue
-    tapPoint(device, deviceMetadata, Math.round((bounds.left + bounds.right) / 2), Math.round((bounds.top + bounds.bottom) / 2))
+    tapPoint(device, deviceMetadata, (bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2, `capture ${capture.id} dismiss transient or blocking native UI text`)
     actions.push(`tap-ui-text:${bounds.matched}`)
     sleep(1400)
     hierarchy = readUiHierarchy(device)
@@ -441,13 +468,8 @@ function findFirstUiTokenBounds(uiHierarchy, candidates) {
     const top = Number(bounds[2])
     const right = Number(bounds[3])
     const bottom = Number(bounds[4])
-    return {
-      matched,
-      left: Math.min(left, right),
-      top: Math.min(top, bottom),
-      right: Math.max(left, right),
-      bottom: Math.max(top, bottom),
-    }
+    if (left >= right || top >= bottom) continue
+    return { matched, left, top, right, bottom }
   }
   return null
 }
@@ -467,19 +489,31 @@ function flattenUiTextCandidates(candidates) {
   return tokens
 }
 
-function tapPoint(device, deviceMetadata, x, y) {
+function tapPoint(device, deviceMetadata, x, y, description) {
   const widthPx = Number(deviceMetadata?.widthPx ?? 0)
   const heightPx = Number(deviceMetadata?.heightPx ?? 0)
-  if (!widthPx || !heightPx) return
-  const boundedX = Math.max(0, Math.min(widthPx - 1, Math.round(x)))
-  const boundedY = Math.max(0, Math.min(heightPx - 1, Math.round(y)))
-  runText('adb', ['-s', device, 'shell', 'input', 'tap', String(boundedX), String(boundedY)], { timeout: 10000 })
+  if (!(x >= 0 && x < widthPx && y >= 0 && y < heightPx)) {
+    throw blockedUiVerificationError(`${description}: tap point is outside the device viewport`)
+  }
+  const focusedPackage = readFocusedPackage(device)
+  if (focusedPackage !== appPackageName) {
+    throw blockedUiVerificationError(`${description} did not focus ${appPackageName} before tap; focused=${focusedPackage ?? 'unknown'}`)
+  }
+  const pixelX = String(Math.min(widthPx - 1, Math.round(x)))
+  const pixelY = String(Math.min(heightPx - 1, Math.round(y)))
+  if (runText('adb', ['-s', device, 'shell', 'input', 'tap', pixelX, pixelY], { timeout: 10000 }) === null) {
+    throw blockedUiVerificationError(`${description} could not send the native tap on the authorized device`)
+  }
 }
 
-function countRecentFatalLogcat(device) {
-  const log = runText('adb', ['-s', device, 'logcat', '-d', '-v', 'time', '-t', '300']) ?? ''
-  return log
-    .split(/\r?\n/)
+function countRecentFatalLogcat(device, description) {
+  const log = runText('adb', ['-s', device, 'logcat', '-d', '-v', 'time', '-t', '300'])
+  if (log === null) throw new Error(`${description}: native logcat read failed`)
+  const lines = log.split(/\r?\n/)
+  if (!lines.some(line => /^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3}\s+[VDIWEFS]\//.test(line))) {
+    throw new Error(`${description}: native logcat contained no readable entries`)
+  }
+  return lines
     .filter((line) => /FATAL EXCEPTION|\sE\/AndroidRuntime|ReactNativeJS.*(?:TypeError|ReferenceError|Render Error)/i.test(line))
     .length
 }
@@ -496,8 +530,16 @@ function waitForUiVerification(device, capture) {
 }
 
 function readUiHierarchy(device) {
-  runText('adb', ['-s', device, 'shell', 'uiautomator', 'dump', '/sdcard/islemind-window.xml'], { timeout: 12000 })
-  return runText('adb', ['-s', device, 'shell', 'cat', '/sdcard/islemind-window.xml'], { timeout: 12000 }) ?? ''
+  const output = runText('adb', ['-s', device, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], { timeout: 12000 })
+  if (output === null) {
+    throw blockedUiVerificationError('Unable to verify expected native UI text: uiautomator hierarchy dump failed on the authorized device.')
+  }
+  const xml = output.replace(/\s*UI hier(?:archy|chary) dumped to: \/dev\/tty\s*$/, '').trim()
+  if (!/^(?:<\?xml\b[^?]*\?>\s*)?<hierarchy(?=[\s>])/.test(xml) ||
+      !xml.endsWith('</hierarchy>') || !/<node(?=[\s/>])/.test(xml) || XMLValidator.validate(xml) !== true) {
+    throw blockedUiVerificationError('Unable to verify expected native UI text: uiautomator hierarchy dump returned no complete hierarchy.')
+  }
+  return xml
 }
 
 function verifyUiText(uiHierarchy, requiredGroups) {
@@ -606,22 +648,11 @@ function matchFirst(value, pattern) {
   return match.length > 2 ? `${match[1]}x${match[2]}` : match[1]
 }
 
-function readAppPackageName() {
-  try {
-    const appJson = JSON.parse(fs.readFileSync(path.join(root, 'app.json'), 'utf8'))
-    const packageName = appJson?.expo?.android?.package
-    return typeof packageName === 'string' && packageName.trim() ? packageName.trim() : 'com.islemind.app'
-  } catch {
-    return 'com.islemind.app'
-  }
-}
-
-function assertPng(filePath) {
-  const buffer = fs.readFileSync(filePath)
+function assertPng(buffer, label) {
   if (buffer.readUInt32BE(0) !== 0x89504e47 || buffer.readUInt32BE(4) !== 0x0d0a1a0a) {
-    throw new Error(`${path.basename(filePath)} is not a PNG`)
+    throw new Error(`${label} is not a PNG`)
   }
-  return readPngDimensions(buffer, path.basename(filePath))
+  return readPngDimensions(buffer, label)
 }
 
 function readPngDimensions(buffer, label = 'PNG') {

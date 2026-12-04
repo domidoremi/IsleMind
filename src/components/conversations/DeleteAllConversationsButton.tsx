@@ -2,9 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, useIsleDialog } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
+import { PortableImportRecoveryPendingError } from '@/modules/data-management'
+import { deleteAllConversations } from '@/presentation/features/conversations/conversationHistoryMaintenanceCommand'
 import { useChatStore } from '@/store/chatStore'
 
-export function DeleteAllConversationsButton({ compact = false }: { compact?: boolean }) {
+export function DeleteAllConversationsButton({ compact = false, disabled = false, onBusyChange }: {
+  compact?: boolean; disabled?: boolean; onBusyChange?: (busy: boolean) => void
+}) {
   const { t } = useTranslation()
   const dialog = useIsleDialog()
   const hasConversations = useChatStore(state => state.historyHasMore
@@ -21,8 +25,9 @@ export function DeleteAllConversationsButton({ compact = false }: { compact?: bo
 
   async function removeAll() {
     const signal = lifetime.current?.signal
-    if (locked.current || !signal || signal.aborted || !hasConversations || loading) return
+    if (disabled || locked.current || !signal || signal.aborted || !hasConversations || loading) return
     locked.current = true
+    onBusyChange?.(true)
     try {
       const confirmed = await dialog.confirm({
         title: t('conversation.deleteAll.title'),
@@ -34,23 +39,27 @@ export function DeleteAllConversationsButton({ compact = false }: { compact?: bo
       })
       if (!confirmed || signal.aborted) return
       setDeleting(true)
-      await useChatStore.getState().clearAll()
+      await deleteAllConversations(signal)
       if (!signal.aborted) dialog.toast({ title: t('conversation.deleteAll.done'), tone: 'mint' })
-    } catch {
+    } catch (error) {
       if (!signal?.aborted) dialog.toast({
         title: t('conversation.deleteAll.failed'),
-        message: t('conversation.deleteAll.retryHint'),
+        message: t(error instanceof PortableImportRecoveryPendingError
+          ? 'conversation.deleteAll.recoveryPending'
+          : 'conversation.deleteAll.retryHint'),
         tone: 'danger',
       })
     } finally {
       locked.current = false
-      if (!signal?.aborted) setDeleting(false)
+      if (!signal?.aborted) { setDeleting(false); onBusyChange?.(false) }
     }
   }
+
+  const unavailable = disabled || !hasConversations || loading || deleting
 
   return <IsleButton compact={compact} tone="danger"
     label={t(compact ? 'conversation.deleteAll.short' : 'conversation.deleteAll.title')}
     accessibilityLabel={t('conversation.deleteAll.title')}
     icon={foreground => <AppIcon name="delete" color={foreground} size={16} />}
-    busy={deleting} disabled={!hasConversations || loading || deleting} onPress={() => void removeAll()} />
+    busy={deleting} disabled={unavailable} onPress={() => void removeAll()} />
 }

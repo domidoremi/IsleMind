@@ -138,9 +138,11 @@ export function PressableScale({
   const resolvedDisabledOpacity = disabledOpacity ?? profile.disabledOpacity
   const disabled = !!props.disabled
   const [pressed, setPressedStyle] = useState(false)
-  const accessibilityState = disabled
-    ? { ...props.accessibilityState, disabled: true }
-    : props.accessibilityState
+  // Android retains enabled=false when a transient accessibility disabled flag is omitted.
+  const accessibilityState = {
+    ...props.accessibilityState,
+    disabled: props.disabled ?? props.accessibilityState?.disabled ?? false,
+  }
   const pressProgress = useSharedValue(0)
   const hoverProgress = useSharedValue(0)
   const focusProgress = useSharedValue(0)
@@ -162,9 +164,13 @@ export function PressableScale({
   }, [disabled, motion, pressProgress, hoverProgress, focusProgress])
   const animatedStyle = useAnimatedStyle(() => {
     const transformEnabled = motion === 'full'
-    const pressScale = transformEnabled ? 1 - (1 - resolvedScaleTo) * pressProgress.value : 1
     const hoverScale = transformEnabled ? 1 + (resolvedHoverScaleTo - 1) * hoverProgress.value : 1
     const focusScale = transformEnabled ? 1 + (resolvedFocusScaleTo - 1) * focusProgress.value : 1
+    // A held press reaches its own target even when hover/focus would enlarge
+    // the control. Releasing blends back into those still-active states.
+    const scale = transformEnabled
+      ? hoverScale * focusScale * (1 - pressProgress.value) + resolvedScaleTo * pressProgress.value
+      : 1
     const interactionOpacity = motion === 'none'
       ? 1
       : Math.min(
@@ -173,7 +179,7 @@ export function PressableScale({
           1 - (1 - resolvedFocusOpacity) * focusProgress.value,
         )
     return {
-      transform: [{ scale: pressScale * hoverScale * focusScale }],
+      transform: [{ scale }],
       opacity: disabled ? resolvedDisabledOpacity : interactionOpacity,
     }
   }, [
@@ -227,8 +233,8 @@ export function PressableScale({
     if (disabled) return
     focusProgress.value = feedbackTransition(focused, profile.focusDuration)
   }
-  // Resolve callback styles before the animated host so menu rows retain
-  // their geometry, selected surface and pressed state.
+  // Reanimated's Web wrapper filters a function-valued style before RN Web's
+  // Pressable can evaluate it. Resolve it here so menu rows keep their geometry.
   const pressableStyle = [typeof style === 'function' ? style({ pressed: !disabled && pressed }) : style, animatedStyle]
 
   return (

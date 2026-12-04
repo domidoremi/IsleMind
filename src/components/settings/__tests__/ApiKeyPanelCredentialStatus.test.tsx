@@ -106,6 +106,25 @@ it('reports ready when at least one enabled stored credential exists', async () 
   expect(screen.queryByText(new RegExp(disabledText))).toBeNull()
 })
 
+it.each(['zh-CN', 'en', 'ja'])('shows each key catalog diagnosis in %s without replaying the stored sentence', async language => {
+  mockLanguage = language
+  const groups: ProviderCredentialGroup[] = [
+    { ...group(true), id: 'slow', label: 'Slow key', availableModels: ['cached'], modelCatalogKnown: true,
+      lastModelSyncStatus: 'bad', lastModelSyncCode: 'timeout', lastModelSyncMessage: 'Previous-language timeout' },
+    { ...group(true), id: 'locked', label: 'Locked key', lastModelSyncStatus: 'bad', lastModelSyncCode: 'bad_auth' },
+    { ...group(true), id: 'fresh', label: 'Fresh key', lastModelSyncStatus: 'ok', lastModelSyncCode: 'ok' },
+  ]
+  const current: AIProvider = { ...provider(groups), lastModelSyncStatus: 'ok', lastModelSyncCode: 'ok' }
+  useSettingsStore.setState({ providers: [current] })
+  mockHydrate.mockResolvedValue({ ...current, credentialGroups: groups.map(item => ({ ...item, apiKey: `synthetic-${item.id}` })) })
+  const screen = await render(<Panel />)
+  await waitFor(() => expect(screen.getByText(new RegExp(resource('settingsSubsystem.connectionReady')))).toBeTruthy())
+  expect(within(screen.getByTestId('provider-credential-slow')).getByText(resource('messageBubble.error.timeout'))).toBeTruthy()
+  expect(within(screen.getByTestId('provider-credential-locked')).getByText(resource('messageBubble.error.bad_auth'))).toBeTruthy()
+  expect(within(screen.getByTestId('provider-credential-fresh')).queryByText(resource('messageBubble.error.timeout'))).toBeNull()
+  expect(screen.queryByText('Previous-language timeout')).toBeNull()
+})
+
 it('keeps legacy connections with a stored key ready', async () => {
   useSettingsStore.setState({ providers: [{ ...provider(), credentialGroups: undefined }] })
   mockHydrate.mockResolvedValueOnce({ ...provider(), credentialGroups: undefined, apiKey: 'synthetic-legacy' })
@@ -159,5 +178,21 @@ it.each([
   const screen = await render(<Panel view="models" />)
   await fireEvent.press(screen.getByTestId('provider-use-model-qa-model'))
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(resource(issue as string)))
+  expect(useSettingsStore.getState().settings).toEqual(before)
+})
+
+it('does not make a cached model the default when its only owning key is missing', async () => {
+  const groups: ProviderCredentialGroup[] = [
+    { id: 'fresh', label: 'Fresh key', enabled: true, availableModels: ['fresh-model'], lastModelSyncStatus: 'ok' },
+    { id: 'cached', label: 'Cached key', enabled: true, availableModels: ['cached-model'], modelCatalogKnown: true, lastModelSyncStatus: 'bad' },
+  ]
+  const current = { ...provider(groups), models: ['fresh-model', 'cached-model'], enabledModels: ['cached-model'], manualModels: [] }
+  useSettingsStore.setState({ providers: [current] })
+  mockHydrate.mockResolvedValue({ ...current, credentialGroups: [{ ...groups[0], apiKey: 'synthetic-fresh-key' }, groups[1]] })
+  const before = useSettingsStore.getState().settings
+  const screen = await render(<Panel view="models" />)
+  await fireEvent.press(screen.getByTestId('provider-use-model-cached-model'))
+  await waitFor(() => expect(screen.getByText(resource('apiKeyPanel.modelKeyUnavailable'))).toBeTruthy())
+  expect(screen.getByRole('tab', { name: resource('apiKeyPanel.workspaceConnection') }).props.accessibilityState.selected).toBe(true)
   expect(useSettingsStore.getState().settings).toEqual(before)
 })

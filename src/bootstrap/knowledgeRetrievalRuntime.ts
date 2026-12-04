@@ -61,8 +61,9 @@ export async function searchKnowledgeFts(
     sourceUri: candidate.sourceUri ?? candidate.rawPath,
   }))
   const reranked = rerankKnowledgeSources(query, candidates, limit)
+  const selectedChunkIds = new Set(reranked.map((source) => source.chunkId))
   await knowledgeRepository.markFtsHits(
-    reranked.flatMap((source) => source.chunkId ? [source.chunkId] : []),
+    ftsCandidates.filter((candidate) => selectedChunkIds.has(candidate.id)),
     { signal: options?.signal },
   )
   return reranked

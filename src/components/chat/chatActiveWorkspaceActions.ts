@@ -31,7 +31,7 @@ interface ChatActiveWorkspaceActionOptions {
 
 export interface ChatActiveWorkspaceActions {
   confirmActionFromMessage: (item: Message) => void
-  confirmSwitchModel: (nextProvider: AIProvider, nextModel: string, routingPlan?: Conversation['routingPlan']) => boolean
+  confirmSwitchModel: (nextProvider: AIProvider, nextModel: string, routingPlan?: Conversation['routingPlan'], intent?: 'routing-preference') => boolean
   rememberCommandReference: (reference: CommandReference) => void
   repairAgentEvidenceFromMessage: (item: Message) => void
   safeStopMessage: (conversationId: string) => Promise<boolean>
@@ -72,7 +72,7 @@ export function useChatActiveWorkspaceActions({
     updateConversation(activeConversation.id, { commandRefs: [reference, ...existing].slice(0, 12) })
   }
 
-  function confirmSwitchModel(nextProvider: AIProvider, nextModel: string, routingPlan?: Conversation['routingPlan']) {
+  function confirmSwitchModel(nextProvider: AIProvider, nextModel: string, routingPlan?: Conversation['routingPlan'], intent?: 'routing-preference') {
     if (lifetime.controller.signal.aborted) return false
     return confirmConversationModelSwitch({
       activeConversation,
@@ -80,6 +80,7 @@ export function useChatActiveWorkspaceActions({
       nextModel,
       nextProvider,
       routingPlan,
+      intent,
       setShowOptions,
       switchConversationModel,
     })

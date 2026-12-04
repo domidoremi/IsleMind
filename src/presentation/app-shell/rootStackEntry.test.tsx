@@ -35,7 +35,6 @@ const imports: Record<string, unknown> = {
   'react-native-gesture-handler': { GestureHandlerRootView: View },
   'react-native-safe-area-context': { SafeAreaView: View },
   'expo-router': { Stack, useGlobalSearchParams: () => ({}) },
-  'expo-font': { useFonts: () => [true, null] },
   'expo-clipboard': {},
   'expo-network': {},
   'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
@@ -45,6 +44,7 @@ const imports: Record<string, unknown> = {
   '@/hooks/useModelsDevSync': { useModelsDevSync: () => undefined },
   '@/hooks/useAppTheme': { useAppTheme: () => ({ canonicalThemeId: 'minimal', colors: { surface: '#fff' } }) },
   '@/hooks/useMotionPreference': { useMotionPreference: () => ({}) },
+  '@/theme/useAppFontsReady': require('@/theme/useAppFontsReady'),
   '@/components/updates/useAppUpdateActivityBridge': { useAppUpdateActivityBridge: () => ({}) },
   '@/presentation/app-shell/stackTransitionOptions': { resolveStackTransitionOptions: () => ({}) },
   '@/presentation/app-shell/AppNavigationProvider': { AppNavigationProvider: Children },
@@ -68,7 +68,6 @@ const rootModule = { exports: {} as typeof import('../../../app/_layout') }
 new Function('require', 'module', 'exports', transformTypeScriptModule(
   require('node:fs').readFileSync(filename, 'utf8'), filename,
 ))((name: string) => {
-  if (name.endsWith('.ttf')) return 0
   if (!Object.hasOwn(imports, name)) throw new Error(`Unexpected root layout dependency: ${name}`)
   return imports[name]
 }, rootModule, rootModule.exports)

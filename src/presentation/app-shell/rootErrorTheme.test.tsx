@@ -16,6 +16,8 @@ let mockMode: 'light' | 'dark' = 'light'
 let mockLanguage: 'en' | 'ja' | 'zh-CN' = 'en'
 let mockMotion = 'none'
 let mockAccent = '#7B41AD'
+let mockFontsLoaded = true
+jest.mock('expo-font', () => ({ useFonts: () => [mockFontsLoaded, null] }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: jest.fn() }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => mockMotion }))
 jest.mock('@/hooks/useTransparencyPreference', () => ({ useTransparencyPreference: () => false }))
@@ -68,7 +70,6 @@ const imports: Record<string, unknown> = {
   'react-native-gesture-handler': { GestureHandlerRootView: View },
   'react-native-safe-area-context': { SafeAreaView: View },
   'expo-router': { router: { canGoBack, back, push }, Stack: Object.assign(Empty, { Screen: Empty }), useGlobalSearchParams: () => ({}) },
-  'expo-font': { useFonts: () => [true, null] },
   'expo-clipboard': { setStringAsync: copy },
   'expo-network': {},
   'react-i18next': { useTranslation: () => ({ t: translate }) },
@@ -76,8 +77,10 @@ const imports: Record<string, unknown> = {
   '../src/theme/webGlobalStyles': {},
   '@/components/ui/AppLoadingIndicator': { AppLoadingIndicator: Empty },
   '@/hooks/useBootstrap': { useBootstrap: () => ({ ready: true, status: 'ready' }) },
+  '@/hooks/useModelsDevSync': { useModelsDevSync: () => undefined },
   '@/hooks/useAppTheme': { useAppTheme },
   '@/hooks/useMotionPreference': { useMotionPreference: () => mockMotion },
+  '@/theme/useAppFontsReady': require('@/theme/useAppFontsReady'),
   '@/components/updates/useAppUpdateActivityBridge': { useAppUpdateActivityBridge: () => ({}) },
   '@/presentation/app-shell/stackTransitionOptions': { resolveStackTransitionOptions: () => ({}) },
   '@/presentation/app-shell/AppNavigationProvider': { AppNavigationProvider: Children },
@@ -101,13 +104,13 @@ const rootModule = { exports: {} as typeof import('../../../app/_layout') }
 new Function('require', 'module', 'exports', transformTypeScriptModule(
   require('node:fs').readFileSync(filename, 'utf8'), filename,
 ))((name: string) => {
-  if (name.endsWith('.ttf')) return 0
   if (!Object.hasOwn(imports, name)) throw new Error(`Unexpected root error dependency: ${name}`)
   return imports[name]
 }, rootModule, rootModule.exports)
 const RootErrorBoundary = rootModule.exports.ErrorBoundary
+const RootLayout = rootModule.exports.default
 const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
-beforeEach(() => { jest.clearAllMocks(); mockMotion = 'none'; mockAccent = '#7B41AD'; canGoBack.mockReturnValue(true) })
+beforeEach(() => { jest.clearAllMocks(); mockMotion = 'none'; mockAccent = '#7B41AD'; mockFontsLoaded = true; canGoBack.mockReturnValue(true) })
 afterEach(() => {
   jest.restoreAllMocks()
   if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
@@ -115,12 +118,36 @@ afterEach(() => {
 })
 const appearances = CANONICAL_THEME_IDS.flatMap(family => (['light', 'dark'] as const).flatMap(mode =>
   (['en', 'ja', 'zh-CN'] as const).map(language => ({ family, mode, language }))))
+it.each(CANONICAL_THEME_IDS.flatMap(family => (['light', 'dark'] as const).map(mode => ({ family, mode }))))(
+  'uses the $family/$mode semantic label for the startup message', async ({ family, mode }) => {
+    mockFamily = family; mockMode = mode; mockFontsLoaded = false; appearance()
+    const screen = await render(<RootLayout />)
+    const colors = getColors(mode, family)
+    expect(screen.getByText(translate('app.starting'))).toHaveStyle({
+      ...colors.design!.semantic.typography.label,
+      fontFamily: fontFamilyForTheme(family),
+      color: colors.textSecondary,
+    })
+    await screen.unmount()
+  },
+)
 function expectProjection(screen: Awaited<ReturnType<typeof render>>) {
+  const colors = getColors(mockMode, mockFamily)
+  const font = fontFamilyForTheme(mockFamily)
+  const expectedTypography = (role: 'title' | 'body' | 'caption') => {
+    const typography = { ...colors.design!.semantic.typography[role], fontFamily: font }
+    return Platform.OS === 'web'
+      ? { ...typography, lineHeight: String(Math.max(1.5, typography.lineHeight / typography.fontSize)) } as unknown as typeof typography
+      : typography
+  }
   expect(JSON.parse(screen.getByTestId('error-theme-projection').props.accessibilityValue.text)).toEqual({
     mode: mockMode, family: mockFamily, font: fontFamilyForTheme(mockFamily), islandMode: mockMode,
     islandPrimary: mockAccent, reducedMotion: mockMotion !== 'full',
   })
-  expect(screen.getByText(translate('app.pageUnavailable'))).toHaveStyle({ fontFamily: fontFamilyForTheme(mockFamily) })
+  expect(screen.getByText(translate('app.pageUnavailable'))).toHaveStyle({ ...expectedTypography('title'), color: colors.text })
+  expect(screen.getByText(translate('app.pageUnavailableMessage'))).toHaveStyle({ ...expectedTypography('body'), color: colors.textSecondary })
+  expect(screen.getByText(/ERR-/)).toHaveStyle({ ...expectedTypography('caption'), color: colors.textTertiary })
+  expect(screen.getByText(/Error:/)).toHaveStyle({ ...expectedTypography('caption'), color: colors.textTertiary })
 }
 
 it.each(appearances)('keeps $family/$mode/$language root recovery inside the current theme and preserves its actions', async ({ family, mode, language }) => {

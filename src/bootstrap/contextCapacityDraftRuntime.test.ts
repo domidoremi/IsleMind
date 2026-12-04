@@ -1,13 +1,18 @@
-import { previewDraftContextCapacity } from './contextCapacityDraftRuntime'
-import { projectContextCapacity, ASSISTANT_CONTEXT_PLAN_RECEIPT_SCHEMA } from '@/modules/assistant-runtime'
+import { previewDraftContextCapacity, readDraftContextTextAttachments } from './contextCapacityDraftRuntime'
+import { previewContextCompactionThreshold, projectContextCapacity, ASSISTANT_CONTEXT_PLAN_RECEIPT_SCHEMA } from '@/modules/assistant-runtime'
 import { useSettingsStore } from '@/store/settingsStore'
 import { getModelConfig } from '@/types/modelCatalog'
 import { emitRuntimeEvent } from '@/services/runtimeEvents'
 import { decideRemoteCompact } from './providerRemoteCompact'
-import type { Conversation } from '@/types/chatContracts'
+import { resolveGenerationParameterSources } from '@/core'
+import { resolveProviderModelParametersForDispatch } from './providerModelParameterRuntime'
+import { providerRequestSerializer } from './providerRequestBinding'
+import type { Attachment, Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 
 jest.mock('@/services/runtimeEvents', () => ({ emitRuntimeEvent: jest.fn() }))
+const mockGetDocument = jest.fn()
+jest.mock('./documentLibrary', () => ({ documentLibrary: { get: (...args: unknown[]) => mockGetDocument(...args) } }))
 jest.mock('./providerRemoteCompact', () => {
   const actual = jest.requireActual('./providerRemoteCompact')
   return { ...actual, decideRemoteCompact: jest.fn(actual.decideRemoteCompact) }
@@ -66,6 +71,70 @@ it('uses the current requested alias, upstream model, budget and committed draft
   expect(emitRuntimeEvent).not.toHaveBeenCalled()
 })
 
+it('reserves the selected alias output override that dispatch sends, unless the chat explicitly overrides it', () => {
+  const selectedProvider: AIProvider = {
+    ...provider,
+    modelConfigs: provider.modelConfigs!.map(config => ({ ...config, supportedParameters: ['max_tokens'] })),
+    modelParameterOverrides: { schema: 'islemind.provider-model-parameters.v1', models: { daily: { maxTokens: 2048 } } },
+  }
+  const inherited = { ...conversation, generationParameterOverrides: {} }
+  const explicit = { ...conversation, generationParameterOverrides: { maxTokens: true } }
+  const effective = resolveProviderModelParametersForDispatch({
+    provider: selectedProvider, model: 'small', requestedModel: 'daily',
+    messages: [{ role: 'user' as const, content: draft.text }], maxTokens: inherited.maxTokens,
+    generationParameterSources: resolveGenerationParameterSources({ values: inherited, overrides: inherited.generationParameterOverrides }),
+  })
+  const outputLimit = providerRequestSerializer.serialize(effective).body.max_tokens
+  expect(outputLimit).toBe(1024)
+
+  const inheritedView = preview({ provider: selectedProvider, conversation: inherited })
+  const explicitView = preview({ provider: selectedProvider, conversation: explicit })
+  if (inheritedView.kind !== 'ready' || explicitView.kind !== 'ready') throw new Error('Expected draft estimates')
+  expect(inheritedView.view).toMatchObject({ providerId: selectedProvider.id, model: 'small' })
+  expect(inheritedView.requestedModel).toBe('daily')
+  expect(explicitView.view.inputBudgetTokens - inheritedView.view.inputBudgetTokens).toBe(Number(outputLimit) - explicit.maxTokens)
+})
+
+it('uses the configured credential’s saved window and output cap without assuming which key rotation will choose', () => {
+  const connection: AIProvider = {
+    ...provider,
+    modelConfigs: provider.modelConfigs!.map(config => ({ ...config, contextWindow: 32768, supportedParameters: ['max_tokens'] })),
+    modelParameterOverrides: { schema: 'islemind.provider-model-parameters.v1', models: { daily: { maxTokens: 512 } } },
+    credentialGroups: ['small-window', 'large-window'].map(id => ({ id, label: id, enabled: true, availableModels: ['small'] })),
+    modelDeploymentObservations: { schema: 'islemind.provider-model-observations.v2', models: { small: [
+      { credentialGroupId: 'small-window', contextWindow: 1000, maxOutputTokens: 128, observedAt: 1 },
+      { credentialGroupId: 'large-window', contextWindow: 6000, observedAt: 1 },
+    ] } },
+  }
+  function estimate(credentialSelection?: AIProvider['credentialSelection'], overrides: Partial<AIProvider> = {}) {
+    const result = preview({ provider: { ...connection, credentialSelection, ...overrides } })
+    if (result.kind !== 'ready') throw new Error('Expected a draft estimate')
+    return result.view
+  }
+  expect(estimate({ strategy: 'balanced', preferredGroupId: 'small-window' }))
+    .toMatchObject({ status: 'measured', contextWindowTokens: 1000, inputBudgetTokens: 572 })
+  expect(estimate({ strategy: 'balanced', preferredGroupId: 'large-window' }))
+    .toMatchObject({ status: 'measured', contextWindowTokens: 6000, inputBudgetTokens: 3688 })
+  expect(estimate({ strategy: 'least-recently-used' })).toMatchObject({ status: 'unmeasured', contextWindowTokens: 0 })
+  expect(estimate({ strategy: 'balanced', preferredGroupId: 'new-key' }, {
+    credentialGroups: [connection.credentialGroups![0]!, { id: 'new-key', label: 'New key', enabled: true, availableModels: ['small'] }],
+  })).toMatchObject({ status: 'unmeasured', contextWindowTokens: 0 })
+  expect(estimate(undefined, { credentialGroups: [connection.credentialGroups![0]!] }))
+    .toMatchObject({ status: 'measured', contextWindowTokens: 1000 })
+  expect(emitRuntimeEvent).not.toHaveBeenCalled()
+})
+
+it('does not treat the stored connection’s window as the budget of a rotating connection group', () => {
+  const primary = { providerId: provider.id, model: 'daily' }
+  const result = preview({ conversation: { ...conversation, routingPlan: {
+    schema: 'islemind.model-routing-plan.v1', id: 'group-plan', name: 'Same model', mode: 'group', crossProvider: 'allow', primary,
+    group: { model: 'small', strategy: 'round-robin', members: [primary, { providerId: 'another-connection', model: 'small' }] },
+  } } })
+  if (result.kind !== 'ready') throw new Error('Expected a draft estimate')
+  expect(result.view).toMatchObject({ status: 'unmeasured', contextWindowTokens: 0 })
+  expect(result.view.usedTokens).toBeGreaterThan(0)
+})
+
 it('preserves an unknown model window instead of filling in the last request window', () => {
   const unknown = { ...provider, modelConfigs: provider.modelConfigs!.map(config => ({ ...config, contextWindow: 0 })) }
   const result = preview({ provider: unknown })
@@ -100,6 +169,51 @@ it.each(['openai', 'openai-compatible'] as const)('plans the selected %s Respons
   expect(emitRuntimeEvent).not.toHaveBeenCalled()
 })
 
+it.each([true, false])('keeps the draft estimate local with saved required compaction (native support: %s)', nativeSupported => {
+  const responsesProvider: AIProvider = {
+    ...provider,
+    type: nativeSupported ? 'openai' : 'openai-compatible',
+    wireProtocol: nativeSupported ? undefined : 'openai-compatible',
+    presetId: nativeSupported ? 'openai' : 'custom-endpoint',
+    capabilities: {
+      chat: true, streaming: true, modelList: true, vision: false, files: false,
+      audioInput: false, audioTranscription: false, speech: false, nativeSearch: false,
+      reasoningEffort: false, topP: true, responsesApi: true, remoteCompact: true,
+    },
+    modelConfigs: provider.modelConfigs!.map(config => ({ ...config, preferredEndpoint: 'responses' })),
+  }
+  const saved = Object.freeze({ ...settings, remoteCompactMode: 'required' as const, remoteCompactThreshold: 0.9, modelContextCompressionEnabled: true })
+  const decide = jest.requireActual<typeof import('./providerRemoteCompact')>('./providerRemoteCompact').decideRemoteCompact
+  // Verify the fixture itself would admit or block an actual required decision.
+  expect(decide({ provider: responsesProvider, model: 'small', messages: [], usesOpenAIResponses: true, settings: saved }))
+    .toMatchObject({ required: true, supported: nativeSupported, nativeServerCompact: nativeSupported,
+      strategy: nativeSupported ? 'native-openai-responses' : 'none' })
+
+  const longConversation: Conversation = {
+    ...conversation,
+    messages: Array.from({ length: 14 }, (_, index) => ({
+      id: `history-${index}`, role: index % 2 === 0 ? 'user' : 'assistant', status: 'done', timestamp: index,
+      content: `Archive entry ${index}. `.repeat(60),
+    })),
+  }
+  const result = preview({ conversation: longConversation, provider: responsesProvider, settings: saved })
+  const local = preview({ conversation: longConversation, provider: responsesProvider, settings: { ...saved, remoteCompactMode: 'off' } })
+  if (result.kind !== 'ready' || local.kind !== 'ready') throw new Error('Expected local estimates')
+  expect(result).toEqual(local)
+  expect(result.view).toMatchObject({
+    contextWindowTokens: 4096, measurement: 'estimated',
+    contextPolicy: { mode: 'off', enabled: false, strategy: 'local-structured-v2', threshold: 0.9, source: 'global', modelSummaryEnabled: true },
+    compression: { triggered: true, strategy: 'structured-v2' },
+    failureCodes: [],
+  })
+  const trial = previewContextCompactionThreshold(result.view, saved.remoteCompactThreshold)
+  expect(trial).toMatchObject({ reached: true })
+  expect(result.view.estimatedMessageTokens).toBeLessThan(trial!.estimatedMessageTokens)
+  expect(result.view.segments.some(segment => segment.type === 'remote_compact_state')).toBe(false)
+  expect(saved.remoteCompactMode).toBe('required')
+  expect(emitRuntimeEvent).not.toHaveBeenCalled()
+})
+
 it('keeps attachment cost unmeasured and returns no draft, message, system or attachment bodies', () => {
   const result = preview({ draft: { ...draft, attachmentCount: 2 } })
   if (result.kind !== 'ready') throw new Error('Expected a preview')
@@ -118,6 +232,28 @@ it('honors the conversation threshold while leaving global settings and historic
   expect(settings.remoteCompactThreshold).not.toBe(0.65)
 })
 
+it('previews the saved threshold against the same long history that triggered local compression', () => {
+  const threshold = 1.1
+  const result = preview({
+    conversation: {
+      ...conversation,
+      contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: threshold },
+      messages: Array.from({ length: 14 }, (_, index) => ({
+        id: `history-${index}`, role: index % 2 === 0 ? 'user' : 'assistant', status: 'done', timestamp: index,
+        content: `Archive entry ${index}. `.repeat(60),
+      })),
+    },
+    settings: { ...settings, remoteCompactMode: 'auto' },
+  })
+  if (result.kind !== 'ready') throw new Error('Expected a preview')
+  expect(result.view.compression.triggered).toBe(true)
+  const decisionInput = jest.mocked(decideRemoteCompact).mock.calls.at(-1)![0]
+  const outcome = previewContextCompactionThreshold(result.view, threshold)
+  expect(outcome?.estimatedMessageTokens).toBe(decisionInput.estimatedInputTokens)
+  expect(outcome?.reached).toBe(true)
+  expect(result.view.estimatedMessageTokens).toBeLessThan(outcome!.thresholdTokens)
+})
+
 it.each(['streaming', 'sending'] as const)('declines to estimate during an active %s response', status => {
   expect(preview({ conversation: { ...conversation, messages: [...conversation.messages, { id: 'active', role: 'assistant', content: 'In progress', status, timestamp: 3 }] } })).toEqual({ kind: 'draft-busy' })
 })
@@ -127,4 +263,62 @@ it('requires a loaded draft and the exact current connection', () => {
   expect(preview({ draft: { ...draft, ready: false } })).toEqual({ kind: 'draft-unavailable' })
   expect(preview({ provider: undefined })).toEqual({ kind: 'draft-unbound' })
   expect(preview({ provider: { ...provider, id: 'another-connection' } })).toEqual({ kind: 'draft-unbound' })
+})
+
+const textAttachment: Attachment = { id: 'saved-doc', type: 'text', uri: '', name: 'Saved document', size: 0, mimeType: 'text/plain',
+  textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: 'doc', revision: 'r1', title: 'Saved document',
+    text: '私有正文 😀 '.repeat(80), updatedAt: 2 } }
+
+it('declines incomplete document input without reading it or presenting a partial estimate', () => {
+  const selected = { ...textAttachment, textSnapshot: undefined, savedDocumentId: 'doc' }
+  expect(preview({ draft: { ...draft, attachmentCount: 1, textAttachments: [selected] } })).toEqual({ kind: 'draft-documents-failed' })
+  expect(preview({ draft: { ...draft, attachmentCount: 1, textAttachments: [{ ...selected, savedDocumentId: undefined }] } })).toEqual({ kind: 'draft-documents-failed' })
+  expect(mockGetDocument).not.toHaveBeenCalled()
+})
+
+it('counts captured document bodies inside message estimates once and keeps binary costs unmeasured', () => {
+  const result = preview({ draft: { ...draft, attachmentCount: 2, textAttachments: [textAttachment] } })
+  const without = preview()
+  const history = preview({ conversation: { ...conversation, messages: conversation.messages.map(message => message.role === 'user'
+    ? { ...message, attachments: [textAttachment] } : message) } })
+  if (result.kind !== 'ready' || without.kind !== 'ready' || history.kind !== 'ready') throw Error('Expected preview')
+  expect(result.view.usedTokens).toBeGreaterThan(without.view.usedTokens)
+  expect(history.view.usedTokens).toBeGreaterThan(without.view.usedTokens)
+  expect(history.historyTextDocumentCount).toBe(1)
+  expect(result.textDocuments).toEqual([expect.objectContaining({ documentId: 'doc', characters: Array.from(textAttachment.textSnapshot!.text).length,
+    estimatedTokens: expect.any(Number) })])
+  expect(result.view.segments.find(segment => segment.type === 'attachments')).toMatchObject({ tokens: 0, unmeasuredSourceCount: 1 })
+  expect(history.view.segments.find(segment => segment.type === 'attachments')).toBeUndefined()
+  expect(JSON.stringify(result)).not.toContain('私有正文')
+  expect(JSON.stringify(history)).not.toContain('私有正文')
+  expect(mockGetDocument).not.toHaveBeenCalled()
+  expect(emitRuntimeEvent).not.toHaveBeenCalled()
+})
+
+function createNativeStyleAbortController() {
+  const signal = { aborted: false }
+  return { signal: signal as AbortSignal, abort: () => { signal.aborted = true } }
+}
+
+it.each([
+  ['standard', () => new AbortController()],
+  ['native-style', createNativeStyleAbortController],
+] as const)('reads committed documents only on explicit preparation with a %s signal, keeping selections unchanged', async (_, createController) => {
+  const selected = { ...textAttachment, textSnapshot: undefined, savedDocumentId: 'doc', name: 'Old label' }
+  const value = { schema: 'islemind.saved-document.v2', id: 'doc', revision: 'r2', title: 'Current saved title',
+    body: 'Current committed body', createdAt: 1, updatedAt: 4 }
+  mockGetDocument.mockResolvedValue(value)
+  const controller = createController()
+  expect(await readDraftContextTextAttachments([], { signal: controller.signal })).toEqual([])
+  expect(mockGetDocument).not.toHaveBeenCalled()
+  const prepared = await readDraftContextTextAttachments([selected], { signal: controller.signal })
+  expect(prepared[0].textSnapshot).toMatchObject({ revision: 'r2', title: value.title, text: value.body })
+  expect(mockGetDocument).toHaveBeenCalledWith('doc', { signal: controller.signal })
+  expect(selected).toMatchObject({ name: 'Old label', savedDocumentId: 'doc', textSnapshot: undefined })
+  mockGetDocument.mockClear()
+  expect(await readDraftContextTextAttachments(prepared, { signal: controller.signal })).toEqual(prepared)
+  expect(mockGetDocument).not.toHaveBeenCalled()
+  controller.abort()
+  await expect(readDraftContextTextAttachments([selected], { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(mockGetDocument).not.toHaveBeenCalled()
 })

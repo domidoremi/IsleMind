@@ -1,7 +1,11 @@
 import { act, renderHook, waitFor } from '@testing-library/react-native'
+import { Platform } from 'react-native'
 import { ApplicationDataRecordPersistenceError } from '@/bootstrap/applicationDataRecordRuntime'
+import { recoverInterruptedPortableImport, type InterruptedPortableImportRecoveryResult } from '@/bootstrap/portableImportRecovery'
 import { SettingsPersistenceValidationError } from '@/modules/settings'
 import { ProviderMetadataPersistenceValidationError } from '@/modules/providers'
+import { LanguagePreferenceReadError } from '@/i18n/languagePreference'
+import { claimWebStorageOwnership } from '@/platform/storage/webStorageOwnership'
 // Reuse the repository's CommonJS test transform for dynamic imports. Jest 29's
 // Expo preset leaves import() untransformed, and VM modules conflict with its
 // Reanimated setup. The hook source itself is executed unchanged.
@@ -17,6 +21,7 @@ const mockLoadChats = jest.fn().mockResolvedValue(undefined)
 const mockLoadSettings = jest.fn().mockResolvedValue(undefined)
 const mockSetError = jest.fn()
 const mockRunRecovery = jest.fn()
+const mockWorkspaceReceiptRecovery = jest.fn()
 const mockTaskRecovery = jest.fn()
 const mockAutomaticCheck = jest.fn()
 const mockSettings = { language: 'en', autoUpdateCheckEnabled: false }
@@ -35,6 +40,7 @@ jest.mock('./useAppTheme', () => ({ useAppTheme: () => ({ colors: { surface: '#0
 jest.mock('expo-system-ui', () => ({ setBackgroundColorAsync: jest.fn() }))
 jest.mock('@/i18n', () => ({ initI18n: jest.fn() }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
+jest.mock('@/platform/storage/webStorageOwnership', () => ({ claimWebStorageOwnership: jest.fn() }))
 jest.mock('@/bootstrap/portableImportRecovery', () => ({ recoverInterruptedPortableImport: jest.fn().mockResolvedValue({ status: 'none' }) }))
 jest.mock('@/bootstrap/portableDataApplication', () => ({ initializePortableDataApplication: jest.fn() }))
 jest.mock('@/bootstrap/conversationReplyStart', () => ({ initializeConversationReplyStart: jest.fn() }))
@@ -47,7 +53,7 @@ jest.mock('@/presentation/features/conversations/plainChatCommand', () => ({ rec
 jest.mock('@/bootstrap/conversationRuntime', () => ({ createConversationRuntime: jest.fn() }))
 jest.mock('@/bootstrap/taskRuntime', () => ({ recoverInterruptedTasks: (...args: unknown[]) => mockTaskRecovery(...args) }))
 jest.mock('@/bootstrap/workflowCheckpointRecovery', () => ({ recoverWorkflowCheckpoints: jest.fn().mockResolvedValue({ completion: 'completed', failedCount: 0 }) }))
-jest.mock('@/bootstrap/conversationWorkspaceWritebackRecoveryRuntime', () => ({ recoverConversationWorkspaceWritebackReceipts: jest.fn().mockResolvedValue({ status: 'completed', ambiguousReceiptCount: 0, failedReceiptCount: 0 }) }))
+jest.mock('@/bootstrap/conversationWorkspaceWritebackRecoveryRuntime', () => ({ recoverConversationWorkspaceWritebackReceipts: (...args: unknown[]) => mockWorkspaceReceiptRecovery(...args) }))
 jest.mock('@/services/apkInstallCache', () => ({ clearStagedApkDownloads: jest.fn() }))
 jest.mock('@/platform/native/androidApkUpdates', () => ({
   checkLatestApkReleaseSilently: () => mockAutomaticCheck(),
@@ -63,9 +69,12 @@ function deferred<T>() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(claimWebStorageOwnership).mockReset().mockResolvedValue('owned')
+  jest.mocked(recoverInterruptedPortableImport).mockReset().mockResolvedValue({ status: 'none' })
   mockLoadChats.mockReset().mockResolvedValue(undefined)
   mockLoadSettings.mockReset().mockResolvedValue(undefined)
   mockRunRecovery.mockResolvedValue([])
+  mockWorkspaceReceiptRecovery.mockReset().mockResolvedValue({ status: 'completed', ambiguousReceiptCount: 0, failedReceiptCount: 0 })
   mockTaskRecovery.mockResolvedValue({ ok: true, value: [] })
   mockAutomaticCheck.mockReset().mockResolvedValue({ status: 'unavailable', message: 'current' })
   mockSettings.autoUpdateCheckEnabled = false
@@ -76,19 +85,26 @@ it('does not run automatic update effects from defaults after a tolerated option
   mockSettings.autoUpdateCheckEnabled = true
   const { result } = await renderHook(() => useBootstrap())
   await waitFor(() => expect(result.current.ready).toBe(true))
+  expect(claimWebStorageOwnership).not.toHaveBeenCalled()
   expect(mockAutomaticCheck).not.toHaveBeenCalled()
   expect(result.current.availableApkUpdate).toBeNull()
 })
 
-it('does not admit new Chat work while old runs or tasks are still being recovered', async () => {
+it('checks workspace receipts before admitting Chat work even when no run changed', async () => {
   const runs = deferred<unknown[]>()
+  const receipts = deferred<unknown>()
   const tasks = deferred<unknown>()
   mockRunRecovery.mockReturnValue(runs.promise)
+  mockWorkspaceReceiptRecovery.mockReturnValue(receipts.promise)
   mockTaskRecovery.mockReturnValue(tasks.promise)
   const { result } = await renderHook(() => useBootstrap())
   await waitFor(() => expect(mockRunRecovery).toHaveBeenCalledTimes(1))
   expect(result.current.ready).toBe(false)
   await act(async () => runs.resolve([]))
+  await waitFor(() => expect(mockWorkspaceReceiptRecovery).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) }))
+  expect(mockTaskRecovery).not.toHaveBeenCalled()
+  expect(result.current.ready).toBe(false)
+  await act(async () => receipts.resolve({ status: 'completed', ambiguousReceiptCount: 0, failedReceiptCount: 0 }))
   await waitFor(() => expect(mockTaskRecovery).toHaveBeenCalledTimes(1))
   expect(result.current.ready).toBe(false)
   await act(async () => tasks.resolve({ ok: true, value: [] }))
@@ -114,6 +130,93 @@ it('does not treat failed Chat hydration as an empty store even if later runtime
   expect(mockRunRecovery).not.toHaveBeenCalled()
   expect(mockTaskRecovery).not.toHaveBeenCalled()
   expect(mockLoadChats).toHaveBeenCalledTimes(1)
+})
+
+describe('Web storage admission', () => {
+  beforeEach(() => { jest.replaceProperty(Platform, 'OS', 'web') })
+  afterEach(() => { jest.restoreAllMocks() })
+
+  it('waits before reading or recovering shared data and opens only after a successful retry', async () => {
+    const firstClaim = deferred<'busy'>()
+    const claim = jest.mocked(claimWebStorageOwnership)
+    claim.mockReturnValueOnce(firstClaim.promise)
+    const { result } = await renderHook(() => useBootstrap())
+    expect(result.current.status).toBe('loading')
+    expect(recoverInterruptedPortableImport).not.toHaveBeenCalled()
+    await act(async () => firstClaim.resolve('busy'))
+    await waitFor(() => expect(result.current.failure).toEqual({ reference: 'BOOT-STARTUP', message: 'bootstrap.webStorageBusy' }))
+    expect(mockLoadChats).not.toHaveBeenCalled()
+    expect(mockLoadSettings).not.toHaveBeenCalled()
+    expect(mockRunRecovery).not.toHaveBeenCalled()
+
+    await act(async () => result.current.retry())
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(claim).toHaveBeenCalledTimes(2)
+    expect(claim).toHaveBeenNthCalledWith(1, { waitForRelease: false })
+    expect(claim).toHaveBeenNthCalledWith(2, { waitForRelease: true })
+    expect(recoverInterruptedPortableImport).toHaveBeenCalledTimes(1)
+    expect(mockLoadChats).toHaveBeenCalledTimes(1)
+    expect(mockLoadSettings).toHaveBeenCalledTimes(1)
+    expect(mockRunRecovery).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps Web startup closed when safe cross-tab ownership is unavailable', async () => {
+    jest.mocked(claimWebStorageOwnership).mockResolvedValueOnce('unavailable')
+    const { result } = await renderHook(() => useBootstrap())
+    await waitFor(() => expect(result.current.failure).toEqual({ reference: 'BOOT-STARTUP', message: 'bootstrap.webStorageUnavailable' }))
+    expect(recoverInterruptedPortableImport).not.toHaveBeenCalled()
+    expect(mockLoadChats).not.toHaveBeenCalled()
+    expect(mockLoadSettings).not.toHaveBeenCalled()
+  })
+})
+
+describe('Web SQLite file contention during startup', () => {
+  const accessHandleFailure = "Failed to execute 'createSyncAccessHandle' on 'FileSystemFileHandle': the file is locked."
+  let originalDocument: PropertyDescriptor | undefined
+  beforeEach(() => {
+    originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {} })
+  })
+  afterEach(() => {
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument)
+    else delete (globalThis as { document?: unknown }).document
+  })
+
+  it.each([
+    ['worker wrapper', new Error(`NoModificationAllowedError: ${accessHandleFailure}`)],
+    ['named error', Object.assign(new Error(accessHandleFailure), { name: 'NoModificationAllowedError' })],
+  ] as const)('offers targeted guidance and enters Chat only after an explicit successful retry (%s)', async (_case, error) => {
+    mockLoadChats.mockRejectedValueOnce(error)
+    const { result } = await renderHook(() => useBootstrap())
+    await waitFor(() => expect(result.current.status).toBe('blocked'))
+    expect(result.current.failure).toEqual({ reference: 'BOOT-STARTUP', message: 'bootstrap.webStorageBusy' })
+    expect(result.current.ready).toBe(false)
+    expect(mockLoadChats).toHaveBeenCalledTimes(1)
+    expect(mockRunRecovery).not.toHaveBeenCalled()
+
+    await act(async () => result.current.retry())
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(result.current.failure).toBeNull()
+    expect(mockLoadChats).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    'NoModificationAllowedError: cannot change this file',
+    `NotAllowedError: ${accessHandleFailure}`,
+  ])('keeps unrelated startup failures on the generic path (%s)', async message => {
+    mockLoadChats.mockRejectedValueOnce(new Error(message))
+    const { result } = await renderHook(() => useBootstrap())
+    await waitFor(() => expect(result.current.status).toBe('blocked'))
+    expect(result.current.failure).toEqual({ reference: 'BOOT-STARTUP', message: 'bootstrap.failed' })
+  })
+
+  it('retains the recovery prompt if the journal cannot settle', async () => {
+    jest.mocked(recoverInterruptedPortableImport).mockRejectedValueOnce(new Error(`NoModificationAllowedError: ${accessHandleFailure}`))
+    const { result } = await renderHook(() => useBootstrap())
+    await waitFor(() => expect(result.current.status).toBe('blocked'))
+    expect(result.current.failure).toEqual({ reference: 'BOOT-PORTABLE-RECOVERY', message: 'bootstrap.portableRecoveryRequired' })
+    expect(mockLoadChats).not.toHaveBeenCalled()
+  })
 })
 
 it('retries failed hydration once on an explicit request and keeps admission closed until hydration and recovery finish', async () => {
@@ -151,12 +254,40 @@ it('preserves the existing nonblocking settings-failure policy when Chat hydrati
   expect(mockTaskRecovery).toHaveBeenCalledTimes(1)
 })
 
+it.each<[InterruptedPortableImportRecoveryResult, InterruptedPortableImportRecoveryResult]>([
+  [{ status: 'recovery_required' }, { status: 'restored' }],
+  [{ status: 'committed', settingsRefreshPending: true }, { status: 'none' }],
+])('keeps startup closed after %j until Retry finishes the pending work', async (pending, retried) => {
+  const recovery = deferred<InterruptedPortableImportRecoveryResult>()
+  const recover = jest.mocked(recoverInterruptedPortableImport)
+  recover.mockResolvedValueOnce(pending).mockReturnValueOnce(recovery.promise)
+  const { result } = await renderHook(() => useBootstrap())
+  await waitFor(() => expect(result.current.status).toBe('blocked'))
+  expect(result.current.failure).toEqual({
+    reference: 'BOOT-PORTABLE-RECOVERY',
+    message: 'bootstrap.portableRecoveryRequired',
+  })
+  expect(mockLoadChats).not.toHaveBeenCalled()
+  expect(mockLoadSettings).not.toHaveBeenCalled()
+
+  await act(async () => result.current.retry())
+  await waitFor(() => expect(recover).toHaveBeenCalledTimes(2))
+  expect(result.current.ready).toBe(false)
+  expect(mockLoadChats).not.toHaveBeenCalled()
+  await act(async () => recovery.resolve(retried))
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  expect(result.current.failure).toBeNull()
+  expect(mockLoadChats).toHaveBeenCalledTimes(1)
+  expect(mockLoadSettings).toHaveBeenCalledTimes(1)
+})
+
 it.each([
   ['settings read', new ApplicationDataRecordPersistenceError('load', 'SETTINGS')],
   ['provider read', new ApplicationDataRecordPersistenceError('load', 'PROVIDERS')],
   ['provider migration write', new ApplicationDataRecordPersistenceError('save', 'PROVIDERS')],
   ['settings validation', new SettingsPersistenceValidationError()],
   ['provider validation', new ProviderMetadataPersistenceValidationError()],
+  ['language preference read', new LanguagePreferenceReadError()],
 ])('keeps startup closed after required %s failure instead of admitting defaults', async (_case, error) => {
   mockLoadSettings.mockRejectedValueOnce(error)
   const hook = await renderHook(() => useBootstrap())

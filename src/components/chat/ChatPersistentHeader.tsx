@@ -1,5 +1,7 @@
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { useCompactKeyboardEditing } from '@/presentation/layout/useCompactKeyboardEditing'
 import type { ReactNode } from 'react'
-import { StyleSheet, View, useWindowDimensions, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native'
+import { StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 import { MotiView } from 'moti'
@@ -12,6 +14,9 @@ import type { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
 import { PageFeedbackIndicator } from '@/components/ui/PageFeedback'
+
+import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
+import { useAppNavigation } from '@/presentation/app-shell/AppNavigationContext'
 
 import { ChatChromeThemeSurface } from './theme-surfaces/ChatThemeSurfaces'
 
@@ -29,9 +34,10 @@ export interface ChatPersistentHeaderProps {
   leadingGlyph: NavigationGlyph
   leadingLabel: string
   onLeadingPress: () => void
-  onModelPress: () => void
-  onNewConversation: () => void
+  onModelPress?: () => void
+  onNewConversation?: () => void
   onSettings: () => void
+  navigationOnLeft?: boolean
   /** Opens the context capacity card. Omitted when there is no context to report. */
   onContextCapacity?: () => void
   settingsTransitionActive?: boolean
@@ -58,6 +64,7 @@ export function ChatPersistentHeader({
   onModelPress,
   onNewConversation,
   onSettings,
+  navigationOnLeft = false,
   onContextCapacity,
   settingsTransitionActive = false,
   alertBorder,
@@ -68,8 +75,10 @@ export function ChatPersistentHeader({
   trailingContent,
 }: ChatPersistentHeaderProps) {
   const { t } = useTranslation()
-  const { width: viewportWidth, fontScale } = useWindowDimensions()
+  const appNavigation = useAppNavigation()
+  const { width: viewportWidth, fontScale } = useWorkspaceViewport()
   const motion = useMotionPreference(true)
+  const compactEditing = useCompactKeyboardEditing()
   const { active: leadingActive, running: leadingRunning, trigger: triggerLeading } = useNavigationTrigger(onLeadingPress)
   const minimal = themeId === 'minimal'
   const monet = themeId === 'monet'
@@ -101,9 +110,13 @@ export function ChatPersistentHeader({
     justifyContent: 'center',
   }
   const compactHeaderLayout = viewportWidth / fontScale <= 340
+  // Reserve a readable model identity before fitting actions, as WorkspaceHeader
+  // does for page titles. Let the same action nodes wrap when space runs out.
+  const modelControlWidth = Math.min(112 * fontScale, Math.max(0, viewportWidth - 116))
   const displayTitle = title.trim() || t('chat.selectModel')
 
-  const leadingControl = (
+  const useAppMenu = Boolean(navigationOnLeft && appNavigation)
+  const leadingControl = useAppMenu ? <AppNavigationButton /> : (
     <IsleOverlayPressable
       onPress={triggerLeading}
       disabled={leadingRunning}
@@ -115,18 +128,22 @@ export function ChatPersistentHeader({
     </IsleOverlayPressable>
   )
 
+  const ModelControl = onModelPress ? IsleOverlayPressable : View
   const modelControl = (
-    <IsleOverlayPressable
+    <ModelControl
       testID="chat-model-control"
-      onPress={onModelPress}
-      // Title animations can replace their nodes while a press is held.
-      pointerEvents="box-only"
-      accessibilityRole="button"
-      accessibilityLabel={title.trim() && modelAccessibilityLabel ? modelAccessibilityLabel : `${t('chat.model')}: ${displayTitle}`}
-      accessibilityHint={modelAccessibilityHint ?? t('chat.quickModelAccessibilityHint')}
-      accessibilityState={{ expanded: modelMenuOpen }}
+      {...(onModelPress ? {
+        onPress: onModelPress,
+        // Title animations can replace their nodes while a press is held.
+        pointerEvents: 'box-only' as const,
+        accessibilityRole: 'button' as const,
+        accessibilityLabel: title.trim() && modelAccessibilityLabel ? modelAccessibilityLabel : `${t('chat.model')}: ${displayTitle}`,
+        accessibilityHint: modelAccessibilityHint ?? t('chat.quickModelAccessibilityHint'),
+        accessibilityState: { expanded: modelMenuOpen },
+      } : {})}
       style={[
         styles.modelControl,
+        { flexBasis: modelControlWidth, minWidth: modelControlWidth },
         minimal ? styles.modelControlMinimal : null,
         monet ? styles.modelControlMonet : null,
         material ? styles.modelControlMaterial : null,
@@ -155,26 +172,27 @@ export function ChatPersistentHeader({
           <Text
             testID="chat-model-title"
             accessibilityRole="header"
-            numberOfLines={1}
-            ellipsizeMode="middle"
+            numberOfLines={title.trim() ? (compactHeaderLayout ? 2 : 1) : undefined}
+            ellipsizeMode={compactHeaderLayout ? 'tail' : 'middle'}
             style={[
               styles.modelTitle,
               minimal ? styles.modelTitleMinimal : null,
               monet ? styles.modelTitleMonet : null,
               material ? styles.modelTitleMaterial : null,
               glass ? styles.modelTitleGlass : null,
+              themeId === 'animal-island-ui' ? styles.modelTitleAnimal : null,
               { color: colors.text },
             ]}
           >
             {displayTitle}
           </Text>
-          <MotiView
+          {onModelPress ? <MotiView
             animate={{ rotate: modelMenuOpen ? '180deg' : '0deg' }}
             transition={{ type: 'timing', duration: motion === 'full' ? (glass ? 220 : 176) : 1 }}
             style={[styles.modelChevron, material ? styles.materialChevron : null, glass ? styles.glassChevron : null]}
           >
             <AppIcon name="arrow-down" color={colors.textTertiary} size={13} strokeWidth={appIconStroke.strong} />
-          </MotiView>
+          </MotiView> : null}
         </View>
         {subtitle ? (
           <Text
@@ -189,14 +207,14 @@ export function ChatPersistentHeader({
           </Text>
         ) : null}
       </MotiView>
-    </IsleOverlayPressable>
+    </ModelControl>
   )
 
-  const newConversationAction = (
+  const newConversationAction = onNewConversation ? (
     <IsleOverlayPressable onPress={onNewConversation} accessibilityRole="button" accessibilityLabel={t('chat.newConversation')} style={actionStyle}>
       <AppIcon name="new-chat" color={colors.textSecondary} size={19} strokeWidth={appIconStroke.regular} />
     </IsleOverlayPressable>
-  )
+  ) : null
   const settingsAction = (
     <IsleOverlayPressable
       onPress={onSettings}
@@ -218,21 +236,25 @@ export function ChatPersistentHeader({
       <AppIcon name="layers" color={colors.textSecondary} size={19} strokeWidth={appIconStroke.regular} />
     </IsleOverlayPressable>
   ) : null
-  const actions = <><PageFeedbackIndicator />{trailingContent}{contextCapacityAction}{newConversationAction}{settingsAction}</>
+  const actions = <><PageFeedbackIndicator />{trailingContent}{contextCapacityAction}{newConversationAction}
+    {useAppMenu ? null : appNavigation ? <AppNavigationButton /> : settingsAction}</>
+
+  // The Composer exposes the same app navigation in the short keyboard viewport.
+  if (compactEditing) return null
 
   return (
     <ChatChromeThemeSurface themeId={themeId} colors={colors} alertBorder={alertBorder} onLayout={onLayout}>
-      <View style={[styles.header, { minHeight: subtitle ? 58 : 52 }]}>
-        <View style={styles.leadingSlot}>{leadingControl}</View>
+      <View testID="chat-persistent-header" style={[styles.header, { minHeight: subtitle ? 58 : 52 }]}>
+        {useAppMenu && appNavigation?.sidebarVisible ? leadingControl : <View style={styles.leadingSlot}>{leadingControl}</View>}
         {modelControl}
-        <View style={styles.actions}>{actions}</View>
+        <View testID="chat-header-actions" style={styles.actions}>{actions}</View>
       </View>
     </ChatChromeThemeSurface>
   )
 }
 
 const styles = StyleSheet.create({
-  header: { position: 'relative', minWidth: 0, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center' },
+  header: { position: 'relative', minWidth: 0, paddingHorizontal: 4, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
   leadingSlot: { width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   modelControl: { flex: 1, minWidth: 0, minHeight: ISLE_MIN_TOUCH_TARGET, marginHorizontal: 3, paddingHorizontal: 8, justifyContent: 'center', overflow: 'hidden' },
   modelControlMinimal: { borderRadius: 4 },
@@ -251,11 +273,12 @@ const styles = StyleSheet.create({
   modelTitleMonet: { fontSize: 16, lineHeight: 21, fontWeight: '600' },
   modelTitleMaterial: { fontSize: 16, lineHeight: 21, fontWeight: '500' },
   modelTitleGlass: { fontSize: 15, lineHeight: 20, fontWeight: '700' },
+  modelTitleAnimal: { fontSize: 16, lineHeight: 22, fontWeight: '600' },
   modelChevron: { width: 14, height: 14, alignItems: 'center', justifyContent: 'center' },
   materialChevron: { width: 22, height: 22, borderRadius: 11 },
   glassChevron: { width: 24, height: 24, borderRadius: 12 },
   modelSubtitle: { maxWidth: '100%', marginTop: 1, fontSize: 10.5, lineHeight: 14, includeFontPadding: false, textAlign: 'left' },
-  actions: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 0 },
+  actions: { maxWidth: '100%', marginLeft: 'auto', flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 0 },
   modelSubtitleCentered: { textAlign: 'center' },
   minimalModelRule: { width: 36, height: StyleSheet.hairlineWidth, marginTop: 3 },
   monetModelWash: { position: 'absolute', top: -12, right: -14, width: 104, height: 38, borderBottomLeftRadius: 32, opacity: 0.2 },

@@ -43,17 +43,18 @@ export function AgentOperationActivities({ runtime, run }: { runtime: AgentTaskP
     void load()
     return () => { current = false; unsubscribe() }
   }, [runtime, run.id, before, refresh]))
-  const body = { color: colors.textSecondary, fontSize: 14, lineHeight: 21 }
+  const typography = colors.design!.semantic.typography
+  const body = [typography.body, { color: colors.textSecondary }]
   // The bounded read is needed to surface failures even if the overall run
   // succeeded. Empty capability panels and normal receipt bodies stay absent.
   if (!failed && !page.entries.length && !page.before && !before) return null
   const visibleEntries = expanded ? page.entries : page.entries.filter(({ trace }) =>
-    trace.status === 'error' || trace.status === 'cancelled' || ['waiting', 'incomplete'].includes(agentActivityState(trace, run)))
+    trace.status === 'error' || trace.status === 'cancelled' || ['waiting', 'incomplete', 'uncertain'].includes(agentActivityState(trace, run)))
   return <View style={{ gap: 10 }}>
     <IslePressable testID="agent-activities-toggle" accessibilityRole="button" accessibilityLabel={t('agentTasks.activities')}
       accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
       style={{ minHeight: ISLE_MIN_TOUCH_TARGET, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      <Text style={[body, { flex: 1, color: colors.text, fontWeight: '700' }]}>{t('agentTasks.activities')}</Text>
+      <Text style={[typography.label, { flex: 1, color: colors.text }]}>{t('agentTasks.activities')}</Text>
       <AppIcon name={expanded ? 'collapse' : 'back-next'} color={colors.textSecondary} size={16} />
     </IslePressable>
     {loading ? <Text style={body}>{t('agentTasks.loading')}</Text> : null}
@@ -66,10 +67,10 @@ export function AgentOperationActivities({ runtime, run }: { runtime: AgentTaskP
       const code = trace.status !== 'done' ? agentReceiptCode(trace.metadata?.code || trace.metadata?.errorCode) : undefined
       return <IslePanel key={trace.id} contentStyle={{ padding: 14, gap: 8 }}>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-        <Text selectable style={{ flexShrink: 1, color: colors.text, fontWeight: '700' }}>{trace.title}</Text>
+        <Text selectable style={[typography.label, { flexShrink: 1, color: colors.text }]}>{trace.title}</Text>
         <IsleChip tone={agentStateTone(state)}>{t(`agentTasks.activityState.${state}`)}</IsleChip>
       </View>
-      {code ? <Text accessibilityLiveRegion="polite" style={body}>{code.key ? t(code.key) : code.raw}</Text> : null}
+      {code?.key ? <Text accessibilityLiveRegion="polite" style={body}>{t(code.key)}</Text> : null}
       {expanded && trace.metadata?.inputSummary ? <>
         <Text style={body}>{t('agentTasks.operationInput')}</Text>
         <Text selectable style={body}>{sanitizeTraceDisplayText(trace.metadata.inputSummary, 2400)}</Text>
@@ -78,7 +79,7 @@ export function AgentOperationActivities({ runtime, run }: { runtime: AgentTaskP
         <Text style={body}>{t('agentTasks.operationResult')}</Text>
         <Text selectable style={body}>{trace.content}</Text>
       </> : null}
-      {code?.key ? <Text selectable style={[body, { fontSize: 12, lineHeight: 17 }]}>{code.raw}</Text> : null}
+      {expanded && code ? <Text selectable style={[typography.code, { color: colors.textTertiary }]}>{code.raw}</Text> : null}
     </IslePanel>
     })}
     {expanded ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>

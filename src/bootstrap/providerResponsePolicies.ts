@@ -46,7 +46,7 @@ export const providerResponseParsingPolicy = createProviderResponseParsingPolicy
     return providerCompatibilityEvidenceHasBehavior(evidence.id, 'reasoning')
   },
   reasoningExplicitlyDeclared(provider, model) {
-    const modelConfig = getModelConfig(model, provider.type, provider.modelConfigs)
+    const modelConfig = getModelConfig(model, provider.type, provider)
     return providerCompatibilityReasoningExplicitlyDeclaredForModel(provider, modelConfig)
   },
   citationsAllowed: (provider) => providerCompatibilityCapabilityCanBeSentForProvider(provider, 'citations'),

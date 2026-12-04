@@ -1,11 +1,24 @@
+import { hasValidConversationAnswerVersions } from '../domain/conversationAnswerVersions'
+import { assertCapturedTextAttachments } from '../domain/conversationTextAttachments'
 import {
   applySqliteMigrations,
+  type SqliteDatabase,
   type SqliteDatabaseProvider,
   type SqliteExecutor,
 } from '@/platform/storage'
-import type { Conversation } from '@/types/chatContracts'
-import type { ConversationPageInput, ConversationRepository, ConversationRecordRemoval } from '../contracts'
-import { parseConversationSnapshot, type ConversationSnapshot } from '../domain/conversationSnapshot'
+import type { Conversation, MessageStatus } from '@/types/chatContracts'
+import { sanitizeProcessTraceForBoundary, type ProcessTrace } from '@/core'
+import { normalizeSearchText } from '@/utils/text'
+import { ConversationSearchChangedError } from '../contracts'
+import type {
+  ConversationHistoryPageReader, ConversationHistoryRow, ConversationRecordRemoval, ConversationRecordTitleWriter,
+  ConversationRecoveredWorkspaceWritebackTraceWriter,
+  ConversationRepository, ConversationSearchPage, ConversationSearchPageInput,
+  ConversationSearchPageReader, ConversationSummary, ConversationSummaryReader, ConversationTitleReader, ProviderConversationRecencyReader,
+} from '../contracts'
+import { parseConversationSnapshot } from '../domain/conversationSnapshot'
+import { sameConversationReplacementSnapshot } from '../domain/conversationReplacementSnapshot'
+import { CONVERSATION_COMPOSER_DRAFT_TTL_MS, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX } from '../application/conversationComposerDraft'
 import { projectConversationProviderReference, type ConversationProviderReferenceReader } from '../application/conversationProviderReferences'
 
 interface ConversationRecordRow {
@@ -22,12 +35,53 @@ interface ConversationStateRow {
   conversationId: string
   stateJson: string
   messageCount: number
-  updatedAt?: number
+}
+
+type AddressedConversationRow = { recordId: string | null } & (
+  | (ConversationStateRow & { snapshotRevision: string })
+  | { conversationId: null; stateJson: null; messageCount: null; snapshotRevision: null }
+)
+
+interface ConversationPageRow {
+  conversationId: string
+  updatedAt: number
+  stateJson: string | null
+  messageCount: number | null
+}
+
+type ConversationSearchMetadataRow = (ConversationPageRow | { conversationId: null }) & { searchRevision: string | null }
+
+type ConversationHistoryProjection = Pick<ConversationHistoryRow, 'id' | 'title' | 'updatedAt'> & {
+  status: string | null
+  excerpt: string | null
 }
 
 const DEFAULT_CONVERSATION_PAGE_SIZE = 40
 const MAX_CONVERSATION_PAGE_SIZE = 100
+const DEFAULT_CONVERSATION_SUMMARY_PAGE_SIZE = 24
+const HISTORY_PREVIEW_LIMIT = 180
+const HISTORY_PREVIEW_HEAD_SCAN = 744
+const HISTORY_PREVIEW_TAIL_SCAN = 456
+const HISTORY_PREVIEW_SEPARATOR = ' ... '
+// Match ECMAScript whitespace for leading diagnostics and spaced internal tags.
+const SQL_WHITESPACE_CODES = [9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196,
+  8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279]
+const SQL_TRIM_WHITESPACE = `char(${SQL_WHITESPACE_CODES.join(',')})`
+const MESSAGE_READ_BATCH_SIZE = 2_048
+const MESSAGE_READ_BATCH_BYTES = 2 * 1024 * 1024
+const SNAPSHOT_READ_ATTEMPTS = 3
+const DECODE_SLICE_MS = 5
+const DECODE_SLICE_STEPS = 2_048
+const DECODE_CLOCK_INTERVAL = 64
 const CONVERSATION_MIGRATION_SCOPE = 'conversations'
+const SEARCH_REVISION_MIGRATION_VERSION = 4
+const SEARCH_CURSOR_PREFIX = 'search-v1:'
+const MAX_SQLITE_REVISION = '9223372036854775807'
+const SELECT_SEARCH_REVISION = 'SELECT CAST(revision AS TEXT) AS searchRevision FROM conversation_search_revision WHERE id = 1'
+const SELECT_RECORD_REVISION = 'SELECT CAST(snapshotRevision AS TEXT) FROM conversation_record_state WHERE conversationId = ?'
+const CONVERSATION_MESSAGE_COLUMNS = 'conversationId, id, ordinal, messageJson'
+const SELECT_CONVERSATION_MESSAGES = `SELECT ${CONVERSATION_MESSAGE_COLUMNS} FROM conversation_message_records`
+const WORKSPACE_WRITEBACK_TRACE_PREFIX = 'workspace-writeback:'
 
 interface ConversationMessageRow {
   conversationId: string
@@ -35,6 +89,9 @@ interface ConversationMessageRow {
   ordinal: number
   messageJson: string
 }
+
+type ConversationMessageBatchRow = ConversationMessageRow & { batchHasMore: 0 | 1 }
+type ConversationMessageBatch = { rows: readonly ConversationMessageRow[]; hasMore: boolean }
 
 const ensureConversationRecords = async (database: Awaited<ReturnType<SqliteDatabaseProvider['get']>>) => {
   await applySqliteMigrations(database, [
@@ -58,6 +115,11 @@ const ensureConversationRecords = async (database: Awaited<ReturnType<SqliteData
           if (!(await removePayloadMirrorIfSafe(transaction))) {
             throw new ConversationPayloadMirrorPendingError()
           }
+          // The deferred v2 migration can still run after v4 in another repository instance.
+          if (await transaction.getFirst(
+            'SELECT version FROM platform_schema_migrations WHERE scope = ? AND version = ?',
+            [CONVERSATION_MIGRATION_SCOPE, SEARCH_REVISION_MIGRATION_VERSION],
+          )) await advanceSearchRevision(transaction)
         },
       },
     ])
@@ -85,6 +147,69 @@ const ensureConversationRecords = async (database: Awaited<ReturnType<SqliteData
         CREATE INDEX conversation_records_history_order ON conversation_records (updatedAt DESC, id ASC);
       `)
     },
+  }, {
+    scope: CONVERSATION_MIGRATION_SCOPE,
+    version: SEARCH_REVISION_MIGRATION_VERSION,
+    name: 'conversation-search-revision',
+    async up(transaction) {
+      await transaction.exec(`
+        CREATE TABLE conversation_search_revision (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision >= 0)
+        );
+        INSERT INTO conversation_search_revision (id, revision) VALUES (1, 0);
+      `)
+    },
+  }, {
+    scope: CONVERSATION_MIGRATION_SCOPE,
+    version: 5,
+    name: 'conversation-record-snapshot-revision',
+    async up(transaction) {
+      // Message writers finish with a state upsert, including deferred v2 backfills.
+      // The shared sequence prevents a removed and reinserted ID from reusing a revision.
+      const stamp = `
+        UPDATE conversation_search_revision SET revision = revision + 1 WHERE id = 1;
+        SELECT RAISE(ABORT, 'Missing conversation revision.') WHERE changes() <> 1;
+        UPDATE conversation_record_state
+          SET snapshotRevision = (SELECT revision FROM conversation_search_revision WHERE id = 1)
+          WHERE conversationId = NEW.conversationId;
+      `
+      await transaction.exec(`
+        ALTER TABLE conversation_record_state ADD COLUMN snapshotRevision INTEGER NOT NULL DEFAULT 0;
+        CREATE TRIGGER conversation_state_snapshot_insert AFTER INSERT ON conversation_record_state
+          BEGIN ${stamp} END;
+        CREATE TRIGGER conversation_state_snapshot_update AFTER UPDATE OF stateJson, messageCount ON conversation_record_state
+          BEGIN ${stamp} END;
+      `)
+    },
+  }, {
+    scope: CONVERSATION_MIGRATION_SCOPE,
+    version: 6,
+    name: 'local-composer-submission-receipts',
+    async up(transaction) {
+      await transaction.exec(`
+        CREATE TABLE conversation_composer_submission_receipts (
+          submissionId TEXT NOT NULL,
+          conversationId TEXT NOT NULL,
+          expiresAt INTEGER NOT NULL,
+          PRIMARY KEY (submissionId, conversationId)
+        );
+        CREATE INDEX conversation_composer_submission_receipts_expiry
+          ON conversation_composer_submission_receipts (expiresAt);
+      `)
+    },
+  }, {
+    scope: CONVERSATION_MIGRATION_SCOPE,
+    version: 7,
+    name: 'local-composer-draft-deletion-revisions',
+    async up(transaction) {
+      await transaction.exec(`
+        CREATE TABLE conversation_composer_draft_deletions (
+          conversationId TEXT PRIMARY KEY NOT NULL,
+          revision INTEGER NOT NULL
+        );
+      `)
+    },
   }])
   return hasRequiredConversationPayloadColumn(database)
 }
@@ -93,6 +218,13 @@ export class ConversationRepositoryDataError extends Error {
   constructor() {
     super('The persisted conversation record is invalid.')
     this.name = 'ConversationRepositoryDataError'
+  }
+}
+
+class ConversationRecordChangedError extends Error {
+  constructor() {
+    super('Conversations changed repeatedly while loading the record. Retry the load.')
+    this.name = 'ConversationRecordChangedError'
   }
 }
 
@@ -105,7 +237,17 @@ class ConversationPayloadMirrorPendingError extends Error {
 
 export function createSqliteConversationRepository(
   databaseProvider: SqliteDatabaseProvider,
-): ConversationRepository & ConversationProviderReferenceReader & ConversationRecordRemoval {
+): ConversationRepository & ConversationProviderReferenceReader & ConversationRecordRemoval
+  & ConversationRecordTitleWriter & ConversationSummaryReader & ConversationSearchPageReader & ConversationHistoryPageReader
+  & ProviderConversationRecencyReader & ConversationTitleReader & ConversationRecoveredWorkspaceWritebackTraceWriter & {
+    hasAcceptedComposerSubmission(id: string, conversationId?: string): Promise<boolean>
+    readComposerDraftGeneration(conversationId: string): Promise<string | null>
+    compareAndReplaceSnapshot(
+      target: readonly Conversation[],
+      expected: readonly (readonly Conversation[])[],
+      updateRelatedRecords: (transaction: SqliteExecutor) => Promise<void>,
+    ): Promise<boolean>
+  } {
   let initialization: Promise<void> | undefined
   let legacyPayloadRequiredOnInsert = false
 
@@ -121,13 +263,109 @@ export function createSqliteConversationRepository(
     return value
   }
 
+  async function needsLegacyPayloadOnInsert(transaction: SqliteExecutor): Promise<boolean> {
+    // Another repository may have removed the deferred mirror since this one opened.
+    if (legacyPayloadRequiredOnInsert) legacyPayloadRequiredOnInsert = await hasRequiredConversationPayloadColumn(transaction)
+    return legacyPayloadRequiredOnInsert
+  }
+
+  async function replaceSnapshot(transaction: SqliteExecutor, conversations: readonly Conversation[]): Promise<void> {
+    const requireLegacyPayload = await needsLegacyPayloadOnInsert(transaction)
+    await transaction.run('DELETE FROM conversation_message_records')
+    await transaction.run('DELETE FROM conversation_record_state')
+    await transaction.run('DELETE FROM conversation_records')
+    for (const conversation of conversations) {
+      await upsertConversation(transaction, conversation, requireLegacyPayload)
+    }
+    await advanceSearchRevision(transaction)
+  }
+
   return {
     async remove(conversationId) {
       const value = await database()
       await value.transaction(async transaction => {
+        await advanceSearchRevision(transaction)
+        await transaction.run(
+          `INSERT OR REPLACE INTO conversation_composer_draft_deletions (conversationId, revision)
+           SELECT ?, revision FROM conversation_search_revision WHERE id = 1`, [conversationId],
+        )
         await transaction.run('DELETE FROM conversation_message_records WHERE conversationId = ?', [conversationId])
         await transaction.run('DELETE FROM conversation_record_state WHERE conversationId = ?', [conversationId])
         await transaction.run('DELETE FROM conversation_records WHERE id = ?', [conversationId])
+      })
+    },
+    async renameRecord(conversationId, title, updatedAt) {
+      if (typeof title !== 'string' || !Number.isSafeInteger(updatedAt)) throw new TypeError('Invalid conversation title or timestamp.')
+      const value = await database()
+      return value.transaction(async transaction => {
+        const row = await transaction.getFirst<Pick<ConversationPageRow, 'stateJson' | 'messageCount'>>(
+          `SELECT state.stateJson, state.messageCount
+           FROM conversation_records AS record
+           LEFT JOIN conversation_record_state AS state ON state.conversationId = record.id
+           WHERE record.id = ?`,
+          [conversationId],
+        )
+        if (!row) return false
+        if (typeof row.stateJson !== 'string' || row.messageCount === null
+          || !Number.isSafeInteger(row.messageCount) || row.messageCount < 0) throw new ConversationRepositoryDataError()
+        const state = parseConversationMetadata(row.stateJson, conversationId)
+        if (!state || !isFullConversationRecord(state)) throw new ConversationRepositoryDataError()
+
+        // Preserve all other JSON fields and any legacy payload mirror in place.
+        const recordWrite = await transaction.run('UPDATE conversation_records SET title = ?, updatedAt = ? WHERE id = ?',
+          [title, updatedAt, conversationId])
+        // Some adapters report trigger side effects in their affected-row count.
+        const stateWrite = await transaction.getFirst<{ conversationId: string }>(
+          `UPDATE conversation_record_state SET stateJson = json_set(stateJson, '$.title', ?, '$.updatedAt', ?)
+           WHERE conversationId = ? RETURNING conversationId`,
+          [title, updatedAt, conversationId],
+        )
+        if (recordWrite.changes !== 1 || stateWrite?.conversationId !== conversationId) throw new ConversationRepositoryDataError()
+        return true
+      })
+    },
+    async persistRecoveredWorkspaceWritebackTrace(conversationId, assistantMessageId, trace, signal) {
+      if (signal.aborted) throw new DOMException('Workspace writeback trace recovery was aborted.', 'AbortError')
+      const safeTrace = sanitizeProcessTraceForBoundary(trace)
+      const value = await database()
+      return value.transaction(async transaction => {
+        if (signal.aborted) throw new DOMException('Workspace writeback trace recovery was aborted.', 'AbortError')
+        const row = await transaction.getFirst<ConversationMessageRow & { messageCount: number }>(
+          `SELECT message.conversationId, message.id, message.ordinal, message.messageJson, state.messageCount
+           FROM conversation_message_records AS message
+           JOIN conversation_records AS record ON record.id = message.conversationId
+           JOIN conversation_record_state AS state ON state.conversationId = record.id
+           WHERE message.conversationId = ? AND message.id = ?`,
+          [conversationId, assistantMessageId],
+        )
+        if (!row) return { outcome: 'missing' }
+        if (!Number.isSafeInteger(row.ordinal) || !Number.isSafeInteger(row.messageCount)
+          || row.ordinal < 0 || row.ordinal >= row.messageCount) throw new ConversationRepositoryDataError()
+        const message = decodeConversationMessage(conversationId, row, row.ordinal)
+        if (message.role !== 'assistant') return { outcome: 'missing' }
+        const current = message.retrievalTrace ?? []
+        if (!Array.isArray(current)) throw new ConversationRepositoryDataError()
+        const matches = current.filter(item => item?.id === safeTrace.id)
+        const committed = matches.find(item => confirmsSameWorkspaceWriteback(item, safeTrace))
+        if (matches.length === 1 && committed) return { outcome: 'unchanged', trace: committed }
+        const next = committed ?? safeTrace
+        const index = current.findIndex(item => item?.id === safeTrace.id)
+        const traces = index < 0 ? [...current, next] : [
+          ...current.slice(0, index), next, ...current.slice(index + 1).filter(item => item?.id !== safeTrace.id),
+        ]
+        if (signal.aborted) throw new DOMException('Workspace writeback trace recovery was aborted.', 'AbortError')
+        const messageWrite = await transaction.getFirst<{ id: string }>(
+          `UPDATE conversation_message_records SET messageJson = json_set(messageJson, '$.retrievalTrace', json(?))
+           WHERE conversationId = ? AND id = ? RETURNING id`,
+          [JSON.stringify(traces), conversationId, assistantMessageId],
+        )
+        // Use the existing snapshot revision trigger without changing any history ordering fields.
+        const stateWrite = await transaction.getFirst<{ conversationId: string }>(
+          'UPDATE conversation_record_state SET messageCount = messageCount WHERE conversationId = ? RETURNING conversationId',
+          [conversationId],
+        )
+        if (messageWrite?.id !== assistantMessageId || stateWrite?.conversationId !== conversationId) throw new ConversationRepositoryDataError()
+        return { outcome: 'projected', trace: next }
       })
     },
     async readProviderReferences(input) {
@@ -180,36 +418,48 @@ export function createSqliteConversationRepository(
       })
     },
     async get(conversationId) {
-      const value = await database()
-      const record = await value.getFirst<{ id: string }>(
-        'SELECT id FROM conversation_records WHERE id = ?',
-        [conversationId],
-      )
-      const state = await value.getFirst<ConversationStateRow>(
-        'SELECT conversationId, stateJson, messageCount FROM conversation_record_state WHERE conversationId = ?',
-        [conversationId],
-      )
-      if (!record && !state) return undefined
-      if (!record || !state) throw new ConversationRepositoryDataError()
-      const normalized = await readNormalizedConversation(value, state)
-      if (normalized) return normalized
+      const record = await readNormalizedConversationRecord(await database(), conversationId)
+      if (!record) return undefined
+      const snapshot = parseConversationSnapshot(record)
+      if (snapshot) return snapshot
       throw new ConversationRepositoryDataError()
     },
-    async loadRecord(conversationId) {
-      const value = await database()
-      const record = await value.getFirst<{ id: string }>(
-        'SELECT id FROM conversation_records WHERE id = ?',
-        [conversationId],
+    async loadRecord(conversationId, signal) {
+      throwIfConversationReadAborted(signal)
+      return readNormalizedConversationRecord(await database(), conversationId, signal)
+    },
+    async readComposerDraftGeneration(conversationId) {
+      const db = await database()
+      const row = await db.getFirst<{ generation: string; ownerId: string | null }>(
+        `SELECT CAST(deletion.revision AS TEXT) AS generation, record.id AS ownerId
+         FROM conversation_composer_draft_deletions AS deletion
+         LEFT JOIN conversation_records AS record ON record.id = deletion.conversationId
+         WHERE deletion.conversationId = ?`, [conversationId],
       )
-      const state = await value.getFirst<ConversationStateRow>(
-        'SELECT conversationId, stateJson, messageCount FROM conversation_record_state WHERE conversationId = ?',
-        [conversationId],
+      return row ? (row.ownerId === null ? null : row.generation) : '0'
+    },
+    async hasAcceptedComposerSubmission(id, conversationId) {
+      if (!isComposerSubmissionId(id)) return false
+      const db = await database()
+      const scope = conversationId === undefined ? [] : [conversationId]
+      const scopeFilter = scope.length ? ' AND conversationId = ?' : ''
+      // Check the compatibility fallback in the same SQLite snapshot as the receipt.
+      const row = await db.getFirst<{
+        conversationId: string; id: string; ordinal: number; messageJson: string | null
+      }>(
+        `WITH receipt AS (
+           SELECT conversationId, submissionId AS id, 0 AS ordinal, NULL AS messageJson
+           FROM conversation_composer_submission_receipts WHERE submissionId = ? AND expiresAt >= ?${scopeFilter} LIMIT 1
+         )
+         SELECT conversationId, id, ordinal, messageJson FROM receipt
+         UNION ALL
+         SELECT conversationId, id, ordinal, messageJson FROM conversation_message_records
+         WHERE id = ?${scopeFilter} AND NOT EXISTS (SELECT 1 FROM receipt) LIMIT 1`,
+        [id, Date.now(), ...scope, id, ...scope],
       )
-      if (!record && !state) return undefined
-      if (!record || !state) throw new ConversationRepositoryDataError()
-      const normalized = await readNormalizedConversationRecord(value, state)
-      if (normalized) return normalized
-      throw new ConversationRepositoryDataError()
+      if (!row) return false
+      return row.messageJson === null
+        || decodeConversationMessage(row.conversationId, { ...row, messageJson: row.messageJson }, row.ordinal).role === 'user'
     },
     async loadAll() {
       const value = await database()
@@ -236,103 +486,136 @@ export function createSqliteConversationRepository(
       })
     },
     async loadPage(input = {}) {
-      const value = await database()
-      const limit = normalizeConversationPageLimit(input.limit)
-      const cursor = decodeConversationPageCursor(input.cursor)
-      const states = await value.getAll<ConversationStateRow>(
-        `SELECT state.conversationId, state.stateJson, state.messageCount, record.updatedAt
-         FROM conversation_record_state AS state
-         JOIN conversation_records AS record ON record.id = state.conversationId
-         ${cursor ? 'WHERE (record.updatedAt < ? OR (record.updatedAt = ? AND record.id > ?))' : ''}
-         ORDER BY record.updatedAt DESC, record.id ASC
-         LIMIT ?`,
-        cursor
-          ? [cursor.updatedAt, cursor.updatedAt, cursor.id, limit + 1]
-          : [limit + 1],
-      )
-      const pageStates = states.slice(0, limit)
-      const messageRows = pageStates.length
-        ? await value.getAll<ConversationMessageRow>(
-          `SELECT conversationId, id, ordinal, messageJson
-           FROM conversation_message_records
-           WHERE conversationId IN (${pageStates.map(() => '?').join(',')})
-           ORDER BY conversationId, ordinal`,
-          pageStates.map((state) => state.conversationId),
+      const { unreadable: _unreadable, ...page } = await readConversationPage(await database(), input, false)
+      return page
+    },
+    async loadHistoryPage({ cursor: pageCursor, limit: pageLimit } = {}) {
+      const limit = normalizeConversationPageLimit(pageLimit)
+      const cursor = decodeConversationPageCursor(pageCursor)
+      const projections = await readConversationHistoryPage(await database(), limit, cursor)
+      const hasMore = projections.length > limit
+      const rows = projections.slice(0, limit).map(({ id, title, updatedAt, excerpt, status }) => ({
+        id, title, updatedAt, preview: formatHistoryPreview(excerpt),
+        ...(isMessageStatus(status) ? { status } : {}),
+      }))
+      const last = rows.at(-1)
+      return { rows, hasMore, ...(hasMore && last ? { nextCursor: encodeConversationPageCursor(last.updatedAt, last.id) } : {}) }
+    },
+    async loadProviderConversationRecency(providerIds) {
+      const ids = [...new Set(providerIds.filter(id => typeof id === 'string' && id.trim() && id !== 'local-setup'))]
+      if (!ids.length) return new Map()
+      // The normalized state is authoritative; legacy records may have stale index columns.
+      // Pass the scope as one JSON parameter, independent of the driver's bind variable limit.
+      const rows = await (await database()).getAll<{ providerId: string; updatedAt: number }>(
+        `WITH metadata AS (
+          SELECT CASE WHEN json_valid(state.stateJson) THEN state.stateJson END AS snapshot, record.id
+          FROM conversation_records AS record
+          JOIN conversation_record_state AS state ON state.conversationId = record.id
+          WHERE typeof(state.messageCount) = 'integer' AND state.messageCount >= 0
+        ), candidates AS (
+          SELECT json_extract(snapshot, '$.providerId') AS providerId, json_extract(snapshot, '$.updatedAt') AS updatedAt
+          FROM metadata
+          WHERE json_extract(snapshot, '$.id') = id
+            AND json_type(snapshot, '$.providerId') = 'text'
+            AND COALESCE(json_type(snapshot, '$.model'), 'null') IN ('null', 'text')
+            AND json_type(snapshot, '$.updatedAt') IN ('integer', 'real')
         )
-        : []
-      const messagesByConversationId = groupMessageRows(messageRows)
-      const conversations = pageStates.flatMap((state) => {
-        try {
-          const normalized = composeNormalizedConversation(
-            state,
-            messagesByConversationId.get(state.conversationId) ?? [],
-          )
-          return normalized ? [normalized] : []
-        } catch {
-          return []
+        SELECT providerId, MAX(0, MAX(updatedAt)) AS updatedAt FROM candidates
+        WHERE providerId IN (SELECT value FROM json_each(?))
+          AND updatedAt BETWEEN -${Number.MAX_VALUE} AND ${Number.MAX_VALUE}
+        GROUP BY providerId`,
+        [JSON.stringify(ids)],
+      )
+      return new Map(rows.map(({ providerId, updatedAt }) => [providerId, updatedAt]))
+    },
+    async loadConversationTitles(conversationIds) {
+      const ids = [...new Set(conversationIds.filter(id => typeof id === 'string' && id.trim()))]
+      if (!ids.length) return new Map()
+      const rows = await (await database()).getAll<{ id: string; title: string }>(
+        `SELECT record.id, record.title FROM conversation_records AS record
+         JOIN conversation_record_state AS state ON state.conversationId = record.id
+         WHERE record.id IN (SELECT value FROM json_each(?))`, [JSON.stringify(ids)],
+      )
+      return new Map(rows.map(({ id, title }) => [id, title]))
+    },
+    async loadSearchPage(input = {}) {
+      throwIfConversationReadAborted(input.signal)
+      return readConversationPage(await database(), input, true)
+    },
+    async loadSummaryPage({ cursor: pageCursor, limit: pageLimit, query, untitledTitle, signal } = {}) {
+      throwIfConversationReadAborted(signal)
+      const limit = normalizeConversationPageLimit(pageLimit ?? DEFAULT_CONVERSATION_SUMMARY_PAGE_SIZE)
+      const needle = normalizeSearchText(query)
+      const batchSize = needle ? DEFAULT_CONVERSATION_PAGE_SIZE : limit + 1
+      let cursor = decodeConversationPageCursor(pageCursor)
+      const value = await database()
+      const matches: ConversationSummary[] = []
+      for (;;) {
+        throwIfConversationReadAborted(signal)
+        // The state join excludes unresolved legacy index rows without reading state or messages.
+        const rows = await readOrderedConversationRows<ConversationSummary>(value,
+          `SELECT record.id, record.title, record.updatedAt
+           FROM conversation_records AS record
+           JOIN conversation_record_state AS state ON state.conversationId = record.id`,
+          'id', cursor, batchSize,
+        )
+        throwIfConversationReadAborted(signal)
+        for (const row of rows) {
+          if (needle && !normalizeSearchText(row.title.trim() || untitledTitle).includes(needle)) continue
+          matches.push(row)
+          if (matches.length > limit) break
         }
-      })
-      const hasMore = states.length > limit
-      const lastState = pageStates.at(-1)
+        if (matches.length > limit || rows.length < batchSize) break
+        cursor = rows.at(-1)
+      }
+      const summaries = matches.slice(0, limit)
+      const hasMore = matches.length > limit
+      const last = summaries.at(-1)
       return {
-        conversations,
+        summaries,
         hasMore,
-        ...(hasMore && lastState
-          ? { nextCursor: encodeConversationPageCursor(lastState.updatedAt, lastState.conversationId) }
-          : {}),
+        // Resume after the last match returned, not after rows read for lookahead.
+        ...(hasMore && last ? { nextCursor: encodeConversationPageCursor(last.updatedAt, last.id) } : {}),
       }
     },
     async loadReplacementSnapshot() {
       const value = await database()
-      return value.transaction(async (transaction) => {
-        const recordIds = await transaction.getAll<{ id: string }>(
-          'SELECT id FROM conversation_records ORDER BY updatedAt DESC, id ASC',
-        )
-        const stateIds = await transaction.getAll<{ conversationId: string }>(
-          'SELECT conversationId FROM conversation_record_state ORDER BY conversationId ASC',
-        )
-        assertNormalizedRecoveryCoverage(recordIds, stateIds)
-        const states = await transaction.getAll<ConversationStateRow>(
-          `SELECT state.conversationId, state.stateJson, state.messageCount
-           FROM conversation_record_state AS state
-           JOIN conversation_records AS record ON record.id = state.conversationId
-           ORDER BY record.updatedAt DESC, record.id ASC`,
-        )
-        const messageRows = await transaction.getAll<ConversationMessageRow>(
-          'SELECT conversationId, id, ordinal, messageJson FROM conversation_message_records ORDER BY conversationId, ordinal',
-        )
-        const normalizedConversationIds = new Set(stateIds.map((row) => row.conversationId))
-        if (messageRows.some((row) => !normalizedConversationIds.has(row.conversationId))) {
+      return value.transaction(readReplacementSnapshot)
+    },
+    async compareAndReplaceSnapshot(target, expected, updateRelatedRecords) {
+      if (new Set(target.map(conversation => conversation.id)).size !== target.length) {
+        throw new ConversationRepositoryDataError()
+      }
+      const value = await database()
+      return value.transaction(async transaction => {
+        const current = await readReplacementSnapshot(transaction)
+        if (!expected.some(snapshot => sameConversationReplacementSnapshot(current, snapshot))) return false
+        const replacing = !sameConversationReplacementSnapshot(current, target)
+        if (replacing) await replaceSnapshot(transaction, target)
+        await updateRelatedRecords(transaction)
+        if (replacing && !sameConversationReplacementSnapshot(await readReplacementSnapshot(transaction), target)) {
           throw new ConversationRepositoryDataError()
         }
-        const messagesByConversationId = groupMessageRows(messageRows)
-        return states.map((state) => {
-          const normalized = composeNormalizedConversation(
-            state,
-            messagesByConversationId.get(state.conversationId) ?? [],
-          )
-          if (!normalized || normalized.id !== state.conversationId || !isFullConversationRecord(normalized)) {
-            throw new ConversationRepositoryDataError()
-          }
-          return normalized
-        })
+        return true
       })
     },
     async save(conversation) {
       const value = await database()
       await value.transaction(async (transaction) => {
-        await upsertConversation(transaction, conversation, legacyPayloadRequiredOnInsert)
+        await upsertConversation(transaction, conversation, await needsLegacyPayloadOnInsert(transaction), true)
       })
     },
     async replaceAll(conversations) {
       const value = await database()
-      await value.transaction(async (transaction) => {
-        await transaction.run('DELETE FROM conversation_message_records')
-        await transaction.run('DELETE FROM conversation_record_state')
-        await transaction.run('DELETE FROM conversation_records')
-        for (const conversation of conversations) {
-          await upsertConversation(transaction, conversation, legacyPayloadRequiredOnInsert)
-        }
+      await value.transaction(async transaction => {
+        await advanceSearchRevision(transaction)
+        await transaction.run(
+          `INSERT OR REPLACE INTO conversation_composer_draft_deletions (conversationId, revision)
+           SELECT record.id, revision FROM conversation_records AS record, conversation_search_revision
+           WHERE record.id NOT IN (SELECT value FROM json_each(?)) AND conversation_search_revision.id = 1`,
+          [JSON.stringify(conversations.map(item => item.id))],
+        )
+        await replaceSnapshot(transaction, conversations)
       })
     },
     async clear() {
@@ -341,9 +624,52 @@ export function createSqliteConversationRepository(
         await transaction.run('DELETE FROM conversation_message_records')
         await transaction.run('DELETE FROM conversation_record_state')
         await transaction.run('DELETE FROM conversation_records')
+        await transaction.run('DELETE FROM conversation_composer_submission_receipts')
+        await transaction.run('DELETE FROM conversation_composer_draft_deletions')
+        await advanceSearchRevision(transaction)
       })
     },
   }
+}
+
+async function readReplacementSnapshot(transaction: SqliteExecutor): Promise<readonly Conversation[]> {
+  const recordIds = await transaction.getAll<{ id: string }>(
+    'SELECT id FROM conversation_records ORDER BY updatedAt DESC, id ASC',
+  )
+  const stateIds = await transaction.getAll<{ conversationId: string }>(
+    'SELECT conversationId FROM conversation_record_state ORDER BY conversationId ASC',
+  )
+  assertNormalizedRecoveryCoverage(recordIds, stateIds)
+  const states = await transaction.getAll<ConversationStateRow>(
+    `SELECT state.conversationId, state.stateJson, state.messageCount
+     FROM conversation_record_state AS state
+     JOIN conversation_records AS record ON record.id = state.conversationId
+     ORDER BY record.updatedAt DESC, record.id ASC`,
+  )
+  const messageRows = await transaction.getAll<ConversationMessageRow>(
+    'SELECT conversationId, id, ordinal, messageJson FROM conversation_message_records ORDER BY conversationId, ordinal',
+  )
+  const normalizedConversationIds = new Set(stateIds.map((row) => row.conversationId))
+  if (messageRows.some((row) => !normalizedConversationIds.has(row.conversationId))) {
+    throw new ConversationRepositoryDataError()
+  }
+  const messagesByConversationId = groupMessageRows(messageRows)
+  return states.map((state) => {
+    const normalized = composeNormalizedConversation(
+      state,
+      messagesByConversationId.get(state.conversationId) ?? [],
+    )
+    if (!normalized || normalized.id !== state.conversationId || !isFullConversationRecord(normalized)) {
+      throw new ConversationRepositoryDataError()
+    }
+    return normalized
+  })
+}
+
+// Cover set changes that don't go through the state upsert triggers.
+async function advanceSearchRevision(transaction: SqliteExecutor): Promise<void> {
+  const { changes } = await transaction.run('UPDATE conversation_search_revision SET revision = revision + 1 WHERE id = 1')
+  if (changes !== 1) throw new ConversationRepositoryDataError()
 }
 
 async function migrateLegacyConversationRecords(
@@ -516,7 +842,10 @@ async function upsertConversation(
   database: SqliteExecutor,
   conversation: Conversation,
   requireLegacyPayloadOnInsert: boolean,
+  localSave = false,
 ): Promise<void> {
+  for (const message of conversation.messages) assertCapturedTextAttachments(message.attachments)
+  if (!hasValidConversationAnswerVersions(conversation)) throw new ConversationRepositoryDataError()
   const previousRecord = await database.getFirst<{ id: string }>(
     'SELECT id FROM conversation_records WHERE id = ?',
     [conversation.id],
@@ -540,18 +869,20 @@ async function upsertConversation(
     )
   }
 
-  await upsertNormalizedRows(database, conversation)
+  await upsertNormalizedRows(database, conversation, localSave ? { preserveCommittedWritebacks: !!previousRecord } : undefined)
 }
 
 async function upsertNormalizedRows(
   database: SqliteExecutor,
   conversation: Conversation,
+  localSave?: { preserveCommittedWritebacks: boolean },
 ): Promise<void> {
   const existingRows = await database.getAll<{ id: string; ordinal: number; messageJson: string }>(
     'SELECT id, ordinal, messageJson FROM conversation_message_records WHERE conversationId = ?',
     [conversation.id],
   )
   const existingById = new Map(existingRows.map((row) => [row.id, row]))
+  let receiptWriteTime: number | undefined
   const nextIds = new Set(conversation.messages.map((message) => message.id))
   const reordersExistingMessages = conversation.messages.some((message, ordinal) => {
     const existing = existingById.get(message.id)
@@ -574,8 +905,14 @@ async function upsertNormalizedRows(
     }
   }
   for (const [ordinal, message] of conversation.messages.entries()) {
-    const messageJson = JSON.stringify(message)
+    let messageJson = JSON.stringify(message)
     const existing = existingById.get(message.id)
+    if (localSave?.preserveCommittedWritebacks && message.role === 'assistant' && existing
+      && existing.messageJson !== messageJson && existing.messageJson.includes(WORKSPACE_WRITEBACK_TRACE_PREFIX)) {
+      // A snapshot captured before a queued receipt commit can still contain valid user edits.
+      const merged = preserveCommittedWorkspaceWritebackTraces(message, existing.messageJson)
+      if (merged !== message) messageJson = JSON.stringify(merged)
+    }
     if (existing?.ordinal === ordinal && existing.messageJson === messageJson) {
       if (reordersExistingMessages) {
         await database.run(
@@ -591,6 +928,17 @@ async function upsertNormalizedRows(
        ) VALUES (?, ?, ?, ?)`,
       [conversation.id, message.id, ordinal, messageJson],
     )
+    // Snapshot replacement and migration materialize history, not local send acknowledgements.
+    if (localSave && !existing && message.role === 'user' && isComposerSubmissionId(message.id)) {
+      if (receiptWriteTime === undefined) {
+        receiptWriteTime = Date.now()
+        await database.run('DELETE FROM conversation_composer_submission_receipts WHERE expiresAt < ?', [receiptWriteTime])
+      }
+      await database.run(
+        `INSERT OR IGNORE INTO conversation_composer_submission_receipts (submissionId, conversationId, expiresAt) VALUES (?, ?, ?)`,
+        [message.id, conversation.id, receiptWriteTime + CONVERSATION_COMPOSER_DRAFT_TTL_MS],
+      )
+    }
   }
   await database.run(
     'INSERT OR REPLACE INTO conversation_record_state (conversationId, stateJson, messageCount) VALUES (?, ?, ?)',
@@ -598,74 +946,552 @@ async function upsertNormalizedRows(
   )
 }
 
-async function readNormalizedConversation(
-  database: SqliteExecutor,
-  state: ConversationStateRow,
-): Promise<ConversationSnapshot | undefined> {
-  const conversation = await readNormalizedConversationRecord(database, state)
-  return conversation ? parseConversationSnapshot(conversation) : undefined
+function isComposerSubmissionId(id: string): boolean {
+  return id.startsWith(CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX)
+    && id.length > CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX.length && id.length <= 128
 }
 
 async function readNormalizedConversationRecord(
-  database: SqliteExecutor,
-  state: ConversationStateRow,
+  database: SqliteDatabase,
+  conversationId: string,
+  signal?: AbortSignal,
 ): Promise<Conversation | undefined> {
-  const rows = await database.getAll<ConversationMessageRow>(
-    'SELECT conversationId, id, ordinal, messageJson FROM conversation_message_records WHERE conversationId = ? ORDER BY ordinal',
-    [state.conversationId],
+  for (let attempt = 0; attempt < SNAPSHOT_READ_ATTEMPTS; attempt++) {
+    throwIfConversationReadAborted(signal)
+    const snapshot = await database.transaction(async transaction => {
+      throwIfConversationReadAborted(signal)
+      const state = await transaction.getFirst<AddressedConversationRow>(
+        `SELECT record.id AS recordId, state.conversationId, state.stateJson, state.messageCount,
+           CAST(state.snapshotRevision AS TEXT) AS snapshotRevision
+         FROM (SELECT ? AS id) AS target
+         LEFT JOIN conversation_records AS record ON record.id = target.id
+         LEFT JOIN conversation_record_state AS state ON state.conversationId = target.id`,
+        [conversationId],
+      )
+      throwIfConversationReadAborted(signal)
+      if (!state || (state.recordId === null && state.conversationId === null)) return undefined
+      if (state.recordId !== conversationId || state.conversationId !== conversationId) throw new ConversationRepositoryDataError()
+      const firstBatch = await readFirstConversationMessageBatch(transaction, [conversationId])
+      throwIfConversationReadAborted(signal)
+      return { state, firstBatch }
+    })
+    throwIfConversationReadAborted(signal)
+    if (!snapshot) return undefined
+    const { state, firstBatch } = snapshot
+    if (!firstBatch.hasMore) {
+      const conversation = composeNormalizedConversation(state, firstBatch.rows)
+      if (conversation) return conversation
+      throw new ConversationRepositoryDataError()
+    }
+    const batches = await readRemainingConversationMessageBatches(database, undefined, state.snapshotRevision, firstBatch, signal)
+    throwIfConversationReadAborted(signal)
+    if (batches) return decodeConversationInSlices(decodeNormalizedConversation(state, batches), signal)
+  }
+  throw new ConversationRecordChangedError()
+}
+
+async function readConversationPage(
+  database: SqliteDatabase,
+  { limit: pageLimit, cursor: pageCursor, signal }: ConversationSearchPageInput,
+  search: boolean,
+): Promise<ConversationSearchPage> {
+  throwIfConversationReadAborted(signal)
+  const limit = normalizeConversationPageLimit(pageLimit)
+  const searchCursor = search ? decodeConversationSearchCursor(pageCursor) : undefined
+  const cursor = search ? searchCursor : decodeConversationPageCursor(pageCursor)
+  const { pageRows, messageBatches, hasMore, searchRevision } = await readConversationPageSnapshot(
+    database, limit, cursor, search, searchCursor?.revision, signal,
   )
-  return composeNormalizedConversation(state, rows)
+  throwIfConversationReadAborted(signal)
+  const conversations = search
+    ? await decodeConversationInSlices(decodeSearchConversations(pageRows, messageBatches), signal)
+    : decodeConversationBrowsePage(pageRows, messageBatches[0] ?? [])
+  throwIfConversationReadAborted(signal)
+  const last = pageRows.at(-1)
+  const seek = hasMore && last ? encodeConversationPageCursor(last.updatedAt, last.conversationId) : undefined
+  return {
+    conversations,
+    unreadable: pageRows.length - conversations.length,
+    hasMore,
+    ...(seek ? { nextCursor: searchRevision === undefined ? seek : `${SEARCH_CURSOR_PREFIX}${searchRevision}:${seek}` } : {}),
+  }
+}
+
+async function readConversationPageSnapshot(
+  database: SqliteDatabase,
+  limit: number,
+  cursor: ReturnType<typeof decodeConversationPageCursor>,
+  search: boolean,
+  expectedSearchRevision: string | undefined,
+  signal?: AbortSignal,
+) {
+  for (let attempt = 0; attempt < SNAPSHOT_READ_ATTEMPTS; attempt++) {
+    throwIfConversationReadAborted(signal)
+    const { pageRows, ids, firstBatch, hasMore, searchRevision } = await database.transaction(async transaction => {
+      throwIfConversationReadAborted(signal)
+      const select = `SELECT record.id AS conversationId, state.stateJson, state.messageCount, record.updatedAt
+        FROM conversation_records AS record
+        ${search ? 'LEFT JOIN' : 'JOIN'} conversation_record_state AS state ON state.conversationId = record.id`
+      const { rows, searchRevision } = search
+        ? await readConversationSearchMetadata(transaction, select, cursor, limit + 1)
+        : { rows: await readOrderedConversationRows<ConversationPageRow>(transaction, select, 'conversationId', cursor, limit + 1), searchRevision: undefined }
+      throwIfConversationReadAborted(signal)
+      if (expectedSearchRevision !== undefined && expectedSearchRevision !== searchRevision) throw new ConversationSearchChangedError()
+      const pageRows = rows.slice(0, limit)
+      const ids = pageRows.filter(hasConversationPageState).map(row => row.conversationId)
+      const firstBatch = search
+        ? await readFirstConversationMessageBatch(transaction, ids)
+        : { rows: await readConversationMessages(transaction, ids), hasMore: false }
+      throwIfConversationReadAborted(signal)
+      return { pageRows, ids, firstBatch, hasMore: rows.length > limit, searchRevision }
+    })
+    throwIfConversationReadAborted(signal)
+    if (!firstBatch.hasMore) {
+      return { pageRows, messageBatches: [firstBatch.rows], hasMore, searchRevision }
+    }
+    const messageBatches = await readRemainingConversationMessageBatches(database, ids, searchRevision, firstBatch, signal)
+    throwIfConversationReadAborted(signal)
+    if (messageBatches) return { pageRows, messageBatches, hasMore, searchRevision }
+    // Only a first page can safely choose a different snapshot on retry.
+    if (expectedSearchRevision !== undefined) throw new ConversationSearchChangedError()
+  }
+  throw new ConversationSearchChangedError()
+}
+
+async function readConversationSearchMetadata(
+  transaction: SqliteExecutor,
+  select: string,
+  cursor: ReturnType<typeof decodeConversationPageCursor>,
+  limit: number,
+) {
+  // An empty seek still needs a revision; otherwise a deletion or reorder could look like EOF.
+  const rows = await readOrderedConversationRows<ConversationSearchMetadataRow>(transaction, select, 'conversationId', cursor, limit,
+    ordered => `SELECT page.*, (${SELECT_SEARCH_REVISION}) AS searchRevision
+      FROM (SELECT 1) AS guard LEFT JOIN (${ordered}) AS page ON true
+      ORDER BY page.updatedAt DESC, page.conversationId ASC`,
+  )
+  const searchRevision = rows[0]?.searchRevision
+  if (!isSearchRevision(searchRevision)) throw new ConversationRepositoryDataError()
+  return { rows: rows.filter(row => row.conversationId !== null), searchRevision }
+}
+
+function readConversationHistoryPage(
+  database: SqliteDatabase,
+  limit: number,
+  cursor: ReturnType<typeof decodeConversationPageCursor>,
+): Promise<readonly ConversationHistoryProjection[]> {
+  const assistantDiagnostic = (field: 'content' | 'responseText') => {
+    const text = `coalesce(${field}, '')`
+    const leading = `ltrim(${text}, ${SQL_TRIM_WHITESPACE})`
+    const unfenced = `ltrim(substr(${leading}, 4), ${SQL_TRIM_WHITESPACE})`
+    const fence = 'char(96,96,96)'
+    // The full assistant text stays in SQLite: a marker can occur outside either excerpt.
+    // Suppress structured diagnostic candidates rather than transferring the raw JSON for inspection.
+    return `(instr(${text}, char(0)) > 0 OR instr(${text}, '"contextPrompt"') > 0
+      OR instr(${text}, '"missingEvidence"') > 0 OR instr(${text}, '"fallbackReasons"') > 0
+      OR instr(lower(${text}), 'mcp stdio is disabled') > 0
+      OR substr(${leading}, 1, 1) = '{'
+      OR (substr(${leading}, 1, 3) = ${fence}
+          AND (substr(${unfenced}, 1, 1) = '{' OR lower(substr(${unfenced}, 1, 4)) = 'json')))`
+  }
+  const extract = (field: string) => `CASE WHEN json_valid(tail.messageJson) THEN
+    CASE WHEN json_type(tail.messageJson, '$.${field}') = 'text' THEN json_extract(tail.messageJson, '$.${field}') END END`
+  // Check the full assistant text before slicing. Normalize whitespace only
+  // when an opening bracket and a possible spaced private tag are present.
+  const privateTagPrefixes = ['think', 'thought', 'reasoning', '|channel|>', 'tool_call', 'islemind_mcp_call', 'islemind_tool_call']
+  const hasPrivateTag = (text: string) => privateTagPrefixes.map(prefix => `instr(${text}, '<${prefix}') > 0`).join(' OR ')
+  const possibleSpacedTag = privateTagPrefixes.map(prefix => `instr(lowerText, '${prefix}') > 0`).join(' OR ')
+  const normalizedTagText = SQL_WHITESPACE_CODES.reduce((text, code) => `replace(${text}, char(${code}), '')`, 'lowerText')
+  const assistantTag = `CASE
+    WHEN instr(lowerText, '<') = 0 THEN 0
+    WHEN ${hasPrivateTag('lowerText')} THEN 1
+    WHEN lowerText GLOB ('*<[' || ${SQL_TRIM_WHITESPACE} || ']*') AND (${possibleSpacedTag})
+      THEN ${hasPrivateTag(normalizedTagText)}
+    ELSE 0 END`
+  return readOrderedConversationRows<ConversationHistoryProjection>(database,
+    `SELECT record.id, record.title, record.updatedAt, state.messageCount
+     FROM conversation_records AS record
+     JOIN conversation_record_state AS state ON state.conversationId = record.id`,
+    'id', cursor, limit + 1, ordered => `WITH history_page AS MATERIALIZED (${ordered}),
+    last_message AS MATERIALIZED (
+      SELECT page.id, page.title, page.updatedAt, ${extract('role')} AS role, ${extract('status')} AS status,
+        ${extract('content')} AS content, ${extract('responseText')} AS responseText
+      FROM history_page AS page
+      LEFT JOIN conversation_message_records AS tail ON tail.conversationId = page.id AND tail.ordinal = page.messageCount - 1
+    ), selected_message AS (
+      SELECT id, title, updatedAt, status, role,
+        CASE WHEN role = 'user' OR (role = 'assistant' AND NOT (
+          ${assistantDiagnostic('content')} OR ${assistantDiagnostic('responseText')}
+        )) THEN coalesce(responseText, content) END AS text
+      FROM last_message
+    ), visible_message AS (
+      SELECT id, title, updatedAt, status,
+        CASE WHEN role = 'user' OR NOT (${assistantTag}) THEN text END AS text
+      FROM (SELECT *, lower(text) AS lowerText FROM selected_message)
+    )
+    SELECT id, title, updatedAt, status, CASE WHEN length(text) > ${HISTORY_PREVIEW_HEAD_SCAN + HISTORY_PREVIEW_TAIL_SCAN}
+      THEN substr(text, 1, ${HISTORY_PREVIEW_HEAD_SCAN}) || '${HISTORY_PREVIEW_SEPARATOR}' || substr(text, -${HISTORY_PREVIEW_TAIL_SCAN})
+      ELSE substr(text, 1, ${HISTORY_PREVIEW_HEAD_SCAN + HISTORY_PREVIEW_TAIL_SCAN}) END AS excerpt
+    FROM visible_message ORDER BY updatedAt DESC, id ASC`,
+  )
+}
+
+function readOrderedConversationRows<Row extends object>(
+  database: SqliteExecutor,
+  select: string,
+  idColumn: 'id' | 'conversationId',
+  cursor: ReturnType<typeof decodeConversationPageCursor>,
+  limit: number,
+  wrap: (ordered: string) => string = ordered => ordered,
+): Promise<readonly Row[]> {
+  const orderedLimit = 'ORDER BY record.updatedAt DESC, record.id ASC LIMIT ?'
+  if (!cursor) return database.getAll<Row>(wrap(`${select} ${orderedLimit}`), [limit])
+  // Seek by both indexed columns within a timestamp. Bound each disjoint
+  // range (including lookahead) before merging in the original cursor order.
+  return database.getAll<Row>(
+    wrap(`WITH same_time AS (${select} WHERE record.updatedAt = ? AND record.id > ? ${orderedLimit}),
+          older AS (${select} WHERE record.updatedAt < ? ${orderedLimit})
+     SELECT * FROM same_time UNION ALL SELECT * FROM older
+     ORDER BY updatedAt DESC, ${idColumn} ASC LIMIT ?`),
+    [cursor.updatedAt, cursor.id, limit, cursor.updatedAt, limit, limit],
+  )
+}
+
+async function readRemainingConversationMessageBatches(
+  database: SqliteDatabase,
+  pageIds: readonly string[] | undefined,
+  revision: string | null | undefined,
+  firstBatch: ConversationMessageBatch,
+  signal?: AbortSignal,
+): Promise<ReadonlyArray<readonly ConversationMessageRow[]> | undefined> {
+  if (typeof revision !== 'string') throw new ConversationRepositoryDataError()
+  const batches = [firstBatch.rows]
+  let batch = firstBatch
+  while (batch.hasMore) {
+    // Even a driver that resolves in a microtask must let input and file work run.
+    await yieldConversationRead()
+    throwIfConversationReadAborted(signal)
+    const next = await readNextConversationMessageBatch(database, pageIds, revision, batch.rows[batch.rows.length - 1])
+    throwIfConversationReadAborted(signal)
+    if (!next) return undefined
+    batches.push(next.rows)
+    batch = next
+  }
+  return batches
+}
+
+function readConversationMessages(
+  transaction: SqliteExecutor,
+  ids: readonly string[],
+): Promise<readonly ConversationMessageRow[]> {
+  if (!ids.length) return Promise.resolve([])
+  return transaction.getAll<ConversationMessageRow>(
+    `${SELECT_CONVERSATION_MESSAGES} WHERE conversationId IN (${ids.map(() => '?').join(',')})
+     ORDER BY conversationId, ordinal`, ids,
+  )
+}
+
+async function readFirstConversationMessageBatch(transaction: SqliteExecutor, ids: readonly string[]): Promise<ConversationMessageBatch> {
+  if (!ids.length) return { rows: [], hasMore: false }
+  const filter = `conversationId IN (${ids.map(() => '?').join(',')})`
+  const rows = await transaction.getAll<ConversationMessageBatchRow>(
+    conversationMessageBatchSql(columns => `SELECT ${columns} FROM conversation_message_records WHERE ${filter}`),
+    [...ids, ...ids],
+  )
+  return toConversationMessageBatch(rows)
+}
+
+async function readNextConversationMessageBatch(
+  database: SqliteDatabase,
+  pageIds: readonly string[] | undefined,
+  revision: string,
+  after: ConversationMessageRow,
+): Promise<ConversationMessageBatch | undefined> {
+  // Search depends on page order; opening one ID only depends on its own record.
+  const revisionSource = pageIds ? SELECT_SEARCH_REVISION : SELECT_RECORD_REVISION
+  const select = (columns: string) => `SELECT ${columns} FROM conversation_message_records
+     WHERE (SELECT matches FROM search_guard) AND conversationId = ? AND ordinal > (
+       SELECT ordinal FROM conversation_message_records WHERE conversationId = ? AND id = ?
+     )
+     ${pageIds ? `UNION ALL
+     SELECT ${columns} FROM conversation_message_records
+     WHERE (SELECT matches FROM search_guard) AND conversationId IN (${pageIds.map(() => '?').join(',')}) AND conversationId > ?` : ''}`
+  const scope = [after.conversationId, after.conversationId, after.id, ...(pageIds ? [...pageIds, after.conversationId] : [])]
+  const rows = await database.getAll<ConversationMessageBatchRow | { conversationId: null }>(
+    conversationMessageBatchSql(select, revisionSource),
+    [...(pageIds ? [] : [after.conversationId]), revision, ...scope, ...scope],
+  )
+  // The guard returns either the window (possibly empty) or just its mismatch marker.
+  if (rows[0]?.conversationId === null) return undefined
+  return toConversationMessageBatch(rows as readonly ConversationMessageBatchRow[])
+}
+
+function conversationMessageBatchSql(select: (columns: string) => string, revisionSource?: string): string {
+  // SQLite can obtain octet_length of a direct column from the record header.
+  // Stream sizes until the first excluded row, and reuse that boundary for the
+  // payload limit and continuation flag. Always admit the first row, even if oversized.
+  const guard = revisionSource ? `search_guard AS MATERIALIZED (SELECT ((${revisionSource}) IS ?) AS matches),` : ''
+  const mismatch = revisionSource ? 'UNION ALL SELECT NULL, NULL, NULL, NULL, 0 WHERE NOT (SELECT matches FROM search_guard)' : ''
+  return `WITH ${guard} candidates AS NOT MATERIALIZED (
+      ${select('conversationId, ordinal, octet_length(messageJson) AS bytes')}
+      ORDER BY conversationId, ordinal LIMIT ${MESSAGE_READ_BATCH_SIZE + 1}
+    ), sized AS NOT MATERIALIZED (
+      SELECT row_number() OVER message_order AS position, bytes, sum(bytes) OVER message_order AS runningBytes
+      FROM candidates WINDOW message_order AS (ORDER BY conversationId, ordinal ROWS UNBOUNDED PRECEDING)
+    ), boundary AS MATERIALIZED (
+      SELECT position - 1 AS admitted FROM sized
+      WHERE (position = 2 AND runningBytes > ${MESSAGE_READ_BATCH_BYTES})
+         OR (position > 2 AND runningBytes - bytes <= ${MESSAGE_READ_BATCH_BYTES}
+             AND (runningBytes > ${MESSAGE_READ_BATCH_BYTES} OR position > ${MESSAGE_READ_BATCH_SIZE}))
+      LIMIT 1
+    )
+    ${select(`${CONVERSATION_MESSAGE_COLUMNS}, EXISTS(SELECT 1 FROM boundary) AS batchHasMore`)}
+    ${mismatch}
+    ORDER BY conversationId, ordinal LIMIT coalesce((SELECT admitted FROM boundary), ${MESSAGE_READ_BATCH_SIZE})`
+}
+
+function toConversationMessageBatch(rows: readonly ConversationMessageBatchRow[]): ConversationMessageBatch {
+  return { rows, hasMore: rows[0]?.batchHasMore === 1 }
+}
+
+function hasConversationPageState(row: ConversationPageRow): row is ConversationPageRow & ConversationStateRow {
+  return row.stateJson !== null && row.messageCount !== null
+}
+
+function decodeConversationBrowsePage(pageRows: readonly ConversationPageRow[], messageRows: readonly ConversationMessageRow[]): Conversation[] {
+  const messagesById = groupMessageRows(messageRows)
+  const conversations: Conversation[] = []
+  for (const row of pageRows) {
+    if (!hasConversationPageState(row)) continue
+    try {
+      const conversation = composeNormalizedConversation(row, messagesById.get(row.conversationId) ?? [])
+      if (conversation) conversations.push(conversation)
+    } catch {
+      // Corrupt local rows must not hide other conversations in this page.
+    }
+  }
+  return conversations
+}
+
+async function decodeConversationInSlices<Result>(
+  decode: Generator<void, Result>,
+  signal?: AbortSignal,
+): Promise<Result> {
+  for (;;) {
+    throwIfConversationReadAborted(signal)
+    const deadline = performance.now() + DECODE_SLICE_MS
+    for (let step = 1; step <= DECODE_SLICE_STEPS; step++) {
+      const next = decode.next()
+      if (next.done) return next.value
+      if (step % DECODE_CLOCK_INTERVAL === 0 && performance.now() >= deadline) break
+    }
+    await yieldConversationRead()
+  }
+}
+
+function yieldConversationRead(): Promise<void> {
+  const scheduler = (globalThis as typeof globalThis & {
+    scheduler?: { postTask?: (work: () => void) => Promise<void> }
+  }).scheduler
+  // Yield to input without paying the browser's nested timer clamp when supported.
+  if (typeof scheduler?.postTask === 'function') return scheduler.postTask(() => {})
+  return new Promise<void>(resolve => setTimeout(resolve, 0))
+}
+
+function* decodeNormalizedConversation(
+  state: ConversationStateRow,
+  batches: ReadonlyArray<readonly ConversationMessageRow[]>,
+): Generator<void, Conversation> {
+  const base = parseConversationBase(state, batches.reduce((count, batch) => count + batch.length, 0))
+  if (!base) throw new ConversationRepositoryDataError()
+  const messages: Conversation['messages'] = []
+  for (const batch of batches) {
+    for (const row of batch) {
+      messages.push(decodeConversationMessage(state.conversationId, row, messages.length))
+      yield
+    }
+  }
+  return composeConversation(base, messages)
+}
+
+function* decodeSearchConversations(
+  pageRows: readonly ConversationPageRow[],
+  batches: ReadonlyArray<readonly ConversationMessageRow[]>,
+): Generator<void, Conversation[]> {
+  const states = new Map(pageRows.map(row => [row.conversationId, row]))
+  const decoded = new Map<string, Conversation>()
+  let currentId: string | undefined
+  let current: { base: Conversation; count: number; messages: Conversation['messages'] } | undefined
+
+  function finishRecord(base: Conversation, messages: Conversation['messages']) {
+    try {
+      decoded.set(base.id, composeConversation(base, messages))
+    } catch {
+      // Invalid answer versions cannot hide the other records on the page.
+    }
+  }
+
+  function finishCurrent() {
+    if (current && current.messages.length === current.count) finishRecord(current.base, current.messages)
+  }
+
+  // Message batches are already in (conversationId, ordinal) order. Decode
+  // in that order without building a second full set of raw message arrays.
+  for (const batch of batches) {
+    for (const row of batch) {
+      if (row.conversationId !== currentId) {
+        finishCurrent()
+        currentId = row.conversationId
+        const state = states.get(currentId)
+        states.delete(currentId)
+        const count = state?.messageCount
+        const base = state && count && parseSearchConversationBase(state)
+        current = base && count ? { base, count, messages: [] } : undefined
+      }
+      yield
+      if (!current) continue
+      if (current.messages.length === current.count) {
+        current = undefined
+        continue
+      }
+      try {
+        const message = decodeConversationMessage(current.base.id, row, current.messages.length)
+        if ((message.responseText != null && typeof message.responseText !== 'string')
+          || (message.content != null && typeof message.content !== 'string')) throw new ConversationRepositoryDataError()
+        // Older supported rows may use `text`, or carry only `responseText`.
+        const { text } = message as typeof message & { text?: unknown }
+        current.messages.push(typeof message.content === 'string' ? message
+          : { ...message, content: typeof text === 'string' ? text : message.responseText ?? '' })
+      } catch {
+        current = undefined
+      }
+    }
+  }
+  finishCurrent()
+  for (const state of states.values()) {
+    yield
+    if (state.messageCount !== 0) continue
+    const base = parseSearchConversationBase(state)
+    if (base) finishRecord(base, [])
+  }
+  // Page order is based on update time, not the message index's ID order.
+  return pageRows.flatMap(row => {
+    const conversation = decoded.get(row.conversationId)
+    return conversation ? [conversation] : []
+  })
+}
+
+function parseSearchConversationBase(row: ConversationPageRow): Conversation | undefined {
+  if (!hasConversationPageState(row)) return undefined
+  const base = parseConversationBase(row, row.messageCount)
+  return base && isFullConversationRecord(base)
+    && (base.systemPrompt == null || typeof base.systemPrompt === 'string') ? base : undefined
 }
 
 function composeNormalizedConversation(
   state: ConversationStateRow,
   rows: readonly ConversationMessageRow[],
 ): Conversation | undefined {
-  if (!Number.isSafeInteger(state.messageCount) || state.messageCount < 0 || rows.length !== state.messageCount) {
-    return undefined
-  }
-  let parsedState: unknown
-  try {
-    parsedState = JSON.parse(state.stateJson)
-  } catch {
-    return undefined
-  }
-  if (!isConversationMetadata(parsedState)) return undefined
-  const base = parsedState as Conversation
-  if (base.id !== state.conversationId) return undefined
-  const messages = rows.map((row, index) => {
-    if (row.conversationId !== state.conversationId || row.ordinal !== index) {
-      throw new ConversationRepositoryDataError()
-    }
-    let parsedMessage: unknown
-    try {
-      parsedMessage = JSON.parse(row.messageJson)
-    } catch {
-      throw new ConversationRepositoryDataError()
-    }
-    if (!isPersistedMessage(parsedMessage) || parsedMessage.id !== row.id) {
-      throw new ConversationRepositoryDataError()
-    }
-    return parsedMessage
-  })
-  return { ...base, providerId: base.providerId ?? null, model: base.model ?? null, messages }
+  const base = parseConversationBase(state, rows.length)
+  return base && composeConversation(base, rows.map((row, index) => decodeConversationMessage(state.conversationId, row, index)))
+}
+
+function parseConversationBase(state: ConversationStateRow, rowCount: number): Conversation | undefined {
+  if (!Number.isSafeInteger(state.messageCount) || state.messageCount < 0 || rowCount !== state.messageCount) return undefined
+  return parseConversationMetadata(state.stateJson, state.conversationId)
+}
+
+function decodeConversationMessage(conversationId: string, row: ConversationMessageRow, index: number): Conversation['messages'][number] {
+  if (row.conversationId !== conversationId || row.ordinal !== index) throw new ConversationRepositoryDataError()
+  let message: unknown
+  try { message = JSON.parse(row.messageJson) } catch { throw new ConversationRepositoryDataError() }
+  if (!isPersistedMessage(message) || message.id !== row.id) throw new ConversationRepositoryDataError()
+  return message
+}
+
+function composeConversation(base: Conversation, messages: Conversation['messages']): Conversation {
+  const conversation = { ...base, providerId: base.providerId ?? null, model: base.model ?? null, messages }
+  if (!hasValidConversationAnswerVersions(conversation)) throw new ConversationRepositoryDataError()
+  return conversation
+}
+
+function parseConversationMetadata(json: string, id: string): Conversation | undefined {
+  let value: unknown
+  try { value = JSON.parse(json) } catch { return undefined }
+  if (!isConversationMetadata(value) || value.id !== id) return undefined
+  return value as Conversation
 }
 
 function groupMessageRows(
   rows: readonly ConversationMessageRow[],
 ): Map<string, ConversationMessageRow[]> {
   const grouped = new Map<string, ConversationMessageRow[]>()
-  for (const row of rows) {
-    const current = grouped.get(row.conversationId)
-    if (current) current.push(row)
-    else grouped.set(row.conversationId, [row])
-  }
+  for (const row of rows) appendMessageRow(grouped, row)
   return grouped
+}
+
+function appendMessageRow(grouped: Map<string, ConversationMessageRow[]>, row: ConversationMessageRow): void {
+  const current = grouped.get(row.conversationId)
+  if (current) current.push(row)
+  else grouped.set(row.conversationId, [row])
 }
 
 function normalizeConversationPageLimit(value: number | undefined): number {
   if (!Number.isFinite(value) || value === undefined) return DEFAULT_CONVERSATION_PAGE_SIZE
   return Math.min(MAX_CONVERSATION_PAGE_SIZE, Math.max(1, Math.floor(value)))
+}
+
+function throwIfConversationReadAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw Object.assign(new Error('Conversation read was aborted.'), { name: 'AbortError' })
+}
+
+function confirmsSameWorkspaceWriteback(current: ProcessTrace, recovered: ProcessTrace): boolean {
+  const existing = readCommittedWorkspaceWriteback(current)
+  const expected = readCommittedWorkspaceWriteback(recovered)
+  return !!existing && !!expected && existing.outcome === expected.outcome
+    && existing.metadata.assistantRunId === expected.metadata.assistantRunId
+    && existing.metadata.workspaceId === expected.metadata.workspaceId
+    && existing.metadata.repositoryAuthorityRevision === expected.metadata.repositoryAuthorityRevision
+    && existing.metadata.authorityRevision === expected.metadata.authorityRevision
+}
+
+function readCommittedWorkspaceWriteback(trace: ProcessTrace | undefined) {
+  const metadata = trace?.metadata
+  if (trace?.type !== 'system' || typeof trace.title !== 'string'
+    || typeof trace.completedAt !== 'number' || !Number.isFinite(trace.completedAt)
+    || !metadata || (metadata.origin !== 'returned' && metadata.origin !== 'recovered')
+    || typeof metadata.assistantRunId !== 'string' || !metadata.assistantRunId
+    || trace.id !== `${WORKSPACE_WRITEBACK_TRACE_PREFIX}${metadata.assistantRunId}`
+    || typeof metadata.workspaceId !== 'string' || !metadata.workspaceId
+    || typeof metadata.repositoryAuthorityRevision !== 'number' || !Number.isSafeInteger(metadata.repositoryAuthorityRevision)
+    || metadata.repositoryAuthorityRevision < 0
+    || typeof metadata.authorityRevision !== 'number' || !Number.isSafeInteger(metadata.authorityRevision)) return undefined
+  if (trace.status === 'done' && (metadata.status === 'applied' || metadata.status === 'replayed')
+    && metadata.authorityRevision > metadata.repositoryAuthorityRevision) return { metadata, outcome: 'applied' }
+  if (trace.status === 'skipped' && metadata.status === 'no_changes'
+    && metadata.authorityRevision === metadata.repositoryAuthorityRevision) return { metadata, outcome: 'no_changes' }
+  return undefined
+}
+
+function preserveCommittedWorkspaceWritebackTraces(
+  message: Conversation['messages'][number], previousJson: string,
+): Conversation['messages'][number] {
+  let previous: Conversation['messages'][number]
+  try { previous = JSON.parse(previousJson) } catch { return message }
+  if (previous?.role !== 'assistant' || previous.id !== message.id || !Array.isArray(previous.retrievalTrace)) return message
+  const committedById = new Map(previous.retrievalTrace.filter(readCommittedWorkspaceWriteback).map(trace => [trace.id, trace]))
+  if (!committedById.size) return message
+  const current = Array.isArray(message.retrievalTrace) ? message.retrievalTrace : []
+  let changed = false
+  const merged = current.map(trace => {
+    const committed = committedById.get(trace?.id)
+    if (!committed) return trace
+    committedById.delete(trace.id)
+    if (readCommittedWorkspaceWriteback(trace)) return trace
+    changed = true
+    return committed
+  })
+  return changed || committedById.size ? { ...message, retrievalTrace: [...merged, ...committedById.values()] } : message
 }
 
 function encodeConversationPageCursor(updatedAt: number | undefined, id: string): string {
@@ -688,8 +1514,44 @@ function decodeConversationPageCursor(value: string | undefined): { updatedAt: n
   return { updatedAt, id }
 }
 
+function isSearchRevision(value: unknown): value is string {
+  // Keep SQLite's full signed-integer range exact across JS and the platform bridge.
+  return typeof value === 'string' && /^(?:0|[1-9][0-9]{0,18})$/.test(value)
+    && (value.length < MAX_SQLITE_REVISION.length || value <= MAX_SQLITE_REVISION)
+}
+
+function decodeConversationSearchCursor(value: string | undefined) {
+  if (value === undefined) return undefined
+  if (!value.startsWith(SEARCH_CURSOR_PREFIX)) throw new ConversationRepositoryDataError()
+  const separator = value.indexOf(':', SEARCH_CURSOR_PREFIX.length)
+  if (separator < 0) throw new ConversationRepositoryDataError()
+  const revision = value.slice(SEARCH_CURSOR_PREFIX.length, separator)
+  if (!isSearchRevision(revision)) throw new ConversationRepositoryDataError()
+  const seek = value.slice(separator + 1)
+  const cursor = decodeConversationPageCursor(seek)
+  try {
+    if (cursor && encodeConversationPageCursor(cursor.updatedAt, cursor.id) === seek) return { ...cursor, revision }
+  } catch { /* A malformed URI component is an invalid search cursor. */ }
+  throw new ConversationRepositoryDataError()
+}
+
+function formatHistoryPreview(excerpt: string | null): string {
+  const compact = (excerpt ?? '').replace(/\s+/g, ' ').trim()
+  if (compact.length <= HISTORY_PREVIEW_LIMIT) return compact
+  const visibleLength = HISTORY_PREVIEW_LIMIT - HISTORY_PREVIEW_SEPARATOR.length
+  const headLength = Math.floor(visibleLength * 0.62)
+  const head = compact.slice(0, headLength).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
+  const tail = compact.slice(-(visibleLength - headLength)).replace(/^[\uDC00-\uDFFF]/, '').trimStart()
+  return `${head}${HISTORY_PREVIEW_SEPARATOR}${tail}`
+}
+
+function isMessageStatus(value: unknown): value is MessageStatus {
+  return value === 'sending' || value === 'streaming' || value === 'done' || value === 'error' || value === 'cancelled'
+}
+
 function isPersistedMessage(value: unknown): value is Conversation['messages'][number] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  try { assertCapturedTextAttachments((value as { attachments?: unknown }).attachments) } catch { return false }
   const message = value as Partial<Conversation['messages'][number]> & {
     text?: unknown
     responseText?: unknown
@@ -705,8 +1567,7 @@ function isPersistedMessage(value: unknown): value is Conversation['messages'][n
     )
     && (message.timestamp === undefined || Number.isFinite(message.timestamp))
     && (
-      message.status === undefined
-      || ['sending', 'streaming', 'done', 'error', 'cancelled'].includes(message.status)
+      message.status === undefined || isMessageStatus(message.status)
     )
 }
 

@@ -2,6 +2,7 @@ import type { ChatActiveComposerDockProps } from './ChatActiveComposerDock'
 import type { ChatActiveWorkspaceViewProps } from './chatActiveWorkspaceLayerPropTypes'
 
 export function buildChatActiveComposerDockProps({
+  chromeCollapsed,
   collapseQuickTools,
   composerCommands,
   composerOutputMode,
@@ -55,6 +56,7 @@ export function buildChatActiveComposerDockProps({
   scrollToLatestMessage,
 }: ChatActiveWorkspaceViewProps): ChatActiveComposerDockProps {
   return {
+    chromeCollapsed,
     insets,
     isStreaming,
     pendingNotice,

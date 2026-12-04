@@ -2,12 +2,13 @@ import {
   buildAndroidStatusNotificationMutationKey,
   type AndroidStatusNotificationClearOptions,
   type AndroidStatusNotificationPayload,
+  type AndroidStatusNotificationResult,
   type AndroidStatusNotificationUpdateOptions,
 } from '@/platform/native/androidStatusNotification'
 
 interface SystemStatusNotificationPort {
-  update: (payload: AndroidStatusNotificationPayload, options?: AndroidStatusNotificationUpdateOptions) => Promise<unknown>
-  clear: (options?: AndroidStatusNotificationClearOptions) => Promise<unknown>
+  update: (payload: AndroidStatusNotificationPayload, options?: AndroidStatusNotificationUpdateOptions) => Promise<AndroidStatusNotificationResult>
+  clear: (options?: AndroidStatusNotificationClearOptions) => Promise<AndroidStatusNotificationResult>
 }
 
 export interface SystemStatusNotificationDispatcher {
@@ -19,20 +20,23 @@ export interface SystemStatusNotificationDispatcher {
 export function createSystemStatusNotificationDispatcher(
   port: SystemStatusNotificationPort,
 ): SystemStatusNotificationDispatcher {
-  let lastMutationKey: string | null = null
+  let lastMutation: { key: string } | null = null
   let mutationTail: Promise<void> = Promise.resolve()
 
-  const dispatch = (mutationKey: string, operation: () => Promise<unknown>): Promise<boolean> => {
-    if (mutationKey === lastMutationKey) return Promise.resolve(false)
-    lastMutationKey = mutationKey
+  const dispatch = (mutationKey: string, operation: () => Promise<AndroidStatusNotificationResult>): Promise<boolean> => {
+    if (mutationKey === lastMutation?.key) return Promise.resolve(false)
+    const mutation = { key: mutationKey }
+    lastMutation = mutation
 
     const execute = async () => {
-      await operation()
-      return true
+      const result = await operation()
+      const applied = result.shown || result.reason === 'cleared'
+      if (!applied && lastMutation === mutation) lastMutation = null
+      return applied
     }
     const result = mutationTail.then(execute, execute)
     const guardedResult = result.catch((error: unknown) => {
-      if (lastMutationKey === mutationKey) lastMutationKey = null
+      if (lastMutation === mutation) lastMutation = null
       throw error
     })
     mutationTail = guardedResult.then(() => undefined, () => undefined)

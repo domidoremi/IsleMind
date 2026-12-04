@@ -1,9 +1,11 @@
+import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { SettingsEditBoundary, useSettingsDraft, useSettingsLeave, useSettingsLifetime } from '@/components/settings/SettingsEditBoundary'
 import { SettingsHelpButton } from '@/components/settings/SettingsHelp'
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AppState, findNodeHandle, InteractionManager, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View, useWindowDimensions, type KeyboardEvent, type LayoutChangeEvent } from 'react-native'
+import { AppState, findNodeHandle, InteractionManager, Keyboard, KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type KeyboardEvent, type LayoutChangeEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
+import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { Modal } from '@/components/ui/AppModal'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
@@ -11,27 +13,27 @@ import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 
 import { MotiView } from 'moti'
 import { router, useNavigation } from 'expo-router'
 import type { ProviderDetailTab } from '@/presentation/features/settings/usageNavigation'
-import type { UsageRecord } from '@/modules/diagnostics'
-import { usageResultLabel } from '@/presentation/features/settings/usageExecutionPresentation'
 import { useTranslation } from 'react-i18next'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { GlassSurface } from '@/components/ui/isle/GlassSurface'
-import { IsleMotionFrame } from '@/components/ui/isle/ThemeMotion'
 import { HighFrameSpinner } from '@/components/ui/HighFrameSpinner'
 import { ApiKeyPanel } from '@/components/settings/ApiKeyPanel'
 import { ProviderTokenField } from './ProviderTokenField'
 import { ProviderImportReviewCard } from './ProviderImportReviewCard'
+import { useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { ProviderConnectionRow } from './ProviderConnectionRow'
+import { ProviderModelBrowseScope } from './ProviderModelBrowseScope'
+import { providerSettingsEndpointOrigin } from '@/modules/providers'
+import { ModelEnvironmentNavigation } from '@/presentation/features/settings/ModelEnvironmentNavigation'
 import { ProviderConfigurationHeader } from './ProviderConfigurationHeader'
 import { SettingsSummaryStrip, type SettingsSummaryItem } from '@/components/settings/SettingsSummaryStrip'
 import { useMainPagerGestureLock } from '@/components/main/MainPagerGestureLock'
 import { ISLE_MIN_TOUCH_TARGET, IsleField, IsleIconButton, IsleProgress } from '@/components/ui/isle'
 import { IsleButton } from '@/components/ui/isle'
-import { IsleOverlayPressable, IslePressable } from '@/components/ui/isle'
+import { IslePressable } from '@/components/ui/isle'
 import type { IsleBackgroundState } from '@/components/ui/isle'
 import { useIsleDialog } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
-import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { resolveActivationJobProgress, useActivationJobStore, type ActivationJobItemState, type ActivationJobState } from '@/store/activationJobStore'
 import * as Clipboard from 'expo-clipboard'
@@ -57,6 +59,7 @@ import { motionTokens } from '@/theme/animation'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useProviderActivationJob } from '@/components/providers/useProviderActivationJob'
 import { useProviderImportSession } from '@/components/providers/useProviderImportSession'
+import { useProviderConversationRecency } from './useProviderConversationRecency'
 import { PROVIDER_CARD_DETAIL_MAX_WIDTH } from '@/components/providers/ProviderCardGrid'
 import {
   CanonicalProviderSettingsExperience,
@@ -64,7 +67,7 @@ import {
 import { PageFeedbackBoundary, PageFeedbackIndicator, PageFeedbackRegion } from '@/components/ui/PageFeedback'
 import type { RuntimeDiagnosticsProviderDetail, RuntimeDiagnosticsSummary } from '@/bootstrap/runtimeDiagnostics'
 import { clearAndroidStatusNotification, updateAndroidStatusNotification } from '@/bootstrap/androidStatusNotification'
-import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
+import { resolveProviderConnectionLabel, resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 import { invalidateProviderUsage } from '@/bootstrap/providerUsageRuntime'
 import { providerConnectionReferenceRuntime } from '@/bootstrap/providerConnectionReferences'
 import { providerConnectionDeletionImpact } from '@/presentation/features/settings/providerConnectionReferencePresentation'
@@ -151,7 +154,7 @@ interface ProviderSettingsContentProps {
 }
 
 export function ProviderSettingsContent(props: ProviderSettingsContentProps) {
-  return <PageFeedbackBoundary><SettingsEditBoundary><ProviderSettingsBody {...props} /></SettingsEditBoundary></PageFeedbackBoundary>
+  return <PageFeedbackBoundary><SettingsEditBoundary><ProviderModelBrowseScope><ProviderSettingsBody {...props} /></ProviderModelBrowseScope></SettingsEditBoundary></PageFeedbackBoundary>
 }
 
 function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpenAddConsumed, autoOpenProviderId, autoOpenProviderTab, onAutoOpenProviderConsumed, onClose, onProviderConnected, onBackgroundStateChange }: ProviderSettingsContentProps) {
@@ -172,23 +175,8 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
   const clearInvalidProviders = useSettingsStore((state) => state.clearInvalidProviders)
   const compactProviderStorage = useSettingsStore((state) => state.compactProviderStorage)
   const settings = useSettingsStore((state) => state.settings)
-  const storedConversations = useChatStore((state) => state.conversations)
-  const draftConversationIds = useChatStore((state) => state.draftConversationIds)
-  const conversations = useMemo(
-    () => storedConversations.filter((conversation) => !draftConversationIds.has(conversation.id)),
-    [draftConversationIds, storedConversations]
-  )
   const [expandedProviderId, setExpandedProviderId] = useState<string | null>(null)
   const [providerView, setProviderView] = useState<ProviderDetailTab>('connection')
-  const [recentUsage, setRecentUsage] = useState<Map<string, UsageRecord>>(() => new Map())
-  const providerIdsSignature = JSON.stringify(providers.map(provider => provider.id))
-  useEffect(() => {
-    if (!providers.length) { setRecentUsage(new Map()); return }
-    let current = true
-    void import('@/bootstrap/usageStatisticsRuntime').then(runtime => runtime.loadRecentProviderUsage(providers.map(provider => provider.id)))
-      .then(records => { if (current) setRecentUsage(new Map(records.map(record => [record.providerId, record]))) }, () => undefined)
-    return () => { current = false }
-  }, [providerIdsSignature])
   const openedProviderIntentRef = useRef<string | undefined>(undefined)
   const [deletingSupplierId, setDeletingSupplierId] = useState<string | null>(null)
   const selectedProvider = expandedProviderId ? providers.find((provider) => provider.id === expandedProviderId) : undefined
@@ -332,14 +320,8 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
     }
   }, [providers, settings, isActivationRunning, importProgress, runtimeDiagnosticsEnabled, selectedProvider?.id])
 
-  const usageByProvider = useMemo(() => {
-    const usage = new Map<string, number>()
-    for (const conversation of conversations) {
-      if (!conversation.providerId || conversation.providerId === 'local-setup') continue
-      usage.set(conversation.providerId, Math.max(usage.get(conversation.providerId) ?? 0, conversation.updatedAt))
-    }
-    return usage
-  }, [conversations])
+  const providerIds = useMemo(() => providers.map(provider => provider.id), [providers])
+  const { byProvider: usageByProvider, failed: recencyFailed, retry: retryRecency } = useProviderConversationRecency(sortMode === 'recent', providerIds)
 
   const visibleProviderItems = useMemo(
     () => filterAndSortProviders(providers, {
@@ -564,20 +546,19 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
     group = { ...group, providers: snapshotProviderConfiguration(group.providers) }
     await runDangerousProviderOperation(async signal => {
     const count = group.providers.length
-    const groupLabel = group.id.startsWith('preset:')
-      ? getProviderPreset(group.id.slice('preset:'.length) as ProviderPresetId).name
-      : group.label
+    if (!count) return
+    const connectionNames = group.providers.map(provider =>
+      resolveProviderConnectionLabel(provider, providers, t('providerSettings.customProvider')))
+    const selectedConnections = connectionNames.map(name => `• ${name}`).join('\n')
     const references = await readDeletionReferences(group.providers.map(provider => provider.id), signal)
     if (!references || signal.aborted) return
     const confirmed = await dialog.confirm({
-      title: t('providerSettings.deleteSupplierTitle', { name: groupLabel }),
-      message: [(count === 1
-        ? t('providerSettings.deleteSupplierSingleMessage')
-        : t('providerSettings.deleteSupplierGroupMessage', { count })), providerConnectionDeletionImpact(references, t)].join('\n\n'),
+      title: t('providerSettings.deleteConnectionsTitle', { count }),
+      message: [selectedConnections, t('providerSettings.deleteConnectionsMessage'),
+        providerConnectionDeletionImpact(references, t)].join('\n\n'),
       confirmLabel: t('providerSettings.deleteSupplierConfirm', { count }),
       cancelLabel: t('common.cancel'),
       tone: 'danger',
-      chips: [{ label: t('providerSettings.deleteSupplierConfigCount', { count }), tone: 'danger' }],
       signal,
     }).catch(() => false)
     if (!confirmed || signal.aborted) return
@@ -607,7 +588,7 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
       }
       dialog.toast({
         title: t('providerSettings.deleteSupplierDone'),
-        message: t('providerSettings.deleteSupplierDoneMessage', { name: groupLabel, count }),
+        message: t('providerSettings.deleteConnectionsDoneMessage', { count }),
         tone: 'mint',
         dedupeKey: 'provider-delete-supplier',
       })
@@ -683,19 +664,16 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
     setSortMode('manual')
   }
 
-  function renderProviderItem({ item: provider, index }: { item: AIProvider; index: number }) {
-    const providerIndex = providerOrderById.get(provider.id) ?? index
+  function renderProviderItem(provider: AIProvider) {
     return (
       <ProviderListRow
         provider={provider}
-        position={providerIndex + 1}
         featured={provider.id === settings.defaultProvider}
         selected={selectedIds.has(provider.id)}
         batchMode={batchMode}
         expanded={expandedProviderId === provider.id}
         onToggleSelected={() => toggleSelection(provider.id)}
-        recentRecord={recentUsage.get(provider.id)}
-        onExpandedChange={(next) => { setProviderView('connection'); setExpandedProviderId(next ? provider.id : null) }}
+        onExpandedChange={(next) => { setProviderView('models'); setExpandedProviderId(next ? provider.id : null) }}
         onEdit={() => { setProviderView('connection'); setExpandedProviderId(provider.id) }}
       />
     )
@@ -706,7 +684,6 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
     ? <ActivationProgressCard job={activationJob} onDismiss={clearActivationJob} />
     : undefined
   const providerTools = <View style={{ gap: 10 }}>
-    <IsleButton label={t('routing.manage')} onPress={() => router.push('/settings/routing')} />
     {providers.length ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
       <TextInput testID="provider-search" accessibilityLabel={t('providerSettings.searchConnections')}
         value={modelFilter} onChangeText={setModelFilter} autoCapitalize="none" autoCorrect={false}
@@ -720,9 +697,14 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
       </IslePressable>
     </View> : null}
     {batchActionsOpen ? <View testID="provider-management-actions" style={{ gap: 12 }}>
+      {!embedded ? <ModelEnvironmentNavigation current="connections" /> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {SORT_OPTIONS.map(option => <ChoiceIsleChip key={option.id} label={t(option.labelKey)} active={sortMode === option.id} onPress={() => setSortMode(option.id)} />)}
       </View>
+      {recencyFailed ? <View style={{ gap: 8, alignItems: 'flex-start' }}>
+        <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{t('providerSettings.recencyReadFailed')}</Text>
+        <IsleButton compact label={t('common.retry')} onPress={retryRecency} />
+      </View> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         <IsleButton compact label={batchMode ? t('providerSettings.exitBatch') : t('providerSettings.selectionMode')}
           onPress={() => { setBatchMode(value => !value); setSelectedIds(new Set()) }} />
@@ -731,7 +713,7 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
             disabled={!selectedIds.size || activationBusy} onPress={() => void enableEffectiveSelection()} />
           <IsleButton compact tone="danger" label={t('providerSettings.deleteSelected')}
             disabled={!selectedIds.size || dangerousOperationPending || Boolean(deletingSupplierId)} onPress={() => {
-              const group = { id: 'selection', label: t('providerSettings.selectionMode'), providers: providers.filter(provider => selectedIds.has(provider.id)) }
+              const group = { id: 'selection', label: '', providers: providers.filter(provider => selectedIds.has(provider.id)) }
               void confirmRemoveSupplierGroup(group)
             }} />
         </> : null}
@@ -743,18 +725,16 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
 
   const providerRegistry = visibleProviderItems.length ? (
     <View accessibilityRole="list" testID="provider-connections" style={{ width: '100%', maxWidth: PROVIDER_CARD_DETAIL_MAX_WIDTH, alignSelf: 'center' }}>
-      {visibleProviderItems.map((provider, index) => <View key={provider.id} role="listitem">
-        {renderProviderItem({ item: provider, index })}
+      {visibleProviderItems.map(provider => <View key={provider.id} role="listitem">
+        {renderProviderItem(provider)}
       </View>)}
     </View>
-  ) : <IsleMotionFrame role="section" testID="provider-empty" style={{ paddingVertical: 48, paddingHorizontal: 20, gap: 22, alignItems: 'center', maxWidth: 420, width: '100%', alignSelf: 'center' }}>
-    <View accessible={false} pointerEvents="none" importantForAccessibility="no-hide-descendants" style={{ width: 72, height: 72, borderRadius: 24, backgroundColor: colors.ui.icon.accentBackground, alignItems: 'center', justifyContent: 'center' }}><AppIcon name={providers.length ? 'search' : 'provider-key'} size={30} color={colors.ui.icon.accentForeground} /></View>
-    <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 23, lineHeight: 32, fontWeight: '600', textAlign: 'center' }}>{providers.length ? t('providerSettings.noMatches') : t('providerSettings.noProviders')}</Text>
-    {!providers.length ? <>
-      <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22, textAlign: 'center' }}>{t('livelyUi.providerIntro')}</Text>
-      <IsleButton testID="provider-empty-add-connection" tone="primary" label={t('settingsUx.addConnection')} onPress={() => setImportOpen(true)} style={{ alignSelf: 'center' }} />
-    </> : null}
-  </IsleMotionFrame>
+  ) : <View testID="provider-empty" style={{ paddingVertical: 40, paddingHorizontal: 16, gap: 12, alignItems: 'center' }}>
+    <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary, textAlign: 'center' }]}>
+      {providers.length ? t('providerSettings.noMatches') : t('providerSettings.noProviders')}
+    </Text>
+    {providers.length ? <IsleButton compact label={t('common.clearSearch')} onPress={() => setModelFilter('')} /> : null}
+  </View>
 
   const content = (
     <>
@@ -767,15 +747,15 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
         >
           <CanonicalProviderSettingsExperience
             title={t('settings.providerManagement')}
-            subtitle=""
             backLabel={t('common.back')}
-            addLabel={t('settings.addProvider')}
+            addLabel={t('settingsUx.addConnection')}
             compact={compactWidth}
             onBack={onClose ?? closeStandaloneProviderSettings}
             onAdd={() => setImportOpen(true)}
             attention={providerAttention}
             activation={providerActivation}
             tools={providerTools}
+            navigation={!embedded ? <AppNavigationButton /> : undefined}
           >
             {providerRegistry}
           </CanonicalProviderSettingsExperience>
@@ -866,7 +846,8 @@ export function ProviderConfigurationSheet({
   const { handleRequestClose } = useKeyboardAwareModalRequestClose(() => {
     void requestSheetClose()
   })
-  const sheetHeight = Math.max(360, Math.min(Math.round(height * 0.9), height - Math.max(insets.top, 12) - 8))
+  const availableSheetHeight = Math.max(0, height - Math.max(insets.top, 12) - 8)
+  const sheetHeight = Math.min(availableSheetHeight, Math.max(360, Math.round(height * 0.9)))
   const sheetRadius = colors.ui.liquidGlass ? colors.ui.radius.panel : 8
   const providerName = provider ? resolveProviderDisplayName(provider, t('providerSettings.customProvider')) : ''
 
@@ -876,7 +857,7 @@ export function ProviderConfigurationSheet({
     <PageFeedbackBoundary scopeKey={provider?.id}>
     <Modal transparent visible={visible && Boolean(provider) && routeFocused} animationType={motion === 'full' ? 'slide' : 'none'} statusBarTranslucent navigationBarTranslucent onRequestClose={handleRequestClose}>
       <View accessibilityViewIsModal style={{ flex: 1, justifyContent: 'flex-end' }}>
-        <Pressable accessible={false} accessibilityRole="none" onPress={() => void requestSheetClose()} style={[StyleSheet.absoluteFill, { backgroundColor: colors.backdrop }]} />
+        <AppBackdrop onPress={() => void requestSheetClose()} style={[StyleSheet.absoluteFill, { backgroundColor: colors.backdrop }]} />
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <GlassSurface
             colors={colors} enabled={Boolean(colors.ui.liquidGlass)} variant="floating" shadow="none"
@@ -1160,18 +1141,17 @@ function useWebVisualKeyboardInset(active: boolean): number {
   return inset
 }
 
-function ProviderListRow({ provider, position, featured, selected, batchMode, expanded, recentRecord, onToggleSelected, onExpandedChange, onEdit }: {
-  provider: AIProvider; position: number; featured: boolean; selected: boolean; batchMode: boolean; expanded: boolean
-  recentRecord?: UsageRecord
+function ProviderListRow({ provider, featured, selected, batchMode, expanded, onToggleSelected, onExpandedChange, onEdit }: {
+  provider: AIProvider; featured: boolean; selected: boolean; batchMode: boolean; expanded: boolean
   onToggleSelected: () => void; onExpandedChange: (next: boolean) => void; onEdit: () => void
 }) {
   const { t } = useTranslation()
   const modelInventory = useMemo(() => summarizeProviderModelInventory(provider), [provider])
-  const providerDisplayName = resolveProviderDisplayName(provider, t('providerSettings.customProvider'))
-  const providerUrl = provider.baseUrl?.trim() || t('providerSettings.baseUrl')
+  const allProviders = useSettingsStore(state => state.providers)
+  const providerDisplayName = resolveProviderConnectionLabel(provider, allProviders, t('providerSettings.customProvider'))
+  const providerUrl = providerSettingsEndpointOrigin(provider) || t('providerSettings.baseUrl')
   const providerStateLabel = featured && provider.enabled ? t('providerSettings.defaultConnection') : t(provider.enabled ? 'settings.enabled' : 'settings.disabled')
-  return <ProviderConnectionRow id={provider.id} position={position} name={providerDisplayName} endpoint={providerUrl}
-    recentLabel={recentRecord ? `${t('usage.recentRequest')} · ${usageResultLabel(recentRecord.status, t)}${recentRecord.statusCode ? ` · ${recentRecord.statusCode}` : ''} · ${new Date(recentRecord.occurredAt).toLocaleString()}` : undefined}
+  return <ProviderConnectionRow id={provider.id} name={providerDisplayName} endpoint={providerUrl}
     stateLabel={providerStateLabel} modelsLabel={t('settingsSubsystem.modelCount', { count: modelInventory.selectableModels })}
     selectLabel={`${t('providerSettings.selectProvider')} ${providerDisplayName}`} editLabel={`${t('common.edit')} ${providerDisplayName}`}
     enabled={provider.enabled} featured={featured} selected={selected} batchMode={batchMode} expanded={expanded}
@@ -1824,6 +1804,7 @@ export function ProviderFormModal({
       ...(importedConnection?.enabledModels !== undefined ? { enabledModels: importedConnection.enabledModels } : {}),
       ...(importedConnection?.modelCatalogKnown !== undefined ? { modelCatalogKnown: importedConnection.modelCatalogKnown } : {}),
       ...(importedConnection?.manualModels !== undefined ? { manualModels: importedConnection.manualModels } : {}),
+      ...(importedConnection?.invalidatedCatalogModels ? { invalidatedCatalogModels: importedConnection.invalidatedCatalogModels } : {}),
       models: modelList,
       enabled: false,
     } satisfies AIProvider, presetId)
@@ -1910,7 +1891,7 @@ export function ProviderFormModal({
     <Modal transparent visible={visible} animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={keyboardRequestClose.handleRequestClose}>
       <View pointerEvents={saving ? 'none' : 'auto'} style={{ flex: 1 }}>
         <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
-          <IsleOverlayPressable accessible={false} accessibilityRole="none" onPress={closeWithoutSubmit} style={{ flex: 1, backgroundColor: colors.backdrop }} />
+          <AppBackdrop onPress={closeWithoutSubmit} style={{ flex: 1, backgroundColor: colors.backdrop }} />
         </View>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'flex-end', paddingBottom: keyboardLayoutInset }}>
           <View
@@ -1927,7 +1908,6 @@ export function ProviderFormModal({
                   {foreground => <AppIcon name="close" color={foreground} size={18} />}
                 </IsleIconButton>
               </View>
-              <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{t(step === 'connection' ? 'settingsUx.connectionStep' : 'settingsUx.modelStep')}</Text>
             </View>
             <ScrollView
               ref={bodyScrollRef}
@@ -2047,12 +2027,10 @@ export function ProviderFormModal({
                           transition={{ type: 'timing', duration: motion === 'full' ? motionTokens.duration.fast : 1 }}
                           style={{ borderRadius: Math.min(colors.ui.radius.panel, 8), padding: 10, backgroundColor: chromeSurface, borderWidth: subtleBorderWidth, borderColor: chromeBorder, gap: 8 }}
                         >
-                          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                            {PROVIDER_WIRE_PROTOCOL_OPTIONS.map((protocol) => (
-                              <ChoiceIsleChip key={protocol} active={wireProtocol === protocol} label={t(`providerSettings.protocol.${protocol}`)} onPress={() => selectWireProtocol(protocol)} />
-                            ))}
-                          </View>
-                          <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20 }}>{t('providerSettings.protocol.endpointNote')}</Text>
+                          <WorkspaceTabs role="radio" testID="provider-form-protocol" accessibilityLabel={t('providerSettings.protocol.title')}
+                            value={wireProtocol} onChange={selectWireProtocol} disabled={saving} minItemWidth={140}
+                            tabs={PROVIDER_WIRE_PROTOCOL_OPTIONS.map(protocol => ({ value: protocol, label: t(`providerSettings.protocol.${protocol}`) }))} />
+                          {providerConfigDraft.credentialMode === 'token-plan' ? <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20 }}>{t('providerSettings.protocol.endpointNote')}</Text> : null}
                         </MotiView>
                       ) : null}
                     </View>
@@ -2125,6 +2103,8 @@ export function ProviderImportModal({
   const [review, setReview] = useState<ReturnType<typeof parseProviderImportText> | null>(null)
   const [skipExisting, setSkipExisting] = useState(true)
   const [previewLimit, setPreviewLimit] = useState(8)
+  const previewRevealFocus = useWebRevealFocus()
+  const importStageFocus = useWebRevealFocus<View | TextInput>()
   const conflicts = useMemo(() => review ? review.providers.length - newProviderImports(review.providers, existingProviders).length : 0, [review, existingProviders])
   const conflictLabel = t('providerSettings.importConflicts', { count: conflicts })
   const importableCount = (review?.providers.length ?? 0) - (skipExisting ? conflicts : 0)
@@ -2132,6 +2112,7 @@ export function ProviderImportModal({
   const inputValue = useRef(input)
   inputValue.current = input
   const draftEpoch = useRef(0)
+  const manualEditRevision = useRef(0)
   const submitLock = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const [clipboardState, setClipboardState] = useState<ClipboardReadState>('idle')
@@ -2181,15 +2162,23 @@ export function ProviderImportModal({
   const detectedImportCount = useMemo(() => countDetectedProviderImports(liveDetectionInput), [liveDetectionInput])
   const clipboardBusy = clipboardState !== 'idle'
   const importBusy = importProgress !== null || submitting
-  const resetDraft = () => {
+  function showMoreConnections(event: GestureResponderEvent) {
+    const nextLimit = previewLimit + 8
+    if (review && nextLimit >= review.providers.length) previewRevealFocus.focusAfterReveal(event, review.providers[previewLimit]?.id)
+    setPreviewLimit(nextLimit)
+  }
+  const retireDraftReads = () => {
     draftEpoch.current += 1
+    setClipboardState('idle')
+  }
+  const resetDraft = () => {
+    retireDraftReads()
     inputValue.current = ''
     setInput('')
     setReview(null)
     setSkipExisting(true)
     setPreviewLimit(8)
     setContentHeight(0)
-    setClipboardState('idle')
   }
   const requestDiscard = useSettingsDraft(visible && Boolean(input), importBusy, () => { resetDraft(); onClose() }, JSON.stringify([visible, input, skipExisting]))
   const closeWithoutSubmit = () => {
@@ -2235,11 +2224,12 @@ export function ProviderImportModal({
     })
   }
 
-  function appendInputText(text: string): boolean {
+  function appendInputText(text: string, preserveEditor = false): boolean {
     if (importBusy || submitLock.current || persistencePending) return false
     const trimmed = text.trim()
     if (!trimmed) return false
-    const nextInput = [inputValue.current.trim(), trimmed].filter(Boolean).join('\n\n')
+    const current = preserveEditor ? inputValue.current : inputValue.current.trim()
+    const nextInput = [current, trimmed].filter(Boolean).join('\n\n')
     if (nextInput.length > MAX_IMPORT_TEXT_FILE_BYTES) {
       toastImportTextTooLarge()
       return false
@@ -2247,7 +2237,7 @@ export function ProviderImportModal({
     inputValue.current = nextInput
     setReview(null)
     setInput(nextInput)
-    scrollBodyToEndSoon()
+    if (!preserveEditor) scrollBodyToEndSoon()
     return true
   }
 
@@ -2255,7 +2245,13 @@ export function ProviderImportModal({
     dialog.toast({ title: t('error.fileTooLarge'), message: t('chat.fileTooLarge20'), tone: 'amber' })
   }
 
-  async function submit() {
+  function openReview(result: ReturnType<typeof parseProviderImportText>) {
+    retireDraftReads()
+    setReview(result)
+    Keyboard.dismiss()
+  }
+
+  async function submit(event: GestureResponderEvent) {
     const text = input.trim()
     if (!text || importBusy || submitLock.current) return
     if (text.length > MAX_IMPORT_TEXT_FILE_BYTES) {
@@ -2264,16 +2260,16 @@ export function ProviderImportModal({
     }
     if (!review && !persistencePending) {
       try {
-        setReview(parseProviderImportText(text, { accessSettings: settings }))
-        Keyboard.dismiss()
+        const result = parseProviderImportText(text, { accessSettings: settings })
+        importStageFocus.focusAfterReveal(event, 'review')
+        openReview(result)
       } catch (error) {
         dialog.notice({ title: t('providerSettings.importFailed'), message: providerImportFailureMessage(error, t), tone: 'danger' })
       }
       return
     }
     submitLock.current = true
-    draftEpoch.current += 1
-    setClipboardState('idle')
+    retireDraftReads()
     setSubmitting(true)
     try {
       const imported = await onSubmit(text, skipExisting)
@@ -2283,9 +2279,11 @@ export function ProviderImportModal({
     } finally { submitLock.current = false; setSubmitting(false) }
   }
 
-  async function pasteFromClipboard() {
+  async function pasteFromClipboard(event: GestureResponderEvent) {
     if (importBusy || submitLock.current || persistencePending) return
+    const focusReview = importStageFocus.prepareFocusAfterReveal(event)
     const epoch = draftEpoch.current
+    const editRevision = manualEditRevision.current
     setClipboardState('requesting')
     try {
       const hasText = await Clipboard.hasStringAsync()
@@ -2300,13 +2298,22 @@ export function ProviderImportModal({
         dialog.toast({ title: t('providerSettings.clipboardEmpty'), tone: 'amber' })
         return
       }
-      if (!appendInputText(text)) return
+      const preserveEditor = manualEditRevision.current !== editRevision
+      if (!appendInputText(text, preserveEditor)) return
       if (text.length > PROVIDER_IMPORT_LIVE_DETECTION_CHAR_LIMIT) {
         dialog.toast({ title: t('providerSettings.clipboardRead'), message: t('providerSettings.importDetectionLimited'), tone: 'amber' })
         return
       }
+      if (preserveEditor) {
+        dialog.toast({ title: t('providerSettings.clipboardRead'), tone: 'mint' })
+        return
+      }
       const detected = parseProviderImportText(inputValue.current, { accessSettings: settings })
-      if (detected.providers.length) { setReview(detected); Keyboard.dismiss(); return }
+      if (detected.providers.length) {
+        focusReview?.('review')
+        openReview(detected)
+        return
+      }
       dialog.toast({
         title: detected.providers.length ? t('providerSettings.clipboardDetected') : t('providerSettings.clipboardRead'),
         message: detected.providers.length
@@ -2369,7 +2376,7 @@ export function ProviderImportModal({
     <Modal transparent visible={visible} animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={keyboardRequestClose.handleRequestClose}>
       <View style={{ flex: 1 }}>
         <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
-          <IsleOverlayPressable accessible={false} accessibilityRole="none" onPress={closeWithoutSubmit} style={{ flex: 1, backgroundColor: colors.backdrop }} />
+          <AppBackdrop onPress={closeWithoutSubmit} style={{ flex: 1, backgroundColor: colors.backdrop }} />
         </View>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'flex-end', paddingBottom: keyboardLayoutInset, paddingLeft: insets.left, paddingRight: insets.right }}>
           <View
@@ -2411,7 +2418,7 @@ export function ProviderImportModal({
                       tone="primary"
                       compact
                       icon={foreground => <AppIcon name="paste" color={foreground} size={16} />}
-                      onPress={() => void pasteFromClipboard()}
+                      onPress={event => void pasteFromClipboard(event)}
                       disabled={clipboardBusy || importBusy || persistencePending}
                       style={modalActionStyle}
                     />
@@ -2447,9 +2454,10 @@ export function ProviderImportModal({
                   }}
                 >
                   {!review ? <TextInput
+                    ref={importStageFocus.targetId === 'input' ? importStageFocus.targetRef : undefined}
                     value={input}
                     accessibilityLabel={t('providerSettings.importContent')}
-                    onChangeText={value => { inputValue.current = value; setInput(value); setReview(null) }}
+                    onChangeText={value => { manualEditRevision.current += 1; inputValue.current = value; setInput(value); setReview(null) }}
                     maxLength={MAX_IMPORT_TEXT_FILE_BYTES}
                     editable={!importBusy && !persistencePending}
                     onFocus={keyboardRequestClose.markKeyboardActive}
@@ -2473,11 +2481,15 @@ export function ProviderImportModal({
                       includeFontPadding: false,
                     }}
                   /> : <View testID="provider-import-review" style={{ gap: 10 }}>
-                    <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800' }}>{t('providerSettings.reviewImport')}</Text>
+                    <View testID="provider-import-review-heading" accessibilityRole="header" tabIndex={Platform.OS === 'web' ? -1 : undefined}
+                      ref={importStageFocus.targetId === 'review' ? importStageFocus.targetRef : undefined}>
+                      <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800' }}>{t('providerSettings.reviewImport')}</Text>
+                    </View>
 
                     {review.providers.slice(0, previewLimit).map(provider => <ProviderImportReviewCard key={provider.id} provider={provider}
-                      protocolLabel={provider.wireProtocol ? t('providerSettings.protocol.' + provider.wireProtocol) : getProviderPreset(provider.presetId).name} />)}
-                    {review.providers.length > previewLimit ? <IsleButton label={t('providerSettings.importShowMore')} onPress={() => setPreviewLimit(value => value + 8)} /> : null}
+                      focusRef={previewRevealFocus.targetId === provider.id ? previewRevealFocus.targetRef : undefined}
+                      protocolLabel={provider.wireProtocol ? t(`providerSettings.protocol.${provider.wireProtocol}`) : getProviderPreset(provider.presetId).name} />)}
+                    {review.providers.length > previewLimit ? <IsleButton label={t('providerSettings.importShowMore')} onPress={showMoreConnections} /> : null}
                     {!review.providers.length ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground }}>{review.warnings.join('\n') || t('providerSettings.importEmptyMessage')}</Text>
                       : review.warnings.length ? <Text style={{ color: colors.ui.tone.warning.foreground }}>{t('providerSettings.importWarnings', { count: review.warnings.length, duplicates: review.duplicates.length })}</Text> : null}
                     {conflicts ? <View style={{ gap: 6 }}>
@@ -2488,7 +2500,10 @@ export function ProviderImportModal({
                         onChange={policy => setSkipExisting(policy === 'skip')} />
                     </View> : null}
                     {review.providers.length > 0 && !importableCount ? <Text style={{ color: colors.ui.tone.warning.foreground }}>{t('providerSettings.importNothingNew')}</Text> : null}
-                    <IsleButton label={t('common.edit')} disabled={importBusy || persistencePending} onPress={() => setReview(null)} />
+                    <IsleButton label={t('common.edit')} disabled={importBusy || persistencePending} onPress={event => {
+                      importStageFocus.focusAfterReveal(event, 'input')
+                      setReview(null)
+                    }} />
                   </View>}
                 </View>
                 {input.trim() ? <Text style={{ color: detectedImportCount ? colors.ui.tone.success.foreground : colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 8, fontWeight: detectedImportCount ? '900' : '700' }}>
@@ -2510,7 +2525,7 @@ export function ProviderImportModal({
                   tone="primary"
                   busy={importBusy}
                   disabled={!input.trim() || importBusy || (Boolean(review) && !importableCount && !persistencePending)}
-                  onPress={() => void submit()}
+                  onPress={event => void submit(event)}
                   style={modalActionStyle}
                 />
             </View>

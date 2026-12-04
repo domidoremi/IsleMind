@@ -2,7 +2,7 @@ import type { AIProvider, ProviderCapabilities, ProviderCredentialGroup, Provide
 import { getXiaomiMimoOfficialBaseUrl } from '@/types/providerBaseUrls'
 import type { Settings } from '@/types/settingsContracts'
 import { createProviderRegistryPolicy } from './providerRegistryPolicy'
-import { DEFAULT_PROVIDER_PRESET_ID, DEFAULT_PROVIDER_WIRE_PROTOCOL, inferProviderCredentialModeFromKeyOrBaseUrl, inferProviderTokenPlanRegionFromBaseUrl, inferProviderWireProtocolFromBaseUrl, normalizeProviderPresetSelection } from './providerConfigPolicy'
+import { DEFAULT_PROVIDER_PRESET_ID, DEFAULT_PROVIDER_WIRE_PROTOCOL, inferProviderCredentialModeFromKeyOrBaseUrl, inferProviderTokenPlanRegionFromBaseUrl, inferProviderWireProtocolFromBaseUrl, normalizeProviderPresetSelection, providerPresetSupportsWireProtocolSelection } from './providerConfigPolicy'
 import { normalizeProviderClientCompatibilityMode } from './providerClientSimulationPolicy'
 export interface ProviderPreset {
   id: ProviderPresetId
@@ -30,6 +30,7 @@ export interface ProviderDetectionResult {
 
 export interface ProviderProbeResult extends ProviderDetectionResult {
   ok: boolean
+  baseUrl?: string
   endpoint?: string
   status?: number
 }
@@ -69,7 +70,10 @@ export interface ProviderRegistryDependencies {
 }
 
 type CredentialEntry = { apiKey: string; label?: string; enabled?: boolean }
-type ImportedCredentialEntry = CredentialEntry & Pick<ProviderCredentialGroup, 'availableModels' | 'modelCatalogKnown'> & { sourceId?: string }
+type ImportedCredentialEntry = CredentialEntry & Pick<ProviderCredentialGroup, 'availableModels' | 'modelCatalogKnown' | 'invalidatedCatalogModels'> & {
+  sourceId?: string
+  ownsLegacyRootCatalog?: boolean
+}
 interface ProviderImportConnection {
   name?: string
   baseUrl?: string
@@ -80,6 +84,7 @@ interface ProviderImportConnection {
   models: string[]
   manualModels?: string[]
   enabledModels?: string[]
+  invalidatedCatalogModels?: string[]
   modelCatalogKnown?: boolean
   clientCompatibilityProfile?: AIProvider['clientCompatibilityProfile']
 }
@@ -166,7 +171,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     nativeTools: true,
     responsesApi: false,
   }),
-  preset('vertex-ai', 'Vertex AI', 'openai-compatible', undefined, ['vertex ai', 'google cloud vertex', 'aiplatform'], [/aiplatform\.googleapis\.com/i], {
+  preset('vertex-ai', 'Vertex AI', 'openai-compatible', undefined, ['vertex ai', 'google cloud vertex', 'aiplatform'], [/(?:[\w-]+-)?aiplatform\.googleapis\.com/i], {
     vision: true,
     files: false,
     reasoningEffort: true,
@@ -866,13 +871,18 @@ function jsonProviderObjectToConnection(record: Record<string, unknown>, depende
   const presetId = isNewApiChannelConnection ? 'newapi' : isProviderPresetId(requestedPreset) ? requestedPreset : undefined
   const rawSelection = record.credentialSelection
   const selection = rawSelection && typeof rawSelection === 'object' && !Array.isArray(rawSelection) ? rawSelection as Record<string, unknown> : undefined
+  const declaredModels = record.models ?? record.model ?? record['模型'] ?? record['模型列表']
+  const legacyRootCatalog = credentialEntries.find(entry => entry.ownsLegacyRootCatalog)?.availableModels
+  const invalidatedCatalogModels = parseImportedInvalidatedCatalogModels(record.invalidatedCatalogModels)
   return {
     name: name ?? (baseUrl ? inferProviderNameFromUrl(baseUrl) : undefined) ?? (isNewApiChannelConnection ? providerRegistryPolicy(dependencies).getPreset('newapi').name : undefined),
     baseUrl, presetId, credentialEntries,
     wireProtocol: parseProviderWireProtocolText(firstString(record.wireProtocol, record.protocol)),
-    models: jsonModelIds(record.models ?? record.model ?? record['模型'] ?? record['模型列表'] ?? credentialEntries.flatMap(entry => entry.availableModels ?? [])),
+    // The root's verified legacy catalog is explicit input; structured group catalogs remain group-only.
+    models: declaredModels == null ? legacyRootCatalog ?? [] : jsonModelIds(declaredModels),
     ...(Array.isArray(record.enabledModels) ? { enabledModels: jsonModelIds(record.enabledModels) } : {}),
     ...(Array.isArray(record.manualModels) ? { manualModels: jsonModelIds(record.manualModels) } : {}),
+    ...(invalidatedCatalogModels ? { invalidatedCatalogModels } : {}),
     ...(typeof record.modelCatalogKnown === 'boolean'
       ? { modelCatalogKnown: record.modelCatalogKnown }
       : record.lastModelSyncStatus === 'ok' ? { modelCatalogKnown: true } : {}),
@@ -889,6 +899,19 @@ function jsonModelIds(value: unknown): string[] {
   return [...new Set(entries.filter((item): item is string => typeof item === 'string').map(item => item.trim()).filter(Boolean))]
 }
 
+function parseImportedInvalidatedCatalogModels(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined
+  // Reject oversized history instead of dropping IDs that would become eligible again.
+  if (!Array.isArray(value) || value.length > 16_384) throw new TypeError('Invalid credential catalog history')
+  const models = new Set<string>()
+  for (const item of value) {
+    const model = typeof item === 'string' && item.length <= 1024 ? item.trim() : ''
+    if (!model || /[\u0000-\u001f\u007f]/u.test(model)) throw new TypeError('Invalid credential catalog model ID')
+    models.add(model)
+  }
+  return models.size ? [...models] : undefined
+}
+
 function collectImportedCredentialEntries(value: unknown, providerRoot = false): ImportedCredentialEntry[] {
   if (typeof value === 'string') return splitExplicitCredentialText(value).map(apiKey => ({ apiKey }))
   if (Array.isArray(value)) return value.flatMap(item => collectImportedCredentialEntries(item))
@@ -901,6 +924,7 @@ function collectImportedCredentialEntries(value: unknown, providerRoot = false):
   const directValues = [record.apiKey, record.api_key, record.key, record.token, record.secret, record.accessToken, record.access_token, record['秘钥'], record['密钥'], record['令牌']]
   const catalog = record.availableModels ?? record.models
     ?? (providerRoot ? record.model ?? record['模型'] ?? record['模型列表'] : undefined)
+  const invalidatedCatalogModels = providerRoot ? undefined : parseImportedInvalidatedCatalogModels(record.invalidatedCatalogModels)
   const context: Omit<ImportedCredentialEntry, 'apiKey'> = providerRoot ? {} : {
     sourceId: firstString(record.id), label: firstString(record.label, record.name, record.title),
     enabled: typeof record.enabled === 'boolean' ? record.enabled : true,
@@ -908,6 +932,7 @@ function collectImportedCredentialEntries(value: unknown, providerRoot = false):
     ...(typeof record.modelCatalogKnown === 'boolean'
       ? { modelCatalogKnown: record.modelCatalogKnown }
       : record.lastModelSyncStatus === 'ok' || record.models !== undefined ? { modelCatalogKnown: true } : {}),
+    ...(invalidatedCatalogModels ? { invalidatedCatalogModels } : {}),
   }
   const entries = [...nested, ...directValues.flatMap(value => typeof value === 'string'
     ? splitExplicitCredentialText(value).map(apiKey => ({ ...context, apiKey }))
@@ -919,7 +944,7 @@ function collectImportedCredentialEntries(value: unknown, providerRoot = false):
     : record.lastModelSyncStatus === 'ok'
   // Only a single plain legacy key can own the confirmed provider-level catalog.
   return legacyCatalogKnown
-    ? entries.map(entry => ({ ...entry, availableModels: jsonModelIds(catalog), modelCatalogKnown: true }))
+    ? entries.map(entry => ({ ...entry, availableModels: jsonModelIds(catalog), modelCatalogKnown: true, ownsLegacyRootCatalog: true }))
     : entries
 }
 
@@ -1113,7 +1138,11 @@ function createImportedProvider(input: ProviderImportConnection, index: number, 
   const detection = input.presetId
     ? { presetId: input.presetId, confidence: 'high' as const, reason: 'imported preset hint' }
     : registry.detect({ baseUrl, name, apiKey: keysText })
-  const presetId = resolveImportPresetId(detection)
+  const guessedPreset = registry.getPreset(detection.presetId)
+  // A display name alone must not replace the declared protocol of a custom URL.
+  const presetId = detection.confidence === 'medium' && baseUrl && input.wireProtocol
+    && guessedPreset.type !== input.wireProtocol && !providerPresetSupportsWireProtocolSelection(detection.presetId)
+    ? DEFAULT_PROVIDER_PRESET_ID : detection.presetId
   const preset = registry.getPreset(presetId)
   const isMimo = presetId === 'xiaomi-mimo'
   const credentialMode = isMimo ? inferProviderCredentialModeFromKeyOrBaseUrl(keysText, baseUrl) : undefined
@@ -1131,6 +1160,7 @@ function createImportedProvider(input: ProviderImportConnection, index: number, 
     const entry = entryByKey.get(group.apiKey ?? '')
     if (entry?.availableModels !== undefined) group.availableModels = entry.availableModels
     if (entry?.modelCatalogKnown !== undefined) group.modelCatalogKnown = entry.modelCatalogKnown
+    if (entry?.invalidatedCatalogModels !== undefined) group.invalidatedCatalogModels = entry.invalidatedCatalogModels
   }
   const preferredKeys = new Set(input.credentialEntries.filter(entry => entry.sourceId && entry.sourceId === input.credentialSelection?.preferredGroupId).map(entry => entry.apiKey.trim()))
   const preferredGroupId = preferredKeys.size === 1 ? credentialGroups.find(group => preferredKeys.has(group.apiKey ?? ''))?.id : undefined
@@ -1142,6 +1172,7 @@ function createImportedProvider(input: ProviderImportConnection, index: number, 
     ...(input.credentialSelection ? { credentialSelection: { strategy: input.credentialSelection.strategy, preferredGroupId } } : {}),
     ...(input.enabledModels !== undefined ? { enabledModels: input.enabledModels } : {}),
     ...(input.manualModels !== undefined ? { manualModels: input.manualModels } : {}),
+    ...(input.invalidatedCatalogModels ? { invalidatedCatalogModels: input.invalidatedCatalogModels } : {}),
     ...(input.modelCatalogKnown !== undefined ? { modelCatalogKnown: input.modelCatalogKnown } : {}),
     clientCompatibilityProfile: input.clientCompatibilityProfile, enabled: false,
   } satisfies AIProvider, presetId)
@@ -1219,10 +1250,6 @@ function inferProviderNameFromUrl(value: string): string {
   const labels = host.split('.').filter(Boolean)
   if (labels.length >= 2) return labels[labels.length - 2]
   return labels[0] ?? host
-}
-
-function resolveImportPresetId(detection: ProviderDetectionResult): ProviderPresetId {
-  return detection.presetId
 }
 
 function parseProviderWireProtocolText(value?: string): ProviderWireProtocol | undefined {

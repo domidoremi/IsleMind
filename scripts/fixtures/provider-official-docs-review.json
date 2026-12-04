@@ -20,9 +20,16 @@
   "evidenceRoot": "C:\\Users\\barna\\.codex\\visualizations\\2026\\10\\31\\01a19103-0e59-7d30-8ded-a301a9cef67a\\official-api-review",
   "catalog": {
     "file": "src/modules/providers/providerCompatibilityCatalog.ts",
-    "sha256": "ea31d4ccb753ba58a018d456b8bfc55254b09bbf9914f1f2dbcd7f723888dd4f",
+    "sha256": "14499ffbbfc189e8a6f395836a8618db0bd4743c8b5387cff0ae9848c706b13e",
     "identities": 45
   },
+  "sourceBindingUpdates": [
+    {
+      "date": "2026-12-05",
+      "previousSha256": "ea31d4ccb753ba58a018d456b8bfc55254b09bbf9914f1f2dbcd7f723888dd4f",
+      "scope": "Local deployment field-evidence policy changed; provider identities, documentation URLs, endpoints, lifecycle and dated public-source evidence remain unchanged. This updates the current source binding without refreshing the original review dates or granting runtime qualification."
+    }
+  ],
   "fetchPasses": [
     {
       "directory": "fetch-pass-1",

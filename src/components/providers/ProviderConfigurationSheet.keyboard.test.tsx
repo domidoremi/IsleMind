@@ -128,7 +128,12 @@ it('reveals a deep saved-key draft after native resize and restores its automati
   await act(() => f.sheetScroll.props.onLayout?.(layout(440)))
   await flushFrame()
   expect(f.scrollTo).toHaveBeenLastCalledWith({ y: 326, animated: false })
-  await emit('keyboardDidHide')
+  await act(() => {
+    for (const callback of listeners.get('keyboardDidHide') ?? []) callback(event)
+    f.sheetScroll.props.onBlur?.({ nativeEvent: { target: 1 } })
+  })
+  await flushFrame()
+  expect(StyleSheet.flatten(f.sheetScroll.props.style)?.marginBottom ?? 0).toBe(0)
   await act(() => f.sheetScroll.props.onLayout?.(layout(740)))
   await flushFrame()
   expect(f.scrollTo).toHaveBeenLastCalledWith({ y: 120, animated: false })

@@ -67,7 +67,7 @@ export function createProviderRoutingGroupSelector(dependencies: ProviderChatRes
         const provider = providers.find(item => item.id === member.providerId)
         return provider ? [{ ...provider, models: [member.model] }] : []
       }),
-      original: input.preferred, healthRecords, requiredCapabilities: [...(input.requiredCapabilities ?? ['text'])], maxModelsPerProvider: 1,
+      original: input.preferred, requiredCapabilities: [...(input.requiredCapabilities ?? ['text'])], maxModelsPerProvider: 1,
     })
     // Provider strategy selects a connection. Its saved preferred key and key
     // rotation policy still select the credential; explicit key locks remain local.
@@ -90,6 +90,7 @@ export function createProviderRoutingGroupSelector(dependencies: ProviderChatRes
         catch { break }
         const candidate = available.find(item => JSON.stringify(item.credentialSource) === JSON.stringify(source))
         if (source.kind === 'group') excluded.push(source.groupId)
+        // A member can use a local alias. Only the actual model owns health evidence.
         const health = candidate ? annotateFailoverCandidatesWithHealth([{ ...candidate, model: group.model }], healthRecords, Date.now())[0] : undefined
         if (candidate && health?.healthy !== false && !health?.cooldownActive) {
           const checked = await ports.inspect(provider, member.model, source)

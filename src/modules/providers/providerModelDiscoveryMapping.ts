@@ -16,6 +16,7 @@ export type OpenAIModelListItem = {
   contextWindow?: number
   context_window?: number
   max_context_length?: number
+  max_model_len?: number
   context_size?: number
   max_output_length?: number
   max_output_tokens?: number
@@ -130,11 +131,13 @@ export function mapOpenAICompatibleModels(json: OpenAIModelListResponse, provide
           remote?.contextWindow,
           remote?.context_window,
           remote?.max_context_length,
+          remote?.max_model_len,
           remote?.context_size,
           getNumber(remote?.metadata, 'context_length'),
           getNumber(remote?.metadata, 'contextWindow'),
           getNumber(remote?.metadata, 'context_window'),
           getNumber(remote?.metadata, 'max_context_length'),
+          getNumber(remote?.metadata, 'max_model_len'),
           getNumber(remote?.metadata, 'context_size')
         ),
         maxOutputTokens: outputTokenLimit?.tokens,
@@ -156,6 +159,12 @@ export function mapOpenAICompatibleModels(json: OpenAIModelListResponse, provide
       if (!gateKnownDefaults) return merged
       return {
         ...merged,
+        fieldEvidence: { ...merged.fieldEvidence,
+          ...(supportsVision === undefined ? { supportsVision: { source: 'unknown' as const } } : {}),
+          ...(supportsFiles === undefined ? { supportsFiles: { source: 'unknown' as const } } : {}),
+          ...(supportsTools == null ? { supportsTools: { source: 'unknown' as const } } : {}),
+          ...(!reasoningMode ? { reasoningMode: { source: 'unknown' as const } } : {}),
+        },
         supportsVision: supportsVision ?? false,
         supportsFiles: supportsFiles ?? false,
         // Keep unknown distinct from a denial, including after JSON persistence.
@@ -356,10 +365,8 @@ export function supportsVisionFromOpenAIModel(model?: OpenAIModelListItem): bool
   if (modalities.length) {
     return modalities.some((modality) => ['image', 'vision', 'video', 'multimodal'].includes(modality.toLowerCase()))
   }
-  const id = model?.id?.toLowerCase() ?? ''
-  if (!id) return undefined
-  if (id.includes('mimo-v2.5') && !id.includes('tts')) return true
-  if (id.includes('mimo-v2-omni')) return true
+  // Missing metadata falls back to the verified catalog only on admitted
+  // provider routes. A model-name substring is not remote capability evidence.
   return undefined
 }
 
@@ -623,18 +630,21 @@ function providerOutputTokenLimit(...values: unknown[]): AIModel['outputTokenLim
   return undefined
 }
 
-export function firstNumber(...values: (number | undefined)[]): number | undefined {
-  return values.find((value) => Number.isFinite(value))
+export function firstNumber(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    const parsed = positiveTokenCount(value)
+    if (parsed !== undefined) return parsed
+  }
+  return undefined
 }
 
 export function getNumber(source: Record<string, unknown> | undefined, key: string): number | undefined {
-  const value = source?.[key]
-  if (typeof value === 'number') return value
-  if (typeof value === 'string') {
-    const parsed = Number.parseInt(value, 10)
-    return Number.isFinite(parsed) ? parsed : undefined
-  }
-  return undefined
+  return positiveTokenCount(source?.[key])
+}
+
+function positiveTokenCount(value: unknown): number | undefined {
+  const parsed = typeof value === 'string' && value.trim() ? Number(value) : value
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
 }
 
 function isString(value: unknown): value is string {

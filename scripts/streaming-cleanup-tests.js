@@ -195,10 +195,12 @@ function run() {
   assert.ok(mediaGenerationSource.includes('buildMediaGenerationCancellationCleanupContract'), 'the service compatibility surface re-exports the cleanup contract')
 
   const chatStoreSource = fs.readFileSync(path.join(root, 'src/store/chatStore.ts'), 'utf8')
-  assert.ok(
-    /importData:\s*\(conversations:\s*Conversation\[\]\)\s*=>\s*\{\s*cancelAllConversationAssistantDetachedWork\(\)\s*abortAllStreams\(\)/.test(chatStoreSource),
-    'data import cancels detached assistant work and stale streams before replacing conversations',
-  )
+  const importDataSource = chatStoreSource.match(/\n  importData:\s*\(conversations:\s*Conversation\[\]\)\s*=>\s*\{[\s\S]*?\n  \},/)?.[0] ?? ''
+  const cancelImportWork = importDataSource.indexOf('cancelAllConversationAssistantDetachedWork()')
+  const abortImportStreams = importDataSource.indexOf('abortAllStreams()')
+  const replaceProjection = importDataSource.indexOf('set(')
+  assert.ok(cancelImportWork >= 0 && cancelImportWork < abortImportStreams && abortImportStreams < replaceProjection,
+    'data import cancels detached assistant work and stale streams before replacing conversations')
   const streamingStoreSource = fs.readFileSync(path.join(root, 'src/store/chatStreamingStore.ts'), 'utf8')
   assert.ok(streamingStoreSource.includes('areStreamingTraceMetadataEquivalent'), 'streaming trace equality avoids JSON stringify on every trace update')
   assert.equal(streamingStoreSource.includes('JSON.stringify(current.metadata'), false, 'streaming trace equality does not stringify metadata during hot-path updates')
@@ -240,17 +242,17 @@ function run() {
   )
   assert.match(
     conversationReplyStartSource,
-    /const conversationMessageRuntime: ConversationMessageRuntime = \{\s*dispatchAfterUserProjection: conversationReplyDispatchController\.dispatch,\s*startAfterHistoryProjection: startUserRequestedAssistantReply,\s*startConfirmedWorkflowReply: startUserRequestedChatWorkflowReply,[\s\S]*?cancelResponseRun: cancelConversationResponseRun,[\s\S]*?async resumePendingModelOperation\(conversationId, assistantMessageId, runId, approved, identity, signal\)[\s\S]*?resumeConversationModelOperation\(\{[\s\S]*?runId,[\s\S]*?approved,\s*\.\.\.reviewedIdentity,[\s\S]*?cancellationSignal: signal[\s\S]*?projection: async event => \{[\s\S]*?event\.run\.id !== runId[\s\S]*?event\.run\.conversationId !== conversationId[\s\S]*?event\.run\.responseMessageId !== assistantMessageId \|\| !ownsProjection\(\)[\s\S]*?if \(!projection\) \{[\s\S]*?recoverChatProjection\(event\.run, ownsProjection\)[\s\S]*?createPlainChatProjection\(\{ conversation, assistantMessageId, provider \}, \(\) => undefined, ownsProjection\)[\s\S]*?listConversationToolManifests,\s*resolveConversationTool,\s*saveApprovedWorkflowSkillSuggestion,\s*\}[\s\S]*?bindConversationMessageRuntime\(conversationMessageRuntime\)/,
+    /const conversationMessageRuntime: ConversationMessageRuntime = \{[\s\S]*?dispatchAfterUserProjection: conversationReplyDispatchController\.dispatch,\s*startAfterHistoryProjection: startUserRequestedAssistantReply,\s*startConfirmedWorkflowReply: startUserRequestedChatWorkflowReply,[\s\S]*?cancelResponseRun: cancelConversationResponseRun,[\s\S]*?async resumePendingModelOperation\(conversationId, assistantMessageId, runId, approved, identity, signal\)[\s\S]*?resumeConversationModelOperation\(\{[\s\S]*?runId,[\s\S]*?approved,\s*\.\.\.reviewedIdentity,[\s\S]*?cancellationSignal: controller\.signal[\s\S]*?projection: async event => \{[\s\S]*?event\.run\.id !== runId[\s\S]*?event\.run\.conversationId !== conversationId[\s\S]*?event\.run\.responseMessageId !== assistantMessageId \|\| !ownsProjection\(\)[\s\S]*?if \(!projection\) \{[\s\S]*?recoverChatProjection\(event\.run, ownsProjection\)[\s\S]*?createPlainChatProjection\(\{ conversation, assistantMessageId, provider \}, \(\) => undefined, ownsProjection\)[\s\S]*?listConversationToolManifests,\s*resolveConversationTool,\s*saveApprovedWorkflowSkillSuggestion,\s*\}[\s\S]*?bindConversationMessageRuntime\(conversationMessageRuntime\)/,
     'bootstrap alone installs dispatch, reply-start, workflow, cancellation, lifetime-bound durable-owner lazy resume, catalog, and workflow-skill runtime',
   )
   assert.match(
     conversationReplyStartSource,
-    /const reviewedIdentity = \{ continuationToken: identity\.continuationToken, continuationDigest: identity\.continuationDigest \}[\s\S]*?const run = await getLatestConversationResponseRun\(conversationId, assistantMessageId\)[\s\S]*?run\.pendingModelOperation\?\.continuationToken !== reviewedIdentity\.continuationToken[\s\S]*?run\.pendingModelOperation\?\.continuationDigest !== reviewedIdentity\.continuationDigest[\s\S]*?const providerId = run\.providerId[\s\S]*?const model = run\.model[\s\S]*?await settingsState\.hydrateProviderKey\(providerId\)[\s\S]*?if \(signal\?\.aborted \|\| getActiveStream\(conversationId\)[\s\S]*?sameResumeSnapshot\(conversation, latestConversation\)[\s\S]*?sameResumeSnapshot\(settings, latestSettings\.settings\)[\s\S]*?assertProviderConfiguration\([\s\S]*?const executionConversation = \{ \.\.\.conversation, providerId, model \}/,
+    /const reviewedIdentity = \{ continuationToken: identity\.continuationToken, continuationDigest: identity\.continuationDigest \}[\s\S]*?const run = await getLatestConversationResponseRun\(conversationId, assistantMessageId\)[\s\S]*?run\.pendingModelOperation\?\.continuationToken !== reviewedIdentity\.continuationToken[\s\S]*?run\.pendingModelOperation\?\.continuationDigest !== reviewedIdentity\.continuationDigest[\s\S]*?const providerId = run\.providerId[\s\S]*?const model = run\.model[\s\S]*?await settingsState\.hydrateProviderKey\(providerId\)[\s\S]*?if \(controller\.signal\.aborted \|\| isConversationLocked\(conversationId\) \|\| getActiveStream\(conversationId\)[\s\S]*?sameResumeSnapshot\(conversation, latestConversation\)[\s\S]*?sameResumeSnapshot\(settings, latestSettings\.settings\)[\s\S]*?assertProviderSelectionConfiguration\([\s\S]*?const executionConversation = \{ \.\.\.conversation, providerId, model \}/,
     'resume captures reviewed identity before awaits and revalidates local hydration against durable route, current configuration, and lifetime',
   )
   assert.match(
     conversationReplyStartSource,
-    /if \(projected && ownsProjection\(\)\) \{[\s\S]*?await useChatStreamingStore\.getState\(\)\.flushStreamingMessage\(conversationId, assistantMessageId, ownsProjection\)\s*\}\s*\} finally \{\s*restoringModelOperations\.delete\(conversationId\)/,
+    /if \(projected && ownsProjection\(\)\) \{[\s\S]*?await useChatStreamingStore\.getState\(\)\.flushStreamingMessage\(conversationId, assistantMessageId, ownsProjection\)\s*\}\s*\} finally \{[\s\S]*?lease\.release\(\)\s*restoringModelOperations\.delete\(conversationId\)/,
     'resume releases its single-flight state after guarded store-owned cleanup without a second destructive clear',
   )
   assert.equal(fs.existsSync(chatRunnerPath), false, 'the fully migrated Chat facade cannot be restored')

@@ -88,6 +88,7 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
     clearActivationNotificationTimer()
     try {
       let activationItems = createActivationItems(chosen, t('providerSettings.activationQueued'))
+      const readyConfigurations = new Map<string, () => void>()
       const progressThrottleMs = chosen.length > 1 ? 240 : 0
       const hydrateProviderForActivation = (providerId: string) => hydrateProviderKey(providerId, { signal: abortController.signal })
       let lastProgressPublishedAt = 0
@@ -186,6 +187,7 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
           updateProviderCredentialGroupHealth: (providerId, groupId, ok, options) => updateProviderCredentialGroupHealth(providerId, groupId, ok, {
             ...options, persist: mode === 'single' ? 'immediate' : 'deferred',
           }),
+          onReadyConfiguration: assertCurrent => { readyConfigurations.set(provider.id, assertCurrent) },
           onStage: (event) => {
             const stageMessage = !provider.name || providerDisplayName === provider.name
               ? event.message
@@ -264,8 +266,18 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
       const summary = summarizeProviderActivation(results)
       const issueGroups = summarizeProviderActivationIssueGroups(results)
       const doneTitle = activationDoneTitle(mode, chosen.length, t)
-      const primaryReady = results.find((result) => isProviderActivationReady(result))
-      if (primaryReady) {
+      const primaryReady = results.find((result) => {
+        const assertCurrent = readyConfigurations.get(result.providerId)
+        if (!assertCurrent || !isProviderActivationReady(result)) return false
+        try {
+          assertCurrent()
+          return true
+        } catch (error) {
+          if (!(error instanceof ProviderConfigurationConflictError)) throw error
+          return false
+        }
+      })
+      if (primaryReady && !abortController.signal.aborted) {
         updateSettings({ defaultProvider: primaryReady.providerId })
       }
       if (mode === 'single') {

@@ -1,6 +1,8 @@
+import { selectConversationRequestMessages } from '@/modules/conversations'
 import {
   createAssistantConversationPlainChatHandoffRuntime,
 } from '@/modules/assistant-runtime'
+import { resolveApplicationContextSummaryBudget, resolveProviderLocalCompressionPrivacy, type ProviderRuntimeChatSettings } from '@/modules/providers'
 import type { ProcessTrace } from '@/core'
 import { conversationAssistantDetachedWorkRegistry } from '@/bootstrap/conversationAssistantDetachedWorkRegistry'
 import { createPlainChatRuntime } from '@/bootstrap/conversationRuntime'
@@ -16,15 +18,18 @@ import {
   setActiveStream,
 } from '@/services/chatStreamLifecycle'
 import { sanitizeTrace } from '@/services/chatTraceUtils'
+import { resolveProviderNativeToolSupport } from '@/services/chatProviderNativeToolUtils'
 import { useChatStore } from '@/store/chatStore'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import type { BoundConversation as Conversation } from '@/types/chatContracts'
 import { hasConversationModelPreference } from '@/modules/conversations'
 import type { AIProvider, ChatErrorCode } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
+import { getModelConfig } from '@/types/modelCatalog'
 import { st } from '@/i18n/service'
+import { readSummaryDialogueContent } from './contextPlanning'
 
-export const conversationAssistantPlainChatHandoffRuntime =
+const plainChatHandoffRuntime =
   createAssistantConversationPlainChatHandoffRuntime<
     Conversation,
     AIProvider,
@@ -32,6 +37,24 @@ export const conversationAssistantPlainChatHandoffRuntime =
     ChatErrorCode
   >({
     isEligible: isPlainChatEligible,
+    shouldContinue({ runtimeConversation: conversation, provider, settings, executionConstraint }) {
+      const runtimeSettings: ProviderRuntimeChatSettings = settings
+      const identity = executionConstraint?.identity
+      if (settings.modelContextCompressionEnabled !== true || (settings.remoteCompactMode ?? 'auto') !== 'auto'
+        || !resolveProviderLocalCompressionPrivacy(runtimeSettings).allowed || settings.sessionAffinityEnabled === true
+        || settings.cacheInjectionEnabled === true || (settings.proxyMode ?? 'off') !== 'off'
+        || identity?.providerId !== provider.id || identity.endpointVariant !== 'compatible'
+        || identity.protocolAdapterId !== 'openai-compatible-chat' || provider.type !== 'openai-compatible'
+        || conversation.resourceScopeOverride?.tools !== 'none'
+        || resolveProviderNativeToolSupport(provider, getModelConfig(identity.model, provider.type, provider)).supported) return false
+
+      const messages = selectConversationRequestMessages(conversation)
+      const { recentCount } = resolveApplicationContextSummaryBudget()
+      if (messages.length <= recentCount || messages.some(message => message.attachments?.length)) return false
+      // Plain Chat only packs locally. Rich planning can consider a model summary if there is older dialogue to summarize.
+      let dialogueCount = 0
+      return messages.some(message => Boolean(readSummaryDialogueContent(message)) && ++dialogueCount > recentCount)
+    },
     getPersistedConversation(conversationId) {
       const conversation = useChatStore
         .getState()
@@ -48,11 +71,6 @@ export const conversationAssistantPlainChatHandoffRuntime =
       )?.status === 'cancelled'
     },
     async startPlainChatRun(input) {
-      useChatStore.getState().transitionMessageLifecycle(
-        input.conversation.id,
-        input.assistantMessageId,
-        'sending',
-      )
       const handle = await tryStartPlainChatRun({
         ...input,
         createRuntime: createPlainChatRuntime,
@@ -76,7 +94,7 @@ export const conversationAssistantPlainChatHandoffRuntime =
             const extraction = runConversationMemoryExtraction({
               conversationId: conversation.id,
               assistantMessageId: input.assistantMessageId,
-              messages: conversation.messages,
+              messages: selectConversationRequestMessages(conversation),
               provider: input.provider,
               settings: input.settings,
               model: input.conversation.model,
@@ -108,6 +126,8 @@ export const conversationAssistantPlainChatHandoffRuntime =
     },
     unknownErrorCode: 'unknown',
   })
+
+export const conversationAssistantPlainChatHandoffRuntime = plainChatHandoffRuntime
 
 function recordPlainChatTrace(
   conversationId: string,

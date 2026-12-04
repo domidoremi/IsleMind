@@ -148,15 +148,30 @@ if (source.includes('islemindAbiFilters') && !source.includes('islemindEnableAbi
 
 source = source.replace(/(\s+)enable true(\s*\n\s*universalApk islemindUniversalApk)/, '$1enable islemindEnableAbiSplits$2')
 
-if (!source.includes('abiFilters(*islemindAbiFilters)')) {
-  const defaultConfig = findBlock(source, 'defaultConfig')
-  if (!defaultConfig) throw new Error('Could not find defaultConfig block in android/app/build.gradle.')
-  source = `${source.slice(0, defaultConfig.bodyEnd)}
+const defaultConfig = findBlock(source, 'defaultConfig')
+if (!defaultConfig) throw new Error('Could not find defaultConfig block in android/app/build.gradle.')
+const defaultConfigBody = source.slice(defaultConfig.bodyStart, defaultConfig.bodyEnd)
+// AGP rejects NDK ABI filters when ABI splits already select the architectures.
+const guardedAbiFilter = 'if (!islemindEnableAbiSplits) abiFilters(*islemindAbiFilters)'
+let configuredDefaultConfig = defaultConfigBody.replace(
+  /^([ \t]*)abiFilters\(\*islemindAbiFilters\)(?=[ \t]*\r?$)/gm,
+  `$1${guardedAbiFilter}`,
+)
+if (!configuredDefaultConfig.includes(guardedAbiFilter)) {
+  const ndk = findBlock(defaultConfigBody, 'ndk')
+  if (ndk) {
+    const tail = defaultConfigBody.slice(ndk.bodyStart)
+    const newline = tail.match(/^\r?\n/)?.[0]
+    configuredDefaultConfig = `${defaultConfigBody.slice(0, ndk.bodyStart)}${newline ?? '\n'}            ${guardedAbiFilter}${newline ? '' : '\n'}${tail}`
+  } else {
+    configuredDefaultConfig = defaultConfigBody.replace(/[ \t]*$/, `
         ndk {
-            abiFilters(*islemindAbiFilters)
+            ${guardedAbiFilter}
         }
-${source.slice(defaultConfig.bodyEnd)}`
+    `)
+  }
 }
+source = `${source.slice(0, defaultConfig.bodyStart)}${configuredDefaultConfig}${source.slice(defaultConfig.bodyEnd)}`
 
 if (!skipSigning && !unsigned && !source.includes('ISLEMIND_UPLOAD_STORE_FILE')) {
   const signingConfigs = findBlock(source, 'signingConfigs')

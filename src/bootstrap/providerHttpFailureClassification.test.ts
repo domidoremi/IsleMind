@@ -7,6 +7,9 @@ import {
 import { assistantRunBudgetStore } from './assistantRunGovernance'
 import { executionResources } from './executionResources'
 import { buildProviderFallbackCandidates } from './providerFallbackCandidates'
+import { recordProviderRuntimeFailure } from './providerRuntimeHealth'
+import { deferred } from './testing/providerAdmissionStoreFixture'
+import { recordProviderUsageAttempt } from './usageStatisticsRuntime'
 import { getModelConfig } from '@/types/modelCatalog'
 import type { ProviderExecutionTarget, ProviderRuntimeChatRequest } from '@/modules/providers'
 
@@ -14,7 +17,9 @@ jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: { settle
 jest.mock('./usageStatisticsRuntime', () => ({ recordProviderUsageAttempt: jest.fn(async () => undefined) }))
 jest.mock('./providerHealthRepository', () => ({ loadProviderHealthSnapshot: async () => ({ records: [] }) }))
 jest.mock('./providerRuntimeHealth', () => ({
+  ...jest.requireActual('./providerRuntimeHealth'),
   recordProviderRuntimeFailure: jest.fn(async () => ({ trigger: 'unknown', retryable: false, source: 'status', evidence: {} })),
+  recordProviderRuntimeSuccess: jest.fn(async () => undefined),
 }))
 jest.mock('@/platform/native/runtimeLog', () => ({ appendRuntimeLog: jest.fn() }))
 jest.mock('@/services/runtimeEvents', () => ({ emitRuntimeEvent: jest.fn() }))
@@ -119,4 +124,129 @@ test('disabled correction returns the original HTTP error without another paid a
   expect(await response.text()).toBe(selectiveFailure)
   expect(f.wire).toHaveBeenCalledTimes(1)
   expect(f.targets).toHaveLength(1)
+})
+
+test.each([
+  ['openai-compatible', 429, 'rate_limited'], ['anthropic-compatible', 429, 'rate_limited'],
+  ['openai-compatible', 503, 'upstream_error'], ['anthropic-compatible', 503, 'upstream_error'],
+] as const)(
+  'settles a long %s HTTP %s without replaying or waiting on a timer',
+  async (wireProtocol, status, errorCode) => {
+    jest.useFakeTimers()
+    try {
+      const { input, wire, targets, fallbackWire, onError, onDone } = fixture()
+      input.req.provider.wireProtocol = wireProtocol
+      input.req.settings = { ...input.req.settings, upstreamMaxRetries: 1 }
+      wire.mockResolvedValueOnce(new Response('synthetic upstream failure', { status, headers: { 'Retry-After': '120' } }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: 'unexpected replay' } }],
+          content: [{ type: 'text', text: 'unexpected replay' }] }), { status: 200 }))
+      const outcome = executeHttpSseChat(input)
+      await jest.advanceTimersByTimeAsync(0)
+      const errorsBeforeInlineDelay = onError.mock.calls.length
+      // Also complete the old timer so the regression fails on dispatch rather than hanging.
+      await jest.advanceTimersByTimeAsync(30_000)
+      await outcome
+      expect(wire).toHaveBeenCalledTimes(1)
+      expect(targets).toHaveLength(1)
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ chatErrorCode: errorCode }))
+      expect(errorsBeforeInlineDelay).toBe(1)
+      expect(fallbackWire).not.toHaveBeenCalled()
+      expect(onDone).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  },
+)
+
+test.each([['30', 30_000], [undefined, 500]] as const)(
+  'retries a short or absent Retry-After (%s) and completes once',
+  async (retryAfter, waitMs) => {
+    jest.useFakeTimers()
+    try {
+      const { input, wire, targets, onDone, onError } = fixture()
+      input.req.settings = { ...input.req.settings, upstreamMaxRetries: 1 }
+      wire.mockResolvedValueOnce(new Response('rate limited', {
+        status: 429, ...(retryAfter ? { headers: { 'Retry-After': retryAfter } } : {}),
+      })).mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: 'reply' } }] }), { status: 200 }))
+      const outcome = executeHttpSseChat(input)
+      await jest.advanceTimersByTimeAsync(retryAfter ? waitMs - 1 : 0)
+      expect(wire).toHaveBeenCalledTimes(1)
+      await jest.advanceTimersByTimeAsync(retryAfter ? 1 : waitMs)
+      await outcome
+      expect(wire).toHaveBeenCalledTimes(2)
+      expect(targets).toHaveLength(2)
+      expect(onError).not.toHaveBeenCalled()
+      expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ text: 'reply' }))
+    } finally {
+      jest.useRealTimers()
+    }
+  },
+)
+
+test.each([
+  ['openai-compatible', 400], ['openai-compatible', 503], ['anthropic-compatible', 503],
+] as const)('stops a %s HTTP %s with a stalled error body and no Retry-After', async (wireProtocol, status) => {
+  const { input, wire, targets, fallbackWire, onError, onDone } = fixture()
+  input.req.provider.wireProtocol = wireProtocol
+  const readStarted = deferred<void>()
+  const text = deferred<string>()
+  const response = new Response(null, { status })
+  jest.spyOn(response, 'text').mockImplementation(() => {
+    readStarted.resolve()
+    return text.promise
+  })
+  wire.mockResolvedValueOnce(response)
+  const outcome = executeHttpSseChat(input).then(() => undefined, (error: unknown) => error)
+  try {
+    await Promise.race([readStarted.promise, outcome.then(() => {
+      throw new Error('Request completed without reading the error body')
+    })])
+    input.controller.abort()
+    expect(await Promise.race([outcome, new Promise(resolve => setImmediate(() => resolve('pending')))]))
+      .toMatchObject({ name: 'AbortError' })
+  } finally {
+    input.controller.abort()
+    text.resolve(selectiveFailure)
+    await outcome
+  }
+
+  expect(wire).toHaveBeenCalledTimes(1)
+  expect(targets).toHaveLength(1)
+  expect(fallbackWire).not.toHaveBeenCalled()
+  expect(onError).not.toHaveBeenCalled()
+  expect(onDone).not.toHaveBeenCalled()
+  expect(recordProviderRuntimeFailure).not.toHaveBeenCalled()
+  expect(recordProviderUsageAttempt).toHaveBeenCalledTimes(1)
+  expect(recordProviderUsageAttempt).toHaveBeenCalledWith(expect.objectContaining({
+    attemptIdentity: targets[0].attemptId, attemptReason: 'initial', status: 'failed', statusCode: status,
+  }))
+})
+
+test('stopping during a 429 retry delay prevents replay and retains the recorded attempt', async () => {
+  jest.useFakeTimers()
+  try {
+    const { input, wire, fallbackWire, targets, onDone, onError } = fixture()
+    input.req.settings = { ...input.req.settings, upstreamMaxRetries: 1 }
+    wire.mockResolvedValueOnce(new Response('rate limited', { status: 429, headers: { 'Retry-After': '30' } }))
+    const outcome = executeHttpSseChat(input).then(() => undefined, error => error)
+    await jest.advanceTimersByTimeAsync(1_000)
+    expect(wire).toHaveBeenCalledTimes(1)
+    expect(recordProviderUsageAttempt).toHaveBeenCalledTimes(1)
+    expect(recordProviderRuntimeFailure).toHaveBeenCalledWith(expect.objectContaining({ status: 429, retryAfterMs: 30_000 }))
+    input.controller.abort()
+    expect(await outcome).toMatchObject({ name: 'AbortError' })
+    await jest.advanceTimersByTimeAsync(30_000)
+    expect(wire).toHaveBeenCalledTimes(1)
+    expect(targets).toHaveLength(1)
+    expect(fallbackWire).not.toHaveBeenCalled()
+    expect(onDone).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(recordProviderRuntimeFailure).toHaveBeenCalledTimes(1)
+    expect(recordProviderUsageAttempt).toHaveBeenCalledTimes(1)
+    expect(recordProviderUsageAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      attemptIdentity: targets[0].attemptId, status: 'limited', statusCode: 429,
+    }))
+  } finally {
+    jest.useRealTimers()
+  }
 })

@@ -1,4 +1,4 @@
-import { getProviderAvailableModels, getProviderPreferredModel, getProviderCompactModel, getProviderDisplayModel, isProviderConversationReady, resolveProviderModelAlias } from './providerModels'
+import { createProviderModelDisplay, getProviderAvailableModels, getProviderPreferredModel, getProviderCompactModel, getProviderDisplayModel, isProviderConversationReady, resolveProviderModelAlias } from './providerModels'
 import { getModelConfig } from '@/types/modelCatalog'
 import { runCredentialGroupModelSync } from '@/modules/providers/providerCredentialGroups'
 import { getPolicyAllowedProviderModels, providerHasPolicyModel } from '@/bootstrap/providerModelAccess'
@@ -42,6 +42,30 @@ it('uses the exact remote model metadata and disambiguates case-distinct IDs wit
   const shared = { ...provider, modelConfigs: provider.modelConfigs.map(model => ({ ...model, name: 'Shared name' })) }
   expect(getProviderDisplayModel(shared, 'Model')).toBe('Shared name (Model)')
   expect(getProviderDisplayModel(shared, 'model')).toBe('Shared name (model)')
+})
+
+it('preserves catalog labels, aliases, source prefixes and fallbacks in the display index', () => {
+  const provider = { type: 'openai-compatible' as const,
+    modelAliases: [{ alias: ' Favourite ', model: 'release/Model' }],
+    modelConfigs: [
+      { ...getModelConfig(' release/Model '), name: 'Shared display' },
+      { ...getModelConfig('release/model'), name: ' Shared Display ' },
+      { ...getModelConfig('source/model'), name: 'supplier_one / Live model', upstreamProvider: { id: 'supplier-one', name: 'Supplier One' } },
+      { ...getModelConfig('auto/model'), name: 'Auto / Live model', upstreamProvider: { id: 'auto', name: 'Gateway', automatic: true } },
+      { ...getModelConfig(' fallback '), name: ' ' },
+      { ...getModelConfig('fallback'), name: 'Exact fallback' },
+    ],
+  }
+  const display = createProviderModelDisplay(provider)
+  for (const [id, label] of [
+    [' FAVOURITE ', 'Favourite (release/Model)'], ['release/Model', 'Shared display (Model)'],
+    ['release/model', 'Shared Display (model)'], ['source/model', 'Supplier One / Live model'],
+    ['auto/model', 'Auto / Live model'], ['fallback', 'Exact fallback'],
+    ['gpt-4o', 'GPT-4o'], [' ', ' '],
+  ]) {
+    expect(getProviderDisplayModel(provider, id)).toBe(label)
+    expect(display(id)).toBe(label)
+  }
 })
 
 it('retains the discovered model catalog after a failed refresh without rewriting failure as success', async () => {

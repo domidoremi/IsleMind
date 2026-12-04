@@ -33,7 +33,7 @@ export interface ComposerSendRecovery {
 interface UseComposerLongDraftEditorInput {
   value: string;
   onValueChange: (value: string) => void;
-  markDraftChanged: () => void;
+  markDraftChanged: (text: string) => void;
   lineHeight: number;
   verticalPadding: number;
   now?: () => number;
@@ -123,6 +123,12 @@ export function useComposerLongDraftEditor({
   }, []);
 
   const updateSize = useCallback((next: ComposerSizeState) => {
+    const previous = sizeStateRef.current;
+    // Fabric can report the same content measurement again during a commit.
+    // Keep that notification idempotent instead of scheduling another layout.
+    if (previous.mode === next.mode && previous.largeOverride === next.largeOverride &&
+      previous.lastValidContentHeight === next.lastValidContentHeight &&
+      previous.visualLineCount === next.visualLineCount) return;
     sizeStateRef.current = next;
     setSizeState(next);
   }, []);
@@ -206,7 +212,7 @@ export function useComposerLongDraftEditor({
       selectionRef.current = normalized;
       setSelection(normalized);
       updateHistory(nextHistory);
-      markDraftChanged();
+      markDraftChanged(text);
       onValueChange(text);
       if (refocus) focusAfterTool();
     },
@@ -239,7 +245,7 @@ export function useComposerLongDraftEditor({
       updateHistory(next);
       valueRef.current = next.present.text;
       changeSelection(next.present.selection);
-      markDraftChanged();
+      markDraftChanged(next.present.text);
       onValueChange(next.present.text);
       focusAfterTool();
     },
@@ -359,7 +365,7 @@ export function useComposerLongDraftEditor({
       );
       if (restoringOriginal) updateSize(recovery.sizeState);
       newDraftDuringSendRef.current = false;
-      markDraftChanged();
+      markDraftChanged(restoredText);
       onValueChange(restoredText);
     },
     clearText: () => {
@@ -369,7 +375,7 @@ export function useComposerLongDraftEditor({
       changeSelection(empty.selection);
       updateHistory(resetComposerEditHistory(historyRef.current, empty));
       updateSize(createComposerSizeState());
-      markDraftChanged();
+      markDraftChanged("");
       onValueChange("");
       focusAfterTool();
     },

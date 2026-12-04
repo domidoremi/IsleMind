@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
-import { StyleSheet, View, useWindowDimensions } from 'react-native'
+import { StyleSheet, View } from 'react-native'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
@@ -36,7 +38,7 @@ export function RuntimeDiagnosticsDetails({
   const { t } = useTranslation()
   const motion = useMotionPreference(true)
   const { colors } = useAppTheme()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const compact = width / fontScale < 600
   const [showAll, setShowAll] = useState(false)
   const diagnosticRows = useMemo(
@@ -680,12 +682,12 @@ function DiagnosticPill({
       ? colors.ui.tone.danger
       : colors.ui.tone.neutral
   return (
-    <View style={{ minHeight: 58, minWidth: 0, flexGrow: 1, flexShrink: 1, flexBasis: compact ? '100%' : '47%', borderRadius: Math.min(colors.ui.radius.card, 8), padding: 9, backgroundColor: toneToken.background, borderWidth: colors.ui.monet ? 1 : StyleSheet.hairlineWidth, borderColor: toneToken.border }}>
+    <WorkspaceSurface role="task" style={{ minHeight: 58, flexGrow: 1, flexShrink: 1, flexBasis: compact ? '100%' : '47%', gap: 8 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
         <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: toneToken.foreground }} />
         <Text style={{ flex: 1, minWidth: 0, color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false, textAlignVertical: 'center' }}>{label}</Text>
       </View>
       <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '600', marginTop: 5, includeFontPadding: false, textAlignVertical: 'center' }}>{value}</Text>
-    </View>
+    </WorkspaceSurface>
   )
 }

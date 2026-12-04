@@ -66,7 +66,7 @@ export function SettingsTaskWorkspace({ tasks, value, onTaskChange, overview, in
     return () => setTaskNavigation?.(undefined)
   }, [current?.id, current?.title, back, setTaskNavigation, inline])
   if (inline) return <View testID="settings-inline-workspace" style={{ gap: canonicalThemeId === 'monet' ? 28 : 22 }}>
-    {tasks.map((task, index) => {
+    {tasks.map(task => {
       const pinned = alwaysVisible.includes(task.id)
       const expanded = pinned || selected === task.id
       const TaskHeading = pinned ? View : IslePressable
@@ -82,10 +82,10 @@ export function SettingsTaskWorkspace({ tasks, value, onTaskChange, overview, in
           accessibilityState={pinned ? undefined : { expanded }}
           onPress={pinned ? undefined : () => void leave(() => select(expanded ? undefined : task.id, false))}
           style={{ minHeight: 52, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          {canonicalThemeId === 'monet' ? <Text style={{ color: colors.textTertiary }}>{String(index + 1).padStart(2, '0')}</Text> : canonicalThemeId === 'minimal' ? null : <AppIcon name={task.icon} size={18} color={expanded ? colors.ui.icon.accentForeground : colors.textSecondary} />}
+          {canonicalThemeId === 'minimal' ? null : <AppIcon name={task.icon} size={18} color={expanded ? colors.ui.icon.accentForeground : colors.textSecondary} />}
           <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
             <Text style={{ color: colors.text, fontSize: canonicalThemeId === 'monet' ? 20 : 16, lineHeight: 26, fontWeight: '700' }}>{task.title}</Text>
-            {!expanded && (task.summary || task.description) ? <Text numberOfLines={2} style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 18 }}>{task.summary || task.description}</Text> : null}
+            {!expanded && task.summary ? <Text numberOfLines={2} style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 18 }}>{task.summary}</Text> : null}
           </View>
           {!pinned ? <MotiView pointerEvents="none" accessible={false} animate={{ rotate: expanded ? '180deg' : '0deg' }} transition={disclosureMotion.intensity === 'full' ? disclosureMotion.transition : { type: 'timing', duration: 0 }}>
             <AppIcon name="collapse" size={18} color={expanded ? colors.ui.icon.accentForeground : colors.textTertiary} />
@@ -112,7 +112,7 @@ export function SettingsTaskWorkspace({ tasks, value, onTaskChange, overview, in
       backgroundColor: canonicalThemeId === 'liquid-glass' ? colors.ui.semantic.chrome.background : 'transparent',
       borderLeftWidth: canonicalThemeId === 'animal-island-ui' ? 3 : 0, borderLeftColor: colors.ui.icon.accentForeground }}>
       {tasks.map((task, index) => <SettingsNavigationRow key={task.id} id={`settings-task-${task.id}`}
-        title={task.title} status={task.summary} detail={task.description} icon={task.icon} last={index === tasks.length - 1} onPress={() => select(task.id)} />)}
+        title={task.title} status={task.summary} detail={task.description} showDetail icon={task.icon} last={index === tasks.length - 1} onPress={() => select(task.id)} />)}
     </View>
     {overview}
   </IsleMotionFrame>

@@ -1,4 +1,5 @@
-import type { AIProvider } from '@/types/providerContracts'
+import type { AIProvider, AIModel, ModelDeploymentField } from '@/types/providerContracts'
+import { modelFieldIsDeploymentDeclared } from '@/types/modelDeployment'
 
 export type ProviderToolCompatibilityCapability = 'vision' | 'files' | 'tools' | 'audio'
 
@@ -10,6 +11,7 @@ export type ProviderProtocolReferenceCapability =
   | 'reasoningEffort'
 
 export interface ProviderToolCapabilityModel {
+  fieldEvidence?: AIModel['fieldEvidence']
   chatCompatible?: boolean
   supportsTools?: boolean | null
   supportsVision: boolean
@@ -48,6 +50,7 @@ export interface ProviderNativeToolCompatibilityEvidence {
 }
 
 export interface ProviderNativeToolCapabilityModel {
+  fieldEvidence?: AIModel['fieldEvidence']
   id: string
   chatCompatible?: boolean
   supportsTools?: boolean | null
@@ -57,6 +60,7 @@ export interface ProviderNativeToolCapabilityModel {
 export type ProviderInputCapability = 'vision' | 'files'
 
 export interface ProviderInputCapabilityModel {
+  fieldEvidence?: AIModel['fieldEvidence']
   id: string
   chatCompatible?: boolean
   supportsVision: boolean
@@ -103,11 +107,11 @@ export function createProviderToolCapabilityPolicy(
 
   function protocolReferenceDisablesCapability(
     provider: AIProvider,
-    model: Pick<ProviderToolCapabilityModel, 'source'>,
+    model: Pick<ProviderToolCapabilityModel, 'source' | 'fieldEvidence'>,
     capability: ProviderProtocolReferenceCapability,
   ): boolean {
     if (!usesProtocolReferenceEvidence(provider)) return false
-    if (model.source === 'remote') return false
+    if (modelFieldIsDeploymentDeclared(model, capabilityField(capability))) return false
     return provider.capabilities?.[capability] !== true
   }
 
@@ -177,6 +181,8 @@ export function createProviderToolCapabilityPolicy(
     model: ProviderToolCapabilityModel,
     capability: 'vision' | 'files',
   ): boolean {
+    const field = capability === 'vision' ? 'supportsVision' : 'supportsFiles'
+    if (model[field] === false && modelFieldIsDeploymentDeclared(model, field)) return false
     const modelSupported = capability === 'vision' ? model.supportsVision : model.supportsFiles
     const explicitDeclaration = modelSupported || provider.capabilities?.[capability] === true
     if (!dependencies.compatibilityCapabilityCanBeSent(provider, capability, explicitDeclaration)) return false
@@ -276,7 +282,7 @@ function modelInputCapabilityExplicitlyDisabled(
 ): boolean {
   const field = capability === 'vision' ? 'supportsVision' : 'supportsFiles'
   if (model[field] !== false) return false
-  if (model.source === 'remote') return true
+  if (modelFieldIsDeploymentDeclared(model, field)) return true
   return (provider.modelConfigs ?? []).some((configuredModel) => (
     sameModelId(configuredModel.id, model.id) && configuredModel[field] === false
   ))
@@ -284,12 +290,12 @@ function modelInputCapabilityExplicitlyDisabled(
 
 function inputCompatibilityReferenceDisablesCapability(
   provider: AIProvider,
-  model: Pick<ProviderInputCapabilityModel, 'source'>,
+  model: Pick<ProviderInputCapabilityModel, 'source' | 'fieldEvidence'>,
   capability: ProviderInputCapability,
   compatibilityId: string,
 ): boolean {
   if (compatibilityId !== 'openai-compatible' && compatibilityId !== 'anthropic-compatible') return false
-  if (model.source === 'remote') return false
+  if (modelFieldIsDeploymentDeclared(model, capability === 'vision' ? 'supportsVision' : 'supportsFiles')) return false
   return provider.capabilities?.[capability] !== true
 }
 
@@ -299,25 +305,30 @@ function sameModelId(left: string | undefined, right: string | undefined): boole
 
 function nativeToolCompatibilityReferenceDisablesCapability(
   provider: AIProvider,
-  model: Pick<ProviderNativeToolCapabilityModel, 'source'>,
+  model: Pick<ProviderNativeToolCapabilityModel, 'source' | 'fieldEvidence'>,
   compatibilityId: string,
 ): boolean {
   if (compatibilityId !== 'openai-compatible' && compatibilityId !== 'anthropic-compatible') return false
-  if (model.source === 'remote') return false
+  if (modelFieldIsDeploymentDeclared(model, 'supportsTools')) return false
   return provider.capabilities?.nativeTools !== true
 }
 
 export function providerProtocolReferenceDisablesCapability(
   provider: AIProvider,
-  model: Pick<ProviderToolCapabilityModel, 'source'>,
+  model: Pick<ProviderToolCapabilityModel, 'source' | 'fieldEvidence'>,
   capability: ProviderProtocolReferenceCapability,
 ): boolean {
   if (!isCustomProtocolReferenceProvider(provider)) return false
-  if (model.source === 'remote') return false
+  if (modelFieldIsDeploymentDeclared(model, capabilityField(capability))) return false
   return provider.capabilities?.[capability] !== true
 }
 
 export function isCustomProtocolReferenceProvider(provider: AIProvider): boolean {
   return provider.presetId === 'custom-endpoint' ||
     provider.detectedPresetId === 'custom-endpoint'
+}
+
+function capabilityField(capability: ProviderProtocolReferenceCapability): ModelDeploymentField {
+  return capability === 'vision' ? 'supportsVision' : capability === 'files' ? 'supportsFiles'
+    : capability === 'nativeTools' ? 'supportsTools' : capability === 'reasoningEffort' ? 'reasoningMode' : 'supportedParameters'
 }

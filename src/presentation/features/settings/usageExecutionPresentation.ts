@@ -1,7 +1,8 @@
 import type { TFunction } from 'i18next'
-import { redactSensitiveText } from '@/core'
+import { containsSensitiveText, redactSensitiveText } from '@/core'
 import { knownUsageTotal, type UsageExecutionDetail, type UsageRecord, type UsageRequestSummary, type UsageStatisticsSummary } from '@/modules/diagnostics'
 import type { RedactedUsageRequestDetail } from '@/components/settings/usageRequestDetailTypes'
+import type { AIProvider } from '@/types/providerContracts'
 
 export function usageCount(value: number | undefined, locale?: string): string {
   return value === undefined ? '—' : value.toLocaleString(locale)
@@ -72,11 +73,25 @@ export function mapUsageExecutionRequest(
   }
 }
 
-export function usageAttemptFields(record: UsageRecord, t: TFunction, locale: string): RedactedUsageRequestDetail['fields'] {
+export function usageCredentialGroupName(record: Pick<UsageRecord, 'providerId' | 'credentialGroupId'>,
+  providers: readonly AIProvider[]): string | undefined {
+  if (!record.credentialGroupId) return undefined
+  const provider = providers.find(item => item.id === record.providerId)
+  const name = provider?.credentialGroups?.find(group => group.id === record.credentialGroupId)?.label.trim()
+  if (!provider || !name || containsSensitiveText(name)) return undefined
+  // A user-supplied label can contain a credential without a recognizable prefix.
+  const secrets = [provider.apiKey, ...(provider.credentialGroups ?? []).map(group => group.apiKey)]
+  if (secrets.some(key => { const secret = key?.trim(); return !!secret && name.includes(secret) })) return undefined
+  return name
+}
+
+export function usageAttemptFields(record: UsageRecord, t: TFunction, locale: string, credentialGroupName?: string): RedactedUsageRequestDetail['fields'] {
   return [
     ...(record.execution?.routingPlan ? [{ id: 'routing-plan', label: t('routing.title'), value: safe(record.execution.routingPlan.name) }] : []),
     { id: 'model', label: t('usage.requestTarget'), value: safe(record.upstreamModel) },
     { id: 'provider', label: t('usage.executionConnection'), value: safe(record.providerName) },
+    ...(record.credentialGroupId ? [{ id: 'credential-group', label: t('usage.executionCredentialGroup'),
+      value: credentialGroupName ? safe(credentialGroupName) : t('usage.credentialGroupNameUnavailable') }] : []),
     { id: 'start', label: t('usage.startedAt'), value: new Date(record.occurredAt).toLocaleString(locale) },
     { id: 'end', label: t('usage.completedAt'), value: new Date(record.completedAt).toLocaleString(locale) },
     { id: 'latency', label: t('usage.attemptDuration'), value: usageDuration(record.durationMs) },

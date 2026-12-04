@@ -1,9 +1,11 @@
 import type { TFunction } from 'i18next'
 import * as Clipboard from 'expo-clipboard'
+import { randomUUID } from 'expo-crypto'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Linking from 'expo-linking'
 import * as Sharing from 'expo-sharing'
 
+import { buildConversationDeepLink } from '@/presentation/app-shell/conversationDeepLink'
 import type { Conversation, Message } from '@/types/chatContracts'
 
 import { buildSelectedMessagesExportFileName, formatSelectedMessagesForExport } from './messageSelectionFormatting'
@@ -28,7 +30,7 @@ export async function copyConversationLinkToClipboard({
   dialog: MessageActionDialog
   t: TFunction
 }) {
-  const url = Linking.createURL(`/chat/${conversationId}`)
+  const url = buildConversationDeepLink(Linking.createURL('/chat'), conversationId)
   const copied = await Clipboard.setStringAsync(url).catch(() => false)
   if (!copied) {
     dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'amber' })
@@ -101,44 +103,49 @@ export async function exportSelectedMessagesMarkdown({
     return true
   }
 
-  const uri = `${exportDirectory}${exportFileName}`
+  let ownedDirectory: string | undefined
   try {
+    const directory = `${exportDirectory}message-export-${randomUUID()}/`
+    await FileSystem.makeDirectoryAsync(directory)
+    ownedDirectory = directory
+    const uri = `${directory}${exportFileName}`
     await FileSystem.writeAsStringAsync(uri, text, { encoding: FileSystem.EncodingType.UTF8 })
     await Sharing.shareAsync(uri, {
       mimeType: 'text/markdown',
       dialogTitle: exportFileName,
       UTI: 'net.daringfireball.markdown',
     })
-    dialog.toast({ title: t('messageBubble.multiSelectExported'), message: t('messageBubble.multiSelectExportedMessage', { count: selectedMessages.length }), tone: 'mint' })
+    dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectShareClosed', { count: selectedMessages.length }), tone: 'mint' })
     return true
   } catch {
     // The clipboard copy succeeded, but opening a share target is not a save.
     dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' })
     return true
   } finally {
-    await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined)
+    if (ownedDirectory) await FileSystem.deleteAsync(ownedDirectory, { idempotent: true }).catch(() => undefined)
   }
 }
 
 export async function deleteSelectedMessagesWithConfirmation({
-  conversation,
+  conversationId,
   selectedMessages,
   dialog,
   t,
-  updateConversation,
+  removeMessages,
 }: {
-  conversation: Conversation
+  conversationId: string
   selectedMessages: Message[]
   dialog: MessageActionDialog
   t: TFunction
-  updateConversation: (id: string, updates: Partial<Conversation>) => void
+  removeMessages: (id: string, messageIds: ReadonlySet<string>) => number
 }): Promise<number> {
-  if (!selectedMessages.length) {
+  const selected = new Set(selectedMessages.map((message) => message.id))
+  if (!selected.size) {
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
     return 0
   }
   const confirmed = await dialog.confirm({
-    title: t('messageBubble.multiSelectDeleteTitle', { count: selectedMessages.length }),
+    title: t('messageBubble.multiSelectDeleteTitle', { count: selected.size }),
     message: t('messageBubble.multiSelectDeleteMessage'),
     confirmLabel: t('common.delete'),
     cancelLabel: t('common.cancel'),
@@ -146,10 +153,11 @@ export async function deleteSelectedMessagesWithConfirmation({
   })
   if (!confirmed) return 0
 
-  const selected = new Set(selectedMessages.map((message) => message.id))
-  updateConversation(conversation.id, {
-    messages: conversation.messages.filter((message) => !selected.has(message.id)),
-  })
-  dialog.toast({ title: t('messageBubble.multiSelectDeleted'), message: t('messageBubble.multiSelectDeletedMessage', { count: selected.size }), tone: 'mint' })
-  return selected.size
+  const removed = removeMessages(conversationId, selected)
+  if (!removed) {
+    dialog.toast({ title: t('messageBubble.multiSelectDeleteFailed'), tone: 'amber' })
+    return 0
+  }
+  dialog.toast({ title: t('messageBubble.multiSelectDeleted'), message: t('messageBubble.multiSelectDeletedMessage', { count: removed }), tone: 'mint' })
+  return removed
 }

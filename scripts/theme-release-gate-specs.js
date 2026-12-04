@@ -100,14 +100,17 @@ function collectThemeFileReport({ repoRoot = root } = {}) {
   }
 }
 
-function walkRepoFiles(startDir, collector) {
+function walkRepoFiles(startDir, collector, repoRoot) {
   if (!fs.existsSync(startDir)) return
+  const excluded = new Set(['.git', 'node_modules', '.expo', 'dist', 'build', 'test-evidence',
+    '.bun', '.pnpm-store', 'Pods', '.swiftpm', '.build'])
   for (const entry of fs.readdirSync(startDir, { withFileTypes: true })) {
     const fullPath = path.join(startDir, entry.name)
-    const relativePath = path.relative(root, fullPath).replace(/\\/g, '/')
+    const relativePath = path.relative(repoRoot, fullPath).split(path.sep).join('/')
     if (entry.isDirectory()) {
-      if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.expo' || entry.name === 'dist' || entry.name === 'build') continue
-      walkRepoFiles(fullPath, collector)
+      if (excluded.has(entry.name)) continue
+      collector(fullPath, relativePath)
+      walkRepoFiles(fullPath, collector, repoRoot)
       continue
     }
     collector(fullPath, relativePath)
@@ -125,7 +128,7 @@ function collectNativeIosBoundary({ repoRoot = root } = {}) {
     else if (relativePath.endsWith('.xcworkspace')) workspaceFiles.push(relativePath)
     else if (relativePath.endsWith('project.pbxproj')) pbxprojFiles.push(relativePath)
     else if (relativePath.endsWith('Package.swift')) packageSwiftFiles.push(relativePath)
-  })
+  }, repoRoot)
 
   const repoOwnedNativeFiles = [
     ...projectFiles,

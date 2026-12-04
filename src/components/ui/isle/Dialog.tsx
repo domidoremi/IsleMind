@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { AccessibilityInfo, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native'
+import { AccessibilityInfo, Keyboard, KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Modal } from '@/components/ui/AppModal'
-import { Text } from '@/components/ui/AppText'
+import { AppFontContext, Text } from '@/components/ui/AppText'
 import { AnimatePresence, MotiView } from 'moti'
 import { Modal as NativeModal } from 'animal-island-ui-rn'
 import { useTranslation } from 'react-i18next'
@@ -12,6 +12,7 @@ import { StatusBar } from 'expo-status-bar'
 import { IsleButton } from './Controls'
 import { IslePanel } from './Panel'
 import { IslePressable } from './Pressable'
+import { AppBackdrop } from '../AppBackdrop'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import {
   createAppConfirmSettlementRegistry,
@@ -112,6 +113,7 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
   const dialogListenersRef = useRef(new Set<() => void>())
   const dialogSettlementsRef = useRef(createAppConfirmSettlementRegistry())
   const dialog = dialogQueue[0] ?? null
+  const islandDialog = canonicalThemeId === 'animal-island-ui' ? dialog : null
   const activeToast = toastQueue.active
 
   const publishDialogs = useCallback((next: DialogState[]) => {
@@ -120,16 +122,20 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
     for (const listener of [...dialogListenersRef.current]) listener()
   }, [])
 
-  const closeDialog = useCallback((value: boolean) => {
-    const [active, ...remaining] = dialogQueueRef.current
-    if (!active) return
+  const closeDialog = useCallback((id: number, value: boolean) => {
+    const active = dialogQueueRef.current[0]
+    if (active?.id !== id) return
     if (value && active.kind === 'confirm' && !active.signal?.aborted) {
       if (Platform.OS !== 'web') Keyboard.dismiss()
       active.onConfirm?.()
     }
-    publishDialogs(remaining)
-    dialogSettlementsRef.current.settle(active.id, value)
+    // The synchronous receipt can cancel this dialog or change the pending queue.
+    if (dialogQueueRef.current[0]?.id === id) publishDialogs(dialogQueueRef.current.slice(1))
+    dialogSettlementsRef.current.settle(id, value)
   }, [publishDialogs])
+  const closeRenderedDialog = (value: boolean) => {
+    if (dialog) closeDialog(dialog.id, value)
+  }
 
   const api = useMemo<IsleDialogApi>(() => ({
     confirm: (options) =>
@@ -151,8 +157,17 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
         if (options.signal?.aborted) abort()
       }),
     notice: (options) => {
-      const next = [...dialogQueueRef.current, { ...options, id: idRef.current++, kind: 'notice' as const }]
+      if (options.signal?.aborted) return
+      const id = idRef.current++
+      const abort = () => {
+        publishDialogs(dialogQueueRef.current.filter((item) => item.id !== id))
+        dialogSettlementsRef.current.settle(id, false)
+      }
+      dialogSettlementsRef.current.register(id, () => options.signal?.removeEventListener('abort', abort))
+      const next = [...dialogQueueRef.current, { ...options, id, kind: 'notice' as const }]
       publishDialogs(next)
+      options.signal?.addEventListener('abort', abort, { once: true })
+      if (options.signal?.aborted) abort()
     },
     toast: (options) => {
       const next: AppFeedbackItem = { ...options, position: 'top', bottomOffset: undefined, id: idRef.current++, occurrences: 1 }
@@ -217,33 +232,37 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
     dialogListenersRef.current.clear()
   }, [])
 
+  const islandBody = islandDialog ? <View accessibilityRole="alert" style={{ gap: 10, width: '100%' }}>
+    {islandDialog.message ? <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 21 }}>{islandDialog.message}</Text> : null}
+    {islandDialog.chips?.map((chip, index) => <DialogChip key={index} chip={chip} />)}
+    {islandDialog.renderBody?.()}
+    {islandDialog.metrics?.map((metric, index) => <DialogMetricRow key={index} metric={metric} />)}
+  </View> : null
+  const islandActions = islandDialog ? <View testID="dialog-actions" style={{ width: '100%', flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+    {islandDialog.kind === 'confirm' ? <IsleButton label={islandDialog.cancelLabel ?? t('common.cancel')} multiline
+      onPress={() => closeRenderedDialog(false)} style={{ minWidth: 0, maxWidth: '100%', flexShrink: 1 }} /> : null}
+    <IsleButton label={islandDialog.kind === 'confirm' ? islandDialog.confirmLabel ?? t('common.confirm') : islandDialog.actionLabel ?? t('dialog.ok')}
+      multiline tone={dialogActionTone(islandDialog)} onPress={() => closeRenderedDialog(true)} style={{ minWidth: 0, maxWidth: '100%', flexShrink: 1 }} />
+  </View> : null
+
   return (
     <IsleDialogContext.Provider value={api}>
       {children}
       {/* Mount on demand so Web's portal is above already-open editor modals. */}
-      {dialog && (canonicalThemeId === 'animal-island-ui' ? (
-        <NativeModal open={!!dialog} variant="game" typewriter={false} title={dialog.title ? <Text>{dialog.title}</Text> : undefined}
-          onClose={() => closeDialog(false)} testID="animal-island-dialog"
+      {dialog && (islandDialog && Platform.OS !== 'web' ? (
+        <NativeModal open variant="game" typewriter={false} title={islandDialog.title ? <Text>{islandDialog.title}</Text> : undefined}
+          onClose={() => closeRenderedDialog(false)} testID="animal-island-dialog"
           contentInsets={{ top: modalPaddingTop, right: modalPaddingHorizontal, bottom: modalPaddingBottom, left: modalPaddingHorizontal }}
-          width={dialogMaxWidth} style={{ maxHeight: dialogMaxHeight }}
-          footer={dialog ? <View testID="dialog-actions" style={{ width: '100%', flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {dialog.kind === 'confirm' ? <IsleButton label={dialog.cancelLabel ?? t('common.cancel')} multiline onPress={() => closeDialog(false)} style={{ minWidth: 0, maxWidth: '100%', flexShrink: 1 }} /> : null}
-            <IsleButton label={dialog.kind === 'confirm' ? dialog.confirmLabel ?? t('common.confirm') : dialog.actionLabel ?? t('dialog.ok')}
-              multiline tone={dialogActionTone(dialog)} onPress={() => closeDialog(true)} style={{ minWidth: 0, maxWidth: '100%', flexShrink: 1 }} />
-          </View> : null}>
-          {dialog ? <View accessibilityRole="alert" style={{ gap: 10, width: '100%' }}>
-            {dialog.message ? <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 21 }}>{dialog.message}</Text> : null}
-            {dialog.chips?.map((chip, index) => <DialogChip key={index} chip={chip} />)}
-            {dialog.renderBody?.()}
-            {dialog.metrics?.map((metric, index) => <DialogMetricRow key={index} metric={metric} />)}
-          </View> : null}
+          width={dialogMaxWidth} style={{ maxHeight: dialogMaxHeight }} footer={islandActions}>
+          {islandBody}
         </NativeModal>
       ) : (
       <Modal
         transparent
         visible={!!dialog}
+        accessibilityLabel={dialog.title}
         animationType="none"
-        onRequestClose={() => closeDialog(false)}
+        onRequestClose={() => closeRenderedDialog(false)}
         statusBarTranslucent
       >
         <StatusBar style={isDark ? 'light' : 'dark'} />
@@ -257,10 +276,9 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
             paddingBottom: modalPaddingBottom,
           }}
         >
-          <Pressable
-            accessible={false}
-            accessibilityRole="none"
-            onPress={() => closeDialog(false)}
+          <AppBackdrop
+            onPress={() => closeRenderedDialog(false)}
+            testID={islandDialog ? 'animal-island-dialog-mask-hit' : undefined}
             style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.backdrop }}
           />
           {dialog ? (
@@ -271,8 +289,17 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
               transition={overlayMotion.transition}
               style={{ width: '100%', maxWidth: routeDialog ? Math.min(520, width - modalPaddingHorizontal * 2) : dialogMaxWidth, maxHeight: dialogMaxHeight, alignSelf: 'center' }}
             >
-              <View accessibilityViewIsModal style={{ maxHeight: '100%' }}>
-                <ThemeDialogSurface dialog={dialog} onClose={closeDialog} />
+              <View accessibilityViewIsModal style={{ maxHeight: '100%' }} testID={islandDialog ? 'animal-island-dialog-panel' : undefined}>
+                {islandDialog ? (
+                  <IslePanel material="raised" radius={colors.ui.radius.modal}
+                    style={{ maxHeight: dialogMaxHeight, gap: 12 }}>
+                    <DialogScrollableContent contentStyle={{ gap: 10 }}>
+                      <Text accessibilityRole="header" style={[design.semantic.typography.title, { color: colors.text }]}>{islandDialog.title}</Text>
+                      {islandBody}
+                    </DialogScrollableContent>
+                    {islandActions}
+                  </IslePanel>
+                ) : <ThemeDialogSurface dialog={dialog} onClose={closeRenderedDialog} />}
               </View>
             </MotiView>
           ) : null}
@@ -341,6 +368,8 @@ function AppToastSurface({
   onDismiss: () => void
 }) {
   const { colors, canonicalThemeId, design } = useAppTheme()
+  const fontFamily = useContext(AppFontContext)
+  const typography = design.semantic.typography
   const { t } = useTranslation()
   const tone = toast.tone ?? 'default'
   const toneToken = dialogToneToken(colors, tone === 'default' ? 'info' : tone)
@@ -393,14 +422,14 @@ function AppToastSurface({
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Text numberOfLines={2} style={{ flexShrink: 1, color: colors.text, fontSize: 14, lineHeight: 19, fontWeight: '700' }}>{toast.title}</Text>
+            <Text numberOfLines={2} style={[typography.title, { fontFamily, flexShrink: 1, color: colors.text }]}>{toast.title}</Text>
             {toast.occurrences > 1 ? (
-              <View style={{ minWidth: 22, height: 20, paddingHorizontal: 6, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.semantic.surface.muted }}>
-                <Text style={{ color: colors.textSecondary, fontSize: 10, lineHeight: 13, fontWeight: '900' }}>{toast.occurrences}</Text>
+              <View style={{ minWidth: 22, minHeight: 20, paddingHorizontal: 6, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.semantic.surface.muted }}>
+                <Text style={[typography.caption, { fontFamily, color: colors.textSecondary }]}>{toast.occurrences}</Text>
               </View>
             ) : null}
           </View>
-          {toast.message ? <Text numberOfLines={3} style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 17, marginTop: 2 }}>{toast.message}</Text> : null}
+          {toast.message ? <Text style={[typography.body, { fontFamily, color: colors.textSecondary, marginTop: 2 }]}>{toast.message}</Text> : null}
         </View>
         {toast.actionLabel ? (
           <IslePressable
@@ -413,7 +442,7 @@ function AppToastSurface({
               paddingHorizontal: 9,
             }}
           >
-            <Text numberOfLines={2} style={{ color: colors.ui.control.link, fontSize: 12, lineHeight: 16, fontWeight: '900', textAlign: 'center' }}>{toast.actionLabel}</Text>
+            <Text numberOfLines={2} style={[typography.label, { fontFamily, color: colors.ui.control.link, textAlign: 'center' }]}>{toast.actionLabel}</Text>
           </IslePressable>
         ) : null}
         <IslePressable

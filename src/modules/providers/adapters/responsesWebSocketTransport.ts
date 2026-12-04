@@ -1,7 +1,7 @@
 import type { MessageUsage } from '@/types/chatContracts'
 import type { MessageCitation } from '@/types/contextContracts'
 import type { ProviderType } from '@/types/providerContracts'
-import type { ProcessTrace } from '@/core'
+import type { ProcessTrace, ReportedProviderExecution } from '@/core'
 
 import type {
   ProviderRuntimeChatRequest,
@@ -13,6 +13,12 @@ import type {
   ProviderRuntimeTraceCallback,
 } from '../providerRuntimeContracts'
 import { mergeOpenAIResponseReplayItems } from '../providerReplay'
+import {
+  finishProviderStream,
+  ProviderStreamLifecycleError,
+  type ProviderStreamLifecycleObservation,
+  type ProviderStreamOutcome,
+} from '../providerStreamLifecycle'
 import {
   createProviderTextToolCallStreamFilter,
   finalizeProviderToolCalls,
@@ -29,11 +35,12 @@ export interface ResponsesWebSocketTransportInput {
   parseEvent: (
     payload: unknown,
     providerType: ProviderType,
-  ) => {
+  ) => ProviderStreamLifecycleObservation & {
     text: string
     traces: ProcessTrace[]
     usage?: MessageUsage
     responseId?: string
+    reportedExecution?: ReportedProviderExecution
     providerToolCalls?: ProviderToolCall[]
     responseItems?: Record<string, unknown>[]
   }
@@ -42,6 +49,8 @@ export interface ResponsesWebSocketTransportInput {
     text: string,
     sources?: ProviderRuntimeChatRequest['retrievalSources'],
   ) => MessageCitation[]
+  beforeDispatch?: () => void
+  onDispatched?: () => void
   onChunk: ProviderRuntimeChunkCallback
   onDone: ProviderRuntimeDoneCallback
   onError: ProviderRuntimeErrorCallback
@@ -90,9 +99,11 @@ function runResponsesWebSocketTransport(
     ) => WebSocket
     const ws = new WebSocketCtor(input.url, undefined, { headers: input.headers })
     let settled = false
+    let requestSent = false
     let fullText = ''
     let responseId: string | undefined
     let usage: MessageUsage | undefined
+    let reportedExecution: ReportedProviderExecution | undefined
     let providerToolCalls: ProviderToolCall[] = []
     let responseItems: Record<string, unknown>[] = []
     const textToolCallFilter = createProviderTextToolCallStreamFilter()
@@ -130,26 +141,32 @@ function runResponsesWebSocketTransport(
       }
       try {
         const { stream: _stream, background: _background, ...body } = input.body
-        ws.send(JSON.stringify({ type: 'response.create', ...body }))
+        const frame = JSON.stringify({ type: 'response.create', ...body })
+        input.beforeDispatch?.()
+        ws.send(frame)
+        requestSent = true
+        input.onDispatched?.()
       } catch (error) {
         settle(error)
       }
     }
 
-    ws.onerror = () => {
-      if (!isActive()) return
-      settle(new Error('websocket_transport_error'))
-    }
+    ws.onerror = () => interrupt('websocket_transport_error')
 
     ws.onmessage = (event) => {
       if (!isActive()) return
+      let payload: unknown
       try {
-        const payload = JSON.parse(String(event.data))
-        if (!isActive()) return
-        if (payload?.type === 'error' || payload?.error) {
-          settle(new Error(String(payload.error?.message ?? payload.error?.code ?? payload.type ?? 'websocket_transport_error')))
-          return
-        }
+        payload = JSON.parse(String(event.data))
+      } catch {
+        interrupt('malformed_websocket_data')
+        return
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        interrupt('malformed_websocket_data')
+        return
+      }
+      try {
         const parsed = input.parseEvent(payload, input.wireProviderType)
         if (!isActive()) return
         if (parsed.text) {
@@ -166,7 +183,8 @@ function runResponsesWebSocketTransport(
           if (!isActive()) return
         }
         usage = parsed.usage ?? usage
-        responseId = parsed.responseId ?? responseId
+        responseId = parsed.responseId || responseId
+        reportedExecution = parsed.reportedExecution ?? reportedExecution
         providerToolCalls = mergeProviderToolCallParts([
           ...providerToolCalls,
           ...(parsed.providerToolCalls ?? []),
@@ -175,37 +193,46 @@ function runResponsesWebSocketTransport(
           ...responseItems,
           ...(parsed.responseItems ?? []),
         ])
-        if (payload?.type === 'response.completed' || payload?.type === 'response.done') {
-          finishCompletion()
+        if (parsed.terminal) {
+          finishResponse(finishProviderStream('openai-responses', parsed.streamOutcome, true))
         }
       } catch (error) {
         settle(error instanceof Error ? error : new Error('websocket_parse_error'))
       }
     }
 
-    ws.onclose = () => {
+    ws.onclose = () => interrupt('missing_protocol_completion')
+
+    function interrupt(reason: string): void {
       if (!isActive()) {
         if (input.signal.aborted) abort()
         return
       }
-      if (fullText) {
-        try {
-          finishCompletion()
-        } catch (error) {
-          settle(error instanceof Error ? error : new Error('websocket_parse_error'))
-        }
-      } else {
-        settle(new Error('websocket_closed_before_response'))
+      if (!requestSent) {
+        settle(new Error(reason === 'missing_protocol_completion' ? 'websocket_closed_before_response' : reason))
+        return
+      }
+      try {
+        finishResponse({ status: 'interrupted', protocol: 'openai-responses', reason })
+      } catch (error) {
+        settle(error instanceof Error ? error : new Error('websocket_parse_error'))
       }
     }
 
-    function finishCompletion(): void {
+    function finishResponse(streamOutcome: ProviderStreamOutcome): void {
       if (!isActive()) return
       finishing = true
       const filterRemainder = textToolCallFilter.finish()
       if (filterRemainder) {
         input.onChunk(filterRemainder)
         if (settled || input.signal.aborted) return
+      }
+      if (streamOutcome.status !== 'completed') {
+        settle(new ProviderStreamLifecycleError(streamOutcome, {
+          text: fullText, traces, usage, responseId,
+          ...(reportedExecution ? { reportedExecution } : {}),
+        }))
+        return
       }
       const citations = input.extractCitations(fullText, input.req.retrievalSources)
       if (settled || input.signal.aborted) return
@@ -219,12 +246,13 @@ function runResponsesWebSocketTransport(
         traces,
         usage,
         responseId,
+        reportedExecution,
         providerToolCalls,
         responseItems,
       }), fullText)
       if (settled || input.signal.aborted) return
       completionDelivered = true
-      input.onDone(result)
+      input.onDone({ ...result, streamOutcome })
       settle()
     }
   })
@@ -236,6 +264,7 @@ function buildChatCompletionResult(input: {
   traces: ProcessTrace[]
   usage?: MessageUsage
   responseId?: string
+  reportedExecution?: ReportedProviderExecution
   providerToolCalls?: ProviderToolCall[]
   responseItems?: Record<string, unknown>[]
 }): ProviderRuntimeCompletionResult {
@@ -246,6 +275,7 @@ function buildChatCompletionResult(input: {
     traces: input.traces,
     usage: input.usage,
     responseId: input.responseId,
+    ...(input.reportedExecution ? { reportedExecution: input.reportedExecution } : {}),
     ...(executableToolCalls ? { providerToolCalls: executableToolCalls } : {}),
     ...(input.responseItems?.length ? { responseItems: input.responseItems } : {}),
   }

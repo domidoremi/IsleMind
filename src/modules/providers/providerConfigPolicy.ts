@@ -9,6 +9,7 @@ import {
   detectProviderCredentialMode,
   getXiaomiMimoOfficialBaseUrl,
 } from '@/types/providerBaseUrls'
+import { normalizeProviderClientCompatibilityMode } from './providerClientSimulationPolicy'
 
 export const DEFAULT_PROVIDER_PRESET_ID: ProviderPresetId = 'custom-endpoint'
 export const DEFAULT_PROVIDER_WIRE_PROTOCOL: ProviderWireProtocol = 'openai-compatible'
@@ -16,6 +17,20 @@ export const PROVIDER_WIRE_PROTOCOL_OPTIONS: ProviderWireProtocol[] = [
   DEFAULT_PROVIDER_WIRE_PROTOCOL,
   'anthropic-compatible',
 ]
+
+const DEPLOYMENT_ENDPOINT_FIELDS = ['type', 'baseUrl', 'wireProtocol', 'presetId', 'detectedPresetId', 'tokenPlanRegion',
+  'clientCompatibilityProfile'] as const
+
+export function providerDeploymentEndpointKey(provider:
+  Partial<Pick<AIProvider, typeof DEPLOYMENT_ENDPOINT_FIELDS[number] | 'credentialMode'>> | Readonly<Record<string, unknown>>,
+): string {
+  return JSON.stringify([
+    ...DEPLOYMENT_ENDPOINT_FIELDS.map(field => field === 'clientCompatibilityProfile'
+      ? normalizeProviderClientCompatibilityMode(provider[field])
+      : provider[field]),
+    provider.type === 'xiaomi-mimo' ? provider.credentialMode ?? 'token-plan' : undefined,
+  ])
+}
 
 export function isProviderWireProtocol(value: unknown): value is ProviderWireProtocol {
   return typeof value === 'string'

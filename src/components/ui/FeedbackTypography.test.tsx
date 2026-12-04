@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'react'
 import { act, fireEvent, render } from '@testing-library/react-native'
-import { Platform, TextInput, View } from 'react-native'
+import { Platform, TextInput, View, type GestureResponderEvent } from 'react-native'
 import { AppFontContext } from './AppText'
 import { ActionFeedback } from './ActionFeedback'
 import { AppStatusSurface } from './AppStatusSurface'
@@ -22,21 +22,12 @@ let mockMotion: MotionIntensity = 'none'
 let mockWidth = 360
 let mockFontScale = 1
 let mockCopy: typeof zh | typeof en | typeof ja = en
-let mockGenerationVisible = true
-let mockConversationTitle = ''
-const mockSelectConversation = jest.fn(), mockReplaceRoute = jest.fn()
 function mockTranslate(key: string, params?: Record<string, unknown>) {
   let value: unknown = mockCopy
   for (const part of key.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined
   return typeof value === 'string' ? value.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params?.[name] ?? `{{${name}}}`)) : key
 }
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: () => false }))
-jest.mock('expo-router', () => ({ usePathname: () => '/documents', router: { replace: (...args: unknown[]) => mockReplaceRoute(...args) } }))
-jest.mock('@/store/chatStore', () => ({ useChatStore: (selector: (state: unknown) => unknown) => selector({
-  conversations: mockGenerationVisible ? [{ id: 'retained-conversation', title: mockConversationTitle, messages: [{ id: 'response', role: 'assistant', status: 'streaming' }] }] : [],
-  select: mockSelectConversation,
-}) }))
-jest.mock('@/store/chatStreamingStore', () => ({ useChatStreamingStore: (selector: (state: unknown) => unknown) => selector({ activeStreams: new Map([['retained-conversation:response', mockGenerationVisible]]) }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   const colors = require('@/theme/colors').getColors(mockMode, mockFamily)
   return { colors, design: colors.design, canonicalThemeId: mockFamily, mode: mockMode,
@@ -74,7 +65,6 @@ function expected(role: 'title' | 'body' | 'caption' | 'label', fontFamily: stri
 it.each(cases)('uses semantic feedback type in $surface/$family/$mode/$motion/$locale/$platform and retains its owner', async ({ surface, family, mode, motion, copy, platform }) => {
   mockFamily = family; mockMode = mode; mockMotion = motion; mockCopy = copy; mockWidth = 360; mockFontScale = 1
   Object.defineProperty(Platform, 'OS', { configurable: true, value: platform })
-  mockSelectConversation.mockClear(); mockReplaceRoute.mockClear()
   const title = copy.common.copyFailed, message = copy.chat.clipboardUnavailable, detail = copy.common.loading
   const retry = copy.common.retry, close = copy.common.close, conversationTitle = copy.chat.newConversation
   const mounted = jest.fn(), unmounted = jest.fn(), action = jest.fn(), dismiss = jest.fn(), navigate = jest.fn(), open = jest.fn()
@@ -87,14 +77,14 @@ it.each(cases)('uses semantic feedback type in $surface/$family/$mode/$motion/$l
     const [draft, setDraft] = useState('Unsent 草稿 下書き')
     local = useContext(IsleDialogContext)!
     useEffect(() => { mounted(); return () => { unmounted() } }, [])
-    mockGenerationVisible = visible; mockConversationTitle = conversationTitle
     return <View>
       <TextInput testID="feedback-owner-draft" value={draft} onChangeText={setDraft} selection={{ start: 2, end: 5 }} />
       {surface === 'action' ? <ActionFeedback phase={phase} successLabel={copy.common.copied} errorLabel={message} testID="feedback-action" /> : null}
       {surface === 'page' ? <PageFeedbackRegion testID="feedback-page" /> : null}
       {surface === 'status' ? <AppStatusSurface title={title} message={message} detail={detail} tone="danger" compact={compact}
         animate selectableMessage actionLabel={retry} onAction={action} dismissLabel={close} onDismiss={dismiss} onPress={navigate} testID="feedback-status" /> : null}
-      {surface === 'generation' ? <GlobalGenerationStatusLayer /> : null}
+      {surface === 'generation' ? <GlobalGenerationStatusLayer status={visible ? { conversationId: 'retained-conversation', conversationTitle, messageId: 'response' } : null}
+        collapsed={compact} onOpen={open} /> : null}
     </View>
   }
   const tree = (font: string, compact = false, phase: OwnerProps['phase'] = 'error', visible = true) => <IsleThemeProvider>
@@ -123,8 +113,9 @@ it.each(cases)('uses semantic feedback type in $surface/$family/$mode/$motion/$l
       expect(screen.getByText(message).props.selectable).toBe(true)
       expect(screen.getByRole('button', { name: retry })).toHaveStyle({ minHeight: 44 })
     } else {
-      expect(screen.getByText(mockTranslate('chat.systemStatusGeneratingTitle'))).toHaveStyle({ ...expected('title', font), color: colors.text })
-      expect(screen.getByText(mockTranslate('chat.systemStatusGeneratingMessage', { conversation: conversationTitle, activity: copy.chat.generating }))).toHaveStyle({ ...expected('body', font), color: colors.textSecondary })
+      expect(screen.getByText(copy.chat.generating)).toHaveStyle({ ...expected('label', font), color: colors.text })
+      expect(screen.getByText(conversationTitle)).toHaveStyle({ ...expected('caption', font), color: colors.textSecondary })
+      expect(screen.getByTestId('app-navigation-generation-status')).toHaveStyle({ minHeight: 48 })
     }
   }
   checkTypography('Context A')
@@ -140,7 +131,7 @@ it.each(cases)('uses semantic feedback type in $surface/$family/$mode/$motion/$l
     expect(screen.getByTestId('feedback-owner-draft')).toBe(input)
     expect(input.props).toMatchObject({ value: 'Retained 草稿 下書き', selection: { start: 2, end: 5 } })
     expect(mounted).toHaveBeenCalledTimes(1); expect(unmounted).not.toHaveBeenCalled()
-    expect(action).not.toHaveBeenCalled(); expect(dismiss).not.toHaveBeenCalled(); expect(navigate).not.toHaveBeenCalled(); expect(mockSelectConversation).not.toHaveBeenCalled(); expect(mockReplaceRoute).not.toHaveBeenCalled()
+    expect(action).not.toHaveBeenCalled(); expect(dismiss).not.toHaveBeenCalled(); expect(navigate).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled()
   }
   if (surface === 'page') {
     await fireEvent.press(screen.getByRole('button', { name: retry }))
@@ -154,13 +145,16 @@ it.each(cases)('uses semantic feedback type in $surface/$family/$mode/$motion/$l
     await fireEvent.press(screen.getByRole('button', { name: [title, message, detail].join('. ') }))
     expect(action).toHaveBeenCalledTimes(1); expect(dismiss).toHaveBeenCalledTimes(1); expect(navigate).toHaveBeenCalledTimes(1)
   } else if (surface === 'generation') {
-    const heading = mockTranslate('chat.systemStatusGeneratingTitle')
-    const explanation = mockTranslate('chat.systemStatusGeneratingMessage', { conversation: conversationTitle, activity: copy.chat.generating })
-    await fireEvent.press(screen.getByRole('button', { name: heading + '. ' + explanation }))
-    expect(mockSelectConversation).toHaveBeenCalledTimes(1); expect(mockSelectConversation).toHaveBeenCalledWith('retained-conversation')
-    expect(mockReplaceRoute).toHaveBeenCalledTimes(1); expect(mockReplaceRoute).toHaveBeenCalledWith('/')
+    const control = {} as GestureResponderEvent['currentTarget']
+    // The base API passes this exact event; fireEvent.press deep-merges a fresh currentTarget.
+    await fireEvent(screen.getByTestId('app-navigation-generation-status'), 'press', { currentTarget: control })
+    expect(open).toHaveBeenCalledTimes(1); expect(open).toHaveBeenCalledWith('retained-conversation', control)
+    expect(open.mock.calls[0][1]).toBe(control)
+    await screen.rerender(tree('Final context', true))
+    expect(screen.queryByText(conversationTitle)).toBeNull()
+    expect(screen.getByTestId('app-navigation-generation-status').props.accessibilityLabel).toBe(mockTranslate('chat.systemStatusGeneratingMessage', { conversation: conversationTitle, activity: copy.chat.generating }))
     await screen.rerender(tree('Final context', false, 'error', false))
-    expect(screen.queryByText(heading)).toBeNull()
+    expect(screen.queryByTestId('app-navigation-generation-status')).toBeNull()
   } else {
     await screen.rerender(tree('Final context', false, 'success'))
     expect(screen.queryByRole('alert')).toBeNull()

@@ -85,7 +85,7 @@ export function PageFeedbackBoundary({ children, scopeKey }: { children: ReactNo
 }
 
 /** Routine acknowledgements use the header; actionable and safety feedback stays readable. */
-export function PageFeedbackIndicator({ testID = 'page-feedback-indicator', action }: { testID?: string; action?: ReactNode }) {
+export function PageFeedbackIndicator({ testID = 'page-feedback-indicator', action, compact = false }: { testID?: string; action?: ReactNode; compact?: boolean }) {
   const context = useContext(PageFeedbackContext)
   const { colors } = useAppTheme()
   const { t } = useTranslation()
@@ -93,13 +93,12 @@ export function PageFeedbackIndicator({ testID = 'page-feedback-indicator', acti
   if (!context) return null
   const success = Boolean(item && isRoutineSuccess(item))
   const label = success ? [item!.title, item!.message].filter(Boolean).join('. ') : undefined
-  return <View testID={testID} style={styles.indicator}>
-    {action ?? <IslePressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={t('common.close')}
-      accessible={success} importantForAccessibility={success ? 'auto' : 'no-hide-descendants'}
-      aria-hidden={!success} disabled={!success} onPress={() => { if (item) context.dismiss(item.id) }}
-      style={[styles.indicator, success ? { borderRadius: 22, backgroundColor: colors.ui.tone.success.background } : null]}>
-      <FeedbackGlyph phase={success ? 'success' : 'idle'} receiptKey={item?.id} announce={false} />
-    </IslePressable>}
+  return <View testID={testID} style={compact && !action && !success ? styles.idleIndicator : styles.indicator}>
+    {action ?? (success ? <IslePressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={t('common.close')}
+      onPress={() => { if (item) context.dismiss(item.id) }}
+      style={[styles.indicator, { borderRadius: 22, backgroundColor: colors.ui.tone.success.background }]}>
+      <FeedbackGlyph phase="success" receiptKey={item?.id} announce={false} />
+    </IslePressable> : null)}
     <FeedbackAnnouncement message={label} receiptKey={item?.id} testID={`${testID}-announcement`} />
   </View>
 }
@@ -144,6 +143,7 @@ export function PageFeedbackRegion({ style, testID = 'page-action-feedback' }: {
 
 const styles = StyleSheet.create({
   indicator: { width: 44, height: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
+  idleIndicator: { position: 'absolute', width: 0, height: 0 },
   frame: { minWidth: 0, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, gap: 6 },
   copyRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   marker: { width: 3, minHeight: 21, alignSelf: 'stretch' },

@@ -41,6 +41,20 @@ it.each([false, true])('keeps plan attribution in host receipts with a continuat
   expect(JSON.stringify(buildProviderProtocolRequestBody(runtime))).not.toContain('routingPlan')
 })
 
+it('captures the allocated group member and upstream model without putting routing data in the provider payload', () => {
+  const selected = { ...provider('openai', 'gpt-4o-mini'), id: 'b', modelAliases: [{ alias: 'alias', model: 'gpt-4o-mini' }] }
+  const runtime = toRuntimeChatRequest({ provider: selected, executionConstraint: {
+    identity: { providerId: 'b', model: 'gpt-4o-mini', credentialSource: { kind: 'primary' }, protocolAdapterId: 'openai-chat', endpointVariant: 'native' },
+    scope: { scopeId: 'scope', epoch: 'epoch' }, fallbackUsed: false, requestedModel: 'alias',
+    routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'group', name: 'Group', mode: 'group', primary: { providerId: 'a', model: 'gpt-4o-mini' },
+      group: { model: 'gpt-4o-mini', strategy: 'round-robin', members: [{ providerId: 'a', model: 'gpt-4o-mini' }, { providerId: 'b', model: 'alias' }] }, crossProvider: 'allow' },
+  } }, { schema: CHAT_REQUEST_SCHEMA, conversationId: 'group-chat', providerId: 'b', model: 'gpt-4o-mini',
+    messages: [{ id: 'user', role: 'user', text: 'Hello' }], generationParameterSources: {} })
+  expect(runtime.usageContext?.execution?.routingPlan).toEqual({ id: 'group', name: 'Group', primaryProviderId: 'a', primaryModel: 'gpt-4o-mini',
+    mode: 'group', selectedProviderId: 'b', selectedModel: 'gpt-4o-mini' })
+  expect(JSON.stringify(buildProviderProtocolRequestBody(runtime))).not.toContain('routingPlan')
+})
+
 describe('Harness native-search continuation', () => {
   const p: AIProvider = {
     ...provider('openai', 'gpt-4o'),

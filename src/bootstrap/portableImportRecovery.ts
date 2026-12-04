@@ -16,22 +16,27 @@ import {
   createSqlitePortableImportRecoveryBlobStorage,
   type PortableImportRecoveryStore,
 } from '@/platform/storage'
+import { isMessageResponseActive, sameConversationReplacementSnapshot } from '@/modules/conversations'
 import type { Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
 import type { SkillDefinition } from '@/types/skillContracts'
 import type { McpServerConfig } from '@/types/mcpContracts'
 import type { LanguagePreferenceSource } from '@/i18n/languagePreference'
-import type {
-  KnowledgeRepositorySnapshot,
-  PortableKnowledgeSnapshot,
-} from '@/modules/knowledge'
-import type { PortableBackupCategory, PortableBackupSelection } from '@/modules/data-management'
 import {
+  KnowledgeSnapshotConflictError,
+  type KnowledgeRepositorySnapshot,
+  type PortableKnowledgeSnapshot,
+} from '@/modules/knowledge'
+import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableBackupSelection, type PortableDataImportOptions } from '@/modules/data-management'
+import {
+  LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA,
   parseUsagePortableSnapshot,
+  USAGE_PORTABLE_SNAPSHOT_SCHEMA,
+  UsageSnapshotConflictError,
   type UsagePortableSnapshot,
 } from '@/modules/diagnostics'
-import type { ProviderCredentialMutation } from '@/modules/providers'
+import { providerDeploymentEndpointKey, retireProviderEndpointRetryState, type ProviderCredentialMutation, type ProviderCredentialSlot } from '@/modules/providers'
 import type { TavernSnapshot } from '@/modules/workspaces'
 import { conversationPersistence } from './conversationPersistence'
 import {
@@ -45,7 +50,7 @@ import {
   providerCredentialStorage,
   secureKeyValueStorage,
 } from './secureCredentialStorage'
-import { clearProviderHealthSnapshot } from './providerHealthRepository'
+import { removeProviderHealthRecordsByProviderId } from './providerHealthRepository'
 import { clearAllCompactStates } from './providerCompactStateRepository'
 import { clearCompactUsageRecords } from './providerCompactUsage'
 import {
@@ -56,11 +61,19 @@ import {
 } from './tavernWorkspace'
 import { clearRuntimeLog } from '@/platform/native/runtimeLog'
 import { usagePortableSnapshotRepository } from './usageStatisticsRuntime'
-import { parseSavedDocuments, type SavedDocument } from '@/modules/documents'
+import { DocumentConflictError, matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument } from '@/modules/documents'
 import { documentLibrary } from './documentLibrary'
-import { parseAgentDefinitions, type AgentDefinition } from '@/modules/assistant-runtime'
+import { createSqliteAssistantRunPersistence, parseAgentDefinitions, type AgentDefinition } from '@/modules/assistant-runtime'
 import { agentDefinitionRepository } from './agentDefinitionRepository'
 import { AgentDefinitionConflictError } from '@/modules/assistant-runtime'
+import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
+import { listActiveStreamConversationIds } from '@/services/chatStreamLifecycle'
+import {
+  isConversationStorePersistenceBound,
+  isConversationStoreRestoreBlocked,
+  notifyConversationEditorInvalidation,
+  withConversationStoreRestore,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 
 const PARTICIPANT_IDS = Object.freeze([
   'workspaces',
@@ -109,15 +122,19 @@ export interface PortableApplicationImportPlan {
   readonly selection: Required<PortableBackupSelection>
   readonly preserveSecureState: boolean
   readonly conversations: readonly Conversation[]
+  readonly conversationMergeBase?: readonly Conversation[]
   readonly settings: Settings | null
   readonly languagePreferenceSource?: LanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
   readonly credentialProviders: readonly AIProvider[]
   readonly skills: readonly SkillDefinition[]
+  readonly skillMergeBase?: readonly SkillDefinition[] | null
   readonly mcpServers: readonly McpServerConfig[]
+  readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
   readonly knowledge: Partial<PortableKnowledgeSnapshot>
   readonly usage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
+  readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
   readonly tavernEntries: readonly {
     readonly scopeId?: string
@@ -151,12 +168,18 @@ export interface PortableImportRecoveryCoordinatorDependencies<Plan> {
 export type PortableImportRecoveryExecutionResult = Readonly<{
   status: 'committed' | 'rolled_back' | 'recovery_required'
   cancellationObserved: boolean
-  reason?: 'protected_storage_required'
+  reason?: 'protected_storage_required' | 'preview_changed' | 'chat_reply_active' | 'cancelled_waiting_for_lock'
+  settingsRefreshPending?: true
 }>
 
 export type InterruptedPortableImportRecoveryResult = Readonly<{
   status: 'none' | 'restored' | 'committed' | 'recovery_required'
+  settingsRefreshPending?: true
 }>
+
+type PortableRecoveryResult = PortableImportRecoveryExecutionResult | InterruptedPortableImportRecoveryResult
+type PortableImportRecoveryOptions = Pick<PortableDataImportOptions, 'signal' | 'onRestoreAdmitted'>
+type PortableRecoveryGuard<Result extends PortableRecoveryResult> = (work: () => Promise<Result>) => Promise<Result>
 
 class PortableImportParticipantApplyError extends Error {
   constructor(readonly effectPossible: boolean) {
@@ -167,6 +190,10 @@ class PortableImportParticipantApplyError extends Error {
 
 class PortableImportProtectedStorageError extends Error {
   readonly name = 'PortableImportProtectedStorageError'
+}
+
+class PortableImportPreviewChangedError extends Error {
+  readonly name = 'PortableImportPreviewChangedError'
 }
 
 export function createPortableImportRecoveryCoordinator<Plan>(
@@ -278,14 +305,15 @@ export function createPortableImportRecoveryCoordinator<Plan>(
   }
 
   return Object.freeze({
-    recover(): Promise<InterruptedPortableImportRecoveryResult> {
-      return dependencies.store.runExclusive(recoverLocked)
+    recover(guard?: PortableRecoveryGuard<InterruptedPortableImportRecoveryResult>): Promise<InterruptedPortableImportRecoveryResult> {
+      return dependencies.store.runExclusive(() => guard ? guard(recoverLocked) : recoverLocked())
     },
-    importPlan(
-      plan: Plan,
-      options: { signal?: AbortSignal } = {},
+    async importPlan(
+      buildPlan: () => Plan | undefined | Promise<Plan | undefined>,
+      options: PortableImportRecoveryOptions = {},
+      guard?: PortableRecoveryGuard<PortableImportRecoveryExecutionResult>,
     ): Promise<PortableImportRecoveryExecutionResult> {
-      return dependencies.store.runExclusive(async () => {
+      const importLocked = async (): Promise<PortableImportRecoveryExecutionResult> => {
         const pending = await recoverLocked()
         if (pending.status === 'recovery_required') {
           return { status: 'recovery_required', cancellationObserved: false }
@@ -294,7 +322,23 @@ export function createPortableImportRecoveryCoordinator<Plan>(
           return { status: 'rolled_back', cancellationObserved: true }
         }
 
+        // Build from live data only after any preceding clear or restore has settled.
+        let plan: Plan | undefined
+        try {
+          plan = await buildPlan()
+        } catch (error) {
+          return { status: 'rolled_back', cancellationObserved: isCancellation(error, options.signal) }
+        }
+        if (options.signal?.aborted) {
+          return { status: 'rolled_back', cancellationObserved: true }
+        }
+        if (plan === undefined) {
+          return { status: 'rolled_back', cancellationObserved: false, reason: 'preview_changed' }
+        }
         const sourceDigest = await dependencies.store.digest(dependencies.sourceText(plan))
+        if (options.signal?.aborted) {
+          return { status: 'rolled_back', cancellationObserved: true }
+        }
         let envelope = createPortableImportRecoveryEnvelope({
           operationId: dependencies.createOperationId(),
           sourceDigest,
@@ -338,6 +382,8 @@ export function createPortableImportRecoveryCoordinator<Plan>(
                 cancellationObserved,
                 ...(error instanceof PortableImportProtectedStorageError
                   ? { reason: 'protected_storage_required' as const }
+                  : error instanceof PortableImportPreviewChangedError && !cancellationObserved
+                    ? { reason: 'preview_changed' as const }
                   : {}),
               }
             : { status: 'recovery_required', cancellationObserved }
@@ -375,10 +421,16 @@ export function createPortableImportRecoveryCoordinator<Plan>(
             )
           } catch (error) {
             const cancellationObserved = isCancellation(error, options.signal)
-            const currentEffectPossible = !(
+            const previewChanged = error instanceof PortableImportPreviewChangedError
+            const currentEffectPossible = !previewChanged && !(
               error instanceof PortableImportParticipantApplyError &&
               !error.effectPossible
             )
+            const rolledBack = {
+              status: 'rolled_back' as const,
+              cancellationObserved,
+              ...(previewChanged && !cancellationObserved ? { reason: 'preview_changed' as const } : {}),
+            }
             const restoreIndex = currentEffectPossible ? index : index - 1
             if (restoreIndex < 0) {
               envelope = await persistTransition(
@@ -386,7 +438,7 @@ export function createPortableImportRecoveryCoordinator<Plan>(
                 markPortableImportRestoredWithoutEffects(envelope, dependencies.now()),
               )
               return await cleanupAndRemove(envelope)
-                ? { status: 'rolled_back', cancellationObserved }
+                ? rolledBack
                 : { status: 'recovery_required', cancellationObserved }
             }
             envelope = await persistTransition(
@@ -394,7 +446,7 @@ export function createPortableImportRecoveryCoordinator<Plan>(
               requirePortableImportRollback(envelope, restoreIndex, dependencies.now()),
             )
             return await rollback(envelope)
-              ? { status: 'rolled_back', cancellationObserved }
+              ? rolledBack
               : { status: 'recovery_required', cancellationObserved }
           }
         }
@@ -411,7 +463,20 @@ export function createPortableImportRecoveryCoordinator<Plan>(
         return await cleanupAndRemove(envelope)
           ? { status: 'committed', cancellationObserved: Boolean(options.signal?.aborted) }
           : { status: 'recovery_required', cancellationObserved: Boolean(options.signal?.aborted) }
-      })
+      }
+      let admitted = false
+      try {
+        return await dependencies.store.runExclusive(() => {
+          admitted = true
+          options.onRestoreAdmitted?.()
+          return guard ? guard(importLocked) : importLocked()
+        }, options.signal)
+      } catch (error) {
+        if (!admitted && options.signal?.aborted && (error === options.signal.reason || isCancellation(error))) {
+          return { status: 'rolled_back', cancellationObserved: true, reason: 'cancelled_waiting_for_lock' }
+        }
+        throw error
+      }
     },
   })
 }
@@ -426,52 +491,227 @@ function isSupportedPortableImportParticipantList(
   )
 }
 
+const recoveryDatabase = createExpoSqliteDatabaseProvider()
+const assistantRuns = createSqliteAssistantRunPersistence(recoveryDatabase)
 const recoveryStore = createAsyncStoragePortableImportRecoveryStore({
-  blobStorage: createSqlitePortableImportRecoveryBlobStorage(
-    createExpoSqliteDatabaseProvider(),
-  ),
+  blobStorage: createSqlitePortableImportRecoveryBlobStorage(recoveryDatabase),
 })
-const productionParticipants = createProductionParticipants(recoveryStore)
-const productionCoordinator = createPortableImportRecoveryCoordinator({
-  store: recoveryStore,
-  participants: productionParticipants,
-  now: () => Date.now(),
-  createOperationId: createPortableImportOperationId,
-  sourceText: (plan: PortableApplicationImportPlan) => plan.portableSource,
-  postCommit: async () => {
-    await Promise.all([
-      clearProviderHealthSnapshot(),
-      clearAllCompactStates(),
-      clearRuntimeLog(),
-    ])
-    clearCompactUsageRecords()
-  },
-})
+function createProductionCoordinator(conversationChanges: Set<string>) {
+  const productionParticipants = createProductionParticipants(recoveryStore, conversationChanges)
+  const productionCoordinator = createPortableImportRecoveryCoordinator({
+    store: recoveryStore,
+    participants: productionParticipants,
+    now: () => Date.now(),
+    createOperationId: createPortableImportOperationId,
+    sourceText: (plan: PortableApplicationImportPlan) => plan.portableSource,
+    postCommit: async (envelope) => {
+      // Do not wait for cleanup: the restored transcript is final once the journal commits.
+      invalidateConversationEditors(conversationChanges)
+      // Sidecar cleanup starts only after post-commit work succeeds.
+      const raw = await readVerifiedBlobIfPresent(recoveryStore, envelope, PARTICIPANT_IDS[1])
+      if (raw === undefined) return
+      const backup = parseApplicationRecordBackup(raw)
+      const record = backup.records.find(item => item.key === APPLICATION_RECORD_KEYS.providers)
+      if (record && record.source !== record.target) {
+        const before = readProviderEndpointKeys(record.source)
+        const after = readProviderEndpointKeys(record.target)
+        if (before && after) {
+          for (const providerId of new Set([...before.keys(), ...after.keys()])) {
+            if (before.get(providerId) === after.get(providerId)) continue
+            retireProviderEndpointRetryState(providerId)
+            await removeProviderHealthRecordsByProviderId(providerId)
+          }
+        }
+      }
+      if (!backup.preserveLocalRuntimeState) {
+        await Promise.all([clearAllCompactStates(), clearRuntimeLog()])
+        clearCompactUsageRecords()
+      }
+    },
+  })
+  return productionCoordinator
+}
 
 export function importPortableApplicationDataWithRecovery(
-  plan: PortableApplicationImportPlan,
-  options: { signal?: AbortSignal } = {},
+  buildPlan: () => PortableApplicationImportPlan | undefined | Promise<PortableApplicationImportPlan | undefined>,
+  options: PortableImportRecoveryOptions = {},
 ): Promise<PortableImportRecoveryExecutionResult> {
-  return import('./providerModelAvailabilityRuntime').then(({ providerModelAvailabilityRuntime }) =>
-    providerModelAvailabilityRuntime.withAllMutation(() => productionCoordinator.importPlan(plan, options)))
+  let restoresConversations = false
+  const conversationChanges = new Set<string>()
+  const productionCoordinator = createProductionCoordinator(conversationChanges)
+  return productionCoordinator.importPlan(async () => {
+    const plan = await buildPlan()
+    restoresConversations = Boolean(plan && isPortableCategorySelected(plan, 'conversations'))
+    return plan
+  }, options, (work) => runProductionRecovery(work, conversationChanges, {
+    restoresConversations: () => restoresConversations,
+    onActiveReply: () => options.signal?.aborted
+      ? { status: 'rolled_back', cancellationObserved: true }
+      : { status: 'rolled_back', cancellationObserved: false, reason: 'chat_reply_active' },
+  }))
 }
 
 export function recoverInterruptedPortableImport(): Promise<InterruptedPortableImportRecoveryResult> {
-  // An ordinary startup must not invalidate trusted current summaries.
-  return recoveryStore.readEnvelope().then(async (envelope) => {
-    if (!envelope) return productionCoordinator.recover()
-    const { providerModelAvailabilityRuntime } = await import('./providerModelAvailabilityRuntime')
-    return providerModelAvailabilityRuntime.withAllMutation(() => productionCoordinator.recover())
+  const conversationChanges = new Set<string>()
+  return createProductionCoordinator(conversationChanges).recover(work => runProductionRecovery(work, conversationChanges))
+}
+
+async function runProductionRecovery<Result extends PortableRecoveryResult>(
+  work: () => Promise<Result>,
+  conversationChanges: Set<string>,
+  importing?: { restoresConversations: () => boolean; onActiveReply: () => Result },
+): Promise<Result> {
+  const { withSettingsRestore } = await import('@/store/settingsStore')
+  return withSettingsRestore(async ({ pending, refresh, setPending }) => {
+    try {
+      const journal = await recoveryStore.readEnvelope()
+      // Upgrade only identities that predate this import. An interrupted legacy
+      // import may already have replaced metadata, so use its verified before-image.
+      let legacyProviders = await recoveryStore.readRaw(APPLICATION_RECORD_KEYS.providers)
+      if (journal?.preparedBackups.some(backup => backup.participantId === PARTICIPANT_IDS[1])) {
+        const raw = await readVerifiedBlobIfPresent(recoveryStore, journal, PARTICIPANT_IDS[1])
+        if (raw !== undefined) {
+          legacyProviders = parseApplicationRecordBackup(raw).records.find(record => record.key === APPLICATION_RECORD_KEYS.providers)!.source
+        } else if (journal.phase !== 'preparing' && journal.phase !== 'prepared') {
+          // Cleanup may already have removed a committed backup. Do not claim
+          // credentials using target identities without the original inventory.
+          legacyProviders = null
+        }
+      }
+      const legacyInventory = (() => {
+        try {
+          return parseProviderInventory(legacyProviders).map(({ providerId, groupIds }) => ({ providerId, credentialGroupIds: groupIds }))
+        } catch {
+          // Invalid old metadata proves no ownership. Leave its keys unclaimed
+          // while allowing the existing selective restore to repair the records.
+          return []
+        }
+      })()
+      await providerCredentialStorage.migrateLegacyCredentials(
+        legacyInventory,
+        [...KNOWN_SEARCH_SECURE_KEYS, OBSERVABILITY_SINK_API_KEY],
+        async () => {
+          // Only these phases can replay the secure-state source sidecars.
+          const restoringIndex = journal?.phase === 'applying'
+            ? journal.activeParticipantIndex ?? journal.appliedParticipantCount - 1
+            : journal?.phase === 'rollback_required' ? journal.restoreParticipantIndex : undefined
+          if (restoringIndex === undefined || restoringIndex < 3 || !journal) return []
+          const manifest = parseSecureManifest(await readVerifiedBlob(recoveryStore, journal, PARTICIPANT_IDS[3]))
+          const sources: ProviderCredentialSlot[] = []
+          for (const item of manifest.items) {
+            if (item.kind === 'secure_key' || await readSecureSidecar(recoveryStore, item.sourceRef, item.sourceDigest) === null) continue
+            sources.push({ providerId: item.providerId!, ...(item.kind === 'group' ? { groupId: item.groupId! } : {}) })
+          }
+          return sources
+        },
+      )
+      const hadJournal = journal !== undefined
+      const run = async () => {
+        const result = await work()
+        if (result.status === 'recovery_required') {
+          setPending(true)
+        } else if (pending || hadJournal || result.status === 'committed') {
+          // Keep edits closed until they can calculate from the durable replacement.
+          setPending(true)
+          try {
+            await refresh()
+            setPending(false)
+          } catch (error) {
+            await Promise.resolve().then(() => logStorageOperationFailure({
+              operation: 'import', detail: 'portableImportRecovery:settings-projection-refresh', error,
+            })).catch(() => undefined)
+            return { ...result, settingsRefreshPending: true as const }
+          }
+        }
+        return result
+      }
+      if (!importing && !hadJournal && !isConversationStoreRestoreBlocked()) return await run()
+      if (importing && !hadJournal && !isConversationStoreRestoreBlocked()) {
+        const chat = isConversationStorePersistenceBound() ? (await import('@/store/chatStore')).useChatStore : undefined
+        // Finalization can still be saving the reply after it retires the
+        // transport. Check the projection and acquire the gate without yielding.
+        if (listActiveStreamConversationIds().length || chat?.getState().conversations.some(
+          conversation => conversation.messages.some(isMessageResponseActive),
+        )) return importing.onActiveReply()
+      }
+      return await withConversationStoreRestore(async ({ pending: chatPending, setPending: setChatPending }) => {
+        let refreshChats = journal ? await journalMayHaveReplacedConversations(journal) : chatPending
+        try {
+          // An ordinary startup must not invalidate trusted current summaries.
+          const result = importing || hadJournal
+            ? await (await import('./providerModelAvailabilityRuntime')).providerModelAvailabilityRuntime.withAllMutation(run)
+            : await run()
+          setChatPending(result.status === 'recovery_required')
+          refreshChats ||= importing?.restoresConversations() === true && result.status !== 'rolled_back'
+          return result
+        } catch (error) {
+          const interruptedJournal = await recoveryStore.readEnvelope().catch(() => null)
+          setChatPending(interruptedJournal !== undefined)
+          refreshChats ||= importing?.restoresConversations() === true && (interruptedJournal === null ||
+            (interruptedJournal !== undefined && await journalMayHaveReplacedConversations(interruptedJournal)))
+          throw error
+        } finally {
+          if (refreshChats) await refreshRestoredConversations(conversationChanges)
+        }
+      })
+    } catch (error) {
+      if (await recoveryStore.readEnvelope().then(Boolean, () => true)) setPending(true)
+      throw error
+    }
+  })
+}
+
+async function journalMayHaveReplacedConversations(envelope: PortableImportRecoveryEnvelopeV1): Promise<boolean> {
+  // Reloading also removes unsent in-memory conversations. Skip it only with proof of no change.
+  if (envelope.phase === 'preparing' || envelope.phase === 'prepared') return false
+  const reference = envelope.preparedBackups.find(backup => backup.participantId === PARTICIPANT_IDS[2])
+  if (!reference) return true
+  // The journal retains the digest after the sidecar has been cleaned up.
+  const noChangeDigest = await recoveryStore.digest(serializeConversationBackup(envelope.operationId, [], [])).catch(() => undefined)
+  return reference.digest !== noChangeDigest
+}
+
+function invalidateConversationEditors(conversationChanges: Set<string>): void {
+  if (conversationChanges.size) {
+    notifyConversationEditorInvalidation(conversationChanges)
+    conversationChanges.clear()
+  }
+}
+
+async function refreshRestoredConversations(conversationChanges: Set<string>): Promise<void> {
+  // Startup recovery runs before Chat is bound. Initial hydration reads the
+  // recovered database once bootstrap is ready.
+  if (!isConversationStorePersistenceBound()) return
+  // Recovery can leave a durable transcript change without reaching postCommit.
+  invalidateConversationEditors(conversationChanges)
+  try {
+    const { useChatStore } = await import('@/store/chatStore')
+    await useChatStore.getState().load({ afterReplacement: true })
+  } catch (error) {
+    // Chat invalidates its old cache before rehydration. A read failure must
+    // not turn an already committed import into a storage rollback.
+    await Promise.resolve().then(() => logStorageOperationFailure({
+      operation: 'import', detail: 'portableImportRecovery:conversation-projection-refresh', error,
+    })).catch(() => undefined)
+  }
+}
+
+/** Run a storage mutation only after any portable replacement has settled. */
+export function withSettledPortableImport<Value>(work: () => Promise<Value>): Promise<Value> {
+  return recoveryStore.runExclusive(async () => {
+    if (await recoveryStore.readEnvelope()) throw new PortableImportRecoveryPendingError()
+    return work()
   })
 }
 
 function createProductionParticipants(
   store: PortableImportRecoveryStore,
+  conversationChanges: Set<string>,
 ): readonly PortableImportRecoveryParticipant<PortableApplicationImportPlan>[] {
   return Object.freeze([
     createWorkspaceParticipant(store),
     createApplicationRecordParticipant(store),
-    createConversationParticipant(store),
+    createConversationParticipant(store, conversationChanges),
     createSecureStateParticipant(store),
     createKnowledgeParticipant(store),
     createUsageParticipant(store),
@@ -557,7 +797,7 @@ function createApplicationRecordParticipant(
     id,
     async prepare(plan, envelope, signal) {
       throwIfCancelled(signal)
-      const requestedTargets = new Map<string, { selected: boolean; value: string | null }>([
+      const requestedTargets = new Map<string, { selected: boolean; value: string | null; mergeBase?: string }>([
         [APPLICATION_RECORD_KEYS.settings, {
           selected: isPortableCategorySelected(plan, 'settings'),
           value: JSON.stringify(plan.settings),
@@ -569,10 +809,12 @@ function createApplicationRecordParticipant(
         [APPLICATION_RECORD_KEYS.skills, {
           selected: isPortableCategorySelected(plan, 'skills'),
           value: JSON.stringify(plan.skills),
+          mergeBase: JSON.stringify(plan.skillMergeBase),
         }],
         [APPLICATION_RECORD_KEYS.mcpServers, {
           selected: isPortableCategorySelected(plan, 'mcp'),
           value: JSON.stringify(plan.mcpServers),
+          mergeBase: JSON.stringify(plan.mcpServerMergeBase),
         }],
         [APPLICATION_RECORD_KEYS.languageSource, {
           selected: isPortableCategorySelected(plan, 'settings'),
@@ -582,13 +824,19 @@ function createApplicationRecordParticipant(
       const records: Array<ApplicationRecordBackup['records'][number]> = []
       for (const [key, requested] of requestedTargets) {
         const source = await store.readRaw(key)
+        if (requested.selected && requested.mergeBase !== undefined && !matchesRawRecordMergeBase(source, requested.mergeBase)) {
+          throw new PortableImportPreviewChangedError('Reviewed preferences changed while preparing the import.')
+        }
         records.push({ key, source, target: requested.selected ? requested.value : source })
       }
       throwIfCancelled(signal)
+      const documentsOnly = plan.selection.mode === 'selective' && plan.preserveSecureState &&
+        plan.selection.categories.length === 1 && plan.selection.categories[0] === 'documents'
       const raw = JSON.stringify({
         schema: APPLICATION_RECORD_BACKUP_SCHEMA,
         operationId: envelope.operationId,
         records,
+        ...(documentsOnly ? { preserveLocalRuntimeState: true } : {}),
       })
       await store.createBlob(envelope.operationId, id, raw)
       return store.digest(raw)
@@ -609,38 +857,42 @@ function createApplicationRecordParticipant(
 
 function createConversationParticipant(
   store: PortableImportRecoveryStore,
+  conversationChanges: Set<string>,
 ): PortableImportRecoveryParticipant<PortableApplicationImportPlan> {
   const id = PARTICIPANT_IDS[2]
   return {
     id,
     async prepare(plan, envelope, signal) {
       throwIfCancelled(signal)
-      const source = await conversationPersistence.loadReplacementSnapshot()
-      const target = isPortableCategorySelected(plan, 'conversations')
-        ? canonicalConversationSnapshot(plan.conversations)
-        : source
+      const selected = isPortableCategorySelected(plan, 'conversations')
+      const source = selected ? await conversationPersistence.loadReplacementSnapshot() : []
+      if (selected && plan.conversationMergeBase && !sameConversationReplacementSnapshot(source, plan.conversationMergeBase)) {
+        // Never pair a target merged from older chats with a newer rollback snapshot.
+        throw new PortableImportPreviewChangedError('Conversations changed while preparing the import.')
+      }
+      const target = selected ? plan.conversations : []
       throwIfCancelled(signal)
-      const raw = JSON.stringify({
-        schema: CONVERSATION_BACKUP_SCHEMA,
-        operationId: envelope.operationId,
-        source,
-        target,
-      })
+      const raw = serializeConversationBackup(envelope.operationId, source, target)
       await store.createBlob(envelope.operationId, id, raw)
       return store.digest(raw)
     },
     async apply(envelope, signal) {
       const backup = parseConversationBackup(await readVerifiedBlob(store, envelope, id))
-      await replaceConversations(backup, 'target', signal)
+      await replaceConversations(backup, envelope.operationId, 'target', conversationChanges, signal)
     },
     async restore(envelope) {
       const backup = parseConversationBackup(await readVerifiedBlob(store, envelope, id))
-      await replaceConversations(backup, 'source')
+      await replaceConversations(backup, envelope.operationId, 'source', conversationChanges)
     },
     cleanup(envelope) {
       return store.removeBlob(envelope.operationId, id)
     },
   }
+}
+
+function serializeConversationBackup(operationId: string, source: readonly Conversation[], target: readonly Conversation[]): string {
+  const backup: ConversationBackup = { schema: CONVERSATION_BACKUP_SCHEMA, operationId, source, target }
+  return JSON.stringify(backup)
 }
 
 function createKnowledgeParticipant(
@@ -651,21 +903,25 @@ function createKnowledgeParticipant(
     id,
     async prepare(plan, envelope, signal) {
       throwIfCancelled(signal)
-      const source = canonicalKnowledgeSnapshot(
-        await knowledgeRepository.loadSnapshot({ signal }),
-      )
-      const target = isPortableCategorySelected(plan, 'knowledge')
-        ? canonicalKnowledgeSnapshot(
-            portableKnowledgeSnapshot.prepareImportSnapshot(plan.knowledge),
-          )
-        : source
+      let source: KnowledgeRepositorySnapshot = { memories: [], documents: [], chunks: [] }
+      let target = source
+      if (isPortableCategorySelected(plan, 'knowledge')) {
+        const current = await knowledgeRepository.loadSnapshot({ signal })
+        source = canonicalKnowledgeSnapshot(current)
+        // Merge against the exact snapshot the atomic replacement will check.
+        target = canonicalKnowledgeSnapshot(
+          portableKnowledgeSnapshot.prepareImportSnapshot(plan.knowledge, plan.selection.mode === 'selective' ? current : undefined),
+        )
+      }
       throwIfCancelled(signal)
-      const raw = JSON.stringify({
+      const backup: KnowledgeBackup = {
         schema: KNOWLEDGE_BACKUP_SCHEMA,
         operationId: envelope.operationId,
         source,
         target,
-      })
+        ...(sameKnowledgeDocumentsAndChunks(source, target) ? { memoriesOnly: true } : {}),
+      }
+      const raw = JSON.stringify(backup)
       await store.createBlob(envelope.operationId, id, raw)
       return store.digest(raw)
     },
@@ -701,7 +957,11 @@ function createUsageParticipant(
         return store.digest(raw)
       }
       const source = await usagePortableSnapshotRepository.load({ signal })
-      const target = parseUsagePortableSnapshot(plan.usage)
+      const requested = parseUsagePortableSnapshot(plan.usage)
+      // New journals keep the exact marker precondition even for a V1 backup.
+      const target = requested.schema === LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA && source.schema === USAGE_PORTABLE_SNAPSHOT_SCHEMA
+        ? { ...requested, schema: source.schema, legacyConversationUsageImported: source.legacyConversationUsageImported }
+        : requested
       throwIfCancelled(signal)
       const raw = JSON.stringify({
         schema: USAGE_BACKUP_SCHEMA,
@@ -741,6 +1001,9 @@ function createDocumentParticipant(
       // Old backups have no document collection: absence is not permission to erase it.
       if (isPortableCategorySelected(plan, 'documents') && plan.savedDocuments !== undefined) {
         const source = await documentLibrary.loadSnapshot({ signal })
+        if (plan.reviewedDocumentRevisions && !matchesSavedDocumentRevisions(source, plan.reviewedDocumentRevisions)) {
+          throw new PortableImportPreviewChangedError('Reviewed documents changed while preparing the import.')
+        }
         const imported = parseSavedDocuments(plan.savedDocuments).map((document, index) => ({
           ...document, revision: `import:${envelope.operationId}:${index}`,
         }))
@@ -755,7 +1018,15 @@ function createDocumentParticipant(
     },
     async apply(envelope, signal) {
       const backup = parseDocumentBackup(await readVerifiedBlob(store, envelope, id))
-      if (backup.selected) await documentLibrary.replaceSnapshot(backup.target, [backup.source, backup.target], { signal })
+      if (!backup.selected) return
+      try {
+        await documentLibrary.replaceSnapshot(backup.target, [backup.source, backup.target], { signal })
+      } catch (error) {
+        // The snapshot comparison fails before any document writes. Leave the
+        // newer save intact and let recovery roll back earlier participants.
+        if (error instanceof DocumentConflictError) throw new PortableImportParticipantApplyError(false)
+        throw error
+      }
     },
     async restore(envelope) {
       const backup = parseDocumentBackup(await readVerifiedBlob(store, envelope, id))
@@ -902,6 +1173,7 @@ function createSecureStateParticipant(
 interface ApplicationRecordBackup {
   readonly schema: typeof APPLICATION_RECORD_BACKUP_SCHEMA
   readonly operationId: string
+  readonly preserveLocalRuntimeState?: true
   readonly records: readonly {
     readonly key: string
     readonly source: string | null
@@ -921,6 +1193,7 @@ interface KnowledgeBackup {
   readonly operationId: string
   readonly source: KnowledgeRepositorySnapshot
   readonly target: KnowledgeRepositorySnapshot
+  readonly memoriesOnly?: true
 }
 
 type DocumentBackup = {
@@ -1000,15 +1273,33 @@ async function readVerifiedBlob(
   envelope: PortableImportRecoveryEnvelopeV1,
   participantId: string,
 ): Promise<string> {
+  const raw = await readVerifiedBlobIfPresent(store, envelope, participantId)
+  if (raw === undefined) throw new Error('The portable import participant backup does not match its envelope.')
+  return raw
+}
+
+async function readVerifiedBlobIfPresent(
+  store: PortableImportRecoveryStore,
+  envelope: PortableImportRecoveryEnvelopeV1,
+  participantId: string,
+): Promise<string | undefined> {
   const reference = envelope.preparedBackups.find(
     (backup) => backup.participantId === participantId,
   )
   if (!reference) throw new Error('The portable import participant backup is missing.')
   const raw = await store.readBlob(envelope.operationId, participantId)
-  if (raw === undefined || await store.digest(raw) !== reference.digest) {
+  if (raw !== undefined && await store.digest(raw) !== reference.digest) {
     throw new Error('The portable import participant backup does not match its envelope.')
   }
   return raw
+}
+
+function matchesRawRecordMergeBase(source: string | null, mergeBase: string): boolean {
+  try {
+    return JSON.stringify(source === null ? null : JSON.parse(source)) === mergeBase
+  } catch {
+    return false
+  }
 }
 
 async function replaceRawRecords(
@@ -1016,14 +1307,20 @@ async function replaceRawRecords(
   records: ApplicationRecordBackup['records'],
   target: 'source' | 'target',
 ): Promise<void> {
-  for (const record of records) {
+  // Unselected categories use identical source/target snapshots. They must
+  // remain outside both apply and rollback, including concurrent edits.
+  const changed = records.filter(record => record.source !== record.target)
+  for (const record of changed) {
     const current = await store.readRaw(record.key)
     if (current !== record.source && current !== record.target) {
+      if (target === 'target') {
+        throw new PortableImportPreviewChangedError('Settings or connections changed before applying the import.')
+      }
       throw new Error('Portable import application record drift was detected.')
     }
   }
-  for (const record of records) await store.writeRaw(record.key, record[target])
-  for (const record of records) {
+  for (const record of changed) await store.writeRaw(record.key, record[target])
+  for (const record of changed) {
     if (await store.readRaw(record.key) !== record[target]) {
       throw new Error('Portable import application record verification failed.')
     }
@@ -1032,18 +1329,54 @@ async function replaceRawRecords(
 
 async function replaceConversations(
   backup: ConversationBackup,
+  operationId: string,
   target: 'source' | 'target',
+  conversationChanges: Set<string>,
   signal?: AbortSignal,
 ): Promise<void> {
   throwIfCancelled(signal)
-  const current = await conversationPersistence.loadReplacementSnapshot()
-  assertSourceOrTarget(current, backup.source, backup.target, 'conversation')
-  await conversationPersistence.replaceAll(backup[target])
-  const persisted = await conversationPersistence.loadReplacementSnapshot()
-  if (!sameJson(persisted, backup[target])) {
-    throw new Error('Portable import conversation verification failed.')
+  if (sameConversationReplacementSnapshot(backup.source, backup.target)) return
+  let wasReplaced: ((conversationId: string, messageId: string) => boolean) | undefined
+  if (target === 'target') {
+    const sourceMessages = indexConversationMessages(backup.source)
+    const targetMessages = indexConversationMessages(backup.target)
+    wasReplaced = (conversationId, messageId) =>
+      !sameJson(sourceMessages.get(conversationId)?.get(messageId), targetMessages.get(conversationId)?.get(messageId))
+  }
+  // Resuming an interrupted rollback may begin on the target or on the already-restored source.
+  const before = target === 'target' ? backup.source
+    : !conversationChanges.size && isConversationStorePersistenceBound()
+      ? await conversationPersistence.loadReplacementSnapshot().catch(() => undefined) : undefined
+  const updateReceiptOwners = await assistantRuns.prepareWorkspaceWritebackReceiptOwnerUpdate(operationId, wasReplaced)
+  throwIfCancelled(signal)
+  const replaced = await conversationPersistence.compareAndReplaceSnapshot(
+    backup[target],
+    target === 'target' ? [backup.source] : [backup.source, backup.target],
+    updateReceiptOwners,
+  )
+  if (!replaced) {
+    if (target === 'target') {
+      throw new PortableImportPreviewChangedError('Conversations changed before applying the import.')
+    }
+    throw new Error('Portable import conversation drift was detected during rollback.')
+  }
+  // A successful rollback of this import cancels its earlier replacement. A later
+  // journal or cleanup failure cannot undo this transaction's recorded outcome.
+  conversationChanges.clear()
+  if (before) {
+    const restored = new Map(backup[target].map(conversation => [conversation.id, conversation]))
+    for (const previous of before) {
+      const next = restored.get(previous.id)
+      if (!next || !sameConversationReplacementSnapshot([previous], [next])) conversationChanges.add(previous.id)
+    }
   }
   throwIfCancelled(signal)
+}
+
+function indexConversationMessages(conversations: readonly Conversation[]) {
+  return new Map(conversations.map(conversation => [conversation.id,
+    new Map(conversation.messages.map(message => [message.id, message])),
+  ]))
 }
 
 async function replaceKnowledge(
@@ -1052,12 +1385,21 @@ async function replaceKnowledge(
   signal?: AbortSignal,
 ): Promise<void> {
   throwIfCancelled(signal)
-  const current = await knowledgeRepository.loadSnapshot({ signal })
-  assertSourceOrTarget(current, backup.source, backup.target, 'knowledge')
-  await replaceKnowledgeContextSnapshot(backup[target], { signal })
-  const persisted = await knowledgeRepository.loadSnapshot({ signal })
-  if (!sameJson(persisted, backup[target])) {
-    throw new Error('Portable import knowledge verification failed.')
+  // Rewriting an unchanged knowledge snapshot would rebuild its indexes and
+  // embeddings even when the user only selected documents for restoration.
+  if (sameJson(backup.source, backup.target)) return
+  try {
+    await replaceKnowledgeContextSnapshot(backup[target], {
+      signal,
+      expectedSnapshots: target === 'target' ? [backup.source] : [backup.source, backup.target],
+      // Old journals may still need to repair indexes after a full replacement.
+      ...(backup.memoriesOnly === true ? { memoriesOnly: true } : {}),
+    })
+  } catch (error) {
+    if (target === 'target' && error instanceof KnowledgeSnapshotConflictError) {
+      throw new PortableImportPreviewChangedError('Knowledge changed before applying the import.')
+    }
+    throw error
   }
   throwIfCancelled(signal)
 }
@@ -1068,12 +1410,16 @@ async function replaceUsage(
   signal?: AbortSignal,
 ): Promise<void> {
   throwIfCancelled(signal)
-  const current = await usagePortableSnapshotRepository.load({ signal })
-  assertSourceOrTarget(current, backup.source, backup.target, 'usage')
-  await usagePortableSnapshotRepository.replace(backup[target], { signal })
-  const persisted = await usagePortableSnapshotRepository.load({ signal })
-  if (!sameJson(persisted, backup[target])) {
-    throw new Error('Portable import usage verification failed.')
+  try {
+    await usagePortableSnapshotRepository.replace(backup[target], {
+      signal,
+      expectedSnapshots: target === 'target' ? [backup.source] : [backup.source, backup.target],
+    })
+  } catch (error) {
+    if (target === 'target' && error instanceof UsageSnapshotConflictError) {
+      throw new PortableImportPreviewChangedError('Usage changed before applying the import.')
+    }
+    throw error
   }
   throwIfCancelled(signal)
 }
@@ -1240,7 +1586,26 @@ interface ProviderInventory {
   readonly groupIds: readonly string[]
 }
 
-function parseProviderInventory(raw: string | null): ProviderInventory[] {
+function readProviderEndpointKeys(raw: string | null): Map<string, string> | undefined {
+  const keys = new Map<string, string>()
+  if (raw === null) return keys
+  // Selective restore can repair old rows without identities. Post-commit maintenance only compares known endpoints.
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(value)) return undefined
+  for (const provider of value) {
+    if (isRecord(provider) && typeof provider.id === 'string' && provider.id) {
+      keys.set(provider.id, providerDeploymentEndpointKey(provider))
+    }
+  }
+  return keys
+}
+
+function parseProviderRecords(raw: string | null): Array<Record<string, unknown> & { id: string }> {
   if (raw === null) return []
   let value: unknown
   try {
@@ -1253,6 +1618,12 @@ function parseProviderInventory(raw: string | null): ProviderInventory[] {
     if (!isRecord(provider) || typeof provider.id !== 'string' || !provider.id) {
       throw new Error('The current provider metadata is invalid.')
     }
+    return provider as Record<string, unknown> & { id: string }
+  })
+}
+
+function parseProviderInventory(raw: string | null): ProviderInventory[] {
+  return parseProviderRecords(raw).map(provider => {
     const groups = provider.credentialGroups
     if (groups !== undefined && !Array.isArray(groups)) {
       throw new Error('The current provider metadata is invalid.')
@@ -1272,6 +1643,7 @@ function parseApplicationRecordBackup(raw: string): ApplicationRecordBackup {
   if (
     value.schema !== APPLICATION_RECORD_BACKUP_SCHEMA ||
     typeof value.operationId !== 'string' ||
+    (value.preserveLocalRuntimeState !== undefined && value.preserveLocalRuntimeState !== true) ||
     !Array.isArray(value.records) ||
     value.records.length !== Object.keys(APPLICATION_RECORD_KEYS).length
   ) {
@@ -1292,7 +1664,8 @@ function parseApplicationRecordBackup(raw: string): ApplicationRecordBackup {
   if (new Set(records.map((record) => record.key)).size !== records.length || records.some((record) => !allowed.has(record.key as never))) {
     throw new Error('The portable import application-record backup is invalid.')
   }
-  return { schema: APPLICATION_RECORD_BACKUP_SCHEMA, operationId: value.operationId, records }
+  return { schema: APPLICATION_RECORD_BACKUP_SCHEMA, operationId: value.operationId, records,
+    ...(value.preserveLocalRuntimeState === true ? { preserveLocalRuntimeState: true } : {}) }
 }
 
 function parseConversationBackup(raw: string): ConversationBackup {
@@ -1314,7 +1687,10 @@ function parseKnowledgeBackup(raw: string): KnowledgeBackup {
     value.schema !== KNOWLEDGE_BACKUP_SCHEMA ||
     typeof value.operationId !== 'string' ||
     !isKnowledgeSnapshot(value.source) ||
-    !isKnowledgeSnapshot(value.target)
+    !isKnowledgeSnapshot(value.target) ||
+    (value.memoriesOnly !== undefined && (
+      value.memoriesOnly !== true || !sameKnowledgeDocumentsAndChunks(value.source, value.target)
+    ))
   ) {
     throw new Error('The portable import knowledge backup is invalid.')
   }
@@ -1422,29 +1798,11 @@ function parseJsonRecord(raw: string): Record<string, unknown> {
   return value
 }
 
-function isKnowledgeSnapshot(value: unknown): boolean {
+function isKnowledgeSnapshot(value: unknown): value is KnowledgeRepositorySnapshot {
   return isRecord(value) &&
     Array.isArray(value.memories) &&
     Array.isArray(value.documents) &&
     Array.isArray(value.chunks)
-}
-
-function assertSourceOrTarget(
-  current: unknown,
-  source: unknown,
-  target: unknown,
-  label: string,
-): void {
-  if (!sameJson(current, source) && !sameJson(current, target)) {
-    throw new Error(`Portable import ${label} drift was detected.`)
-  }
-}
-
-function canonicalConversationSnapshot(
-  conversations: readonly Conversation[],
-): readonly Conversation[] {
-  return [...conversations].sort((left, right) =>
-    right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
 }
 
 function canonicalKnowledgeSnapshot(
@@ -1461,6 +1819,10 @@ function canonicalKnowledgeSnapshot(
       left.ordinal - right.ordinal ||
       left.id.localeCompare(right.id)),
   }
+}
+
+function sameKnowledgeDocumentsAndChunks(left: KnowledgeRepositorySnapshot, right: KnowledgeRepositorySnapshot): boolean {
+  return sameJson(left.documents, right.documents) && sameJson(left.chunks, right.chunks)
 }
 
 function sameJson(left: unknown, right: unknown): boolean {

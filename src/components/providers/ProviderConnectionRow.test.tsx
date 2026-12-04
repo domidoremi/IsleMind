@@ -12,7 +12,7 @@ jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native'
 
 function props(): ProviderConnectionRowProps {
   return {
-    id: 'connection', position: 1, name: 'Writing and reference connection',
+    id: 'connection', name: 'Writing and reference connection',
     endpoint: 'https://connection.invalid/a-long-project-name/compatible/v1',
     stateLabel: 'Enabled locally', modelsLabel: '2 configured models', selectLabel: 'Select connection', editLabel: 'Edit connection',
     enabled: true, featured: true, selected: false, batchMode: false, expanded: false,
@@ -25,7 +25,7 @@ afterEach(() => jest.restoreAllMocks())
 it('bounds visible names and endpoints without hiding their full accessible identity or changing actions', async () => {
   const value = props()
   const screen = await render(<ProviderConnectionRow {...value} />)
-  expect(screen.getByText(value.name).props.numberOfLines).toBe(3)
+  expect(screen.getByText(value.name).props.numberOfLines).toBe(2)
   expect(screen.getByText(value.endpoint).props.numberOfLines).toBe(1)
   expect(screen.getByTestId('provider-open-connection').props.accessibilityLabel).toContain(value.endpoint)
   expect(screen.getByTestId('provider-open-connection').props.accessibilityLabel).toContain(value.modelsLabel)

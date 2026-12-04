@@ -2,11 +2,17 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
+const Module = require('node:module')
 const { createHash } = require('node:crypto')
+const { transformTypeScriptModule } = require('./node-ts-support')
 const { chromium } = require('playwright')
 const zh = require('../src/i18n/resources/zh-CN.json')
 
 const root = path.resolve(__dirname, '..')
+const credentialModulePath = path.join(root, 'src/modules/providers/providerCredentialStorage.ts')
+const credentialModule = new Module(credentialModulePath, module)
+credentialModule._compile(transformTypeScriptModule(fs.readFileSync(credentialModulePath, 'utf8'), credentialModulePath), credentialModulePath)
+const { providerCredentialStorageKey } = credentialModule.exports
 const mime = { '.js': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.html': 'text/html', '.wasm': 'application/wasm', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.otf': 'font/otf', '.woff2': 'font/woff2' }
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
@@ -53,7 +59,7 @@ async function runTaskWorkspaceWebChecks({ webRoot, fixturesRoot, output, baseli
 
   async function seed(family, mode) {
     await page.goto(baseUrl + '/_qa/seed')
-    await page.evaluate(async ({ fixture, worker, family, mode }) => {
+    await page.evaluate(async ({ fixture, worker, family, mode, credentialKeys }) => {
       const bytes = new Uint8Array(await (await fetch('/_qa/fixture.sqlite')).arrayBuffer())
       const dbWorker = new Worker(`/_expo/static/js/web/${worker}`)
       const pending = new Map()
@@ -85,13 +91,13 @@ async function runTaskWorkspaceWebChecks({ webRoot, fixturesRoot, output, baseli
       } finally { dbWorker.terminate() }
       localStorage.setItem('@islemind/providers', JSON.stringify(fixture.providers))
       for (const provider of fixture.providers) if (provider.enabled) {
-        localStorage.setItem(`@islemind/secure/islemind.key.${provider.id}`, 'disposable-ui-fixture-not-a-real-key')
+        localStorage.setItem(`@islemind/secure/${credentialKeys[provider.id]}`, 'disposable-ui-fixture-not-a-real-key')
       }
       localStorage.setItem('@islemind/settings', JSON.stringify({
         themeId: family, theme: mode, language: 'zh-CN', defaultProvider: fixture.providers[0].id,
         autoUpdateCheckEnabled: false, autoApkDownloadEnabled: false, backgroundMotion: 'static',
       }))
-    }, { fixture, worker, family, mode })
+    }, { fixture, worker, family, mode, credentialKeys: Object.fromEntries(fixture.providers.map(provider => [provider.id, providerCredentialStorageKey(provider.id)])) })
   }
 
   async function navigate(route) {
@@ -170,23 +176,19 @@ async function runTaskWorkspaceWebChecks({ webRoot, fixturesRoot, output, baseli
         await snapshot('home', family, width, mode)
         if (!baseline && !captureOnly) {
           const composer = page.getByRole('textbox', { name: zh.chat.inputAccessibility })
-          await page.getByTestId('chat-entry-prepare').waitFor()
-          await page.waitForFunction(() => document.querySelector('[data-testid="chat-entry-prepare"]')?.getAttribute('aria-disabled') !== 'true')
-          await page.getByTestId('chat-entry-task-analyze').click()
+          const starter = page.getByTestId('chat-entry-task-analyze')
+          await starter.waitFor()
           assert.equal(await composer.inputValue(), '')
-          await page.getByTestId('chat-entry-prepare').click()
+          await starter.click()
           await page.waitForFunction(prompt => document.querySelector('textarea[aria-label]')?.value === prompt, zh.chatPresentation.starters.analyze.prompt)
           const prepared = await composer.inputValue()
-          await page.getByTestId('chat-entry-starting-points-toggle').click()
-          await page.getByTestId('chat-entry-task-draft').click()
-          assert.equal(await page.getByTestId('chat-entry-prepare').isDisabled(), true)
+          await page.getByTestId('chat-entry-task-choices').waitFor({ state: 'hidden' })
+          assert.equal(await page.getByTestId('chat-entry-scroll').isVisible(), true, 'Filling a draft does not send the message or open another chat')
           assert.equal(await composer.inputValue(), prepared)
-          await page.getByTestId('chat-entry-starting-points-toggle').click()
-          assert.equal(await page.getByTestId('chat-entry-task-panel').isVisible(), false)
-          results.checks.push({ family, width, mode, name: 'entry-prepares-only-explicitly-and-preserves-existing-draft' })
+          results.checks.push({ family, width, mode, name: 'starter-fills-in-one-tap-and-never-replaces-a-draft' })
           if (entryOnly) {
             await composer.evaluate(node => { globalThis.__workspaceEntryInput = node; node.focus() })
-            await page.getByTestId('chat-entry-starting-points-toggle').tap()
+            await page.getByTestId('chat-entry-scroll').tap({ position: { x: 20, y: 160 } })
             await page.waitForFunction(() => document.activeElement !== globalThis.__workspaceEntryInput)
             assert.equal(await composer.inputValue(), prepared)
             await snapshot('home-draft', family, width, mode)
@@ -198,24 +200,23 @@ async function runTaskWorkspaceWebChecks({ webRoot, fixturesRoot, output, baseli
         }
 
         await navigate('/settings')
-        await page.getByTestId(baseline ? 'settings-groups' : 'settings-task-navigator').waitFor()
+        await page.getByTestId(baseline ? 'settings-groups' : 'settings-task-scroll').waitFor()
         await snapshot('settings', family, width, mode)
         const settingsSearch = page.getByRole('textbox', { name: zh.settings.search })
         if (!baseline) {
           await settingsSearch.evaluate(node => { globalThis.__workspaceSettingsSearch = node })
-          await page.getByTestId('settings-task-capabilities').click()
           await page.getByTestId('settings-entry-mcp').waitFor()
-          await snapshot('settings-capabilities', family, width, mode)
+          await page.getByTestId('settings-entry-mcp').evaluate(node => { globalThis.__workspaceSettingsMcp = node })
         }
         await settingsSearch.fill('temperature')
         await page.getByTestId('settings-result-temperature').waitFor()
         await snapshot('settings-search', family, width, mode)
         await settingsSearch.fill('')
         if (!baseline) {
-          await page.getByTestId('settings-task-navigator').waitFor()
+          await page.getByTestId('settings-entry-mcp').waitFor()
           assert.equal(await settingsSearch.evaluate(node => node === globalThis.__workspaceSettingsSearch), true)
-          assert.equal(await page.getByTestId('settings-task-capabilities').getAttribute('aria-selected'), 'true')
-          results.checks.push({ family, width, mode, name: 'settings-search-and-task-area-have-independent-retained-state' })
+          assert.equal(await page.getByTestId('settings-entry-mcp').evaluate(node => node === globalThis.__workspaceSettingsMcp), true)
+          results.checks.push({ family, width, mode, name: 'settings-search-preserves-the-direct-destination-list' })
         }
 
         await navigate('/settings/providers')
@@ -280,8 +281,9 @@ async function runTaskWorkspaceWebChecks({ webRoot, fixturesRoot, output, baseli
           assert.equal(await body.evaluate(node => node === globalThis.__workspaceBody), true)
         }
         await page.getByRole('button', { name: zh.documents.title, exact: true }).click()
-        await page.getByTestId('document-library-count').waitFor()
+        await page.getByTestId('document-library-catalog').waitFor()
         if (!baseline && !captureOnly) {
+          await page.getByTestId('document-sort-toggle').click()
           await page.getByTestId('document-sort-title').click()
           await page.getByRole('textbox', { name: zh.documents.search }).fill('Notebook')
           const catalog = page.getByTestId('document-library-list')
@@ -302,6 +304,7 @@ async function runTaskWorkspaceWebChecks({ webRoot, fixturesRoot, output, baseli
           const after = await page.getByTestId('document-library-list').evaluate(node => node.scrollTop)
           assert.ok(Math.abs(after - before) <= 2, `Catalog return moved from ${before} to ${after}`)
           assert.equal(await page.getByRole('textbox', { name: zh.documents.search }).inputValue(), 'Notebook')
+          await page.getByTestId('document-sort-toggle').click()
           assert.equal(await page.getByTestId('document-sort-title').getAttribute('aria-checked'), 'true')
           assert.equal(await page.getByTestId(id).getAttribute('aria-selected'), 'true')
           results.checks.push({ family, width, mode, name: 'catalog-restores-query-sort-selected-summary-and-measured-scroll', before, after, renderedRows })

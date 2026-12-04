@@ -6,6 +6,7 @@ import {
   responseLifecycleElapsedMs,
   responseLifecycleTraceTimestamp,
   safeResponseLifecycleSummary,
+  safeResponseLifecycleTraceSummary,
   transitionResponseLifecycle,
 } from './responseLifecycle'
 import { collectLifecycleActivitySteps } from './lifecycleActivityTimeline'
@@ -129,5 +130,12 @@ describe('response lifecycle', () => {
     expect(summary).toContain('Checking the implementation.')
     expect(summary).not.toContain('private chain of thought')
     expect(summary).not.toContain('top-secret-token')
+  })
+
+  it('keeps a mixed-case nested thinking block out of a lifecycle summary', () => {
+    const trace = {
+      metadata: { safeSummary: '<THINK>Outer thought. <think>Inner thought.</THINK> Still private.</think> Comparing options.' },
+    }
+    expect(safeResponseLifecycleTraceSummary(trace)).toBe('Comparing options.')
   })
 })

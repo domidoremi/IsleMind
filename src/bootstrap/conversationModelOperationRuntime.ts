@@ -21,6 +21,7 @@ import {
   admitModelOperationCall,
   parseModelOperationProposal,
   stableIdentityHash,
+  stableIdentityDigest,
   validateToolInputSchema,
   createModelOperationCatalogSnapshot,
   formatTaggedModelOperationPrompt,
@@ -309,7 +310,7 @@ export async function createConversationModelOperationSession(
     readonly operationId: string
     readonly catalogRevision: string
     readonly argumentDigest: string
-  }) => `model-operation:${stableIdentityHash(value)}`
+  }) => `model-operation:v2:${stableIdentityDigest(value)}`
 
   const authorizationPolicy = createModelOperationAuthorizationPolicy({
     resolveOperation(operationId, catalogRevision) {
@@ -322,12 +323,12 @@ export async function createConversationModelOperationSession(
         available: operation.availability.status === 'available',
       }
     },
-    digestArguments: stableIdentityHash,
+    digestArguments: stableIdentityDigest,
     buildIdempotencyKey,
   })
   const validateConfirmationState = (
     state: ModelOperationPendingConfirmationState<PendingTaskReference>,
-  ): boolean => state.continuationToken === `confirmation:${stableIdentityHash({
+  ): boolean => state.continuationToken === `confirmation:v2:${stableIdentityDigest({
     continuationId: state.continuationId,
     idempotencyKey: state.idempotencyKey,
     turnId: state.turnId,
@@ -343,10 +344,10 @@ export async function createConversationModelOperationSession(
     PendingTaskReference,
     ChatRequest
   >({
-    digestArguments: stableIdentityHash,
+    digestArguments: stableIdentityDigest,
     buildIdempotencyKey,
     createConfirmationToken(value) {
-      return `confirmation:${stableIdentityHash(value)}`
+      return `confirmation:v2:${stableIdentityDigest(value)}`
     },
     validateConfirmationState,
     declinePending(state, signal) {
@@ -586,7 +587,7 @@ export async function createConversationModelOperationSession(
       const entry = state
         ? turnCatalog(pending.continuationRequest).entries.find((candidate) => candidate.operationId === state.call.operationId)
         : undefined
-      const argumentDigest = state ? stableIdentityHash(state.call.arguments) : undefined
+      const argumentDigest = state ? stableIdentityDigest(state.call.arguments) : undefined
       const idempotencyKey = state && argumentDigest
         ? buildIdempotencyKey({
             runId: state.turnId,
@@ -613,7 +614,7 @@ export async function createConversationModelOperationSession(
         entry.schemaRevision !== state.call.schemaRevision || !validateConfirmationState(state)) {
         return false
       }
-      return pending.continuationDigest === stableIdentityHash(pendingContinuationDigestInput(pending))
+      return pending.continuationDigest === stableIdentityDigest(pendingContinuationDigestInput(pending))
     },
 
     async resume(resumeInput) {
@@ -806,7 +807,7 @@ function mapTurnOutcome(
     receipt: toJsonRecord(outcome.receipt),
     pending: {
       ...pendingWithoutDigest,
-      continuationDigest: stableIdentityHash(pendingContinuationDigestInput(pendingWithoutDigest)),
+      continuationDigest: stableIdentityDigest(pendingContinuationDigestInput(pendingWithoutDigest)),
     },
   }
 }
@@ -915,7 +916,7 @@ function providerOperationName(operationId: string): string {
 
 function supportsNativeModelOperationProtocol(provider: AIProvider, modelId: string): boolean {
   if (provider.capabilities?.nativeTools !== true) return false
-  const model = getModelConfig(resolveProviderModelAlias(provider, modelId), provider.type, provider.modelConfigs)
+  const model = getModelConfig(resolveProviderModelAlias(provider, modelId), provider.type, provider)
   if (model.supportsTools === false) return false
   return Boolean(resolveProviderNativeToolDeclarationTarget(provider.type, {
     preferredEndpoint: model.preferredEndpoint === 'responses' ? 'responses' : 'chat',

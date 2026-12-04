@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Keyboard, Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Keyboard, Platform, StyleSheet, View } from 'react-native'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { resolveComposerInputLineHeight } from './composerLongDraftState'
 import { Text, TextInput } from '@/components/ui/AppText'
 import * as Clipboard from 'expo-clipboard'
 import { useTranslation } from 'react-i18next'
@@ -8,29 +10,39 @@ import type { Attachment, CommandReference } from '@/types/chatContracts'
 import { pickDocument, pickImage, takePhoto } from '@/services/attachment'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
+import { useAccessibilityFocus } from '@/hooks/useAccessibilityFocus'
+import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
 import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
 import type { MotionIntensity } from '@/theme/themeMotion'
-import { ISLE_MIN_TOUCH_TARGET, IslePressable, useIsleDialog } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IsleButton, IslePressable, useIsleDialog } from '@/components/ui/isle'
 import { HighFrameSpinner } from '@/components/ui/HighFrameSpinner'
 import { normalizeSearchText } from '@/utils/text'
 import { type ChatMultimodalEntry, type ChatMultimodalPolicy } from '@/presentation/features/chat/chatMultimodalPolicy'
 import { PRODUCT_MOBILE_COMPOSER_COMPACT_BREAKPOINT, PRODUCT_MOBILE_READING_COLUMN_MAX_WIDTH, resolveProductMobileComposerToolsLayout } from '@/presentation/layout/productMobileLayout'
 import { resolveThemeComponentExpression } from '@/theme/themeExpression'
 import {
+  admitComposerExternalSubmission,
   resolveAppliedInitialDraftKeyAfterSuccessfulSend,
   resolveComposerInitialDraft,
-  resolveExternalSubmitKey,
   restoreRejectedComposerAttachments,
   restoreRejectedComposerText,
   type ComposerDraftPresence,
+  type ComposerExternalSubmission,
+  type ComposerSendResult,
 } from './composerDraftState'
 import { appendComposerVoiceTranscript, composerVoiceIsBusy, formatComposerVoiceDuration, type ComposerVoiceState } from './composerVoiceState'
 import { useComposerVoiceInput } from './useComposerVoiceInput'
 import { useComposerDraftPersistence } from './useComposerDraftPersistence'
+import { ChatWorkspaceDraftContext } from './useChatWorkspaceDraftSession'
+import { hasTemporaryDraftAttachments, isTemporaryDraftAttachment } from '@/presentation/features/conversations/conversationDraftDocuments'
+import { getConversationComposerDraftResetStatus } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import { usePublishChatContextDraft } from './chatContextDraft'
 import { MessageInput, SendButton } from './FloatingComposerSurfaces'
 import { ChatComposerThemeSurface } from './theme-surfaces/ChatThemeSurfaces'
 import { CodeWorkspaceSheet } from './CodeWorkspaceSheet'
+import { SavedDocumentPicker } from './SavedDocumentPicker'
+import { CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH as COMPOSER_MAX_LENGTH, CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT, isConversationTextAttachment } from '@/modules/conversations'
+import { DocumentAttachmentError } from '@/modules/documents'
 import { useComposerLongDraftEditor } from './useComposerLongDraftEditor'
 import type { ComposerSizeMode } from './composerLongDraftState'
 import {
@@ -54,6 +66,7 @@ export interface ComposerPresentationState {
 }
 
 interface ComposerProps {
+  compactEditing?: boolean
   disabled?: boolean
   streaming?: boolean
   pendingNotice?: string
@@ -62,11 +75,12 @@ interface ComposerProps {
   initialAttachments?: Attachment[]
   restoreInitialDraftIfEmpty?: boolean
   draftPersistenceKey?: string
-  externalSubmitKey?: string | number
+  externalSubmission?: ComposerExternalSubmission
   commands?: ComposerCommand[]
   references?: CommandReference[]
   multimodalPolicy?: ChatMultimodalPolicy
   utilitiesOpen?: boolean
+  utilitiesTriggerRef?: RefObject<View | null>
   showInlineUtilities?: boolean
   showInlineVoice?: boolean
   showCommandAction?: boolean
@@ -92,12 +106,11 @@ interface ComposerProps {
   onComposerPresentationChange?: (state: ComposerPresentationState) => void
   onDraftPresenceChange?: (presence: ComposerDraftPresence) => void
   onStop?: () => void
-  onSend: (content: string, attachments: Attachment[]) => Promise<void> | void
-  onSendWhileStreaming?: (content: string, attachments: Attachment[]) => Promise<void> | void
+  onSend: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult> | ComposerSendResult
+  onSendWhileStreaming?: ComposerProps['onSend']
 }
 
 const COMPOSER_CONTROL_HIT_SLOP = { top: 8, right: 8, bottom: 8, left: 8 }
-const COMPOSER_MAX_LENGTH = 50000
 const COMPOSER_INPUT_LINE_HEIGHT = 22
 const COMPOSER_INPUT_VERTICAL_PADDING = 8
 const COMPOSER_DOCK_CONTROL_SIZE = ISLE_MIN_TOUCH_TARGET
@@ -106,6 +119,7 @@ const COMPOSER_INPUT_WEB_SCROLLBAR_PROPS = Platform.OS === 'web'
   : undefined
 
 export function Composer({
+  compactEditing = false,
   disabled = false,
   streaming = false,
   pendingNotice,
@@ -114,11 +128,12 @@ export function Composer({
   initialAttachments,
   restoreInitialDraftIfEmpty = false,
   draftPersistenceKey,
-  externalSubmitKey,
+  externalSubmission,
   commands = [],
   references = [],
   multimodalPolicy,
   utilitiesOpen = false,
+  utilitiesTriggerRef,
   showInlineUtilities = true,
   showInlineVoice = true,
   showCommandAction = true,
@@ -155,32 +170,98 @@ export function Composer({
   const {
     width: composerWindowWidth,
     fontScale: composerFontScale,
-  } = useWindowDimensions()
-  const effectiveInputLineHeight =
-    (colors.design?.semantic.typography.body.lineHeight ?? COMPOSER_INPUT_LINE_HEIGHT) * Math.max(0.85, composerFontScale)
+    scale: composerPixelRatio,
+  } = useWorkspaceViewport()
+  const effectiveInputLineHeight = resolveComposerInputLineHeight(
+    colors.design?.semantic.typography.body.lineHeight ?? COMPOSER_INPUT_LINE_HEIGHT,
+    composerFontScale,
+    Platform.OS === 'android' ? composerPixelRatio : undefined,
+  )
   const [content, setContent] = useState('')
-  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [attachments, setRenderedAttachments] = useState<Attachment[]>([])
+  const [missingDocument, setMissingDocument] = useState<Attachment>()
+  const [ownsSavedDocumentPicker, setSavedDocumentPickerOwner] = useState<() => boolean>()
+  const savedDocumentChangeToPersist = useRef<{ attachment: Attachment; added: boolean } | undefined>(undefined)
+  const { restore: restoreSavedDocumentsFocus, cancel: cancelSavedDocumentsFocus } = useAccessibilityFocus()
+  useEffect(() => {
+    if (Platform.OS === 'android') cancelSavedDocumentsFocus()
+    setSavedDocumentPickerOwner(undefined)
+    setMissingDocument(undefined)
+  }, [cancelSavedDocumentsFocus, draftPersistenceKey])
+  const inlineUtilitiesTriggerRef = useRef<View>(null)
   const [attachmentsOpen, setAttachmentsOpen] = useState(false)
   const [focused, setFocused] = useState(false)
-  const [sending, setSending] = useState(false)
+  const [sendingDraft, setSendingDraft] = useState(false)
+  const [sendingReplay, setSendingReplay] = useState(false)
+  const sending = sendingDraft || sendingReplay
+  const sendingRef = useRef(false)
+  const documentAdmissionRef = useRef<{ files: readonly Attachment[]; isCurrent: () => boolean; transcripts: string[] } | null>(null)
+  const currentDocumentAdmission = useCallback(() => {
+    const pending = documentAdmissionRef.current
+    return pending?.isCurrent() ? pending : null
+  }, [])
+  const documentAdmission = sendingDraft ? currentDocumentAdmission() : null
   const [consumedDraftKey, setConsumedDraftKey] = useState<string | number | undefined>(undefined)
   const [appliedInitialDraftKey, setAppliedInitialDraftKey] = useState<string | number | undefined>(undefined)
-  const consumedExternalSubmitKey = useRef<string | number | undefined>(undefined)
+  const consumeWorkspaceDraft = useContext(ChatWorkspaceDraftContext)?.consumeQuickStartDraft
   const {
     ready: draftReady,
+    documentSendPending,
+    claimDocumentSend,
+    resetPending: draftResetPending,
+    restoreFailed: draftRestoreFailed,
+    documentSaveFailed,
+    webDraftSaveFailed,
+    webDraftConflict,
+    deferredDraftWaiting,
+    restoringDeferredDraft,
+    pendingDeferredRestore,
+    retryRestore: retryDraftRestore,
+    retryDraftSave,
+    captureOwner: captureDraftOwner,
+    readCurrentAttachments,
+    setCurrentAttachments: setAttachments,
     markChanged: markDraftChanged,
+    markAttachmentsChanged: markDraftAttachmentsChanged,
     flush: flushDraft,
-    clear: clearDraft,
+    flushDocumentEdit,
+    beginSubmission: beginDraftSubmission,
   } = useComposerDraftPersistence({
     persistenceKey: draftPersistenceKey,
     content,
     attachments,
-    sending,
-    skipHydration: !!initialDraft?.trim() || (initialAttachments?.length ?? 0) > 0,
+    sending: sendingDraft,
     setContent,
-    setAttachments,
+    setAttachments: setRenderedAttachments,
   })
-  usePublishChatContextDraft({ ready: draftReady, text: content, attachmentCount: attachments.length })
+  const persistSavedDocumentEditsImmediately = (Platform.OS === 'android' || Platform.OS === 'web') && !!draftPersistenceKey
+  useLayoutEffect(() => {
+    const change = savedDocumentChangeToPersist.current
+    savedDocumentChangeToPersist.current = undefined
+    // Persist explicit document changes once the attachment state commits, without the typing debounce.
+    if (change && draftReady && attachments.includes(change.attachment) === change.added) void flushDocumentEdit(content, attachments)
+  }, [attachments, content, draftReady, flushDocumentEdit])
+  const draftEditingLocked = !!documentAdmission || restoringDeferredDraft
+  const isDraftEditingLocked = () => !!currentDocumentAdmission() || !!pendingDeferredRestore()
+  const contextTextAttachments = useMemo(() => attachments.filter(isConversationTextAttachment), [attachments])
+  const removeDraftAttachment = useCallback((attachment: Attachment) => {
+    const current = readCurrentAttachments()
+    if (!current.includes(attachment)) return false
+    const temporaryOnly = isTemporaryDraftAttachment(attachment)
+    markDraftAttachmentsChanged(temporaryOnly)
+    if (!temporaryOnly && persistSavedDocumentEditsImmediately) {
+      savedDocumentChangeToPersist.current = { attachment, added: false }
+    }
+    setAttachments(current.filter(item => item !== attachment))
+    return true
+  }, [markDraftAttachmentsChanged, persistSavedDocumentEditsImmediately, readCurrentAttachments, setAttachments])
+  const removeContextTextAttachment = useCallback((attachment: Attachment) => {
+    if (!draftReady || disabled || sending || sendingRef.current || getConversationComposerDraftResetStatus().pending) return false
+    // A stale review must not remove a newly selected attachment with the same ID.
+    return isConversationTextAttachment(attachment) && removeDraftAttachment(attachment)
+  }, [disabled, draftReady, removeDraftAttachment, sending])
+  usePublishChatContextDraft({ ready: draftReady, text: content, attachmentCount: attachments.length,
+    textAttachments: contextTextAttachments, removeTextAttachment: removeContextTextAttachment })
   const editor = useComposerLongDraftEditor({
     value: content,
     onValueChange: setContent,
@@ -189,9 +270,20 @@ export function Composer({
     verticalPadding: COMPOSER_INPUT_VERTICAL_PADDING * 2,
   })
   const appendVoiceTranscript = useCallback((transcript: string) => {
-    markDraftChanged()
-    setContent((draft) => appendComposerVoiceTranscript(draft, transcript))
-  }, [markDraftChanged])
+    const pending = documentAdmissionRef.current
+    if (pending) {
+      if (pending.isCurrent()) pending.transcripts.push(transcript)
+      return
+    }
+    const append = () => {
+      markDraftChanged()
+      setContent((draft) => appendComposerVoiceTranscript(draft, transcript))
+    }
+    const restoring = pendingDeferredRestore()
+    if (!restoring) { append(); return }
+    const isCurrent = captureDraftOwner()
+    void restoring.then(() => { if (isCurrent()) append() })
+  }, [captureDraftOwner, markDraftChanged, pendingDeferredRestore])
   const voiceInput = useComposerVoiceInput({
     enabled: !disabled && isMultimodalEntryAvailable('voice'),
     onTranscript: appendVoiceTranscript,
@@ -205,12 +297,13 @@ export function Composer({
   )
   const voiceControlDisabled = !recording && (
     disabled ||
+    draftEditingLocked ||
     !isMultimodalEntryAvailable('voice') ||
     voiceBusy ||
     voiceInput.state.phase === 'success' ||
     voiceHardUnavailable
   )
-  const blockedAttachmentEntry = attachments.find((attachment) => !isMultimodalEntryAvailable(attachment.type === 'image' ? 'image' : 'file'))
+  const blockedAttachmentEntry = attachments.find((attachment) => !isConversationTextAttachment(attachment) && !isMultimodalEntryAvailable(attachment.type === 'image' ? 'image' : 'file'))
   const blockedAttachmentPolicy = blockedAttachmentEntry
     ? multimodalEntryPolicy(blockedAttachmentEntry.type === 'image' ? 'image' : 'file')
     : null
@@ -219,7 +312,15 @@ export function Composer({
   const draftExcessCharacters = Math.max(0, draftCharacterCount - COMPOSER_MAX_LENGTH)
   const hasSendableDraft = !!content.trim() || attachments.length > 0
   const hasBlockedAttachment = !!blockedAttachmentPolicy
-  const canSend = hasSendableDraft && !disabled && !sending && !draftOverLimit && !hasBlockedAttachment
+  const sendBusy = sending || documentSendPending
+  const sendAvailable = draftReady && !disabled && !sending && !hasBlockedAttachment
+  const canSend = sendAvailable && !documentSendPending && hasSendableDraft && !draftOverLimit
+  const hasRestoredSendableDraft = draftReady && hasSendableDraft
+  const showStopAction = streaming && !hasRestoredSendableDraft
+  const canPickSavedDocument = draftReady && !disabled && !sending
+    && contextTextAttachments.length < CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT
+  const draftResetHint = draftResetPending ? t('chat.draftResetting') : undefined
+  const draftRestoreHint = draftResetHint ?? (draftReady ? undefined : t(draftRestoreFailed ? 'chat.draftRestoreFailed' : 'chat.draftRestoring'))
   const draftStatusVisible = draftOverLimit || hasBlockedAttachment
   const draftStatusLabel = attachments.length > 0
     ? t('chat.composerDraftStatusWithAttachments', {
@@ -239,21 +340,21 @@ export function Composer({
   const draftAccessibilityValue = draftStatusVisible
     ? { text: draftWarningLabel ? `${draftStatusLabel}. ${draftWarningLabel}` : draftStatusLabel }
     : undefined
-  const sendButtonAccessibilityHint = streaming && !hasSendableDraft
+  const sendButtonAccessibilityHint = showStopAction
     ? t('chat.stopGeneratingAccessibilityHint')
-    : sending
+    : sendBusy
     ? t('chat.sendingAccessibilityHint')
     : disabled
       ? t('chat.sendMessageUnavailableAccessibilityHint')
-      : !hasSendableDraft
+      : draftRestoreHint ?? (!hasSendableDraft
         ? t('chat.sendMessageEmptyAccessibilityHint')
         : streaming
           ? t('chat.keepTypingAccessibilityHint')
-          : t('chat.sendMessageAccessibilityHint')
+          : t('chat.sendMessageAccessibilityHint'))
   const trigger = getActiveTrigger(content)
   const commandMatches = trigger?.type === 'command' ? filterCommands(commands, trigger.query).slice(0, 6) : []
   const referenceMatches = trigger?.type === 'reference' ? filterReferences(references, trigger.query).slice(0, 8) : []
-  const showCommandPanel = !!trigger && (
+  const showCommandPanel = !documentAdmission && !!trigger && (
     commandMatches.length > 0 ||
     referenceMatches.length > 0 ||
     trigger.query.length === 0 ||
@@ -262,7 +363,7 @@ export function Composer({
   useAppUpdateBlocker(hasSendableDraft || focused || controlActive || sending || streaming || recording || voiceBusy
     || workspaceOpen || attachmentsOpen || utilitiesOpen || showCommandPanel, 'composer')
   const activityState: ComposerActivityState =
-    sending || (streaming && !hasSendableDraft)
+    sending || showStopAction
       ? 'sending'
       : focused || controlActive
         ? hasSendableDraft
@@ -271,6 +372,7 @@ export function Composer({
         : 'idle'
   const multilineInput = true
   const composerGeometry = resolveFloatingComposerGeometry({
+    compactEditing,
     viewportWidth: composerWindowWidth,
     viewportHeight,
     horizontalPadding,
@@ -337,6 +439,7 @@ export function Composer({
   }, [keyboardLift])
 
   useEffect(() => {
+    if (!draftReady || sending || pendingDeferredRestore()) return
     const decision = resolveComposerInitialDraft({
       initialDraft,
       initialDraftKey,
@@ -352,20 +455,67 @@ export function Composer({
     markDraftChanged()
     setConsumedDraftKey(decision.draftKey)
     setContent(decision.content)
-    if (decision.attachments.length > 0) setAttachments(decision.attachments)
+    if (decision.attachments.length > 0) {
+      markDraftAttachmentsChanged()
+      setAttachments(decision.attachments)
+    }
     setAppliedInitialDraftKey(decision.draftKey)
-  }, [attachments.length, consumedDraftKey, content, initialAttachments, initialDraft, initialDraftKey, markDraftChanged, restoreInitialDraftIfEmpty])
+    // Hand the draft to the existing persistence owner before consuming the
+    // workspace handoff, including when navigation immediately unmounts us.
+    void flushDraft(decision.content, decision.attachments.length ? decision.attachments : attachments)
+    consumeWorkspaceDraft?.(decision.draftKey)
+  }, [attachments, consumedDraftKey, content, initialAttachments, initialDraft, initialDraftKey, markDraftAttachmentsChanged, markDraftChanged,
+    restoreInitialDraftIfEmpty, draftReady, sending, flushDraft, consumeWorkspaceDraft, pendingDeferredRestore, setAttachments])
+
+  const sendMessage = useCallback((text: string, files: Attachment[], draftSubmissionId?: string) => {
+    if (streaming && onSendWhileStreaming) {
+      return draftSubmissionId ? onSendWhileStreaming(text, files, draftSubmissionId) : onSendWhileStreaming(text, files)
+    }
+    return draftSubmissionId ? onSend(text, files, draftSubmissionId) : onSend(text, files)
+  }, [onSend, onSendWhileStreaming, streaming])
+
+  const showSendFailure = useCallback((error: unknown, files: Attachment[], replay = false) => {
+    if (error instanceof Error && error.message === 'streaming_draft_already_pending') {
+      dialog.toast({ title: t('chat.streamingDraftAlreadyPending'), tone: 'warning', dedupeKey: 'streaming-draft-pending' })
+    } else if (error instanceof Error && error.message === 'composer_queue_not_saved') {
+      dialog.toast({ title: t('chat.streamingQueueNotSaved'), tone: 'danger', dedupeKey: 'streaming-queue-not-saved' })
+    } else if (error instanceof Error && error.message === 'composer_submission_not_saved') {
+      dialog.toast({ title: t('chat.sendFailed'), message: t('chat.sendFailedMessage'), tone: 'danger', dedupeKey: 'composer-submission-not-saved' })
+    } else if (error instanceof DocumentAttachmentError) {
+      if (error.reason === 'missing') setMissingDocument(files.find(item => item.savedDocumentId === error.documentId))
+      dialog.toast({ title: error.message, tone: 'danger', dedupeKey: `saved-document-send-${error.reason}` })
+    } else if (files.some(isConversationTextAttachment)) {
+      dialog.toast({ title: t('chat.savedDocuments.captureFailed'), tone: 'danger', dedupeKey: 'saved-document-send-failed' })
+    } else if (replay) {
+      dialog.toast({ title: t('chat.sendFailed'), message: t('chat.sendFailedMessage'), tone: 'danger', dedupeKey: 'repair-replay-send-failed' })
+    }
+  }, [dialog, t])
 
   useEffect(() => {
-    const admittedSubmitKey = resolveExternalSubmitKey({
-      externalSubmitKey,
-      consumedExternalSubmitKey: consumedExternalSubmitKey.current,
-      canSend,
-    })
-    if (admittedSubmitKey === undefined) return
-    consumedExternalSubmitKey.current = admittedSubmitKey
-    void submit()
-  }, [canSend, externalSubmitKey])
+    const submission = admitComposerExternalSubmission(externalSubmission,
+      draftReady && !disabled && !sending && !sendingRef.current && !getConversationComposerDraftResetStatus().pending)
+    if (!submission) return
+    if (!submission.content.trim() || submission.content.length > COMPOSER_MAX_LENGTH) {
+      showSendFailure(undefined, [], true)
+      submission.onSettled(false)
+      return
+    }
+    sendingRef.current = true
+    setSendingReplay(true)
+    void (async () => {
+      let accepted = false
+      try {
+        // The repair request owns its prompt; it must never send or clear the editor's draft.
+        accepted = await sendMessage(submission.content, []) !== false
+      } catch (error) {
+        if (submission.isCurrent()) showSendFailure(error, [], true)
+      } finally {
+        sendingRef.current = false
+        setSendingReplay(false)
+        submission.onSettled(accepted)
+      }
+    })()
+  }, [disabled, draftReady, externalSubmission, sending, sendMessage, showSendFailure])
 
   function multimodalEntryPolicy(entry: ChatMultimodalEntry) {
     return multimodalPolicy?.entries[entry]
@@ -388,13 +538,17 @@ export function Composer({
 
   async function addAttachment(entry: ChatMultimodalEntry, picker: () => Promise<Attachment | null>) {
     if (!isMultimodalEntryAvailable(entry)) return
+    const isCurrent = captureDraftOwner()
     try {
       const attachment = await picker()
-      if (attachment) {
-        markDraftChanged()
+      const restoring = pendingDeferredRestore()
+      if (restoring) await restoring
+      if (attachment && isCurrent()) {
+        markDraftAttachmentsChanged(isTemporaryDraftAttachment(attachment))
         setAttachments((items) => [...items, attachment])
       }
     } catch {
+      if (!isCurrent()) return
       // Picker APIs resolve with null for an intentional cancellation; only rejected operations reach this feedback path.
       dialog.toast({
         title: t('chat.attachmentPickerFailed'),
@@ -405,12 +559,41 @@ export function Composer({
     }
   }
 
+  function closeSavedDocuments(attached = false) {
+    setSavedDocumentPickerOwner(undefined)
+    const toolsTrigger = () => utilitiesTriggerRef?.current ?? inlineUtilitiesTriggerRef.current
+    if (Platform.OS === 'web') restoreSavedDocumentsFocus(() => attached ? editor.inputRef.current : toolsTrigger(), true)
+    else if (Platform.OS === 'android' && !attached) restoreSavedDocumentsFocus(toolsTrigger, true)
+  }
+
+  function selectSavedDocument(attachment: Attachment) {
+    if (!ownsSavedDocumentPicker?.() || getConversationComposerDraftResetStatus().pending
+      || !canPickSavedDocument || isDraftEditingLocked() || !attachment.savedDocumentId) return
+    const current = readCurrentAttachments()
+    if (current.filter(isConversationTextAttachment).length >= CONVERSATION_TEXT_ATTACHMENT_COUNT_LIMIT
+      || current.some(item => item.savedDocumentId === attachment.savedDocumentId)) return
+    markDraftAttachmentsChanged()
+    if (persistSavedDocumentEditsImmediately) savedDocumentChangeToPersist.current = { attachment, added: true }
+    setAttachments([...current, attachment])
+    closeSavedDocuments(true)
+  }
+
   function closeUtilities() {
     setAttachmentsOpen(false)
     onRequestCloseUtilities?.()
   }
 
+  function openSavedDocuments() {
+    if (!canPickSavedDocument) return
+    if (Platform.OS === 'android') cancelSavedDocumentsFocus()
+    closeUtilities()
+    Keyboard.dismiss()
+    const ownsDraft = captureDraftOwner()
+    setSavedDocumentPickerOwner(() => ownsDraft)
+  }
+
   function openCommandEntry() {
+    if (isDraftEditingLocked()) return
     closeUtilities()
     markDraftChanged()
     setContent((value) => value.trim() ? `${value} /` : '/')
@@ -422,20 +605,61 @@ export function Composer({
   }
 
   async function submit() {
-    if (!canSend) return
-    const text = content
-    const files = attachments
-    const recovery = editor.captureSendRecovery()
-    const persistenceKeyAtSubmit = draftPersistenceKey
-    void flushDraft(text, files)
-    setSending(true)
-    editor.beginOptimisticSend()
-    setAttachments([])
+    if (!sendAvailable || sendingRef.current || pendingDeferredRestore() || getConversationComposerDraftResetStatus().pending) return
+    const isCurrentDraft = captureDraftOwner()
+    if (!isCurrentDraft()) return
+    // A native change event can reach the editor before React renders the new value.
+    const text = editor.currentText()
+    const files = readCurrentAttachments()
+    if (text.length > COMPOSER_MAX_LENGTH || (!text.trim() && files.length === 0)) return
+    // A streaming choice must keep the input until the user decides what to do with it.
+    const retainDraft = !!(streaming && onSendWhileStreaming) || files.some(item => item.savedDocumentId !== undefined)
+    const releaseDocumentSend = retainDraft ? claimDocumentSend(text, files) : undefined
+    if (releaseDocumentSend === null) return
+    setMissingDocument(undefined)
+    const recovery = retainDraft ? null : editor.captureSendRecovery()
+    const submission = beginDraftSubmission(text, files, retainDraft)
+    const restoreUnsentDraft = () => {
+      if (!recovery) {
+        if (!isCurrentDraft()) return false
+        // Retain the unchanged editor and save it again as an ordinary draft.
+        markDraftChanged()
+        return true
+      }
+      if (!isCurrentDraft()) {
+        // Discard the old recovery snapshot; the current owner already loads its own draft.
+        editor.completeSuccessfulSend()
+        return false
+      }
+      const restoredText = restoreRejectedComposerText(editor.currentText(), text)
+      editor.restoreRejectedSend(recovery, restoredText)
+      if (files.length) markDraftAttachmentsChanged()
+      setAttachments(current => restoreRejectedComposerAttachments(current, files))
+      return true
+    }
+    sendingRef.current = true
+    if (retainDraft) documentAdmissionRef.current = { files, isCurrent: isCurrentDraft, transcripts: [] }
+    setSendingDraft(true)
+    if (!retainDraft) {
+      editor.beginOptimisticSend()
+      setAttachments([])
+    }
     try {
-      if (streaming && onSendWhileStreaming) {
-        await onSendWhileStreaming(text, files)
-      } else {
-        await onSend(text, files)
+      // Save the identity before its user message can commit in the other store.
+      if (submission && (!await submission.saved || !isCurrentDraft())) throw new Error('composer_submission_not_saved')
+      const result = await sendMessage(text, files, submission?.id)
+      if (result === false) {
+        restoreUnsentDraft()
+        return
+      }
+      const retirement = result === 'queued' ? result : undefined
+      if (retainDraft && !isCurrentDraft()) {
+        void submission?.retire(retirement)
+        return
+      }
+      if (retainDraft) {
+        editor.beginOptimisticSend()
+        setAttachments(current => current.filter(item => !files.includes(item)))
       }
       editor.completeSuccessfulSend()
       const nextAppliedInitialDraftKey =
@@ -446,18 +670,20 @@ export function Composer({
       if (nextAppliedInitialDraftKey !== appliedInitialDraftKey) {
         setAppliedInitialDraftKey(nextAppliedInitialDraftKey)
       }
-      void clearDraft(persistenceKeyAtSubmit)
-    } catch {
-      const restoredText = restoreRejectedComposerText(
-        editor.currentText(),
-        text,
-      )
-      editor.restoreRejectedSend(recovery, restoredText)
-      setAttachments((current) =>
-        restoreRejectedComposerAttachments(current, files)
-      )
+      void submission?.retire(retirement)
+    } catch (error) {
+      if (restoreUnsentDraft()) showSendFailure(error, files)
     } finally {
-      setSending(false)
+      const pending = documentAdmissionRef.current
+      documentAdmissionRef.current = null
+      if (pending?.isCurrent() && pending.transcripts.length) {
+        markDraftChanged()
+        setContent(current => pending.transcripts.reduce(appendComposerVoiceTranscript, current))
+      }
+      submission?.release()
+      releaseDocumentSend?.()
+      sendingRef.current = false
+      setSendingDraft(false)
     }
   }
 
@@ -484,6 +710,8 @@ export function Composer({
   }
 
   async function confirmClearDraftText() {
+    if (isDraftEditingLocked()) return
+    const isCurrent = captureDraftOwner()
     const confirmed = await dialog.confirm({
       title: t('chat.composerClearTextTitle'),
       message: t('chat.composerClearTextMessage'),
@@ -491,6 +719,7 @@ export function Composer({
       confirmLabel: t('chat.composerClearText'),
       cancelLabel: t('common.cancel'),
     })
+    if (!isCurrent() || isDraftEditingLocked()) return
     if (confirmed) {
       editor.clearText()
     } else {
@@ -508,6 +737,7 @@ export function Composer({
   }
 
   function applyCommand(command: ComposerCommand) {
+    if (isDraftEditingLocked()) return
     if (command.run) {
       command.run()
       replaceActiveToken('')
@@ -517,11 +747,13 @@ export function Composer({
   }
 
   function applyReference(reference: CommandReference) {
+    if (isDraftEditingLocked()) return
     onReferenceSelected?.(reference)
     replaceActiveToken(`@${reference.label}`)
   }
 
   function insertWorkspacePath(path: string) {
+    if (isDraftEditingLocked()) return
     const next = content + (content && !content.endsWith('\n') ? '\n' : '') + path
     if (next.length > COMPOSER_MAX_LENGTH) {
       dialog.toast({ title: t('chat.workspaceDraftFull'), tone: 'amber' })
@@ -539,16 +771,24 @@ export function Composer({
       <View style={{ width: '100%', position: 'relative', backgroundColor: 'transparent' }}>
       {attachments.length ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 12, paddingTop: 10 }}>
-          {attachments.map((item) => (
-            <IslePressable
+          {attachments.map((item) => {
+            const removeDisabled = draftResetPending || (!draftReady && !isTemporaryDraftAttachment(item)) || !!documentAdmission?.files.includes(item)
+            const missing = item === missingDocument
+            const identity = item.savedDocumentId && attachments.some(other => other.savedDocumentId
+              && other.savedDocumentId !== item.savedDocumentId && other.name === item.name) ? item.savedDocumentId : undefined
+            return <IslePressable
               key={item.id}
+              disabled={removeDisabled}
               onPress={() => {
-                markDraftChanged()
-                setAttachments((files) => files.filter((file) => file.id !== item.id))
+                if (removeDisabled || getConversationComposerDraftResetStatus().pending || currentDocumentAdmission()?.files.includes(item)) return
+                removeDraftAttachment(item)
               }}
               accessibilityRole="button"
-              accessibilityLabel={t('chat.removeAttachment', { name: item.name })}
-              accessibilityHint={t('chat.removeAttachmentAccessibilityHint', { name: item.name })}
+              accessibilityLabel={t(missing ? 'chat.savedDocuments.removeMissingAttachment' : 'chat.removeAttachment', {
+                name: identity ? `${item.name} · ${identity}` : item.name,
+              })}
+              accessibilityHint={removeDisabled ? draftRestoreHint ?? t('chat.sendingAccessibilityHint') : t('chat.removeAttachmentAccessibilityHint', { name: item.name })}
+              accessibilityState={{ disabled: removeDisabled }}
               style={{ minHeight: ISLE_MIN_TOUCH_TARGET, justifyContent: 'center' }}
             >
               <View
@@ -575,19 +815,31 @@ export function Composer({
                 {attachmentGrammar === 'organic' ? <View accessible={false} pointerEvents="none" style={{ position: 'absolute', width: 30, height: 18, borderRadius: 15, right: -5, top: -5, backgroundColor: colors.ui.icon.accentBackground, opacity: 0.26 }} /> : null}
                 {attachmentGrammar === 'material' ? <View accessible={false} pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.ui.icon.accentBackground, opacity: 0.1 }} /> : null}
                 <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 11, fontWeight: '700', maxWidth: attachmentLabelMaxWidth }}>
-                  {item.name}
+                  {missing ? t('chat.savedDocuments.missingAttachment', { name: item.name }) : item.name}
                 </Text>
+                {identity ? <Text numberOfLines={1} ellipsizeMode="middle" style={{ color: colors.textSecondary, fontSize: 11, maxWidth: attachmentLabelMaxWidth }}>
+                  {identity}
+                </Text> : null}
               </View>
             </IslePressable>
-          ))}
+          })}
         </View>
       ) : null}
+      {hasTemporaryDraftAttachments(attachments) ? <Text testID="composer-temporary-attachments" style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, paddingHorizontal: 12, paddingTop: 6 }}>
+        {t('chat.composerTemporaryAttachments')}
+      </Text> : null}
       {(attachmentsOpen || utilitiesOpen) ? (
         <View
           style={{ gap: 10, paddingHorizontal: toolsLayout.panelHorizontalPadding, paddingTop: 10 }}
         >
           <UtilityGroupTitle label={t('chat.inputTools')} />
           <View style={{ flexDirection: 'row', gap: toolsLayout.chipGap, flexWrap: 'wrap' }}>
+            <AttachmentChip label={t('chat.savedDocuments.title')} accessibilityHint={draftRestoreHint ?? t('chat.savedDocuments.hint')}
+              disabled={!canPickSavedDocument}
+              minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth}
+              onPress={openSavedDocuments}>
+              <AppIcon name="prompt" color={colors.textSecondary} size={15} strokeWidth={appIconStroke.fine} />
+            </AttachmentChip>
             <AttachmentChip label={t('chat.attachImage')} accessibilityHint={multimodalAccessibilityHint('image', 'chat.attachImageAccessibilityHint')} disabled={!isMultimodalEntryAvailable('image')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={() => addAttachment('image', pickImage)}>
               <AppIcon name="image" color={isMultimodalEntryAvailable('image') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
@@ -608,10 +860,10 @@ export function Composer({
             >
               <AppIcon name="microphone" color={recording ? colors.ui.tone.danger.foreground : isMultimodalEntryAvailable('voice') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
-            <AttachmentChip label={t('chat.openCommandPanel')} accessibilityHint={t('chat.openCommandPanelAccessibilityHint')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={openCommandEntry}>
+            <AttachmentChip label={t('chat.openCommandPanel')} accessibilityHint={t('chat.openCommandPanelAccessibilityHint')} disabled={!!documentAdmission} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={openCommandEntry}>
               <AppIcon name="slash-command" color={colors.textSecondary} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
-            <AttachmentChip label={t('chat.codeWorkspace')} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth}
+            <AttachmentChip label={t('chat.codeWorkspace')} disabled={!!documentAdmission} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth}
               onPress={() => { closeUtilities(); Keyboard.dismiss(); setWorkspaceOpen(true) }}>
               <AppIcon name="code" color={colors.textSecondary} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
@@ -624,6 +876,30 @@ export function Composer({
         </View>
       ) : null}
       {workspaceOpen ? <CodeWorkspaceSheet onClose={() => { setWorkspaceOpen(false); editor.refocus() }} onInsertPath={insertWorkspacePath} /> : null}
+      {canPickSavedDocument && ownsSavedDocumentPicker?.() ? <SavedDocumentPicker onClose={() => closeSavedDocuments()}
+        selectedIds={attachments.flatMap(item => item.savedDocumentId ? [item.savedDocumentId] : [])}
+        onSelect={selectSavedDocument} /> : null}
+      {!draftResetPending && (webDraftConflict || draftRestoreFailed || ((webDraftSaveFailed || documentSaveFailed) && !sending)) ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 6 }}>
+        <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: colors.ui.tone.danger.foreground, fontSize: 12, lineHeight: 18, flexShrink: 1 }}>
+          {webDraftConflict
+            ? t(content.trim() ? 'chat.draftSaveConflict' : attachments.length ? 'chat.draftAttachmentSaveConflict' : 'chat.draftSaveConflict')
+            : t(draftRestoreFailed ? 'chat.draftRestoreFailed' : 'chat.draftSaveFailed')}
+        </Text>
+        {webDraftConflict
+          ? content.trim() ? <IsleButton compact label={t('chat.composerCopyAll')} onPress={() => void copyEntireDraft()} /> : null
+          : <IsleButton compact label={t(draftRestoreFailed ? 'common.retry' : 'chat.retryDraftSave')}
+              onPress={draftRestoreFailed ? retryDraftRestore : event => {
+                const trigger = focusedWebPressTarget(event)
+                retryDraftSave(trigger && (() => {
+                  if (trigger.isConnected && trigger.ownerDocument.activeElement === trigger) editor.inputRef.current?.focus()
+                }))
+              }} />}
+      </View> : null}
+      {hasSendableDraft && (deferredDraftWaiting || (restoreInitialDraftIfEmpty && initialDraftKey !== consumedDraftKey && (initialDraft?.trim() || initialAttachments?.length)))
+        ? <Text testID="composer-waiting-draft" accessibilityLiveRegion="polite"
+          style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 18, marginHorizontal: 12, marginTop: 8 }}>
+          {t('chat.composerWaitingDraft')}
+        </Text> : null}
       {pendingNotice ? (
         <IslePressable
           haptic
@@ -646,8 +922,9 @@ export function Composer({
             borderColor: colors.ui.tone.warning.border,
           }}
         >
-          <Text accessible={false} importantForAccessibility="no" numberOfLines={1} style={{ color: colors.ui.tone.warning.foreground, fontSize: 11, fontWeight: '800' }}>
+            <Text accessible={false} importantForAccessibility="no" style={{ color: colors.ui.tone.warning.foreground, fontSize: 12, lineHeight: 18, paddingVertical: 8, fontWeight: '700' }}>
             {pendingNotice}
+              {'\n'}{t('chat.streamingPendingHint')}
           </Text>
         </IslePressable>
       ) : null}
@@ -713,21 +990,21 @@ export function Composer({
         }}>
           <MessageInput
             value={content}
-            onChangeText={editor.changeText}
+            onChangeText={value => { if (!isDraftEditingLocked()) editor.changeText(value) }}
             surfaceHeight={composerGeometry.messageInputHeight}
             bodyHeight={composerGeometry.bodyViewportHeight}
             paddingVertical={COMPOSER_INPUT_VERTICAL_PADDING}
             toolbarBottomPadding={composerGeometry.toolbarBottomPadding}
-            sizeMode={editor.sizeMode}
+            sizeMode={compactEditing ? 'compact' : editor.sizeMode}
             motion={motion}
             focused={focused}
             colors={colors}
             placeholder={streaming ? t('chat.keepTyping') : placeholder ?? ''}
             accessibilityLabel={t('chat.inputAccessibility')}
-            accessibilityHint={streaming ? t('chat.keepTypingInputAccessibilityHint') : t('chat.inputAccessibilityHint')}
-            accessibilityState={{ disabled }}
+            accessibilityHint={draftResetHint ?? (restoringDeferredDraft ? t('chat.draftRestoring') : documentAdmission ? t('chat.sendingAccessibilityHint') : streaming ? t('chat.keepTypingInputAccessibilityHint') : t('chat.inputAccessibilityHint'))}
+            accessibilityState={{ disabled: disabled || draftResetPending || restoringDeferredDraft }}
             accessibilityValue={draftAccessibilityValue}
-            editable={!disabled}
+            editable={!disabled && !draftResetPending && !draftEditingLocked}
             multiline={multilineInput}
             scrollEnabled={composerGeometry.bodyScrollEnabled}
             submitBehavior={multilineInput ? 'newline' : 'submit'}
@@ -738,9 +1015,7 @@ export function Composer({
               if (multilineInput) return
               void submit()
             }}
-            onContentSizeChange={(event) =>
-              editor.measureContentHeight(event.nativeEvent.contentSize.height)
-            }
+            onContentHeightChange={editor.measureContentHeight}
             onFocus={() => {
               setFocused(true)
               onFocus?.()
@@ -781,11 +1056,12 @@ export function Composer({
                 clearText: t('chat.composerClearText'),
                 clearTextHint: t('chat.composerClearTextHint'),
               },
+              editLocked: draftEditingLocked,
               canUndo: editor.canUndo,
               canRedo: editor.canRedo,
-              onUndo: editor.undo,
-              onRedo: editor.redo,
-              onMarkdown: editor.applyMarkdown,
+              onUndo: () => { if (!isDraftEditingLocked()) editor.undo() },
+              onRedo: () => { if (!isDraftEditingLocked()) editor.redo() },
+              onMarkdown: action => { if (!isDraftEditingLocked()) editor.applyMarkdown(action) },
               onCopyAll: () => void copyEntireDraft(),
               onClearText: () => void confirmClearDraftText(),
               onExpand: editor.expandLarge,
@@ -802,11 +1078,13 @@ export function Composer({
           flexShrink: 0,
           width: stackControlRow ? '100%' : undefined,
           gap: activityState === 'idle' ? 8 : 6,
+          ...(!composerGeometry.controlsStacked && middleAccessory ? { width: '40%', maxWidth: 280 } as const : {}),
           ...(wrapWebControls && { flexGrow: 1, flexBasis: 0, minWidth: 0 }),
         }}>
           {stackControlRow && leadingAccessory ? <View key="leading-accessory" style={{ flexShrink: 0, minWidth: 0, alignSelf: 'center' }}>{leadingAccessory}</View> : null}
           {showInlineUtilities ? (
             <IslePressable
+              ref={inlineUtilitiesTriggerRef}
               haptic
               onPress={() => setAttachmentsOpen((value) => !value)}
               accessibilityRole="button"
@@ -831,10 +1109,12 @@ export function Composer({
           {showCommandAction ? (
             <IslePressable
               haptic
+              disabled={!!documentAdmission}
               onPress={openCommandEntry}
               accessibilityRole="button"
               accessibilityLabel={t('chat.openCommandPanel')}
               accessibilityHint={t('chat.openCommandPanelAccessibilityHint')}
+              accessibilityState={{ disabled: !!documentAdmission }}
               hitSlop={COMPOSER_CONTROL_HIT_SLOP}
               style={{
                 width: utilityControlWidth,
@@ -880,15 +1160,15 @@ export function Composer({
             visible={showSendAction}
             disabled={disabled}
             canSend={canSend}
-            sending={sending}
+            sending={sendBusy}
             streaming={streaming}
-            hasSendableDraft={hasSendableDraft}
+            hasSendableDraft={hasRestoredSendableDraft}
             activityState={activityState}
             motion={motion}
             onSend={() => void submit()}
             onStop={onStop}
             colors={colors}
-            accessibilityLabel={streaming && !hasSendableDraft ? t('chat.stopGenerating') : t('chat.sendMessage')}
+            accessibilityLabel={showStopAction ? t('chat.stopGenerating') : t('chat.sendMessage')}
             accessibilityHint={sendButtonAccessibilityHint}
           />
         </View>
@@ -905,14 +1185,15 @@ export function Composer({
       ) : null}
       {draftStatusVisible ? (
         <View
+          testID="composer-draft-status"
           accessibilityLiveRegion={draftWarningLabel ? 'polite' : undefined}
-          style={{ minHeight: 18, paddingHorizontal: 12, paddingBottom: 8, marginTop: -2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+          style={{ minHeight: 18, paddingHorizontal: 12, paddingBottom: 8, marginTop: 2, gap: 3 }}
         >
-          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.textTertiary, fontSize: 10.5, lineHeight: 14, fontWeight: '800' }}>
+          <Text style={{ color: colors.textTertiary, fontSize: 11, lineHeight: 16, fontWeight: '600' }}>
             {draftStatusLabel}
           </Text>
           {draftWarningLabel ? (
-            <Text numberOfLines={1} style={{ color: colors.ui.tone.warning.foreground, fontSize: 10.5, lineHeight: 14, fontWeight: '800' }}>
+            <Text testID="composer-draft-warning" style={{ color: colors.ui.tone.warning.foreground, fontSize: 12, lineHeight: 18, fontWeight: '500' }}>
               {draftWarningLabel}
             </Text>
           ) : null}
@@ -945,6 +1226,8 @@ function ComposerVoiceStatus({
   const isSuccess = state.phase === 'success'
   const isRecording = state.phase === 'recording'
   const needsSettings = isError && state.kind === 'permission' && !state.canAskAgain
+  const settingsOpening = needsSettings && state.settingsStatus === 'opening'
+  const settingsOpenFailed = needsSettings && state.settingsStatus === 'failed'
   const canRetry = isError && !needsSettings && state.kind !== 'unavailable' && state.kind !== 'web-insecure' && state.kind !== 'web-unsupported'
   const canCancel = state.phase === 'permission-request' || state.phase === 'recording' || state.phase === 'stopping' || state.phase === 'transcribing'
 
@@ -970,7 +1253,8 @@ function ComposerVoiceStatus({
     message = t('chat.voiceAddedToDraftMessage')
   } else if (state.kind === 'permission') {
     title = t('chat.microphonePermissionMissing')
-    message = state.canAskAgain ? t('chat.microphonePermissionRetryMessage') : t('chat.microphonePermissionSettingsMessage')
+    message = settingsOpenFailed ? t('chat.microphonePermissionSettingsOpenFailed')
+      : state.canAskAgain ? t('chat.microphonePermissionRetryMessage') : t('chat.microphonePermissionSettingsMessage')
   } else if (state.kind === 'web-insecure') {
     title = t('chat.voiceUnavailable')
     message = t('chat.voiceWebInsecureMessage')
@@ -1038,7 +1322,7 @@ function ComposerVoiceStatus({
               </Text>
             ) : null}
           </View>
-          <Text numberOfLines={2} style={{ color: colors.textTertiary, fontSize: 10.5, lineHeight: 14, fontWeight: '600' }}>
+          <Text numberOfLines={settingsOpenFailed ? undefined : 2} style={{ color: colors.textTertiary, fontSize: 10.5, lineHeight: 14, fontWeight: '600' }}>
             {message}
           </Text>
         </View>
@@ -1053,7 +1337,8 @@ function ComposerVoiceStatus({
             <ComposerVoiceAction label={t('chat.retryVoiceInput')} hint={t('chat.retryVoiceInputAccessibilityHint')} icon="retry" emphasized onPress={onRetry} />
           ) : null}
           {needsSettings ? (
-            <ComposerVoiceAction label={t('chat.openMicrophoneSettings')} hint={t('chat.openMicrophoneSettingsAccessibilityHint')} icon="settings" emphasized onPress={onOpenSettings} />
+            <ComposerVoiceAction label={t('chat.openMicrophoneSettings')} hint={t('chat.openMicrophoneSettingsAccessibilityHint')}
+              icon="settings" emphasized busy={settingsOpening} onPress={onOpenSettings} />
           ) : null}
           {canCancel || isError ? (
             <ComposerVoiceAction
@@ -1074,12 +1359,14 @@ function ComposerVoiceAction({
   hint,
   icon,
   emphasized = false,
+  busy = false,
   onPress,
 }: {
   label: string
   hint: string
   icon: AppIconName
   emphasized?: boolean
+  busy?: boolean
   onPress: () => void
 }) {
   const { colors } = useAppTheme()
@@ -1090,6 +1377,8 @@ function ComposerVoiceAction({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityHint={hint}
+      accessibilityState={busy ? { busy, disabled: true } : undefined}
+      disabled={busy}
       hitSlop={COMPOSER_CONTROL_HIT_SLOP}
       style={{
         minWidth: 44,

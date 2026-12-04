@@ -66,7 +66,7 @@ export interface PortableKnowledgeSnapshotDependencies {
 
 export interface PortableKnowledgeSnapshotService {
   exportSnapshot(options?: KnowledgeRepositoryOperationOptions): Promise<PortableKnowledgeSnapshot>
-  prepareImportSnapshot(snapshot: Partial<PortableKnowledgeSnapshot>): KnowledgeRepositorySnapshot
+  prepareImportSnapshot(snapshot: Partial<PortableKnowledgeSnapshot>, mergeBase?: KnowledgeRepositorySnapshot): KnowledgeRepositorySnapshot
   importSnapshot(
     snapshot: Partial<PortableKnowledgeSnapshot>,
     options?: KnowledgeRepositoryOperationOptions,
@@ -93,14 +93,9 @@ export function createPortableKnowledgeSnapshotService(
       }
     },
 
-    prepareImportSnapshot(snapshot) {
-      return dependencies.repository.prepareReplacementSnapshot(
-        prepareImportedKnowledgeSnapshot(
-          snapshot,
-          dependencies.clock.now(),
-          dependencies.fallbackChunkTitle,
-        ),
-      )
+    prepareImportSnapshot(snapshot, mergeBase) {
+      const imported = prepareImportedKnowledgeSnapshot(snapshot, dependencies.clock.now(), dependencies.fallbackChunkTitle)
+      return dependencies.repository.prepareReplacementSnapshot(imported, mergeBase)
     },
 
     async importSnapshot(snapshot, options = {}) {

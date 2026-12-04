@@ -17,36 +17,36 @@ const providers: AIProvider[] = [
   { id: 'a', type: 'openai', name: 'A', enabled: true, apiKey: '', models: ['shared'] },
 ]
 const conversation = { id: 'owned-hook-chat', providerId: 'b', model: 'shared', providerModelMode: 'manual',
-  routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'owned-hook-plan', name: 'Owned hook plan',
-    mode: 'fallback', primary: { providerId: 'b', model: 'shared' }, crossProvider: 'ask',
-    backup: { providerId: 'a', model: 'shared' } },
+  routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'owned-hook-group', name: 'Owned hook group',
+    mode: 'group', primary: { providerId: 'b', model: 'shared' }, crossProvider: 'ask',
+    group: { model: 'shared', strategy: 'priority', members: providers.map(provider => ({ providerId: provider.id, model: 'shared' })) } },
 } as Conversation
 const options = { active: true, conversationId: conversation.id, runtimeConversation: conversation,
   providers, provider: providers[0], hydrateProviderKey: async () => null, modelAccessSettings: {}, t: ((key: string) => key) as TFunction }
 
 beforeEach(() => { resolveHealth.mockReset() })
 
-it('refreshes health when the conversation routing plan changes without changing the selected provider or model', async () => {
+it('refreshes health when the conversation group changes without changing the selected provider or model', async () => {
   resolveHealth.mockResolvedValueOnce(good).mockResolvedValueOnce(bad)
   const { result, rerender } = await renderHook((props: Parameters<typeof useChatWorkspaceProviderHealthState>[0]) => useChatWorkspaceProviderHealthState(props), { initialProps: options })
   await waitFor(() => expect(result.current.providerHealth).toEqual(good))
   await rerender({ ...options, runtimeConversation: { ...conversation,
-    routingPlan: { ...conversation.routingPlan!, mode: 'fixed', backup: undefined } } })
+    routingPlan: { ...conversation.routingPlan!, group: { ...conversation.routingPlan!.group!, members: [conversation.routingPlan!.primary] } } } })
   await waitFor(() => expect(result.current.providerHealth).toEqual(bad))
   expect(resolveHealth).toHaveBeenCalledTimes(2)
 })
 
-it('ignores a delayed result from a replaced routing plan', async () => {
+it('ignores a delayed result from a replaced group', async () => {
   let completeOld!: (value: ConversationHealth) => void
   resolveHealth.mockImplementationOnce(() => new Promise(resolve => { completeOld = resolve })).mockResolvedValueOnce(bad)
   const { result, rerender } = await renderHook((props: Parameters<typeof useChatWorkspaceProviderHealthState>[0]) => useChatWorkspaceProviderHealthState(props), { initialProps: options })
-  await rerender({ ...options, runtimeConversation: { ...conversation, routingPlan: { ...conversation.routingPlan!, mode: 'fixed', backup: undefined } } })
+  await rerender({ ...options, runtimeConversation: { ...conversation, routingPlan: { ...conversation.routingPlan!, mode: 'fixed', group: undefined } } })
   await waitFor(() => expect(result.current.providerHealth).toEqual(bad))
   await act(async () => { completeOld(good) })
   expect(result.current.providerHealth).toEqual(bad)
 })
 
-it('rechecks when another provider is disabled', async () => {
+it('rechecks when another saved group member is disabled', async () => {
   resolveHealth.mockResolvedValueOnce(good).mockResolvedValueOnce(bad)
   const { result, rerender } = await renderHook((props: Parameters<typeof useChatWorkspaceProviderHealthState>[0]) => useChatWorkspaceProviderHealthState(props), { initialProps: options })
   await waitFor(() => expect(result.current.providerHealth).toEqual(good))

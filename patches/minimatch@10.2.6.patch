@@ -28,6 +28,97 @@ index 5a69834..43724f6 100644
          for (let i = 0; i < globParts.length - 1; i++) {
              for (let j = i + 1; j < globParts.length; j++) {
                  const matched = this.partsMatch(globParts[i], globParts[j], !this.preserveMultipleSlashes);
+diff --git a/dist/commonjs/escape.js b/dist/commonjs/escape.js
+--- a/dist/commonjs/escape.js
++++ b/dist/commonjs/escape.js
+@@ -12,18 +12,35 @@
+  *
+  * If the {@link MinimatchOptions.magicalBraces} option is used,
+  * then braces (`{` and `}`) will be escaped.
++ *
++ * A leading `#` or `!` is escaped as well, so that the result is never a
++ * comment or a negated pattern. In `windowsPathsNoEscape` mode, a leading
++ * `!` is written as `@(!)`, because `[!` starts a negated class.
+  */
+ const escape = (s, { windowsPathsNoEscape = false, magicalBraces = false, } = {}) => {
+     // don't need to escape +@! because we escape the parens
+     // that make those magic, and escaping ! as [!] isn't valid,
+     // because [!]] is a valid glob class meaning not ']'.
+-    if (magicalBraces) {
+-        return windowsPathsNoEscape ?
++    // However, at the start of the pattern, '!' negates the pattern and
++    // '#' makes it a comment, so the first character is handled below.
++    const e = magicalBraces ?
++        windowsPathsNoEscape ?
+             s.replace(/[?*()[\]{}]/g, '[$&]')
+-            : s.replace(/[?*()[\]\\{}]/g, '\\$&');
+-    }
+-    return windowsPathsNoEscape ?
+-        s.replace(/[?*()[\]]/g, '[$&]')
+-        : s.replace(/[?*()[\]\\]/g, '\\$&');
++            : s.replace(/[?*()[\]\\{}]/g, '\\$&')
++        : windowsPathsNoEscape ?
++            s.replace(/[?*()[\]]/g, '[$&]')
++            : s.replace(/[?*()[\]\\]/g, '\\$&');
++    const c = e.charAt(0);
++    if (c === '#') {
++        return (windowsPathsNoEscape ? '[#]' : '\\#') + e.slice(1);
++    }
++    if (c === '!') {
++        // '[!]' can not be used, because '[!' starts a negated class, and
++        // '\' is a path separator in windowsPathsNoEscape mode. '@(!)'
++        // matches only '!'. If extglobs are disabled with `noext`, it
++        // matches nothing, rather than everything.
++        return (windowsPathsNoEscape ? '@(!)' : '\\!') + e.slice(1);
++    }
++    return e;
+ };
+ exports.escape = escape;
+diff --git a/dist/esm/escape.js b/dist/esm/escape.js
+--- a/dist/esm/escape.js
++++ b/dist/esm/escape.js
+@@ -9,17 +9,34 @@
+  *
+  * If the {@link MinimatchOptions.magicalBraces} option is used,
+  * then braces (`{` and `}`) will be escaped.
++ *
++ * A leading `#` or `!` is escaped as well, so that the result is never a
++ * comment or a negated pattern. In `windowsPathsNoEscape` mode, a leading
++ * `!` is written as `@(!)`, because `[!` starts a negated class.
+  */
+ export const escape = (s, { windowsPathsNoEscape = false, magicalBraces = false, } = {}) => {
+     // don't need to escape +@! because we escape the parens
+     // that make those magic, and escaping ! as [!] isn't valid,
+     // because [!]] is a valid glob class meaning not ']'.
+-    if (magicalBraces) {
+-        return windowsPathsNoEscape ?
++    // However, at the start of the pattern, '!' negates the pattern and
++    // '#' makes it a comment, so the first character is handled below.
++    const e = magicalBraces ?
++        windowsPathsNoEscape ?
+             s.replace(/[?*()[\]{}]/g, '[$&]')
+-            : s.replace(/[?*()[\]\\{}]/g, '\\$&');
+-    }
+-    return windowsPathsNoEscape ?
+-        s.replace(/[?*()[\]]/g, '[$&]')
+-        : s.replace(/[?*()[\]\\]/g, '\\$&');
++            : s.replace(/[?*()[\]\\{}]/g, '\\$&')
++        : windowsPathsNoEscape ?
++            s.replace(/[?*()[\]]/g, '[$&]')
++            : s.replace(/[?*()[\]\\]/g, '\\$&');
++    const c = e.charAt(0);
++    if (c === '#') {
++        return (windowsPathsNoEscape ? '[#]' : '\\#') + e.slice(1);
++    }
++    if (c === '!') {
++        // '[!]' can not be used, because '[!' starts a negated class, and
++        // '\' is a path separator in windowsPathsNoEscape mode. '@(!)'
++        // matches only '!'. If extglobs are disabled with `noext`, it
++        // matches nothing, rather than everything.
++        return (windowsPathsNoEscape ? '@(!)' : '\\!') + e.slice(1);
++    }
++    return e;
+ };
 diff --git a/dist/esm/index.js b/dist/esm/index.js
 index a5e6fa8..fa5a493 100644
 --- a/dist/esm/index.js

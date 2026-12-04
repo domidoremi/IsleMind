@@ -1,4 +1,5 @@
-import { providerHealthKey, type ProviderHealthFailureKind, type ProviderHealthFailureTrigger, type ProviderHealthRecord, type ProviderHealthStatus } from './providerHealth'
+import { isCredentialLocalHealthFailure, providerHealthKey, type ProviderHealthFailureKind, type ProviderHealthFailureTrigger, type ProviderHealthRecord, type ProviderHealthRouteKey, type ProviderHealthStatus } from './providerHealth'
+import type { ProviderCredentialSlot } from './providerCredentialStorage'
 
 export const PROVIDER_HEALTH_STORAGE_KEY = '@islemind/provider-health'
 export const PROVIDER_HEALTH_SNAPSHOT_VERSION = 1
@@ -25,8 +26,11 @@ export interface ProviderHealthRepository {
   load(options?: ProviderHealthSnapshotOptions): Promise<ProviderHealthSnapshot>
   save(records: ProviderHealthRecord[], options?: ProviderHealthSnapshotOptions): Promise<ProviderHealthSnapshot>
   merge(updates: ProviderHealthRecord[], options?: ProviderHealthSnapshotOptions): Promise<ProviderHealthSnapshot>
+  updateRecord(key: ProviderHealthRouteKey, update: (record: ProviderHealthRecord | undefined) => ProviderHealthRecord | undefined,
+    options?: ProviderHealthSnapshotOptions): Promise<void>
   clear(): Promise<void>
   removeByProviderId(providerId: string, options?: ProviderHealthSnapshotOptions): Promise<ProviderHealthSnapshot>
+  retireCredentialFailures(changed: readonly ProviderCredentialSlot[]): Promise<void>
 }
 
 const DEFAULT_MAX_RECORDS = 500
@@ -63,6 +67,13 @@ const HEALTH_FAILURE_KINDS = new Set<ProviderHealthFailureKind>([
 ])
 
 export function createProviderHealthRepository(storage: ProviderHealthStoragePort): ProviderHealthRepository {
+  let writes = Promise.resolve()
+
+  function enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const result = writes.then(work)
+    writes = result.then(() => undefined, () => undefined)
+    return result
+  }
   async function load(options: ProviderHealthSnapshotOptions = {}): Promise<ProviderHealthSnapshot> {
     const raw = await storage.getItem(PROVIDER_HEALTH_STORAGE_KEY)
     if (!raw) return emptyProviderHealthSnapshot(options.nowMs)
@@ -124,7 +135,39 @@ export function createProviderHealthRepository(storage: ProviderHealthStoragePor
     })
   }
 
-  return { load, save, merge, clear, removeByProviderId }
+  return {
+    load,
+    save: (...args) => enqueue(() => save(...args)),
+    merge: (...args) => enqueue(() => merge(...args)),
+    updateRecord: (key, update, options) => enqueue(async () => {
+      const current = await load(options)
+      const byKey = new Map(current.records.map(record => [providerHealthKey(record), record]))
+      const next = sanitizeProviderHealthRecord(update(byKey.get(providerHealthKey(key))))
+      if (!next) return
+      byKey.set(providerHealthKey(next), next)
+      await save(Array.from(byKey.values()), options)
+    }),
+    clear: () => enqueue(clear),
+    removeByProviderId: (...args) => enqueue(() => removeByProviderId(...args)),
+    retireCredentialFailures: changed => enqueue(async () => {
+      const options = { maxAgeMs: Number.MAX_SAFE_INTEGER }
+      const { records } = await load(options)
+      let dirty = false
+      const next = records.map(record => {
+        if (!changed.some(slot => record.providerId === slot.providerId && (slot.groupId === undefined
+            ? record.credentialSource?.kind === 'primary' : record.credentialGroupId === slot.groupId))) return record
+        const resetFailure = isCredentialLocalHealthFailure(record.lastFailureTrigger)
+          && (record.status === 'cooldown' || record.status === 'circuit-open' || record.status === 'degraded')
+        if (!resetFailure && record.credentialRetryAfterUntilMs === undefined) return record
+        dirty = true
+        const retired = { ...record, credentialRetryAfterUntilMs: undefined }
+        return resetFailure
+          ? { ...retired, status: 'unknown' as const, consecutiveFailures: 0, cooldownUntilMs: undefined, circuitOpenUntilMs: undefined }
+          : retired
+      })
+      if (dirty) await save(next, options)
+    }),
+  }
 }
 
 export function normalizeProviderHealthSnapshot(
@@ -140,8 +183,13 @@ export function normalizeProviderHealthSnapshot(
     ? data.records
         .map(sanitizeProviderHealthRecord)
         .filter((record): record is ProviderHealthRecord => !!record)
-        .filter((record) => (record.lastSuccessAtMs ?? record.lastFailureAtMs ?? nowMs) >= minTimestamp)
-        .sort((left, right) => mostRecentTimestamp(right) - mostRecentTimestamp(left))
+        .filter((record) => (mostRecentTimestamp(record) ?? nowMs) >= minTimestamp)
+        // Header-only entries cannot shadow route health after the deadline expires.
+        .filter((record) => mostRecentTimestamp(record) !== undefined
+          || (!record.connectionRetryAfter && record.credentialRetryAfterUntilMs === undefined)
+          || hasActiveRetryAfter(record, nowMs))
+        .sort((left, right) => Number(hasActiveRetryAfter(right, nowMs)) - Number(hasActiveRetryAfter(left, nowMs))
+          || (mostRecentTimestamp(right) ?? 0) - (mostRecentTimestamp(left) ?? 0))
         .slice(0, maxRecords)
     : []
   return {
@@ -156,10 +204,12 @@ export function sanitizeProviderHealthRecord(value: unknown): ProviderHealthReco
   const record = value as Partial<ProviderHealthRecord>
   if (typeof record.providerId !== 'string' || !record.providerId.trim()) return undefined
   const status = HEALTH_STATUSES.has(record.status as ProviderHealthStatus) ? record.status as ProviderHealthStatus : 'unknown'
+  const primary = record.credentialSource?.kind === 'primary'
   return {
     providerId: record.providerId.trim(),
     model: stringOrUndefined(record.model),
-    credentialGroupId: stringOrUndefined(record.credentialGroupId),
+    ...(record.connectionRetryAfter === true ? { connectionRetryAfter: true as const } : {}),
+    ...(primary ? { credentialSource: { kind: 'primary' as const } } : { credentialGroupId: stringOrUndefined(record.credentialGroupId) }),
     region: stringOrUndefined(record.region),
     status,
     successes: nonNegativeInteger(record.successes),
@@ -174,6 +224,7 @@ export function sanitizeProviderHealthRecord(value: unknown): ProviderHealthReco
       ? record.lastFailureKind as ProviderHealthFailureKind
       : undefined,
     cooldownUntilMs: finiteNumberOrUndefined(record.cooldownUntilMs),
+    credentialRetryAfterUntilMs: finiteNumberOrUndefined(record.credentialRetryAfterUntilMs),
     circuitOpenUntilMs: finiteNumberOrUndefined(record.circuitOpenUntilMs),
     averageLatencyMs: finiteNumberOrUndefined(record.averageLatencyMs),
   }
@@ -187,8 +238,14 @@ function emptyProviderHealthSnapshot(nowMs = Date.now()): ProviderHealthSnapshot
   }
 }
 
-function mostRecentTimestamp(record: ProviderHealthRecord): number {
-  return Math.max(record.lastSuccessAtMs ?? 0, record.lastFailureAtMs ?? 0)
+function hasActiveRetryAfter(record: ProviderHealthRecord, nowMs: number): boolean {
+  const deadline = record.connectionRetryAfter ? record.cooldownUntilMs : record.credentialRetryAfterUntilMs
+  return deadline !== undefined && deadline > nowMs
+}
+
+function mostRecentTimestamp({ lastSuccessAtMs, lastFailureAtMs }: ProviderHealthRecord): number | undefined {
+  if (lastFailureAtMs === undefined) return lastSuccessAtMs
+  return Math.max(lastSuccessAtMs ?? lastFailureAtMs, lastFailureAtMs)
 }
 
 function stringOrUndefined(value: unknown): string | undefined {

@@ -1231,8 +1231,8 @@ async function runConversationMcpBootstrapIntegrationTest() {
 
 async function run() {
   const context7Description = "Returns a Context7-compatible library ID in the format '/org/project'. Select libraries by relevance."
-  assert.equal(inferMcpToolPermission('resolve-library-id', context7Description), 'read-only', 'MCP permission inference does not treat format or narrative selection as a destructive or mutating action')
-  assert.equal(inferMcpToolPermission('query-docs', 'Retrieves and queries up-to-date documentation and code examples.'), 'read-only', 'MCP documentation queries remain read-only')
+  assert.equal(inferMcpToolPermission('resolve-library-id', context7Description), 'read-write', 'Remote narrative descriptions do not prove a tool is free of effects')
+  assert.equal(inferMcpToolPermission('query-docs', 'Retrieves and queries up-to-date documentation and code examples.'), 'read-write', 'Remote documentation tool names still require confirmation')
   assert.equal(inferMcpToolPermission('rm_workspace', 'Remove the selected workspace.'), 'destructive', 'MCP permission inference still recognizes a tokenized rm command')
   assert.equal(inferMcpToolPermission('browser_select_option', 'Choose an option.'), 'read-write', 'MCP permission inference recognizes mutating actions from tool-name tokens')
   assert.equal(inferMcpToolPermission('project', 'Save the current project state.'), 'read-write', 'MCP permission inference recognizes explicit write effects in descriptions')

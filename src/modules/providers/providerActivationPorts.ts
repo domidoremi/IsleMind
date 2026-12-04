@@ -11,6 +11,8 @@ export interface ProviderActivationStageEvent {
 export interface ProviderActivationOperationOptions {
   signal?: AbortSignal
   expectedProvider?: Readonly<AIProvider> | null
+  checkCurrent?: () => void
+  onAvailabilityScopeChanged?: () => void
 }
 
 export interface ProviderActivationPorts {
@@ -18,7 +20,7 @@ export interface ProviderActivationPorts {
   updateProvider(
     id: string,
     updates: Partial<AIProvider>,
-    options?: ProviderActivationOperationOptions,
+    options?: ProviderActivationOperationOptions & { preserveCredentialHealth?: boolean },
   ): Promise<void>
   hydrateProviderKey(
     id: string,
@@ -32,4 +34,6 @@ export interface ProviderActivationPorts {
   ): Promise<void>
   delay?(ms: number, options?: ProviderActivationOperationOptions): Promise<void> | void
   onStage?(event: ProviderActivationStageEvent): void
+  /** Lets a later caller recheck the configuration that produced a ready result. */
+  onReadyConfiguration?(assertCurrent: () => void): void
 }

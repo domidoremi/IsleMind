@@ -87,6 +87,7 @@ export type ChatErrorCode =
   | 'network_error'
   | 'timeout'
   | 'rate_limited'
+  | 'context_capacity'
   | 'max_tokens_exceeded'
   | 'provider_conformance_blocked'
   | 'unknown'
@@ -151,6 +152,8 @@ export interface ProviderCredentialGroup {
   availableModels?: string[]
   /** A successful model list, including an empty list, has been received. */
   modelCatalogKnown?: boolean
+  /** Former catalog IDs not yet rediscovered after key replacement; never counted as available. */
+  invalidatedCatalogModels?: string[]
   lastModelSyncAt?: number
   lastModelSyncStatus?: ProviderTestStatus
   lastModelSyncMessage?: string
@@ -211,7 +214,9 @@ export interface AIModel {
   maxTokens: number
   maxOutputTokens: number
   /** Original provider/catalog output bound, never an app default or context-clamped display value. */
-  outputTokenLimit?: { tokens: number; source: 'provider' | 'catalog' }
+  outputTokenLimit?: { tokens: number; source: 'provider' | 'catalog' | 'manual' | 'observed' | 'models.dev' }
+  /** Evidence for individual fields; inherited catalog values are never provider declarations. */
+  fieldEvidence?: Partial<Record<ModelDeploymentField, ModelFieldEvidence>>
   defaultMaxTokens: number
   defaultTemperature?: number
   maxTemperature?: number
@@ -252,6 +257,8 @@ export interface AIProvider {
   wireProtocol?: ProviderWireProtocol
   clientCompatibilityProfile?: ProviderClientCompatibilityMode
   credentialGroups?: ProviderCredentialGroup[]
+  /** Models from removed key groups. This history does not authorize any credential. */
+  invalidatedCatalogModels?: string[]
   credentialSelection?: ProviderCredentialSelectionPolicy
   capabilities?: ProviderCapabilities
   modelAvailability?: ProviderModelAvailability[]
@@ -278,7 +285,56 @@ export interface AIProvider {
   /** Provider-owned persisted data. Validate through the Providers module before use. */
   usageQueryConfiguration?: unknown
   modelParameterOverrides?: ProviderModelParameterConfiguration
+  modelDeploymentOverrides?: ProviderModelDeploymentConfiguration
+  modelDeploymentObservations?: ProviderModelDeploymentObservations
 }
+
+export interface ModelDeploymentValues {
+  contextWindow?: number
+  maxOutputTokens?: number
+  maxTemperature?: number
+  supportsVision?: boolean
+  supportsFiles?: boolean
+  supportsTools?: boolean
+  supportsStreaming?: boolean
+  preferredEndpoint?: 'chat-completions' | 'responses'
+  reasoningMode?: ModelReasoningMode
+  reasoningEfforts?: ReasoningEffort[]
+  supportedParameters?: string[]
+}
+
+export type ModelDeploymentField = keyof ModelDeploymentValues
+export interface ModelFieldEvidence {
+  source: 'catalog' | 'provider' | 'manual' | 'observed' | 'inferred' | 'unknown' | 'models.dev'
+  verifiedAt?: string
+  sourceUrl?: string
+}
+
+export interface ProviderModelDeploymentConfiguration {
+  schema: 'islemind.provider-model-deployments.v1'
+  /** Actual request model IDs, independent of display aliases. */
+  models: Record<string, ModelDeploymentValues>
+}
+
+export interface ProviderModelDeploymentObservation {
+  contextWindow?: number
+  maxOutputTokens?: number
+  observedAt: number
+  upstreamProviderId?: string
+  credentialGroupId?: string
+}
+
+export type ProviderModelDeploymentObservations = {
+  schema: 'islemind.provider-model-observations.v1'
+  models: Record<string, ProviderModelDeploymentObservation>
+} | {
+  schema: 'islemind.provider-model-observations.v2'
+  models: Record<string, ProviderModelDeploymentObservation[]>
+}
+
+export type ProviderModelConfigurationContext = Pick<AIProvider,
+  'modelConfigs' | 'modelDeploymentOverrides' | 'modelDeploymentObservations'>
+  & Partial<Pick<AIProvider, 'id' | 'apiKey' | 'apiKeySource' | 'credentialGroups' | 'baseUrl' | 'credentialMode' | 'tokenPlanRegion' | 'wireProtocol'>>
 
 export interface ProviderModelParameterConfiguration {
   schema: 'islemind.provider-model-parameters.v1'

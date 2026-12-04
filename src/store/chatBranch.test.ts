@@ -55,8 +55,7 @@ describe('non-destructive Chat branch drafts', () => {
     records = new Map([[source.id, source]])
     saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
     persistence = {
-      loadRecords: async () => [...records.values()],
-      loadPage: async () => ({ conversations: [...records.values()], hasMore: false }),
+      loadHistoryPage: async () => ({ rows: [], hasMore: false }),
       loadRecord: async id => records.get(id),
       saveRecord,
       deleteRecord: jest.fn(async () => undefined), replaceRecords: jest.fn(async () => undefined),
@@ -148,11 +147,34 @@ describe('non-destructive Chat branch drafts', () => {
       dispatchLegacyMessage: dispatch,
       store: {
         setError: useChatStore.getState().setError,
-        addMessage: useChatStore.getState().addMessage,
+        commitUserMessage: useChatStore.getState().commitUserMessage,
         getConversation: id => useChatStore.getState().conversations.find(record => record.id === id),
+        getPendingHistoryRemoval: useChatStore.getState().getPendingHistoryRemoval,
       },
     })
   }
+
+  it('persists completed version selection and every stopped attempt without replacing the first answer', async () => {
+    source.messages = source.messages.slice(0, 2)
+    const { responseLifecycle: _normalizedOnSave, ...original } = source.messages[1]
+    const store = useChatStore.getState()
+    await store.addMessage(source.id, { id: 'version-2', role: 'assistant', content: 'New answer', status: 'done', timestamp: 5 }, { answerVersionOf: 'answer' })
+    await store.selectAnswerVersion(source.id, 'answer')
+    expect(records.get(source.id)?.answerVersionSelections).toEqual({ answer: 'answer' })
+    expect(records.get(source.id)?.messages.map(message => message.id)).toEqual(['question', 'answer', 'version-2'])
+    expect(records.get(source.id)?.messages[1]).toMatchObject(original)
+    await store.addMessage(source.id, { id: 'attempt-3', role: 'assistant', content: 'Partial', status: 'streaming', timestamp: 6 }, { answerVersionOf: 'version-2' })
+    await store.selectAnswerVersion(source.id, 'answer')
+    expect(records.get(source.id)?.answerVersionSelections).toEqual({ answer: 'answer' })
+    store.updateMessage(source.id, 'attempt-3', { status: 'cancelled' })
+    await store.selectAnswerVersion(source.id, 'answer')
+    expect(records.get(source.id)?.messages.at(-1)).toMatchObject({ id: 'attempt-3', answerVersionOf: 'answer', status: 'cancelled', content: 'Partial' })
+    expect(records.get(source.id)?.answerVersionSelections).toEqual({ answer: 'answer' })
+    expect(records.get(source.id)?.messages[1]).toMatchObject(original)
+    await store.addMessage(source.id, { id: 'version-4', role: 'assistant', content: '', status: 'streaming', timestamp: 7 }, { answerVersionOf: 'answer' })
+    store.updateMessage(source.id, 'version-4', { status: 'done', content: 'Completed fourth attempt' })
+    expect(useChatStore.getState().conversations.find(item => item.id === source.id)?.answerVersionSelections).toEqual({ answer: 'version-4' })
+  })
 
   it('saves the prefix and new user turn through the existing Send barrier before dispatch', async () => {
     const draft = branch()
@@ -164,6 +186,7 @@ describe('non-destructive Chat branch drafts', () => {
     await Promise.resolve()
     expect(dispatch).not.toHaveBeenCalled()
     expect(records.has(draft.id)).toBe(false)
+    expect(useChatStore.getState().conversations.find(record => record.id === draft.id)).toBe(draft)
     release()
     await sending
     expect(dispatch).toHaveBeenCalledTimes(1)
@@ -172,6 +195,24 @@ describe('non-destructive Chat branch drafts', () => {
     expect(records.get(draft.id)?.messages[0].attachments?.[0].base64).toBeUndefined()
     expect(records.get(source.id)).toBe(source)
     expect(useChatStore.getState().draftConversationIds.has(draft.id)).toBe(false)
+  })
+
+  it('restores the previous answer selection after a failed save without discarding a newer choice', async () => {
+    source.messages = source.messages.slice(0, 2)
+    const store = useChatStore.getState()
+    await store.addMessage(source.id, { id: 'version-2', role: 'assistant', content: 'New answer', status: 'done', timestamp: 5 }, { answerVersionOf: 'answer' })
+    saveRecord.mockRejectedValueOnce(new Error('disk full'))
+    await expect(store.selectAnswerVersion(source.id, 'answer')).rejects.toThrow('disk full')
+    expect(useChatStore.getState().conversations.find(item => item.id === source.id)?.answerVersionSelections).toBeUndefined()
+    let reject!: (error: Error) => void
+    saveRecord.mockImplementationOnce(() => new Promise((_resolve, rejectWrite) => { reject = rejectWrite }))
+    const oldSelection = store.selectAnswerVersion(source.id, 'answer')
+    await Promise.resolve()
+    const newSelection = store.selectAnswerVersion(source.id, 'version-2')
+    reject(new Error('late failure'))
+    await expect(oldSelection).rejects.toThrow('late failure')
+    await newSelection
+    expect(useChatStore.getState().conversations.find(item => item.id === source.id)?.answerVersionSelections).toEqual({ answer: 'version-2' })
   })
 
   it('does not dispatch or damage the source if saving the new branch fails', async () => {
@@ -183,5 +224,7 @@ describe('non-destructive Chat branch drafts', () => {
     expect(records.has(draft.id)).toBe(false)
     expect(records.get(source.id)).toBe(source)
     expect(useChatStore.getState().conversations.find(record => record.id === source.id)).toBe(source)
+    expect(useChatStore.getState().conversations.find(record => record.id === draft.id)).toBe(draft)
+    expect(useChatStore.getState().draftConversationIds.has(draft.id)).toBe(true)
   })
 })

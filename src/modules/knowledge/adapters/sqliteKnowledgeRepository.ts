@@ -16,10 +16,12 @@ import {
 } from '../domain/knowledgeMutationGuard'
 import {
   KnowledgeRepositoryConflictError,
+  KnowledgeSnapshotConflictError,
   LOCAL_USER_MEMORY_SCOPE_ID,
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
   KNOWLEDGE_MEMORY_RECORD_SCHEMA,
+  type KnowledgeChunkHitReference,
   type KnowledgeChunkRecord,
   type KnowledgeDocumentRecord,
   type KnowledgeDocumentMutationOptions,
@@ -44,6 +46,7 @@ import {
   type KnowledgeRepository,
   type KnowledgeRepositoryOperationOptions,
   type KnowledgeRepositorySnapshot,
+  type KnowledgeSnapshotReplacementOptions,
   type KnowledgeLocalSource,
   type KnowledgeLocalSourceReference,
   type PendingMemoryCandidate,
@@ -67,7 +70,8 @@ const MEMORY_SEARCH_SELECT_COLUMNS = `memory.id, memory.content, memory.status, 
   memory.scopeId, memory.subject, memory.factKey, memory.factValue, memory.sensitivity,
   memory.sourceMessageIdsJson, memory.validFrom, memory.validUntil, memory.supersedesId,
   memory.conflictWithId, memory.conversationId, memory.sourceKind, memory.sourceDetail,
-  memory.confidence, memory.lastHitAt, memory.lastConfirmedAt, memory.createdAt, memory.updatedAt`
+  memory.confidence, memory.lastHitAt, memory.lastConfirmedAt, memory.createdAt, memory.updatedAt,
+  memory.retrievalRevision`
 
 const memoryRowSchema = v.object({
   id: v.string(),
@@ -97,6 +101,7 @@ const memoryRowSchema = v.object({
 const memorySearchRowSchema = v.object({
   ...memoryRowSchema.entries,
   score: v.number(),
+  retrievalRevision: v.string(),
 })
 
 const documentRowSchema = v.object({
@@ -139,6 +144,7 @@ const chunkRowSchema = v.object({
 
 const ftsSearchRowSchema = v.object({
   id: v.string(),
+  retrievalRevision: v.string(),
   documentId: v.string(),
   title: v.string(),
   content: v.string(),
@@ -292,6 +298,12 @@ export function createSqliteKnowledgeRepository(
           version: 4,
           name: 'multilingual-fts-projections',
           up: rebuildMultilingualSearchIndexes,
+        },
+        {
+          scope: MIGRATION_SCOPE,
+          version: 5,
+          name: 'local-retrieval-revisions',
+          up: installRetrievalRevisions,
         },
       ])
     })()
@@ -488,14 +500,17 @@ export function createSqliteKnowledgeRepository(
     throwIfAborted(input.signal)
     const ranked = rows
       .map(normalizeMemorySearchRow)
-      .sort((left, right) => memoryRankScore(left, now) - memoryRankScore(right, now))
+      .sort((left, right) => memoryRankScore(left.hit, now) - memoryRankScore(right.hit, now))
       .slice(0, limit)
     await value.transaction(async (transaction) => {
-      for (const memory of ranked) {
-        await run(transaction, 'UPDATE memories SET lastHitAt = ? WHERE id = ?', [now, memory.id], input.signal)
+      for (const { hit, retrievalRevision } of ranked) {
+        await run(transaction,
+          `UPDATE memories SET lastHitAt = ? WHERE id = ? AND retrievalRevision = ?
+           AND (lastHitAt IS NULL OR lastHitAt < ?)`,
+          [now, hit.id, retrievalRevision, now], input.signal)
       }
     })
-    return ranked
+    return ranked.map(({ hit }) => hit)
   }
 
   async function importMemories(
@@ -722,30 +737,7 @@ export function createSqliteKnowledgeRepository(
     operation: KnowledgeRepositoryOperationOptions = {},
   ): Promise<KnowledgeRepositorySnapshot> {
     const value = await database(operation.signal)
-    const snapshot = await value.transaction(async (transaction) => {
-      const [memoryRows, documentRows, chunkRows] = await Promise.all([
-        transaction.getAll<Record<string, unknown>>(
-          `SELECT ${MEMORY_SELECT_COLUMNS}
-           FROM memories ORDER BY updatedAt DESC, id ASC`,
-        ),
-        transaction.getAll<Record<string, unknown>>(
-          `SELECT id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt
-           FROM knowledge_documents ORDER BY updatedAt DESC, id ASC`,
-        ),
-        transaction.getAll<Record<string, unknown>>(
-          `SELECT id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd, semanticBoundary,
-                  headingPathJson, entitiesJson, relationsJson, summaryNodeId, parentChunkId, qualityScore,
-                  embeddingModelId, rerankSignalsJson, embeddingProvider, lastHitAt, createdAt
-           FROM knowledge_chunks ORDER BY documentId ASC, ordinal ASC, id ASC`,
-        ),
-      ])
-      throwIfAborted(operation.signal)
-      return {
-        memories: memoryRows.map(normalizeMemoryRow),
-        documents: documentRows.map(normalizeDocumentRow),
-        chunks: chunkRows.map(normalizeChunkRow),
-      }
-    })
+    const snapshot = await value.transaction(transaction => readSnapshot(transaction, operation.signal))
     throwIfAborted(operation.signal)
     return snapshot
   }
@@ -762,7 +754,7 @@ export function createSqliteKnowledgeRepository(
     const scope = sqliteKnowledgeScope(input.knowledgeScope)
     const rows = searchMode === 'fts5'
       ? await value.getAll<Record<string, unknown>>(
-        `SELECT c.id, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex,
+        `SELECT c.id, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.retrievalRevision,
                 d.sourceUri, d.rawPath, bm25(knowledge_fts) AS score
          FROM knowledge_fts
          JOIN knowledge_chunks AS c ON c.id = knowledge_fts.id
@@ -773,7 +765,7 @@ export function createSqliteKnowledgeRepository(
         [ftsQuery, ...scope.parameters, candidateLimit],
       )
       : await value.getAll<Record<string, unknown>>(
-        `SELECT c.id, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex,
+        `SELECT c.id, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.retrievalRevision,
                 d.sourceUri, d.rawPath, 0.0 AS score
          FROM knowledge_fts
          JOIN knowledge_chunks AS c ON c.id = knowledge_fts.id
@@ -788,22 +780,26 @@ export function createSqliteKnowledgeRepository(
   }
 
   async function markFtsHits(
-    chunkIds: readonly string[],
+    hits: readonly KnowledgeChunkHitReference[],
     operation: KnowledgeRepositoryOperationOptions = {},
   ): Promise<void> {
-    const idsToMark = Array.from(new Set(chunkIds.map((id) => normalizeIdentifier(id, 'chunk id'))))
-    if (!idsToMark.length) {
+    const uniqueHits = new Map(hits.map(({ id, retrievalRevision }) => {
+      const chunkId = normalizeIdentifier(id, 'chunk id')
+      return [JSON.stringify([chunkId, retrievalRevision]), { id: chunkId, retrievalRevision }] as const
+    }))
+    if (!uniqueHits.size) {
       throwIfAborted(operation.signal)
       return
     }
     const value = await database(operation.signal)
     const timestamp = assertTimestamp(clock.now(), 'clock timestamp')
     await value.transaction(async (transaction) => {
-      for (const chunkId of idsToMark) {
+      for (const { id, retrievalRevision } of uniqueHits.values()) {
         await run(
           transaction,
-          'UPDATE knowledge_chunks SET lastHitAt = ? WHERE id = ?',
-          [timestamp, chunkId],
+          `UPDATE knowledge_chunks SET lastHitAt = ? WHERE id = ? AND retrievalRevision = ?
+           AND (lastHitAt IS NULL OR lastHitAt < ?)`,
+          [timestamp, id, retrievalRevision, timestamp],
           operation.signal,
         )
       }
@@ -855,35 +851,89 @@ export function createSqliteKnowledgeRepository(
 
   async function replaceSnapshot(
     snapshot: KnowledgeRepositorySnapshot,
-    operation: KnowledgeRepositoryOperationOptions = {},
+    { signal, expectedSnapshots, memoriesOnly }: KnowledgeSnapshotReplacementOptions = {},
   ): Promise<void> {
-    const prepared = prepareReplacementSnapshot(snapshot)
-    const { documents, chunks } = prepared
-    const memories = prepared.memories as readonly KnowledgeMemoryRecord[]
-    const value = await database(operation.signal)
+    throwIfAborted(signal)
+    if (memoriesOnly) {
+      // Check that the journal itself does not replace document data,
+      // independently of any document edits made since it was prepared.
+      const targetSources = knowledgeSnapshotKey({ ...snapshot, memories: [] }, 'readback')
+      if (!expectedSnapshots?.length || expectedSnapshots.some(candidate =>
+        knowledgeSnapshotKey({ ...candidate, memories: [] }, 'readback') !== targetSources)) {
+        throw new KnowledgeSnapshotConflictError()
+      }
+    }
+    const expected = expectedSnapshots?.map(snapshot => knowledgeSnapshotKey(snapshot, 'precondition', memoriesOnly))
+    const prepared = expected === undefined ? prepareReplacementSnapshot(snapshot) : undefined
+    const value = await database(signal)
     await value.transaction(async (transaction) => {
-      await run(transaction, 'DELETE FROM memory_fts', [], operation.signal)
-      await run(transaction, 'DELETE FROM memories', [], operation.signal)
-      await run(transaction, 'DELETE FROM knowledge_fts', [], operation.signal)
-      await run(transaction, 'DELETE FROM knowledge_chunks', [], operation.signal)
-      await run(transaction, 'DELETE FROM knowledge_documents', [], operation.signal)
-      for (const memory of memories) await writeMemoryRecord(transaction, memory, operation.signal)
-      for (const document of documents) await writeDocumentRecord(transaction, document, operation.signal)
-      for (const chunk of chunks) await writeChunkRecord(transaction, chunk, operation.signal)
+      let replacement = snapshot
+      if (expected !== undefined) {
+        const current = await readSnapshot(transaction, signal, memoriesOnly)
+        if (!expected.includes(knowledgeSnapshotKey(current, 'precondition', memoriesOnly))) {
+          throw new KnowledgeSnapshotConflictError()
+        }
+        if (memoriesOnly) {
+          replacement = {
+            ...current,
+            memories: retainSnapshotHits(snapshot.memories, current.memories, memorySnapshotSource),
+          }
+        } else {
+          replacement = retainKnowledgeHits(snapshot, current)
+        }
+      }
+      // A recovery journal contains the intended records, including any duplicate
+      // memories which were already durable. Import resolution only belongs to preparation.
+      const target = expected === undefined ? undefined : knowledgeSnapshotKey(replacement, 'readback', memoriesOnly)
+      const memories = prepared?.memories ?? replacement.memories.map(normalizeSnapshotMemory)
+      const documents = memoriesOnly ? [] : prepared?.documents ?? replacement.documents.map(normalizeDocumentRecord)
+      const chunks = memoriesOnly ? [] : prepared?.chunks ?? replacement.chunks.map(normalizeChunkRecord)
+      await run(transaction, 'DELETE FROM memory_fts', [], signal)
+      await run(transaction, 'DELETE FROM memories', [], signal)
+      if (!memoriesOnly) {
+        await run(transaction, 'DELETE FROM knowledge_fts', [], signal)
+        await run(transaction, 'DELETE FROM knowledge_chunks', [], signal)
+        await run(transaction, 'DELETE FROM knowledge_documents', [], signal)
+      }
+      for (const memory of memories) await writeMemoryRecord(transaction, memory, signal)
+      for (const document of documents) await writeDocumentRecord(transaction, document, signal)
+      for (const chunk of chunks) await writeChunkRecord(transaction, chunk, signal)
+      if (target !== undefined &&
+          knowledgeSnapshotKey(await readSnapshot(transaction, signal, memoriesOnly), 'readback', memoriesOnly) !== target) {
+        throw new KnowledgeRepositoryDataError('The written knowledge snapshot could not be verified.')
+      }
     })
-    throwIfAborted(operation.signal)
+    if (expected === undefined) throwIfAborted(signal)
   }
 
   function prepareReplacementSnapshot(
     snapshot: KnowledgeRepositorySnapshot,
-  ): KnowledgeRepositorySnapshot {
-    const documents = snapshot.documents.map(normalizeDocumentRecord)
-    const chunks = snapshot.chunks.map(normalizeChunkRecord)
-    const memories: KnowledgeMemoryRecord[] = []
-    for (const input of snapshot.memories) {
+    mergeBase?: KnowledgeRepositorySnapshot,
+  ): KnowledgeRepositorySnapshot & { memories: readonly KnowledgeMemoryRecord[] } {
+    const documents = (mergeBase ? mergeSnapshotRecords(mergeBase.documents, snapshot.documents) : snapshot.documents)
+      .map(normalizeDocumentRecord)
+    const chunks = (mergeBase ? mergeSnapshotRecords(mergeBase.chunks, snapshot.chunks) : snapshot.chunks)
+      .map(normalizeChunkRecord)
+    // Keep the last imported record for each ID, replacing the saved record
+    // before checking incoming facts against the remaining local facts.
+    const imported = snapshot.memories.map(memory => normalizeMemoryWrite(memory, clock, ids))
+    const baseById = new Map(mergeBase?.memories.map(memory => {
+      const record = normalizeSnapshotMemory(memory)
+      return [record.id, record] as const
+    }))
+    const replacements = new Map<string, KnowledgeMemoryRecord>()
+    if (mergeBase) {
+      for (const incoming of imported) {
+        const existing = baseById.get(incoming.id) ?? replacements.get(incoming.id)
+        if (existing) assertMatchingMemoryImportScope(existing, incoming)
+        replacements.set(incoming.id, incoming)
+      }
+    }
+    const memories = [...baseById.values()].filter(memory => !replacements.has(memory.id))
+    for (const input of mergeBase ? replacements.values() : imported) {
       const incoming = resolveMemoryCollectionWrite(
         memories,
-        normalizeMemoryWrite(input, clock, ids),
+        input,
         assertTimestamp(clock.now(), 'clock timestamp'),
       )
       const duplicateIndex = findMemoryDuplicateIndex(memories, incoming)
@@ -942,6 +992,32 @@ export function createSqliteKnowledgeRepository(
     deleteDocument,
     clearDocuments,
     replaceSnapshot,
+  }
+}
+
+async function installRetrievalRevisions(database: SqliteExecutor): Promise<void> {
+  // Portable timestamps can repeat, and an ID can be reused. Keep the revision
+  // local and rotate it on source writes, not on hits or derived-index updates.
+  const revision = 'lower(hex(randomblob(16)))'
+  const sources = [
+    ['memories', `id, content, status, scopeKind, scopeId, subject, factKey, factValue, sensitivity,
+      sourceMessageIdsJson, validFrom, validUntil, supersedesId, conflictWithId, conversationId,
+      sourceKind, sourceDetail, confidence, lastConfirmedAt, createdAt, updatedAt`],
+    ['knowledge_chunks', `id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd,
+      semanticBoundary, headingPathJson, entitiesJson, relationsJson, parentChunkId, qualityScore,
+      embeddingModelId, rerankSignalsJson, createdAt`],
+  ] as const
+  for (const [table, columns] of sources) {
+    await database.exec(`
+      ALTER TABLE ${table} ADD COLUMN retrievalRevision TEXT NOT NULL DEFAULT '';
+      UPDATE ${table} SET retrievalRevision = ${revision};
+      CREATE TRIGGER ${table}_retrieval_revision_insert AFTER INSERT ON ${table} BEGIN
+        UPDATE ${table} SET retrievalRevision = ${revision} WHERE id = NEW.id;
+      END;
+      CREATE TRIGGER ${table}_retrieval_revision_update AFTER UPDATE OF ${columns} ON ${table} BEGIN
+        UPDATE ${table} SET retrievalRevision = ${revision} WHERE id = NEW.id;
+      END;
+    `)
   }
 }
 
@@ -1045,6 +1121,104 @@ async function ensureColumns(
     if (names.has(name)) continue
     await database.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`)
   }
+}
+
+function mergeSnapshotRecords<T extends { id: string }>(base: readonly T[], incoming: readonly T[]): T[] {
+  const byId = new Map(base.map(record => [record.id, record]))
+  for (const record of incoming) byId.set(record.id, record)
+  return [...byId.values()]
+}
+
+async function readSnapshot(
+  transaction: SqliteExecutor,
+  signal: AbortSignal | undefined,
+  memoriesOnly = false,
+): Promise<KnowledgeRepositorySnapshot> {
+  throwIfAborted(signal)
+  const [memoryRows, documentRows, chunkRows] = await Promise.all([
+    transaction.getAll<Record<string, unknown>>(
+      `SELECT ${MEMORY_SELECT_COLUMNS}
+       FROM memories ORDER BY updatedAt DESC, id ASC`,
+    ),
+    memoriesOnly ? [] : transaction.getAll<Record<string, unknown>>(
+      `SELECT id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt
+       FROM knowledge_documents ORDER BY updatedAt DESC, id ASC`,
+    ),
+    memoriesOnly ? [] : transaction.getAll<Record<string, unknown>>(
+      `SELECT id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd, semanticBoundary,
+              headingPathJson, entitiesJson, relationsJson, summaryNodeId, parentChunkId, qualityScore,
+              embeddingModelId, rerankSignalsJson, embeddingProvider, lastHitAt, createdAt
+       FROM knowledge_chunks ORDER BY documentId ASC, ordinal ASC, id ASC`,
+    ),
+  ])
+  throwIfAborted(signal)
+  return {
+    memories: memoryRows.map(normalizeMemoryRow),
+    documents: documentRows.map(normalizeDocumentRow),
+    chunks: chunkRows.map(normalizeChunkRow),
+  }
+}
+
+function compareSnapshotId(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+function retainKnowledgeHits(
+  replacement: KnowledgeRepositorySnapshot,
+  current: KnowledgeRepositorySnapshot,
+): KnowledgeRepositorySnapshot {
+  return {
+    ...replacement,
+    memories: retainSnapshotHits(replacement.memories, current.memories, memorySnapshotSource),
+    chunks: retainSnapshotHits(replacement.chunks, current.chunks, chunkSnapshotSource),
+  }
+}
+
+function retainSnapshotHits<T extends { id?: string; lastHitAt?: number }>(
+  replacement: readonly T[],
+  current: readonly T[],
+  source: (record: T) => unknown,
+): T[] {
+  const currentById = new Map(current.map(record => [record.id, record]))
+  return replacement.map(record => {
+    const saved = currentById.get(record.id)
+    if (saved?.lastHitAt === undefined || (record.lastHitAt !== undefined && saved.lastHitAt <= record.lastHitAt)) return record
+    return snapshotValueKey(source(record)) === snapshotValueKey(source(saved))
+      ? { ...record, lastHitAt: saved.lastHitAt }
+      : record
+  })
+}
+
+function memorySnapshotSource({ lastHitAt: _hit, ...memory }: KnowledgeMemoryWrite) {
+  return memory
+}
+
+function chunkSnapshotSource({ summaryNodeId: _summary, embeddingProvider: _embedding, lastHitAt: _hit, ...chunk }: KnowledgeChunkRecord) {
+  return chunk
+}
+
+function knowledgeSnapshotKey(snapshot: KnowledgeRepositorySnapshot, mode: 'precondition' | 'readback', memoriesOnly = false): string {
+  // Index rebuilds and retrieval can change metadata without editing the content.
+  // Verify these fields immediately after our own writes, before any index can run.
+  const memories = mode === 'precondition' ? snapshot.memories.map(memorySnapshotSource) : [...snapshot.memories]
+  const chunks = memoriesOnly ? [] : mode === 'precondition' ? snapshot.chunks.map(chunkSnapshotSource) : [...snapshot.chunks]
+  return snapshotValueKey({
+    memories: memories.sort((left, right) =>
+      (right.updatedAt ?? 0) - (left.updatedAt ?? 0) || compareSnapshotId(left.id ?? '', right.id ?? '')),
+    documents: memoriesOnly ? [] : [...snapshot.documents].sort((left, right) =>
+      right.updatedAt - left.updatedAt || compareSnapshotId(left.id, right.id)),
+    chunks: chunks.sort((left, right) =>
+      compareSnapshotId(left.documentId, right.documentId) || left.ordinal - right.ordinal || compareSnapshotId(left.id, right.id)),
+  })
+}
+
+function snapshotValueKey(data: unknown): string {
+  // Normalize object key order, preserving nested array values and order.
+  return JSON.stringify(data, (_key, value: unknown) => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return value
+    const record = value as Record<string, unknown>
+    return Object.fromEntries(Object.keys(record).sort().map(key => [key, record[key]]))
+  })
 }
 
 async function run(
@@ -1214,9 +1388,27 @@ async function writeChunkRecord(
 
 function normalizeMemoryWrite(input: KnowledgeMemoryWrite, clock: Clock, ids: IdGenerator): KnowledgeMemoryRecord {
   const now = assertTimestamp(clock.now(), 'clock timestamp')
+  return normalizeMemoryRecord({
+    ...input,
+    id: input.id ?? ids.next('memory'),
+    createdAt: input.createdAt ?? now,
+    updatedAt: input.updatedAt ?? now,
+  })
+}
+
+function normalizeSnapshotMemory(input: KnowledgeMemoryWrite): KnowledgeMemoryRecord {
+  if (input.id == null || input.createdAt == null || input.updatedAt == null) {
+    throw new KnowledgeRepositoryDataError('A snapshot memory must include its ID and timestamps.')
+  }
+  return normalizeMemoryRecord({ ...input, id: input.id, createdAt: input.createdAt, updatedAt: input.updatedAt })
+}
+
+function normalizeMemoryRecord(
+  input: KnowledgeMemoryWrite & Required<Pick<KnowledgeMemoryWrite, 'id' | 'createdAt' | 'updatedAt'>>,
+): KnowledgeMemoryRecord {
   const scope = normalizeMemoryScopeInput(input.scope, input.conversationId)
   return normalizeMemoryRow({
-    id: input.id ?? ids.next('memory'),
+    id: input.id,
     content: input.content,
     status: input.status,
     scopeKind: scope.kind,
@@ -1236,8 +1428,8 @@ function normalizeMemoryWrite(input: KnowledgeMemoryWrite, clock: Clock, ids: Id
     confidence: input.confidence,
     lastHitAt: input.lastHitAt,
     lastConfirmedAt: input.lastConfirmedAt,
-    createdAt: input.createdAt ?? now,
-    updatedAt: input.updatedAt ?? now,
+    createdAt: input.createdAt,
+    updatedAt: input.updatedAt,
   })
 }
 
@@ -1529,12 +1721,15 @@ function normalizeMemoryRow(value: unknown): KnowledgeMemoryRecord {
   }
 }
 
-function normalizeMemorySearchRow(value: unknown): KnowledgeMemorySearchHit {
+function normalizeMemorySearchRow(value: unknown): { hit: KnowledgeMemorySearchHit; retrievalRevision: string } {
   const parsed = v.safeParse(memorySearchRowSchema, value)
   if (!parsed.success) throw new KnowledgeRepositoryDataError('A persisted memory search row is invalid.')
   return {
-    ...normalizeMemoryRow(parsed.output),
-    score: assertFiniteNumber(parsed.output.score, 'memory FTS score'),
+    hit: {
+      ...normalizeMemoryRow(parsed.output),
+      score: assertFiniteNumber(parsed.output.score, 'memory FTS score'),
+    },
+    retrievalRevision: parsed.output.retrievalRevision,
   }
 }
 
@@ -1554,10 +1749,7 @@ function findMemoryDuplicateIndex(
 ): number {
   const byId = memories.findIndex((memory) => memory.id === incoming.id)
   if (byId >= 0) {
-    const existing = memories[byId]
-    if (existing.scope.kind !== incoming.scope.kind || existing.scope.id !== incoming.scope.id) {
-      throw new KnowledgeRepositoryDataError('A memory import ID conflicts with a different scope.')
-    }
+    assertMatchingMemoryImportScope(memories[byId], incoming)
     return byId
   }
   let match = -1
@@ -1571,6 +1763,12 @@ function findMemoryDuplicateIndex(
     if (match < 0 || compareMemoryMergePriority(memories[index], memories[match]) < 0) match = index
   }
   return match
+}
+
+function assertMatchingMemoryImportScope(existing: KnowledgeMemoryRecord, incoming: KnowledgeMemoryRecord): void {
+  if (existing.scope.kind !== incoming.scope.kind || existing.scope.id !== incoming.scope.id) {
+    throw new KnowledgeRepositoryDataError('A memory import ID conflicts with a different scope.')
+  }
 }
 
 function compareMemoryMergePriority(left: KnowledgeMemoryRecord, right: KnowledgeMemoryRecord): number {
@@ -1768,6 +1966,7 @@ function normalizeFtsSearchRow(value: unknown): KnowledgeFtsSearchHit {
   const row = parsed.output
   return {
     id: normalizeIdentifier(row.id, 'chunk id'),
+    retrievalRevision: row.retrievalRevision,
     documentId: normalizeIdentifier(row.documentId, 'chunk document id'),
     title: normalizeRequiredText(row.title, 'chunk title', MAX_DOCUMENT_TITLE_LENGTH),
     content: normalizeRequiredText(row.content, 'chunk content', MAX_CHUNK_CONTENT_LENGTH),

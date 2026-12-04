@@ -1,5 +1,9 @@
 # Provider maintenance and local remediation
 
+Historical review. The later [November 9 maintenance revalidation](provider-maintenance-2026-11-09.md)
+records the new source/lock review and deadlines without rewriting the results
+below or refreshing the provider API-source dates.
+
 Reviewed: 2026-10-31, Asia/Taipei. Owner: project-maintainer.
 Next review: 2026-11-07; security exceptions have their own earlier-or-equal
 review deadlines. This is an engineering maintenance record, not release

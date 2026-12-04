@@ -1,13 +1,13 @@
 import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
-import { useSettingsDraft } from './SettingsEditBoundary'
-import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
+import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
+import { flushPersistedSettings, resetPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { usePreferenceUndo } from './usePreferenceUndo'
 import { SettingsSection, useSettingsTarget, useSettingsUndoAction } from './SettingsSection'
 import { SETTINGS_DESTINATIONS } from '@/presentation/features/settings/settingsRegistry'
 import { SettingsPageShell } from './SettingsPageShell'
 import { RadioGroup } from 'animal-island-ui-rn'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type ViewStyle } from 'react-native'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Platform, StyleSheet, View, type GestureResponderEvent, type ViewStyle } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { FeedbackGlyph } from '@/components/ui/FeedbackGlyph'
 
@@ -37,8 +37,15 @@ import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
 import { useThemeSelection } from '@/hooks/useThemeSelection'
 import { useAppearanceDraft } from './useAppearanceDraft'
 import { AppearancePreview } from './AppearancePreview'
+import { PortableRestoreReview, PORTABLE_BACKUP_CATEGORY_OPTIONS } from './PortableRestoreReview'
+import { useSettingsOperation } from './useSettingsOperation'
+import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
+import { SettingsCapabilityCard } from './SettingsCapabilityCard'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { useSettingsStore } from '@/store/settingsStore'
-import type { PortableBackupCategory, PortableDataExportOptions, PortableDataExportResult, PortableDataRestorePreview } from '@/modules/data-management'
+import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableDataExportOptions, type PortableDataExportResult, type PortableDataRestorePreview } from '@/modules/data-management'
 import {
   clearPortableApplicationData,
   exportPortableDataToJsonFile,
@@ -124,21 +131,6 @@ const BACKGROUND_INTENSITY_OPTIONS: readonly { id: ThemeBackgroundIntensity; lab
 ]
 
 const settingsChipPressableStyle = { minWidth: 44, minHeight: 44, justifyContent: 'center' as const }
-const PORTABLE_BACKUP_CATEGORY_OPTIONS: readonly {
-  id: PortableBackupCategory
-  labelKey: string
-}[] = [
-  { id: 'settings', labelKey: 'settings.backupSettings' },
-  { id: 'providers', labelKey: 'settings.providers' },
-  { id: 'models', labelKey: 'settings.models' },
-  { id: 'conversations', labelKey: 'settings.backupConversations' },
-  { id: 'workspaces', labelKey: 'settings.backupWorkspaces' },
-  { id: 'knowledge', labelKey: 'settings.knowledge' },
-  { id: 'skills', labelKey: 'settings.skills' },
-  { id: 'mcp', labelKey: 'settings.mcp' },
-  { id: 'usage', labelKey: 'usage.title' },
-  { id: 'documents', labelKey: 'documents.title' },
-] as const
 const themeModeCardHeight = 58
 type ApkUpdateUiStage = 'checking' | ApkInstallProgressStage
 const APK_UPDATE_BANNER_ID = 'apk-update-progress'
@@ -312,17 +304,6 @@ function pushSettingsChildRoute(pathname: SettingsChildRoute, params?: Record<st
   })
 }
 
-function resolveSettingsFoldoutSurface(colors: ReturnType<typeof useAppTheme>['colors'], isLiquidGlass: boolean, variant: 'base' | 'muted' = 'base') {
-  if (variant === 'muted') {
-    return colors.ui.monet ? colors.ui.semantic.surface.muted : isLiquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted
-  }
-  return colors.ui.monet ? colors.ui.semantic.surface.base : isLiquidGlass ? colors.ui.semantic.chrome.background : colors.ui.semantic.surface.muted
-}
-
-function resolveSettingsFoldoutBorder(colors: ReturnType<typeof useAppTheme>['colors'], isLiquidGlass: boolean) {
-  return colors.ui.monet ? colors.material.stroke : isLiquidGlass ? colors.ui.actionBar.itemBorder : colors.ui.semantic.chrome.border
-}
-
 export function SystemSettingsPanelContent({ panel }: { panel: SettingsControlPanel }) {
   const { t } = useTranslation()
   return <SettingsPageShell title={t('settingsWorkspace.' + ({ appearance: 'appearance', data: 'backup', advanced: 'notifications', diagnostics: 'diagnostics', governance: 'governance', updates: 'updates', danger: 'danger' }[panel]))}><SystemSettingsPanelBody panel={panel} /></SettingsPageShell>
@@ -332,12 +313,13 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const target = useSettingsTarget()
   const shellNavigation = false
   const { colors, canonicalThemeId, backgroundEnvironment } = useAppTheme()
+  // Animal's primary button keeps its native paper face, including dark mode.
   const sectionMotion = useThemeMotion('section', { readable: true, direction: 'forward' })
   const motion = sectionMotion.intensity
   const { t } = useTranslation()
   const dialog = useIsleDialog()
   const promptApkUpdate = useApkUpdatePrompt()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const narrowLayout = width / fontScale < 430
   const actionCompact = width / fontScale < 360
   const settingsPageBottomPadding = shellNavigation ? 72 : 56
@@ -347,10 +329,28 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const settings = useSettingsStore((state) => state.settings)
   const { updateSettings, undo, canUndo } = usePreferenceUndo()
   const selectTheme = useThemeSelection(useCallback(() => undefined, []), selection => updateSettings(selection, { reportFailure: false }))
-  const appearance = useAppearanceDraft(settings, selectTheme)
+  const themeAccentDraft = useRef<ThemeAccentDraft>({})
+  const [accentEditorRevision, setAccentEditorRevision] = useState(0)
+  const [rawAccentDirty, setRawAccentDirty] = useState(false)
+  const appearancePreviewHint = useRef<View>(null)
+  const appearance = useAppearanceDraft(settings, selectTheme, () => {
+    themeAccentDraft.current = {}
+    setAccentEditorRevision(revision => revision + 1)
+    setRawAccentDirty(false)
+  })
+  const appearanceFeedbackKey = useId()
+  const appearanceFeedbackPending = useRef(false)
+  useEffect(() => {
+    if (appearance.error) {
+      appearanceFeedbackPending.current = true
+      dialog.toast({ title: t(`settingsWorkspace.${appearance.error}`), tone: 'danger', replaceKey: appearanceFeedbackKey })
+    } else if (appearance.saved && appearanceFeedbackPending.current) {
+      appearanceFeedbackPending.current = false
+      dialog.toast({ title: t('settings.appearanceApplied'), tone: 'mint', replaceKey: appearanceFeedbackKey })
+    }
+  }, [appearance.error, appearance.saved, appearanceFeedbackKey, dialog, t])
   useSettingsUndoAction(panel === 'appearance' && canUndo, undo, appearance.busy || fieldSession.busy)
   const setLanguage = useSettingsStore((state) => state.setLanguage)
-  const resetSettings = useSettingsStore((state) => state.clearAll)
   const getObservabilitySinkApiKey = useSettingsStore((state) => state.getObservabilitySinkApiKey)
   const setObservabilitySinkApiKey = useSettingsStore((state) => state.setObservabilitySinkApiKey)
   const apkUpdateFeedbackClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -360,21 +360,32 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const apkDialogRef = useRef(dialog)
   apkDialogRef.current = dialog
   const [cancellingApk, setCancellingApk] = useState(false)
-  const diagnosticsRefreshInFlightRef = useRef(false)
+  const diagnosticsOperation = useSettingsOperation(panel)
+  const logOperation = useSettingsOperation(panel)
+  const maintenanceOperation = useSettingsOperation(panel)
+  const [maintenanceOutcome, setMaintenanceOutcome] = useState<'resetDone' | 'clearDone' | 'resetRecoveryPending' | 'clearRecoveryPending' | null>(null)
+  const [deletingConversations, setDeletingConversations] = useState(false)
+  const maintenanceBusy = maintenanceOperation.busy || deletingConversations
+  const maintenanceFailed = maintenanceOperation.failed || maintenanceOutcome === 'clearRecoveryPending' || maintenanceOutcome === 'resetRecoveryPending'
+  useSettingsDraft(false, maintenanceBusy, () => undefined)
   const [apkUpdateStage, setApkUpdateStage] = useState<ApkUpdateUiStage | null>(null)
   const [activeApkRelease, setActiveApkRelease] = useState<ApkReleaseInfo | null>(null)
   const [apkInstallProgress, setApkInstallProgress] = useState<ApkInstallProgress | null>(null)
   const [diagnostics, setDiagnostics] = useState<RuntimeDiagnosticsSummary | null>(null)
   const [pluginCatalog, setPluginCatalog] = useState<PluginManifestCatalogSnapshot | null>(null)
-  const [refreshingDiagnostics, setRefreshingDiagnostics] = useState(false)
+  const refreshingDiagnostics = diagnosticsOperation.busy
+  const [diagnosticsCheckedAt, setDiagnosticsCheckedAt] = useState<number | null>(null)
+  const [logDetailsOpen, setLogDetailsOpen] = useState(false)
   const [diagnosticDetailsOpen, setDiagnosticDetailsOpen] = useState(false)
   const [observabilitySinkApiKeyDraft, setObservabilitySinkApiKeyDraft] = useState('')
-  const themeAccentDraft = useRef<ThemeAccentDraft>({})
   const [savingObservabilitySinkApiKey, setSavingObservabilitySinkApiKey] = useState(false)
   const [observabilityKeyLoaded, setObservabilityKeyLoaded] = useState(false)
   const observabilityKeyBaseline = useRef('')
+  const observabilityLifetime = useSettingsLifetime()
+  const [observabilityKeyError, setObservabilityKeyError] = useState<'load' | 'saveFailed' | 'conflict'>()
+  const [observabilityReadAttempt, setObservabilityReadAttempt] = useState(0)
   const observabilitySaveLock = useRef(false)
-  useSettingsDraft(observabilityKeyLoaded && observabilitySinkApiKeyDraft !== observabilityKeyBaseline.current, savingObservabilitySinkApiKey, () => setObservabilitySinkApiKeyDraft(observabilityKeyBaseline.current), observabilitySinkApiKeyDraft)
+  useSettingsDraft(observabilityKeyLoaded && (observabilitySinkApiKeyDraft !== observabilityKeyBaseline.current || Boolean(observabilityKeyError)), savingObservabilitySinkApiKey, () => { setObservabilitySinkApiKeyDraft(observabilityKeyBaseline.current); setObservabilityKeyError(undefined) }, observabilitySinkApiKeyDraft)
   const [runtimeLogPath, setRuntimeLogPath] = useState<string | null>(null)
   const [systemStatusNotificationStatus, setSystemStatusNotificationStatus] = useState<AndroidStatusNotificationPermissionStatus | null>(null)
   const controlView = 'system'
@@ -392,7 +403,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   })
   useEffect(() => {
     const group = SETTINGS_DESTINATIONS.find(entry => entry.section === target)?.parentSection as SettingsGovernanceGroup | undefined
-    if (group) setExpandedGovernanceGroups(current => ({ ...current, [group]: true }))
+    if (group) setExpandedGovernanceGroups(current => Object.fromEntries(Object.keys(current).map(key => [key, key === group])) as typeof current)
   }, [target])
   const version = getSettingsVersionSnapshot()
   const activeThemeId = canonicalThemeId
@@ -462,7 +473,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     let cancelled = false
     void import('@/platform/native/runtimeLog').then(({ getRuntimeLogPath }) => {
       if (!cancelled) setRuntimeLogPath(getRuntimeLogPath())
-    })
+    }).catch(() => undefined)
     return () => {
       cancelled = true
     }
@@ -472,32 +483,53 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     if (!expandedGroups.governance || !expandedGovernanceGroups.observability || observabilityKeyLoaded) return
     let cancelled = false
     void getObservabilitySinkApiKey().then((apiKey) => {
-      if (!cancelled) { observabilityKeyBaseline.current = apiKey ?? ''; setObservabilitySinkApiKeyDraft(apiKey ?? ''); setObservabilityKeyLoaded(true) }
-    })
+      if (!cancelled) { observabilityKeyBaseline.current = apiKey ?? ''; setObservabilitySinkApiKeyDraft(apiKey ?? ''); setObservabilityKeyLoaded(true); setObservabilityKeyError(undefined) }
+    }).catch(() => { if (!cancelled) setObservabilityKeyError('load') })
     return () => {
       cancelled = true
     }
-  }, [expandedGovernanceGroups.observability, expandedGroups.governance, getObservabilitySinkApiKey])
+  }, [expandedGovernanceGroups.observability, expandedGroups.governance, getObservabilitySinkApiKey, observabilityReadAttempt])
 
-  const dataOperationLock = useRef(false)
-  const [dataBusy, setDataBusy] = useState(false)
-  const [dataFailed, setDataFailed] = useState(false)
+  const { busy: dataBusy, failed: dataFailed, run: runDataOperation } = useSettingsOperation(panel)
+  const dataActionFocus = useRef<{ target: HTMLElement; lifetime: AbortSignal } | undefined>(undefined)
+  const [importCancellation, setImportCancellation] = useState<{ lifetime: AbortSignal; phase: 'selecting' | 'waiting'; cancel: () => void }>()
+  const cancelImport = dataBusy && importCancellation && !importCancellation.lifetime.aborted ? importCancellation : undefined
+  const waitingToRestore = cancelImport?.phase === 'waiting'
+  useLayoutEffect(() => { if (!dataBusy) setImportCancellation(undefined) }, [dataBusy])
   useSettingsDraft(false, dataBusy, () => undefined)
-  async function runDataOperation(action: () => Promise<void>) {
-    if (dataOperationLock.current) return
-    dataOperationLock.current = true
-    setDataBusy(true)
-    setDataFailed(false)
-    try { await action() }
-    catch { setDataFailed(true) }
-    finally { dataOperationLock.current = false; setDataBusy(false) }
-  }
+  useEffect(() => {
+    const pending = dataActionFocus.current
+    if (dataBusy || !pending) return
+    let frame: number | undefined
+    const restoreAfterDialogs = () => {
+      if (dataActionFocus.current !== pending || dialog.hasPendingDialogs() || frame !== undefined) return
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        if (dataActionFocus.current !== pending || dialog.hasPendingDialogs()) return
+        dataActionFocus.current = undefined
+        const { target, lifetime } = pending
+        if (lifetime.aborted || !target.isConnected) return
+        const { activeElement, body } = target.ownerDocument
+        if (!activeElement || activeElement === body) target.focus()
+      })
+    }
+    // A dialog can open while its trigger is disabled and outlive the operation.
+    const unsubscribe = dialog.subscribeDialogs(restoreAfterDialogs)
+    restoreAfterDialogs()
+    return () => {
+      unsubscribe()
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
+  }, [dataBusy, dialog])
 
-  async function exportJson(options: PortableDataExportOptions = {}) {
+  async function exportJson(signal: AbortSignal, options: PortableDataExportOptions = {}) {
+    if (signal.aborted) return
     const result = await exportPortableDataToJsonFile({
       ...options,
       selection: options.selection ?? { mode: 'full' },
+      signal,
     })
+    if (signal.aborted) return
     const tavernAudit = summarizeTavernExportAudit(result)
     const tavernAuditMessage = tavernAudit.hidden || tavernAudit.privatePending || tavernAudit.pending
       ? `\n\n${t('settings.exportTavernAuditNotice', tavernAudit)}`
@@ -506,135 +538,176 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     const browserDownload = uri.startsWith('blob:')
     const message = browserDownload
       ? t('settings.exportBrowserReadyMessage')
-      : t('settings.exportDoneMessage', { uri })
-    dialog.notice({ title: t(browserDownload ? 'settings.exportReady' : 'settings.exportDone'), message: `${message}${tavernAuditMessage}`, tone: 'mint' })
+      : result.sharingFailed
+        ? t('settings.exportDownloadsWithoutSharing')
+        : t('settings.exportDoneMessage', { uri })
+    dialog.notice({
+      title: t(browserDownload ? 'settings.exportReady' : 'settings.exportDone'),
+      message: `${message}${tavernAuditMessage}`,
+      tone: result.sharingFailed ? 'amber' : 'mint',
+    })
   }
 
-  async function exportPrivateTavernJson() {
+  async function exportPrivateTavernJson(signal: AbortSignal) {
     const confirmed = await dialog.confirm({
       title: t('settings.exportTavernPrivateTitle'),
       message: t('settings.exportTavernPrivateMessage'),
       confirmLabel: t('settings.exportTavernPrivateConfirm'),
       cancelLabel: t('common.cancel'),
       tone: 'amber',
+      signal,
     })
-    if (!confirmed) return
-    await exportJson({ tavern: { includeHiddenMemory: true, includePendingWritebacks: true } })
+    if (!confirmed || signal.aborted) return
+    await exportJson(signal, { tavern: { includeHiddenMemory: true, includePendingWritebacks: true } })
   }
 
   function togglePortableBackupCategory(category: PortableBackupCategory) {
+    if (dataBusy) return
     setPortableBackupCategories((current) => current.includes(category)
       ? current.filter((item) => item !== category)
       : [...current, category])
   }
 
-  async function exportSelectedJson() {
+  async function exportSelectedJson(signal: AbortSignal) {
     if (!portableBackupCategories.length) return
-    await exportJson({
-      selection: { mode: 'selective', categories: portableBackupCategories },
+    await exportJson(signal, {
+      selection: { mode: 'selective', categories: [...portableBackupCategories] },
     })
   }
 
-  async function importJson() {
-    const result = await importPortableDataFromJsonFile({
-      confirmRestore: (preview) => dialog.confirm({
-        title: t('settings.restorePreviewTitle'),
-        message: formatPortableRestorePreview(preview, t),
-        confirmLabel: t('settings.restorePreviewConfirm'),
-        cancelLabel: t('common.cancel'),
-        tone: 'amber',
-      }),
+  function startDataAction(event: GestureResponderEvent, action: (signal: AbortSignal) => Promise<void>) {
+    const target = focusedWebPressTarget(event)
+    void runDataOperation(lifetime => {
+      dataActionFocus.current = target ? { target, lifetime } : undefined
+      return action(lifetime)
     })
-    if (result.ok && result.kind === 'mem0') {
-      const reviewNow = await dialog.confirm({
-        title: t('settings.importDone'),
-        message: importResultMessage(result, t),
-        confirmLabel: t('settings.reviewImportedMemories'),
-        cancelLabel: t('settings.reviewImportedMemoriesLater'),
-        tone: 'mint',
-      })
-      if (reviewNow) pushSettingsChildRoute('/settings/memory', { focus: 'review' })
-      return
+  }
+
+  async function importJson(lifetime: AbortSignal) {
+    const controller = Platform.OS === 'web' ? new AbortController() : undefined
+    const signal = controller?.signal ?? lifetime
+    const abort = () => controller?.abort()
+    let phase: 'selecting' | 'waiting' | undefined
+    let cancelledWait = false
+    function showCancellation(next?: typeof phase) {
+      phase = next
+      if (lifetime.aborted) return
+      setImportCancellation(next ? { lifetime, phase: next, cancel: () => {
+        if (phase !== next || lifetime.aborted || signal.aborted) return
+        cancelledWait = next === 'waiting'
+        if (cancelledWait) showCancellation()
+        abort()
+      } } : undefined)
     }
-    dialog.notice({
-      title: result.ok ? t('settings.importDone') : t('settings.importSkipped'),
-      message: importResultMessage(result, t),
-      tone: result.ok ? 'mint' : 'amber',
-    })
-  }
-
-  async function clearAllAppData() {
+    if (controller) {
+      lifetime.addEventListener('abort', abort, { once: true })
+      showCancellation('selecting')
+    }
     try {
-      await clearPortableApplicationData()
-      dialog.toast({ title: t('settings.clearData'), tone: 'amber' })
-    } catch (error) {
-      dialog.toast({
-        title: t('settings.clearData'),
-        message: userFacingErrorDetail(error),
-        tone: 'danger',
+      const result = await importPortableDataFromJsonFile({
+        signal,
+        ...(controller ? {
+          onFileSelectionSettled: () => {
+            if (phase === 'selecting' && !signal.aborted) showCancellation()
+          },
+          onRestoreAdmitted: () => showCancellation(),
+        } : {}),
+        confirmRestore: async (preview) => {
+          if (signal.aborted) return false
+          const confirmed = await dialog.confirm({
+            title: t('settings.restorePreviewTitle'),
+            message: formatPortableRestorePreview(preview, t),
+            confirmLabel: t('settings.restorePreviewConfirm'),
+            cancelLabel: t('common.cancel'),
+            tone: 'amber',
+            signal,
+            renderBody: () => <PortableRestoreReview preview={preview} />,
+          })
+          if (confirmed && controller && !signal.aborted) showCancellation('waiting')
+          return confirmed
+        },
       })
+      if (lifetime.aborted || (signal.aborted && !cancelledWait)) return
+      if (result.ok && result.kind === 'mem0') {
+        const reviewNow = await dialog.confirm({
+          title: t('settings.importDone'),
+          message: importResultMessage(result, t),
+          confirmLabel: t('settings.reviewImportedMemories'),
+          cancelLabel: t('settings.reviewImportedMemoriesLater'),
+          tone: 'mint',
+          signal,
+        })
+        if (reviewNow && !signal.aborted) pushSettingsChildRoute('/settings/memory', { focus: 'review' })
+        return
+      }
+      const settingsRefreshPending = result.ok && result.kind === 'islemind' && result.settingsRefreshPending
+      const title = result.ok ? 'settings.importDone'
+        : result.reason === 'recovery_required' ? 'settings.importRecoveryRequiredTitle' : 'settings.importSkipped'
+      dialog.notice({
+        title: t(title),
+        message: settingsRefreshPending ? t('settings.importSettingsRefreshPendingMessage') : importResultMessage(result, t),
+        tone: result.ok && !settingsRefreshPending ? 'mint' : 'amber',
+      })
+    } finally {
+      phase = undefined
+      if (controller) lifetime.removeEventListener('abort', abort)
     }
   }
 
-  function confirmResetSettings() {
-    void dialog.confirm({
-      title: t('settings.resetSettings'),
-      message: t('settings.resetSettingsConfirm'),
-      tone: 'danger',
-      confirmLabel: t('settings.reset'),
-      cancelLabel: t('common.cancel'),
-    }).then((confirmed) => {
-      if (confirmed) void resetSettings()
+  function confirmMaintenance(kind: 'reset' | 'clear') {
+    if (deletingConversations) return
+    void maintenanceOperation.run(async signal => {
+      setMaintenanceOutcome(null)
+      const confirmed = await dialog.confirm({
+        title: t(kind === 'reset' ? 'settings.resetSettings' : 'settings.clearData'),
+        message: t(kind === 'reset' ? 'maintenanceExperience.resetScope' : 'maintenanceExperience.clearScope'),
+        tone: 'danger', signal,
+        confirmLabel: t(kind === 'reset' ? 'settings.reset' : 'settings.clearData'),
+        cancelLabel: t('common.cancel'),
+      })
+      if (!confirmed || signal.aborted) return
+      try {
+        if (kind === 'reset') await resetPersistedSettings(signal)
+        else await clearPortableApplicationData()
+      } catch (error) {
+        if (!(error instanceof PortableImportRecoveryPendingError)) throw error
+        if (!signal.aborted) setMaintenanceOutcome(kind === 'reset' ? 'resetRecoveryPending' : 'clearRecoveryPending')
+        return
+      }
+      if (!signal.aborted) setMaintenanceOutcome(kind === 'reset' ? 'resetDone' : 'clearDone')
     })
   }
 
-  async function saveObservabilitySinkApiKey() {
-    if (!observabilityKeyLoaded || observabilitySaveLock.current) return
+  async function saveObservabilitySinkApiKey(clear = false) {
+    const signal = observabilityLifetime.current?.signal
+    if (!observabilityKeyLoaded || observabilitySaveLock.current || !signal || signal.aborted) return
+    const draft = observabilitySinkApiKeyDraft
+    const next = clear ? '' : draft.trim()
     observabilitySaveLock.current = true
     setSavingObservabilitySinkApiKey(true)
+    setObservabilityKeyError(undefined)
     try {
       const current = await getObservabilitySinkApiKey()
-      if ((current ?? '') !== observabilityKeyBaseline.current) { dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' }); return }
-      await setObservabilitySinkApiKey(observabilitySinkApiKeyDraft)
-      observabilityKeyBaseline.current = observabilitySinkApiKeyDraft.trim()
+      if (signal.aborted) return
+      // The key command can persist its value before the settings flag fails.
+      // Retrying that same reviewed value is safe; a different key still conflicts.
+      if ((current ?? '') !== observabilityKeyBaseline.current && (current ?? '') !== next) { setObservabilityKeyError('conflict'); return }
+      await setObservabilitySinkApiKey(next)
+      if (signal.aborted) return
+      // A retry can follow a successful secure write but failed settings flush.
+      observabilityKeyBaseline.current = next
       await flushPersistedSettings()
+      const saved = await getObservabilitySinkApiKey()
+      if (signal.aborted) return
+      if ((saved ?? '') !== next) { setObservabilityKeyError('conflict'); return }
+      setObservabilitySinkApiKeyDraft(value => value === draft ? next : value)
       setDiagnostics(null)
-      dialog.toast({
-        title: observabilitySinkApiKeyDraft.trim() ? t('settings.observabilitySinkApiKeySaved') : t('settings.observabilitySinkApiKeyCleared'),
-        tone: observabilitySinkApiKeyDraft.trim() ? 'mint' : 'amber',
-      })
-    } catch (error) {
-      dialog.toast({
-        title: t('settings.observabilitySinkApiKeySaveFailed'),
-        message: userFacingErrorDetail(error),
-        tone: 'danger',
-      })
+      dialog.toast({ title: t(next ? 'settings.observabilitySinkApiKeySaved' : 'settings.observabilitySinkApiKeyCleared'), tone: next ? 'mint' : 'amber' })
+    } catch {
+      if (!signal.aborted) setObservabilityKeyError('saveFailed')
     } finally {
       observabilitySaveLock.current = false
-      setSavingObservabilitySinkApiKey(false)
-    }
-  }
-
-  async function clearObservabilitySinkApiKey() {
-    if (observabilitySaveLock.current) return
-    observabilitySaveLock.current = true
-    setSavingObservabilitySinkApiKey(true)
-    try {
-      await setObservabilitySinkApiKey('')
-      observabilityKeyBaseline.current = ''
-      setObservabilitySinkApiKeyDraft('')
-      await flushPersistedSettings()
-      setDiagnostics(null)
-      dialog.toast({ title: t('settings.observabilitySinkApiKeyCleared'), tone: 'amber' })
-    } catch (error) {
-      dialog.toast({
-        title: t('settings.observabilitySinkApiKeySaveFailed'),
-        message: userFacingErrorDetail(error),
-        tone: 'danger',
-      })
-    } finally {
-      observabilitySaveLock.current = false
-      setSavingObservabilitySinkApiKey(false)
+      if (!signal.aborted) setSavingObservabilitySinkApiKey(false)
     }
   }
 
@@ -940,7 +1013,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         })
         return
       case 'retry-chat':
-        void openRuntimeRepairChat(task)
+        openRuntimeRepairChat(task)
         return
     }
   }
@@ -949,18 +1022,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     pushSettingsChildRoute(pathname, runtimeRepairRouteParams(task))
   }
 
-  async function openRuntimeRepairChat(task: RuntimeRepairTask) {
+  function openRuntimeRepairChat(task: RuntimeRepairTask) {
     const conversationId = task.target.conversationId
-    try {
-      const { useChatStore } = await import('@/store/chatStore')
-      const { conversations, select } = useChatStore.getState()
-      if (conversationId && conversations.some((conversation) => conversation.id === conversationId)) {
-        select(conversationId)
-        router.push({ pathname: '/chat/[id]', params: { id: conversationId, returnTo: 'settings', ...runtimeRepairRouteParams(task) } })
-        return
-      }
-    } catch {
-      // The same unavailable state handles a deferred module load failure.
+    if (conversationId?.trim()) {
+      // The focused chat route loads this exact record and handles failed or missing reads.
+      router.push({ pathname: '/chat/[id]', params: { id: encodeConversationRouteParam(conversationId), returnTo: 'settings', ...runtimeRepairRouteParams(task) } })
+      return
     }
     router.push('/')
     dialog.toast({
@@ -971,9 +1038,13 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   async function chooseLanguage(language: Language) {
-    setLanguage(language)
-    await changeAppLanguage(language)
-    dialog.toast({ title: t('settings.languageUpdated', { lng: language }), message: LANGUAGE_OPTIONS.find((item) => item.id === language)?.label, tone: 'mint' })
+    try {
+      await setLanguage(language)
+      await changeAppLanguage(language)
+      dialog.toast({ title: t('settings.languageUpdated', { lng: language }), message: LANGUAGE_OPTIONS.find((item) => item.id === language)?.label, tone: 'mint' })
+    } catch {
+      dialog.toast({ title: t('settingsSubsystem.operationFailed'), tone: 'danger' })
+    }
   }
 
   function updateSettingsList(key: 'providerAllowlist' | 'providerBlocklist' | 'modelAllowlist' | 'modelBlocklist', value: string) {
@@ -1016,40 +1087,32 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   async function refreshRuntimeDiagnostics() {
-    if (diagnosticsRefreshInFlightRef.current) return
-    diagnosticsRefreshInFlightRef.current = true
-    setRefreshingDiagnostics(true)
-    try {
+    await diagnosticsOperation.run(async signal => {
       const { emitPluginManifestCatalogSnapshotEvent, loadPluginManifestCatalogSnapshot } = await import('@/bootstrap/pluginManifest')
       const catalog = await loadPluginManifestCatalogSnapshot()
+      if (signal.aborted) return
       await emitPluginManifestCatalogSnapshotEvent(catalog, 'settings-diagnostics-refresh')
       const { buildRuntimeDiagnosticsSummary } = await import('@/bootstrap/runtimeDiagnostics')
       const summary = await buildRuntimeDiagnosticsSummary({ providers, settings })
+      if (signal.aborted) return
       setDiagnostics(summary)
       setPluginCatalog(catalog)
-    } catch (error) {
-      dialog.toast({
-        title: t('settings.runtimeDiagnosticsRefreshFailed'),
-        message: userFacingErrorDetail(error),
-        tone: 'danger',
-      })
-    } finally {
-      setRefreshingDiagnostics(false)
-      diagnosticsRefreshInFlightRef.current = false
-    }
+      setDiagnosticsCheckedAt(Date.now())
+    })
   }
 
-  async function copyRuntimeLogTail() {
+  async function copyRuntimeLogTail(signal: AbortSignal) {
     try {
       const [{ readRuntimeLogText }, Clipboard] = await Promise.all([
         import('@/platform/native/runtimeLog'),
         import('expo-clipboard'),
       ])
       const text = await readRuntimeLogText()
+      if (signal.aborted) return
       if (await Clipboard.setStringAsync(text || t('settings.runtimeLogEmpty')) !== true) throw new Error(t('chat.clipboardUnavailable'))
-      dialog.toast({ title: t('settings.runtimeLogCopied'), tone: 'mint' })
+      if (!signal.aborted) dialog.toast({ title: t('settings.runtimeLogCopied'), tone: 'mint' })
     } catch (error) {
-      dialog.toast({
+      if (!signal.aborted) dialog.toast({
         title: t('settings.runtimeLogCopyFailed'),
         message: userFacingErrorDetail(error),
         tone: 'danger',
@@ -1057,24 +1120,26 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     }
   }
 
-  async function shareRuntimeLogFile() {
+  async function shareRuntimeLogFile(signal: AbortSignal) {
     try {
       const [{ getRuntimeLogInfo }, Sharing] = await Promise.all([
         import('@/platform/native/runtimeLog'),
         import('expo-sharing'),
       ])
       const logInfo = await getRuntimeLogInfo()
+      if (signal.aborted) return
       if (!logInfo.exists || logInfo.size <= 0) {
-        await copyRuntimeLogTail()
+        await copyRuntimeLogTail(signal)
         return
       }
       if (await Sharing.isAvailableAsync()) {
+        if (signal.aborted) return
         await Sharing.shareAsync(logInfo.path, { mimeType: 'application/json', dialogTitle: t('settings.runtimeLogShare') })
         return
       }
-      await copyRuntimeLogTail()
+      await copyRuntimeLogTail(signal)
     } catch (error) {
-      dialog.toast({
+      if (!signal.aborted) dialog.toast({
         title: t('settings.runtimeLogShareFailed'),
         message: userFacingErrorDetail(error),
         tone: 'danger',
@@ -1082,14 +1147,22 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     }
   }
 
-  async function clearRuntimeLogFile() {
+  async function clearRuntimeLogFile(signal: AbortSignal) {
     try {
+      const confirmed = await dialog.confirm({ title: t('settings.runtimeLogClear'),
+        message: t('maintenanceExperience.clearLogScope'), tone: 'danger', signal,
+        confirmLabel: t('settings.runtimeLogClear'), cancelLabel: t('common.cancel') })
+      if (!confirmed || signal.aborted) return
       const { clearRuntimeLog } = await import('@/platform/native/runtimeLog')
+      if (signal.aborted) return
       await clearRuntimeLog()
-      await refreshRuntimeDiagnostics()
-      dialog.toast({ title: t('settings.runtimeLogCleared'), tone: 'amber' })
+      if (!signal.aborted) {
+        setDiagnostics(null)
+        setDiagnosticsCheckedAt(null)
+        dialog.toast({ title: t('settings.runtimeLogCleared'), tone: 'amber' })
+      }
     } catch (error) {
-      dialog.toast({
+      if (!signal.aborted) dialog.toast({
         title: t('settings.runtimeLogClearFailed'),
         message: userFacingErrorDetail(error),
         tone: 'danger',
@@ -1102,7 +1175,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         <View style={{ width: '100%', maxWidth: 860, alignSelf: 'center' }}>
         {Object.keys(fieldSession.entries).length ? <IsleButton label={t(Object.values(fieldSession.entries).some(entry => entry?.error) ? 'settingsWorkspace.error' : 'settingsWorkspace.unsaved')} onPress={() => {
           const groups = Object.keys(fieldSession.entries).map(key => SETTINGS_DESTINATIONS.find(entry => entry.section === `governance.${key}`)?.parentSection).filter(Boolean)
-          setExpandedGovernanceGroups(current => ({ ...current, ...Object.fromEntries(groups.map(group => [group!, true])) }))
+          setExpandedGovernanceGroups(current => Object.fromEntries(Object.keys(current).map(key => [key, key === groups[0]])) as typeof current)
         }} /> : null}
       <AnimatePresence>
       {controlView === 'system' && expandedGroups.appearance ? (
@@ -1167,21 +1240,29 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             detail={settings.themeAccent ?? t('settings.themeAccentDefault')}
           />
           <SettingsThemeAccentControl
+            key={accentEditorRevision}
             value={appearance.draft.themeAccent}
             draftRef={themeAccentDraft}
             disabled={appearance.busy}
             previewOnly
             onChange={(themeAccent) => appearance.edit({ themeAccent })}
+            onRawDirtyChange={setRawAccentDirty}
           />
           </SettingsSection>
           <SettingsSection id="theme.preview" style={{ gap: 10 }}>
             <AppearancePreview selection={appearance.draft} />
-            <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 20 }}>{t('settings.appearancePreviewHint')}</Text>
+            <View ref={appearancePreviewHint} testID="settings-appearance-preview-hint" tabIndex={Platform.OS === 'web' ? -1 : undefined}>
+              <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 20 }}>{t('settings.appearancePreviewHint')}</Text>
+            </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               <IsleButton testID="settings-appearance-apply" label={t('settings.applyAppearance')} busy={appearance.busy}
                 feedbackPhase={appearance.busy ? 'pending' : 'idle'} icon={foreground => <AppIcon name="check" size={16} color={foreground} />}
                 disabled={appearance.busy || !appearance.dirty || appearance.error === 'conflict'} onPress={(event) => { void appearance.apply(event) }} />
-              {appearance.dirty || appearance.error ? <IsleButton label={t('settingsWorkspace.reload')} disabled={appearance.busy} onPress={appearance.discard} /> : null}
+              {appearance.dirty || rawAccentDirty || appearance.error ? <IsleButton label={t('settingsWorkspace.reload')} disabled={appearance.busy} onPress={(event) => {
+                // The reload button disappears once the draft is cleared.
+                if (focusedWebPressTarget(event)) (appearancePreviewHint.current as unknown as HTMLElement | null)?.focus()
+                appearance.discard()
+              }} /> : null}
             </View>
           </SettingsSection>
           <SettingsSection id="background" style={{ gap: 12, paddingTop: 20, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }}>
@@ -1265,11 +1346,17 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             transition={foldoutMotion}
             style={foldoutBodyStyle}
           >
-<View style={{ flexDirection: actionCompact ? 'column' : 'row', gap: 10, marginBottom: 16 }}>
-  <DataButton label={t('settings.exportJson')} icon={foreground => <AppIcon name="download" color={foreground} size={18} />} disabled={dataBusy} onPress={() => void runDataOperation(() => exportJson())} />
-  <DataButton label={t('settings.importJson')} icon={foreground => <AppIcon name="upload" color={foreground} size={18} />} disabled={dataBusy} onPress={() => void runDataOperation(importJson)} />
+<View testID="settings-data-actions" style={{ gap: 20, marginBottom: 20 }}>
+  <SettingsCapabilityCard title={t('maintenanceExperience.backupTitle')} description={t('maintenanceExperience.backupHint')}>
+    <DataButton label={t('settings.exportJson')} icon={foreground => <AppIcon name="download" color={foreground} size={18} />} disabled={dataBusy} onPress={event => startDataAction(event, exportJson)} />
+  </SettingsCapabilityCard>
+  <SettingsCapabilityCard title={t('maintenanceExperience.restoreTitle')} description={t('maintenanceExperience.restoreHint')}>
+    <IsleButton testID="portable-import-action" block tone="soft" label={t(waitingToRestore ? 'settings.cancelRestoreWait' : cancelImport ? 'common.cancel' : 'settings.importJson')}
+      icon={foreground => <AppIcon name={cancelImport ? 'close' : 'upload'} color={foreground} size={18} />}
+      disabled={dataBusy && !cancelImport} onPress={cancelImport?.cancel ?? (event => startDataAction(event, importJson))} />
+  </SettingsCapabilityCard>
 </View>
-{dataBusy || dataFailed ? <Text accessibilityLiveRegion="polite" style={{ color: dataFailed ? colors.ui.tone.danger.foreground : colors.textSecondary }}>{t(dataFailed ? 'settingsSubsystem.operationFailed' : 'common.loading')}</Text> : null}
+{dataBusy || dataFailed ? <Text testID="portable-import-status" accessibilityLiveRegion="polite" style={{ color: dataFailed ? colors.ui.tone.danger.foreground : colors.textSecondary }}>{t(dataFailed ? 'settingsSubsystem.operationFailed' : waitingToRestore ? 'settings.waitingToRestore' : 'common.loading')}</Text> : null}
 <SettingsTaskWorkspace inline tasks={[
  { id: 'selected-export', title: t('settings.exportSelectedJson'), description: t('settingsUx.selectedExportHint'), icon: 'list-check', content: <><SettingsInlineLabel
               title={t('settings.backupCategories')}
@@ -1278,13 +1365,22 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               {PORTABLE_BACKUP_CATEGORY_OPTIONS.map((option) => {
                 const active = portableBackupCategories.includes(option.id)
+                const toggle = () => togglePortableBackupCategory(option.id)
                 return (
                   <IslePressable
                     key={option.id}
                     haptic
+                    accessibilityRole="checkbox"
                     accessibilityLabel={t(option.labelKey)}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => togglePortableBackupCategory(option.id)}
+                    disabled={dataBusy}
+                    accessibilityState={{ checked: active, disabled: dataBusy }}
+                    onPress={toggle}
+                    // React Native Web's press handler only activates buttons with Space.
+                    {...(Platform.OS === 'web' ? { onKeyDown: (event: { key: string; repeat: boolean; preventDefault: () => void }) => {
+                      if (event.key !== ' ') return
+                      event.preventDefault()
+                      if (!event.repeat) toggle()
+                    } } : {})}
                     style={settingsChipPressableStyle}
                   >
                     <IsleChip active={active}>{t(option.labelKey)}</IsleChip>
@@ -1292,17 +1388,18 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 )
               })}
             </View>
+            {dataFailed ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 22 }}>{t('settingsSubsystem.operationFailed')}</Text> : null}
             <DataButton
               label={t('settings.exportSelectedJson')}
               icon={foreground => <AppIcon name="download" color={foreground} size={18} />}
               disabled={dataBusy || !portableBackupCategories.length}
-              onPress={() => void runDataOperation(exportSelectedJson)}
+              onPress={event => startDataAction(event, exportSelectedJson)}
             />
             <Text style={{ color: colors.textTertiary, fontSize: 14, fontWeight: '700', lineHeight: 20 }}>
               {t('settings.importExportDescription')}
             </Text>
           </> },
- { id: 'private-export', title: t('settings.exportTavernPrivateJson'), description: t('settings.exportTavernPrivateMessage'), icon: 'shield', content: <IsleButton label={t('settings.exportTavernPrivateJson')} disabled={dataBusy} onPress={() => void runDataOperation(exportPrivateTavernJson)} /> },
+ { id: 'private-export', title: t('settings.exportTavernPrivateJson'), description: t('settings.exportTavernPrivateMessage'), icon: 'shield', content: <IsleButton label={t('settings.exportTavernPrivateJson')} disabled={dataBusy} onPress={event => startDataAction(event, exportPrivateTavernJson)} /> },
 ]} />
 </MotiView>
         ) : null}
@@ -1362,60 +1459,40 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             transition={foldoutMotion}
             style={foldoutBodyStyle}
           >
-            {diagnostics ? (
-              <>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                  <IsleChip tone={diagnostics.providers.degraded ? 'amber' : 'mint'}>
-                    {t('settings.runtimeDiagnosticsReady')}
-                  </IsleChip>
-                </View>
-                <IsleDisclosure
-                  title={t('settings.runtimeDiagnosticDetails')}
-                  summary={t('settings.runtimeDiagnosticsReady')}
-                  expanded={diagnosticDetailsOpen}
-                  onPress={() => setDiagnosticDetailsOpen((open) => !open)}
-                />
-                {diagnosticDetailsOpen ? (
-                  <RuntimeDiagnosticsDetails
-                    diagnostics={diagnostics}
-                    pluginCatalog={pluginCatalog}
-                  />
-                ) : null}
-              </>
-            ) : (
-              <View style={foldoutCardStyle(8)}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <IsleChip tone={refreshingDiagnostics ? 'amber' : 'default'}>
-                    {refreshingDiagnostics ? t('settings.runtimeDiagnosticsRefreshing') : t('settings.runtimeDiagnosticsIdle')}
-                  </IsleChip>
-                </View>
-                <IsleButton
-                  label={refreshingDiagnostics ? t('settings.runtimeDiagnosticsRefreshing') : t('settings.runtimeDiagnosticsRun')}
-                  compact
-                  disabled={refreshingDiagnostics}
-                  icon={foreground => <AppIcon name="activity" color={foreground} size={15} />}
-                  onPress={() => void refreshRuntimeDiagnostics()}
-                />
-              </View>
-            )}
+            <SettingsCapabilityCard title={t('maintenanceExperience.diagnosticsTitle')} description={t('maintenanceExperience.diagnosticsHint')}
+              metadata={<IsleChip tone={diagnosticsOperation.failed ? 'amber' : 'default'}>{t(refreshingDiagnostics ? 'settings.runtimeDiagnosticsRefreshing' : diagnostics ? 'settings.runtimeDiagnosticsReady' : 'settings.runtimeDiagnosticsIdle')}</IsleChip>}>
+              {diagnosticsCheckedAt ? <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 21 }}>{t('maintenanceExperience.checkedAt', { time: new Date(diagnosticsCheckedAt).toLocaleString() })}</Text> : null}
+              {diagnosticsOperation.failed ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 22 }}>{t(diagnostics ? 'maintenanceExperience.diagnosticsStale' : 'settings.runtimeDiagnosticsRefreshFailed')}</Text> : null}
+              <IsleButton testID="settings-diagnostics-run" label={t(refreshingDiagnostics ? 'settings.runtimeDiagnosticsRefreshing' : diagnostics ? 'settings.runtimeDiagnosticsRefresh' : 'settings.runtimeDiagnosticsRun')}
+                busy={refreshingDiagnostics} disabled={refreshingDiagnostics || logOperation.busy} onPress={() => void refreshRuntimeDiagnostics()}
+                icon={foreground => <AppIcon name="activity" color={foreground} size={18} />} />
+            </SettingsCapabilityCard>
             {diagnostics?.timeline.repairPlan.tasks.length ? (
               <RuntimeRepairTaskActions repairPlan={diagnostics.timeline.repairPlan} onOpenTask={openRuntimeRepairTask} />
             ) : null}
-            <View style={foldoutCardStyle(7)}>
-              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{t('settings.runtimeLogFile')}</Text>
-              <Text selectable style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>
-                {diagnostics?.log.path ?? runtimeLogPath ?? '—'}
-              </Text>
-              <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>
-                {t('settings.runtimeLogState', { size: diagnostics?.log.size ?? 0, max: diagnostics?.log.maxBytes ?? settings.runtimeLogMaxBytes ?? 1048576 })}
-              </Text>
-            </View>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              <IsleButton label={refreshingDiagnostics ? t('settings.runtimeDiagnosticsRefreshing') : t('settings.runtimeDiagnosticsRefresh')} compact icon={foreground => <AppIcon name="activity" color={foreground} size={15} />} onPress={() => void refreshRuntimeDiagnostics()} disabled={refreshingDiagnostics} />
-              <IsleButton label={t('settings.runtimeLogCopy')} compact icon={foreground => <AppIcon name="json" color={foreground} size={15} />} onPress={() => void copyRuntimeLogTail()} />
-              <IsleButton label={t('settings.runtimeLogShare')} compact icon={foreground => <AppIcon name="upload" color={foreground} size={15} />} onPress={() => void shareRuntimeLogFile()} />
-              <IsleButton label={t('settings.runtimeLogClear')} compact tone="danger" icon={foreground => <AppIcon name="delete" color={foreground} size={15} />} onPress={() => void clearRuntimeLogFile()} />
-            </View>
+            {diagnostics ? <View style={{ gap: 12 }}>
+              <IsleDisclosure title={t('settings.runtimeDiagnosticDetails')} summary={t('settings.runtimeDiagnosticsReady')}
+                expanded={diagnosticDetailsOpen} onPress={() => setDiagnosticDetailsOpen(open => !open)} />
+              {diagnosticDetailsOpen ? <RuntimeDiagnosticsDetails diagnostics={diagnostics} pluginCatalog={pluginCatalog} /> : null}
+            </View> : null}
+            <WorkspaceSurface role="task" testID="settings-runtime-log" style={{ gap: 12, marginTop: 12 }}>
+              <Text accessibilityRole="header" style={[colors.design!.semantic.typography.title, { color: colors.text }]}>{t('settings.runtimeLogFile')}</Text>
+              <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{diagnostics
+                ? t('settings.runtimeLogState', { size: diagnostics.log.size, max: diagnostics.log.maxBytes })
+                : t('maintenanceExperience.logUnknown')}</Text>
+              <IsleButton label={t('settings.runtimeLogCopy')} disabled={logOperation.busy || refreshingDiagnostics}
+                icon={foreground => <AppIcon name="json" color={foreground} size={16} />} onPress={() => void logOperation.run(copyRuntimeLogTail)} />
+              <IsleDisclosure title={t('maintenanceExperience.logDetails')} expanded={logDetailsOpen} onPress={() => setLogDetailsOpen(open => !open)} />
+              {logDetailsOpen ? <View style={{ gap: 12 }}>
+                <Text selectable style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 21 }}>{diagnostics?.log.path ?? runtimeLogPath ?? '—'}</Text>
+                <View style={{ flexDirection: narrowLayout ? 'column' : 'row', flexWrap: 'wrap', gap: 8 }}>
+                  <IsleButton label={t('settings.runtimeLogShare')} disabled={logOperation.busy || refreshingDiagnostics}
+                    icon={foreground => <AppIcon name="upload" color={foreground} size={16} />} onPress={() => void logOperation.run(shareRuntimeLogFile)} />
+                  <IsleButton label={t('settings.runtimeLogClear')} tone="danger" disabled={logOperation.busy || refreshingDiagnostics}
+                    icon={foreground => <AppIcon name="delete" color={foreground} size={16} />} onPress={() => void logOperation.run(clearRuntimeLogFile)} />
+                </View>
+              </View> : null}
+            </WorkspaceSurface>
           </MotiView>
         ) : null}
         </AnimatePresence>
@@ -1430,7 +1507,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             transition={foldoutMotion}
             style={foldoutBodyStyle}
           >
-<SettingsTaskWorkspace inline onTaskChange={id => setExpandedGovernanceGroups({ routing: id === 'routing', workflow: false, observability: id === 'observability', runtimeLimits: id === 'runtimeLimits', requestShaping: id === 'requestShaping', accessRules: id === 'accessRules' })} tasks={[{ id: 'routing', title: t('settingsUx.governance.routing'), description: t('settingsUx.governanceHints.routing'), icon: 'shield', targets: SETTINGS_DESTINATIONS.filter(entry => entry.parentSection === 'routing').map(entry => entry.section!), content: <>
+<Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary, marginBottom: 16 }]}>{t('maintenanceExperience.governanceHint')}</Text>
+<SettingsTaskWorkspace inline value={Object.entries(expandedGovernanceGroups).find(([, open]) => open)?.[0] ?? null} onTaskChange={id => setExpandedGovernanceGroups({ routing: id === 'routing', workflow: id === 'workflow', observability: id === 'observability', runtimeLimits: id === 'runtimeLimits', requestShaping: id === 'requestShaping', accessRules: id === 'accessRules' })} tasks={[{ id: 'routing', title: t('settingsUx.governance.routing'), description: t('settingsUx.governanceHints.routing'), icon: 'shield', targets: SETTINGS_DESTINATIONS.filter(entry => entry.parentSection === 'routing').map(entry => entry.section!), content: <>
             <SettingsSection id="governance.transportMode"><SegmentedSetting
               label={t('settings.transportMode')}
               options={TRANSPORT_OPTIONS}
@@ -1444,23 +1522,21 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
               onChange={(remoteCompactMode) => updateSettings({ remoteCompactMode })}
             /></SettingsSection>
             <View style={pairedFieldRowStyle}>
-              <SettingsSection id="governance.remoteCompactThreshold"><SavedSettingsField session={fieldSession} settingKey="remoteCompactThreshold"
+              <SettingsSection id="governance.remoteCompactThreshold" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="remoteCompactThreshold"
                 label={t('settings.remoteCompactThreshold')}
                 note={t('settings.remoteCompactThresholdNote')}
                 value={String(settings.remoteCompactThreshold ?? 0.8)}
                 normalize={normalizeRemoteCompactThresholdDraft}
                 onCommit={updateRemoteCompactThreshold}
                 inputProps={{ keyboardType: 'decimal-pad' }}
-                style={pairedFieldStyle}
               /></SettingsSection>
-              <SettingsSection id="governance.remoteCompactThresholdTokens"><SavedSettingsField session={fieldSession} settingKey="remoteCompactThresholdTokens"
+              <SettingsSection id="governance.remoteCompactThresholdTokens" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="remoteCompactThresholdTokens"
                 label={t('settings.remoteCompactThresholdTokens')}
                 note={t('settings.remoteCompactThresholdTokensNote')}
                 value={String(settings.remoteCompactThresholdTokens ?? 200000)}
                 normalize={(value) => normalizeBoundedIntegerDraft(value, 200000, 1024, 4000000)}
                 onCommit={(value) => updatePositiveInteger('remoteCompactThresholdTokens', value, 200000, 1024, 4000000)}
                 inputProps={{ keyboardType: 'number-pad' }}
-                style={pairedFieldStyle}
               /></SettingsSection>
             </View>
             <SettingsSection id="governance.payloadPolicyMode"><SegmentedSetting
@@ -1543,23 +1619,27 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
               onChange={(observabilitySinkHighFrequencyExportMode) => updateSettings({ observabilitySinkHighFrequencyExportMode })}
             /></SettingsSection>
             <View style={pairedFieldRowStyle}>
-              <SettingsSection id="governance.observabilitySinkAttributeLimit"><SavedSettingsField session={fieldSession} settingKey="observabilitySinkAttributeLimit"
+              <SettingsSection id="governance.observabilitySinkAttributeLimit" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="observabilitySinkAttributeLimit"
                 label={t('settings.observabilitySinkAttributeLimit')}
                 value={String(settings.observabilitySinkAttributeLimit ?? 48)}
                 normalize={(value) => normalizeBoundedIntegerDraft(value, 48, 1, 64)}
                 onCommit={(value) => updatePositiveInteger('observabilitySinkAttributeLimit', value, 48, 1, 64)}
                 inputProps={{ keyboardType: 'number-pad' }}
-                style={pairedFieldStyle}
               /></SettingsSection>
-              <SettingsSection id="governance.observabilitySinkAttributeStringLimit"><SavedSettingsField session={fieldSession} settingKey="observabilitySinkAttributeStringLimit"
+              <SettingsSection id="governance.observabilitySinkAttributeStringLimit" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="observabilitySinkAttributeStringLimit"
                 label={t('settings.observabilitySinkAttributeStringLimit')}
                 value={String(settings.observabilitySinkAttributeStringLimit ?? 160)}
                 normalize={(value) => normalizeBoundedIntegerDraft(value, 160, 1, 512)}
                 onCommit={(value) => updatePositiveInteger('observabilitySinkAttributeStringLimit', value, 160, 1, 512)}
                 inputProps={{ keyboardType: 'number-pad' }}
-                style={pairedFieldStyle}
               /></SettingsSection>
             </View>
+            {observabilityKeyError ? <View style={{ gap: 8 }}>
+              <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 22 }}>{t(observabilityKeyError === 'load' ? 'maintenanceExperience.keyLoadFailed' : `settingsWorkspace.${observabilityKeyError}`)}</Text>
+              <IsleButton label={t(observabilityKeyError === 'load' ? 'maintenanceExperience.retryKeyLoad' : 'settingsWorkspace.reload')} disabled={savingObservabilitySinkApiKey} onPress={() => {
+                setObservabilityKeyLoaded(false); setObservabilityReadAttempt(value => value + 1)
+              }} />
+            </View> : null}
             <SettingsSection id="governance.observabilitySinkApiKey"><IsleField
               label={t('settings.observabilitySinkApiKey')}
               note={t('settings.observabilitySinkApiKeyNote')}
@@ -1579,15 +1659,15 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 compact
                 icon={foreground => <AppIcon name="provider-key" color={foreground} size={15} />}
                 onPress={() => void saveObservabilitySinkApiKey()}
-                disabled={savingObservabilitySinkApiKey}
+                disabled={!observabilityKeyLoaded || savingObservabilitySinkApiKey || observabilityKeyError === 'conflict'}
               />
               <IsleButton
                 label={t('settings.observabilitySinkApiKeyClear')}
                 compact
                 tone="danger"
                 icon={foreground => <AppIcon name="delete" color={foreground} size={15} />}
-                onPress={() => void clearObservabilitySinkApiKey()}
-                disabled={savingObservabilitySinkApiKey || (!observabilitySinkApiKeyDraft && settings.observabilitySinkApiKeyConfigured !== true)}
+                onPress={() => void saveObservabilitySinkApiKey(true)}
+                disabled={!observabilityKeyLoaded || savingObservabilitySinkApiKey || observabilityKeyError === 'conflict' || (!observabilitySinkApiKeyDraft && settings.observabilitySinkApiKeyConfigured !== true)}
               />
               <IsleChip tone={settings.observabilitySinkApiKeyConfigured === true ? 'mint' : 'default'}>
                 {settings.observabilitySinkApiKeyConfigured === true ? t('settings.observabilitySinkApiKeyConfigured') : t('settings.observabilitySinkApiKeyMissing')}
@@ -1613,27 +1693,25 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           </> },
 { id: 'runtimeLimits', title: t('settingsUx.governance.runtimeLimits'), description: t('settingsUx.governanceHints.runtimeLimits'), icon: 'shield', targets: SETTINGS_DESTINATIONS.filter(entry => entry.parentSection === 'runtimeLimits').map(entry => entry.section!), content: <>
             <View style={pairedFieldRowStyle}>
-              <SettingsSection id="governance.sessionConcurrencyLimit"><SavedSettingsField session={fieldSession} settingKey="sessionConcurrencyLimit"
+              <SettingsSection id="governance.sessionConcurrencyLimit" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="sessionConcurrencyLimit"
                 label={t('settings.sessionConcurrencyLimit')}
                 value={String(settings.sessionConcurrencyLimit ?? 1)}
                 normalize={(value) => normalizeBoundedIntegerDraft(value, 1, 1, 8)}
                 onCommit={(value) => updatePositiveInteger('sessionConcurrencyLimit', value, 1, 1, 8)}
                 inputProps={{ keyboardType: 'number-pad' }}
-                style={pairedFieldStyle}
               /></SettingsSection>
-              <SettingsSection id="governance.sessionQueueTimeoutMs"><SavedSettingsField session={fieldSession} settingKey="sessionQueueTimeoutMs"
+              <SettingsSection id="governance.sessionQueueTimeoutMs" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="sessionQueueTimeoutMs"
                 label={t('settings.sessionQueueTimeoutMs')}
                 value={String(settings.sessionQueueTimeoutMs ?? 1500)}
                 normalize={(value) => normalizeBoundedIntegerDraft(value, 1500, 0, 30000)}
                 onCommit={(value) => updatePositiveInteger('sessionQueueTimeoutMs', value, 1500, 0, 30000)}
                 inputProps={{ keyboardType: 'number-pad' }}
-                style={pairedFieldStyle}
               /></SettingsSection>
             </View>
             <View style={foldoutCardStyle()}>
               <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{t('settings.sessionAffinitySettings')}</Text>
               <IsleToggle
-                icon={<AppIcon name="provider-key" color={colors.text} size={18} />}
+                icon={foreground => <AppIcon name="provider-key" color={foreground} size={18} />}
                 title={t('settings.sessionAffinityEnabled')}
                 description={t('settings.sessionAffinityEnabledDescription')}
                 active={settings.sessionAffinityEnabled === true}
@@ -1651,21 +1729,19 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             <View style={foldoutCardStyle()}>
               <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{t('settings.retryTimeoutSettings')}</Text>
               <View style={pairedFieldRowStyle}>
-                <SettingsSection id="governance.upstreamRequestTimeoutMs"><SavedSettingsField session={fieldSession} settingKey="upstreamRequestTimeoutMs"
+                <SettingsSection id="governance.upstreamRequestTimeoutMs" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="upstreamRequestTimeoutMs"
                   label={t('settings.upstreamRequestTimeoutMs')}
                   value={String(settings.upstreamRequestTimeoutMs ?? 60000)}
                   normalize={(value) => normalizeBoundedIntegerDraft(value, 60000, 5000, 300000)}
                   onCommit={(value) => updatePositiveInteger('upstreamRequestTimeoutMs', value, 60000, 5000, 300000)}
                   inputProps={{ keyboardType: 'number-pad' }}
-                  style={pairedFieldStyle}
                 /></SettingsSection>
-                <SettingsSection id="governance.upstreamMaxRetries"><SavedSettingsField session={fieldSession} settingKey="upstreamMaxRetries"
+                <SettingsSection id="governance.upstreamMaxRetries" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="upstreamMaxRetries"
                   label={t('settings.upstreamMaxRetries')}
                   value={String(settings.upstreamMaxRetries ?? 1)}
                   normalize={(value) => normalizeBoundedIntegerDraft(value, 1, 0, 5)}
                   onCommit={(value) => updatePositiveInteger('upstreamMaxRetries', value, 1, 0, 5)}
                   inputProps={{ keyboardType: 'number-pad' }}
-                  style={pairedFieldStyle}
                 /></SettingsSection>
               </View>
               <IsleToggle
@@ -1674,21 +1750,19 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 onPress={() => updateSettings({ upstreamCircuitBreakerEnabled: settings.upstreamCircuitBreakerEnabled === false })}
               />
               <View style={pairedFieldRowStyle}>
-                <SettingsSection id="governance.upstreamCircuitBreakerFailureThreshold"><SavedSettingsField session={fieldSession} settingKey="upstreamCircuitBreakerFailureThreshold"
+                <SettingsSection id="governance.upstreamCircuitBreakerFailureThreshold" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="upstreamCircuitBreakerFailureThreshold"
                   label={t('settings.upstreamCircuitBreakerFailureThreshold')}
                   value={String(settings.upstreamCircuitBreakerFailureThreshold ?? 3)}
                   normalize={(value) => normalizeBoundedIntegerDraft(value, 3, 1, 20)}
                   onCommit={(value) => updatePositiveInteger('upstreamCircuitBreakerFailureThreshold', value, 3, 1, 20)}
                   inputProps={{ keyboardType: 'number-pad' }}
-                  style={pairedFieldStyle}
                 /></SettingsSection>
-                <SettingsSection id="governance.upstreamCircuitBreakerCooldownMs"><SavedSettingsField session={fieldSession} settingKey="upstreamCircuitBreakerCooldownMs"
+                <SettingsSection id="governance.upstreamCircuitBreakerCooldownMs" style={pairedFieldStyle}><SavedSettingsField session={fieldSession} settingKey="upstreamCircuitBreakerCooldownMs"
                   label={t('settings.upstreamCircuitBreakerCooldownMs')}
                   value={String(settings.upstreamCircuitBreakerCooldownMs ?? 60000)}
                   normalize={(value) => normalizeBoundedIntegerDraft(value, 60000, 1000, 3600000)}
                   onCommit={(value) => updatePositiveInteger('upstreamCircuitBreakerCooldownMs', value, 60000, 1000, 3600000)}
                   inputProps={{ keyboardType: 'number-pad' }}
-                  style={pairedFieldStyle}
                 /></SettingsSection>
               </View>
             </View>
@@ -1778,10 +1852,10 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             transition={foldoutMotion}
             style={foldoutBodyStyle}
           >
-            <View style={{ borderRadius: Math.min(colors.ui.radius.card, 8), padding: 10, backgroundColor: resolveSettingsFoldoutSurface(colors, colors.ui.liquidGlass, 'muted'), borderWidth: subtleBorderWidth, borderColor: resolveSettingsFoldoutBorder(colors, colors.ui.liquidGlass) }}>
+            <WorkspaceSurface role="support" style={{ gap: 10 }}>
               <VersionRow label={t('settings.appVersion')} value={`${version.appVersion} (${version.buildVersion})`} />
               {!googlePlayDistribution ? <VersionRow label={t('settings.lastCheck')} value={formatSettingsUpdateCheckTime(settings.lastApkUpdateCheckAt, t)} /> : null}
-            </View>
+            </WorkspaceSurface>
             {googlePlayDistribution ? (
               <>
                 <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20 }}>{t('updates.googlePlayManaged')}</Text>
@@ -1800,15 +1874,39 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                   disabled={updatingApk}
                 />
               </View>
-              <View style={{ flexGrow: 1.2, flexShrink: 1, flexBasis: narrowLayout ? '100%' : '50%', minWidth: 0 }}>
+            </View>
+            {updateProgressDetail ? (
+              <WorkspaceSurface role="task" style={{ gap: 8 }}>
+                <Text style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{updateActionLabel}</Text>
+                <IsleProgress
+                  percent={updateProgressPercent}
+                  size="small"
+                  showInfo={!updateProgressIndeterminate}
+                  infoPosition="right"
+                  indeterminate={updateProgressIndeterminate}
+                  accessibilityLabel={updateActionLabel}
+                  style={{ marginTop: 8 }}
+                />
+                <Text style={{ marginTop: 4, color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{updateProgressDetail}</Text>
+                {apkUpdateStage === 'downloading' || apkUpdateStage === 'verifying' ? (
+                  <IsleButton label={t(cancellingApk ? 'updates.cancelling' : 'updates.cancelDownload')} tone="soft" disabled={cancellingApk} onPress={() => {
+                    setCancellingApk(true)
+                    apkOperationRef.current?.abort()
+                  }} style={{ marginTop: 8 }} />
+                ) : null}
+              </WorkspaceSurface>
+            ) : null}
+            <SettingsSection id="apk-update-delivery">
+              <ApkUpdateDeliverySettings />
+            </SettingsSection>
+            <WorkspaceSurface role="support" testID="settings-update-preferences" style={{ gap: 18, marginTop: 12 }}>
+              <Text accessibilityRole="header" style={[colors.design!.semantic.typography.title, { color: colors.text }]}>{t('maintenanceExperience.updatePreferences')}</Text>
                 <IsleToggle
-                  icon={<AppIcon name="retry" color={colors.text} size={18} />}
+                  icon={foreground => <AppIcon name="retry" color={foreground} size={18} />}
                   title={t('settings.autoCheck')}
                   active={settings.autoUpdateCheckEnabled ?? true}
                   onPress={toggleAutoCheck}
                 />
-              </View>
-            </View>
             <SettingsSection id="apk-update-interval">
               <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>{t('updates.checkInterval')}</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -1830,37 +1928,14 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
                 ))}
               </View>
             </SettingsSection>
-            <SettingsSection id="apk-update-delivery">
-              <ApkUpdateDeliverySettings />
-            </SettingsSection>
             <IsleToggle
-              icon={<AppIcon name="stop" color={colors.text} size={18} />}
+              icon={foreground => <AppIcon name="stop" color={foreground} size={18} />}
               title={t('settings.neverRemindUpdates')}
               description={t('settings.neverRemindUpdatesDescription')}
               active={settings.neverRemindUpdates === true}
               onPress={() => void toggleNeverRemindUpdates()}
             />
-            {updateProgressDetail ? (
-              <View style={{ borderRadius: Math.min(colors.ui.radius.card, 8), padding: 10, backgroundColor: resolveSettingsFoldoutSurface(colors, colors.ui.liquidGlass, 'muted'), borderWidth: subtleBorderWidth, borderColor: resolveSettingsFoldoutBorder(colors, colors.ui.liquidGlass) }}>
-                <Text style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{updateActionLabel}</Text>
-                <IsleProgress
-                  percent={updateProgressPercent}
-                  size="small"
-                  showInfo={!updateProgressIndeterminate}
-                  infoPosition="right"
-                  indeterminate={updateProgressIndeterminate}
-                  accessibilityLabel={updateActionLabel}
-                  style={{ marginTop: 8 }}
-                />
-                <Text style={{ marginTop: 4, color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{updateProgressDetail}</Text>
-                {apkUpdateStage === 'downloading' || apkUpdateStage === 'verifying' ? (
-                  <IsleButton label={t(cancellingApk ? 'updates.cancelling' : 'updates.cancelDownload')} tone="soft" disabled={cancellingApk} onPress={() => {
-                    setCancellingApk(true)
-                    apkOperationRef.current?.abort()
-                  }} style={{ marginTop: 8 }} />
-                ) : null}
-              </View>
-            ) : null}
+            </WorkspaceSurface>
             </>
             )}
           </MotiView>
@@ -1877,18 +1952,21 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
             transition={foldoutMotion}
             style={foldoutBodyStyle}
           >
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              <DeleteAllConversationsButton />
-              <DangerButton label={t('settings.resetSettings')} icon={foreground => <AppIcon name="retry" color={foreground} size={18} />} onPress={confirmResetSettings} />
-              <DangerButton label={t('settings.clearData')} icon={foreground => <AppIcon name="delete" color={foreground} size={18} />} onPress={() => void dialog.confirm({
-                title: t('settings.clearData'),
-                message: t('settings.clearDataConfirm'),
-                tone: 'danger',
-                confirmLabel: t('settings.clearData'),
-                cancelLabel: t('common.cancel'),
-              }).then((confirmed) => {
-                if (confirmed) void clearAllAppData()
-              })} />
+            <View testID="settings-maintenance-actions" style={{ gap: 20 }}>
+              <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('maintenanceExperience.dangerHint')}</Text>
+              <SettingsCapabilityCard title={t('conversation.deleteAll.title')} description={t('maintenanceExperience.conversationsScope')}>
+                <DeleteAllConversationsButton disabled={maintenanceOperation.busy} onBusyChange={setDeletingConversations} />
+              </SettingsCapabilityCard>
+              <SettingsCapabilityCard title={t('settings.resetSettings')} description={t('maintenanceExperience.resetScope')}>
+                <IsleButton label={t('settings.resetSettings')} tone="danger" disabled={maintenanceBusy} onPress={() => confirmMaintenance('reset')} />
+              </SettingsCapabilityCard>
+              <SettingsCapabilityCard title={t('settings.clearData')} description={t('maintenanceExperience.clearScope')}>
+                <IsleButton label={t('settings.clearData')} tone="danger" disabled={maintenanceBusy} onPress={() => confirmMaintenance('clear')} />
+              </SettingsCapabilityCard>
+              {maintenanceBusy || maintenanceOperation.failed || maintenanceOutcome ? <Text accessibilityLiveRegion="polite"
+                style={{ color: maintenanceFailed ? colors.ui.tone.danger.foreground : colors.textSecondary, fontSize: 14, lineHeight: 22 }}>
+                {maintenanceOperation.failed ? t('maintenanceExperience.maintenanceFailed') : maintenanceBusy ? t('common.loading') : maintenanceOutcome && t(`maintenanceExperience.${maintenanceOutcome}`)}
+              </Text> : null}
             </View>
           </MotiView>
         ) : null}
@@ -1921,12 +1999,12 @@ function RuntimeRepairTaskActions({
   onOpenTask: (task: RuntimeRepairTask) => void
 }) {
   const { colors } = useAppTheme()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const { t } = useTranslation()
-  const actionCompact = width < 360
+  const actionCompact = width / fontScale < 360
   const visibleTasks = repairPlan.tasks.slice(0, 4)
   return (
-    <View style={{ borderRadius: Math.min(colors.ui.radius.card, 8), padding: 10, backgroundColor: colors.ui.monet ? colors.ui.semantic.surface.muted : colors.ui.liquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted, borderWidth: colors.ui.monet ? 1 : StyleSheet.hairlineWidth, borderColor: colors.ui.monet ? colors.material.stroke : colors.ui.liquidGlass ? colors.ui.actionBar.itemBorder : colors.ui.semantic.chrome.border, gap: 9 }}>
+    <WorkspaceSurface role="task" style={{ gap: 12 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <AppIcon name="tools" color={colors.textSecondary} size={16} />
         <View style={{ flex: 1, minWidth: 0 }}>
@@ -1951,13 +2029,13 @@ function RuntimeRepairTaskActions({
               tone={tone}
               icon={foreground => <AppIcon name={runtimeRepairTaskIconName(task.target.kind)} color={foreground} size={14} />}
               onPress={() => onOpenTask(task)}
-              style={{ flexGrow: 1, flexShrink: 1, flexBasis: actionCompact ? '100%' : '47%', minWidth: 0, alignSelf: 'stretch' }}
+              style={{ flexGrow: actionCompact ? 0 : 1, flexShrink: 1, flexBasis: actionCompact ? undefined : '47%', minWidth: 0, alignSelf: 'stretch' }}
               textStyle={{ textAlign: 'center' }}
             />
           )
         })}
       </View>
-    </View>
+    </WorkspaceSurface>
   )
 }
 
@@ -2359,8 +2437,8 @@ function runtimeRepairRouteParams(task: RuntimeRepairTask): Record<string, strin
       latestEventId: task.latestEventId,
       eventCount: String(task.eventCount),
       summary: task.summary,
-    }).filter(([, value]) => typeof value === 'string' && value.trim()),
-  ) as Record<string, string>
+    }).flatMap(([key, value]) => typeof value === 'string' && value.trim() ? [[key, encodeURIComponent(value)] as const] : []),
+  )
 }
 
 function runtimeRepairTaskButtonTone(task: RuntimeRepairTask): 'danger' | 'amber' | 'soft' {
@@ -2399,6 +2477,9 @@ function importResultMessage(
   if (!result.ok && result.reason === 'read_failed') return t('settings.importReadFailedMessage')
   if (!result.ok && result.reason === 'invalid_json') return t('settings.importInvalidJsonMessage')
   if (!result.ok && result.reason === 'persistence_failed') return t('settings.importPersistenceFailedMessage')
+  if (!result.ok && result.reason === 'recovery_required') return t('settings.importRecoveryRequiredMessage')
+  if (!result.ok && result.reason === 'preview_changed') return t('settings.importPreviewChangedMessage')
+  if (!result.ok && result.reason === 'chat_reply_active') return t('settings.importChatReplyActiveMessage')
   if (!result.ok && result.reason === 'protected_storage_required') return t('settings.importProtectedStorageRequiredMessage')
   if (!result.ok && (result.reason === 'selection_cancelled' || result.reason === 'operation_cancelled')) return t('settings.importCancelledMessage')
   if (!result.ok) return t('settings.importSkippedMessage')
@@ -2410,24 +2491,9 @@ function formatPortableRestorePreview(
   preview: PortableDataRestorePreview,
   t: ReturnType<typeof useTranslation>['t'],
 ): string {
-  const categories = preview.selectedCategories
-    .map((category) => {
-      const option = PORTABLE_BACKUP_CATEGORY_OPTIONS.find((candidate) => candidate.id === category)
-      return option ? t(option.labelKey) : category
-    })
-    .join(', ')
-  const records = Object.values(preview.counts).reduce((sum, count) => sum + count, 0)
-  return t('settings.restorePreviewMessage', {
-    mode: preview.selection.mode === 'full'
-      ? t('settings.restorePreviewModeFull')
-      : t('settings.restorePreviewModeSelective'),
-    categories,
-    records,
-    conflicts: preview.conflicts.length,
-    dependencies: preview.missingDependencies.length,
-    credentials: preview.preserveSecureState
-      ? t('settings.restorePreviewCredentialsPreserved')
-      : t('settings.restorePreviewCredentialsReconnect'),
+  return t('maintenanceExperience.restoreSummary', {
+    mode: t(preview.selection.mode === 'full' ? 'settings.restorePreviewModeFull' : 'settings.restorePreviewModeSelective'),
+    count: preview.selectedCategories.reduce((sum, category) => sum + preview.counts[category], 0),
   })
 }
 
@@ -2441,8 +2507,7 @@ function VersionRow({ label, value }: { label: string; value: string }) {
   )
 }
 
-function DataButton({ label, icon, onPress, disabled = false }: { label: string; icon: Parameters<typeof IsleButton>[0]['icon']; onPress: () => void; disabled?: boolean }) {
-  const { colors } = useAppTheme()
+function DataButton({ label, icon, onPress, disabled = false }: { label: string; icon: Parameters<typeof IsleButton>[0]['icon']; onPress: (event: GestureResponderEvent) => void; disabled?: boolean }) {
   return (
     <IsleButton
       label={label}
@@ -2451,13 +2516,8 @@ function DataButton({ label, icon, onPress, disabled = false }: { label: string;
       block
       onPress={onPress}
       disabled={disabled}
-      style={{ flexGrow: 1, flexShrink: 1, flexBasis: '47%', minWidth: 0, alignSelf: 'stretch', minHeight: 48, borderRadius: Math.min(colors.ui.radius.controlLarge, 8), justifyContent: 'center', paddingHorizontal: 14 }}
+      style={{ minWidth: 0, alignSelf: 'stretch', minHeight: 48, justifyContent: 'center', paddingHorizontal: 14 }}
       textStyle={{ textAlign: 'center', textAlignVertical: 'center' }}
     />
   )
-}
-
-function DangerButton({ label, icon, onPress }: { label: string; icon: Parameters<typeof IsleButton>[0]['icon']; onPress: () => void }) {
-  const { colors } = useAppTheme()
-  return <IsleButton label={label} icon={icon} tone="danger" onPress={onPress} style={{ flexGrow: 1, flexShrink: 1, flexBasis: '47%', minWidth: 0, minHeight: 48, borderRadius: Math.min(colors.ui.radius.controlLarge, 8) }} />
 }

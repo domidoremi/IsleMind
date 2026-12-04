@@ -28,14 +28,18 @@ const secureStorageFaults = {
 }
 const contextMemoryRows = []
 const contextKnowledgeDocuments = []
+const knowledgeDocumentInsertGates = new Map()
 const contextKnowledgeChunks = []
 const contextDocumentSources = []
 const conversationRecords = []
 const conversationRecordStates = []
 const conversationMessageRecords = []
+let conversationSearchRevision = 0
+let addressedConversationReads
 const compactStateRows = []
 const portableImportRecoveryBlobRows = new Map()
 const localFileFixtures = new Map()
+const localFileReadGates = new Map()
 const localDownloadFixtures = new Map()
 const localFileReadRequests = []
 const localFileOperations = []
@@ -43,27 +47,31 @@ const documentPickerRequests = []
 const launchedIntents = []
 const sharedFiles = []
 const sqliteOpenRequests = []
-// The newly integrated availability owner uses SQL predicates/transactions that
-// must not be approximated by the legacy array fixtures below. Keep those
-// unrelated fixtures intact and exercise these tables through a real engine.
-const modelAvailabilityDatabases = new Map()
-function modelAvailabilityDatabase(name) {
-  if (!modelAvailabilityDatabases.has(name)) {
+// Availability and usage operate on real SQLite tables. Unrelated legacy
+// fixtures below retain their array-backed records.
+const sqlFixtureDatabases = new Map()
+function sqlFixtureDatabase(name) {
+  if (!sqlFixtureDatabases.has(name)) {
     const database = process.versions.bun
       ? new (require('bun:sqlite').Database)(':memory:')
       : new (require('node:sqlite').DatabaseSync)(':memory:')
-    modelAvailabilityDatabases.set(name, database)
+    sqlFixtureDatabases.set(name, database)
   }
-  const database = modelAvailabilityDatabases.get(name)
+  const database = sqlFixtureDatabases.get(name)
   return { exec: (sql) => database.exec(sql), prepare: (sql) => database.prepare(sql) }
 }
-function isModelAvailabilitySql(sql, args = []) {
+function isFixtureSql(sql, args = []) {
   return /provider_model_(?:scopes|current|observations)/i.test(sql)
+    || /usage_(?:records|daily_rollups|pricing_entries|import_markers)/i.test(sql)
     || /sqlite_master[\s\S]*platform_schema_migrations/i.test(sql)
     || /CREATE TABLE IF NOT EXISTS platform_schema_migrations/i.test(sql)
-    || /platform_schema_migrations/i.test(sql) && args[0] === 'provider-model-availability'
+    || /platform_schema_migrations/i.test(sql) && ['provider-model-availability', 'diagnostics'].includes(args[0])
+    || (process.argv.includes('--focus=plain-native-compaction') && (
+      /\b(?:assistant_runs|assistant_run_\w+|knowledge_context_snapshots|harness_run_budgets|harness_attempt_owners|harness_budget_members)\b/i.test(sql)
+      || /platform_schema_migrations/i.test(sql) && ['assistant-runtime', 'knowledge', 'harness-budget'].includes(args[0])
+    ))
 }
-process.once('exit', () => { for (const database of modelAvailabilityDatabases.values()) database.close() })
+process.once('exit', () => { for (const database of sqlFixtureDatabases.values()) database.close() })
 let nextReadDirectoryEntries = null
 let nextLocalModelPublishError = null
 let nextLocalFileReadError = null
@@ -347,26 +355,33 @@ Module._load = function loadWithMocks(request, parent, isMain) {
         if (name === SQLITE_WEB_PERSISTENCE_TEST_DATABASE_NAME) {
           return createSqliteWebPersistenceTestDatabase()
         }
-        const availabilitySqlite = modelAvailabilityDatabase(name)
+        const sqlite = sqlFixtureDatabase(name)
         return ({
         execAsync: async (sql) => {
-          if (isModelAvailabilitySql(sql) || /^\s*PRAGMA\s/i.test(sql)) availabilitySqlite.exec(sql)
+          if (isFixtureSql(sql) || /^\s*PRAGMA\s/i.test(sql)) sqlite.exec(sql)
         },
         closeAsync: async () => undefined,
         withTransactionAsync: async (work) => {
-          availabilitySqlite.exec('BEGIN')
-          try { const result = await work(); availabilitySqlite.exec('COMMIT'); return result }
-          catch (error) { availabilitySqlite.exec('ROLLBACK'); throw error }
+          sqlite.exec('BEGIN')
+          try { const result = await work(); sqlite.exec('COMMIT'); return result }
+          catch (error) { sqlite.exec('ROLLBACK'); throw error }
         },
         runAsync: async (sql, ...args) => {
-          if (isModelAvailabilitySql(sql, args)) {
-            const result = availabilitySqlite.prepare(sql).run(...args)
+          if (isFixtureSql(sql, args)) {
+            const result = sqlite.prepare(sql).run(...args)
             return { changes: Number(result.changes), lastInsertRowId: Number(result.lastInsertRowid) }
           }
-          if (/UPDATE memories SET lastHitAt/i.test(sql)) {
-            const [lastHitAt, id] = args
-            const row = contextMemoryRows.find((item) => item.id === id)
+          if (/UPDATE conversation_search_revision SET revision = revision \+ 1 WHERE id = 1/i.test(sql)) {
+            conversationSearchRevision++
+            return { changes: 1, lastInsertRowId: 0 }
+          }
+          if (/UPDATE (?:memories|knowledge_chunks) SET lastHitAt/i.test(sql)) {
+            const [lastHitAt, id, retrievalRevision, before] = args
+            const rows = /UPDATE memories/i.test(sql) ? contextMemoryRows : contextKnowledgeChunks
+            const row = rows.find((item) => item.id === id && item.retrievalRevision === retrievalRevision
+              && (item.lastHitAt == null || item.lastHitAt < before))
             if (row) row.lastHitAt = lastHitAt
+            return { changes: row ? 1 : 0, lastInsertRowId: 0 }
           }
           if (/UPDATE memories SET status = \?, updatedAt = \? WHERE id = \?/i.test(sql)) {
             const [status, updatedAt, id] = args
@@ -374,6 +389,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
             if (row) {
               row.status = status
               row.updatedAt = updatedAt
+              row.retrievalRevision = randomUUID()
             }
           }
           if (/DELETE FROM memories/i.test(sql)) {
@@ -449,7 +465,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
               id, content, status, scopeKind, scopeId, subject, normalizedSubject, factKey,
               normalizedKey, factValue, sensitivity, sourceMessageIdsJson, validFrom, validUntil,
               supersedesId, conflictWithId, conversationId, sourceKind, sourceDetail, confidence,
-              lastHitAt, lastConfirmedAt, createdAt, updatedAt,
+              lastHitAt, lastConfirmedAt, createdAt, updatedAt, retrievalRevision: randomUUID(),
             }
             if (existingIndex >= 0) {
               contextMemoryRows[existingIndex] = row
@@ -466,6 +482,8 @@ Module._load = function loadWithMocks(request, parent, isMain) {
           }
           if (/INSERT OR REPLACE INTO knowledge_documents/i.test(sql) || /INSERT INTO knowledge_documents/i.test(sql)) {
             const [id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt] = args
+            const insertGate = knowledgeDocumentInsertGates.get(title)
+            if (insertGate) await insertGate()
             const existingIndex = contextKnowledgeDocuments.findIndex((item) => item.id === id)
             const row = { id, title, mimeType, size, chunkCount, status, error, sourceUri, rawPath, contentHash, createdAt, updatedAt }
             if (existingIndex >= 0) contextKnowledgeDocuments[existingIndex] = row
@@ -474,7 +492,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
           if (/INSERT(?: OR REPLACE)? INTO knowledge_chunks/i.test(sql)) {
             const [id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd, semanticBoundary, headingPathJson, entitiesJson, relationsJson, summaryNodeId, parentChunkId, qualityScore, embeddingModelId, rerankSignalsJson, embeddingProvider, lastHitAt, createdAt] = args
             const existingIndex = contextKnowledgeChunks.findIndex((item) => item.id === id)
-            const row = { id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd, semanticBoundary, headingPathJson, entitiesJson, relationsJson, summaryNodeId, parentChunkId, qualityScore, embeddingModelId, rerankSignalsJson, embeddingProvider, lastHitAt, createdAt }
+            const row = { id, documentId, title, content, ordinal, chunkIndex, sentenceStart, sentenceEnd, semanticBoundary, headingPathJson, entitiesJson, relationsJson, summaryNodeId, parentChunkId, qualityScore, embeddingModelId, rerankSignalsJson, embeddingProvider, lastHitAt, createdAt, retrievalRevision: randomUUID() }
             if (existingIndex >= 0) contextKnowledgeChunks[existingIndex] = row
             else contextKnowledgeChunks.push(row)
           }
@@ -521,7 +539,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
           if (/INSERT OR REPLACE INTO conversation_record_state/i.test(sql)) {
             const [conversationId, stateJson, messageCount] = args
             const existingIndex = conversationRecordStates.findIndex((item) => item.conversationId === conversationId)
-            const row = { conversationId, stateJson, messageCount }
+            const row = { conversationId, stateJson, messageCount, snapshotRevision: String(++conversationSearchRevision) }
             if (existingIndex >= 0) conversationRecordStates[existingIndex] = row
             else conversationRecordStates.push(row)
           }
@@ -586,7 +604,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
           }
         },
         getAllAsync: async (sql, ...args) => {
-          if (isModelAvailabilitySql(sql, args)) return availabilitySqlite.prepare(sql).all(...args)
+          if (isFixtureSql(sql, args)) return sqlite.prepare(sql).all(...args)
           if (/FROM memory_fts/i.test(sql)) {
             const limit = args.at(-1) ?? contextMemoryRows.length
             const statuses = args.slice(1, -1)
@@ -648,9 +666,22 @@ Module._load = function loadWithMocks(request, parent, isMain) {
               .sort((left, right) => (right.updatedAt - left.updatedAt) || left.id.localeCompare(right.id))
               .map(({ id }) => ({ id }))
           }
+          if (/WITH history_page AS MATERIALIZED/i.test(sql)) {
+            const limit = args.at(-1)
+            const [updatedAt, id] = args.length === 5 ? args : []
+            return conversationRecords
+              .filter(record => (updatedAt === undefined || record.updatedAt < updatedAt || (record.updatedAt === updatedAt && record.id > id))
+                && conversationRecordStates.some(state => state.conversationId === record.id))
+              .sort((left, right) => right.updatedAt - left.updatedAt || (left.id < right.id ? -1 : Number(left.id > right.id)))
+              .slice(0, limit)
+              .map(({ id, title, updatedAt }) => ({ id, title, updatedAt, excerpt: null, status: null }))
+          }
           if (/FROM conversation_message_records/i.test(sql)) {
+            const ids = /WHERE conversationId IN \(/i.test(sql)
+              ? new Set(/LIMIT \?/i.test(sql) ? args.slice(0, -1) : args)
+              : args.length ? new Set([args[0]]) : null
             return [...conversationMessageRecords]
-              .filter((row) => !args.length || row.conversationId === args[0])
+              .filter((row) => !ids || ids.has(row.conversationId))
               .sort((left, right) => left.conversationId.localeCompare(right.conversationId) || left.ordinal - right.ordinal)
           }
           if (/FROM conversation_records AS record/i.test(sql) && /LEFT JOIN conversation_record_state AS state/i.test(sql)) {
@@ -677,7 +708,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
           return []
         },
         getFirstAsync: async (sql, ...args) => {
-          if (isModelAvailabilitySql(sql, args)) return availabilitySqlite.prepare(sql).get(...args) ?? null
+          if (isFixtureSql(sql, args)) return sqlite.prepare(sql).get(...args) ?? null
           if (/SELECT value FROM portable_import_recovery_blobs WHERE key = \?/i.test(sql)) {
             const value = portableImportRecoveryBlobRows.get(args[0])
             return value === undefined ? null : { value }
@@ -686,8 +717,13 @@ Module._load = function loadWithMocks(request, parent, isMain) {
             const row = conversationRecords.find((item) => item.id === args[0])
             return row ? { id: row.id } : null
           }
-          if (/SELECT conversationId, stateJson, messageCount FROM conversation_record_state WHERE conversationId = \?/i.test(sql)) {
-            return conversationRecordStates.find((item) => item.conversationId === args[0]) ?? null
+          if (/SELECT record\.id AS recordId, state\.conversationId, state\.stateJson, state\.messageCount/i.test(sql)) {
+            addressedConversationReads?.push(args[0])
+            const recordId = conversationRecords.find((item) => item.id === args[0])?.id ?? null
+            const state = conversationRecordStates.find((item) => item.conversationId === args[0])
+            // These short projection fixtures never need a continuation; real SQLite tests cover the guard.
+            return state ? { ...state, recordId }
+              : { recordId, conversationId: null, stateJson: null, messageCount: null, snapshotRevision: null }
           }
           if (/FROM conversation_message_records WHERE conversationId = \?/i.test(sql)) {
             return conversationMessageRecords
@@ -846,6 +882,8 @@ Module._load = function loadWithMocks(request, parent, isMain) {
         }
       },
       readAsStringAsync: async (uri, options = {}) => {
+        const readGate = localFileReadGates.get(uri)
+        if (readGate) await readGate()
         if (nextLocalFileReadError) {
           const error = nextLocalFileReadError
           nextLocalFileReadError = null
@@ -1014,6 +1052,8 @@ const {
   inferProviderWireProtocolFromBaseUrl,
   initialProviderPresetId,
   initialProviderWireProtocol,
+  providerCredentialStorageKey,
+  providerCredentialGroupStorageKey,
 } = require('../src/modules/providers/index.ts')
 const {
   resolveProviderConfigDraft,
@@ -1592,7 +1632,7 @@ const {
   deleteTemporaryImportCopy,
   readUtf8ImportFile,
 } = require('../src/platform/native/boundedImportFile.ts')
-const { createPortableDataApplication } = require('../src/modules/data-management/index.ts')
+const { createPortableBackupEnvelope, createPortableDataApplication } = require('../src/modules/data-management/index.ts')
 const { createExpoPortableDataTransferPort } = require('../src/platform/native/expoPortableDataTransfer.ts')
 const {
   applySkillStack,
@@ -1906,6 +1946,46 @@ const FAKE_KEY_F = 'token-fake-zeta-1234567890'
 const FAKE_MIMO_TP_KEY = 'tp-test-token-plan-fake-1234567890'
 const API_KEY_FIELD = 'api' + 'Key'
 
+function createActivationCredentialFixture(initialProvider) {
+  // Model the production boundary: durable metadata and runtime credentials have separate owners.
+  const primaryKey = initialProvider.apiKey
+  const primarySource = initialProvider.apiKeySource
+  const groupKeys = new Map((initialProvider.credentialGroups ?? []).map(group => [group.id, group.apiKey]))
+  const metadataOnly = provider => {
+    const metadata = { ...provider }
+    delete metadata.apiKey
+    delete metadata.apiKeySource
+    if (metadata.credentialGroups) {
+      metadata.credentialGroups = metadata.credentialGroups.map(group => {
+        const durableGroup = { ...group }
+        delete durableGroup.apiKey
+        return durableGroup
+      })
+    }
+    return metadata
+  }
+  return {
+    metadata: metadataOnly(initialProvider),
+    hydrate(provider) {
+      return {
+        ...provider,
+        apiKey: primaryKey,
+        ...(primarySource ? { apiKeySource: primarySource } : {}),
+        credentialGroups: provider.credentialGroups?.map(group => ({
+          ...group,
+          apiKey: groupKeys.get(group.id),
+        })),
+      }
+    },
+    update(provider, updates) {
+      assert.equal(Object.hasOwn(updates, 'apiKey'), false, 'activation publishes no primary credential')
+      assert.equal(Object.hasOwn(updates, 'apiKeySource'), false, 'activation publishes no runtime credential source')
+      assert.ok((updates.credentialGroups ?? []).every(group => !Object.hasOwn(group, 'apiKey')), 'activation publishes no group credentials')
+      return metadataOnly({ ...provider, ...updates })
+    },
+  }
+}
+
 function localModelFixturePath(modelId, filePath) {
   return path.join(root, 'assets', 'models', modelId, ...filePath.split('/'))
 }
@@ -1945,6 +2025,66 @@ function resetLocalModelFileMocks() {
   resetSecureStorageFaults()
 }
 
+async function assertPortableImportProtectsSettingsFromStaleSave() {
+  const settingsKey = '@islemind/settings'
+  const previous = memoryStorage.get(settingsKey)
+  const previousSettings = useSettingsStore.getState().settings
+  const before = { hapticsEnabled: false, theme: 'light' }
+  const imported = { hapticsEnabled: false, theme: 'dark' }
+  const writes = []
+  let localSave, timer
+  memoryStorage.set(settingsKey, JSON.stringify(before))
+  useSettingsStore.setState({ settings: { ...previousSettings, ...before } })
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: 1, exportedAt: 1, conversations: [], providers: [],
+    settings: imported,
+  }, { mode: 'selective', categories: ['settings'] }, 1)
+  async function enableHaptics() {
+    await (useSettingsStore.getState().updateSettings({ hapticsEnabled: true }) ?? flushPersistedSettings())
+  }
+  asyncStorageFaults.setItem = (key, raw) => {
+    if (key !== settingsKey) return null
+    const settings = JSON.parse(raw)
+    writes.push({ hapticsEnabled: settings.hapticsEnabled, theme: settings.theme })
+    // The raw precheck has passed, but the fake storage hasn't written the backup yet.
+    if (settings.theme === imported.theme && !localSave) {
+      localSave = enableHaptics()
+      void localSave.catch(() => {})
+    }
+    return null
+  }
+  const readStoredSettings = () => {
+    const { hapticsEnabled, theme } = JSON.parse(memoryStorage.get(settingsKey))
+    return { hapticsEnabled, theme }
+  }
+  try {
+    const exercise = async () => {
+      const result = await importAllDataDetailed(JSON.stringify(backup))
+      assert.ok(localSave, 'the import write started the ordinary settings save')
+      const rejected = localSave.then(() => undefined, error => error)
+      const saveError = await rejected
+      assert.deepEqual(writes, [imported], 'the blocked save never reaches storage')
+      assert.match(saveError?.message ?? '', /import|restor/i, 'the ordinary save reports that the restore blocked it')
+      assert.deepEqual(result, { ok: true, kind: 'islemind', conversations: 0 })
+      assert.deepEqual(readStoredSettings(), imported, 'the committed restore has both backup preferences')
+
+      await enableHaptics()
+      const retried = { ...imported, hapticsEnabled: true }
+      assert.deepEqual(writes, [imported, retried], 'retry writes the requested preference using the restored settings')
+      assert.deepEqual(readStoredSettings(), retried, 'retry keeps the other restored preference')
+    }
+    await Promise.race([exercise(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out waiting for import and ordinary settings save')), 10_000)
+    })])
+  } finally {
+    clearTimeout(timer)
+    resetAsyncStorageFaults()
+    useSettingsStore.setState({ settings: previousSettings })
+    if (previous === undefined) memoryStorage.delete(settingsKey)
+    else memoryStorage.set(settingsKey, previous)
+  }
+}
+
 async function assertPortableImportRecoveryBehavior() {
   const previousMemoryRows = contextMemoryRows.map((row) => ({ ...row }))
   const previousConversationRecords = conversationRecords.map((row) => ({ ...row }))
@@ -1957,6 +2097,9 @@ async function assertPortableImportRecoveryBehavior() {
   resetLocalModelFileMocks()
 
   try {
+    await assertPortableImportProtectsSettingsFromStaleSave()
+
+    resetLocalModelFileMocks()
     const isolatedProvider = createExpoSqliteDatabaseProvider({ databaseName: 'portable-import-isolated.db' })
     const firstDatabase = await isolatedProvider.get()
     const secondDatabase = await isolatedProvider.get()
@@ -2118,6 +2261,9 @@ async function assertPortableImportRecoveryBehavior() {
     }
 
     resetAsyncStorageFaults()
+    // A changed settings snapshot must reach the write boundary even after earlier restores.
+    const settingsBeforeFailedRestore = JSON.stringify({ language: 'en', personality: 'portable-rollback-original' })
+    memoryStorage.set('@islemind/settings', settingsBeforeFailedRestore)
     const injectedSettingsWriteFailure = new Error('restore storage token=super-secret-value')
     asyncStorageFaults.setItem = (key) => key === '@islemind/settings'
       ? injectedSettingsWriteFailure
@@ -2136,8 +2282,8 @@ async function assertPortableImportRecoveryBehavior() {
       }))
       assert.deepEqual(
         failedBackupRestore,
-        { ok: false, kind: 'invalid', reason: 'persistence_failed' },
-        'full backup restore propagates imported AsyncStorage write failure',
+        { ok: false, kind: 'invalid', reason: 'recovery_required' },
+        'full backup restore reports when AsyncStorage write failure leaves rollback incomplete',
       )
       assert.doesNotMatch(JSON.stringify(failedBackupRestore), /super-secret-value/, 'portable restore failure result does not expose raw storage errors')
       assert.equal(
@@ -2153,11 +2299,12 @@ async function assertPortableImportRecoveryBehavior() {
       { status: 'restored' },
       'startup recovery completes the pending whole-import rollback before later application mutations',
     )
+    assert.equal(memoryStorage.get('@islemind/settings'), settingsBeforeFailedRestore, 'startup recovery restores the exact settings source snapshot')
 
     const credentialProviderId = 'portable-credential-rollback-provider'
-    const credentialProviderKey = 'islemind.key.' + credentialProviderId
+    const credentialProviderKey = providerCredentialStorageKey(credentialProviderId)
     const credentialGroupId = 'late-group'
-    const credentialGroupKey = credentialProviderKey + '.' + credentialGroupId
+    const credentialGroupKey = providerCredentialGroupStorageKey(credentialProviderId, credentialGroupId)
     const oldProviderSecret = 'portable-old-provider-secret'
     const oldGroupSecret = 'portable-old-group-secret'
     const newProviderSecret = 'portable-new-provider-secret'
@@ -2365,6 +2512,9 @@ async function assertPortableImportRecoveryBehavior() {
     )
     assert.equal(importTransactionCount, 1, 'multi-memory repository import uses one transaction')
     assert.equal(atomicRows.length, 0, 'failed multi-memory repository import rolls back every row')
+    await assertReviewedSelectiveConversationRestore()
+    await assertWorkspacesOnlyRestorePreservesActiveLink()
+    await assertPortableImportLockWaitCancellation()
     await assertWholeImportCoordinatorRecoveryMatrix()
   } finally {
     contextMemoryRows.splice(0, contextMemoryRows.length, ...previousMemoryRows)
@@ -2385,11 +2535,246 @@ async function assertPortableImportRecoveryBehavior() {
   }
 }
 
+async function assertReviewedSelectiveConversationRestore() {
+  const local = { id: 'reviewed-chat', title: 'Local chat', providerId: 'fixture', model: 'fixture', messages: [], createdAt: 1, updatedAt: 1 }
+  const imported = { ...local, title: 'Chat from reviewed backup' }
+  const unrelated = { ...local, id: 'unrelated-to-restore', messages: [{
+    id: 'local-attachment-message', role: 'user', content: 'Local attachment', status: 'done', timestamp: 1,
+    attachments: [{ id: 'local-image', type: 'image', name: 'fixture.png', uri: 'file:///fixture.png', mimeType: 'image/png', size: 10 }],
+  }] }
+  const json = JSON.stringify(createPortableBackupEnvelope({
+    app: 'islemind', version: 1, conversations: [imported], settings: null, providers: [], exportedAt: 1,
+  }, { mode: 'selective', categories: ['conversations'] }, 1))
+  let journalWrites = 0
+  asyncStorageFaults.setItem = key => {
+    if (key === PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY) journalWrites++
+    return null
+  }
+  try {
+    await conversationPersistence.replaceAll([])
+    assert.deepEqual(await importAllDataDetailed(json, {
+      async confirmRestore(preview) {
+        assert.deepEqual(preview.conflicts, [])
+        await conversationPersistence.save(local)
+        return true
+      },
+    }), { ok: false, kind: 'invalid', reason: 'preview_changed' })
+    assert.equal((await conversationPersistence.loadRecord(local.id)).title, local.title, 'an unreviewed same-ID chat is not replaced')
+
+    assert.deepEqual(await importAllDataDetailed(json, {
+      async confirmRestore(preview) {
+        assert.deepEqual(preview.conflicts, [{ category: 'conversations', id: local.id }])
+        await conversationPersistence.save({ ...local, title: 'New local edit', updatedAt: 2 })
+        return true
+      },
+    }), { ok: false, kind: 'invalid', reason: 'preview_changed' })
+    assert.equal((await conversationPersistence.loadRecord(local.id)).title, 'New local edit')
+    assert.equal(journalWrites, 0, 'a changed preview is rejected before a recovery record is created')
+
+    assert.equal((await importAllDataDetailed(json, {
+      async confirmRestore(preview) {
+        assert.deepEqual(preview.conflicts, [{ category: 'conversations', id: local.id }])
+        await conversationPersistence.save(unrelated)
+        return true
+      },
+    })).ok, true)
+    assert.deepEqual(new Map((await conversationPersistence.loadAll()).map(chat => [chat.id, chat.title])),
+      new Map([[imported.id, imported.title], [unrelated.id, unrelated.title]]),
+      'the unchanged reviewed replacement proceeds without overwriting unrelated new chats')
+    assert.deepEqual((await conversationPersistence.loadRecord(unrelated.id)).messages, unrelated.messages,
+      'the unrelated chat keeps its local attachment instead of being normalized as file input')
+
+    const loadReplacementSnapshot = conversationPersistence.loadReplacementSnapshot
+    let savedWhilePreparing = false
+    conversationPersistence.loadReplacementSnapshot = async () => {
+      const rawEnvelope = memoryStorage.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)
+      if (!savedWhilePreparing && rawEnvelope && JSON.parse(rawEnvelope).phase === 'preparing') {
+        savedWhilePreparing = true
+        await conversationPersistence.save({ ...unrelated, title: 'Saved after merge', updatedAt: 3 })
+      }
+      return loadReplacementSnapshot()
+    }
+    try {
+      assert.deepEqual(await importAllDataDetailed(json, { confirmRestore: () => true }),
+        { ok: false, kind: 'invalid', reason: 'preview_changed' })
+      assert.equal(savedWhilePreparing, true, 'the edit landed after the selective merge and before the rollback snapshot')
+      assert.equal((await conversationPersistence.loadRecord(unrelated.id)).title, 'Saved after merge')
+      assert.deepEqual(await recoverInterruptedPortableImport(), { status: 'none' })
+    } finally {
+      conversationPersistence.loadReplacementSnapshot = loadReplacementSnapshot
+    }
+  } finally {
+    resetAsyncStorageFaults()
+  }
+}
+
+async function assertWorkspacesOnlyRestorePreservesActiveLink() {
+  const { listTavernScopeIds, exportTavernActiveScopeLinks } = require('../src/bootstrap/tavernWorkspace.ts')
+  const chatId = 'workspaces-only-local-chat'
+  const localScope = 'workspaces-only-empty-scope'
+  const importedScope = 'workspaces-only-imported-scope'
+  const selectionKey = '@islemind/active-conversation'
+  const previousChatState = useChatStore.getState()
+  const chat = { id: chatId, title: 'Local chat', providerId: 'fixture', model: 'fixture', messages: [], createdAt: 1, updatedAt: 1 }
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: 1, exportedAt: 1, conversations: [], settings: null, providers: [],
+    tavernSnapshots: { [importedScope]: createEmptyTavernSnapshot(1) },
+    tavernActiveScopes: { 'workspaces-only-unknown-chat': importedScope },
+  }, { mode: 'selective', categories: ['workspaces'] }, 1)
+  try {
+    await conversationPersistence.replaceAll([chat])
+    memoryStorage.set(selectionKey, JSON.stringify(chatId))
+    await useChatStore.getState().load()
+    await saveTavernSnapshot(createEmptyTavernSnapshot(1), localScope)
+    await setTavernActiveScopeId(chatId, localScope)
+    const before = await conversationPersistence.loadReplacementSnapshot()
+    assert.equal(useChatStore.getState().currentId, chatId)
+    assert.equal((await exportTavernActiveScopeLinks())[chatId], localScope)
+
+    assert.deepEqual(await importAllDataDetailed(JSON.stringify(backup), {
+      confirmRestore: preview => preview.selectedCategories.length === 1 && preview.selectedCategories[0] === 'workspaces',
+    }), { ok: true, kind: 'islemind', conversations: 0 })
+    assert.deepEqual(await conversationPersistence.loadReplacementSnapshot(), before, 'workspaces-only restore keeps the durable chat')
+    assert.equal(memoryStorage.get(selectionKey), JSON.stringify(chatId), 'workspaces-only restore keeps the persisted active chat')
+    assert.equal(useChatStore.getState().currentId, chatId, 'workspaces-only restore keeps the live active chat')
+    const links = await exportTavernActiveScopeLinks()
+    assert.equal(links[chatId], localScope, 'workspaces-only restore keeps the live link to an empty scope')
+    assert.equal(links['workspaces-only-unknown-chat'], undefined, 'workspaces-only restore does not link an unknown chat')
+    const scopes = await listTavernScopeIds()
+    assert.ok(scopes.includes(localScope) && scopes.includes(importedScope), 'both the linked empty scope and the imported scope persist')
+  } finally {
+    useChatStore.setState(previousChatState, true)
+    await clearTavernSnapshot(localScope)
+    await clearTavernSnapshot(importedScope)
+  }
+}
+
+async function assertPortableImportLockWaitCancellation() {
+  function createHarness() {
+    const events = []
+    const storage = {
+      async getItem() { events.push('journal:read'); return null },
+      async setItem() { events.push('journal:write') },
+      async removeItem() { events.push('journal:remove') },
+    }
+    return {
+      events,
+      holder: createAsyncStoragePortableImportRecoveryStore({ storage }),
+      waiter: createAsyncStoragePortableImportRecoveryStore({ storage }),
+    }
+  }
+
+  const web = createHarness()
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let runtime
+  try {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} })
+    runtime = createHarness()
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+  }
+
+  async function assertWait(scope, { events, holder, waiter }) {
+    assert.equal(holder.lockScope, scope)
+    assert.equal(waiter.lockScope, scope)
+    const coordinator = createPortableImportRecoveryCoordinator({
+      store: waiter,
+      participants: [{ id: 'fixture' }],
+      now: () => 100,
+      createOperationId: () => 'queued-restore',
+      sourceText: () => 'fixture',
+      postCommit: async () => { events.push('cancelled:commit') },
+    })
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const activeSignal = new AbortController()
+    const active = holder.runExclusive(async () => {
+      events.push('holder:entered')
+      entered.resolve()
+      await release.promise
+      events.push('holder:finished')
+      return 'finished'
+    }, activeSignal.signal)
+    await entered.promise
+
+    const canceled = new AbortController()
+    const importPlan = (signal) => coordinator.importPlan(() => {
+      events.push('cancelled:plan')
+      return undefined
+    }, { signal, onRestoreAdmitted: () => events.push('cancelled:admitted') }, (work) => {
+      events.push('cancelled:guard')
+      return work()
+    })
+    const waiting = importPlan(canceled.signal)
+    canceled.abort(new Error('cancel a queued restore'))
+    const alreadyCanceled = importPlan(canceled.signal)
+    activeSignal.abort()
+    const deadline = new Promise((resolve) => setImmediate(() => resolve('still waiting')))
+    try {
+      const whileHeld = await Promise.all([
+        Promise.race([waiting, deadline]),
+        Promise.race([alreadyCanceled, deadline]),
+        Promise.race([active, deadline]),
+      ])
+      const first = coordinator.importPlan(() => {
+        events.push('first:plan')
+        return undefined
+      }, { onRestoreAdmitted: () => events.push('first:admitted') }, (work) => {
+        events.push('first:guard')
+        return work()
+      })
+      const second = holder.runExclusive(async () => { events.push('second') })
+      const recover = coordinator.recover(async (work) => {
+        events.push('startup:guard')
+        return work()
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+      const beforeRelease = [...events]
+      release.resolve()
+      const [result, preAborted, completed, , , startup] = await Promise.all([
+        waiting, alreadyCanceled, active, first, second, recover,
+      ])
+
+      const canceledResult = { status: 'rolled_back', cancellationObserved: true, reason: 'cancelled_waiting_for_lock' }
+      assert.deepEqual(whileHeld, [canceledResult, canceledResult, 'still waiting'], `${scope}: abort only pending acquisition`)
+      assert.deepEqual(beforeRelease, ['holder:entered'], `${scope}: no waiting work can run while the lock is held`)
+      assert.deepEqual([result, preAborted, completed, startup], [canceledResult, canceledResult, 'finished', { status: 'none' }])
+      assert.deepEqual(events, [
+        'holder:entered', 'holder:finished', 'first:admitted', 'first:guard', 'journal:read', 'journal:read', 'first:plan',
+        'second', 'startup:guard', 'journal:read', 'journal:read',
+      ], `${scope}: later requests run in order, and neither canceled import touches recovery`)
+    } finally {
+      release.resolve()
+      await Promise.allSettled([waiting, alreadyCanceled, active])
+    }
+  }
+
+  const results = await Promise.allSettled([assertWait('cross-context', web), assertWait('runtime-only', runtime)])
+  const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason)
+  if (failures.length) throw new AggregateError(failures, 'Portable import lock wait cancellation failed')
+}
+
 async function assertWholeImportCoordinatorRecoveryMatrix() {
+  {
+    const harness = createPortableImportCoordinatorHarness(1)
+    const controller = new AbortController()
+    const result = await harness.coordinator().importPlan(async () => {
+      controller.abort()
+      return { source: 'cancelled-during-plan' }
+    }, { signal: controller.signal })
+    assert.deepEqual(result, { status: 'rolled_back', cancellationObserved: true })
+    assert.equal(harness.readEnvelope(), undefined, 'cancellation while loading the plan leaves no recovery envelope')
+    assert.deepEqual([...harness.state.values()], ['source-0'])
+
+    const failed = await harness.coordinator().importPlan(async () => { throw new Error('plan read failed') })
+    assert.deepEqual(failed, { status: 'rolled_back', cancellationObserved: false })
+    assert.equal(harness.readEnvelope(), undefined, 'failed plan reads leave no recovery envelope')
+  }
+
   {
     const harness = createPortableImportCoordinatorHarness(3)
     harness.faults.applyAfter.add('participant-2')
-    const result = await harness.coordinator().importPlan({ source: 'late-failure' })
+    const result = await harness.coordinator().importPlan(() => ({ source: 'late-failure' }))
     assert.deepEqual(result, { status: 'rolled_back', cancellationObserved: false }, 'a late participant failure rolls the whole import back')
     assert.deepEqual([...harness.state.values()], ['source-0', 'source-1', 'source-2'], 'late failure restores every participant source')
     assert.deepEqual(harness.restoreOrder, ['participant-2', 'participant-1', 'participant-0'], 'whole-import rollback runs in reverse participant order')
@@ -2409,7 +2794,7 @@ async function assertWholeImportCoordinatorRecoveryMatrix() {
     const controller = new AbortController()
     harness.faults.afterApply.set('participant-0', () => controller.abort(new Error('cancel after effect')))
     const result = await harness.coordinator().importPlan(
-      { source: 'post-effect-cancellation' },
+      () => ({ source: 'post-effect-cancellation' }),
       { signal: controller.signal },
     )
     assert.deepEqual(result, { status: 'rolled_back', cancellationObserved: true }, 'post-effect cancellation rolls back through the non-cancellable recovery path')
@@ -2420,7 +2805,7 @@ async function assertWholeImportCoordinatorRecoveryMatrix() {
     const harness = createPortableImportCoordinatorHarness(3)
     harness.faults.applyAfter.add('participant-2')
     harness.faults.restoreFailures.set('participant-2', 1)
-    const first = await harness.coordinator().importPlan({ source: 'restart-rollback' })
+    const first = await harness.coordinator().importPlan(() => ({ source: 'restart-rollback' }))
     assert.deepEqual(first, { status: 'recovery_required', cancellationObserved: false }, 'a failed rollback leaves durable recovery required')
     assert.equal(harness.readEnvelope()?.phase, 'rollback_required', 'failed rollback retains its exact durable phase')
     const resumed = await harness.coordinator().recover()
@@ -5649,17 +6034,18 @@ async function assertRuntimeDiagnosticsFailurePath() {
   assert.ok(runtimeRepairIntentCardSource.includes('runtimeRepairIntentEventId'), 'runtime repair intent card renders runtime repair source event ids')
   assert.ok(runtimeRepairIntentCardSource.includes('intent.payloadSchema'), 'runtime repair intent card renders the runtime repair replay payload schema')
   assert.ok(runtimeRepairIntentCardSource.includes('intent.repairStepCount'), 'runtime repair intent card renders the runtime repair replay step count')
-  assert.ok(chatActiveComposerDockSource.includes('externalSubmitKey={runtimeRepairSubmitKey}'), 'chat Composer dock can submit runtime repair intents without manual typing')
-  assert.ok(runtimeRepairIntentActionsSource.includes('onApplyStarter(visibleRuntimeRepairIntent.prompt)'), 'runtime repair actions restore the prompt before one-click submit')
-  assert.ok(runtimeRepairIntentActionsSource.includes('pendingRuntimeRepairSubmitIntentKey'), 'runtime repair actions wait for restored prompts before submitting')
+  assert.ok(chatActiveComposerDockSource.includes('externalSubmission={runtimeRepairSubmission}'), 'chat Composer dock passes the runtime repair request without manual typing')
+  assert.ok(runtimeRepairIntentActionsSource.includes('content: visibleRuntimeRepairIntent.prompt'), 'runtime repair actions bind the repair prompt to the one-click request')
+  assert.ok(runtimeRepairIntentActionsSource.includes('onApplyStarter(visibleRuntimeRepairIntent.prompt, [], true)'), 'restoring a repair draft is separate from submitting it and preserves newer input')
   assert.ok(runtimeRepairIntentActionsSource.includes('sendRuntimeRepairIntent'), 'runtime repair action boundary owns one-click submit')
   assert.ok(runtimeRepairIntentActionsSource.includes("runtime.repair.replay.submitted"), 'runtime repair action boundary emits typed replay submit events')
   assert.ok(runtimeRepairIntentActionsSource.includes("runtime.repair.replay.applied"), 'runtime repair action boundary emits typed replay draft events')
   assert.ok(runtimeRepairIntentActionsSource.includes("runtime.repair.replay.dismissed"), 'runtime repair action boundary emits typed replay dismiss events')
   assert.ok(runtimeRepairReplayEventsSource.includes('payloadSchema: intent.payloadSchema'), 'runtime repair telemetry emits replay payload schema metadata')
   assert.ok(!runtimeRepairReplayEventsSource.includes('payloadJson: intent.payloadJson'), 'runtime repair telemetry omits full payload JSON')
-  assert.ok(composerSource.includes('externalSubmitKey?: string | number'), 'composer exposes a bounded external submit trigger for repair replay')
-  assert.ok(composerSource.includes('consumedExternalSubmitKey'), 'composer consumes external submit keys only once')
+  assert.ok(composerSource.includes('externalSubmission?: ComposerExternalSubmission'), 'composer accepts a typed repair replay request')
+  assert.match(composerSource, /admitComposerExternalSubmission\(externalSubmission,\s*draftReady\s*&&/, 'composer waits for draft restore and delegates one-time admission to the request policy')
+  assert.ok(composerSource.includes('sendMessage(submission.content, [])'), 'repair replay sends only its own prompt without editor attachments')
   assert.ok(runtimeDiagnosticsDetailsSource.includes('issue.nextAction'), 'settings diagnostics formats runtime timeline next actions')
   assert.ok(runtimeDiagnosticsDetailsSource.includes('issue.actionTarget.kind'), 'settings diagnostics formats runtime timeline action targets')
   assert.ok(settingsScreenSource.includes('settings.sessionAffinityEnabled === true'), 'settings governance exposes the session-affinity enablement control')
@@ -6556,6 +6942,7 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
       flareScope = knowledgeScope
       return [{
       id: 'scoped-primary',
+      retrievalRevision: 'scoped-primary-revision',
       documentId: 'scoped-document',
       title: 'Scoped document',
       content: 'Scoped primary evidence.',
@@ -6564,6 +6951,7 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
       retrievalMode: 'fts',
     }, {
       id: 'out-of-scope-fts',
+      retrievalRevision: 'out-of-scope-fts-revision',
       documentId: 'other-document',
       title: 'Other document',
       content: 'Higher score but outside the conversation scope.',
@@ -6571,6 +6959,7 @@ async function assertConversationKnowledgeContextRuntimeBehavior() {
       retrievalMode: 'fts',
     }, {
       id: 'scoped-fts',
+      retrievalRevision: 'scoped-fts-revision',
       documentId: 'scoped-document',
       title: 'Scoped document',
       content: 'Scoped local evidence.',
@@ -9964,6 +10353,16 @@ async function assertUpstreamGovernanceBehavior() {
     const compatibleFallbackTraces = []
     let compatibleFallbackDone
     let compatibleFallbackError
+    const compatibleFallbackModel = {
+      ...getModelConfig('gpt-oss-120b', 'openai-compatible'),
+      id: 'gpt-oss-120b',
+      provider: 'openai-compatible',
+      supportedParameters: ['response_format', 'max_tokens'],
+      reasoningMode: 'openai-effort',
+      reasoningEfforts: ['high'],
+      supportsTools: true,
+      source: 'inferred',
+    }
     const compatibleFallbackProvider = {
       id: 'compatible-fallback-relay',
       type: 'openai-compatible',
@@ -9974,17 +10373,24 @@ async function assertUpstreamGovernanceBehavior() {
       models: ['gpt-oss-120b'],
       enabled: true,
       capabilities: { nativeTools: true, reasoningEffort: true, structuredOutput: true },
-      modelConfigs: [{
-        ...getModelConfig('gpt-oss-120b', 'openai-compatible'),
-        id: 'gpt-oss-120b',
-        provider: 'openai-compatible',
-        supportedParameters: ['response_format', 'max_tokens'],
-        reasoningMode: 'openai-effort',
-        reasoningEfforts: ['high'],
-        supportsTools: true,
-        source: 'inferred',
-      }],
+      modelConfigs: [compatibleFallbackModel],
     }
+    const compatibleFallbackRequest = {
+      model: compatibleFallbackModel.id,
+      maxTokens: 1024,
+      generationParameterSources: { maxTokens: 'internal-policy' },
+      messages: [{ role: 'user', content: 'hello' }],
+      structuredOutput: { type: 'json_schema', name: 'relay_result', schema: { type: 'object' }, strict: true },
+      reasoningEffort: 'high',
+    }
+    const undeclaredReasoningBody = buildOpenAIBodyForTest({
+      ...compatibleFallbackRequest,
+      provider: compatibleFallbackProvider,
+      stream: false,
+    })
+    assert.ok(undeclaredReasoningBody.response_format, 'the inferred model still sends declared structured output')
+    assert.equal(undeclaredReasoningBody.reasoning_effort, undefined, 'a compatible relay does not send a reasoning field inferred from the model name')
+
     global.fetch = async (_url, init) => {
       compatibleFallbackBodies.push(init?.body ? JSON.parse(init.body) : null)
       if (compatibleFallbackBodies.length === 1) return readerlessCompletedSseFixtureForTest(
@@ -10002,13 +10408,14 @@ async function assertUpstreamGovernanceBehavior() {
     }
     const compatibleFallbackHandle = await streamChat(
       {
-        provider: compatibleFallbackProvider,
-        model: 'gpt-oss-120b',
-        maxTokens: 1024,
-        generationParameterSources: { maxTokens: 'internal-policy' },
-        messages: [{ role: 'user', content: 'hello' }],
-        structuredOutput: { type: 'json_schema', name: 'relay_result', schema: { type: 'object' }, strict: true },
-        reasoningEffort: 'high',
+        ...compatibleFallbackRequest,
+        provider: {
+          ...compatibleFallbackProvider,
+          modelConfigs: [{
+            ...compatibleFallbackModel,
+            fieldEvidence: { ...compatibleFallbackModel.fieldEvidence, reasoningMode: { source: 'provider' } },
+          }],
+        },
         settings: { runtimeLogEnabled: true, runtimeLogMaxBytes: 4096, upstreamMaxRetries: 0, upstreamCircuitBreakerEnabled: false },
       },
       (chunk) => compatibleFallbackChunks.push(chunk),
@@ -10032,7 +10439,9 @@ async function assertUpstreamGovernanceBehavior() {
     assert.equal(compatibleFallbackBodies[2].reasoning_effort, undefined, 'OpenAI-compatible no-reader fallback removes the rejected reasoning field')
     assert.deepEqual(compatibleFallbackBodies[2].messages, [{ role: 'user', content: 'hello' }], 'OpenAI-compatible no-reader fallback preserves accepted messages')
     assert.ok(
-      compatibleFallbackTraces.some((trace) => trace.metadata?.rectificationKind === 'openai_compatible_minimal_chat' && trace.metadata?.removedFields?.includes('response_format') && trace.metadata?.retainedFields?.includes('model')),
+      compatibleFallbackTraces.some((trace) => trace.metadata?.rectificationKind === 'openai_compatible_minimal_chat'
+        && trace.metadata.removedFields?.includes('response_format') && trace.metadata.removedFields?.includes('reasoning_effort')
+        && trace.metadata.retainedFields?.includes('model')),
       'OpenAI-compatible no-reader fallback records rectification trace metadata'
     )
     await new Promise((resolve) => setTimeout(resolve, 10))
@@ -10150,23 +10559,35 @@ async function assertProviderStoreLifecycleBehavior() {
       updatedAt: 10,
     },
   ]
-  await conversationPersistence.replaceAll(activeSelectionConversations)
+  await conversationPersistence.replaceAll([
+    ...activeSelectionConversations,
+    ...Array.from({ length: 41 }, (_, index) => ({ ...activeSelectionConversations[0], id: `active-selection-filler-${index}`, updatedAt: 15 })),
+  ])
   await saveData('ACTIVE_CONVERSATION', 'active-selection-older')
   useChatStore.setState({ conversations: [], currentId: null, isLoading: false, error: null })
-  await useChatStore.getState().load()
+  const loadWithExactReads = async (expectedReads) => {
+    addressedConversationReads = []
+    try {
+      await useChatStore.getState().load()
+      assert.deepEqual(addressedConversationReads, expectedReads, 'startup loads exact records only for the selected chat or fallback')
+    } finally {
+      addressedConversationReads = undefined
+    }
+  }
+  await loadWithExactReads(['active-selection-older'])
   assert.equal(useChatStore.getState().currentId, 'active-selection-older', 'chat load retains one valid persisted active conversation regardless of unrelated metadata')
+  assert.deepEqual(useChatStore.getState().conversations.map(record => record.id), ['active-selection-older'], 'first page does not hydrate unrelated conversations')
 
   await saveData('ACTIVE_CONVERSATION', 'missing-active-selection')
   useChatStore.setState({ conversations: [], currentId: null, isLoading: false, error: null })
-  await useChatStore.getState().load()
+  await loadWithExactReads(['missing-active-selection', 'active-selection-newest'])
   assert.equal(useChatStore.getState().currentId, 'active-selection-newest', 'chat load replaces a stale active id with the first current conversation')
-  await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(await loadData('ACTIVE_CONVERSATION'), 'active-selection-newest', 'chat load persists the validated first-record fallback')
 
   await conversationPersistence.replaceAll([])
   await saveData('ACTIVE_CONVERSATION', 'missing-empty-selection')
   useChatStore.setState({ conversations: activeSelectionConversations, currentId: 'active-selection-newest', isLoading: false, error: null })
-  await useChatStore.getState().load()
+  await loadWithExactReads(['missing-empty-selection'])
   assert.deepEqual(useChatStore.getState().conversations, [], 'a confirmed empty load clears stale in-memory conversations')
   assert.equal(useChatStore.getState().currentId, null, 'a confirmed empty load clears stale in-memory selection')
   assert.equal(await loadData('ACTIVE_CONVERSATION'), null, 'a confirmed empty load persists a null active selection')
@@ -10197,8 +10618,7 @@ async function assertProviderStoreLifecycleBehavior() {
   assert.equal(promotedConversation?.messages.length, 1, 'promotion persists the first user message with the conversation')
   assert.equal(promotedConversation?.systemPrompt, 'Keep this draft private until send.', 'promotion persists the accumulated setup options')
   assert.equal(await loadData('ACTIVE_CONVERSATION'), promotedDraftId, 'promotion persists the active selection after the first message')
-  useChatStore.getState().clearAll()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await useChatStore.getState().clearAll()
 
   const localSetupConversationId = useChatStore.getState().createLocalSetupConversation('opaque-extra-argument')
   assert.equal(useChatStore.getState().getCurrent()?.id, localSetupConversationId, 'chat store selects the local setup conversation')
@@ -10442,8 +10862,8 @@ async function assertProviderStoreLifecycleBehavior() {
   const storedAllowedProvider = useSettingsStore.getState().providers.find((provider) => provider.id === allowedProvider.id)
   assert.equal(storedAllowedProvider?.apiKey, '', 'settings store strips provider API keys before saving provider state')
   assert.equal(storedAllowedProvider?.credentialGroups?.[0]?.apiKey, '', 'settings store strips credential group API keys before saving provider state')
-  assert.equal(secureStorage.get('islemind.key.store-policy-provider'), FAKE_KEY_A, 'settings store persists provider API keys in SecureStore')
-  assert.equal(secureStorage.get('islemind.key.store-policy-provider.policy-group'), FAKE_KEY_B, 'settings store persists credential group API keys in SecureStore')
+  assert.equal(secureStorage.get(providerCredentialStorageKey('store-policy-provider')), FAKE_KEY_A, 'settings store persists provider API keys in SecureStore')
+  assert.equal(secureStorage.get(providerCredentialGroupStorageKey('store-policy-provider', 'policy-group')), FAKE_KEY_B, 'settings store persists credential group API keys in SecureStore')
 
   const configuredProviders = await useSettingsStore.getState().getConfiguredProviders()
   assert.deepEqual(configuredProviders.map((provider) => provider.id), [allowedProvider.id], 'settings store filters configured providers through model access policy')
@@ -10534,7 +10954,7 @@ async function assertProviderStoreLifecycleBehavior() {
     controller: new AbortController(),
     messageId: 'streaming-message-three',
   })
-  useChatStore.getState().clearAll()
+  await useChatStore.getState().clearAll()
   assert.deepEqual(
     deleteAbortCalls.slice(1),
     [`clear:${conversationId}`, `clear:${plainConversationId}`],
@@ -10670,7 +11090,7 @@ async function assertProviderStoreLifecycleBehavior() {
     'settings store preserves valid providers when clearing invalid providers'
   )
   assert.equal(useSettingsStore.getState().settings.defaultProvider, blockedProvider.id, 'settings store moves the default provider after clearing invalid providers')
-  assert.equal(secureStorage.has('islemind.key.store-invalid-bad-url'), false, 'settings store deletes secure keys for invalid providers')
+  assert.equal(secureStorage.has(providerCredentialStorageKey('store-invalid-bad-url')), false, 'settings store deletes secure keys for invalid providers')
   const healthAfterInvalidCleanup = await loadProviderHealthSnapshot({ nowMs: 20 })
   assert.equal(healthAfterInvalidCleanup.records.some((record) => record.providerId === missingTokenProvider.id), false, 'settings store clears health records for invalid providers')
   assert.equal(healthAfterInvalidCleanup.records.some((record) => record.providerId === badUrlProvider.id), false, 'settings store clears bad-url provider health records')
@@ -10693,7 +11113,7 @@ async function assertProviderStoreLifecycleBehavior() {
     },
   ], { nowMs: 21 })
 
-  useChatStore.getState().clearAll()
+  await useChatStore.getState().clearAll()
   await useSettingsStore.getState().clearAllProviders()
   assert.deepEqual((await loadProviderHealthSnapshot({ nowMs: 21 })).records, [], 'settings store clears persisted provider health snapshots when clearing all providers')
   assert.equal(compactStateRows.every((row) => row.status !== 'active'), true, 'settings store invalidates all compact state when clearing all providers')
@@ -11111,6 +11531,9 @@ async function assertContextStorePersistenceBehavior() {
 }
 
 async function assertClearAllDataBehavior() {
+  const { portableDataApplication } = require('../src/bootstrap/portableDataApplication.ts')
+  const { providerModelAvailabilityRuntime: availability } = require('../src/bootstrap/providerModelAvailabilityRuntime.ts')
+  const { recordProviderUsageAttempt, loadRecentProviderUsage } = require('../src/bootstrap/usageStatisticsRuntime.ts')
   await conversationPersistence.replaceAll([{
     id: 'clear-all-conversation',
     title: 'Clear all conversation',
@@ -11187,8 +11610,8 @@ async function assertClearAllDataBehavior() {
       'all-MiniLM-L6-v2': 'stale verify failure',
     },
   }))
-  secureStorage.set('islemind.key.clear-all-provider', FAKE_KEY_A)
-  secureStorage.set('islemind.key.clear-all-provider.primary', FAKE_KEY_B)
+  secureStorage.set(providerCredentialStorageKey('clear-all-provider'), FAKE_KEY_A)
+  secureStorage.set(providerCredentialGroupStorageKey('clear-all-provider', 'primary'), FAKE_KEY_B)
   secureStorage.set('islemind.key.tavily', FAKE_KEY_C)
   secureStorage.set('islemind.key.google-search', FAKE_KEY_D)
   secureStorage.set('islemind.key.bing-search', FAKE_KEY_E)
@@ -11247,7 +11670,50 @@ async function assertClearAllDataBehavior() {
   localFileFixtures.set('file:///cache/IsleMind-clear-all.apk', Buffer.from('apk'))
   localFileFixtures.set('file:///cache/islemind-apk-cleanup-clear-all.txt', Buffer.from('file:///cache/IsleMind-clear-all.apk', 'utf8'))
 
-  await clearAllData()
+  const identity = {
+    providerId: 'clear-all-provider', model: 'gpt-5.5-mini',
+    credentialSource: { kind: 'group', groupId: 'primary' }, protocolAdapterId: 'openai-chat', endpointVariant: 'direct',
+  }
+  const availabilityHistory = () => availability.port.queryHistory({ filter: { providerId: identity.providerId }, limit: 5 })
+  const currentModels = () => availability.port.listCurrentModels({ providerId: identity.providerId, limit: 5 })
+  const recorded = await availability.beginExecution(identity, 'clear-all-completed-execution')
+  await availability.settleExecution(recorded, identity.model, { kind: 'generation_success' })
+  const pending = await availability.beginExecution(identity, 'clear-all-pending-execution')
+  assert.equal((await availabilityHistory()).counts.total, 1, 'model availability history exists before reset')
+  assert.equal((await currentModels()).length, 1, 'current model evidence exists before reset')
+
+  assert.equal(await recordProviderUsageAttempt({
+    provider: { id: identity.providerId, name: 'Clear All Provider', type: 'openai-compatible', baseUrl: 'https://reset.invalid/v1' },
+    upstreamModel: identity.model, operationSource: 'chat', status: 'success', startedAt: Date.now(),
+    attempt: 1, attemptReason: 'initial', usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 },
+  }), true, 'usage fixture reaches SQLite')
+  const providerUsage = () => loadRecentProviderUsage([identity.providerId])
+  const usageBefore = await providerUsage()
+  assert.equal(usageBefore.length, 1, 'usage exists before reset')
+
+  let concurrentAdmission
+  secureStorageFaults.deleteItem = (key) => {
+    if (key === providerCredentialStorageKey('clear-all-provider') && !concurrentAdmission) {
+      concurrentAdmission = availability.beginExecution(identity, 'clear-all-concurrent-execution').then(
+        () => false,
+        error => /configuration changed/.test(error.message),
+      )
+    }
+    return null
+  }
+  try {
+    await portableDataApplication.clearAllData()
+  } finally {
+    secureStorageFaults.deleteItem = null
+  }
+
+  assert.equal((await availabilityHistory()).counts.total, 0, 'clearAllData removes model availability history')
+  assert.deepEqual(await currentModels(), [], 'clearAllData removes current model evidence')
+  assert.equal(await concurrentAdmission, true, 'credential removal blocks new model evidence admissions')
+  await availability.settleExecution(pending, identity.model, { kind: 'generation_success' })
+  assert.equal((await availabilityHistory()).counts.total, 0, 'a late settlement cannot restore model availability history')
+  assert.deepEqual(await currentModels(), [], 'a late settlement cannot restore current model evidence')
+  assert.deepEqual(await providerUsage(), usageBefore, 'clearAllData preserves usage history')
 
   assert.equal(await loadData('CONVERSATIONS'), null, 'clearAllData removes persisted conversations')
   assert.equal(await loadData('SETTINGS'), null, 'clearAllData removes persisted settings')
@@ -11258,8 +11724,8 @@ async function assertClearAllDataBehavior() {
   assert.equal(memoryStorage.get('@islemind/composer-drafts'), undefined, 'clearAllData removes persisted Composer drafts')
   assert.equal(memoryStorage.get('@islemind/provider-health'), undefined, 'clearAllData removes persisted provider health snapshots')
   assert.equal(memoryStorage.get('@islemind/local-embedding-models'), undefined, 'clearAllData removes persisted local embedding model state')
-  assert.equal(secureStorage.get('islemind.key.clear-all-provider'), undefined, 'clearAllData removes provider secure keys')
-  assert.equal(secureStorage.get('islemind.key.clear-all-provider.primary'), undefined, 'clearAllData removes provider credential-group secure keys')
+  assert.equal(secureStorage.get(providerCredentialStorageKey('clear-all-provider')), undefined, 'clearAllData removes provider secure keys')
+  assert.equal(secureStorage.get(providerCredentialGroupStorageKey('clear-all-provider', 'primary')), undefined, 'clearAllData removes provider credential-group secure keys')
   assert.equal(secureStorage.get('islemind.key.tavily'), undefined, 'clearAllData removes Tavily search keys')
   assert.equal(secureStorage.get('islemind.key.google-search'), undefined, 'clearAllData removes Google search keys')
   assert.equal(secureStorage.get('islemind.key.bing-search'), undefined, 'clearAllData removes Bing search keys')
@@ -11272,9 +11738,14 @@ async function assertClearAllDataBehavior() {
   assert.deepEqual(listCompactUsageRecords(), [], 'clearAllData removes in-memory remote compact usage records')
   assert.equal((await getRuntimeLogInfo()).exists, false, 'clearAllData removes the runtime log file')
   assert.equal(localFileFixtures.has('file:///tmp/islemind-models/all-MiniLM-L6-v2/model.onnx'), false, 'clearAllData removes downloaded local embedding model files')
-  assert.ok(localFileOperations.some((operation) => operation.type === 'delete' && operation.uri.includes('all-MiniLM-L6-v2')), 'clearAllData deletes downloaded local embedding model directories')
+  assert.ok(localFileOperations.some((operation) => operation.type === 'delete' && operation.uri === 'file:///tmp/islemind-models/'), 'clearAllData deletes the managed local embedding model directory')
   assert.equal(localFileFixtures.has('file:///cache/IsleMind-clear-all.apk'), false, 'clearAllData removes staged APK installer cache files')
   assert.equal(localFileFixtures.has('file:///cache/islemind-apk-cleanup-clear-all.txt'), false, 'clearAllData removes staged APK cleanup markers')
+
+  await assertKnowledgeWriteAcrossClear(portableDataApplication)
+  await assertKnowledgeFileReadAcrossClear(portableDataApplication)
+  await assertPendingPortableImportAcrossClear(portableDataApplication)
+  await assertSelectiveImportAcrossClear(portableDataApplication)
 
   memoryStorage.clear()
   secureStorage.clear()
@@ -11282,6 +11753,282 @@ async function assertClearAllDataBehavior() {
   localFileOperations.length = 0
   compactStateRows.splice(0, compactStateRows.length)
   clearCompactUsageRecords()
+}
+
+async function assertSelectiveImportAcrossClear(portableDataApplication) {
+  const clearedChat = {
+    id: 'chat-cleared-during-preview',
+    title: 'Conversation present at backup preview',
+    providerId: 'fixture-provider',
+    model: 'fixture-model',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const imported = { ...clearedChat, id: 'chat-in-backup', title: 'Chat from the backup' }
+  const fresh = { ...clearedChat, id: 'chat-created-after-clear', title: 'New chat after Full Clear' }
+  const json = JSON.stringify(createPortableBackupEnvelope({
+    app: 'islemind', version: 1, conversations: [imported], settings: null, providers: [], exportedAt: 1,
+  }, { mode: 'selective', categories: ['conversations'] }, 1))
+
+  await conversationPersistence.replaceAll([clearedChat])
+  const result = await importAllDataDetailed(json, {
+    async confirmRestore(preview) {
+      assert.deepEqual(preview.selectedCategories, ['conversations'])
+      await portableDataApplication.clearAllData()
+      assert.deepEqual(await conversationPersistence.loadAll(), [])
+      await conversationPersistence.replaceAll([fresh])
+      return true
+    },
+  })
+  assert.equal(result.ok, true, 'a selective restore can proceed after Full Clear finishes during the preview')
+  assert.deepEqual((await conversationPersistence.loadAll()).map(item => item.id).sort(), [fresh.id, imported.id].sort(),
+    'selective restore keeps new local chats and cannot reinsert a conversation removed during the preview')
+
+  await conversationPersistence.replaceAll([clearedChat])
+  let notifyClearEntered, finishClear
+  const clearEntered = new Promise(resolve => { notifyClearEntered = resolve })
+  const clearGate = new Promise(resolve => { finishClear = resolve })
+  const replaceAll = conversationPersistence.replaceAll
+  conversationPersistence.replaceAll = async chats => {
+    if (!chats.length) {
+      notifyClearEntered()
+      await clearGate
+    }
+    return replaceAll(chats)
+  }
+  let restore, clear, deadline
+  const timeout = new Promise((_resolve, reject) => {
+    deadline = setTimeout(() => reject(new Error('Timed out waiting for a confirmed import across active Full Clear')), 10_000)
+  })
+  const previewReturning = new Promise(resolve => {
+    restore = importAllDataDetailed(json, {
+      async confirmRestore() {
+        clear = portableDataApplication.clearAllData()
+        clear.catch(() => undefined)
+        await Promise.race([clearEntered, timeout])
+        resolve()
+        return true
+      },
+    })
+  })
+  try {
+    await Promise.race([previewReturning, timeout, restore.then(() => assert.fail('Expected an active restore'))])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(memoryStorage.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY), false,
+      'confirming a restore does not start a journal while Full Clear holds the lock')
+    finishClear()
+    await Promise.race([clear, timeout])
+    assert.equal((await Promise.race([restore, timeout])).ok, true)
+    assert.deepEqual((await conversationPersistence.loadAll()).map(chat => chat.id), [imported.id],
+      'confirmation during Full Clear merges from the cleared data, not the waiting-time snapshot')
+  } finally {
+    finishClear()
+    conversationPersistence.replaceAll = replaceAll
+    try {
+      await Promise.race([Promise.allSettled([clear, restore]), timeout])
+    } finally {
+      clearTimeout(deadline)
+    }
+  }
+}
+
+async function assertPendingPortableImportAcrossClear(portableDataApplication) {
+  const original = {
+    id: 'before-interrupted-import',
+    title: 'Chat before interrupted import',
+    providerId: 'fixture-provider',
+    model: 'fixture-model',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  await conversationPersistence.replaceAll([original])
+  const draftKey = '@islemind/composer-drafts'
+  const originalDraft = JSON.stringify({
+    schema: 'islemind.composer-drafts.v1',
+    drafts: [{ key: original.id, content: 'Draft before interrupted import.', updatedAt: Date.now() }],
+  })
+  memoryStorage.set(draftKey, originalDraft)
+
+  let noteImportStarted, finishImportPreparation
+  const importStarted = new Promise(resolve => { noteImportStarted = resolve })
+  const importGate = new Promise(resolve => { finishImportPreparation = resolve })
+  const cancellation = new AbortController()
+  const loadSnapshot = knowledgeRepository.loadSnapshot
+  knowledgeRepository.loadSnapshot = async options => {
+    noteImportStarted()
+    await importGate
+    return loadSnapshot(options)
+  }
+  asyncStorageFaults.setItem = (key, raw) => {
+    if (key !== PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY) return null
+    const envelope = JSON.parse(raw)
+    if (envelope.phase === 'applying' && envelope.appliedParticipantCount === 3) {
+      cancellation.abort()
+      return new Error('Interrupted checkpoint after a conversation replacement')
+    }
+    if (envelope.phase === 'rollback_required' && envelope.restoreParticipantIndex === 1) {
+      return new Error('Interrupted checkpoint after a conversation replacement')
+    }
+    return null
+  }
+  let rollback, clearResults, deadline
+  const timeout = new Promise((_resolve, reject) => {
+    deadline = setTimeout(() => reject(new Error('Timed out waiting for interrupted backup import and Full Clear')), 10_000)
+  })
+  try {
+    rollback = importAllDataDetailed(JSON.stringify({
+      app: 'islemind',
+      version: 1,
+      conversations: [{ ...original, id: 'incoming-interrupted-import', title: 'Incoming chat' }],
+      settings: null,
+      providers: [],
+      exportedAt: 1,
+    }), { signal: cancellation.signal })
+    await Promise.race([importStarted, timeout, rollback.then(() => assert.fail('Expected an active portable import'))])
+    assert.equal(JSON.parse(memoryStorage.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).phase, 'preparing')
+    let clearFinished = false
+    clearResults = Promise.allSettled([portableDataApplication.clearAllData(), clearAllData()]).then(results => {
+      clearFinished = true
+      return results
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(clearFinished, false, 'Full Clear waits for the active backup import before checking recovery')
+    assert.equal(memoryStorage.get(draftKey), originalDraft, 'Full Clear does not start while backup import is active')
+
+    finishImportPreparation()
+    assert.deepEqual(await Promise.race([rollback, timeout]), { ok: false, kind: 'invalid', reason: 'recovery_required' },
+      'cancelled backup import still reports recovery required when rollback could not finish')
+    assert.equal(cancellation.signal.aborted, true)
+    const [first, repeated] = await Promise.race([clearResults, timeout])
+    assert.equal(first.status, 'rejected', 'Full Clear is blocked after the backup import leaves recovery pending')
+    assert.equal(repeated.status, 'rejected')
+    assert.match(first.reason.message, /Portable import recovery requires attention/)
+    assert.strictEqual(repeated.reason, first.reason, 'simultaneous Full Clear calls share the recovery failure')
+  } finally {
+    finishImportPreparation()
+    try {
+      await Promise.race([Promise.allSettled([rollback, clearResults]), timeout])
+    } finally {
+      clearTimeout(deadline)
+      knowledgeRepository.loadSnapshot = loadSnapshot
+      resetAsyncStorageFaults()
+    }
+  }
+
+  const pending = memoryStorage.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)
+  const checkpoint = JSON.parse(pending)
+  assert.equal(checkpoint.phase, 'rollback_required', 'fixture leaves a durable import rollback')
+  assert.equal(checkpoint.restoreParticipantIndex, 2, 'startup would replay the conversation restore')
+  await assert.rejects(() => portableDataApplication.clearAllData(), /Portable import recovery requires attention/)
+  assert.deepEqual((await conversationPersistence.loadAll()).map(item => item.id), [original.id], 'blocked Full Clear keeps existing chats')
+  assert.equal(memoryStorage.get(draftKey), originalDraft, 'blocked Full Clear keeps drafts')
+  assert.equal(memoryStorage.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY), pending, 'blocked Full Clear keeps the durable rollback intact')
+
+  assert.deepEqual(await recoverInterruptedPortableImport(), { status: 'restored' })
+  await portableDataApplication.clearAllData()
+  assert.equal(memoryStorage.has(draftKey), false, 'Full Clear removes drafts once recovery settles')
+  assert.deepEqual(await recoverInterruptedPortableImport(), { status: 'none' })
+  assert.deepEqual(await conversationPersistence.loadAll(), [], 'startup recovery cannot restore cleared conversations')
+}
+
+async function assertKnowledgeWriteAcrossClear(portableDataApplication) {
+  const title = 'Knowledge write admitted before Full Clear'
+  const draftKey = '@islemind/composer-drafts'
+  memoryStorage.set(draftKey, JSON.stringify({
+    schema: 'islemind.composer-drafts.v1',
+    drafts: [{ key: 'new', content: 'Full Clear should remove this draft after the import settles.', updatedAt: Date.now() }],
+  }))
+
+  let signalInsertStarted, finishInsert
+  const insertStarted = new Promise(resolve => { signalInsertStarted = resolve })
+  const insertGate = new Promise(resolve => { finishInsert = resolve })
+  knowledgeDocumentInsertGates.set(title, () => { signalInsertStarted(); return insertGate })
+  const outcome = importKnowledgePlainText(title, 'Synthetic text held at the first document write.', undefined, {
+    signal: new AbortController().signal,
+    settings: { embeddingMode: 'local' },
+  }).then(result => ({ result }), error => ({ error }))
+  let deadline, clearing
+  const timeout = new Promise((_resolve, reject) => {
+    deadline = setTimeout(() => reject(new Error('Timed out waiting for Full Clear with a paused Knowledge insert')), 10_000)
+  })
+  try {
+    await Promise.race([insertStarted, timeout, outcome.then(() => { throw new Error('Expected an admitted Knowledge insert') })])
+    clearing = portableDataApplication.clearAllData()
+    clearing.catch(() => undefined)
+    await new Promise(resolve => setImmediate(resolve))
+    // Draft removal runs outside SQLite, so the file queue cannot explain the wait.
+    assert.equal(memoryStorage.has(draftKey), true, 'Full Clear must wait for the admitted Knowledge insert before clearing drafts')
+    finishInsert()
+    await Promise.race([clearing, timeout])
+  } finally {
+    finishInsert()
+    knowledgeDocumentInsertGates.delete(title)
+    try {
+      await Promise.race([Promise.allSettled([outcome, clearing]), timeout])
+    } finally {
+      clearTimeout(deadline)
+    }
+  }
+
+  assert.equal((await outcome).error?.name, 'AbortError', 'the import interrupted during a write reports cancellation')
+  assert.equal(memoryStorage.has(draftKey), false, 'Full Clear removes drafts after the admitted import settles')
+  assert.deepEqual(await knowledgeRepository.loadSnapshot(), { memories: [], documents: [], chunks: [] },
+    'an admitted import cannot leave a document or chunks after Full Clear')
+}
+
+async function assertKnowledgeFileReadAcrossClear(portableDataApplication) {
+  const oldTitle = 'knowledge-selected-before-clear.txt'
+  const oldText = 'Synthetic knowledge selected before Full Clear.'
+  const freshTitle = 'knowledge-selected-after-clear.txt'
+  const freshText = 'Synthetic knowledge selected after Full Clear.'
+  function pickTextFile(title, text) {
+    const uri = `file:///tmp/${title}`
+    localFileFixtures.set(uri, Buffer.from(text))
+    nextDocumentPickerResult = { canceled: false, assets: [{ uri, name: title, mimeType: 'text/plain', size: text.length }] }
+    return uri
+  }
+
+  const uri = pickTextFile(oldTitle, oldText)
+  let signalReadStarted, finishRead
+  const readStarted = new Promise(resolve => { signalReadStarted = resolve })
+  const readGate = new Promise(resolve => { finishRead = resolve })
+  localFileReadGates.set(uri, () => { signalReadStarted(); return readGate })
+  const controller = new AbortController()
+  const settings = { embeddingMode: 'local' }
+  const oldImport = importKnowledgeFile(undefined, undefined, { signal: controller.signal, settings })
+  const outcome = oldImport.then(result => ({ result }), error => ({ error }))
+  let deadline, clearing
+  const timeout = new Promise((_resolve, reject) => {
+    deadline = setTimeout(() => reject(new Error('Timed out waiting for Full Clear with a paused Knowledge file read')), 10_000)
+  })
+  try {
+    await Promise.race([readStarted, timeout, outcome.then(() => { throw new Error('Expected an in-flight Knowledge file read') })])
+    clearing = portableDataApplication.clearAllData()
+    await Promise.race([clearing, timeout])
+    assert.deepEqual(await knowledgeRepository.loadSnapshot(), { memories: [], documents: [], chunks: [] },
+      'Full Clear can finish while a pre-commit Knowledge file read is still paused')
+  } finally {
+    clearTimeout(deadline)
+    finishRead()
+    localFileReadGates.delete(uri)
+    await outcome
+    await clearing?.catch(() => undefined)
+  }
+
+  const afterOldImport = await knowledgeRepository.loadSnapshot()
+  assert.equal(afterOldImport.documents.length, 0, 'a selected pre-clear file must not recreate its Knowledge document')
+  assert.equal(afterOldImport.chunks.length, 0, 'a selected pre-clear file must not restore its Knowledge text')
+  assert.equal((await outcome).error?.name, 'AbortError', 'the old import reports cancellation')
+  assert.equal(controller.signal.aborted, false, 'Full Clear does not abort the caller-owned controller')
+
+  pickTextFile(freshTitle, freshText)
+  const fresh = await importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal, settings })
+  assert.equal(fresh.ok, true, 'a fresh Knowledge import can start after Full Clear')
+  const snapshot = await knowledgeRepository.loadSnapshot()
+  assert.deepEqual(snapshot.documents.map(document => document.title), [freshTitle])
+  assert.deepEqual(snapshot.chunks.map(chunk => chunk.content), [freshText])
 }
 
 async function assertApkUpdateBehavior() {
@@ -11412,7 +12159,11 @@ async function assertApkUpdateBehavior() {
   assert.equal(shouldRecordApkUpdateCheck({ status: 'error', message: '', reason: 'network' }), false, 'failed update checks do not update the last-check timestamp')
   const settingsScreenSource = fs.readFileSync(path.join(root, 'src/components/settings/SystemSettingsPanelContent.tsx'), 'utf8')
   assert.ok(settingsScreenSource.includes("type ApkUpdateUiStage = 'checking' | ApkInstallProgressStage"), 'Settings screen tracks APK update phases beyond a single checking flag')
-  assert.ok(settingsScreenSource.includes('setApkUpdateStage(progress.stage)'), 'Settings screen switches to download/verify/installer progress after confirmation')
+  const deliveryCoordinatorSource = fs.readFileSync(path.join(root, 'src/components/updates/apkUpdateDeliveryCoordinator.ts'), 'utf8')
+  assert.ok(settingsScreenSource.includes('apkUpdateDeliverySession.install(approved)')
+    && deliveryCoordinatorSource.includes('input.onProgress?.(progress, operation.controller.signal)')
+    && deliveryCoordinatorSource.includes("publish(progress.stage === 'opening-installer' ? 'opening'"),
+  'confirmed APK delivery delegates route-independent download/verify/installer progress to its root coordinator')
   assert.ok(settingsScreenSource.includes('apkUpdateProgressDetail'), 'Settings screen renders APK download progress details while the installer flow is running')
   assert.ok(settingsScreenSource.includes('apkUpdateDownloadProgressDetail'), 'Settings screen renders byte-level APK download progress while downloading')
   assert.ok(settingsScreenSource.includes('<IsleProgress'), 'Settings screen renders a visual APK progress bar')
@@ -11422,7 +12173,10 @@ async function assertApkUpdateBehavior() {
 
   const githubReleaseChannelSource = fs.readFileSync(path.join(root, 'src/platform/native/githubReleaseChannel.ts'), 'utf8')
   const appUpdatesSource = fs.readFileSync(path.join(root, 'src/platform/native/androidApkUpdates.ts'), 'utf8')
-  assert.ok(githubReleaseChannelSource.includes('/tags.atom'), 'APK update discovery starts from the GitHub tags feed')
+  assert.ok(appUpdatesSource.includes('fetchGithubApkTagVersionCandidates(requestOptions)')
+    && githubReleaseChannelSource.includes('record.draft !== false')
+    && githubReleaseChannelSource.includes('if (!hasApk || records.has(tagName)) continue'),
+  'APK update discovery checks published releases with real APK assets')
   assert.ok(githubReleaseChannelSource.includes('/releases/expanded_assets/'), 'APK update discovery verifies actual assets on the tagged GitHub Release')
   assert.ok(githubReleaseChannelSource.includes('Promise.race'), 'GitHub release channel requests enforce a bounded timeout')
   assert.doesNotMatch(appUpdatesSource, /releases\/latest/, 'APK update discovery does not use the rate-limited GitHub latest-release API')
@@ -11445,6 +12199,11 @@ async function assertApkUpdateBehavior() {
   const createGithubTagFetch = ({ tagName, versionName, versionCode, manifest, assetNames, requests }) => async (url) => {
     const target = String(url)
     requests.push(target)
+    if (target.endsWith('/releases?per_page=100&page=1')) return githubTextResponse([{
+      tag_name: tagName, name: `IsleMind ${versionName}`, draft: false, prerelease: false,
+      published_at: '2026-06-05T00:00:00Z', body: 'Synthetic release notes',
+      assets: assetNames.map(name => ({ name, state: 'uploaded' })),
+    }])
     if (target.endsWith('/tags.atom')) return githubTextResponse(githubTagsAtom(['v0.0.1', tagName]))
     if (target.endsWith(`/${tagName}/app.json`)) {
       return githubTextResponse({ expo: { version: versionName, android: { versionCode } } })
@@ -11470,11 +12229,11 @@ async function assertApkUpdateBehavior() {
   })
   try {
     const taggedUpdate = await checkLatestApkRelease()
-    assert.equal(taggedUpdate.status, 'available', 'a newer GitHub tag with an actual APK asset is offered')
+    assert.equal(taggedUpdate.status, 'available', `a newer GitHub tag with an actual APK asset is offered: ${JSON.stringify(taggedUpdate)}`)
     assert.ok(taggedUpdate.release, 'GitHub tagged update returns release metadata')
     assert.equal(taggedUpdate.release.apkName, 'IsleMind-0.0.7-arm64-v8a-no-model.apk', 'tagged release selects the device arm64 no-model APK')
     assert.equal(taggedUpdate.release.apkUrl, 'https://github.com/domidoremi/IsleMind/releases/download/v0.0.7/IsleMind-0.0.7-arm64-v8a-no-model.apk', 'download URL is normalized to the actual remote tag asset')
-    assert.ok(updateFetchUrls[0].endsWith('/tags.atom'), 'GitHub tags feed is always the first update request')
+    assert.ok(updateFetchUrls[0].endsWith('/releases?per_page=100&page=1'), 'published release discovery precedes immutable metadata and asset verification')
     assert.ok(updateFetchUrls.some((url) => url.endsWith('/v0.0.7/app.json')), 'update comparison reads app version metadata from the immutable tag snapshot')
     assert.ok(updateFetchUrls.some((url) => url.endsWith('/v0.0.7/updates/android.json')), 'APK manifest is read from the selected immutable tag')
     assert.ok(updateFetchUrls.some((url) => url.endsWith('/releases/expanded_assets/v0.0.7')), 'actual tagged release assets are verified before download is offered')
@@ -11494,7 +12253,7 @@ async function assertApkUpdateBehavior() {
     versionName: '1.0.13',
     versionCode: 113,
     manifest: { ...apkManifestFixture, versionName: '1.0.13', versionCode: 113 },
-    assetNames: [],
+    assetNames: ['IsleMind-1.0.13-arm64-v8a-no-model.apk'],
     requests: olderTagFetchUrls,
   })
   try {
@@ -11607,7 +12366,7 @@ async function assertApkUpdateBehavior() {
   resetLocalModelFileMocks()
   reactNativePlatform.OS = 'android'
   const corruptApkBody = Buffer.from('not the expected apk')
-  const corruptApkUrl = 'https://example.test/corrupt.apk'
+  const corruptApkUrl = 'https://github.com/domidoremi/IsleMind/releases/download/v0.0.7/corrupt.apk'
   localDownloadFixtures.set(corruptApkUrl, { status: 200, body: corruptApkBody })
   const checksumResult = await downloadAndOpenApkInstaller({
     version: '0.0.7',
@@ -11632,7 +12391,7 @@ async function assertApkUpdateBehavior() {
   )
   resetLocalModelFileMocks()
   reactNativePlatform.OS = 'android'
-  const failingApkUrl = 'https://example.test/failing.apk'
+  const failingApkUrl = 'https://github.com/domidoremi/IsleMind/releases/download/v0.0.7/failing.apk'
   localDownloadFixtures.set(failingApkUrl, { status: 500, body: Buffer.from('fail') })
   const failedDownloadResult = await downloadAndOpenApkInstaller({
     version: '0.0.7',
@@ -11700,7 +12459,7 @@ async function assertApkUpdateBehavior() {
   reactNativePlatform.OS = 'android'
   launchedIntents.length = 0
   const progressApkBody = Buffer.from('valid apk bytes')
-  const progressApkUrl = 'https://example.test/progress.apk'
+  const progressApkUrl = 'https://github.com/domidoremi/IsleMind/releases/download/v0.0.10/progress.apk'
   localDownloadFixtures.set(progressApkUrl, { status: 200, body: progressApkBody })
   const progressEvents = []
   const progressResult = await downloadAndOpenApkInstaller({
@@ -11745,7 +12504,7 @@ async function assertApkUpdateBehavior() {
   assert.equal(launchedIntents.length, 1, 'successful APK download launches the Android installer once')
   resetLocalModelFileMocks()
   reactNativePlatform.OS = 'android'
-  const installerFailUrl = 'https://example.test/installer-fail.apk'
+  const installerFailUrl = 'https://github.com/domidoremi/IsleMind/releases/download/v0.0.7/installer-fail.apk'
   localDownloadFixtures.set(installerFailUrl, { status: 200, body: Buffer.from('apk-binary') })
   const originalStartActivityAsync = IntentLauncher.startActivityAsync
   IntentLauncher.startActivityAsync = async () => { throw new Error('installer failed') }
@@ -11776,7 +12535,7 @@ async function assertApkUpdateBehavior() {
   }
   resetLocalModelFileMocks()
   reactNativePlatform.OS = 'android'
-  const installerSuccessUrl = 'https://example.test/installer-success.apk'
+  const installerSuccessUrl = 'https://github.com/domidoremi/IsleMind/releases/download/v0.0.7/installer-success.apk'
   const installerSuccessBody = Buffer.from('apk-binary-success')
   localDownloadFixtures.set(installerSuccessUrl, { status: 200, body: installerSuccessBody })
   const installerSuccessResult = await downloadAndOpenApkInstaller({
@@ -11990,10 +12749,12 @@ async function assertAndroidIntentOutputBehavior() {
 
 function assertChatAndroidUndoPromptBehavior() {
   assert.equal(safeChatPromptText('  sk-secret-token-1234567890  ', 120), '[redacted]', 'chat prompt helper redacts provider-looking secrets')
+  const hiddenResult = `<islemind_tool_call>${'INTERNAL UNDO FIXTURE '.repeat(140)}</islemind_tool_call>`
   const prompt = buildAndroidUndoPromptContext({
     id: 'assistant-with-undo-focused',
     role: 'assistant',
-    content: 'Moved two files into Documents.',
+    content: 'Legacy result.',
+    responseText: `${hiddenResult}Moved two files into Documents.`,
     timestamp: 1,
     status: 'done',
     reasoning: [{
@@ -12040,6 +12801,8 @@ function assertChatAndroidUndoPromptBehavior() {
   assert.ok(prompt.includes('Undo operations: 1'), 'Android undo prompt includes sanitized undo operation count')
   assert.ok(prompt.includes('Visible confirmation required: yes'), 'Android undo prompt preserves the visible confirmation requirement')
   assert.ok(prompt.includes('Delete-based rollback: unsupported'), 'Android undo prompt keeps the delete rollback boundary explicit')
+  assert.ok(prompt.includes('Previous result:\nMoved two files into Documents.'), 'Android undo prompt retains the visible result after a long hidden block')
+  assert.ok(!prompt.includes('INTERNAL UNDO FIXTURE'), 'Android undo prompt omits private assistant output')
   assert.ok(prompt.includes('"password": "[redacted]"'), 'Android undo prompt redacts sensitive operation fields')
   assert.ok(prompt.includes('"token": "[redacted]"'), 'Android undo prompt redacts nested sensitive operation fields')
   assert.ok(!prompt.includes('do-not-leak'), 'Android undo prompt omits raw sensitive operation values')
@@ -12617,6 +13380,10 @@ async function assertProviderCapabilityMatrixBehavior() {
     id: 'custom-manual-metadata',
     models: ['gpt-oss-120b'],
     capabilities: { nativeTools: true, vision: true, files: true, reasoningEffort: true, responsesApi: true, nativeSearch: true },
+    modelDeploymentOverrides: {
+      schema: 'islemind.provider-model-deployments.v1',
+      models: { 'gpt-oss-120b': { reasoningMode: 'openai-effort', reasoningEfforts: ['low', 'medium', 'high'] } },
+    },
     modelConfigs: [{
       ...getModelConfig('gpt-oss-120b', 'openai-compatible'),
       id: 'gpt-oss-120b',
@@ -12627,8 +13394,6 @@ async function assertProviderCapabilityMatrixBehavior() {
       supportsFiles: true,
       supportedParameters: ['response_format'],
       preferredEndpoint: 'chat-completions',
-      reasoningMode: 'openai-effort',
-      reasoningEfforts: ['low', 'medium', 'high'],
       source: 'inferred',
     }],
   }
@@ -12904,6 +13669,21 @@ async function assertProviderCapabilityMatrixBehavior() {
     describeProviderCapabilityStatus(nonStreamingModelMatrix, 'streaming'),
     'streaming is contract-aware, but gpt-5.5-pro is model-cataloged as non-streaming so runtime and fallback use non-streaming requests for those models',
     'provider capability matrix explains model-level non-streaming downgrade'
+  )
+  const nonStreamingDeploymentProvider = {
+    ...officialProvider,
+    modelDeploymentOverrides: {
+      schema: 'islemind.provider-model-deployments.v1',
+      models: { 'gpt-5.5': { supportsStreaming: false } },
+    },
+  }
+  const deploymentStreamingStatus = buildProviderCapabilityMatrix(nonStreamingDeploymentProvider).statuses.find((status) => status.area === 'streaming')
+  assert.equal(deploymentStreamingStatus?.level, 'partial', 'provider capability matrix downgrades streaming when a deployment disables it for a streaming model')
+  assert.equal(deploymentStreamingStatus?.contractStatus, 'supported', 'a non-streaming deployment does not change the provider streaming contract')
+  assert.equal(
+    modelCapability(buildProviderModelCapabilityMatrix(nonStreamingDeploymentProvider, 'gpt-5.5'), 'streaming')?.status,
+    'unsupported',
+    'model capability matrix reports streaming as unsupported for the deployment'
   )
   assert.equal(
     matrix.statuses.find((status) => status.area === 'transport')?.contractStatus,
@@ -14581,12 +15361,12 @@ async function assertProviderConversationAdmissionRuntimeBehavior() {
   )
   assert.match(
     assistantBootstrapSource,
-    /admitConversation\(input\) \{\s*return conversationProviderAdmissionRuntime\.admitConversation\(input\)/,
+    /async admitConversation\(input\) \{\s*const outcome = await conversationProviderAdmissionRuntime\.admitConversation\(input\)/,
     'Assistant Runtime composition delegates through the Providers-owned admission port',
   )
   assert.match(
     replyStartSource,
-    /const settingsState = snapshotPlainData\(dependencies\.getProviderSettingsState\(\)\)[\s\S]*?await dependencies\.providerAdmissionRuntime\.admit\(\{\s*conversationId: input\.conversationId,\s*assistantMessageId: assistantMessage\.id,\s*conversation,\s*providers: settingsState\.providers,\s*settings: settingsState\.settings,\s*signal: requestController\.signal,[\s\S]*?if \(admission\.kind !== 'ready'\)/,
+    /const settingsState = snapshotPlainData\(dependencies\.getProviderSettingsState\(input\.conversationId\)\)[\s\S]*?await dependencies\.providerAdmissionRuntime\.admit\(\{\s*conversationId: input\.conversationId,\s*assistantMessageId: assistantMessage\.id,\s*conversation,\s*providers: settingsState\.providers,\s*settings: settingsState\.settings,\s*signal: requestController\.signal,[\s\S]*?if \(admission\.kind !== 'ready'\)/,
     'Assistant Runtime captures one settings snapshot and delegates exact identities to provider admission',
   )
   assert.doesNotMatch(replyStartSource, /\b(?:buildSetupGuide|createProviderCompatibilityTrace|conversationProviderAdmissionRuntime)\b/, 'reply-start sequencing does not own terminal admission mapping or compatibility traces')
@@ -14865,7 +15645,6 @@ async function assertProviderConversationAdmissionRuntimeBehavior() {
     code: 'provider_cooldown',
     providerId: provider.id,
     messageKey: 'messageBubble.errorDescription.provider_cooldown',
-    fallback: 'Recent failures triggered a cooldown. Wait a moment and retry; your preferred model has not changed.',
   }, 'cooldown admission preserves a localized operational error instead of invalidating the model')
   for (const language of ['zh-CN', 'en', 'ja']) {
     const bundle = JSON.parse(fs.readFileSync(path.join(root, 'src/i18n/resources', `${language}.json`), 'utf8'))
@@ -15048,6 +15827,139 @@ async function assertProviderConversationAdmissionChatProjection() {
     }
     useChatStreamingStore.setState(originalStreamingState, true)
     useChatStore.setState(originalChatState, true)
+  }
+}
+
+async function assertPlainNativeCompactionPolicyBehavior() {
+  const { getModelConfig } = require('../src/types/modelCatalog.ts')
+  const { conversationProviderAdmissionRuntime } = require('../src/bootstrap/conversationProviderAdmissionRuntime.ts')
+  const { conversationAssistantReplyStartRuntime } = require('../src/bootstrap/conversationAssistantReplyStartRuntime.ts')
+  const { conversationAssistantDurableExecutionRuntime } = require('../src/bootstrap/conversationAssistantDurableExecutionRuntime.ts')
+  const { loadRecentProviderUsage } = require('../src/bootstrap/usageStatisticsRuntime.ts')
+  const { assistantRunPersistence } = require('../src/bootstrap/applicationAssistantRuntime.ts')
+  const { stopConversationMessage } = require('../src/presentation/features/conversations/conversationControlCommand.ts')
+  const { useChatStreamingStore } = require('../src/store/chatStreamingStore.ts')
+  const originalAdmission = conversationProviderAdmissionRuntime.admitConversation
+  const originalDispatch = conversationAssistantDurableExecutionRuntime.dispatch
+  const originalChatState = useChatStore.getState()
+  const originalStreamingState = useChatStreamingStore.getState()
+  const originalSettingsState = useSettingsStore.getState()
+  const originalFetch = global.fetch
+
+  async function runCase(mode, supported, stopAfterDispatch = false) {
+    const id = `plain-compaction-${mode}-${supported ? 'native' : 'relay'}${stopAfterDispatch ? '-stop' : ''}`
+    const provider = {
+      id, type: 'openai', name: 'Synthetic connection', apiKey: FAKE_KEY_A, enabled: true,
+      baseUrl: supported ? 'https://api.openai.com/v1' : 'https://compact-fixture.invalid/v1',
+      models: ['gpt-5.5'], capabilities: { responsesApi: true, remoteCompact: supported },
+    }
+    const conversation = {
+      id, providerId: provider.id, model: provider.models[0], title: 'Native compaction',
+      systemPrompt: '', temperature: 0.7, maxTokens: 128, createdAt: 1, updatedAt: 1,
+      messages: [{ id: `${id}-user`, role: 'user', content: 'Write a short answer.', status: 'done', timestamp: 1 }],
+    }
+    const requests = []
+    let durableCompletion
+    let dispatched
+    const dispatchStarted = new Promise(resolve => { dispatched = resolve })
+    useChatStore.setState({ conversations: [conversation], currentId: id, error: null, isLoading: false })
+    useSettingsStore.setState({ providers: [provider], settings: {
+      ...originalSettingsState.settings,
+      remoteCompactMode: mode, remoteCompactThresholdTokens: 90000,
+      webSearchEnabled: false, memoryEnabled: false, knowledgeEnabled: false, mcpEnabled: false,
+      proxyMode: 'off', transportMode: 'http_sse', upstreamMaxRetries: 0,
+    } })
+    conversationProviderAdmissionRuntime.admitConversation = async ({ conversation: admitted }) => ({
+      kind: 'ready', conversation: admitted, provider, upstreamModel: conversation.model,
+      modelConfig: getModelConfig(conversation.model, provider.type, provider),
+    })
+    conversationAssistantDurableExecutionRuntime.dispatch = async (input) => {
+      const outcome = await originalDispatch(input)
+      if (outcome.kind === 'dispatched') durableCompletion = outcome.completion
+      return outcome
+    }
+    global.fetch = async (url, init) => {
+      requests.push({ url: String(url), body: JSON.parse(init.body) })
+      if (stopAfterDispatch) {
+        dispatched()
+        return new Promise((_resolve, reject) => {
+          if (init.signal.aborted) reject(init.signal.reason)
+          else init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        })
+      }
+      const chunks = [
+        { type: 'response.output_text.delta', delta: 'Synthetic answer' },
+        { type: 'response.completed', response: { id: `${id}-response`, status: 'completed', output: [],
+          usage: { input_tokens: 11, output_tokens: 3, total_tokens: 14 } } },
+      ]
+      return new Response(chunks.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+    try {
+      const result = await conversationAssistantReplyStartRuntime.start({ conversationId: id })
+      if (stopAfterDispatch) {
+        assert.equal(result.kind, 'completed')
+        await waitForProviderFixture(dispatchStarted, `${id} never dispatched`)
+        await stopConversationMessage(id)
+      }
+      const completion = durableCompletion ?? result.outcome?.handle?.done
+      if (completion) await waitForProviderFixture(completion, `${id} did not settle`)
+      const response = useChatStore.getState().conversations[0].messages.find(message => message.role === 'assistant')
+      const attempts = await loadRecentProviderUsage([provider.id])
+      if (mode === 'required' && !supported) {
+        assert.equal(requests.length, 0, 'unsupported required compaction never reaches the provider transport')
+        assert.equal(result.stage, 'request_planning')
+        assert.equal(result.outcome.reason, 'remote_compact_required_unsupported')
+        assert.equal(response.status, 'error')
+        assert.equal(response.content, st('chatRunner.error.remoteCompactRequiredFailed'))
+        assert.deepEqual(attempts, [], 'an unsupported requirement does not create a provider usage attempt')
+        return
+      }
+      assert.equal(requests.length, 1, `${id} sends exactly one request; ${result.stage ?? result.kind}; ${result.outcome?.error?.message ?? response?.content}`)
+      assert.equal(requests[0].url, 'https://api.openai.com/v1/responses')
+      const contextManagement = requests[0].body.context_management
+      if (mode === 'required') {
+        assert.deepEqual(contextManagement, [{ type: 'compaction', compact_threshold: 90000 }])
+        const saved = await assistantRunPersistence.getLatestContextReceipt(id)
+        assert.equal(saved?.receipt.contextPolicy?.mode, 'required')
+        assert.equal(saved?.receipt.contextPolicy?.enabled, true)
+        assert.equal(saved?.receipt.contextPolicy?.strategy, 'native-openai-responses')
+      } else {
+        assert.equal(contextManagement, undefined, `${mode} short chat retains the existing wire behavior`)
+      }
+      assert.equal(attempts.length, 1)
+      assert.equal(attempts[0].conversationId, id)
+      assert.equal(attempts[0].execution?.messageId, response.id)
+      if (stopAfterDispatch) {
+        assert.equal(response.status, 'cancelled')
+        assert.equal(attempts[0].status, 'cancelled')
+        assert.equal(attempts[0].tokens.totalTokens, undefined)
+      } else {
+        assert.equal(response.status, 'done')
+        assert.equal(response.content, 'Synthetic answer')
+        assert.equal(attempts[0].status, 'success')
+        assert.equal(attempts[0].tokens.totalTokens, 14)
+      }
+    } finally {
+      clearActiveStream(id)
+      useChatStreamingStore.getState().clearAllStreaming()
+    }
+  }
+
+  try {
+    await runCase('required', false)
+    await runCase('required', true)
+    await runCase('auto', true)
+    await runCase('off', true)
+    await runCase('required', true, true)
+  } finally {
+    global.fetch = originalFetch
+    conversationProviderAdmissionRuntime.admitConversation = originalAdmission
+    conversationAssistantDurableExecutionRuntime.dispatch = originalDispatch
+    useChatStreamingStore.setState(originalStreamingState, true)
+    useChatStore.setState(originalChatState, true)
+    useSettingsStore.setState(originalSettingsState, true)
   }
 }
 
@@ -16918,6 +17830,7 @@ async function assertAssistantConversationReplyStartRuntimeBehavior() {
           if (nextError) throw nextError
         }
         if (options.persistAdmissionError) throw options.persistAdmissionError
+        if (options.admissionPlaceholderMissing) return false
       },
       projectAdmissionPersistenceFailure(input) {
         state.events.push('persist_admission_failure')
@@ -17362,6 +18275,23 @@ async function assertAssistantConversationReplyStartRuntimeBehavior() {
     'admission cancellation persists the placeholder exactly once for recovery')
   assert.equal(cancelledAdmission.state.persistAdmissionInput.conversation, sessionConversation, 'cancelled admission persists the pre-admission conversation snapshot')
 
+  const removedController = new AbortController()
+  const removedBeforeAdmissionSave = createHarness({
+    admissionPlaceholderMissing: true,
+    requestController: removedController,
+  })
+  assert.deepEqual(await removedBeforeAdmissionSave.runtime.start(input), {
+    kind: 'terminal',
+    stage: 'provider_admission',
+    outcome: { kind: 'cancelled' },
+  }, 'a removed placeholder cancels an otherwise ready reply')
+  assert.deepEqual(
+    removedBeforeAdmissionSave.state.events,
+    ['reply_session', 'provider_settings', 'provider_admission', 'persist_admission'],
+    'a removed placeholder neither reports a write failure nor starts later reply work',
+  )
+  assert.equal(removedController.signal.aborted, true, 'placeholder removal aborts the request before dispatch')
+
   const admissionError = new Error('reply-start admission rejected')
   const rejecting = createHarness({ admissionError })
   await assert.rejects(
@@ -17445,9 +18375,9 @@ async function assertAssistantConversationReplyStartRuntimeBehavior() {
     /\bTProductMode\b|interface AssistantConversationReplyStartInput\s*\{[^}]*\bproductMode\b|interface AssistantConversationReplyStartMessageLike[^\{]*\{[^}]*\bproductMode\b/,
     'Assistant Runtime ordinary reply input and message contracts expose no historical product mode',
   )
-  assert.match(replyStartSource, /interface AssistantConversationReplyStartInput\s*\{\s*readonly conversationId: string\s*\}/, 'Assistant Runtime ordinary reply input is conversation identity only')
+  assert.match(replyStartSource, /interface AssistantConversationReplyStartInput\s*\{\s*readonly conversationId: string\s*readonly answerVersionOf\?: string\s*\}/, 'Assistant Runtime ordinary reply input carries conversation identity and an optional answer-version link')
   assert.doesNotMatch(replyStartBootstrapSource, /ProductInteractionMode|@\/modules\/workspaces|\bproductMode\b/, 'ordinary reply bootstrap has no Workspaces mode dependency or forwarding')
-  assert.match(replyStartBootstrapSource, /startConversationAssistantReplyAfterHistoryProjection\(\s*conversationId: string,?\s*\)[^]*?\.start\(\{\s*conversationId,?\s*\}\)/, 'ordinary reply bootstrap forwards only conversation identity')
+  assert.match(replyStartBootstrapSource, /startConversationAssistantReplyAfterHistoryProjection\(\s*conversationId: string,\s*answerVersionOf\?: string,?\s*\)[^]*?\.start\(\{\s*conversationId,\s*\.\.\.\(answerVersionOf \? \{ answerVersionOf \} : \{\}\),?\s*\}\)/, 'ordinary reply bootstrap forwards conversation identity and includes an answer-version link only when supplied')
 }
 
 async function assertAssistantConversationReplySessionRuntimeBehavior() {
@@ -17467,7 +18397,10 @@ async function assertAssistantConversationReplySessionRuntimeBehavior() {
   const appendBarrier = new Promise((resolve) => { resolveAppend = resolve })
   const runtime = createAssistantConversationReplySessionRuntime({
     stopConversationMessage(conversationId) { events.push(`stop:${conversationId}`) },
-    getConversation(conversationId) { events.push(`conversation:${conversationId}`); return conversation },
+    getConversation(conversationId, requiredMessageId) {
+      events.push(requiredMessageId ? `conversation:${conversationId}:${requiredMessageId}` : `conversation:${conversationId}`)
+      return conversation
+    },
     now() { events.push('now'); return 1700 },
     generateId() { events.push('id'); return 'reply-session-message' },
     appendMessage(conversationId, message) {
@@ -17500,11 +18433,12 @@ async function assertAssistantConversationReplySessionRuntimeBehavior() {
     'id',
     `append:${conversation.id}`,
     'append-settled',
+    `conversation:${conversation.id}:reply-session-message`,
     'task',
     `streaming:${conversation.id}:reply-session-message`,
     'controller',
     `active:${conversation.id}`,
-  ], 'reply-session initialization preserves stop, projection, task, streaming, controller, and registration order')
+  ], 'reply-session rechecks the exact placeholder after append and before registering any work')
   assert.equal(outcome.conversation, conversation, 'reply-session returns the exact conversation identity')
   assert.equal(outcome.message, appendedMessage, 'reply-session returns the exact appended message identity')
   assert.equal(outcome.requestController, controller, 'reply-session returns the exact registered controller identity')
@@ -17735,6 +18669,8 @@ async function assertAssistantConversationPlainChatHandoffRuntimeBehavior() {
     'cancelled',
     'cancelled',
     'start',
+    'get-active',
+    'cancelled',
     `set:${input.conversationId}`,
   ], 'plain-Chat handoff preserves eligibility, lookup, cancellation fencing, runtime start, and registration order')
   assert.deepEqual(success.state.eligibleInputs, [{
@@ -19549,7 +20485,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     evaluationInput: null,
     memoryInput: null,
     detachedWorkInput: null,
-    healthInputs: [],
     failureInputs: [],
   }
   const mergeFinalizationUsage = (base, extra) => {
@@ -19623,11 +20558,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
       return Object.freeze({ status: 'applied' })
     },
     projectWorkspaceWritebackOutcome() { state.events.push('workspace-projection') },
-    updateProviderCredentialGroupHealth(providerId, groupId, healthy) {
-      state.events.push(`health:${healthy}`)
-      state.healthInputs.push({ providerId, groupId, healthy })
-      return never
-    },
     recordRagEvaluation(input) { state.events.push('evaluation'); state.evaluationInput = input },
     buildTrace(input) { return input },
     completeTrace(trace) { return trace },
@@ -19682,8 +20612,7 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
 
   const completion = runtime.finalize(input)
   await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(state.events.at(-1), 'workspace-start', 'generic workspace writeback remains an await barrier before health and evaluation')
-  assert.equal(state.healthInputs.length, 0, 'provider health cannot run before generic workspace writeback completes')
+  assert.equal(state.events.at(-1), 'workspace-start', 'generic workspace writeback remains an await barrier before evaluation')
   releaseWorkspaceWriteback()
   const outcome = await completion
   assert.equal(outcome.kind, 'completed', 'assistant finalization returns a typed completed outcome')
@@ -19691,7 +20620,7 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     'settings-read', 'caller-flush', 'streaming-flush', 'active-read', 'active-clear', 'message-read', 'verify',
     'mcp-revision', 'merge-usage',
     'supplemental', 'streaming-flush', 'conversation-read:1', 'terminal-plan',
-    'compact-completed', 'commit', 'workspace-start', 'workspace-end', 'workspace-projection', 'health:true', 'evaluation',
+    'compact-completed', 'commit', 'workspace-start', 'workspace-end', 'workspace-projection', 'evaluation',
     'trace:model-final', 'trace-state-read', 'trace:native-final', 'settle-traces',
     'conversation-read:2', 'memory',
   ], 'assistant finalization preserves the complete observable success sequence')
@@ -19727,7 +20656,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     conversationId: latestConversation.id,
     workId: `memory-extraction:${storedCurrent.id}`,
   }, 'finalization acquires the stable conversation-scoped memory work identity')
-  assert.equal(state.healthInputs[0].groupId, result.credentialGroupId, 'success health projection preserves credential-group identity')
   assert.equal(Object.isFrozen(input), true, 'assistant finalization does not mutate frozen caller input')
   assert.equal(result.text, '', 'assistant finalization does not mutate the frozen provider result')
 
@@ -19779,7 +20707,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
         if (projectionFailure === 'sync') throw new Error('workspace projection failed synchronously')
         if (projectionFailure === 'async') return Promise.reject(new Error('workspace projection rejected'))
       },
-      updateProviderCredentialGroupHealth() { events.push('health'); return Promise.resolve() },
       recordRagEvaluation() { events.push('evaluation') },
       buildTrace(trace) { return trace },
       completeTrace(trace) { return trace },
@@ -19832,7 +20759,7 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
         ? Object.freeze({ status, code: 'authority_conflict', actualAuthorityRevision: 9 })
         : Object.freeze({ status })
     const writebackCase = await runWorkspaceWritebackFinalizationCase({ status, outcome })
-    assert.deepEqual(writebackCase.events.slice(0, 5), ['commit', 'generic', 'projection', 'health', 'evaluation'], `${status} generic projection remains commit-ordered before later finalization effects`)
+    assert.deepEqual(writebackCase.events.slice(0, 4), ['commit', 'generic', 'projection', 'evaluation'], `${status} generic projection remains commit-ordered before later finalization effects`)
     assert.equal(writebackCase.events.includes('legacy'), false, `${status} generic writeback cannot double-apply through legacy`)
     assert.equal(writebackCase.genericInput.handoff, workspaceWritebackHandoff, `${status} preserves the exact frozen handoff identity`)
     assert.equal(writebackCase.genericInput.finalOutput, workspaceFinalOutput, `${status} preserves the exact final output`)
@@ -19858,12 +20785,12 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
   }
 
   const unavailableWriteback = await runWorkspaceWritebackFinalizationCase({ status: 'unavailable' })
-  assert.deepEqual(unavailableWriteback.events.slice(0, 5), ['commit', 'generic', 'projection', 'health', 'evaluation'], 'explicit generic unavailability is authoritative after commit and preserves later finalization')
+  assert.deepEqual(unavailableWriteback.events.slice(0, 4), ['commit', 'generic', 'projection', 'evaluation'], 'explicit generic unavailability is authoritative after commit and preserves later finalization')
   assert.equal(unavailableWriteback.projections[0].status, 'unavailable', 'explicit unavailability remains observable to the bootstrap projection boundary')
   assert.equal(unavailableWriteback.events.includes('legacy'), false, 'explicit unavailability cannot invoke a second workspace mutation path')
 
   const thrownWriteback = await runWorkspaceWritebackFinalizationCase({ status: 'failed', throwGeneric: true })
-  assert.deepEqual(thrownWriteback.events.slice(0, 5), ['commit', 'generic', 'projection', 'health', 'evaluation'], 'an unknown thrown generic result projects a non-fatal failure after commit')
+  assert.deepEqual(thrownWriteback.events.slice(0, 4), ['commit', 'generic', 'projection', 'evaluation'], 'an unknown thrown generic result projects a non-fatal failure after commit')
   assert.equal(thrownWriteback.events.includes('legacy'), false, 'an unknown thrown generic result cannot risk a duplicate legacy effect')
   assert.equal(thrownWriteback.projections[0].status, 'failed', 'a thrown finalizer projects a failed outcome')
   assert.equal(thrownWriteback.projections[0].origin, 'thrown', 'a thrown finalizer preserves safe origin evidence')
@@ -19873,7 +20800,7 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     status: 'malformed',
     outcome: Object.freeze({ status: 'unexpected', reason: 'secret raw adapter reason' }),
   })
-  assert.deepEqual(malformedWriteback.events.slice(0, 5), ['commit', 'generic', 'projection', 'health', 'evaluation'], 'a malformed generic result projects an authoritative unknown outcome')
+  assert.deepEqual(malformedWriteback.events.slice(0, 4), ['commit', 'generic', 'projection', 'evaluation'], 'a malformed generic result projects an authoritative unknown outcome')
   assert.equal(malformedWriteback.events.includes('legacy'), false, 'a malformed generic result cannot risk a duplicate legacy effect')
   assert.equal(malformedWriteback.projections[0].status, 'unknown', 'a malformed return is normalized to unknown')
   assert.equal(malformedWriteback.projections[0].origin, 'returned', 'a malformed return preserves its structural origin')
@@ -19885,7 +20812,7 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
       status: 'applied',
       projectionFailure,
     })
-    assert.deepEqual(projectionFailureCase.events.slice(0, 5), ['commit', 'generic', 'projection', 'health', 'evaluation'], `${projectionFailure} projection failure remains non-fatal and preserves later finalization`)
+    assert.deepEqual(projectionFailureCase.events.slice(0, 4), ['commit', 'generic', 'projection', 'evaluation'], `${projectionFailure} projection failure remains non-fatal and preserves later finalization`)
     assert.equal(projectionFailureCase.events.includes('legacy'), false, `${projectionFailure} projection failure cannot change writeback authority or retry through legacy`)
     assert.equal(projectionFailureCase.projections.length, 1, `${projectionFailure} projection failure is attempted exactly once`)
   }
@@ -19894,7 +20821,7 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     status: 'unavailable',
     includeGenericDependency: false,
   })
-  assert.deepEqual(missingGenericWriteback.events.slice(0, 2), ['commit', 'health'], 'a handoff without an integrated generic dependency cannot fall through to legacy authority')
+  assert.deepEqual(missingGenericWriteback.events.slice(0, 2), ['commit', 'evaluation'], 'a handoff without an integrated generic dependency cannot fall through to legacy authority')
   assert.equal(missingGenericWriteback.events.includes('legacy'), false)
   assert.equal(missingGenericWriteback.projections.length, 0, 'a missing generic dependency fabricates no generic terminal outcome')
 
@@ -19902,7 +20829,7 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     status: 'applied',
     includeHandoff: false,
   })
-  assert.deepEqual(missingHandoffWriteback.events.slice(0, 3), ['commit', 'health', 'evaluation'], 'a reply without a captured handoff performs no workspace mutation and preserves later finalization')
+  assert.deepEqual(missingHandoffWriteback.events.slice(0, 2), ['commit', 'evaluation'], 'a reply without a captured handoff performs no workspace mutation and preserves later finalization')
   assert.equal(missingHandoffWriteback.genericInput, undefined, 'a reply without a handoff performs no generic work')
   assert.equal(missingHandoffWriteback.projections.length, 0, 'a reply without a handoff fabricates no generic terminal outcome')
 
@@ -19918,8 +20845,18 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     'recovered workspace traces use the durable receipt timestamp for deterministic terminal timing',
   )
 
+  const recoveredWorkspaceTarget = Object.freeze({
+    assistantRunId: 'recovered-workspace-run',
+    conversationId: 'recovered-workspace-conversation',
+    assistantMessageId: 'recovered-workspace-message',
+    workspaceId: 'recovered-workspace',
+    expectedAuthorityRevision: 12,
+    idempotencyKey: 'recovered-private-idempotency-key',
+  })
   const recoveredWorkspaceProjections = []
+  const reconciledWorkspaceTargets = []
   const recoveredWorkspaceRuntime = createAssistantConversationWorkspaceWritebackRecoveryRuntime({
+    async listTargets() { return { targets: [recoveredWorkspaceTarget], invalidTargetCount: 0 } },
     async lookupReceipt(lookupInput) {
       return Object.freeze({
         status: 'committed',
@@ -19934,27 +20871,15 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
         }),
       })
     },
-    projectWorkspaceWritebackOutcome(projection) {
+    async projectWorkspaceWritebackOutcome(projection) {
       recoveredWorkspaceProjections.push(projection)
+      return 'projected'
     },
+    async markReconciled(target) { reconciledWorkspaceTargets.push(target) },
   })
-  const recoveredWorkspaceReport = await recoveredWorkspaceRuntime.reconcile([
-    Object.freeze({
-      id: 'recovered-workspace-run',
-      kind: 'chat',
-      conversationId: 'recovered-workspace-conversation',
-      responseMessageId: 'recovered-workspace-message',
-      providerId: 'recovered-workspace-provider',
-      model: 'recovered-workspace-model',
-      contextSnapshotId: 'recovered-workspace-context',
-      status: 'failed',
-      createdAt: 1,
-      completedAt: 2,
-      journalSequence: 3,
-      failure: Object.freeze({ code: 'interrupted', message: 'Recovered after restart.' }),
-    }),
-  ], { signal: new AbortController().signal })
+  const recoveredWorkspaceReport = await recoveredWorkspaceRuntime.reconcile({ signal: new AbortController().signal })
   assert.equal(recoveredWorkspaceReport.projectedReceiptCount, 1, 'restart reconciliation projects one validated committed workspace receipt')
+  assert.deepEqual(reconciledWorkspaceTargets, [recoveredWorkspaceTarget], 'restart reconciliation marks the projected target reconciled')
   assert.deepEqual(recoveredWorkspaceProjections, [Object.freeze({
     assistantRunId: 'recovered-workspace-run',
     conversationId: 'recovered-workspace-conversation',
@@ -19986,7 +20911,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
   try {
     const rejectedMemoryRuntime = createAssistantConversationFinalizationRuntime({
       ...dependencies,
-      updateProviderCredentialGroupHealth() { return Promise.resolve() },
       recordRagEvaluation() {},
       extractMemory() {
         rejectedMemoryCalls += 1
@@ -20029,7 +20953,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     recordRemoteCompactCompleted() { abortedEvents.push('unexpected-compact-completed') },
     recordRemoteCompactFailed() { abortedEvents.push('unexpected-compact-failed') },
     commitSuccess() { abortedEvents.push('unexpected-commit') },
-    updateProviderCredentialGroupHealth() { abortedEvents.push('unexpected-health'); return Promise.resolve() },
     recordRagEvaluation() { abortedEvents.push('unexpected-evaluation') },
     buildTrace(trace) { abortedEvents.push('unexpected-build-trace'); return trace },
     completeTrace(trace) { abortedEvents.push('unexpected-complete-trace'); return trace },
@@ -20061,7 +20984,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     recordRemoteCompactCompleted() { rejectionEffects.push('unexpected-compact-completed') },
     recordRemoteCompactFailed() { rejectionEffects.push('unexpected-compact-failed') },
     commitSuccess() { rejectionEffects.push('unexpected-commit') },
-    updateProviderCredentialGroupHealth() { rejectionEffects.push('unexpected-health'); return Promise.resolve() },
     recordRagEvaluation() { rejectionEffects.push('unexpected-evaluation') },
     buildTrace(trace) { rejectionEffects.push('unexpected-build-trace'); return trace },
     completeTrace(trace) { rejectionEffects.push('unexpected-complete-trace'); return trace },
@@ -20101,7 +21023,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
       failedCompactInput = compactInput
     },
     commitSuccess() { failedCompactEvents.push('commit') },
-    updateProviderCredentialGroupHealth() { return Promise.resolve() },
     recordRagEvaluation() {},
     buildTrace(trace) { return trace },
     completeTrace(trace) { return trace },
@@ -20159,7 +21080,6 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     recordRemoteCompactCompleted() {},
     recordRemoteCompactFailed() {},
     commitSuccess() {},
-    updateProviderCredentialGroupHealth() { return Promise.resolve() },
     recordRagEvaluation() {},
     buildTrace(trace) { return trace },
     completeTrace(trace) { return trace },
@@ -20225,10 +21145,9 @@ async function assertAssistantConversationFinalizationRuntimeBehavior() {
     credentialGroupId: failureError.credentialGroupId,
     error: failureError,
   })
-  assert.deepEqual(state.events, ['failure:model', 'failure:native', 'failure:terminal', 'health:false'], 'provider failure preserves model/native/terminal/health order')
+  assert.deepEqual(state.events, ['failure:model', 'failure:native', 'failure:terminal'], 'provider failure preserves model/native/terminal projection order')
   assert.ok(state.failureInputs.every((item) => item.error === failureError), 'provider failure preserves exact error identity through every projection')
   assert.ok(state.failureInputs.every((item) => item.modelTraceId === 'failure-model-trace' && item.nativeSearchTraceId === 'failure-native-trace'), 'provider failure preserves exact trace identities')
-  assert.deepEqual(state.healthInputs.at(-1), { providerId: provider.id, groupId: 'group-failure', healthy: false }, 'provider failure preserves exact unhealthy credential-group projection')
 
   const runtimeSource = fs.readFileSync(path.join(root, 'src/modules/assistant-runtime/application/assistantConversationFinalizationRuntime.ts'), 'utf8')
   const bootstrapSource = fs.readFileSync(path.join(root, 'src/bootstrap/conversationAssistantFinalizationRuntime.ts'), 'utf8')
@@ -22224,7 +23143,9 @@ async function run() {
   assert.equal(providerBootstrapSource.includes("@/services/ai/providerRuntimeContracts"), false, 'provider bootstrap consumes the provider public runtime contract')
   assert.equal(providerRuntimePipelineSource.includes("@/services/ai/providerRuntimeContracts"), false, 'provider pipeline consumes the provider public runtime contract')
   assert.equal(providerRuntimeExecutorSource.includes("@/services/ai/providerRuntimeContracts"), false, 'provider executor consumes the provider public runtime contract')
-  assert.ok(providerRuntimePipelineSource.includes('bindProviderRuntimeCancellation(effectiveReq.signal, input.controller)') && providerRuntimePipelineSource.includes('controller.abort(signal.reason)'), 'provider request cancellation binds before preparation and preserves the exact reason in the runtime controller')
+  assert.ok(providerRuntimePipelineSource.includes('bindProviderRuntimeCancellation(input.req.signal, input.controller)')
+    && providerStreamRuntimeSource.includes('bindProviderRuntimeCancellation(request.signal, controller)')
+    && providerStreamRuntimeSource.includes('controller.abort(signal.reason)'), 'provider request cancellation binds before preparation and preserves the exact reason in the runtime controller')
   assert.ok(providerBootstrapSource.includes('upstreamRequestController.abort(gatewayOptions.signal.reason)') && providerBootstrapSource.includes('handle?.controller.abort(gatewayOptions.signal.reason)') && providerBootstrapSource.includes('if (gatewayOptions.signal.aborted) abort()'), 'provider runtime adapter preserves the exact gateway cancellation reason during preparation and after handle creation')
   assert.ok(providerRuntimePipelineSource.includes('const conformanceBlockers = routeResult.conformance.issues.filter((issue) => issue.severity === \'block\')'), 'runtime safety policy blocks conformance failures before upstream dispatch')
   assert.ok(providerRuntimePipelineSource.includes('if (payloadPolicy.blocked)'), 'runtime safety policy applies payload blocking before upstream dispatch')
@@ -22459,7 +23380,6 @@ async function run() {
   const providerCapabilityMatrixBootstrapSource = fs.readFileSync(path.join(root, 'src/bootstrap/providerCapabilityMatrix.ts'), 'utf8')
   assert.ok(providerCapabilityMatrixSource.includes("providerCompatibilityCapabilityCanBeSentForProvider(provider, 'modelList'"), 'provider capability matrix gates model-list summaries on the provider-aware compatibility contract')
   assert.ok(providerCapabilityMatrixSource.includes("resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'streaming')"), 'provider capability matrix exposes streaming summaries from the compatibility contract')
-  assert.ok(providerCapabilityMatrixSource.includes("getModelConfig(modelId, provider.type, provider.modelConfigs).supportsStreaming === false"), 'provider capability matrix narrows streaming summaries with model catalog metadata')
   assert.ok(
     providerCapabilityMatrixSource.includes('export function createProviderCapabilityMatrixPolicy(') &&
       providerCapabilityMatrixBootstrapSource.includes('createProviderCapabilityMatrixPolicy({') &&
@@ -22473,7 +23393,7 @@ async function run() {
   assert.ok(providerCapabilityMatrixSource.includes("resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'safetyPolicy')"), 'provider capability matrix exposes safety-policy summaries from the compatibility contract')
   assert.ok(providerCapabilityMatrixSource.includes("resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'errors')"), 'provider capability matrix exposes provider-error summaries from the compatibility contract')
   assert.ok(providerCapabilityMatrixSource.includes("resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'rateLimits')"), 'provider capability matrix exposes rate-limit summaries from the compatibility contract')
-  assert.ok(providerCapabilityMatrixSource.includes("resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'deprecation')"), 'provider capability matrix exposes model deprecation summaries from the compatibility contract')
+  assert.match(providerCapabilityMatrixSource, /function buildDeprecationStatus\(provider: AIProvider\)[^{]*\{\s*const evidence = getProviderCompatibilityEvidenceForProvider\(provider\)\s*const contractStatus = resolveProviderCompatibilityCapabilityStatus\(evidence\.id, 'deprecation'\)/, 'provider capability matrix exposes model deprecation summaries from its resolved compatibility evidence')
   assert.ok(providerCapabilityMatrixSource.includes('item.config.deprecated === true'), 'provider capability matrix narrows deprecation summaries with model catalog metadata')
   assert.ok(providerCapabilityMatrixSource.includes("resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'vision')"), 'provider capability matrix exposes vision summaries from the compatibility contract')
   assert.ok(providerCapabilityMatrixSource.includes('providerSupportsVisionInput(provider, item.config)'), 'provider capability matrix uses the shared provider/model vision decision')
@@ -23944,17 +24864,18 @@ async function run() {
   assert.ok(!chatWorkspaceSource.includes('workStarterCommands'), 'chat command palette no longer derives work starter commands')
   assert.ok(!chatWorkspaceSource.includes("t('chat.commandWorkStarterDescription')"), 'chat command palette no longer uses work starter descriptions')
   assert.ok(chatMessageBubbleActionsSource.includes("import { summarizeWorkArtifact } from '@/utils/workArtifact'"), 'message action boundary imports work artifact summarization')
-  assert.ok(chatMessageBubbleActionsSource.includes('summarizeWorkArtifact(message.responseText ?? message.content)'), 'message action boundary summarizes assistant output before copying work artifacts')
+  assert.ok(chatMessageBubbleActionsSource.includes('summarizeWorkArtifact(readVisibleChatMessageText(message, t))'), 'message action boundary summarizes visible assistant output before copying work artifacts')
   assert.ok(chatMessageBubbleActionsSource.includes('Clipboard.setStringAsync(workArtifact.handoffText)'), 'message action boundary copies the work artifact handoff package')
   assert.ok(!chatMessageBubbleActionsSource.includes('Clipboard.setStringAsync(workArtifact.shareableText)'), 'message action boundary does not copy the weaker shareable summary for work artifact handoff')
-  assert.ok(workflowPresentationSource.includes('function readCompletedWorkArtifactTraceFollowUpPrompt'), 'chat workspace reads completed work artifact follow-up prompts from trace metadata')
-  assert.ok(workflowPresentationSource.includes("continuationAction?.reason !== 'work-artifact-follow-up'"), 'chat workspace only trusts completed work artifact continuation actions for work artifact continuation')
-  assert.ok(workflowPresentationSource.includes('function readValidatedWorkArtifactBodyFollowUpPrompt'), 'chat workspace validates parsed work artifact follow-up prompts before fallback')
-  assert.ok(workflowPresentationSource.includes('const audit = validateWorkArtifactQuality(workArtifact)'), 'chat workspace audits parsed work artifacts before fallback continuation')
-  assert.ok(chatMessageBubbleActionsSource.includes('const traceFollowUpPrompt = readCompletedWorkArtifactTraceFollowUpPrompt(message)'), 'message action boundary checks the completed work artifact trace before body fallback')
-  assert.ok(chatMessageBubbleActionsSource.includes('const bodyFollowUpPrompt = readValidatedWorkArtifactBodyFollowUpPrompt(message)'), 'message action boundary reads parsed work artifact fallback only through the validation helper')
-  assert.ok(chatMessageBubbleActionsSource.includes('const continuePrompt = traceFollowUpPrompt || bodyFollowUpPrompt'), 'message action boundary falls back to validated parsed work artifact follow-up prompts only after trace metadata')
-  assert.ok(chatMessageBubbleActionsSource.includes('if (!continuePrompt)'), 'message action boundary requires a trace follow-up or validated parser-recognized work artifact before composer insertion')
+  assert.ok(workflowPresentationSource.includes('summarizeWorkArtifact(readVisibleChatMessageText(message, t))') &&
+    workflowPresentationSource.includes('const audit = validateWorkArtifactQuality(workArtifact)'),
+  'chat workspace validates work artifact continuations using only the visible reply')
+  assert.ok(workflowPresentationSource.includes('readValidatedWorkArtifactBodyFollowUpPrompt(message, t) ||') &&
+    workflowPresentationSource.includes("reason === 'work-artifact-follow-up' ? t('messageBubble.continueWorkArtifactPrompt')"),
+  'a completed artifact receipt enables a generic continuation when no visible next step qualifies')
+  assert.ok(chatMessageBubbleActionsSource.includes('const continuePrompt = buildWorkArtifactContinuationPrompt(message, t)') &&
+    chatMessageBubbleActionsSource.includes('if (!continuePrompt)'),
+  'message action boundary requires a validated visible artifact or a completed receipt before composer insertion')
   assert.ok(chatMessageBubbleActionsSource.includes('onApplyStarter(continuePrompt)'), 'message action boundary inserts the safe work artifact continuation prompt into the composer')
   assert.ok(chatMessageBubbleActionsSource.includes("t('messageBubble.continueWorkArtifactInserted')"), 'message action boundary confirms continuation prompt insertion')
   assert.ok(chatActiveMessageItemSource.includes('copyChatMessageWorkArtifact') && chatActiveMessageItemSource.includes('continueChatMessageWorkArtifact'), 'active message items wire structured work artifact actions through the message action boundary')
@@ -23967,18 +24888,15 @@ async function run() {
   )
 
   const messageBubbleSource = fs.readFileSync(path.join(root, 'src/components/chat/MessageBubble.tsx'), 'utf8')
-  assert.ok(messageBubbleSource.includes("import { summarizeWorkArtifact } from '@/utils/workArtifact'"), 'message bubble can recognize structured work artifacts for default actions')
   assert.ok(messageBubbleSource.includes('onCopyWorkArtifact?: (message: Message) => void'), 'message bubble exposes a typed work artifact copy action')
   assert.ok(messageBubbleSource.includes('onContinueWorkArtifact?: (message: Message) => void'), 'message bubble exposes a typed work artifact continuation action')
   assert.ok(messageBubbleSource.includes('hasDefaultWorkArtifactActions'), 'message bubble keeps completed work artifact actions visible without a hidden menu tap')
-  assert.ok(messageBubbleSource.includes('summarizeWorkArtifact(displayText).hasWorkArtifact'), 'message bubble gates default work artifact actions through the parser')
   assert.ok(messageBubbleSource.includes('WorkArtifactQuickActions'), 'message bubble renders work artifact quick actions inside the message bubble')
-  assert.ok(messageBubbleSource.includes("label={t('messageBubble.copyWorkArtifact')}"), 'message bubble exposes the copy work artifact action as an accessible quick action')
+  assert.ok(messageBubbleSource.includes("label={t(copyPhase === 'success' ? 'common.copied' : 'messageBubble.copyWorkArtifact')}"), 'message bubble exposes the copy work artifact action as an accessible quick action')
   assert.ok(messageBubbleSource.includes("label={t('messageBubble.continueWorkArtifact')}"), 'message bubble exposes the continue work artifact action as an accessible quick action')
-  assert.ok(messageBubbleSource.includes("label={t('messageBubble.copyWorkArtifact')}"), 'message bubble renders a localized work artifact action')
+  assert.ok(messageBubbleSource.includes("label={t(copyPhase === 'success' ? 'common.copied' : 'messageBubble.copyWorkArtifact')}"), 'message bubble renders a localized work artifact action')
   assert.ok(messageBubbleSource.includes("label={t('messageBubble.continueWorkArtifact')}"), 'message bubble renders a localized work artifact continuation action')
   assert.ok(messageBubbleSource.includes('!isUser'), 'work artifact action is guarded to assistant messages')
-  assert.ok(messageBubbleSource.includes('onContinueWorkArtifact ? () => onContinueWorkArtifact(message) : undefined'), 'work artifact continuation action is only available when a parent callback exists')
 
   const workArtifact = summarizeWorkArtifact(`
 ## Structured summary
@@ -24393,10 +25311,11 @@ https://gateway.example/messages`
     }
   )
   assert.equal(googleProbe.ok, true, 'provider probe calls Google model listing with documented header auth')
+  assert.equal(googleProbeCalls.length, 1, 'known Google endpoint probes its native authentication first')
   assert.equal(googleProbe.endpoint, 'https://generativelanguage.googleapis.com/v1beta/models', 'provider probe diagnostics keep Google credentials out of URLs')
-  assert.equal(googleProbeCalls[2].headers['x-goog-api-key'], 'google-probe-secret', 'provider probe sends the Google API key through x-goog-api-key')
-  assert.equal(googleProbeCalls[2].headers['User-Agent'], 'IsleMind/1.0.16', 'Google registry probes use the canonical IsleMind client identity')
-  assert.doesNotMatch(googleProbeCalls[2].url, /google-probe-secret|[?&]key=/, 'provider probe never places the Google API key in the request URL')
+  assert.equal(googleProbeCalls[0].headers['x-goog-api-key'], 'google-probe-secret', 'provider probe sends the Google API key through x-goog-api-key')
+  assert.equal(googleProbeCalls[0].headers['User-Agent'], 'IsleMind/1.0.16', 'Google registry probes use the canonical IsleMind client identity')
+  assert.doesNotMatch(googleProbeCalls[0].url, /google-probe-secret|[?&]key=/, 'provider probe never places the Google API key in the request URL')
 
   const githubProbeCalls = []
   const githubProbe = await probeProviderPreset(
@@ -24412,12 +25331,10 @@ https://gateway.example/messages`
       },
     }
   )
-  assert.equal(githubProbe.ok, true, 'provider probe uses the documented GitHub Models catalog route')
-  assert.equal(githubProbe.endpoint, 'https://models.github.ai/catalog/models', 'GitHub Models probe diagnostics expose the credential-free catalog route')
-  assert.equal(githubProbeCalls[0].headers.Authorization, 'Bearer github-probe-token', 'GitHub Models catalog probe preserves Bearer auth')
-  assert.equal(githubProbeCalls[0].headers.Accept, 'application/vnd.github+json', 'GitHub Models catalog probe sends the documented media type')
-  assert.equal(githubProbeCalls[0].headers['X-GitHub-Api-Version'], '2022-11-28', 'GitHub Models catalog probe sends the documented API version')
-  assert.equal(githubProbeCalls[0].headers['User-Agent'], 'IsleMind/1.0.16', 'GitHub Models registry probes preserve the canonical client identity')
+  assert.equal(githubProbe.ok, false, 'provider probe respects the existing GitHub Models retirement preflight')
+  assert.deepEqual(githubProbeCalls, [], 'retired GitHub Models probes do not dispatch or consume credentials')
+  assert.equal(githubProbe.endpoint, undefined, 'retired GitHub Models has no dispatched probe endpoint')
+  assert.equal(githubProbe.reason, st('providerIssue.githubModelsRetired'), 'retired GitHub Models probe preserves the localized configuration failure reason')
 
   const failedProbe = await probeProviderPreset(
     { baseUrl: 'https://unknown.example/v1', [API_KEY_FIELD]: 'token-probe-fake' },
@@ -24669,7 +25586,10 @@ https://gateway.example/messages`
     lastTestModel: 'deepseek-v4-pro',
   }
   assert.equal(getProviderPreferredModel(stalePreferredProvider), 'deepseek-v4-pro', 'raw provider preference can retain a successfully tested historical relay model')
-  assert.equal(getPolicyPreferredProviderModel(stalePreferredProvider), 'gemini-3.1-pro-preview', 'conversation defaults skip historical relay models that the current policy no longer exposes')
+  assert.equal(getPolicyPreferredProviderModel(stalePreferredProvider), 'deepseek-v4-pro', 'conversation defaults retain a tested model backed by a confirmed current catalog')
+  assert.equal(getPolicyPreferredProviderModel(stalePreferredProvider, { modelBlocklist: ['deepseek-v4-pro'] }), 'gemini-3.1-pro-preview', 'conversation defaults skip a tested model when current access policy blocks it')
+  assert.equal(getPolicyPreferredProviderModel({ ...stalePreferredProvider, enabledModels: ['gemini-3.1-pro-preview'] }), 'gemini-3.1-pro-preview', 'conversation defaults skip a tested model that is not selected')
+  assert.equal(getPolicyPreferredProviderModel({ ...stalePreferredProvider, models: ['gemini-3.1-pro-preview'], credentialGroups: [{ ...stalePreferredProvider.credentialGroups[0], availableModels: ['gemini-3.1-pro-preview'] }] }), 'gemini-3.1-pro-preview', 'conversation defaults skip a tested model removed from the current catalog')
   const managementDisplayCandidates = getProviderModelDisplayCandidates({
     providers: [displayDisabledProvider],
     settings: { modelAllowlist: ['gpt-*'] },
@@ -24828,6 +25748,7 @@ https://gateway.example/messages`
   contextMemoryRows.splice(0, contextMemoryRows.length,
     {
       id: 'pending-memory',
+      retrievalRevision: 'pending-memory-revision',
       content: 'Pending memory should wait for user confirmation before retrieval.',
       status: 'pending',
       sourceKind: 'model',
@@ -24839,6 +25760,7 @@ https://gateway.example/messages`
     },
     {
       id: 'active-memory',
+      retrievalRevision: 'active-memory-revision',
       content: 'Active memory is allowed in chat context retrieval.',
       status: 'active',
       sourceKind: 'deterministic',
@@ -24850,6 +25772,7 @@ https://gateway.example/messages`
     },
     {
       id: 'low-confidence-memory',
+      retrievalRevision: 'low-confidence-memory-revision',
       content: 'Low-confidence memory is lower priority when retrieval evidence ties.',
       status: 'active',
       sourceKind: 'model',
@@ -25131,7 +26054,8 @@ https://gateway.example/messages`
   )
   assert.equal(partiallySynced.lastModelSyncStatus, 'ok', 'one credential-group success keeps partial synchronization usable')
   assert.equal(partiallySynced.credentialGroups[1].lastModelSyncStatus, 'bad', 'partial synchronization records the failed credential group')
-  assert.deepEqual(partiallySynced.models, ['partial-model'], 'partial synchronization publishes only successfully discovered models')
+  assert.deepEqual(new Set(partiallySynced.models), new Set(['partial-model', ...(normalized.credentialGroups[1].availableModels ?? [])]), 'partial synchronization keeps the failed credential catalog alongside fresh successful results')
+  assert.deepEqual(partiallySynced.credentialGroups[1].availableModels, normalized.credentialGroups[1].availableModels, 'partial synchronization preserves exact catalog ownership for the failed credential')
 
   const cancelledController = new AbortController()
   cancelledController.abort()
@@ -25369,6 +26293,8 @@ https://gateway.example/messages`
       { id: 'skip-group', label: 'Skip Group', apiKey: FAKE_KEY_A, enabled: true, lastModelSyncStatus: 'idle', availableModels: [] },
     ],
   }
+  const defaultSkippedActivationProviderCredentials = createActivationCredentialFixture(defaultSkippedActivationProvider)
+  defaultSkippedActivationProvider = defaultSkippedActivationProviderCredentials.metadata
   let skippedActivationModelTests = 0
   try {
     global.fetch = async (_url, init = {}) => {
@@ -25388,9 +26314,9 @@ https://gateway.example/messages`
     }
     const skippedActivation = await syncAndTestProvider(defaultSkippedActivationProvider, {
       updateProvider: async (_id, updates) => {
-        defaultSkippedActivationProvider = { ...defaultSkippedActivationProvider, ...updates }
+        defaultSkippedActivationProvider = defaultSkippedActivationProviderCredentials.update(defaultSkippedActivationProvider, updates)
       },
-      hydrateProviderKey: async () => defaultSkippedActivationProvider,
+      hydrateProviderKey: async () => defaultSkippedActivationProviderCredentials.hydrate(defaultSkippedActivationProvider),
       updateProviderCredentialGroupHealth: async () => undefined,
       delay: async () => undefined,
     }, { enable: true, checkParameters: false })
@@ -25409,6 +26335,8 @@ https://gateway.example/messages`
     name: 'Activation Rate Limited',
     syncPolicy: { minDelayMs: 0, maxDelayMs: 0, timeoutMs: 18000, strategy: 'sequential-low-rate' },
   }
+  const rateLimitedActivationProviderCredentials = createActivationCredentialFixture(rateLimitedActivationProvider)
+  rateLimitedActivationProvider = rateLimitedActivationProviderCredentials.metadata
   let activationHealthCheckCalls = 0
   let activationDiscoveryCalls = 0
   try {
@@ -25430,9 +26358,9 @@ https://gateway.example/messages`
     }
     const rateLimitedActivation = await syncAndTestProvider(rateLimitedActivationProvider, {
       updateProvider: async (_id, updates) => {
-        rateLimitedActivationProvider = { ...rateLimitedActivationProvider, ...updates }
+        rateLimitedActivationProvider = rateLimitedActivationProviderCredentials.update(rateLimitedActivationProvider, updates)
       },
-      hydrateProviderKey: async () => rateLimitedActivationProvider,
+      hydrateProviderKey: async () => rateLimitedActivationProviderCredentials.hydrate(rateLimitedActivationProvider),
       updateProviderCredentialGroupHealth: async (_providerId, groupId, ok) => {
         rateLimitedActivationProvider = {
           ...rateLimitedActivationProvider,
@@ -25454,6 +26382,8 @@ https://gateway.example/messages`
     ...activationPolicyProvider,
     id: 'activation-resilient-models',
     name: 'Activation Resilient Models',
+    // Health probes cover models the user has already selected.
+    enabledModels: ['bad-model', 'good-model', 'extra-model'],
     models: ['bad-model', 'good-model', 'extra-model'],
     manualModels: [],
     syncPolicy: { minDelayMs: 0, maxDelayMs: 0, timeoutMs: 18000, strategy: 'sequential-low-rate' },
@@ -25461,6 +26391,8 @@ https://gateway.example/messages`
       { id: 'resilient-group', label: 'Resilient Group', apiKey: FAKE_KEY_A, enabled: true, lastModelSyncStatus: 'idle', availableModels: [] },
     ],
   }
+  const resilientActivationProviderCredentials = createActivationCredentialFixture(resilientActivationProvider)
+  resilientActivationProvider = resilientActivationProviderCredentials.metadata
   let resilientDiscoveryCalls = 0
   const resilientGroupHealth = []
   try {
@@ -25478,15 +26410,15 @@ https://gateway.example/messages`
     }
     const resilientActivation = await syncAndTestProvider(resilientActivationProvider, {
       updateProvider: async (_id, updates) => {
-        resilientActivationProvider = { ...resilientActivationProvider, ...updates }
+        resilientActivationProvider = resilientActivationProviderCredentials.update(resilientActivationProvider, updates)
       },
-      hydrateProviderKey: async () => resilientActivationProvider,
+      hydrateProviderKey: async () => resilientActivationProviderCredentials.hydrate(resilientActivationProvider),
       updateProviderCredentialGroupHealth: async (_providerId, groupId, ok) => {
         resilientGroupHealth.push({ groupId, ok })
       },
       delay: async () => undefined,
     }, { enable: true, testModels: true, checkParameters: false })
-    assert.equal(resilientActivation.testOk, true, 'provider activation succeeds when a later synced model passes')
+    assert.equal(resilientActivation.testOk, true, `provider activation succeeds when a later synced model passes: ${JSON.stringify({ result: resilientActivation, discoveryCalls: resilientDiscoveryCalls })}`)
     assert.notEqual(resilientActivation.testModel, 'bad-model', 'provider activation records a later model found by the catalog probe')
     assert.equal(resilientDiscoveryCalls, 3, 'provider activation performs one sync and stops after the second bounded model probe passes')
     assert.deepEqual(resilientGroupHealth.map((item) => item.ok), [true], 'catalog absence never reports a credential failure; the later reachable probe may record healthy credentials')
@@ -25507,6 +26439,8 @@ https://gateway.example/messages`
       { id: 'batch-limited-group', label: 'Batch Limited Group', apiKey: FAKE_KEY_A, enabled: true, lastModelSyncStatus: 'idle', availableModels: [] },
     ],
   }
+  const batchLimitedActivationProviderCredentials = createActivationCredentialFixture(batchLimitedActivationProvider)
+  batchLimitedActivationProvider = batchLimitedActivationProviderCredentials.metadata
   let batchLimitedDiscoveryCalls = 0
   try {
     global.fetch = async (_url, init = {}) => {
@@ -25523,9 +26457,9 @@ https://gateway.example/messages`
     }
     const batchLimitedActivation = await syncAndTestProvider(batchLimitedActivationProvider, {
       updateProvider: async (_id, updates) => {
-        batchLimitedActivationProvider = { ...batchLimitedActivationProvider, ...updates }
+        batchLimitedActivationProvider = batchLimitedActivationProviderCredentials.update(batchLimitedActivationProvider, updates)
       },
-      hydrateProviderKey: async () => batchLimitedActivationProvider,
+      hydrateProviderKey: async () => batchLimitedActivationProviderCredentials.hydrate(batchLimitedActivationProvider),
       updateProviderCredentialGroupHealth: async () => undefined,
       delay: async () => undefined,
     }, { enable: true, testModels: true, checkParameters: false, maxTestCandidates: 1, modelSyncTimeoutMs: 9000, modelTestTimeoutMs: 9000 })
@@ -25775,9 +26709,9 @@ https://gateway.example/messages`
       { id: 'explicit-empty', label: 'Explicit Empty', apiKey: '', enabled: true },
     ],
   }])
-  secureStorage.set('islemind.key.secure-import-provider', 'stale-provider-key')
-  secureStorage.set('islemind.key.secure-import-provider.old-group', 'stale-group-key')
-  secureStorage.set('islemind.key.secure-import-provider.explicit-empty', 'stale-empty-group-key')
+  secureStorage.set(providerCredentialStorageKey('secure-import-provider'), 'stale-provider-key')
+  secureStorage.set(providerCredentialGroupStorageKey('secure-import-provider', 'old-group'), 'stale-group-key')
+  secureStorage.set(providerCredentialGroupStorageKey('secure-import-provider', 'explicit-empty'), 'stale-empty-group-key')
   const secureImportResult = await importAllDataDetailed(JSON.stringify({
     app: 'islemind',
     version: 1,
@@ -25802,10 +26736,10 @@ https://gateway.example/messages`
   assert.equal(secureImportedProviders[0].apiKey, '', 'provider import keeps AsyncStorage provider API keys redacted')
   assert.equal(secureImportedProviders[0].credentialGroups[0].id, 'group-1', 'provider import normalizes generated credential group ids before secure persistence')
   assert.equal(secureImportedProviders[0].credentialGroups[0].apiKey, '', 'provider import keeps AsyncStorage credential group API keys redacted')
-  assert.equal(secureStorage.get('islemind.key.secure-import-provider'), FAKE_KEY_A, 'provider import persists provider API keys in SecureStore')
-  assert.equal(secureStorage.get('islemind.key.secure-import-provider.group-1'), FAKE_KEY_B, 'provider import persists generated credential group keys in SecureStore')
-  assert.equal(secureStorage.get('islemind.key.secure-import-provider.old-group'), undefined, 'provider import removes stale credential group keys not present in the payload')
-  assert.equal(secureStorage.get('islemind.key.secure-import-provider.explicit-empty'), undefined, 'provider import removes stale credential group keys when the imported group has no key')
+  assert.equal(secureStorage.get(providerCredentialStorageKey('secure-import-provider')), FAKE_KEY_A, 'provider import persists provider API keys in SecureStore')
+  assert.equal(secureStorage.get(providerCredentialGroupStorageKey('secure-import-provider', 'group-1')), FAKE_KEY_B, 'provider import persists generated credential group keys in SecureStore')
+  assert.equal(secureStorage.get(providerCredentialGroupStorageKey('secure-import-provider', 'old-group')), undefined, 'provider import removes stale credential group keys not present in the payload')
+  assert.equal(secureStorage.get(providerCredentialGroupStorageKey('secure-import-provider', 'explicit-empty')), undefined, 'provider import removes stale credential group keys when the imported group has no key')
 
   const importedProviderBaseUrlResult = await importAllDataDetailed(JSON.stringify({
     app: 'islemind',
@@ -26199,7 +27133,7 @@ https://gateway.example/messages`
   const chatCompressionToastSource = fs.readFileSync(path.join(root, 'src/components/chat/chatCompressionToast.ts'), 'utf8')
   assert.ok(chatStatusBannersCompressionSource.includes('export function CompressionBanner(') && chatActiveStatusLayerCompressionSource.includes('<CompressionBanner'), 'active chat status layer renders an in-chat compression banner component')
   assert.ok(chatCompressionToastSource.includes('lastCompressionToastSignature'), 'chat compression toast deduplicates notifications across rerenders')
-  assert.ok(chatWorkspaceCompressionSource.includes("findLatestCompressionSummary(runtimeConversation?.messages ?? [])"), 'chat workspace derives banner state from conversation trace metadata')
+  assert.ok(chatWorkspaceCompressionSource.includes('findLatestCompressionSummary(latestAnswerGroup)'), 'chat workspace derives banner state from the current answer group')
   assert.ok(
     requestPlanningCompressionSource.includes('if (activePrompt.compressionTriggered)'),
     'Assistant Runtime emits context-pack trace metadata for every local compression strategy'
@@ -26674,6 +27608,7 @@ https://gateway.example/messages`
         supportsFiles: false,
         reasoningMode: 'dashscope-thinking',
         reasoningEfforts: ['none', 'low', 'medium', 'high'],
+        fieldEvidence: { reasoningMode: { source: 'provider' }, reasoningEfforts: { source: 'provider' } },
         source: 'remote',
       }],
       enabled: true,
@@ -26706,6 +27641,7 @@ https://gateway.example/messages`
         supportsFiles: false,
         reasoningMode: 'dashscope-thinking',
         reasoningEfforts: ['none', 'low', 'medium', 'high'],
+        fieldEvidence: { reasoningMode: { source: 'provider' }, reasoningEfforts: { source: 'provider' } },
         source: 'remote',
       }],
       enabled: true,
@@ -26791,6 +27727,9 @@ https://gateway.example/messages`
   }
   const xiaomiMimoModelIds = getProviderModels('xiaomi-mimo').map((model) => model.id)
   assert.deepEqual(xiaomiMimoModelIds, [
+    'mimo-v2.6-pro',
+    'mimo-v2.6-flash',
+    'mimo-v2.6-pro-ultraspeed',
     'mimo-v2.5-pro',
     'mimo-v2.5',
     'mimo-v2-pro',
@@ -27042,9 +27981,24 @@ https://gateway.example/messages`
   assert.equal(getModelConfig('claude-opus-4-7', 'anthropic').contextWindow, 1000000, 'Claude Opus 4.7 context uses official current model overview')
   assert.equal(getModelConfig('claude-sonnet-4-6', 'anthropic').maxOutputTokens, 128000, 'Claude Sonnet 4.6 uses the official synchronous output limit, not the batch-only 300K beta')
   assert.equal(getModelConfig('claude-opus-4-8', 'anthropic').supportsTools, true, 'Claude current models expose native tool support')
-  assert.equal(getModelConfig('gemini-3.5-flash', 'google').deprecated, false, 'Gemini 3.5 Flash is cataloged as a current default-capable model')
+  const geminiFlashLifecycle = [
+    ['gemini-3.5-flash', 'gemini-3.6-flash'],
+    ['gemini-3.7-flash', 'gemini-3.8-flash'],
+  ]
+  const geminiFlashFallbacks = buildProviderFallbackCandidates({
+    providers: [{ id: 'google-flash', type: 'google', name: 'Google Flash', apiKey: FAKE_KEY_A, models: geminiFlashLifecycle.flat(), enabled: true }],
+    original: { providerId: 'origin', model: 'origin-model' },
+  })
+  for (const [legacy, current] of geminiFlashLifecycle) {
+    const legacyConfig = getModelConfig(legacy, 'google')
+    assert.equal(legacyConfig.deprecated, true, `${legacy} is retained as a deprecated catalog entry`)
+    assert.ok(legacyConfig.deprecatedReason?.includes(current), `${legacy} identifies ${current} as its replacement`)
+    assert.equal(getModelConfig(current, 'google').deprecated, false, `${current} is cataloged as a current default-capable model`)
+    assert.ok(geminiFlashFallbacks.candidates.some((item) => item.model === current), `${current} remains available for automatic fallback`)
+    assert.ok(geminiFlashFallbacks.rejectedCandidates.some((item) => item.model === legacy && item.reason === 'model_deprecated'), `${legacy} is excluded from automatic fallback`)
+  }
   assert.deepEqual(getModelConfig('gemini-3.5-flash', 'google').reasoningEfforts, ['minimal', 'low', 'medium', 'high'], 'Gemini 3.5 Flash exposes official thinking levels')
-  assert.equal(getModelConfig('gemini-3.5-flash', 'google').supportsTools, true, 'Gemini current models expose native tool support')
+  assert.equal(getModelConfig('gemini-3.6-flash', 'google').supportsTools, true, 'Gemini current models expose native tool support')
   assert.equal(getModelConfig('gemini-3-pro-preview', 'google').deprecated, true, 'Gemini 3 Pro Preview is not recommended as a default')
   assert.equal(getModelConfig('mimo-v2-pro', 'xiaomi-mimo').deprecated, true, 'MiMo V2 Pro is marked deprecated during the official retirement window')
   assert.equal(getModelConfig('mimo-v2-omni', 'xiaomi-mimo').deprecated, true, 'MiMo V2 Omni is marked deprecated during the official retirement window')
@@ -27109,7 +28063,7 @@ https://gateway.example/messages`
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse',
     'Gemini official models/ resource names avoid duplicate paths and credential query parameters in streaming requests'
   )
-  const openAIResponsesBody = buildOpenAIResponsesBodyForTest({
+  const openAIResponsesRequest = {
     provider: {
       id: 'openai',
       type: 'openai',
@@ -27121,6 +28075,10 @@ https://gateway.example/messages`
     },
     model: 'gpt-5.5',
     messages: [{ role: 'user', content: 'hello' }],
+    maxTokens: 4096,
+  }
+  const openAIResponsesBody = buildOpenAIResponsesBodyForTest({
+    ...openAIResponsesRequest,
     reasoningEffort: 'xhigh',
     maxTokens: 999999,
     generationParameterSources: { maxTokens: 'explicit' },
@@ -27129,22 +28087,15 @@ https://gateway.example/messages`
   assert.equal(openAIResponsesBody.reasoning.summary, 'auto', 'OpenAI Responses requests official reasoning summaries')
   assert.deepEqual(openAIResponsesBody.include, ['reasoning.encrypted_content'], 'OpenAI Responses reasoning requests ask for encrypted reasoning replay items')
   assert.ok(openAIResponsesBody.max_output_tokens <= getModelConfig('gpt-5.5', 'openai').maxOutputTokens, 'Responses output tokens are clamped')
-  const openAINoReasoningSummaryBody = buildOpenAIResponsesBodyForTest({
-    provider: {
-      id: 'openai',
-      type: 'openai',
-      name: 'OpenAI',
-      [API_KEY_FIELD]: 'token-test-fake',
-      models: ['gpt-5.5'],
-      enabled: true,
-      capabilities: { reasoningEffort: true },
-    },
-    model: 'gpt-5.5',
-    messages: [{ role: 'user', content: 'hello' }],
+  const openAIReasoningOffBody = buildOpenAIResponsesBodyForTest({
+    ...openAIResponsesRequest,
     reasoningEffort: 'none',
-    maxTokens: 4096,
   })
-  assert.equal(openAINoReasoningSummaryBody.reasoning, undefined, 'OpenAI Responses omits reasoning summaries when no reasoning object is sent')
+  assert.deepEqual(openAIReasoningOffBody.reasoning, { effort: 'none' }, 'OpenAI Responses sends an explicit disable without requesting a reasoning summary')
+  assert.equal(Object.hasOwn(openAIReasoningOffBody, 'include'), false, 'OpenAI Responses does not request encrypted reasoning when disabled')
+  const openAIReasoningUnsetBody = buildOpenAIResponsesBodyForTest(openAIResponsesRequest)
+  assert.equal(Object.hasOwn(openAIReasoningUnsetBody, 'reasoning'), false, 'OpenAI Responses defers to the provider default when the reasoning effort is unset')
+  assert.equal(Object.hasOwn(openAIReasoningUnsetBody, 'include'), false, 'OpenAI Responses does not request encrypted reasoning when the reasoning effort is unset')
   const openAIMinimalResponsesBody = buildOpenAIResponsesBodyForTest({
     provider: {
       id: 'openai',
@@ -27865,7 +28816,7 @@ https://gateway.example/messages`
   assert.equal(bufferedSseResult.text, 'Buffered answer', 'provider response parsing helper parses buffered SSE text')
   assert.equal(bufferedSseResult.citations?.[0]?.id, 'buffered-source', 'provider response parsing helper keeps buffered SSE retrieval citations')
   const mislabelledNonStreamingSseResult = await parseProviderNonStreamingResponse(
-    new Response('data: {"type":"response.output_text.delta","delta":"Recovered answer"}\n\ndata: [DONE]\n', {
+    new Response(`data: {"type":"response.output_text.delta","delta":"Recovered answer"}\n\n${OPENAI_RESPONSES_COMPLETED_FIXTURE}`, {
       headers: { 'content-type': 'text/plain' },
     }),
     {
@@ -27877,6 +28828,17 @@ https://gateway.example/messages`
   )
   assert.equal(mislabelledNonStreamingSseResult.text, 'Recovered answer', 'provider response parsing helper aggregates SSE returned to non-streaming requests')
   assert.equal(mislabelledNonStreamingSseResult.citations?.[0]?.id, 'mislabelled-source', 'provider response parsing helper keeps retrieval citations for mislabelled non-streaming SSE')
+  await assert.rejects(
+    parseProviderNonStreamingResponse(new Response('data: {"type":"response.output_text.delta","delta":"Retained partial"}\n\ndata: [DONE]\n'), {
+      provider: { id: 'incomplete-sse-provider', type: 'openai', name: 'Incomplete SSE', apiKey: FAKE_KEY_A, models: [], enabled: true },
+      model: 'gpt-5.5',
+      messages: [],
+    }),
+    error => error.code === 'missing_protocol_completion'
+      && error.streamOutcome?.status === 'interrupted'
+      && error.partialResult?.text === 'Retained partial',
+    'a legacy DONE marker cannot silently complete a Responses stream; its partial answer survives',
+  )
   const bufferedSseTextToolResult = parseProviderBufferedStreamResponse(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: xmlStyleTextToolCall })}\n\n${OPENAI_RESPONSES_COMPLETED_FIXTURE}`, {
     provider: { id: 'buffered-text-tool-provider', type: 'openai', name: 'Buffered Text Tool Provider', apiKey: FAKE_KEY_A, models: [], enabled: true },
     model: 'gpt-5.5',
@@ -29392,7 +30354,7 @@ https://gateway.example/messages`
   assert.equal(mimoDiscoveryModel?.name, 'Mimo Pro', 'provider model discovery keeps first remote model metadata after id normalization')
   assert.equal(mimoDiscoveryModel?.contextWindow, 1000000, 'provider model discovery parses numeric context metadata strings')
   assert.equal(mimoDiscoveryModel?.maxOutputTokens, 128000, 'provider model discovery parses numeric output metadata strings')
-  assert.equal(mimoDiscoveryModel?.supportsVision, true, 'provider model discovery preserves Mimo multimodal vision inference')
+  assert.equal(mimoDiscoveryModel?.supportsVision, false, 'MiMo V2.5 Pro is a retired text model; its ID does not imply multimodal support')
   assert.equal(openAICompatibleModels.find((model) => model.id === 'mimo-tts-preview')?.supportsVision, false, 'provider model discovery does not mark TTS models as vision capable')
   const grokConsoleModels = mapOpenAICompatibleModels({
     data: [
@@ -30652,6 +31614,7 @@ https://gateway.example/messages`
     }],
   }
   const pdfController = new AbortController()
+  const pdfCancelReason = new DOMException('PDF provider request aborted', 'AbortError')
   let pdfProviderSignal
   const originalFetchForPdfCancellation = global.fetch
   const pdfProviderRuntime = require('../src/bootstrap/providerRuntime.ts')
@@ -30686,10 +31649,10 @@ https://gateway.example/messages`
     pdfProviderRuntime.generateProviderText = async (request) => {
       pdfProviderSignal = request.signal
       assert.equal(request.attachments[0].type, 'pdf', 'PDF cancellation exercises the extraction path')
-      pdfController.abort()
-      const error = new Error('PDF provider request aborted')
-      error.name = 'AbortError'
-      throw error
+      assert.equal(pdfProviderSignal?.aborted, false, 'PDF extraction starts with a live signal')
+      pdfController.abort(pdfCancelReason)
+      pdfProviderSignal.throwIfAborted()
+      assert.fail('PDF extraction continued after the caller cancelled')
     }
     let pdfCancellationError
     try {
@@ -30703,8 +31666,8 @@ https://gateway.example/messages`
     pdfProviderRuntime.generateProviderText = originalGeneratePdfText
   }
   assert.equal(pdfController.signal.aborted, true, 'PDF import caller signal is aborted during provider execution')
-  assert.equal(pdfProviderSignal, pdfController.signal, 'PDF extraction port receives the caller cancellation signal')
   assert.equal(pdfProviderSignal?.aborted, true, 'PDF extraction port observes cancellation from the import signal')
+  assert.equal(pdfProviderSignal.reason, pdfCancelReason, 'PDF extraction port receives the caller cancellation reason')
   assert.equal((await listKnowledgeDocuments()).length, documentsBeforePdfCancellation.length, 'PDF provider cancellation prevents document persistence')
   assert.ok(
     localFileOperations.some((operation) => operation.type === 'delete' && operation.uri === 'file:///tmp/cancellable-knowledge.pdf'),
@@ -35986,7 +36949,7 @@ function assertChatActivityStatusBehavior() {
   assert.ok(tracePresentationSource.includes('!isGenericModelActivityTrace(trace)') &&
     tracePresentationSource.includes("metadata.source === 'runtime-policy'"),
     'compact activity preview distinguishes concrete work from generic request bookkeeping')
-  assert.ok(messageBubbleSource.includes('collectMessageActivityRows(displayMessage, processTraces)') &&
+  assert.ok(messageBubbleSource.includes('collectMessageActivityRows(displayMessage, processTraces, replyStarted)') &&
     messageBubbleSource.includes('<MessageActivityTimeline') &&
     messageBubbleSource.includes('notice={activityNotice}') &&
     !messageBubbleSource.includes('MessageProcessPanel'),
@@ -36004,11 +36967,11 @@ function assertChatActivityStatusBehavior() {
     'opening an individual activity requests layout/scroll, without auto-opening later activities')
   const zh = require('../src/i18n/resources/zh-CN.json')
   for (const [stage, active, done] of [
-    ['preparing', '正在准备回复', '准备回复'],
-    ['sending', '正在发送请求', '发送请求'],
-    ['waiting', '正在等待模型响应', '模型响应'],
-    ['thinking', '思考中', '已完成'],
-    ['working', '正在处理相关信息', '处理相关信息'],
+    ['preparing', '正在准备回复', '回复准备完成'],
+    ['sending', '正在发送请求', '请求已发送'],
+    ['waiting', '正在等待模型响应', '已收到模型响应'],
+    ['thinking', '思考中', '思考已完成'],
+    ['working', '正在处理相关信息', '相关信息处理完成'],
   ]) {
     assert.equal(zh.messageBubble.activity[stage].active, active)
     assert.equal(zh.messageBubble.activity[stage].done, done)
@@ -36020,16 +36983,32 @@ function assertChatCompletedProcessBehavior() {
   const chatWorkspaceSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatWorkspace.tsx'), 'utf8')
   const floatingComposerControlsSource = fs.readFileSync(path.join(root, 'src/components/chat/FloatingComposerControls.tsx'), 'utf8')
   assert.ok(rowsSource.includes("entry.stage === 'completed'") &&
-    rowsSource.includes("entry.stage === 'generating' && (message.responseText ?? message.content).trim()"),
+    rowsSource.includes("entry.stage === 'generating' && replyStarted"),
     'visible replies do not carry a redundant overall completion or generation row')
   assert.ok(rowsSource.includes('safeActivitySummary(display.content)') &&
     rowsSource.includes('safeResponseLifecycleSummary(safeActivityText(value, 720))') &&
     rowsSource.includes('internalTraceIds') && rowsSource.includes('isAgentWorkflowEnvelopeTrace(trace)'),
     'thinking details use only explicit safe summaries and exclude workflow bookkeeping')
-  assert.ok(rowsSource.includes("return status === 'done' ? 'incomplete' : 'running'") &&
-    rowsSource.includes("next?.stage === 'error' || next?.stage === 'cancelled'") &&
-    !rowsSource.includes('normalizeTraceStatuses'),
-    'partial output and interrupted stages are never promoted to successful work')
+  const { collectMessageActivityRows } = require('../src/components/chat/messageActivityRows.ts')
+  const { createResponseLifecycle, transitionResponseLifecycle } = require('../src/modules/conversations/index.ts')
+  const message = { id: 'reply', role: 'assistant', content: '', status: 'streaming', timestamp: 100 }
+  const unfinishedTrace = {
+    id: 'partial', type: 'tool', title: 'Command', status: 'running', startedAt: 120, completedAt: 150,
+    content: 'Partial output', metadata: { toolName: 'exec_command' },
+  }
+  for (const [status, expected] of [['done', 'incomplete'], ['error', 'error'], ['cancelled', 'cancelled']]) {
+    const rows = collectMessageActivityRows({ ...message, status }, [unfinishedTrace])
+    assert.equal(rows.find(row => row.id === 'trace:partial')?.state, expected,
+      `partial trace stays ${expected} when the message is ${status}`)
+  }
+  const paused = transitionResponseLifecycle(createResponseLifecycle(100, 'working'), 'paused', 200)
+  const pausedRows = collectMessageActivityRows({ ...message, responseLifecycle: paused }, [unfinishedTrace])
+  assert.equal(pausedRows.find(row => row.id === 'trace:partial')?.state, 'incomplete', 'paused work remains incomplete')
+  for (const status of ['error', 'cancelled']) {
+    const interrupted = transitionResponseLifecycle(createResponseLifecycle(100, 'waiting'), status, 200)
+    const rows = collectMessageActivityRows({ ...message, status, responseLifecycle: interrupted }, [])
+    assert.equal(rows.find(row => row.kind === 'waiting')?.state, status, `the interrupted stage is ${status}`)
+  }
   assert.ok(rowsSource.includes("permissionPending ? 'waiting'") &&
     rowsSource.includes("return 'tool_request'") &&
     rowsSource.includes("trace.type !== 'system'"),
@@ -36359,14 +37338,17 @@ function assertWebAnswerStyleBehavior() {
   )
   assert.ok(
     assistantRuntimeSource.includes('async function continueActivityProviderTurns(') &&
+      assistantRuntimeSource.includes('const outcome = await runProviderTurns(active, initialRequest, undefined, modelOperationSession, 0,') &&
       assistantRuntimeSource.includes('modelOperationSession.evaluateTurn({') &&
-      assistantRuntimeSource.includes('for await (const event of stream(request, { signal: active.controller.signal }))') &&
+      assistantRuntimeSource.includes('const stream = providerGateway.stream(request, {') &&
+      assistantRuntimeSource.includes('for await (const event of interruptibleStream(stream, active.controller.signal, active.text))') &&
       durableExecutionRuntimeSource.includes('const continuationResult = await continueProviderTurns({'),
     'canonical Assistant Runtime owns provider observation continuation and streamed final output'
   )
   assert.ok(
     chatStoreSource.includes('sanitizeMessageInternalOutput') &&
-      messageBubbleSource.includes('const displayText = sanitizeInternalChatOutputText(rawDisplayText)') &&
+      messageBubbleSource.includes('const displayText = readVisibleChatMessageText(message, t, liveStreamingText)') &&
+      internalOutputGuardSource.includes('return sanitizeInternalChatOutputText(text)') &&
       internalOutputGuardSource.includes('internalOutputHiddenMessage'),
     'chat store and message rendering hide already-persisted internal diagnostic outputs'
   )
@@ -43466,6 +44448,10 @@ async function runFocused() {
   }
   if (focus === 'provider-conversation-admission') {
     await assertProviderConversationAdmissionRuntimeBehavior()
+    return
+  }
+  if (focus === 'plain-native-compaction') {
+    await assertPlainNativeCompactionPolicyBehavior()
     return
   }
   throw new Error(`Unknown focus: ${focus}`)

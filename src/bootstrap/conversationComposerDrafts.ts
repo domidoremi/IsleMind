@@ -1,23 +1,33 @@
-import {
-  createConversationComposerDraftPersistence,
-  type ConversationComposerDraftEnvelope,
-} from '@/modules/conversations'
+import { createConversationComposerDraftPersistence } from '@/modules/conversations'
 import {
   bindConversationComposerDraftPersistence,
-  notifyConversationComposerDraftReset,
   releaseConversationComposerDraftPersistence,
+  resetConversationComposerDrafts,
 } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import {
+  deleteApplicationDataRecord,
   readApplicationDataRecord,
-  removeApplicationDataRecord,
   writeApplicationDataRecord,
 } from './applicationDataRecords'
+import { conversationPersistence } from './conversationPersistence'
+
+const webLocks = globalThis.navigator?.locks
 
 export const conversationComposerDraftPersistence = createConversationComposerDraftPersistence({
+  // A setup draft can become the first turn of a newly created conversation.
+  hasAcceptedSubmission: (key, id) => conversationPersistence.hasAcceptedComposerSubmission(id, key === '__setup__' ? undefined : key),
+  readRecoveryGeneration: (key) => key === '__setup__' ? Promise.resolve('0') : conversationPersistence.readComposerDraftGeneration(key),
   storage: {
-    read: () => readApplicationDataRecord<ConversationComposerDraftEnvelope>('COMPOSER_DRAFTS'),
+    read: () => readApplicationDataRecord('COMPOSER_DRAFTS', (value) => {
+      // Only an absent storage key, not JSON null, represents an empty store.
+      if (value === null) throw new TypeError('invalid_draft_envelope')
+      return value
+    }),
     write: (envelope) => writeApplicationDataRecord('COMPOSER_DRAFTS', envelope),
-    remove: () => removeApplicationDataRecord('COMPOSER_DRAFTS'),
+    remove: () => deleteApplicationDataRecord('COMPOSER_DRAFTS'),
+    ...(webLocks ? {
+      runExclusive: <Result,>(work: () => Promise<Result>) => webLocks.request('islemind:composer-drafts', { mode: 'exclusive' }, work),
+    } : {}),
   },
 })
 
@@ -29,11 +39,8 @@ export function initializeConversationComposerDraftPersistence(): void {
   initialized = true
 }
 
-export async function clearConversationComposerDraftPersistence(): Promise<void> {
-  // Cancel mounted write timers before the serialized storage clear starts.
-  // Otherwise a timer that fires while removal is pending could enqueue a stale write after reset.
-  notifyConversationComposerDraftReset()
-  await conversationComposerDraftPersistence.clear()
+export function clearConversationComposerDraftPersistence(): Promise<void> {
+  return resetConversationComposerDrafts(() => conversationComposerDraftPersistence.clear())
 }
 
 type MetroHotModule = {

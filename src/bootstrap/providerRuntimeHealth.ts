@@ -1,9 +1,33 @@
-import { createProviderRuntimeHealth } from '@/modules/providers'
+import { createProviderRuntimeHealth, providerDeploymentEndpointKey, snapshotProviderRuntimeRequest, type ProviderRuntimeChatRequest } from '@/modules/providers'
 import { providerHealthRepository } from '@/bootstrap/providerHealthRepository'
 import type { ProviderFailoverRoute, ProviderRuntimeHealthRequest } from '@/modules/providers'
 import { createProviderDispatchReadFence } from './providerDispatchReadFence'
 
-const health = createProviderRuntimeHealth(providerHealthRepository)
+const dispatchedEndpointChecks = new WeakMap<ProviderRuntimeHealthRequest, () => boolean>()
+
+export function bindProviderRuntimeHealthEndpoint(req: ProviderRuntimeHealthRequest, isCurrent: () => boolean): void {
+  dispatchedEndpointChecks.set(req, isCurrent)
+}
+
+export function snapshotProviderRuntimeRequestWithHealthEndpoint(req: ProviderRuntimeChatRequest): ProviderRuntimeChatRequest {
+  const snapshot = snapshotProviderRuntimeRequest(req)
+  const isCurrent = dispatchedEndpointChecks.get(req)
+  if (isCurrent) bindProviderRuntimeHealthEndpoint(snapshot, isCurrent)
+  return snapshot
+}
+
+const health = createProviderRuntimeHealth(providerHealthRepository, async (req, write) => {
+  if (!req) { await write(); return }
+  const { useSettingsStore } = await import('@/store/settingsStore')
+  const writeCurrentEndpoint = async () => {
+    if (dispatchedEndpointChecks.get(req)?.() === false) return
+    const current = useSettingsStore.getState().providers.find(provider => provider.id === req.provider.id)
+    if (current && providerDeploymentEndpointKey(current) !== providerDeploymentEndpointKey(req.provider)) return
+    await write()
+  }
+  const { runIfProviderCredentialCurrent } = await import('./secureCredentialStorage')
+  await runIfProviderCredentialCurrent(req.provider, writeCurrentEndpoint)
+})
 const healthFence = createProviderDispatchReadFence(500, 'Provider health changed during dispatch admission')
 
 export const providerRuntimeHealthRoute = health.providerRuntimeHealthRoute
@@ -32,6 +56,10 @@ export function recordProviderRuntimeFailure(input: Parameters<typeof health.rec
   })
 }
 
+export function recordProviderRuntimeRetryAfter(input: Parameters<typeof health.recordProviderRuntimeRetryAfter>[0]) {
+  return observeHealthWrite(input.req.provider.id, () => health.recordProviderRuntimeRetryAfter(input))
+}
+
 export function recordProviderRuntimeRouteSuccess(route: ProviderFailoverRoute,
   input?: Parameters<typeof health.recordProviderRuntimeRouteSuccess>[1] & { req?: ProviderRuntimeHealthRequest }) {
   return observeHealthWrite(route.providerId, async () => {
@@ -54,7 +82,8 @@ async function recordCredentialHealth(req: ProviderRuntimeHealthRequest, groupId
   if (!groupId || !req.provider.apiKey.trim()) return
   const source = req.provider.apiKeySource
   if (source && (source.kind !== 'group' || source.groupId !== groupId)) return
-  const expectedCredential = { apiKey: req.provider.apiKey, type: req.provider.type, baseUrl: req.provider.baseUrl }
+  const expectedCredential = { apiKey: req.provider.apiKey, endpointKey: providerDeploymentEndpointKey(req.provider),
+    isEndpointCurrent: dispatchedEndpointChecks.get(req) }
   try {
     const { useSettingsStore } = await import('@/store/settingsStore')
     await useSettingsStore.getState().updateProviderCredentialGroupHealth(req.provider.id, groupId, healthy, { expectedCredential })

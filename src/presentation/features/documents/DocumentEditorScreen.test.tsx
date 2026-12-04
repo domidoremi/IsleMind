@@ -1,13 +1,17 @@
-import type { ReactNode } from 'react'
-import { AppState, type AppStateStatus } from 'react-native'
-import { act, fireEvent, render } from '@testing-library/react-native'
-import { SAVED_DOCUMENT_SCHEMA, parseSavedDocument, type DocumentRepository, type DocumentRevisionPort, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
+import { useState, type ReactNode } from 'react'
+import { AccessibilityInfo, AppState, Dimensions, Platform, type AppStateStatus } from 'react-native'
+import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
+import { DocumentConflictError, SAVED_DOCUMENT_SCHEMA, parseSavedDocument, type DocumentDraft, type DocumentRepository, type DocumentRevisionPort, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
 import DocumentEditorScreen from './DocumentEditorScreen'
+import { DocumentEditorToolbar } from './DocumentEditorTools'
 import * as Clipboard from 'expo-clipboard'
 import type { IsleButtonProps } from '@/components/ui/isle/Controls'
+import type { Conversation, Message } from '@/types/chatContracts'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { router } from 'expo-router'
 import { usePreventRemove } from 'expo-router/react-navigation'
+import { installNavigationApiBrowserHistory } from '@/presentation/app-shell/navigationApiBrowserHistory'
+import { useDocumentEditorController } from './useDocumentEditorController'
 
 let mockFamily: CanonicalThemeId = 'minimal'
 
@@ -17,12 +21,24 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
 
 const mockRoute: { id?: string; conversationId?: string; messageId?: string } = { id: 'saved' }
+let mockEditorFocused = true
+const mockSetEditorParams = jest.fn()
+const mockDocumentStack = { key: 'document-stack', index: 0, routes: [{ name: 'documents/edit' }] }
+let mockNavigationStack = mockDocumentStack
+const mockEditorNavigation = {
+  dispatch: jest.fn(), getState: () => mockNavigationStack, isFocused: () => mockEditorFocused, setParams: mockSetEditorParams,
+  addListener: () => () => {}, canGoBack: () => false,
+}
+const mockConfirm = jest.fn<Promise<boolean>, [unknown]>()
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockRoute,
-  useNavigation: () => ({ dispatch: jest.fn() }),
-  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+  useRoute: () => ({ key: 'document-editor' }),
+  useNavigation: () => mockEditorNavigation,
+  useNavigationContainerRef: () => ({ getRootState: () => undefined }),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockEditorFocused ? effect() : undefined, [effect, mockEditorFocused]),
   router: { setParams: jest.fn(), replace: jest.fn(), push: jest.fn(), canGoBack: jest.fn(() => false), back: jest.fn() },
 }))
+jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => jest.requireActual('@/presentation/app-shell/useBrowserLeaveGuard.web'))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
@@ -36,7 +52,8 @@ jest.mock('react-native-markdown-display', () => ({ children }: { children: Reac
   const Text = require('react-native').Text
   return <Text>{children}</Text>
 })
-jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ conversations: [], loadAll: async () => undefined }) } }))
+let mockConversations: Pick<Conversation, 'id' | 'title' | 'messages'>[] = []
+jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ conversations: mockConversations, ensureLoaded: async () => false }) } }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput, View } = jest.requireActual('react-native')
   const { FeedbackAnnouncement, FeedbackGlyph } = jest.requireActual('@/components/ui/FeedbackGlyph')
@@ -52,7 +69,7 @@ jest.mock('@/components/ui/isle', () => {
     IsleInput: ({ label, inputStyle: _style, ...props }: { label: string; inputStyle: unknown }) => <View><Text>{label}</Text><TextInput {...props} /></View>,
     IsleSelect: ({ options, onChange, disabled }: { options: { label: string; value: string }[]; onChange: (value: string) => void; disabled: boolean }) => <View>{options.map((item) => <Button key={item.value} label={item.label} disabled={disabled} onPress={() => onChange(item.value)} />)}</View>,
     IsleCheckbox: ({ options, onChange, disabled, value }: { options: { label: string; value: string }[]; value: string[]; onChange: (value: string[]) => void; disabled: boolean }) => <View>{options.map((item) => <Button key={item.value} label={item.label} disabled={disabled} onPress={() => onChange(value.includes(item.value) ? value.filter((id) => id !== item.value) : [...value, item.value])} />)}</View>,
-    useIsleDialog: () => ({ confirm: async () => true, toast: jest.fn() }),
+    useIsleDialog: () => ({ confirm: mockConfirm, toast: jest.fn() }),
   }
 })
 
@@ -62,25 +79,31 @@ function fixture() {
     title: 'Report', body: 'Before body', origin: { conversationId: 'chat', conversationTitle: 'Chat', messageId: 'answer', messageStatus: 'cancelled',
       messageTimestamp: 5, originalText: 'Original interrupted answer', citations: [{ id: 'cite', type: 'knowledge', title: 'Local source', documentId: 'source', excerpt: 'Captured excerpt' }] },
   }
-  const get = jest.fn(async () => durable)
+  const get = jest.fn(async (_id: string, _options?: { signal?: AbortSignal }) => durable)
   const save = jest.fn(async (_id, _revision, edit) => {
     durable = parseSavedDocument({ ...durable, ...edit, reviewContext: edit.reviewContext === null ? undefined : edit.reviewContext ?? durable.reviewContext, revision: 'r2' })
     return durable
   })
-  const create = jest.fn(async () => durable)
-  const repository = { get, save, create } as unknown as DocumentRepository
+  const create = jest.fn(async (_draft: DocumentDraft) => durable)
+  const remove = jest.fn(async (_id: string, _revision: string): Promise<void> => {})
+  const repository = { get, save, create, remove } as unknown as DocumentRepository
   const source: DocumentRevisionSource = { citationId: 'cite', type: 'knowledge', documentId: 'source', title: 'Local source', updatedAt: 20, text: 'Current full source text.' }
   const port: DocumentRevisionPort = {
     listTargets: jest.fn(() => [{ providerId: 'p', providerName: 'Provider', model: 'model', upstreamModel: 'model', destination: 'http://127.0.0.1:18085/v1' }]),
     readSource: jest.fn(async () => source),
     propose: jest.fn(async () => 'Proposed body'),
   }
-  return { repository, port, get, save, create, source, durable: () => durable, replace: () => { durable = { ...durable, body: 'Newer durable body', revision: 'r2' } } }
+  return { repository, port, get, save, create, remove, source, durable: () => durable, replace: () => { durable = { ...durable, body: 'Newer durable body', revision: 'r2' } } }
 }
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => { resolve = done })
-  return { promise, resolve }
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+function mockIosAnnouncements() {
+  jest.replaceProperty(Platform, 'OS', 'ios')
+  return jest.spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined)
 }
 type View = Awaited<ReturnType<typeof render>>
 async function openRevision(view: View) {
@@ -88,8 +111,320 @@ async function openRevision(view: View) {
   await fireEvent.press(view.getByRole('button', { name: 'Provider · model' }))
   await fireEvent.changeText(view.getByTestId('document-revision-instruction'), 'Add the permitted alternative.')
 }
-beforeEach(() => { jest.clearAllMocks(); jest.mocked(router.canGoBack).mockReturnValue(false); mockFamily = 'minimal'; mockRoute.id = 'saved'; delete mockRoute.conversationId; delete mockRoute.messageId })
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.mocked(router.canGoBack).mockReturnValue(false)
+  mockConfirm.mockReset().mockResolvedValue(true)
+  mockEditorFocused = true
+  mockNavigationStack = mockDocumentStack
+  mockFamily = 'minimal'
+  mockConversations = []
+  mockRoute.id = 'saved'
+  delete mockRoute.conversationId
+  delete mockRoute.messageId
+})
 afterEach(() => jest.restoreAllMocks())
+
+const privateAnswerText = '<THINK>Internal outer <think>Internal inner</THINK> Internal tail</think>'
+function routeFromAnswer(responseText: string, title = 'Source chat'): Message {
+  const message: Message = { id: 'answer', role: 'assistant', status: 'done', timestamp: 5, content: 'Stale fallback', responseText }
+  delete mockRoute.id
+  Object.assign(mockRoute, { conversationId: 'chat', messageId: message.id })
+  mockConversations = [{ id: 'chat', title, messages: [message] }]
+  return message
+}
+
+it('imports and saves only the visible answer as document body and source text', async () => {
+  const f = fixture()
+  f.create.mockImplementationOnce(async draft => parseSavedDocument({ ...f.durable(), ...draft, id: 'created' }))
+  const visible = 'Visible answer.'
+  const message = routeFromAnswer(`${privateAnswerText}\n${visible}`)
+  const original = { ...message }
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByTestId('document-title')).toHaveProp('value', 'Source chat')
+  expect(view.getByTestId('document-body')).toHaveProp('value', visible)
+  await fireEvent.press(view.getByTestId('document-origin-toggle'))
+  expect(view.getByTestId('document-origin')).toHaveTextContent(/Visible answer\.$/)
+  expect(view.getByTestId('document-origin')).not.toHaveTextContent(/Internal|think|Stale fallback/)
+  expect(f.create).not.toHaveBeenCalled()
+
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(f.create).toHaveBeenCalledTimes(1)
+  expect(f.create).toHaveBeenCalledWith(expect.objectContaining({ body: visible, origin: expect.objectContaining({ originalText: visible }) }))
+  expect(await f.create.mock.results[0].value).toMatchObject({ body: visible, origin: { originalText: visible, conversationId: 'chat', messageId: message.id } })
+  expect(f.save).not.toHaveBeenCalled()
+  expect(message).toEqual(original)
+})
+
+it.each([
+  { scenario: 'an untitled chat and leading blank lines', chatTitle: '', prefix: '\r\n \t\r\n' },
+  { scenario: 'a whitespace-only chat title and deep indentation', chatTitle: ' \t ', prefix: ' '.repeat(240) },
+])('saves a document with an answer-derived title for $scenario', async ({ chatTitle, prefix }) => {
+  const f = fixture()
+  f.create.mockImplementationOnce(async draft => parseSavedDocument({ ...f.durable(), ...draft, id: 'created' }))
+  const title = 'Reviewed plan'
+  const body = `${prefix}${title}\n\nKeep the source formatting.\n`
+  routeFromAnswer(body, chatTitle)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByTestId('document-title')).toHaveProp('value', title)
+  expect(view.getByTestId('document-body')).toHaveProp('value', body)
+
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(f.create).toHaveBeenCalledTimes(1)
+  expect(await f.create.mock.results[0].value).toMatchObject({ title, body, origin: { conversationTitle: chatTitle, originalText: body } })
+})
+
+it('shows source unavailable and offers no draft to save when the answer is entirely private', async () => {
+  const message = routeFromAnswer(privateAnswerText)
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByRole('alert')).toHaveTextContent('documents.sourceUnavailable')
+  expect(view.queryByTestId('document-body')).toBeNull()
+  expect(view.queryByTestId('document-save-action')).toBeNull()
+  expect(f.create).not.toHaveBeenCalled()
+  expect(f.save).not.toHaveBeenCalled()
+  expect(message.responseText).toBe(privateAnswerText)
+})
+
+it('distinguishes a missing document from failed storage and offers its library', async () => {
+  const f = fixture()
+  f.get.mockResolvedValueOnce(null as never)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByText('documents.notFound')).toBeTruthy()
+  expect(view.queryByText('documents.loadFailed')).toBeNull()
+  expect(view.queryByTestId('document-save-action')).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'documents.openLibrary' }))
+  expect(router.replace).toHaveBeenCalledWith('/documents')
+  expect(f.create).not.toHaveBeenCalled()
+})
+
+it('retries an initial read in place and clears the error after the exact document loads', async () => {
+  const f = fixture()
+  f.get.mockRejectedValueOnce(Error('private storage failure'))
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByText('documents.loadFailed')).toBeTruthy()
+  expect(view.queryByText('private storage failure')).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  expect(f.get).toHaveBeenCalledTimes(2)
+  expect(f.get.mock.calls.every(([id]) => id === 'saved')).toBe(true)
+  expect(view.queryByText('documents.loadFailed')).toBeNull()
+  expect(view.getByTestId('document-body').props.value).toBe('Before body')
+  expect(f.save).not.toHaveBeenCalled()
+})
+
+it('aborts a retried initial read when the route identity changes and ignores its late result', async () => {
+  const f = fixture(), pending = deferred<SavedDocument>()
+  f.get.mockRejectedValueOnce(Error('temporary storage failure')).mockReturnValueOnce(pending.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  const signal = (f.get.mock.calls[1] as unknown as [string, { signal: AbortSignal }])[1].signal
+  delete mockRoute.id
+  await view.rerender(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(signal.aborted).toBe(true)
+  await fireEvent.changeText(view.getByTestId('document-body'), 'New unsaved draft')
+  await act(() => pending.resolve(f.durable()))
+  expect(view.getByTestId('document-body').props.value).toBe('New unsaved draft')
+  expect(f.save).not.toHaveBeenCalled()
+})
+
+it('saves both field changes from one render and retains the origin on reopen', async () => {
+  const f = fixture()
+  const origin = f.durable().origin
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  await act(async () => {
+    await fireEvent.changeText(view.getByTestId('document-title'), 'Updated title')
+    await fireEvent.changeText(view.getByTestId('document-body'), 'Updated body')
+  })
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  await view.unmount()
+
+  const reopened = await render(element())
+  expect(f.durable()).toMatchObject({ title: 'Updated title', body: 'Updated body', origin })
+  expect(reopened.getByTestId('document-title')).toHaveProp('value', 'Updated title')
+  expect(reopened.getByTestId('document-body')).toHaveProp('value', 'Updated body')
+})
+
+it('persists the latest title and body if their events precede Save in the same render batch', async () => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const body = view.getByTestId('document-body')
+  await fireEvent.changeText(body, 'First edit')
+  const save = view.getByTestId('document-save-action')
+  expect(save).toBeEnabled()
+
+  await act(async () => {
+    view.getByTestId('document-title').props.onChangeText('Final title')
+    body.props.onChangeText('Final body')
+    await fireEvent.press(save)
+    expect(body.props.value).toBe('First edit')
+  })
+
+  expect(f.save.mock.calls).toEqual([['saved', 'r1', { title: 'Final title', body: 'Final body', reviewContext: null }]])
+  expect(f.durable()).toMatchObject({ title: 'Final title', body: 'Final body', revision: 'r2' })
+  expect(body).toHaveProp('value', 'Final body')
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+})
+
+it.each(['succeeds', 'fails'] as const)('keeps editing document B when document A’s pending save later %s', async outcome => {
+  const announce = mockIosAnnouncements()
+  const f = fixture()
+  const first = f.durable()
+  const second = { ...first, id: 'other-document', revision: 'b1', title: 'Second document', body: 'Saved body for B' }
+  const pending = deferred<SavedDocument>()
+  f.get.mockImplementation(async id => id === second.id ? second : first)
+  f.save.mockReturnValueOnce(pending.promise)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  const body = () => view.getByTestId('document-body')
+  const status = () => view.getByTestId('document-save-status').props.children
+
+  await fireEvent.changeText(body(), 'Edits to A')
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(f.save).toHaveBeenCalledWith(first.id, first.revision, { title: first.title, body: 'Edits to A', reviewContext: null })
+  expect(status()).toBe('documents.saving')
+
+  mockRoute.id = second.id
+  await view.rerender(element())
+  expect(body()).toHaveProp('value', second.body)
+  const statusBeforeEditing = status()
+  await fireEvent.changeText(body(), 'Keep my new B draft')
+
+  await act(async () => {
+    if (outcome === 'succeeds') pending.resolve({ ...first, revision: 'r2', body: 'Edits to A' })
+    else pending.reject(new Error('Synthetic write failure for A'))
+  })
+  expect({
+    statusBeforeEditing,
+    title: view.getByTestId('document-title').props.value,
+    body: body().props.value,
+    status: status(),
+    alert: view.queryByRole('alert')?.props.children,
+    routeUpdates: jest.mocked(router.setParams).mock.calls,
+  }).toEqual({
+    statusBeforeEditing: 'documents.saved',
+    title: second.title,
+    body: 'Keep my new B draft',
+    status: 'documents.unsaved',
+    alert: undefined,
+    routeUpdates: [],
+  })
+  expect(body()).toHaveProp('editable', true)
+  expect(view.getByTestId('document-save-action')).toBeEnabled()
+  expect(mockSetEditorParams).not.toHaveBeenCalled()
+  expect(f.save).toHaveBeenCalledTimes(1)
+  expect(announce).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('keeps document B busy while its own save is pending when the earlier save of A finishes', async () => {
+  const f = fixture()
+  const first = f.durable()
+  const second = { ...first, id: 'other-document', revision: 'b1', title: 'Second document', body: 'Saved body for B' }
+  const saveA = deferred<SavedDocument>(), saveB = deferred<SavedDocument>()
+  f.get.mockImplementation(async id => id === second.id ? second : first)
+  f.save.mockReturnValueOnce(saveA.promise).mockReturnValueOnce(saveB.promise)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  const body = () => view.getByTestId('document-body')
+  const save = () => view.getByTestId('document-save-action')
+  await fireEvent.changeText(body(), 'Edits to A')
+  await fireEvent.press(save())
+  mockRoute.id = second.id
+  await view.rerender(element())
+  await fireEvent.changeText(body(), 'Edits to B')
+  await fireEvent.press(save())
+  expect(f.save).toHaveBeenNthCalledWith(2, second.id, second.revision, { title: second.title, body: 'Edits to B', reviewContext: null })
+
+  await act(async () => saveA.resolve({ ...first, revision: 'r2', body: 'Edits to A' }))
+  expect(body()).toHaveProp('value', 'Edits to B')
+  expect(body()).toHaveProp('editable', false)
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saving')
+  expect(save()).toBeDisabled()
+  expect(view.queryByRole('alert')).toBeNull()
+
+  await act(async () => saveB.resolve({ ...second, revision: 'b2', body: 'Edits to B' }))
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(body()).toHaveProp('editable', true)
+  expect(router.setParams).not.toHaveBeenCalled()
+  expect(mockSetEditorParams).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('ignores delete confirmation after the editor switches to another document', async () => {
+  const f = fixture()
+  const first = f.durable()
+  const second = { ...first, id: 'other-document', revision: 'b1', title: 'Second document', body: 'Saved body for B' }
+  const confirmed = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirmed.promise)
+  f.get.mockImplementation(async id => id === second.id ? second : first)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  await fireEvent.press(view.getByTestId('document-storage-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'documents.deleteTitle' }))
+  expect(f.remove).not.toHaveBeenCalled()
+
+  mockRoute.id = second.id
+  await view.rerender(element())
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Draft for B')
+  await act(async () => confirmed.resolve(true))
+  expect(view.getByTestId('document-title')).toHaveProp('value', second.title)
+  expect(view.getByTestId('document-body')).toHaveProp('value', 'Draft for B')
+  expect(view.getByTestId('document-save-action')).toBeEnabled()
+  expect(f.remove).not.toHaveBeenCalled()
+  expect(router.replace).not.toHaveBeenCalled()
+  expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it.each(['focused', 'covered'] as const)('finishes confirmed deletion without changing an unrelated route when the editor is %s', async visibility => {
+  const f = fixture()
+  const pending = deferred<void>()
+  f.remove.mockReturnValueOnce(pending.promise)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  const document = f.durable()
+  await fireEvent.press(view.getByTestId('document-storage-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'documents.deleteTitle' }))
+  expect(f.remove.mock.calls).toEqual([[document.id, document.revision]])
+  expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+  expect(view.getByTestId('document-body')).toHaveProp('value', document.body)
+
+  if (visibility === 'covered') {
+    await fireEvent.press(view.getByTestId('document-origin-toggle'))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.openChat' }))
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'chat', messageId: 'answer', returnTo: 'documents' } })
+    mockEditorFocused = false
+    await view.rerender(element())
+  }
+  await act(async () => pending.resolve(undefined))
+
+  if (visibility === 'focused') {
+    expect(mockEditorNavigation.dispatch).toHaveBeenCalledTimes(1)
+    expect(mockEditorNavigation.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'REPLACE', target: 'document-stack', payload: expect.objectContaining({ name: 'documents/index' }),
+    }))
+  } else {
+    expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+    expect(router.push).toHaveBeenCalledTimes(1)
+    mockEditorFocused = true
+    await view.rerender(element())
+    expect(view.getByRole('alert')).toHaveTextContent('documents.notFound')
+    expect(view.getByRole('button', { name: 'documents.openLibrary' })).toBeEnabled()
+    expect(view.queryByTestId('document-body')).toBeNull()
+    expect(view.queryByRole('button', { name: 'common.delete' })).toBeNull()
+    expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+  }
+  expect(router.replace).not.toHaveBeenCalled()
+  expect(router.back).not.toHaveBeenCalled()
+  expect(router.setParams).not.toHaveBeenCalled()
+  expect(mockSetEditorParams).not.toHaveBeenCalled()
+  expect(f.remove.mock.calls).toEqual([[document.id, document.revision]])
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await view.unmount()
+})
 
 it('lets an untouched empty new draft leave without reporting lost modifications', async () => {
   delete mockRoute.id
@@ -101,6 +436,42 @@ it('lets an untouched empty new draft leave without reporting lost modifications
   expect(view.getByTestId('document-save-action')).toBeDisabled()
   expect(view.getByTestId('document-copy')).toBeDisabled()
   expect(f.create).not.toHaveBeenCalled()
+})
+
+it('promotes a new draft with screen-scoped params and saves later edits without rereading it', async () => {
+  delete mockRoute.id
+  const announce = mockIosAnnouncements()
+  const f = fixture()
+  const created = { ...f.durable(), id: 'created-document', revision: 'new-r1', origin: undefined, title: 'Created draft', body: 'First draft text' }
+  f.create.mockResolvedValueOnce(created)
+  f.save.mockResolvedValueOnce({ ...created, revision: 'new-r2', body: 'Second draft text' })
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  const body = () => view.getByTestId('document-body')
+  const save = () => view.getByTestId('document-save-action')
+  await fireEvent.changeText(view.getByTestId('document-title'), created.title)
+  await fireEvent.changeText(body(), created.body)
+  await fireEvent.press(save())
+  expect(f.create).toHaveBeenCalledTimes(1)
+  expect(f.create).toHaveBeenCalledWith(expect.objectContaining({ title: created.title, body: created.body }))
+  expect(mockSetEditorParams).toHaveBeenCalledTimes(1)
+  expect(mockSetEditorParams).toHaveBeenCalledWith({ id: created.id })
+  expect(router.setParams).not.toHaveBeenCalled()
+
+  mockRoute.id = created.id
+  await view.rerender(element())
+  expect(body()).toHaveProp('value', created.body)
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(announce.mock.calls).toEqual([['documents.saved', { queue: true }]])
+  await fireEvent.changeText(body(), 'Second draft text')
+  await fireEvent.press(save())
+  expect(f.save).toHaveBeenCalledWith(created.id, created.revision, { title: created.title, body: 'Second draft text', reviewContext: null })
+  expect(body()).toHaveProp('value', 'Second draft text')
+  expect(f.get).not.toHaveBeenCalled()
+  expect(mockSetEditorParams).toHaveBeenCalledTimes(1)
+  expect(router.setParams).not.toHaveBeenCalled()
+  expect(announce).toHaveBeenCalledTimes(2)
+  await view.unmount()
 })
 
 it('protects actual new-draft edits and becomes pristine again when they are undone', async () => {
@@ -117,6 +488,114 @@ it('protects actual new-draft edits and becomes pristine again when they are und
   await fireEvent.changeText(view.getByTestId('document-title'), 'A title I intentionally changed')
   expect(jest.mocked(usePreventRemove).mock.lastCall?.[0]).toBe(true)
   expect(f.create).not.toHaveBeenCalled()
+})
+
+it('requires fresh discard consent after the reviewed draft changes', async () => {
+  const f = fixture()
+  const confirmed = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirmed.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const body = view.getByTestId('document-body')
+  const action = { type: 'GO_BACK' }
+  const leave = async () => act(async () => {
+    const [blocked, callback] = jest.mocked(usePreventRemove).mock.lastCall!
+    expect(blocked).toBe(true)
+    callback({ data: { action } })
+  })
+
+  await fireEvent.changeText(body, 'Draft shown before confirmation')
+  await leave()
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'documents.discardTitle' }))
+  await fireEvent.changeText(body, 'Further edits to protect')
+  await act(async () => confirmed.resolve(true))
+  expect(body).toHaveProp('value', 'Further edits to protect')
+  expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+
+  await leave()
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockEditorNavigation.dispatch).toHaveBeenCalledTimes(1)
+  expect(mockEditorNavigation.dispatch).toHaveBeenCalledWith(action)
+  expect(f.save).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('protects the exact unsaved draft on same-document browser Back and replays only after discard', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  delete mockRoute.id
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const back = () => Object.assign(new Event('navigate', { cancelable: true }), {
+    navigationType: 'traverse', destination: { sameDocument: true, key: 'library-entry' },
+  })
+  const replayed: Event[] = []
+  const navigation = Object.assign(new EventTarget(), {
+    currentEntry: { key: 'editor-entry' },
+    traverseTo: jest.fn(() => {
+      const event = back()
+      replayed.push(event)
+      navigation.dispatchEvent(event)
+      return { finished: Promise.resolve() }
+    }),
+  })
+  const dispose = installNavigationApiBrowserHistory(navigation as unknown as Navigation, () => ({ routes: [{ key: 'document-editor' }] }))
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { navigation }) })
+  const { repository } = fixture()
+  const view = await renderHook(() => useDocumentEditorController(repository))
+  try {
+    const change = async (body: string) => act(() => view.result.current.editDraft({ body }))
+    const navigate = async () => {
+      const event = back()
+      await act(async () => { navigation.dispatchEvent(event) })
+      expect(event.defaultPrevented).toBe(true)
+    }
+    const confirmStale = deferred<boolean>()
+    mockConfirm.mockResolvedValueOnce(false).mockReturnValueOnce(confirmStale.promise)
+    await change('Draft to keep')
+    await navigate()
+    expect(view.result.current.draft?.body).toBe('Draft to keep')
+    expect(navigation.traverseTo).not.toHaveBeenCalled()
+
+    await navigate()
+    await change('Newer unsaved draft')
+    await act(async () => { confirmStale.resolve(true) })
+    expect(navigation.traverseTo).not.toHaveBeenCalled()
+
+    await navigate()
+    expect(mockConfirm.mock.calls.map(([options]) => (options as { title: string }).title)).toEqual(Array(3).fill('documents.discardTitle'))
+    expect(navigation.traverseTo).toHaveBeenCalledTimes(1)
+    expect(navigation.traverseTo).toHaveBeenCalledWith('library-entry')
+    expect(replayed[0].defaultPrevented).toBe(false)
+  } finally {
+    dispose()
+    await view.unmount()
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
+
+it('does not replay a confirmed discard when the editor has lost focus', async () => {
+  const f = fixture()
+  const confirmed = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirmed.promise)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  const body = view.getByTestId('document-body')
+  await fireEvent.changeText(body, 'Reviewed draft to keep')
+  await act(async () => {
+    const [blocked, callback] = jest.mocked(usePreventRemove).mock.lastCall!
+    expect(blocked).toBe(true)
+    callback({ data: { action: { type: 'GO_BACK' } } })
+  })
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'documents.discardTitle' }))
+
+  mockEditorFocused = false
+  mockNavigationStack = { ...mockDocumentStack }
+  await view.rerender(element())
+  await act(async () => confirmed.resolve(true))
+  expect(body).toHaveProp('value', 'Reviewed draft to keep')
+  expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+  expect(router.back).not.toHaveBeenCalled()
+  expect(f.save).not.toHaveBeenCalled()
+  await view.unmount()
 })
 
 it('exposes writing modes and source expansion without saving, generating, or losing the current body', async () => {
@@ -140,6 +619,39 @@ it('exposes writing modes and source expansion without saving, generating, or lo
   expect(f.save).not.toHaveBeenCalled()
   expect(f.create).not.toHaveBeenCalled()
   expect(f.port.propose).not.toHaveBeenCalled()
+})
+
+it('moves the Web tab stop and focus together when the editing mode changes from the keyboard', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const onPreviewChange = jest.fn()
+  function ToolbarFixture() {
+    const [preview, setPreview] = useState(false)
+    return <DocumentEditorToolbar preview={preview} copyPhase="idle" onCopy={jest.fn()}
+      onPreviewChange={(next, focusBody) => { onPreviewChange(next, focusBody); setPreview(next) }} />
+  }
+  const view = await render(<ToolbarFixture />)
+  const tabs = view.getByTestId('document-mode-tabs')
+  const edit = view.getByTestId('document-mode-edit')
+  const preview = view.getByTestId('document-mode-preview')
+  const editNode = { focus: jest.fn() }
+  const previewNode = { focus: jest.fn() }
+  const sendKey = (key: string, target: typeof editNode) => fireEvent(tabs, 'keyDownCapture', {
+    key, target, nativeEvent: {}, currentTarget: { querySelectorAll: () => [editNode, previewNode] },
+    preventDefault: jest.fn(), stopPropagation: jest.fn(),
+  })
+
+  expect(edit).toHaveProp('tabIndex', 0)
+  expect(preview).toHaveProp('tabIndex', -1)
+  await sendKey('ArrowRight', editNode)
+  expect(preview).toHaveProp('tabIndex', 0)
+  expect(edit).toHaveProp('tabIndex', -1)
+  expect(preview.props.accessibilityState.selected).toBe(true)
+  expect(previewNode.focus).toHaveBeenCalledTimes(1)
+  await sendKey('ArrowLeft', previewNode)
+  expect(edit).toHaveProp('tabIndex', 0)
+  expect(edit.props.accessibilityState.selected).toBe(true)
+  expect(editNode.focus).toHaveBeenCalledTimes(1)
+  expect(onPreviewChange.mock.calls).toEqual([[true, false], [false, false]])
 })
 
 it('keeps body, title, toolbar, and save-state identity while changing theme presentation', async () => {
@@ -181,6 +693,61 @@ it('keeps the editor mounted across preview and restores focus only when explici
   expect(f.port.propose).not.toHaveBeenCalled()
 })
 
+it('restores a backward web body selection when returning from preview', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const request = jest.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(73)
+  const { repository } = fixture()
+  const editor = await renderHook(() => useDocumentEditorController(repository))
+  const input = {
+    focus: jest.fn(), blur: jest.fn(), scrollTop: 42,
+    selectionStart: 2, selectionEnd: 6, selectionDirection: 'backward', setSelectionRange: jest.fn(),
+  }
+  editor.result.current.bodyInput.current = input as unknown as typeof editor.result.current.bodyInput.current
+
+  await act(async () => editor.result.current.changePreview(true))
+  input.selectionDirection = 'forward'
+  input.scrollTop = 0
+  await act(async () => editor.result.current.changePreview(false))
+  await act(async () => request.mock.lastCall![0](0))
+
+  expect(input.focus).toHaveBeenCalledTimes(1)
+  expect(input.setSelectionRange).toHaveBeenCalledWith(2, 6, 'backward')
+  expect(input.scrollTop).toBe(42)
+})
+
+it('restores Android writing focus and the same selection after a pending save unlocks the body', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const request = jest.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(73)
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  f.save.mockReturnValueOnce(pending.promise)
+  const editor = await renderHook(() => useDocumentEditorController(f.repository))
+  const input = { focus: jest.fn(), blur: jest.fn(), setSelection: jest.fn() }
+  editor.result.current.bodyInput.current = input as unknown as typeof editor.result.current.bodyInput.current
+  const body = 'Long draft text. '.repeat(35)
+  const selection = { start: 181, end: 260 }
+
+  await act(async () => { editor.result.current.editDraft({ body }) })
+  editor.result.current.bodySelection.current = selection
+  await act(async () => { editor.result.current.changePreview(true) })
+  await act(async () => { void editor.result.current.save() })
+  expect(editor.result.current.operation).toBe('save')
+  await act(async () => { editor.result.current.changePreview(false) })
+
+  expect(editor.result.current.preview).toBe(false)
+  expect(request).not.toHaveBeenCalled()
+  expect(input.focus).not.toHaveBeenCalled()
+  expect(input.setSelection).not.toHaveBeenCalled()
+
+  await act(async () => pending.resolve({ ...f.durable(), body, revision: 'r2' }))
+  expect(editor.result.current.busy).toBe(false)
+  expect(editor.result.current.draft?.body).toBe(body)
+  expect(request).toHaveBeenCalledTimes(1)
+  await act(async () => request.mock.lastCall![0](0))
+  expect(input.focus).toHaveBeenCalledTimes(1)
+  expect(input.setSelection).toHaveBeenCalledWith(selection.start, selection.end)
+})
+
 it.each(['route', 'unmount'] as const)('cancels pending writing focus on %s before the next frame', async (change) => {
   const request = jest.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(73)
   const cancel = jest.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {})
@@ -199,6 +766,33 @@ it.each(['route', 'unmount'] as const)('cancels pending writing focus on %s befo
   expect(f.port.propose).not.toHaveBeenCalled()
 })
 
+it('does not restore the editor keyboard or selection when a source route covers it before the next frame', async () => {
+  const request = jest.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(73)
+  const { repository } = fixture()
+  const editor = await renderHook(() => useDocumentEditorController(repository))
+  const input = { focus: jest.fn(), blur: jest.fn(), setSelection: jest.fn() }
+  editor.result.current.bodyInput.current = input as unknown as typeof editor.result.current.bodyInput.current
+  editor.result.current.bodySelection.current = { start: 2, end: 6 }
+
+  const returnToWriting = async () => {
+    await act(async () => editor.result.current.changePreview(true))
+    await act(async () => editor.result.current.changePreview(false))
+  }
+  await returnToWriting()
+  expect(request).toHaveBeenCalledTimes(1)
+  mockEditorFocused = false
+  await act(async () => request.mock.lastCall![0](0))
+  expect(input.focus).not.toHaveBeenCalled()
+  expect(input.setSelection).not.toHaveBeenCalled()
+
+  mockEditorFocused = true
+  await returnToWriting()
+  expect(request).toHaveBeenCalledTimes(2)
+  await act(async () => request.mock.lastCall![0](0))
+  expect(input.focus).toHaveBeenCalledTimes(1)
+  expect(input.setSelection).toHaveBeenCalledWith(2, 6)
+})
+
 it('marks writing focus without changing the writing surface geometry', async () => {
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
@@ -215,7 +809,7 @@ it('marks writing focus without changing the writing surface geometry', async ()
 })
 
 it('keeps the writing tree while switching between wide and large-text layouts', async () => {
-  const dimensions = jest.spyOn(require('react-native'), 'useWindowDimensions')
+  const dimensions = jest.spyOn(Dimensions, 'get')
   dimensions.mockReturnValue({ width: 1280, height: 900, fontScale: 1, scale: 1 })
   const f = fixture()
   const page = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
@@ -224,7 +818,10 @@ it('keeps the writing tree while switching between wide and large-text layouts',
   const title = view.getByTestId('document-title')
   const toolbar = view.getByTestId('document-editor-toolbar')
   await fireEvent.changeText(body, 'A wide draft.')
+  expect(view.getByTestId('document-workspace')).toHaveStyle({ flexDirection: 'column' })
+  await fireEvent.press(view.getByTestId('document-origin-toggle'))
   expect(view.getByTestId('document-workspace')).toHaveStyle({ flexDirection: 'row' })
+  expect(view.getByTestId('document-body')).toBe(body)
   dimensions.mockReturnValue({ width: 1280, height: 900, fontScale: 1.6, scale: 1 })
   await view.rerender(page())
   expect(view.getByTestId('document-workspace')).toHaveStyle({ flexDirection: 'column' })
@@ -261,8 +858,73 @@ it('uses the explicit source conversation when a document opened from an answer 
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
   await fireEvent.press(view.getByTestId('document-back'))
-  expect(router.replace).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'origin-chat' } })
+  expect(router.replace).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'origin-chat', messageId: 'answer' } })
   expect(f.save).not.toHaveBeenCalled()
+})
+
+it('opens the exact captured answer from a saved document without changing the draft or its origin', async () => {
+  const f = fixture()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await fireEvent.press(view.getByTestId('document-origin-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: 'documents.openChat' }))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'chat', messageId: 'answer', returnTo: 'documents' } })
+  expect(f.save).not.toHaveBeenCalled()
+  expect(f.durable().origin?.messageStatus).toBe('cancelled')
+})
+
+it('announces an iOS save once after it succeeds, without announcing document load or a failed attempt', async () => {
+  const announce = mockIosAnnouncements()
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  f.save.mockRejectedValueOnce(new Error('Synthetic write failure')).mockReturnValueOnce(pending.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(announce).not.toHaveBeenCalled()
+
+  await fireEvent.changeText(view.getByTestId('document-body'), 'New saved body')
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(view.getByText('documents.saveFailed')).toBeTruthy()
+  expect(announce).not.toHaveBeenCalled()
+
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saving')
+  expect(announce).not.toHaveBeenCalled()
+  await act(async () => pending.resolve({ ...f.durable(), revision: 'r2', body: 'New saved body' }))
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(announce.mock.calls).toEqual([['documents.saved', { queue: true }]])
+})
+
+it('finishes an existing save in the covered editor without changing the source chat route', async () => {
+  const announce = mockIosAnnouncements()
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  f.save.mockReturnValueOnce(pending.promise)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Keep this while visiting the source')
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(f.save).toHaveBeenCalledWith('saved', 'r1', expect.objectContaining({ body: 'Keep this while visiting the source' }))
+  await fireEvent.press(view.getByTestId('document-origin-toggle'))
+  await fireEvent.press(view.getByRole('button', { name: 'documents.openChat' }))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'chat', messageId: 'answer', returnTo: 'documents' } })
+  mockEditorFocused = false
+  await view.rerender(element())
+
+  await act(async () => pending.resolve({ ...f.durable(), revision: 'r2', body: 'Keep this while visiting the source' }))
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(view.getByTestId('document-body')).toHaveProp('value', 'Keep this while visiting the source')
+  expect(view.queryByRole('alert')).toBeNull()
+  expect(router.setParams).not.toHaveBeenCalled()
+  expect(mockSetEditorParams).not.toHaveBeenCalled()
+  expect(router.replace).not.toHaveBeenCalled()
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(announce).not.toHaveBeenCalled()
+
+  mockEditorFocused = true
+  await view.rerender(element())
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(announce).not.toHaveBeenCalled()
+  await view.unmount()
 })
 
 it.each(['success', 'false', 'reject'] as const)('confirms only a real document-copy outcome: %s', async outcome => {
@@ -283,6 +945,109 @@ it.each(['success', 'false', 'reject'] as const)('confirms only a real document-
   else {
     expect(view.getByTestId('document-copy-status').props.accessibilityLabel).toBeUndefined()
     expect(view.getByText('chat.clipboardUnavailable')).toBeTruthy()
+  }
+})
+
+it.each([
+  ['android', 'Most recent body.\n'], ['android', ''],
+  ['web', 'Most recent body.\n'], ['web', ''],
+] as const)('copies only the latest %s draft when Copy runs before the edit renders (%p)', async (platform, body) => {
+  jest.replaceProperty(Platform, 'OS', platform)
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (platform === 'web') Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  const pending = deferred<boolean>()
+  const write = jest.mocked(Clipboard.setStringAsync).mockImplementation(() => pending.promise)
+  const f = fixture()
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    const editor = view.result.current
+    expect(editor.draft?.body).toBe('Before body')
+    let copy: Promise<void> | undefined
+    await act(() => {
+      editor.editDraft({ body })
+      copy = editor.copyText()
+    })
+    const phaseBeforeResult = view.result.current.copyFeedback.phase
+    await act(async () => { pending.resolve(true); await copy })
+
+    expect(write.mock.calls).toEqual(body ? [[body]] : [])
+    expect(phaseBeforeResult).toBe(body ? 'pending' : 'idle')
+    expect(view.result.current.copyFeedback.phase).toBe(body ? 'success' : 'idle')
+    expect(view.result.current.draft?.body).toBe(body)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.durable().body).toBe('Before body')
+  } finally {
+    pending.resolve(true)
+    await view.unmount()
+    write.mockReset()
+    if (platform === 'web') {
+      if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+  }
+})
+
+it.each(['edit', 'same-text route change', 'remount', 'retained navigation'] as const)('prevents a pending Web copy from overlapping another copy after %s', async change => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  const pending = deferred<void>()
+  let clipboard = ''
+  const write = jest.mocked(Clipboard.setStringAsync)
+    .mockImplementationOnce(async text => { await pending.promise; clipboard = text; return true })
+    .mockImplementationOnce(async text => { clipboard = text; return true })
+  const f = fixture()
+  const renderEditor = () => renderHook(() => useDocumentEditorController(f.repository))
+  let view = await renderEditor()
+  const current = () => view.result.current
+  let first: Promise<void> | undefined
+  try {
+    await act(() => { first = current().copyText() })
+    expect(write.mock.calls).toEqual([['Before body']])
+
+    if (change === 'retained navigation') {
+      mockEditorFocused = false
+      await view.rerender(undefined)
+      mockEditorFocused = true
+      await view.rerender(undefined)
+    } else if (change !== 'edit') {
+      const next = { ...f.durable(), id: 'second-document' }
+      mockRoute.id = next.id
+      f.get.mockResolvedValueOnce(next)
+      if (change === 'remount') {
+        await view.unmount()
+        view = await renderEditor()
+      } else await view.rerender(undefined)
+      expect(current().saved).toMatchObject({ id: next.id, body: next.body })
+    }
+    const edit = () => act(() => current().editDraft({ body: 'After body' }))
+    if (change === 'edit' || change === 'remount') await edit()
+
+    const phaseWhilePending = current().copyFeedback.phase
+    let second: Promise<void> | undefined
+    await act(() => { second = current().copyText() })
+    const clipboardBeforeSettling = clipboard
+    const rejected = change === 'retained navigation'
+    await act(async () => {
+      if (rejected) pending.reject(new Error('Synthetic clipboard denial'))
+      else pending.resolve()
+      await Promise.all([first, second])
+    })
+
+    expect({ phaseWhilePending, calls: write.mock.calls, clipboardBeforeSettling, clipboard, phase: current().copyFeedback.phase }).toEqual({
+      phaseWhilePending: 'pending', calls: [['Before body']], clipboardBeforeSettling: '', clipboard: rejected ? '' : 'Before body', phase: 'idle',
+    })
+    if (change !== 'edit' && change !== 'remount') await edit()
+    await act(async () => current().copyText())
+    expect(write.mock.calls).toEqual([['Before body'], ['After body']])
+    expect(clipboard).toBe('After body')
+    expect(current().copyFeedback.phase).toBe('success')
+    expect(f.save).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { pending.resolve(); await first })
+    await view.unmount()
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
   }
 })
 
@@ -510,6 +1275,64 @@ it.each(['documents.revision.accept', 'documents.revision.acceptWithSources'])('
   await fireEvent.press(view.getByRole('button', { name: 'documents.reload' }))
   expect(view.getByTestId('document-body').props.value).toBe('Newer durable body')
   expect(view.queryByTestId('document-revision-proposal')).toBeNull()
+})
+
+it('retains the unsaved status and recovery choices while a conflicted document reload fails', async () => {
+  const f = fixture()
+  const pendingRead = deferred<SavedDocument>()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const body = view.getByTestId('document-body')
+  const status = view.getByTestId('document-save-status')
+  await fireEvent.changeText(body, 'Unsaved on this device')
+  f.replace()
+  f.save.mockRejectedValueOnce(new DocumentConflictError())
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(view.getByRole('alert')).toHaveTextContent('documents.conflict')
+
+  f.get.mockReturnValueOnce(pendingRead.promise)
+  await fireEvent.press(view.getByRole('button', { name: 'documents.reload' }))
+  expect(f.get).toHaveBeenNthCalledWith(2, 'saved', { signal: expect.any(AbortSignal) })
+  expect(view.getByTestId('document-save-action')).toBeDisabled()
+  expect(view.getByTestId('document-save-action-status')).not.toHaveProp('accessibilityState', expect.objectContaining({ busy: true }))
+  expect(status).toHaveTextContent('documents.unsaved')
+  expect(body).toHaveProp('value', 'Unsaved on this device')
+
+  await act(() => pendingRead.reject(new Error('Synthetic read failure')))
+  expect(view.getByRole('alert')).toHaveTextContent('documents.loadFailed')
+  expect(body).toHaveProp('value', 'Unsaved on this device')
+  expect(view.getByRole('button', { name: 'documents.saveCopy' })).toBeEnabled()
+  await fireEvent.press(view.getByRole('button', { name: 'documents.reload' }))
+  expect(body).toHaveProp('value', 'Newer durable body')
+  expect(status).toHaveTextContent('documents.saved')
+  expect(f.save).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the recovery controls present until saving a copy completes', async () => {
+  const f = fixture()
+  const pendingCopy = deferred<SavedDocument>()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Exact unsaved body.\n')
+  f.replace()
+  f.save.mockRejectedValueOnce(new DocumentConflictError())
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  const original = f.durable()
+  const copy = view.getByRole('button', { name: 'documents.saveCopy' })
+  f.create.mockReturnValueOnce(pendingCopy.promise)
+  await fireEvent.press(copy)
+
+  expect(view.getByRole('button', { name: 'documents.saveCopy' })).toBe(copy)
+  expect(copy).toBeDisabled()
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saving')
+  expect(mockSetEditorParams).not.toHaveBeenCalled()
+  expect(f.create.mock.calls).toEqual([[expect.objectContaining({ body: 'Exact unsaved body.\n', origin: original.origin })]])
+  expect(f.durable()).toBe(original)
+
+  await act(() => pendingCopy.resolve({ ...original, id: 'copy', revision: 'copy-r1', body: 'Exact unsaved body.\n' }))
+  expect(mockSetEditorParams.mock.calls).toEqual([[{ id: 'copy' }]])
+  expect(view.queryByRole('alert')).toBeNull()
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(f.save).toHaveBeenCalledTimes(1)
+  expect(f.durable()).toBe(original)
 })
 
 it('cancels on backgrounding and unmount without persisting an interrupted proposal', async () => {

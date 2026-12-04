@@ -5,23 +5,31 @@ import {
   parseApplicationContextSummaryText,
   resolveApplicationContextSummaryBudget,
   fitApplicationContextSummaryMessages,
-  splitHistoryForApplicationSummary,
+  providerExecutionIdentityKey,
+  ProviderExecutionTargetObserverError,
+  resolveProviderLocalCompressionPrivacy,
   type ApplicationContextSummaryFailureCode,
   type ApplicationContextSummaryMessage,
+  type ProviderChatExecutionConstraint,
+  type ProviderExecutionTarget,
   APPLICATION_CONTEXT_SUMMARY_MAX_CONCURRENT,
 } from '@/modules/providers'
 import { generateProviderText } from '@/bootstrap/providerRuntime'
+import { redactSensitiveText, snapshotPlainData, stripPrivateProtocolText } from '@/core'
 import { estimateTextTokens } from '@/services/tokenUsage'
 import type { ProviderRuntimeChatRequest } from '@/modules/providers'
 import type { AIProvider } from '@/types/providerContracts'
-import type { Settings } from '@/types/settingsContracts'
 
 export interface RunApplicationContextSummaryInput {
-  provider: AIProvider
-  model: string
+  /** The main turn's already admitted route and live revocation checks. */
+  route: Pick<ProviderRuntimeChatRequest, 'provider' | 'model' | 'requestedModel' | 'settings'
+    | 'readCurrentAccessSettings' | 'isSelectionPolicyCurrent'> & { executionConstraint: ProviderChatExecutionConstraint }
+  runId: string
+  /** Return false for optional budget denial; storage failures must reject. */
+  reserveAttempt(target: ProviderExecutionTarget): Promise<boolean>
   messages: readonly ApplicationContextSummaryMessage[]
+  /** Base context for the main turn; never included in the summary request. */
   contextPrompt?: string
-  settings?: Settings
   signal?: AbortSignal
   conversationId?: string
   sessionId?: string
@@ -56,7 +64,6 @@ export interface RunApplicationContextSummaryResult {
 }
 
 let activeSummaryCount = 0
-const summaryWaitQueue: Array<() => void> = []
 
 /**
  * Runs a dedicated non-streaming chat turn with the selected provider/model to
@@ -67,89 +74,120 @@ export async function runApplicationContextSummary(
   input: RunApplicationContextSummaryInput,
 ): Promise<RunApplicationContextSummaryResult> {
   const startedAt = Date.now()
+  const { route, reserveAttempt, runId, signal, conversationId, sessionId } = input
+  const provider = snapshotPlainData(route.provider)
+  const constraint = snapshotPlainData(route.executionConstraint)
+  const settings = snapshotPlainData(route.settings)
+  const { model, requestedModel, isSelectionPolicyCurrent, readCurrentAccessSettings } = route
   const budget = resolveApplicationContextSummaryBudget({
     upstreamTimeoutMs: input.timeoutMs
-      ?? input.settings?.upstreamRequestTimeoutMs
+      ?? settings?.upstreamRequestTimeoutMs
       ?? 60_000,
   })
   const timeoutMs = input.timeoutMs
     ? Math.min(budget.timeoutMs, Math.max(1_000, Math.floor(input.timeoutMs)))
     : budget.timeoutMs
 
-  const split = splitHistoryForApplicationSummary({
-    messages: input.messages,
-    recentCount: budget.recentCount,
-  })
+  const dialogue = input.messages.filter(({ role, content }) => (role === 'user' || role === 'assistant') && typeof content === 'string')
+  const recentMessages = dialogue.slice(-budget.recentCount).map(({ role, content }) => ({ role, content }))
+  const oldestRetainedIndex = dialogue.length - recentMessages.length
+  const redactSummaryText = createSummaryTextRedactor(provider)
   const maxInputTokens = input.maxInputTokens
     ?? Math.max(512, Math.floor((input.modelContextWindow ?? 8192) * 0.62) - budget.maxTokens)
+  // Only a sanitized copy of older visible dialogue goes to the auxiliary model.
+  // The latest turns and base context belong to the main request alone.
   const fitted = fitApplicationContextSummaryMessages({
-    olderMessages: split.olderMessages,
-    recentMessages: split.recentMessages,
-    contextPrompt: input.contextPrompt,
+    olderMessages: dialogue.slice(0, oldestRetainedIndex).map(({ role, content }) => ({ role, content: redactSummaryText(content) })),
+    recentMessages: [],
     maxInputTokens,
     estimateTextTokens,
   })
   const boundedSplit = {
     olderMessages: fitted.olderMessages,
-    recentMessages: fitted.recentMessages,
+    recentMessages,
   }
   if (!boundedSplit.olderMessages.length) {
     return emptySuccess(input, boundedSplit.recentMessages, startedAt, timeoutMs, 'no_older_messages', fitted.estimatedInputTokens, fitted.truncatedMessageCount)
   }
 
-  if (input.signal?.aborted) {
+  if (signal?.aborted) {
     return fail(input, boundedSplit, startedAt, timeoutMs, 'aborted', 'summary_aborted', 0, fitted.estimatedInputTokens, fitted.truncatedMessageCount)
   }
-
-  const lease = await acquireSummaryLease(input.signal)
-  if (!lease.acquired) {
-    return fail(
-      input,
-      boundedSplit,
-      startedAt,
-      timeoutMs,
-      lease.reason === 'aborted' ? 'aborted' : 'concurrency_saturated',
-      lease.reason === 'aborted' ? 'summary_aborted' : 'summary_concurrency_saturated',
-    )
+  if (settings?.modelContextCompressionEnabled !== true || (settings.remoteCompactMode ?? 'auto') !== 'auto'
+    || !resolveProviderLocalCompressionPrivacy(settings).allowed) {
+    return fail(input, boundedSplit, startedAt, timeoutMs, 'not_admitted', 'summary_not_admitted')
   }
 
-  const timeoutController = new AbortController()
-  const onParentAbort = () => timeoutController.abort()
-  input.signal?.addEventListener('abort', onParentAbort, { once: true })
-  const timer = setTimeout(() => timeoutController.abort(), timeoutMs)
-
+  if (activeSummaryCount >= APPLICATION_CONTEXT_SUMMARY_MAX_CONCURRENT) {
+    return fail(input, boundedSplit, startedAt, timeoutMs, 'concurrency_saturated', 'summary_concurrency_saturated')
+  }
   const prompt = buildApplicationContextSummaryPrompt({
     olderMessages: boundedSplit.olderMessages,
-    recentMessages: boundedSplit.recentMessages,
-    contextPrompt: input.contextPrompt,
+    recentMessages: [],
     summaryCharBudget: budget.summaryCharBudget,
     maxTokens: budget.maxTokens,
   })
 
+  activeSummaryCount += 1
+  const timeoutController = new AbortController()
+  const onParentAbort = () => timeoutController.abort()
+  signal?.addEventListener('abort', onParentAbort, { once: true })
+  const timer = setTimeout(() => timeoutController.abort(), timeoutMs)
+  let observed = false
+  let admitted = false
+  let rejected: 'not_admitted' | 'provider_error' | undefined
+  let reservationFailure: { error: unknown } | undefined
   const request: ProviderRuntimeChatRequest = {
-    provider: input.provider,
-    model: input.model,
+    provider,
+    model,
+    requestedModel,
     systemPrompt: prompt.systemPrompt,
     messages: [{ role: 'user', content: prompt.userPrompt }],
     maxTokens: budget.maxTokens,
     temperature: input.temperature ?? 0.2,
     generationParameterSources: { temperature: 'internal-policy', maxTokens: 'internal-policy' },
+    requireOutputTokenBound: true,
     stream: false,
     signal: timeoutController.signal,
-    conversationId: input.conversationId,
-    sessionId: input.sessionId,
+    conversationId,
+    sessionId,
     usageContext: {
       source: 'context',
-      ...(input.conversationId ? { correlationId: input.conversationId } : {}),
+      runId,
+      ...(conversationId ? { correlationId: conversationId } : {}),
+    },
+    executionConstraint: constraint,
+    targetCredentialGroupId: constraint.identity.credentialSource.kind === 'group' ? constraint.identity.credentialSource.groupId : undefined,
+    readCurrentAccessSettings,
+    isSelectionPolicyCurrent,
+    allowFallback: false,
+    failoverPolicy: { mode: 'off' },
+    async onExecutionTarget(target) {
+      if (timeoutController.signal.aborted) throw new Error('The application summary was stopped.')
+      // Some protocol and capacity corrections are independent of the retry count.
+      if (observed) {
+        rejected = 'provider_error'
+        throw new Error('The application summary only admits one provider attempt.')
+      }
+      observed = true
+      if (providerExecutionIdentityKey(target) === providerExecutionIdentityKey(constraint.identity)
+        && target.scope?.scopeId === constraint.scope.scopeId && target.scope.epoch === constraint.scope.epoch) {
+        try { admitted = await reserveAttempt(target) }
+        catch (error) { reservationFailure = { error }; throw error }
+      }
+      if (!admitted) {
+        rejected = 'not_admitted'
+        throw new Error('The application summary route or budget was not admitted.')
+      }
     },
     remoteCompactEligible: false,
-    remoteCompactFallback: undefined,
-    previousResponseId: undefined,
     settings: {
+      ...settings,
       remoteCompactMode: 'off',
-      runtimeLogEnabled: input.settings?.runtimeLogEnabled,
-      runtimeLogMaxBytes: input.settings?.runtimeLogMaxBytes,
-      transportMode: input.settings?.transportMode,
+      transportMode: 'http',
+      requestRectificationEnabled: false,
+      sessionAffinityEnabled: false,
+      cacheInjectionEnabled: false,
       upstreamRequestTimeoutMs: timeoutMs,
       upstreamMaxRetries: 0,
     },
@@ -157,12 +195,15 @@ export async function runApplicationContextSummary(
 
   try {
     const raw = await generateProviderText(request)
-    const summary = parseApplicationContextSummaryText(raw)
+    if (timeoutController.signal.aborted || rejected || !admitted) {
+      throw new Error('The application summary did not complete an admitted attempt.')
+    }
+    const summary = redactSummaryText(parseApplicationContextSummaryText(raw)).trim()
     if (!summary) {
       return fail(input, boundedSplit, startedAt, timeoutMs, 'empty_summary', 'empty_summary', prompt.estimatedInputChars, fitted.estimatedInputTokens, fitted.truncatedMessageCount)
     }
     const durationMs = Date.now() - startedAt
-    const sourceChars = estimateTranscriptChars(boundedSplit.olderMessages) + estimateTranscriptChars(boundedSplit.recentMessages)
+    const sourceChars = estimateTranscriptChars(boundedSplit.olderMessages)
     return {
       ok: true,
       summary,
@@ -177,30 +218,41 @@ export async function runApplicationContextSummary(
       estimatedInputChars: prompt.estimatedInputChars,
       estimatedInputTokens: fitted.estimatedInputTokens,
       summaryChars: summary.length,
-      estimatedSavedChars: Math.max(0, sourceChars - summary.length - estimateTranscriptChars(boundedSplit.recentMessages)),
+      estimatedSavedChars: Math.max(0, sourceChars - summary.length),
       truncatedMessageCount: fitted.truncatedMessageCount,
     }
   } catch (error) {
+    if (reservationFailure) throw reservationFailure.error
+    if (error instanceof ProviderExecutionTargetObserverError && !rejected) throw error
     const classified = classifyApplicationContextSummaryFailure(error)
-    // Timeout aborts surface as AbortError — map to timeout when our timer fired.
-    const code = timeoutController.signal.aborted && !input.signal?.aborted
-      ? 'timeout'
-      : classified.code
+    const code = signal?.aborted ? 'aborted'
+      : timeoutController.signal.aborted ? 'timeout'
+      : rejected ?? (admitted ? classified.code : 'not_admitted')
     return fail(
       input,
       boundedSplit,
       startedAt,
       timeoutMs,
       code,
-      code === 'timeout' ? `summary_timeout_${timeoutMs}ms` : classified.message,
+      code === 'timeout' ? `summary_timeout_${timeoutMs}ms` : `summary_${code}`,
       prompt.estimatedInputChars,
       fitted.estimatedInputTokens,
       fitted.truncatedMessageCount,
     )
   } finally {
     clearTimeout(timer)
-    input.signal?.removeEventListener('abort', onParentAbort)
-    releaseSummaryLease()
+    signal?.removeEventListener('abort', onParentAbort)
+    activeSummaryCount -= 1
+  }
+}
+
+function createSummaryTextRedactor(provider: AIProvider): (text: string) => string {
+  const knownKeys = [...new Set([provider.apiKey, ...(provider.credentialGroups ?? []).map(group => group.apiKey)]
+    .map(key => key?.trim()).filter((key): key is string => !!key))].sort((left, right) => right.length - left.length)
+  return (text) => {
+    let visible = stripPrivateProtocolText(text)
+    for (const key of knownKeys) visible = visible.replaceAll(key, '[redacted]')
+    return redactSensitiveText(visible)
   }
 }
 
@@ -212,25 +264,6 @@ export function getApplicationContextSummaryActiveCount(): number {
 /** Test helper: reset concurrency gate (do not use in production paths). */
 export function resetApplicationContextSummaryConcurrencyForTests(): void {
   activeSummaryCount = 0
-  summaryWaitQueue.length = 0
-}
-
-async function acquireSummaryLease(signal?: AbortSignal): Promise<
-  { acquired: true } | { acquired: false; reason: 'aborted' | 'saturated' }
-> {
-  if (signal?.aborted) return { acquired: false, reason: 'aborted' }
-  if (activeSummaryCount < APPLICATION_CONTEXT_SUMMARY_MAX_CONCURRENT) {
-    activeSummaryCount += 1
-    return { acquired: true }
-  }
-  // Fail closed under saturation — do not queue indefinitely ahead of the main reply.
-  return { acquired: false, reason: 'saturated' }
-}
-
-function releaseSummaryLease(): void {
-  activeSummaryCount = Math.max(0, activeSummaryCount - 1)
-  const next = summaryWaitQueue.shift()
-  if (next) next()
 }
 
 function emptySuccess(

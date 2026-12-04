@@ -38,3 +38,15 @@ it('keeps actual admission failures as failures with localized content', async (
   expect(mockFailure).toHaveBeenCalledWith(expect.objectContaining({ content: 'modelStatus.policyBlocked' }))
   expect(mockStop).not.toHaveBeenCalled()
 })
+
+it.each([
+  ['model_unavailable', 'chatRunner.userError.modelUnavailable'],
+  ['missing_key', 'chatRunner.error.missingKey'],
+  ['disabled_provider', 'chatRunner.error.providerDisabled'],
+] as const)('preserves the %s code and copy in the terminal reply', async (code, content) => {
+  mockAdmission.mockResolvedValue({ kind: 'rejected', reason: code, code, providerId: 'p' })
+  const outcome = await conversationAssistantProviderAdmissionRuntime.admit({ conversationId: 'c', assistantMessageId: 'm',
+    conversation: { id: 'c', providerId: 'p', model: 'm' } as Conversation, providers: [], settings: {} as Settings, signal: mockController!.signal })
+  expect(outcome).toMatchObject({ kind: 'projected_failure', source: 'rejected' })
+  expect(mockFailure).toHaveBeenCalledWith({ conversationId: 'c', assistantMessageId: 'm', content, errorCode: code, providerId: 'p' })
+})

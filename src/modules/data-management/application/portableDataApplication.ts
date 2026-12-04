@@ -1,3 +1,4 @@
+import { throwIfAborted } from '@/core/abortSignal'
 import type {
   PortableDataApplication,
   PortableDataApplicationDependencies,
@@ -14,8 +15,10 @@ export function createPortableDataApplication(
     async exportToJsonFileDetailed(
       options: PortableDataExportOptions = {},
     ) {
+      throwIfAborted(options.signal)
       const payload = await dependencies.payload.exportJson(options)
-      const file = await dependencies.transfer.exportJsonFile(payload.json)
+      throwIfAborted(options.signal)
+      const file = await dependencies.transfer.exportJsonFile(payload.json, { signal: options.signal })
       return {
         ...file,
         ...(payload.tavernSnapshotAudits
@@ -29,7 +32,7 @@ export function createPortableDataApplication(
     ): Promise<PortableDataImportResult> {
       if (options.signal?.aborted) return cancelledImportResult()
 
-      const selection = await dependencies.transfer.selectJsonFile(options)
+      const selection = await dependencies.transfer.selectJsonFile(options).finally(options.onFileSelectionSettled)
       if (!selection.ok) return failedImportResult(selection.reason)
       if (options.signal?.aborted) return cancelledImportResult()
 
@@ -37,7 +40,7 @@ export function createPortableDataApplication(
       if (!result.ok) return result
 
       try {
-        await dependencies.projections.refresh()
+        await dependencies.projections?.refresh()
       } catch (error) {
         try {
           await dependencies.reportProjectionRefreshFailure?.(error)
@@ -48,9 +51,9 @@ export function createPortableDataApplication(
       return result
     },
 
+    // Reset participants publish their own durable results, including partial success.
     async clearAllData(): Promise<void> {
       await dependencies.payload.clearAllData()
-      await dependencies.projections.refresh()
     },
   })
 }

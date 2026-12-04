@@ -221,29 +221,38 @@ export function createLocalModelArtifactInstaller(
   ): Promise<void> {
     const backupDirectory = `${rootDirectory}${modelId}.bak-${now()}/`
     const finalInfo = await port.getInfo(finalDirectory, signal)
+    let backedUp = false
+    let installed = false
     try {
       throwIfAborted(signal)
       if (finalInfo.exists) {
         await port.move(finalDirectory, backupDirectory, signal)
+        backedUp = true
       }
       throwIfAborted(signal)
       await port.move(temporaryDirectory, finalDirectory, signal)
+      installed = true
       throwIfAborted(signal)
-      await port.delete(backupDirectory, signal)
     } catch (error) {
-      await port.delete(finalDirectory).catch(() => undefined)
-      const backupInfo = await port.getInfo(backupDirectory)
-      if (backupInfo.exists) {
-        await port.move(backupDirectory, finalDirectory).catch(() => undefined)
+      try {
+        // A failed first move leaves the old installation in place.
+        if (installed) await port.delete(finalDirectory)
+        if (backedUp) await port.move(backupDirectory, finalDirectory)
+      } catch (recoveryError) {
+        throw new AggregateError([error, recoveryError], 'Model installation and restoration both failed; the backup was retained.')
       }
       throw error
     }
+    // Installation is committed. A stale-backup cleanup failure cannot remove
+    // the verified new installation or turn it into a failed replacement.
+    if (backedUp) await port.delete(backupDirectory).catch(() => undefined)
   }
 
   async function cleanupStaleDirectories(
     modelId: string,
     rootDirectory: string,
     signal?: AbortSignal,
+    preserveRecoverableBackup = true,
   ): Promise<void> {
     if (!rootDirectory.startsWith('file://')) return
     throwIfAborted(signal)
@@ -254,14 +263,13 @@ export function createLocalModelArtifactInstaller(
       throwIfAborted(signal)
       return
     }
-    const staleNames = entries.filter((name) => isStaleLocalModelDirectoryName(modelId, name))
-    await Promise.all(staleNames.map(async (name) => {
-      try {
-        await port.delete(`${rootDirectory}${name}`, signal)
-      } catch {
-        throwIfAborted(signal)
-      }
-    }))
+    const finalExists = preserveRecoverableBackup && entries.some(name => name.startsWith(`${modelId}.bak-`))
+      ? (await port.getInfo(`${rootDirectory}${modelId}/`, signal)).exists : false
+    const staleNames = entries.filter((name) => isStaleLocalModelDirectoryName(modelId, name)
+      && (!preserveRecoverableBackup || finalExists || !name.startsWith(`${modelId}.bak-`)))
+    // Best-effort cleanup still has to drain deletes already sent to the filesystem.
+    await Promise.allSettled(staleNames.map(async (name) => port.delete(`${rootDirectory}${name}`, signal)))
+    throwIfAborted(signal)
   }
 
   async function deleteInstalledModel(
@@ -271,7 +279,7 @@ export function createLocalModelArtifactInstaller(
   ): Promise<void> {
     throwIfAborted(signal)
     await port.delete(`${rootDirectory}${modelId}/`, signal)
-    await cleanupStaleDirectories(modelId, rootDirectory, signal)
+    await cleanupStaleDirectories(modelId, rootDirectory, signal, false)
   }
 
   return { install, cleanupStaleDirectories, deleteInstalledModel }

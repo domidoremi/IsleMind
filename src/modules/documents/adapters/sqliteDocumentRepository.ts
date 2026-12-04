@@ -46,6 +46,7 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
     async list(options = {}) {
       cancelled(options.signal)
       const db = await database()
+      cancelled(options.signal)
       const rows = await db.getAll<DocumentSummary>('SELECT id, title, createdAt, updatedAt FROM saved_documents ORDER BY updatedAt DESC, id')
       cancelled(options.signal)
       return [...rows]
@@ -53,6 +54,7 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
     async get(id, options = {}) {
       cancelled(options.signal)
       const db = await database()
+      cancelled(options.signal)
       const row = await db.getFirst<DocumentRow>('SELECT id, revision, payloadJson FROM saved_documents WHERE id = ?', [id])
       cancelled(options.signal)
       return row ? decode(row) : undefined

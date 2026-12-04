@@ -42,8 +42,11 @@ function replyFixture() {
     compactDecision: { enabled: false, mode: 'auto', strategy: 'off', capabilityKind: 'none', remoteClassification: 'off' },
     remoteCompactProbe: { estimatedInputTokens: 1 } }))
   const build = jest.fn((_input: unknown) => ({}))
-  const dispatch = jest.fn(async (input: { buildStreamLifecycle: (value: { modelTraceId: string }) => unknown }) => {
-    input.buildStreamLifecycle({ modelTraceId: 'model' })
+  type PackedPrompt = { readonly messages: never[]; readonly contextPrompt: string }
+  const dispatch = jest.fn(async (input: PackedPrompt & {
+    buildStreamLifecycle: (value: { modelTraceId: string; request: PackedPrompt }) => unknown
+  }) => {
+    input.buildStreamLifecycle({ modelTraceId: 'model', request: { messages: input.messages, contextPrompt: input.contextPrompt } })
     return { kind: 'dispatched' as const,
       providerDispatchOutcome: { kind: 'dispatched' as const, streamingOutcome: { kind: 'started' as const } } }
   })

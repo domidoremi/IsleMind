@@ -1,5 +1,6 @@
 import type { ReasoningEffort } from '@/core'
 import type { AIModel, AIProvider } from '@/types/providerContracts'
+import { modelReasoningIsExplicitlyDisabled } from '@/types/modelDeployment'
 
 export interface GoogleThinkingRequest {
   provider: AIProvider
@@ -24,9 +25,10 @@ export function createGoogleThinkingPolicy(
     normalizeGoogleThinkingConfig(request) {
       if (!request.reasoningEffort) return undefined
       const config = dependencies.resolveModelConfig(request.model, request.provider)
+      if (modelReasoningIsExplicitlyDisabled(config)) return undefined
       if (
         config.reasoningMode === 'gemini-thinking-level' ||
-        dependencies.isGeminiThinkingLevelModel(request.model)
+        config.reasoningMode !== 'gemini-thinking-budget' && dependencies.isGeminiThinkingLevelModel(request.model)
       ) {
         const level = normalizeGeminiThinkingLevel(request.reasoningEffort, config)
         return level
@@ -58,19 +60,19 @@ export function withGoogleThoughtSummaries(
 export function normalizeGeminiThinkingLevel(
   effort: ReasoningEffort,
   config: AIModel,
-): 'minimal' | 'low' | 'medium' | 'high' | undefined {
+): 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | undefined {
+  const allowed = config.reasoningEfforts ?? ['minimal', 'low', 'medium', 'high']
   const requested = effort === 'none'
     ? 'minimal'
     : effort === 'xhigh' || effort === 'max'
-      ? 'high'
+      ? allowed.includes('xhigh') ? 'xhigh' : 'high'
       : effort
-  const allowed = config.reasoningEfforts ?? ['minimal', 'low', 'medium', 'high']
   if (requested === 'minimal' && !allowed.includes('minimal')) return 'low'
   if (
-    ['minimal', 'low', 'medium', 'high'].includes(requested) &&
+    ['minimal', 'low', 'medium', 'high', 'xhigh'].includes(requested) &&
     allowed.includes(requested as ReasoningEffort)
   ) {
-    return requested as 'minimal' | 'low' | 'medium' | 'high'
+    return requested as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
   }
   return allowed.includes('medium') ? 'medium' : 'high'
 }

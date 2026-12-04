@@ -1,5 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
-import { Pressable, StyleSheet, Text } from 'react-native'
+import { Platform, Pressable, StyleSheet, Text, type ModalProps } from 'react-native'
 import { useState } from 'react'
 
 import { getColors } from '@/theme/colors'
@@ -25,6 +25,13 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
+jest.mock('react-native/Libraries/Modal/Modal', () => {
+  const { Platform, View } = require('react-native')
+  const NativeModal = jest.requireActual('react-native/Libraries/Modal/Modal').default
+  return { __esModule: true, default: (props: ModalProps) => Platform.OS === 'web'
+    ? <View accessible role="dialog" aria-modal accessibilityLabel={props.accessibilityLabel}>{props.children}</View>
+    : <NativeModal {...props} /> }
+})
 
 beforeEach(() => { mockMotion = 'none'; mockTheme = 'minimal' })
 
@@ -59,6 +66,111 @@ it('dismisses only the cancelled pending confirmation and settles it false', asy
   await view.unmount()
 })
 
+it.each([
+  ['minimal', 'ios'],
+  ['monet', 'ios'],
+  ['material', 'ios'],
+  ['liquid-glass', 'ios'],
+  ['animal-island-ui', 'ios'],
+  ['animal-island-ui', 'web'],
+] as const)('%s %s ignores a queued activation from a cancelled confirmation', async (theme, os) => {
+  mockTheme = theme
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const controller = new AbortController()
+  const confirmFirst = jest.fn()
+  const confirmNext = jest.fn()
+  const settledNext = jest.fn()
+  let api!: ReturnType<typeof useIsleDialog>
+  let first!: Promise<boolean>
+  let next!: Promise<boolean>
+  function Capture() { api = useIsleDialog(); return null }
+  const view = await render(<IsleThemeProvider><IsleDialogProvider><Capture /></IsleDialogProvider></IsleThemeProvider>)
+  try {
+    await act(() => {
+      first = api.confirm({ title: 'Use the first connection?', confirmLabel: 'Use first', signal: controller.signal, onConfirm: confirmFirst })
+      next = api.confirm({ title: 'Use the next connection?', confirmLabel: 'Use next', onConfirm: confirmNext })
+      void next.then(settledNext)
+    })
+    const activateFirst = view.getByRole('button', { name: 'Use first' }).props.onClick
+    await act(() => {
+      controller.abort()
+      // The abort changed the queue but React has not yet replaced the button.
+      activateFirst({ nativeEvent: {} })
+    })
+    expect(await first).toBe(false)
+    expect(confirmFirst).not.toHaveBeenCalled()
+    expect(confirmNext).not.toHaveBeenCalled()
+    expect(settledNext).not.toHaveBeenCalled()
+    expect(view.getByText('Use the next connection?')).toBeTruthy()
+
+    await fireEvent.press(view.getByText('Use next'))
+    expect(await next).toBe(true)
+    expect(confirmNext).toHaveBeenCalledTimes(1)
+    expect(settledNext).toHaveBeenCalledTimes(1)
+  } finally {
+    await view.unmount()
+    platform.restore()
+  }
+})
+
+it('keeps changes made to the dialog queue by the synchronous confirmation receipt', async () => {
+  const retired = new AbortController()
+  let api!: ReturnType<typeof useIsleDialog>
+  let first!: Promise<boolean>
+  let next!: Promise<boolean>
+  const receipt = jest.fn(() => {
+    retired.abort()
+    api.notice({ title: 'Confirmation recorded' })
+  })
+  function Capture() { api = useIsleDialog(); return null }
+  const view = await render(<IsleDialogProvider><Capture /></IsleDialogProvider>)
+  try {
+    await act(() => {
+      first = api.confirm({ title: 'Apply change?', onConfirm: receipt })
+      next = api.confirm({ title: 'Retired follow-up?', signal: retired.signal })
+    })
+    await fireEvent.press(view.getByText('common.confirm'))
+    expect(await first).toBe(true)
+    expect(await next).toBe(false)
+    expect(receipt).toHaveBeenCalledTimes(1)
+    expect(view.queryByText('Retired follow-up?')).toBeNull()
+    expect(view.getByText('Confirmation recorded')).toBeTruthy()
+  } finally {
+    await view.unmount()
+  }
+})
+
+it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'])('%s retires only a completed operation notice and preserves the next dialog', async theme => {
+  mockTheme = theme
+  const controller = new AbortController(); let api!: ReturnType<typeof useIsleDialog>
+  function Capture() { api = useIsleDialog(); return null }
+  const view = await render(<IsleThemeProvider><IsleDialogProvider><Capture /></IsleDialogProvider></IsleThemeProvider>)
+  await act(() => {
+    api.notice({ title: 'Starting task', signal: controller.signal })
+    api.notice({ title: 'Unrelated result' })
+  })
+  expect(view.getByText('Starting task')).toBeTruthy()
+  await act(() => controller.abort())
+  expect(view.queryByText('Starting task')).toBeNull()
+  expect(view.getByText('Unrelated result')).toBeTruthy()
+  await view.unmount()
+})
+
+it('never shows an already retired notice or lets a closed notice cancel a later result', async () => {
+  const retired = new AbortController(), closed = new AbortController(); retired.abort()
+  let api!: ReturnType<typeof useIsleDialog>
+  function Capture() { api = useIsleDialog(); return null }
+  const view = await render(<IsleDialogProvider><Capture /></IsleDialogProvider>)
+  await act(() => api.notice({ title: 'Already ended', signal: retired.signal }))
+  expect(view.queryByText('Already ended')).toBeNull()
+  await act(() => api.notice({ title: 'Dismiss this notice', actionLabel: 'Keep waiting', signal: closed.signal }))
+  await fireEvent.press(view.getByText('Keep waiting'))
+  await act(() => api.notice({ title: 'Later result' }))
+  await act(() => closed.abort())
+  expect(view.getByText('Later result')).toBeTruthy()
+  await view.unmount()
+})
+
 it('keeps the Animal Island dialog title in the app theme font and cancellation usable', async () => {
   mockTheme = 'animal-island-ui'
   let outcome: Promise<boolean> | undefined
@@ -74,6 +186,62 @@ it('keeps the Animal Island dialog title in the app theme font and cancellation 
   await fireEvent.press(screen.getByText('common.cancel'))
   expect(await outcome).toBe(false)
   expect(screen.queryByText('Island confirmation')).toBeNull()
+})
+
+it('names only the web confirmation modal host and keeps its pointer mask out of focus navigation', async () => {
+  mockTheme = 'animal-island-ui'
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const onConfirm = jest.fn()
+  let outcome: Promise<boolean> | undefined
+  function ConfirmTrigger() {
+    const dialog = useIsleDialog()
+    return <Pressable accessibilityRole="button" accessibilityLabel="Open confirmation" onPress={() => {
+      outcome = dialog.confirm({ title: 'Island confirmation', onConfirm })
+    }} />
+  }
+  try {
+    const screen = await render(<IsleThemeProvider><IsleDialogProvider><ConfirmTrigger /></IsleDialogProvider></IsleThemeProvider>)
+    await fireEvent.press(screen.getByRole('button', { name: 'Open confirmation' }))
+    const dialog = screen.getByRole('dialog', { name: 'Island confirmation' })
+    const panel = screen.getByTestId('animal-island-dialog-panel')
+    const mask = screen.getByTestId('animal-island-dialog-mask-hit', { includeHiddenElements: true })
+    expect(dialog.props['aria-modal']).toBe(true)
+    expect(panel.props.role).toBeUndefined()
+    expect(panel.props['aria-modal']).toBeUndefined()
+    expect(mask.props['aria-hidden']).toBe(true)
+    expect(mask.props.tabIndex).toBeUndefined()
+    expect(mask.props.onPress).toBeUndefined()
+    await fireEvent(mask, 'click')
+    expect(await outcome).toBe(false)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await screen.unmount()
+  } finally { platform.restore() }
+})
+
+it('does not let a repeated Web backdrop callback dismiss the next confirmation', async () => {
+  mockTheme = 'animal-island-ui'
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  let api!: ReturnType<typeof useIsleDialog>
+  let first!: Promise<boolean>
+  let next!: Promise<boolean>
+  function Capture() { api = useIsleDialog(); return null }
+  try {
+    const view = await render(<IsleThemeProvider><IsleDialogProvider><Capture /></IsleDialogProvider></IsleThemeProvider>)
+    await act(() => {
+      first = api.confirm({ title: 'First confirmation' })
+      next = api.confirm({ title: 'Next confirmation' })
+    })
+    const mask = view.getByTestId('animal-island-dialog-mask-hit', { includeHiddenElements: true })
+    const dismissFirst = mask.props.onClick
+    await fireEvent(mask, 'click')
+    expect(await first).toBe(false)
+    await act(() => dismissFirst())
+    expect(view.getByRole('dialog', { name: 'Next confirmation' })).toBeTruthy()
+    await fireEvent.press(view.getByText('common.confirm'))
+    expect(await next).toBe(true)
+    await view.unmount()
+  } finally { platform.restore() }
 })
 
 it.each([false, true])('constrains the Animal Island action row for narrow-screen wrapping and settles %s', async confirmed => {

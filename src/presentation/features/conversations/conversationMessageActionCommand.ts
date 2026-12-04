@@ -98,8 +98,8 @@ const workflowSkillSaveController = createConversationWorkflowSkillSaveControlle
   },
 })
 
-export async function copyConversationMessageFinalText(message: Message): Promise<void> {
-  await messageActionController.copyFinalText(message)
+export function copyConversationMessageFinalText(message: Message): Promise<boolean> {
+  return messageActionController.copyFinalText(message)
 }
 
 export function branchConversationFromMessage(conversationId: string, messageId: string): string | null {

@@ -3,7 +3,7 @@ import * as ImagePicker from 'expo-image-picker'
 import * as DocumentPicker from 'expo-document-picker'
 import type { Attachment, AttachmentType } from '@/types/chatContracts'
 import { smartCompressImage } from './imageCompression'
-import { assertImportFileSizeByUri, deleteTemporaryImportCopy, MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
+import { assertImportFileSizeByUri, deleteTemporaryImportCopy, MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
 
 function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
@@ -56,6 +56,7 @@ export async function pickDocument(): Promise<Attachment | null> {
     const result = await DocumentPicker.getDocumentAsync({
       type: ['image/*', 'application/pdf', 'text/*', 'application/json', 'application/javascript', 'application/xml', 'text/xml'],
       copyToCacheDirectory: true,
+      base64: false,
     })
 
     if (result.canceled || !result.assets[0]) return null
@@ -63,19 +64,18 @@ export async function pickDocument(): Promise<Attachment | null> {
     const asset = result.assets[0]
     importUri = asset.uri
 
-    const size = await assertFileSize(importUri, asset.size)
-
-    const type = getAttachmentType(asset.mimeType || '')
-    const base64 = await fileToBase64(importUri)
+    const mimeType = asset.mimeType || 'application/octet-stream'
+    // On Web Expo returns a File, and the legacy filesystem cannot read its blob URL.
+    const payload = asset.file ? await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES)
+      : { size: await assertFileSize(importUri, asset.size), base64: await fileToBase64(importUri) }
 
     return {
       id: generateId(),
-      type,
+      type: getAttachmentType(mimeType),
       uri: importUri,
       name: asset.name,
-      mimeType: asset.mimeType || 'application/octet-stream',
-      size,
-      base64,
+      mimeType,
+      ...payload,
     }
   } finally {
     await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })

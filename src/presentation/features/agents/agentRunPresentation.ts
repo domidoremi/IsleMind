@@ -60,7 +60,7 @@ export function agentRunTone(run: AssistantRun): AgentTone {
 export function agentStateTone(state: string): AgentTone {
   if (state === 'done' || state === 'succeeded') return 'mint'
   if (state === 'error' || state === 'failed') return 'danger'
-  if (['waiting', 'uncertain', 'incomplete', 'skipped', 'partial', 'notExecuted'].includes(state)) return 'amber'
+  if (['waiting', 'awaiting-confirmation', 'paused', 'uncertain', 'incomplete', 'skipped', 'partial', 'notExecuted'].includes(state)) return 'amber'
   return 'default'
 }
 

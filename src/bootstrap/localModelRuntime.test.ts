@@ -144,17 +144,19 @@ it('refuses an already-aborted download before catalog lookup or artifact work',
   expect(mockFailure).not.toHaveBeenCalled()
 })
 
-it('passes the exact download signal, mirror and progress port and records the installed result once', async () => {
+it('passes the same download lifetime, mirror and progress through the operation and records the result once', async () => {
   const controller = new AbortController()
   const onProgress = jest.fn()
   const result = await downloadLocalEmbeddingModel(model.id, {
     signal: controller.signal, mirrorBaseUrl: 'https://mirror-fixture.invalid', onProgress,
   })
   expect(mockInstall).toHaveBeenCalledWith(model, {
-    signal: controller.signal, mirrorBaseUrl: 'https://mirror-fixture.invalid', onProgress,
+    signal: expect.any(AbortSignal), mirrorBaseUrl: 'https://mirror-fixture.invalid', onProgress,
   })
+  const signal = mockInstall.mock.calls[0][1].signal
+  expect(mockLoad).toHaveBeenCalledWith({ signal })
   expect(result).toEqual(expect.objectContaining({ modelId: model.id, source: 'downloaded', ...installed }))
-  expect(mockRecord).toHaveBeenCalledWith(result, { signal: controller.signal })
+  expect(mockRecord).toHaveBeenCalledWith(result, { signal })
   expect(mockFailure).not.toHaveBeenCalled()
 })
 
@@ -189,7 +191,7 @@ it('retains a non-cancelled install failure and writes its marker through the sa
   const error = new Error('Owned checksum failure')
   mockInstall.mockRejectedValueOnce(error)
   await expect(downloadLocalEmbeddingModel(model.id, { signal: controller.signal })).rejects.toBe(error)
-  expect(mockFailure).toHaveBeenCalledWith(model.id, error.message, { signal: controller.signal })
+  expect(mockFailure).toHaveBeenCalledWith(model.id, error.message, { signal: mockInstall.mock.calls[0][1].signal })
   expect(mockRecord).not.toHaveBeenCalled()
 })
 
@@ -282,7 +284,7 @@ it.each(['download', 'delete'] as const)('refuses a %s before file or resource w
     ? downloadLocalEmbeddingModel(model.id, { signal: controller.signal })
     : deleteDownloadedLocalEmbeddingModel(model.id, controller.signal)
   await expect(operation).rejects.toBe(error)
-  expect(mockLoad).toHaveBeenCalledWith({ signal: controller.signal })
+  expect(mockLoad).toHaveBeenCalledWith({ signal: kind === 'delete' ? controller.signal : expect.any(AbortSignal) })
   expect(mockInstall).not.toHaveBeenCalled()
   expect(mockRelease).not.toHaveBeenCalled()
   expect(mockDeleteArtifacts).not.toHaveBeenCalled()
@@ -330,7 +332,7 @@ it('binds reviewed model files and download ports before an awaited storage admi
   await operation
   expect(mockInstall).toHaveBeenCalledWith(expect.objectContaining({
     files: [{ ...model.files[0], sha256: '0'.repeat(64) }],
-  }), { signal: controller.signal, mirrorBaseUrl: 'https://reviewed-mirror.invalid', onProgress })
+  }), { signal: expect.any(AbortSignal), mirrorBaseUrl: 'https://reviewed-mirror.invalid', onProgress })
 })
 
 it('preserves the primary install failure when its secondary failure marker also cannot be saved', async () => {

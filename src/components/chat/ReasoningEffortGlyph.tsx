@@ -35,18 +35,18 @@ export function ReasoningEffortGlyph({ level, effect, size, id, progress, varian
         const stroke = index % 2 ? effect.end : effect.start
         if (themeId === 'minimal') return <Circle key={index} cx="16" cy="16" r={8 + index * 3}
           fill="none" stroke={stroke} strokeWidth="0.8" strokeOpacity={0.65 - index * 0.12}
-          strokeDasharray={level === 'default' ? '2 3' : '12 10'} rotation={-45 + index * 55} origin="16,16" />
+          strokeDasharray={level === 'default' ? '2 3' : '12 10'} transform={`rotate(${-45 + index * 55} 16 16)`} />
         if (themeId === 'monet') return <Path key={index} d="M5 18C2 8 24 3 27 12M6 23C10 28 22 25 27 17"
           fill="none" stroke={stroke} strokeWidth={1.7 - index * 0.25} strokeLinecap="round"
-          strokeOpacity={0.5 - index * 0.08} rotation={index * 50} origin="16,16" />
+          strokeOpacity={0.5 - index * 0.08} transform={`rotate(${index * 50} 16 16)`} />
         if (themeId === 'material') return <Circle key={index} cx="16" cy="16" r={9 + index * 2.4}
           fill="none" stroke={stroke} strokeWidth="1.4" strokeOpacity={0.6 - index * 0.12}
-          strokeDasharray={level === 'default' ? '2 4' : '8 4'} rotation={-30 + index * 35} origin="16,16" />
+          strokeDasharray={level === 'default' ? '2 4' : '8 4'} transform={`rotate(${-30 + index * 35} 16 16)`} />
         if (themeId === 'animal-island-ui') return <Circle key={index} cx="16" cy="16" r={9.5 + index * 2.1}
           fill="none" stroke={stroke} strokeWidth="0.8" strokeOpacity={0.5 - index * 0.12}
-          strokeDasharray={level === 'default' ? '2 3' : '20 8'} rotation={index * 40} origin="16,16" />
+          strokeDasharray={level === 'default' ? '2 3' : '20 8'} transform={`rotate(${index * 40} 16 16)`} />
         return <Ellipse key={index} cx="16" cy="16" rx={10 + index * 1.5} ry={7 + index * 1.5}
-          rotation={-30 + index * 60} origin="16,16" fill="none" stroke={stroke} strokeWidth="0.8"
+          transform={`rotate(${-30 + index * 60} 16 16)`} fill="none" stroke={stroke} strokeWidth="0.8"
           strokeOpacity={0.7 - index * 0.1} strokeDasharray={level === 'default' ? '2 3' : `${18 - index * 3} 6`} />
       })}
       {effect.core === 'hollow' ? <>
@@ -88,10 +88,10 @@ export function ReasoningEffortGlyph({ level, effect, size, id, progress, varian
         const color = index % 2 ? effect.end : effect.start
         if (themeId === 'minimal') return <Path key={index} d={`M${x - 1} ${y}h2`} stroke={color} strokeWidth="1" strokeLinecap="round" />
         if (themeId === 'material') return <Rect key={index} x={x - 1} y={y - 1.5} width="2" height="3" rx="0.6" fill={color}
-          rotation={angle * 180 / Math.PI + 90} origin={`${x},${y}`} />
+          transform={`rotate(${angle * 180 / Math.PI + 90} ${x} ${y})`} />
         return <Ellipse key={index} cx={x} cy={y} rx={themeId === 'animal-island-ui' ? 1.2 : 1}
           ry={themeId === 'monet' ? 0.65 : themeId === 'animal-island-ui' ? 1.7 : index === 0 ? 1.2 : 0.8}
-          rotation={angle * 180 / Math.PI} origin={`${x},${y}`} fill={color} fillOpacity={0.9 - index * 0.08} />
+          transform={`rotate(${angle * 180 / Math.PI} ${x} ${y})`} fill={color} fillOpacity={0.9 - index * 0.08} />
       })}
     </Svg>
   </Animated.View>

@@ -3,7 +3,10 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { Conversation } from '@/types/chatContracts'
 import type { TFunction } from 'i18next'
 
-jest.mock('@/types/providerBaseUrls', () => ({ getProviderConfigIssue: () => null }))
+jest.mock('@/types/providerBaseUrls', () => ({
+  ...jest.requireActual('@/types/providerBaseUrls'),
+  getProviderConfigIssue: () => null,
+}))
 jest.mock('@/bootstrap/providerModelAccess', () => ({ resolveProviderModelAliasAccess: () => ({ allowed: true }) }))
 jest.mock('@/components/chat/chatModelSelection', () => ({ providerHasSpecificPolicyModel: () => true }))
 

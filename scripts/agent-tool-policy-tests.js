@@ -749,7 +749,7 @@ function runWorkflowMessageActionPolicyChecks() {
       metadata: {
         source: 'work-artifact',
         contract: 'islemind.agent.work-artifact-workflow.v1',
-        followUpPrompt: 'Continue with the artifact.',
+        followUpPrompt: 'Unverified legacy next step.',
         stepTitle: 'Review artifact',
         stepNumber: 3,
         planStepCount: 3,
@@ -758,7 +758,8 @@ function runWorkflowMessageActionPolicyChecks() {
   })
   assert.equal(artifact?.reason, 'work-artifact-follow-up', 'completed work artifacts expose their follow-up action')
   assert.equal(artifact?.workflowId, 'workflow-artifact', 'work-artifact follow-up inherits the latest workflow attribution')
-  assert.ok(artifact?.suggestedUserPrompt.includes('Step: 3/3'), 'work-artifact follow-up retains tool-step attribution')
+  assert.equal(artifact?.workflowName, 'Artifact workflow', 'work-artifact follow-up retains the workflow label')
+  assert.equal(Object.hasOwn(artifact, 'suggestedUserPrompt'), false, 'a completed artifact receipt cannot supply an unverified draft')
 
   assert.equal(policy.getWorkflowContinuationActionFromMessage({
     reasoning: [trace({ title: 'Unrelated activity', status: 'error', metadata: { failureNextStep: 'Do not expose.' } })],

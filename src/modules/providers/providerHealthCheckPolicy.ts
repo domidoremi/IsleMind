@@ -1,4 +1,4 @@
-import type { ProviderHealthFailureKind, ProviderHealthRecord } from './providerHealth'
+import { providerHealthCooldownUntilMs, type ProviderHealthFailureKind, type ProviderHealthRecord } from './providerHealth'
 
 export const PROVIDER_HEALTH_CHECK_POLICY_SCHEMA = 'islemind.provider-health-check-policy.v1' as const
 
@@ -32,7 +32,7 @@ export type ProviderProjectedHealthStatus = 'healthy' | 'degraded' | 'unavailabl
 export interface ProviderHealthProjectionInput {
   record?: Pick<
     ProviderHealthRecord,
-    'status' | 'consecutiveFailures' | 'lastFailureAtMs' | 'lastSuccessAtMs' | 'circuitOpenUntilMs' | 'cooldownUntilMs'
+    'status' | 'consecutiveFailures' | 'lastFailureAtMs' | 'lastSuccessAtMs' | 'circuitOpenUntilMs' | 'cooldownUntilMs' | 'credentialRetryAfterUntilMs'
   >
   nowMs?: number
   recoveryThreshold?: number
@@ -109,8 +109,7 @@ export function projectProviderHealthStatus(
     if (record.lastSuccessAtMs !== undefined && record.lastSuccessAtMs > (record.lastFailureAtMs ?? -Infinity)) return 'recovering'
     return 'unavailable'
   }
-  const cooldown = typeof record.cooldownUntilMs === 'number' && record.cooldownUntilMs > nowMs
-  if (cooldown && record.status !== 'healthy') return 'degraded'
+  if ((providerHealthCooldownUntilMs(record) ?? 0) > nowMs) return 'degraded'
   if (record.status === 'healthy' && record.consecutiveFailures < 1) return 'healthy'
   if (record.lastSuccessAtMs !== undefined && record.lastSuccessAtMs > (record.lastFailureAtMs ?? -Infinity)) {
     return record.consecutiveFailures < recoveryThreshold ? 'recovering' : 'healthy'

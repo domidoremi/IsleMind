@@ -39,14 +39,16 @@ export function AgentTaskEffects({ runtime, runId }: { runtime: AgentTaskPort; r
     void load()
     return () => { current = false; unsubscribe() }
   }, [runtime, runId, before, refresh]))
-  const body = { color: colors.textSecondary, fontSize: 14, lineHeight: 21 }
+  const typography = colors.design!.semantic.typography
+  const body = [typography.body, { color: colors.textSecondary }]
   if (!failed && !page.entries.length && !page.before && !before) return null
-  const visibleEntries = expanded ? page.entries : page.entries.filter(entry => !entry.receipt || agentEffectNeedsReview(entry))
+  const visibleEntries = expanded ? page.entries : page.entries.filter(entry => !entry.receipt || agentEffectNeedsReview(entry)
+    || entry.state === 'failed' || entry.state === 'cancelled')
   return <View style={{ gap: 10 }}>
     <IslePressable testID="agent-effects-toggle" accessibilityRole="button" accessibilityLabel={t('agentTasks.localEffects')}
       accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
       style={{ minHeight: ISLE_MIN_TOUCH_TARGET, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      <Text style={[body, { flex: 1, color: colors.text, fontWeight: '700' }]}>{t('agentTasks.localEffects')}</Text>
+      <Text style={[typography.label, { flex: 1, color: colors.text }]}>{t('agentTasks.localEffects')}</Text>
       <AppIcon name={expanded ? 'collapse' : 'back-next'} color={colors.textSecondary} size={16} />
     </IslePressable>
     {expanded || visibleEntries.length ? <Text style={body}>{t('agentTasks.localEffectsHint')}</Text> : null}
@@ -57,18 +59,18 @@ export function AgentTaskEffects({ runtime, runId }: { runtime: AgentTaskPort; r
     </> : null}
     {visibleEntries.map(entry => <IslePanel key={`${entry.taskId}:${entry.intent.id}`} contentStyle={{ padding: 14, gap: 8 }}>
       <View testID={`agent-effect-${entry.intent.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-        <Text style={{ flexShrink: 1, color: colors.text, fontWeight: '700' }}>{t(`agentTasks.fileAction.${entry.intent.action}`)}</Text>
+        <Text style={[typography.label, { flexShrink: 1, color: colors.text }]}>{t(`agentTasks.fileAction.${entry.intent.action}`)}</Text>
         <IsleChip tone={agentStateTone(entry.state)}>{t(`agentTasks.effectState.${entry.state}`)}</IsleChip>
         {entry.receipt ? <IsleChip tone={entry.receipt.effect === 'none' ? 'default' : entry.receipt.effect === 'applied' ? 'mint' : 'amber'}>
           {t(`agentTasks.fileEffect.${entry.receipt.effect}`)}</IsleChip> : null}
       </View>
       {entry.receipt ? null : <Text accessibilityRole="alert" style={body}>{t('agentTasks.effectMissing')}</Text>}
       {entry.receipt && agentEffectNeedsReview(entry) ? <Text accessibilityRole="alert" style={body}>{t('agentTasks.effectReview')}</Text> : null}
-      {agentEffectRows(entry).map(row => <View key={row.label} style={{ gap: 2 }}>
-        <Text style={[body, { fontSize: 12, lineHeight: 17 }]}>{t(`agentTasks.effectField.${row.label}`)}</Text>
+      {agentEffectRows(entry).filter(row => expanded || ['targetName', 'sourceUri', 'targetUri', 'reason'].includes(row.label)).map(row => <View key={row.label} style={{ gap: 2 }}>
+        <Text style={[typography.caption, { color: colors.textSecondary }]}>{t(`agentTasks.effectField.${row.label}`)}</Text>
         <Text selectable style={[body, { color: colors.text }]}>{row.value}</Text>
       </View>)}
-      <Text selectable style={[body, { fontSize: 12, lineHeight: 17 }]}>{sanitizeTraceDisplayText(`${entry.taskId} · ${entry.intent.id}`, 390)}</Text>
+      {expanded ? <Text selectable style={[typography.code, { color: colors.textTertiary }]}>{sanitizeTraceDisplayText(`${entry.taskId} · ${entry.intent.id}`, 390)}</Text> : null}
     </IslePanel>)}
     {expanded ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
       {page.before ? <IsleButton label={t('agentTasks.olderActivities')} disabled={loading} onPress={() => setBefore(page.before)} /> : null}

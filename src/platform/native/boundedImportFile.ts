@@ -1,4 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy'
+import { throwIfAborted } from '@/core/abortSignal'
 
 import { readContentUriUtf8 } from './contentUriReader'
 
@@ -47,6 +48,23 @@ export async function readUtf8ImportFile(
     if (!isContentUri(uri)) throw error
     return readUtf8ContentUri(uri, options.limitBytes, size)
   }
+}
+
+export async function readBlobImportBase64(
+  file: Pick<Blob, 'size' | 'arrayBuffer'>,
+  limitBytes: number,
+  signal?: AbortSignal,
+): Promise<{ size: number; base64: string }> {
+  throwIfAborted(signal)
+  assertImportFileSize(file.size, limitBytes)
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  throwIfAborted(signal)
+  assertImportFileSize(bytes.byteLength, limitBytes)
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+  }
+  return { size: bytes.byteLength, base64: btoa(binary) }
 }
 
 export function isFileTooLargeError(error: unknown): boolean {

@@ -1,24 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, IsleSelect, useIsleDialog } from '@/components/ui/isle'
-import { SettingsNavigationRow } from '@/components/settings/SettingsNavigationRow'
+import { ModelEnvironmentNavigation } from './ModelEnvironmentNavigation'
+import { ScenePlanCard } from './ScenePlanCard'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { SettingsTaskWorkspace } from '@/components/settings/SettingsTaskWorkspace'
 import { useSettingsDraft, useSettingsLeave, useSettingsLifetime } from '@/components/settings/SettingsEditBoundary'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { focusedWebPressTarget, useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useChatStore } from '@/store/chatStore'
 import type { ScenePlan } from '@/core'
 import { SCENE_PLAN_CONFLICT, SCENE_PLAN_LIMIT } from '@/modules/settings'
-import { CONVERSATION_SCENE_PLAN_BUSY, CONVERSATION_SCENE_PLAN_CONFLICT, CONVERSATION_SCENE_PLAN_MISSING } from '@/modules/conversations'
+import { CONVERSATION_SCENE_PLAN_BUSY, CONVERSATION_SCENE_PLAN_CONFLICT, CONVERSATION_SCENE_PLAN_MISSING,
+  type ConversationSummary, type ConversationSummaryReader } from '@/modules/conversations'
 import { ScenePlanEditor } from './ScenePlanEditor'
 import { ScenePlanPreview } from './ScenePlanPreview'
 import { scenePlanFromForm, scenePlanToForm, type ScenePlanForm } from './scenePlanForm'
 import type { ScenePlanCatalog, ScenePlanPreview as Preview, ScenePlanTarget, ScenePlanWorkspacePort } from './scenePlanWorkspacePort'
 
-export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, planId, onOpenConversation }: {
+export function ScenePlansScreen({ port, conversations, conversationId, captureOnOpen = false, planId, onOpenConversation }: {
   port: ScenePlanWorkspacePort
+  conversations: ConversationSummaryReader
   conversationId?: string
   captureOnOpen?: boolean
   planId?: string
@@ -27,11 +32,12 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
+  const { width, fontScale } = useWorkspaceViewport()
+  const columns = width / fontScale >= 700 ? 2 : 1
   const settings = useSettingsStore(state => state.settings)
   const providers = useSettingsStore(state => state.providers)
   const savePlan = useSettingsStore(state => state.saveScenePlan)
   const removePlan = useSettingsStore(state => state.removeScenePlan)
-  const conversations = useChatStore(state => state.conversations)
   const currentId = useChatStore(state => state.currentId)
   const plans = settings.scenePlans ?? []
   const threshold = settings.remoteCompactThreshold ?? 0.8
@@ -41,9 +47,14 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
   const [selected, setSelected] = useState<ScenePlan>()
   const [target, setTarget] = useState<ScenePlanTarget>(() => conversationId || currentId
     ? { kind: 'conversation', conversationId: conversationId ?? currentId! } : { kind: 'new' })
+  const targetId = target.kind === 'conversation' ? target.conversationId : undefined
+  const currentTitle = useChatStore(state => state.conversations.find(item => item.id === currentId)?.title)
+  const targetTitle = useChatStore(state => state.conversations.find(item => item.id === targetId)?.title)
   const [preview, setPreview] = useState<Preview>()
+  const previewFocus = useWebRevealFocus<Text>()
   const [previewInvalid, setPreviewInvalid] = useState(false)
   const [applied, setApplied] = useState<{ conversationId: string; persisted: boolean }>()
+  const targets = useSceneConversationTargets(conversations, task === 'apply' && !!selected && !applied)
   const [catalog, setCatalog] = useState<ScenePlanCatalog>()
   const [catalogFailed, setCatalogFailed] = useState(false)
   const [catalogRefresh, setCatalogRefresh] = useState(0)
@@ -123,10 +134,28 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
     setSelected(plan); setTask('apply'); setPreview(undefined); setApplied(undefined)
     setPreviewInvalid(false); setFeedback(undefined)
   }
-  async function makePreview(signal: AbortSignal) {
+  async function makePreview(signal: AbortSignal, event?: GestureResponderEvent) {
     if (!selected) return
-    const result = await port.preview(selected.id, target)
-    if (!signal.aborted) { setPreview(result); setPreviewInvalid(false); setApplied(undefined) }
+    const press = (event?.nativeEvent ?? event) as unknown as PointerEvent | undefined
+    const keyboard = press?.type === 'keyup' || (press?.type === 'click' && press.detail === 0 && !press.pointerType)
+    const trigger = keyboard ? focusedWebPressTarget(event) : undefined
+    const focusReview = trigger && event ? previewFocus.prepareFocusAfterReveal(event) : undefined
+    const doc = trigger?.ownerDocument
+    const route = doc?.defaultView?.location.href
+    let focusMoved = false
+    const rememberFocusMove = (next: FocusEvent) => { if (next.target !== trigger) focusMoved = true }
+    const stopWatching = () => doc?.removeEventListener('focusin', rememberFocusMove)
+    doc?.addEventListener('focusin', rememberFocusMove)
+    if (doc) signal.addEventListener('abort', stopWatching, { once: true })
+    try {
+      const result = await port.preview(selected.id, target)
+      if (signal.aborted) return
+      setPreview(result); setPreviewInvalid(false); setApplied(undefined)
+      if (!focusMoved && doc?.defaultView?.location.href === route) focusReview?.('scene-preview-heading')
+    } finally {
+      stopWatching()
+      if (doc) signal.removeEventListener('abort', stopWatching)
+    }
   }
   const notice = feedback ? <Text testID="scene-feedback" accessibilityRole={feedback.error ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[typography.body, { color: feedback.error ? colors.ui.tone.warning.foreground : colors.textSecondary }]}>{t(feedback.key)}</Text> : null
@@ -136,18 +165,17 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
       onPress={() => void operation(capture, 'scenes.captureFailed')} /> : null}
     <Text style={[typography.label, { color: colors.text }]}>{t('scenes.savedPlans', { count: plans.length })}</Text>
     {!plans.length ? <Text style={[typography.body, { color: colors.textSecondary }]}>{t('scenes.empty')}</Text> : null}
-    {plans.map((plan, index) => <View key={plan.id} style={styles.saved}>
-      <SettingsNavigationRow id={`scene-saved-${plan.id}`} title={plan.name} icon="layers" last={index === plans.length - 1}
-        accessibilityLabel={t('scenes.previewActionLabel', { number: index + 1, name: plan.name })}
-        status={t('scenes.revision', { revision: plan.revision })} detail={plan.description || t('scenes.openHint')}
-        onPress={() => openPlan(plan)} />
-      <IsleButton testID={`scene-edit-${plan.id}`} compact style={{ minWidth: 44 }} label={t('common.edit')}
-        accessibilityLabel={t('scenes.editActionLabel', { number: index + 1, name: plan.name })} disabled={busy} onPress={() => edit(plan)} />
-    </View>)}
-    <Text style={[typography.body, { color: colors.textSecondary }]}>{t('scenes.templateHint')}</Text>
+    <View style={styles.cards}>
+      {plans.map((plan, index) => <View key={plan.id} style={{ width: columns === 2 ? '48.5%' : '100%', minWidth: 0 }}>
+        <ScenePlanCard plan={plan} position={index + 1} providers={providers} busy={busy} onPreview={() => openPlan(plan)} onEdit={() => edit(plan)} />
+      </View>)}
+    </View>
+    <View style={{ gap: 8 }}>
+      <Text style={[typography.label, { color: colors.text }]}>{t('modelEnvironment.scenesScopeTitle')}</Text>
+      <Text style={[typography.body, { color: colors.textSecondary }]}>{t('scenes.templateHint')}</Text>
+    </View>
   </View>
   const editor = form ? <View style={styles.root}>
-    {notice}
     {formConflict ? <View style={styles.root}>
       <Text testID="scene-template-conflict" accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('scenes.templateConflict')}</Text>
       <IsleButton label={t('scenes.reloadTemplate')} disabled={busy || !plans.some(plan => plan.id === form.plan.id)}
@@ -162,6 +190,7 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
       routingPlans={settings.modelRoutingPlans ?? []} disabled={busy} reloadCatalog={() => setCatalogRefresh(value => value + 1)}
       onChange={value => { if (!inFlight.current) { setForm(value); setFeedback(undefined) } }} />
     {!valid && form.plan.name.trim() ? <Text testID="scene-invalid" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('scenes.invalid')}</Text> : null}
+    {notice}
     <View style={styles.actions}>
       <IsleButton testID="scene-save" label={t('common.save')} tone="primary" busy={busy} disabled={!valid || busy || formConflict || !base}
         onPress={() => { if (valid && base) void operation(async signal => {
@@ -178,10 +207,16 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
         }, 'scenes.deleteFailed')} /> : null}
     </View>
   </View> : null
-  const targetValue = target.kind === 'new' ? 'new' : `conversation:${target.conversationId}`
-  const targetOptions = [{ value: 'new', label: t('scenes.newConversation') },
-    ...conversations.map(conversation => ({ value: `conversation:${conversation.id}`, label: conversation.title || t('chat.newConversation') }))]
-  if (target.kind === 'conversation' && !targetOptions.some(option => option.value === targetValue)) targetOptions.push({ value: targetValue, label: target.conversationId })
+  const targetValue = targetId ? `conversation:${targetId}` : 'new'
+  const targetOptions = [{ value: 'new', label: t('scenes.newConversation') }]
+  const listedTargets = new Set(targets.rows.map(item => item.id))
+  if (currentId && !listedTargets.has(currentId)) {
+    targetOptions.push({ value: `conversation:${currentId}`, label: currentTitle?.trim() || t('scenes.conversation') })
+  }
+  if (targetId && targetId !== currentId && !listedTargets.has(targetId)) {
+    targetOptions.push({ value: targetValue, label: targetTitle?.trim() || t('scenes.conversation') })
+  }
+  targetOptions.push(...targets.rows.map(item => ({ value: `conversation:${item.id}`, label: item.title.trim() || t('conversation.untitled') })))
   const application = selected ? <View style={styles.root}>
     {notice}
     {applied ? <View testID="scene-applied" style={styles.root}>
@@ -196,9 +231,16 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
           setTarget(value === 'new' ? { kind: 'new' } : { kind: 'conversation', conversationId: value.slice('conversation:'.length) })
           setPreview(undefined); setPreviewInvalid(false); setFeedback(undefined)
         }} />
+      {targets.loading ? <Text accessibilityLiveRegion="polite" style={[typography.caption, { color: colors.textSecondary }]}>{t('common.loading')}</Text> : null}
+      {targets.failed ? <View style={styles.actions}>
+        <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('scenes.targetReadFailed')}</Text>
+        <IsleButton compact label={t('common.retry')} disabled={busy} onPress={targets.load} />
+      </View> : !targets.loading && targets.hasMore ? <IsleButton compact testID="scene-target-older"
+        label={t('scenes.moreTargets')} disabled={busy} onPress={targets.load} /> : null}
       {!preview ? <IsleButton testID="scene-preview" label={t('scenes.preview')} tone="primary" busy={busy} disabled={busy}
-        onPress={() => void operation(makePreview, 'scenes.previewFailed')} /> : <ScenePlanPreview
+        onPress={event => void operation(signal => makePreview(signal, event), 'scenes.previewFailed')} /> : <ScenePlanPreview
           preview={preview} providers={providers} threshold={threshold} declarationMode={settings.toolDeclarationMode ?? 'full'} stale={stale} busy={busy}
+          headingRef={previewFocus.targetRef}
           onRefresh={() => void operation(makePreview, 'scenes.previewFailed')}
           onApply={() => { if (!stale) void operation(async signal => {
             const result = await port.apply(preview, signal)
@@ -211,6 +253,7 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
     }} />
   </View> : null
   return <View testID="scene-plans-screen" style={styles.root}>
+    <ModelEnvironmentNavigation current="scenes" />
     <SettingsTaskWorkspace value={task ?? null}
       onTaskChange={id => {
         if (inFlight.current) return
@@ -229,8 +272,53 @@ export function ScenePlansScreen({ port, conversationId, captureOnOpen = false, 
   </View>
 }
 
+const SCENE_TARGET_PAGE_SIZE = 24
+const FIRST_TARGET_REQUEST: { cursor?: string } = {}
+const NO_TARGET_ROWS: readonly ConversationSummary[] = []
+
+function useSceneConversationTargets(repository: ConversationSummaryReader, enabled: boolean) {
+  const [request, setRequest] = useState(FIRST_TARGET_REQUEST)
+  const [page, setPage] = useState<{ request: typeof FIRST_TARGET_REQUEST; rows: readonly ConversationSummary[]; nextCursor?: string; failed?: boolean }>()
+  useEffect(() => {
+    if (!enabled) {
+      setRequest(FIRST_TARGET_REQUEST)
+      setPage(undefined)
+      return
+    }
+    const controller = new AbortController()
+    const { signal } = controller
+    void (async () => {
+      try {
+        const { summaries, hasMore, nextCursor } = await repository.loadSummaryPage({ cursor: request.cursor, limit: SCENE_TARGET_PAGE_SIZE, signal })
+        if (signal.aborted) return
+        if (hasMore && (!nextCursor || nextCursor === request.cursor)) throw new Error('scene_target_cursor_did_not_advance')
+        setPage(previous => {
+          const rows = new Map((request.cursor ? previous?.rows : [])?.map(item => [item.id, item]))
+          for (const summary of summaries) rows.set(summary.id, summary)
+          return { request, rows: [...rows.values()], nextCursor: hasMore ? nextCursor : undefined }
+        })
+      } catch {
+        if (!signal.aborted) setPage(previous => ({ request, rows: previous?.rows ?? NO_TARGET_ROWS, failed: true }))
+      }
+    })()
+    return () => controller.abort()
+  }, [enabled, repository, request])
+  const loading = enabled && page?.request !== request
+  return {
+    rows: page?.rows ?? NO_TARGET_ROWS,
+    loading,
+    failed: !loading && page?.failed,
+    hasMore: !!page?.nextCursor,
+    load() {
+      if (enabled && !loading && page && (page.failed || page.nextCursor)) {
+        setRequest({ cursor: page.failed ? request.cursor : page.nextCursor })
+      }
+    },
+  }
+}
+
 const styles = StyleSheet.create({
   root: { minWidth: 0, gap: 18 },
-  saved: { minWidth: 0, gap: 4, alignItems: 'stretch' },
+  cards: { minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 16 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 })

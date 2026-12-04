@@ -59,7 +59,7 @@ try {
   assert.equal(patch, 'patches/react-native@0.86.3.patch')
   assert.match(fs.readFileSync(path.join(root, patch), 'utf8'), /\+\s*edgeInsets\[edge.ordinal\] = width\?\.takeUnless \{ it\.isNaN\(\) \}/)
   require('../plugins/android-font-scale/withAndroidFontScale').assertPatchedReactNative(root)
-  assert.ok(require('./release-freshness-contract').releaseBuildInputPaths.includes(patch))
+  assert.ok(require('./release-freshness-contract').collectReleaseInputFiles(root).includes(path.join(root, patch)))
   console.log('Native border patch registration, installed source, source-build guard and release receipt passed')
 } finally {
   assert.equal(path.dirname(fs.realpathSync(temporary)), fs.realpathSync(os.tmpdir()))

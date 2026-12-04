@@ -12,6 +12,8 @@ import type {
 import {
   cloneAssistantContextPlanReceipt,
   isAssistantContextPlanReceipt,
+  isFirstProviderDispatchCheckpoint,
+  matchesFirstProviderDispatchSnapshot,
 } from '@/modules/assistant-runtime'
 import {
   buildAssistantCapabilityRevision,
@@ -65,8 +67,20 @@ export function createInMemoryRunStore(): InMemoryRunStore {
       const storedRequestSnapshot = requestSnapshot
         ? cloneRequestSnapshot(requestSnapshot)
         : undefined
+      const firstDispatch = isFirstProviderDispatchCheckpoint(entry)
+      if (firstDispatch) {
+        const previous = runs.get(entry.runId)
+        const entries = entriesByRun.get(entry.runId)
+        if (!matchesFirstProviderDispatchSnapshot(entry, storedRun, storedRequestSnapshot)
+          || previous?.status !== 'running' || previous.journalSequence !== entry.sequence - 1
+          || previous.cancellationRequestedAt !== undefined || previous.checkpoint || previous.lifecycleCheckpoint
+          || entries?.[0]?.type !== 'run.created' || entries[0].data?.deferFirstRequestCapture !== true
+          || entries[1]?.type !== 'run.started') {
+          throw new Error(`The run is not waiting for its first provider request checkpoint: ${entry.runId}.`)
+        }
+      }
       if (storedRequestSnapshot && (
-        entry.type !== 'run.created' || entry.sequence !== 1 ||
+        (!(entry.type === 'run.created' && entry.sequence === 1) && !firstDispatch) ||
         storedRequestSnapshot.runId !== entry.runId ||
         storedRequestSnapshot.capturedAt !== entry.occurredAt ||
         storedRequestSnapshot.request.conversationId !== run.conversationId ||

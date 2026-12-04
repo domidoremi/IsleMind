@@ -15,6 +15,7 @@ const evidence = needsDefaultEvidence ? fs.readFileSync(path.join(root, 'test-ev
 const baseline = args.includes('--baseline')
 const feedbackOnly = args.includes('--feedback-only')
 const navigationOnly = args.includes('--navigation-only')
+const settingsFieldOnly = args.includes('--settings-field-only')
 const webRoot = path.resolve(root, option('--web-root', path.join(evidence, baseline ? 'web-before' : 'web-after')))
 const output = path.resolve(root, option('--output', path.join(evidence, baseline ? 'visual-before' : 'visual-after')))
 const inside = value => value.startsWith(root + path.sep)
@@ -46,9 +47,55 @@ const server = http.createServer((request, response) => {
 })
 
 const pages = navigationOnly ? [['home', '/'], ['settings', '/settings']] : [['home', '/'], ['settings', '/settings'], ['providers', '/settings/providers'], ['documents', '/documents'], ['usage', '/settings/usage']]
-const families = baseline || feedbackOnly ? ['minimal'] : ['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui']
+const families = baseline || feedbackOnly || settingsFieldOnly ? ['minimal'] : ['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui']
 const results = { baseline, navigationOnly, nativeAcceptance: false, isolatedBrowserData: true, osClipboardWritten: false, pages: [], feedback: [], errors: [], blockedExternalHosts: [] }
 let stage = 'startup'
+
+async function checkSettingsField(page, baseUrl) {
+  stage = 'settings field acknowledgement'
+  await page.goto(baseUrl + '/settings/preferences', { waitUntil: 'domcontentloaded' })
+  const fieldName = zh.preferences.assistantDisplayName
+  const group = page.getByRole('group', { name: fieldName, exact: true })
+  const field = group.getByRole('textbox', { name: fieldName, exact: true })
+  const save = group.getByRole('button', { name: zh.settingsWorkspace.save, exact: true })
+  const reload = group.getByRole('button', { name: zh.settingsWorkspace.reload, exact: true })
+  const isFocused = node => node === node.ownerDocument.activeElement
+  const containsFocus = node => node.contains(node.ownerDocument.activeElement)
+  const savedName = 'Local UI name'
+  await field.fill(savedName)
+  await field.evaluate(node => { globalThis.__uiField = node })
+  const status = page.getByTestId('settings-field-assistantDisplayName-status')
+  const fieldBefore = await status.boundingBox()
+  const inputBefore = await field.boundingBox()
+  await page.keyboard.press('Tab')
+  assert.equal(await save.evaluate(isFocused), true, 'Tab from the assistant name must reach Save')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(label => document.querySelector('[data-testid="settings-field-assistantDisplayName-status"]')?.getAttribute('aria-label') === label, zh.settingsWorkspace.saved)
+  assert.equal(await group.evaluate(containsFocus), true, 'Keyboard Save must keep focus in the assistant name field group')
+  const fieldAfter = await status.boundingBox()
+  const inputAfter = await field.boundingBox()
+  assert.equal(fieldBefore.width, fieldAfter.width)
+  assert.equal(fieldBefore.height, fieldAfter.height)
+  assert.ok(Math.abs(fieldBefore.y - fieldAfter.y) < 0.5, 'Saving must not insert undo above the field')
+  assert.ok(Math.abs(inputBefore.y - inputAfter.y) < 0.5, 'Saving must retain the input position')
+  assert.equal(await field.inputValue(), savedName)
+  assert.equal(await field.evaluate(node => node === globalThis.__uiField), true)
+  const readSavedName = () => page.evaluate(() => JSON.parse(localStorage.getItem('@islemind/settings')).assistantDisplayName)
+  assert.equal(await readSavedName(), savedName)
+  assert.equal(await page.getByTestId('settings-undo').count(), 1)
+
+  await field.fill('Unsaved name to discard')
+  await page.keyboard.press('Tab')
+  assert.equal(await save.evaluate(isFocused), true)
+  await page.keyboard.press('Tab')
+  assert.equal(await reload.evaluate(isFocused), true, 'Tab from Save must reach Reload in the same group')
+  await page.keyboard.press('Enter')
+  await reload.waitFor({ state: 'hidden' })
+  assert.equal(await group.evaluate(containsFocus), true, 'Keyboard Reload must keep focus in the assistant name field group')
+  assert.equal(await field.inputValue(), savedName)
+  assert.equal(await readSavedName(), savedName)
+  results.feedback.push({ name: 'settings field', width: fieldAfter.width, height: fieldAfter.height, viewportShift: inputAfter.y - inputBefore.y, durableWrite: true, inputRetained: true, undoRetained: true })
+}
 
 async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -58,7 +105,7 @@ async function main() {
   })
   try {
     for (const family of families) {
-      const widths = baseline || feedbackOnly ? [390] : ['minimal', 'liquid-glass'].includes(family) ? [390, 320, 1280] : [390, 320]
+      const widths = baseline || feedbackOnly || settingsFieldOnly ? [390] : ['minimal', 'liquid-glass'].includes(family) ? [390, 320, 1280] : [390, 320]
       for (const width of widths) {
         stage = `${family} ${width}`
         const context = await browser.newContext({ viewport: { width, height: width >= 1000 ? 900 : 844 }, colorScheme: 'light', reducedMotion: 'reduce' })
@@ -68,12 +115,13 @@ async function main() {
           results.blockedExternalHosts.push(url.hostname)
           return route.abort()
         })
-        await context.addInitScript(({ family }) => {
+        await context.addInitScript(({ family, settingsFieldOnly }) => {
           if (!localStorage.getItem('@islemind/settings')) {
             localStorage.setItem('@islemind/settings', JSON.stringify({
               themeId: family, theme: 'light', language: 'zh-CN', autoCheckApkUpdate: false, backgroundMotion: 'static',
             }))
           }
+          if (settingsFieldOnly) localStorage.setItem('@islemind/language-source', 'user')
           // Only this disposable browser clipboard changes; never touch the OS clipboard.
           Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
             writeText: async text => {
@@ -83,9 +131,14 @@ async function main() {
           } })
           const execCommand = document.execCommand.bind(document)
           document.execCommand = (command, ...parameters) => /^(copy|cut|paste)$/i.test(command) ? false : execCommand(command, ...parameters)
-        }, { family })
+        }, { family, settingsFieldOnly })
         const page = await context.newPage()
         page.on('pageerror', error => results.errors.push({ stage, message: error.message }))
+        if (settingsFieldOnly) {
+          await checkSettingsField(page, baseUrl)
+          await context.close()
+          continue
+        }
         for (const [name, route] of pages) {
           stage = `${family} ${width} ${name}`
           await page.goto(baseUrl + route, { waitUntil: 'domcontentloaded' })
@@ -199,27 +252,7 @@ async function main() {
             receipt.undoRetained = true
             receipt.undoViewportShift = undone.y - before.y
 
-            stage = 'settings field acknowledgement'
-            await page.goto(baseUrl + '/settings/preferences', { waitUntil: 'domcontentloaded' })
-            const field = page.getByRole('textbox', { name: zh.preferences.assistantDisplayName, exact: true })
-            await field.fill('Local UI name')
-            await field.evaluate(node => { globalThis.__uiField = node })
-            const status = page.getByTestId('settings-field-assistantDisplayName-status')
-            const fieldBefore = await status.boundingBox()
-            const inputBefore = await field.boundingBox()
-            await page.getByRole('button', { name: zh.settingsWorkspace.save, exact: true }).click()
-            await page.waitForFunction(label => document.querySelector('[data-testid="settings-field-assistantDisplayName-status"]')?.getAttribute('aria-label') === label, zh.settingsWorkspace.saved)
-            const fieldAfter = await status.boundingBox()
-            const inputAfter = await field.boundingBox()
-            assert.equal(fieldBefore.width, fieldAfter.width)
-            assert.equal(fieldBefore.height, fieldAfter.height)
-            assert.ok(Math.abs(fieldBefore.y - fieldAfter.y) < 0.5, 'Saving must not insert undo above the field')
-            assert.ok(Math.abs(inputBefore.y - inputAfter.y) < 0.5, 'Saving must retain the input position')
-            assert.equal(await field.inputValue(), 'Local UI name')
-            assert.equal(await field.evaluate(node => node === globalThis.__uiField), true)
-            assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('@islemind/settings')).assistantDisplayName), 'Local UI name')
-            assert.equal(await page.getByTestId('settings-undo').count(), 1)
-            results.feedback.push({ name: 'settings field', width: fieldAfter.width, height: fieldAfter.height, viewportShift: inputAfter.y - inputBefore.y, durableWrite: true, inputRetained: true, undoRetained: true })
+            await checkSettingsField(page, baseUrl)
 
             stage = 'document copy feedback geometry'
             await page.goto(baseUrl + '/documents/edit', { waitUntil: 'domcontentloaded' })
@@ -255,7 +288,7 @@ async function main() {
         await context.close()
       }
     }
-    if (args.includes('--workflows')) {
+    if (!settingsFieldOnly && args.includes('--workflows')) {
       stage = 'extended UI workflows'
       const report = path.join(output, 'workflow-results.json')
       try {

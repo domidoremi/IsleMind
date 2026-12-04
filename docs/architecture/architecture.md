@@ -64,6 +64,7 @@ Internal folders such as `domain/`, `application/`, `ports/`, and `adapters/` ar
 | Module | Owns | Excludes |
 | --- | --- | --- |
 | `conversations` | Conversation lifecycle, messages, drafts, projections | Provider protocol, tool execution, raw storage |
+| `desktop-link` | Paired desktop identity, Bridge capability snapshots, remote draft/outbox application policy, remote command status and recovery policy | Local Chat journals, provider billing, transport/security adapters, concrete SQLite/Bridge effects, screen state |
 | `documents` | User-owned editable Markdown, immutable captured origin, revision/review policy and persistence | Knowledge indexing, independent source authority, provider transport, tools/durable task execution |
 | `workspaces` | Chat workspace authority, revision, review, writeback | Conversation persistence, provider protocol, task execution |
 | `assistant-runtime` | Run lifecycle, streaming, cancellation, journals, recovery orchestration | Screen state, provider serialization, concrete storage |

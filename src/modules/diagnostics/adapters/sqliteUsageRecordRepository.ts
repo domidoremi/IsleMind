@@ -5,11 +5,15 @@ import {
   type SqliteValue,
 } from '@/platform/storage'
 import * as v from 'valibot'
-import { isUsageExecutionReference, USAGE_EXECUTION_SCHEMA } from '@/core'
+import { isUsageExecutionReference, USAGE_EXECUTION_SCHEMA, USAGE_LINK_ID_MAX_LENGTH } from '@/core'
 import {
+  LEGACY_CONVERSATION_USAGE_IMPORT,
+  LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA,
   USAGE_PORTABLE_SNAPSHOT_SCHEMA,
   USAGE_RECORD_SCHEMA,
   USAGE_PRICING_CONFLICT,
+  UsageRecordRepositoryDataError,
+  UsageSnapshotConflictError,
   type UsageDataSource,
   type UsageDailyRollup,
   type UsageMeasurementSource,
@@ -24,11 +28,13 @@ import {
   type UsageDetailReference,
   type UsageRollupMeasurements,
 } from '../contracts'
+import { CALL_SEQUENCE_WIDTH, LEGACY_CALL_ID_PREFIX, LEGACY_CALL_ORDER_PREFIX } from '../application/usageAttemptOrder'
+import { pageUsageRecords } from '../application/usageRecordPage'
 import { deduplicateUsageAttempts, knownUsageTotal, usageRouteSwitchAttempts } from '../application/usageSummary'
 
+export { UsageRecordRepositoryDataError } from '../contracts'
+
 const MIGRATION_SCOPE = 'diagnostics'
-const DEFAULT_PAGE_LIMIT = 100
-const MAX_PAGE_LIMIT = 500
 const MAX_FILTER_VALUES = 100
 const MAX_SEARCH_LENGTH = 256
 const MAX_DETAIL_RECORDS = 500
@@ -80,7 +86,7 @@ const operationSourceSchema = v.picklist([
 const dataSourceSchema = v.picklist(['live-provider', 'estimated', 'legacy-message'])
 const measurementSourceSchema = v.picklist(['provider', 'estimated', 'unavailable'])
 const statusSchema = v.picklist(['success', 'failed', 'cancelled', 'limited', 'partial'])
-const boundedIdSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(256))
+const boundedIdSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(USAGE_LINK_ID_MAX_LENGTH))
 const boundedNameSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(512))
 const nonNegativeIntegerSchema = v.pipe(v.number(), v.finite(), v.integer(), v.minValue(0), v.maxValue(Number.MAX_SAFE_INTEGER))
 const nonNegativeNumberSchema = v.pipe(v.number(), v.finite(), v.minValue(0))
@@ -224,24 +230,26 @@ const usageDailyRollupSchema = v.strictObject({
     unclassifiedCostSampleCount: nonNegativeIntegerSchema,
   })),
 })
-const usagePortableSnapshotSchema = v.strictObject({
-  schema: v.literal(USAGE_PORTABLE_SNAPSHOT_SCHEMA),
+const portableUsageRows = {
   records: v.array(usageRecordSchema),
   dailyRollups: v.array(usageDailyRollupSchema),
   pricingEntries: v.array(pricingEntrySchema),
-})
-
-export class UsageRecordRepositoryDataError extends Error {
-  constructor(message = 'Usage repository data is invalid.') {
-    super(message)
-    this.name = 'UsageRecordRepositoryDataError'
-  }
 }
+const usagePortableSnapshotSchema = v.variant('schema', [
+  v.strictObject({ schema: v.literal(LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA), ...portableUsageRows }),
+  v.strictObject({
+    schema: v.literal(USAGE_PORTABLE_SNAPSHOT_SCHEMA),
+    legacyConversationUsageImported: v.boolean(),
+    ...portableUsageRows,
+  }),
+])
 
 export function createSqliteUsageRecordRepository(
   databaseProvider: SqliteDatabaseProvider,
 ): UsageRecordRepository {
   let initialized: Promise<void> | undefined
+  const connectionIds = new WeakMap<SqliteExecutor, number>()
+  let nextConnectionId = 0
 
   async function database() {
     const value = await databaseProvider.get()
@@ -456,8 +464,16 @@ export function createSqliteUsageRecordRepository(
           [normalizedMarkerId],
         )
         if (marker?.id === normalizedMarkerId) return false
-        for (const record of normalizedRecords) await insertUsageRecord(transaction, record)
-        const completedAt = normalizedRecords.reduce(
+        // A v1 portable restore can lose the marker while retaining records or
+        // rollups from the atomic legacy import. Replaying would double count.
+        const restoredLegacyUsage = normalizedMarkerId === LEGACY_CONVERSATION_USAGE_IMPORT
+          && await transaction.getFirst<{ present: number }>(
+            `SELECT 1 AS present FROM usage_records WHERE dataSource = 'legacy-message'
+             UNION ALL SELECT 1 FROM usage_daily_rollups WHERE dataSource = 'legacy-message' LIMIT 1`,
+          ) !== null
+        const pendingRecords = restoredLegacyUsage ? [] : normalizedRecords
+        for (const record of pendingRecords) await insertUsageRecord(transaction, record)
+        const completedAt = pendingRecords.reduce(
           (latest, record) => Math.max(latest, record.completedAt),
           0,
         )
@@ -465,20 +481,13 @@ export function createSqliteUsageRecordRepository(
           'INSERT INTO usage_import_markers (id, completedAt) VALUES (?, ?)',
           [normalizedMarkerId, completedAt],
         )
-        return true
+        return !restoredLegacyUsage
       })
     },
 
     async list(request = {}) {
       const records = await readFilteredRecords(await database(), request.filter)
-      const limit = normalizeLimit(request.limit)
-      const offset = normalizeOffset(request.offset)
-      const page = records.slice(offset, offset + limit)
-      return {
-        records: page,
-        total: records.length,
-        hasMore: offset + page.length < records.length,
-      }
+      return pageUsageRecords(records, request)
     },
 
     async listAll(filter) {
@@ -488,13 +497,28 @@ export function createSqliteUsageRecordRepository(
     async listRollups(filter) {
       return readFilteredRollups(await database(), filter)
     },
+    async readSnapshotRevision() {
+      const value = await database()
+      let id = connectionIds.get(value)
+      if (id === undefined) {
+        id = ++nextConnectionId
+        connectionIds.set(value, id)
+      }
+      // data_version tracks commits from other connections (including restore);
+      // total_changes() covers writes through this connection instead.
+      const row = await value.getFirst<{ data_version: number; changes: number }>(
+        'SELECT data_version, total_changes() AS changes FROM pragma_data_version',
+      )
+      if (!row || !Number.isSafeInteger(row.data_version) || !Number.isSafeInteger(row.changes)) return undefined
+      return `${id}:${row.data_version}:${row.changes}`
+    },
     async findExecution(reference: UsageDetailReference) {
       const id = normalizeId(reference.id)
       const column = reference.kind === 'request' ? 'logicalRequestId' : reference.kind === 'response' ? 'responseExecutionId'
         : reference.kind === 'attempt' ? 'id' : undefined
       if (!column) throw new UsageRecordRepositoryDataError('Usage detail reference is invalid.')
       const rows = await (await database()).getAll<UsageRecordRow>(
-        `${usageRecordSelect()} WHERE ${column} = ? ORDER BY occurredAt ASC, completedAt ASC, id ASC LIMIT ?`,
+        `${usageRecordSelect()} WHERE ${column} = ? ORDER BY ${usageAttemptOrder('ASC')} LIMIT ?`,
         [id, MAX_DETAIL_RECORDS + 1],
       )
       return {
@@ -508,7 +532,7 @@ export function createSqliteUsageRecordRepository(
     async findRunAttempts(runId, providerId) {
       const rows = await (await database()).getAll<UsageRecordRow>(
         `${usageRecordSelect()} WHERE providerId = ? AND json_extract(recordJson, '$.runId') = ?
-         ORDER BY occurredAt ASC, completedAt ASC, id ASC LIMIT ?`,
+         ORDER BY ${usageAttemptOrder('ASC')} LIMIT ?`,
         [normalizeId(providerId), normalizeId(runId), MAX_DETAIL_RECORDS + 1],
       )
       const records = rows.slice(0, MAX_DETAIL_RECORDS).map(row => {
@@ -544,7 +568,7 @@ export function createSqliteUsageRecordRepository(
       const rows = await (await database()).getAll<UsageRecordRow>(
         `${usageRecordSelect()} WHERE logicalRequestId IN (${ids.map(() => '?').join(', ')})
          AND id = (SELECT recent.id FROM usage_records recent WHERE recent.logicalRequestId = usage_records.logicalRequestId
-           ORDER BY recent.occurredAt DESC, recent.completedAt DESC, recent.id DESC LIMIT 1)`,
+           ORDER BY ${usageAttemptOrder('DESC', 'recent.')} LIMIT 1)`,
         ids,
       )
       return rows.flatMap(row => {
@@ -632,11 +656,15 @@ export function createSqliteUsageRecordRepository(
       })
     },
 
-    async clear() {
+    async clear(legacyImportMarkerId) {
+      const marker = legacyImportMarkerId === undefined ? undefined : normalizeId(legacyImportMarkerId)
       const value = await database()
       await value.transaction(async (transaction) => {
         await transaction.run('DELETE FROM usage_records')
         await transaction.run('DELETE FROM usage_daily_rollups')
+        if (marker !== undefined) await transaction.run(
+          'INSERT OR IGNORE INTO usage_import_markers (id, completedAt) VALUES (?, 0)', [marker],
+        )
       })
     },
   }
@@ -658,40 +686,32 @@ export function createSqliteUsagePortableSnapshotRepository(
   return {
     async load(options = {}) {
       const value = await database(options.signal)
-      return value.transaction(async (transaction) => {
-        throwIfUsageSnapshotCancelled(options.signal)
-        const records = await readFilteredRecords(transaction, { includeEstimated: true })
-        throwIfUsageSnapshotCancelled(options.signal)
-        const dailyRollups = await readFilteredRollups(transaction, { includeEstimated: true })
-        throwIfUsageSnapshotCancelled(options.signal)
-        const pricingRows = await transaction.getAll<UsagePricingEntryRow>(
-          `SELECT id, providerId, modelPattern, effectiveFrom, source, entryJson
-           FROM usage_pricing_entries
-           ORDER BY effectiveFrom DESC, id ASC`,
-        )
-        const pricingEntries = pricingRows.flatMap((row) => {
-          const entry = parsePersistedPricingEntry(row)
-          return entry?.source === 'manual' ? [entry] : []
-        })
-        throwIfUsageSnapshotCancelled(options.signal)
-        return parseUsagePortableSnapshot({
-          schema: USAGE_PORTABLE_SNAPSHOT_SCHEMA,
-          records,
-          dailyRollups,
-          pricingEntries,
-        })
-      })
+      return value.transaction(transaction => readUsagePortableSnapshot(transaction, options.signal))
     },
 
     async replace(snapshot, options = {}) {
       const normalized = parseUsagePortableSnapshot(snapshot)
+      const expected = options.expectedSnapshots?.map(parseUsagePortableSnapshot)
       const value = await database(options.signal)
       await value.transaction(async (transaction) => {
         throwIfUsageSnapshotCancelled(options.signal)
+        if (expected !== undefined) {
+          const current = await readUsagePortableSnapshot(transaction, options.signal)
+          if (!expected.some(candidate => sameUsagePortableSnapshot(current, candidate))) {
+            throw new UsageSnapshotConflictError()
+          }
+          if (sameUsagePortableSnapshot(current, normalized)) return
+        }
         await transaction.run('DELETE FROM usage_records')
         await transaction.run('DELETE FROM usage_daily_rollups')
         await transaction.run('DELETE FROM usage_pricing_entries')
-        await transaction.run('DELETE FROM usage_import_markers')
+        // V1 did not record the marker. Keep the local state when it is unknown.
+        if (normalized.schema === USAGE_PORTABLE_SNAPSHOT_SCHEMA) {
+          if (normalized.legacyConversationUsageImported) await transaction.run(
+            'INSERT OR IGNORE INTO usage_import_markers (id, completedAt) VALUES (?, 0)', [LEGACY_CONVERSATION_USAGE_IMPORT],
+          )
+          else await transaction.run('DELETE FROM usage_import_markers WHERE id = ?', [LEGACY_CONVERSATION_USAGE_IMPORT])
+        }
 
         for (const record of normalized.records) {
           throwIfUsageSnapshotCancelled(options.signal)
@@ -717,9 +737,48 @@ export function createSqliteUsagePortableSnapshotRepository(
             ],
           )
         }
+        const persisted = await readUsagePortableSnapshot(transaction, options.signal)
+        if (!sameUsagePortableSnapshot(persisted, normalized)) {
+          throw new UsageRecordRepositoryDataError('Usage portable snapshot verification failed.')
+        }
       })
     },
   }
+}
+
+async function readUsagePortableSnapshot(transaction: SqliteExecutor, signal?: AbortSignal): Promise<UsagePortableSnapshot> {
+  throwIfUsageSnapshotCancelled(signal)
+  const records = await readFilteredRecords(transaction, { includeEstimated: true })
+  throwIfUsageSnapshotCancelled(signal)
+  const dailyRollups = await readFilteredRollups(transaction, { includeEstimated: true })
+  throwIfUsageSnapshotCancelled(signal)
+  const pricingRows = await transaction.getAll<UsagePricingEntryRow>(
+    `SELECT id, providerId, modelPattern, effectiveFrom, source, entryJson
+     FROM usage_pricing_entries
+     ORDER BY effectiveFrom DESC, id ASC`,
+  )
+  const pricingEntries = pricingRows.flatMap(row => {
+    const entry = parsePersistedPricingEntry(row)
+    return entry?.source === 'manual' ? [entry] : []
+  })
+  const marker = await transaction.getFirst<{ id: string }>(
+    'SELECT id FROM usage_import_markers WHERE id = ?', [LEGACY_CONVERSATION_USAGE_IMPORT],
+  )
+  throwIfUsageSnapshotCancelled(signal)
+  return parseUsagePortableSnapshot({
+    schema: USAGE_PORTABLE_SNAPSHOT_SCHEMA, legacyConversationUsageImported: marker !== null,
+    records, dailyRollups, pricingEntries,
+  })
+}
+
+function sameUsagePortableSnapshot(current: UsagePortableSnapshot, expected: UsagePortableSnapshot): boolean {
+  // The parser normalizes both row order and the field order inside each row.
+  const sameRows = (first: readonly unknown[], second: readonly unknown[]) => first.length === second.length &&
+    first.every((row, index) => JSON.stringify(row) === JSON.stringify(second[index]))
+  return (expected.schema === LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA || (
+    current.schema === USAGE_PORTABLE_SNAPSHOT_SCHEMA && current.legacyConversationUsageImported === expected.legacyConversationUsageImported
+  )) && sameRows(current.records, expected.records) && sameRows(current.dailyRollups, expected.dailyRollups) &&
+    sameRows(current.pricingEntries, expected.pricingEntries)
 }
 
 export function parseUsagePortableSnapshot(value: unknown): UsagePortableSnapshot {
@@ -770,7 +829,9 @@ export function parseUsagePortableSnapshot(value: unknown): UsagePortableSnapsho
   assertUniqueUsageSnapshotValues(pricingEntries.map((entry) => entry.id), 'pricing entry')
 
   return {
-    schema: USAGE_PORTABLE_SNAPSHOT_SCHEMA,
+    ...(parsed.output.schema === USAGE_PORTABLE_SNAPSHOT_SCHEMA
+      ? { schema: parsed.output.schema, legacyConversationUsageImported: parsed.output.legacyConversationUsageImported }
+      : { schema: parsed.output.schema }),
     records: records.sort(compareUsageRecordsForPortableSnapshot),
     dailyRollups: dailyRollups.sort(compareUsageRollupsForPortableSnapshot),
     pricingEntries: pricingEntries.sort(compareUsagePricingForPortableSnapshot),
@@ -826,6 +887,22 @@ function usageRecordSelect(): string {
     measurementSource, status, recordJson, logicalRequestId, responseExecutionId, conversationId, requestStartedAt FROM usage_records`
 }
 
+/** Mirrors compareUsageAttempts without changing stored IDs or backup ordering. */
+function usageAttemptOrder(direction: 'ASC' | 'DESC', table: '' | 'recent.' = ''): string {
+  const id = `${table}id`
+  const occurredAt = `${table}occurredAt`
+  // Provider IDs can contain colons. Strip the final digits before checking the timestamp delimiter.
+  const head = `rtrim(${id}, '0123456789')`
+  const sequence = `substr(${id}, length(${head}) + 1)`
+  const numericSequence = `CAST(${sequence} AS INTEGER)`
+  const key = `CASE WHEN ${id} GLOB '${LEGACY_CALL_ID_PREFIX}*[0-9]' THEN
+    CASE WHEN ${head} GLOB ('${LEGACY_CALL_ID_PREFIX}*:' || ${occurredAt} || ':')
+      AND CAST(${numericSequence} AS TEXT) = ${sequence} AND ${numericSequence} < ${Number.MAX_SAFE_INTEGER}
+      THEN '${LEGACY_CALL_ORDER_PREFIX}' || printf('%0${CALL_SEQUENCE_WIDTH}lld', ${numericSequence}) ELSE ${id} END
+    ELSE ${id} END`
+  return `${occurredAt} ${direction}, ${table}completedAt ${direction}, ${key} COLLATE BINARY ${direction}, ${id} ${direction}`
+}
+
 function usageDailyRollupSelect(): string {
   return `SELECT dayStart, providerId, providerName, upstreamModel,
     operationSource, dataSource, measurementSource, status, requestCount,
@@ -861,7 +938,7 @@ function buildUsageRecordQuery(filter: UsageRecordFilter | undefined): {
   addListFilter(clauses, parameters, `COALESCE(
     (SELECT recent.status FROM usage_records recent
       WHERE recent.logicalRequestId = usage_records.logicalRequestId
-      ORDER BY recent.occurredAt DESC, recent.completedAt DESC, recent.id DESC LIMIT 1),
+      ORDER BY ${usageAttemptOrder('DESC', 'recent.')} LIMIT 1),
     status)`, value.statuses, isUsageStatus)
   addListFilter(clauses, parameters, 'operationSource', value.operationSources, isOperationSource)
   addListFilter(clauses, parameters, 'dataSource', value.dataSources, isDataSource)
@@ -1258,20 +1335,6 @@ function rollupMeasurements(rollup: UsageDailyRollup): UsageRollupMeasurements {
   }
 }
 
-function normalizeLimit(value: number | undefined): number {
-  if (value === undefined) return DEFAULT_PAGE_LIMIT
-  if (!Number.isFinite(value)) throw new UsageRecordRepositoryDataError('Usage page limit is invalid.')
-  return Math.max(1, Math.min(Math.floor(value), MAX_PAGE_LIMIT))
-}
-
-function normalizeOffset(value: number | undefined): number {
-  if (value === undefined) return 0
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new UsageRecordRepositoryDataError('Usage page offset is invalid.')
-  }
-  return value
-}
-
 function normalizeTimestamp(value: number, label: string): number {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new UsageRecordRepositoryDataError(`${label} is invalid.`)
@@ -1289,7 +1352,7 @@ function normalizeId(value: string): string {
 }
 
 function isBoundedId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 256
+  return typeof value === 'string' && value.length > 0 && value.length <= USAGE_LINK_ID_MAX_LENGTH
 }
 
 function isUsageStatus(value: unknown): value is UsageRecordStatus {

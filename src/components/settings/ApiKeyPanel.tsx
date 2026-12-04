@@ -1,22 +1,25 @@
+import { ProviderModelSelectionRow } from '@/components/providers/ProviderModelSelectionRow'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native'
 import { Text, TextInput } from '@/components/ui/AppText'
 import * as Clipboard from 'expo-clipboard'
 import { MotiView } from 'moti'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { AIProvider, ProviderCredentialSelectionPolicy } from '@/types/providerContracts'
-import { getProviderConfigIssue } from '@/types/providerBaseUrls'
+import { getProviderConfigIssue, getProviderEffectiveBaseUrl, sanitizeProviderBaseUrl } from '@/types/providerBaseUrls'
 import { composeUserFacingError, isUserFacingErrorCode, userFacingErrorCodeKey } from '@/core'
 import type { ModelAlias, ProviderCapabilities, ProviderCredentialGroup, ProviderPresetId, ProviderWireProtocol } from '@/types/providerContracts'
 import { getModelName } from '@/types/modelCatalog'
+import { filterModelDeploymentObservations } from '@/types/modelDeployment'
 import { applyProviderPreset, detectProviderPreset, getProviderPreset, looksLikeProviderImportConnectionText, maskSecret, parseCredentialGroups, parseProviderImportDraft, probeProviderPreset, PROVIDER_VENDOR_PRESETS } from '@/bootstrap/providerRegistry'
-import { DEFAULT_PROVIDER_PRESET_ID, PROVIDER_WIRE_PROTOCOL_OPTIONS, hasCredentialModelCatalog, ProviderConfigurationConflictError, withoutProviderCredentialHealth, getCompatibleProviderClientCompatibilityModes, inferProviderWireProtocolFromBaseUrl, initialProviderPresetId, initialProviderWireProtocol, normalizeProviderClientCompatibilityMode, shouldSyncWireProtocolFromBaseUrl, snapshotProviderConfiguration, type ProviderClientCompatibilityMode } from '@/modules/providers'
+import { DEFAULT_PROVIDER_PRESET_ID, PROVIDER_WIRE_PROTOCOL_OPTIONS, hasCredentialModelCatalog, ProviderConfigurationConflictError, withoutProviderCredentialHealth, getCompatibleProviderClientCompatibilityModes, inferProviderWireProtocolFromBaseUrl, initialProviderPresetId, initialProviderWireProtocol, normalizeProviderClientCompatibilityMode, resolveImportedProviderManualModels, snapshotProviderConfiguration, type ProviderClientCompatibilityMode } from '@/modules/providers'
 import { resolveProviderConfigDraft } from '@/bootstrap/providerPolicies'
 import { syncAndTestProvider } from '@/bootstrap/providerActivationRuntime'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
 import { useSettingsStore } from '@/store/settingsStore'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { HighFrameSpinner } from '@/components/ui/HighFrameSpinner'
@@ -25,10 +28,11 @@ import { IsleChip } from '@/components/ui/isle'
 import { IsleButton } from '@/components/ui/isle'
 import { IsleField, IsleSearchField, IsleToggle } from '@/components/ui/isle'
 import { useIsleDialog } from '@/components/ui/isle'
-import { parseModelEntries } from '@/utils/text'
-import { getProviderDisplayModel, getProviderManualModels, summarizeProviderModelInventory } from '@/utils/providerModels'
+import { parseModels } from '@/utils/text'
+import { createProviderModelDisplay, getProviderManualModels, summarizeProviderModelInventory } from '@/utils/providerModels'
 import { groupProviderModelsBySource } from '@/utils/providerModelSources'
 import { ProviderModelSourceFilter, ProviderModelPagination, PROVIDER_MODEL_PAGE_SIZE } from '@/components/providers/ProviderModelSourceFilter'
+import { useProviderModelBrowse } from '@/components/providers/ProviderModelBrowseScope'
 import { getPolicyAllowedProviderModels, getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import { getProviderGatewayInfo } from '@/utils/providerGateway'
 import {
@@ -53,6 +57,9 @@ import { ProviderLocalUsage } from '@/components/providers/ProviderLocalUsage'
 import { ProviderConnectionReferences } from '@/components/providers/ProviderConnectionReferences'
 import type { ProviderConnectionReferencePort } from '@/presentation/features/settings/providerConnectionReferencePort'
 import { ProviderModelParameterEditor, modelParameterDrafts, parseModelParameterDrafts, type ProviderModelParameterDrafts } from '@/components/providers/ProviderModelParameterEditor'
+import { modelDeploymentDrafts, parseModelDeploymentDrafts, type ProviderModelDeploymentDrafts } from '@/components/providers/ProviderModelDeploymentEditor'
+import { pageSurfaceGeometry } from '@/theme/pageSurfaceGeometry'
+import { assertProviderSelectionConfiguration, chooseCredentialForModel, providerSettingsEndpointOrigin, PROVIDER_CREDENTIAL_SELECTION_STRATEGIES, selectProviderProbeCredential } from '@/modules/providers'
 
 interface ApiKeyPanelProps {
   provider: AIProvider
@@ -75,6 +82,8 @@ type ProviderWorkspaceView = 'connection' | 'models' | 'usage' | 'advanced'
 
 const API_KEY_PANEL_MODEL_SAMPLE_LIMIT = 96
 const API_KEY_PANEL_CREDENTIAL_GROUP_INLINE_LIMIT = 3
+const MODEL_REVIEW_HEADING = 'provider-model-review-heading'
+const MODEL_SELECT_ACTION = 'provider-model-select-action'
 
 interface TokenModelGroup {
   id: string
@@ -109,7 +118,7 @@ function panelCardStyle(colors: ReturnType<typeof useAppTheme>['colors'], border
         : colors.ui.semantic.chrome.border
       : borderColor
   return {
-    borderRadius: Math.min(colors.ui.radius.card, 8),
+    ...pageSurfaceGeometry(colors.design!, 'task'),
     backgroundColor: colors.ui.liquidGlass ? colors.ui.semantic.chrome.background : colors.ui.semantic.surface.base,
     borderWidth: colors.ui.monet ? 1 : StyleSheet.hairlineWidth,
     borderColor: resolvedBorderColor,
@@ -196,40 +205,83 @@ export function ApiKeyPanel({
   const [credentialText, setCredentialText] = useState('')
   const [credentialEditorOpen, setCredentialEditorOpen] = useState(false)
   const [enabledModels, setEnabledModels] = useState<string[] | undefined>(provider.enabledModels)
+  const [modelSelection, setModelSelection] = useState<{ before: string[] | undefined } | null>(null)
+  const selectingModels = modelSelection !== null
   const [modelsText, setModelsText] = useState(formatModelEntries(provider))
   const [aliasDrafts, setAliasDrafts] = useState<ModelAlias[]>(provider.modelAliases ?? [])
   const modelSelectionBaseline = useRef({ models: getProviderManualModels(provider), aliases: provider.modelAliases ?? [] })
   const [draftGroups, setDraftGroups] = useState<ProviderCredentialGroup[]>(provider.credentialGroups ?? [])
   const [credentialSelection, setCredentialSelection] = useState<ProviderCredentialSelectionPolicy>(provider.credentialSelection ?? { strategy: 'balanced' })
   const [parameterDrafts, setParameterDrafts] = useState<ProviderModelParameterDrafts>(() => modelParameterDrafts(provider.modelParameterOverrides))
+  const [deploymentDrafts, setDeploymentDrafts] = useState<ProviderModelDeploymentDrafts>(() => modelDeploymentDrafts(provider.modelDeploymentOverrides))
+  const [clearedDeploymentFeedback, setClearedDeploymentFeedback] = useState<string[]>([])
   const [parameterModel, setParameterModel] = useState<string>()
   const [parameterSearch, setParameterSearch] = useState('')
   const [capabilitiesDraft, setCapabilitiesDraft] = useState(provider.capabilities)
   const [compatibilityDraft, setCompatibilityDraft] = useState<ProviderClientCompatibilityMode>(() => normalizeProviderClientCompatibilityMode(provider.clientCompatibilityProfile))
   const [modelEditing, setModelEditing] = useState(false)
   const [workspaceView, setWorkspaceView] = useState<ProviderWorkspaceView>(initialView)
-  const [modelQuery, setModelQuery] = useState('')
-  const [modelSourceId, setModelSourceId] = useState<string | null>(null)
-  const [modelPage, setModelPage] = useState(0)
+  const currentView = useRef(workspaceView)
+  currentView.current = workspaceView
+  const workspace = useRef<ComponentRef<typeof MotiView>>(null)
+  const saveFocus = useRef<HTMLElement | null>(null)
+  const modelReviewFocus = useRef<{ trigger: HTMLElement; targetId: string } | null>(null)
+  useLayoutEffect(() => {
+    const trigger = saveFocus.current
+    saveFocus.current = null
+    if (!trigger || workspaceView !== 'models') return
+    const { activeElement, body } = trigger.ownerDocument
+    if (activeElement && activeElement !== body && activeElement !== trigger) return
+    const panel = workspace.current as HTMLElement | null
+    panel?.querySelector<HTMLElement>('[data-testid="provider-detail-tabs-models"]')?.focus()
+  }, [workspaceView])
+  useLayoutEffect(() => {
+    const handoff = modelReviewFocus.current
+    modelReviewFocus.current = null
+    if (!handoff || workspaceView !== 'models') return
+    const { trigger, targetId } = handoff
+    const { ownerDocument } = trigger
+    const { activeElement, body } = ownerDocument
+    if (activeElement && activeElement !== body && activeElement !== trigger) return
+    const panel = workspace.current as HTMLElement | null
+    const target = panel?.querySelector<HTMLElement>(`[data-testid="${targetId}"]`)
+    if (target?.isConnected && target.ownerDocument === ownerDocument) target.focus()
+  }, [selectingModels, workspaceView])
+  const { modelQuery, modelSourceId, modelPage, setModelQuery, setModelSourceId, setModelPage } = useProviderModelBrowse(provider.id)
   const [selectionIssue, setSelectionIssue] = useState<string | null>(null)
   const [modelFetchFailed, setModelFetchFailed] = useState(false)
+  const [modelFetchConflict, setModelFetchConflict] = useState(false)
   const [modelEvidenceOpen, setModelEvidenceOpen] = useState(false)
   const [providerIdentityOpen, setProviderIdentityOpen] = useState(false)
+  const [advancedConnectionOpen, setAdvancedConnectionOpen] = useState(false)
+  const [protocolChoiceIdentity, setProtocolChoiceIdentity] = useState<string | null>(null)
   const [capabilityOverridesOpen, setCapabilityOverridesOpen] = useState(false)
   const [credentialGroupsOpen, setCredentialGroupsOpen] = useState(false)
-  const [groupKeyMasks, setGroupKeyMasks] = useState<Record<string, string>>({})
-  const [credentialReadState, setCredentialReadState] = useState<'idle' | 'loading' | 'ready' | 'disabled' | 'missing' | 'failed'>('idle')
+  const [readCredentialLabels, setReadCredentialLabels] = useState<{
+    providerId: string
+    sourceGroups: AIProvider['credentialGroups']
+    byId: Record<string, { mask: string; safeName: string }>
+  }>()
+  const [storedCredentialReadState, setCredentialReadState] = useState<'idle' | 'loading' | 'ready' | 'disabled' | 'missing' | 'failed'>('idle')
   const [credentialReadRequest, setCredentialReadRequest] = useState(0)
   const [task, setTask] = useState<PanelTask>('idle')
   const syncAndTestAbortController = useRef<AbortController | null>(null)
 
   const hydratedGroups = draftGroups
-  const detection = useMemo(() => detectProviderPreset({ baseUrl, name: provider.name, apiKey: credentialText }), [baseUrl, credentialText, provider.name])
+  const readLabelsForProvider = readCredentialLabels?.providerId === provider.id ? readCredentialLabels : undefined
+  const groupKeyDisplay = readLabelsForProvider && readLabelsForProvider.sourceGroups === provider.credentialGroups
+    ? readLabelsForProvider.byId : undefined
+  // Catalog writes can replace the groups without changing any keys. The next explicit refresh verifies them again.
+  const credentialReadState = workspaceView === 'models' && storedCredentialReadState === 'ready'
+    && readLabelsForProvider && !groupKeyDisplay ? 'idle' : storedCredentialReadState
+  const detection = useMemo(() => detectProviderPreset({ baseUrl, name, apiKey: credentialText }), [baseUrl, credentialText, name])
+  const connectionIdentity = JSON.stringify([provider.id, name.trim(), baseUrl.trim()])
+  const savedConnectionIdentity = JSON.stringify([provider.id, provider.name.trim(), provider.baseUrl?.trim() ?? ''])
   const selectedPreset = getProviderPreset(presetId)
   const providerConfigDraft = useMemo(() => resolveProviderConfigDraft({ provider, presetId, baseUrl, wireProtocol }), [baseUrl, presetId, provider, wireProtocol])
   const clientCompatibilityModes = useMemo(
-    () => getCompatibleProviderClientCompatibilityModes({ ...provider, wireProtocol: providerConfigDraft.wireProtocol }),
-    [provider, providerConfigDraft.wireProtocol],
+    () => getCompatibleProviderClientCompatibilityModes({ type: selectedPreset.type, wireProtocol: providerConfigDraft.wireProtocol }),
+    [selectedPreset.type, providerConfigDraft.wireProtocol],
   )
   const normalizedClientCompatibilityMode = compatibilityDraft
   const selectedClientCompatibilityMode = clientCompatibilityModes.includes(normalizedClientCompatibilityMode)
@@ -237,70 +289,89 @@ export function ApiKeyPanel({
     : 'islemind'
   const parameterPreviewProvider = useMemo(() => applyProviderPreset({
     ...provider,
+    modelDeploymentObservations: filterModelDeploymentObservations(provider.modelDeploymentObservations, model => !clearedDeploymentFeedback.includes(model)),
+    name: name.trim() || provider.name, modelAliases: normalizeAliasDrafts(aliasDrafts),
     baseUrl: providerConfigDraft.baseUrl, credentialMode: providerConfigDraft.credentialMode,
     tokenPlanRegion: providerConfigDraft.tokenPlanRegion, wireProtocol: providerConfigDraft.wireProtocol,
     capabilities: capabilitiesDraft, clientCompatibilityProfile: selectedClientCompatibilityMode,
-  }, presetId), [provider, providerConfigDraft, capabilitiesDraft, selectedClientCompatibilityMode, presetId])
-  const modelEntries = useMemo(() => parseModelEntries(modelsText), [modelsText])
-  const currentModels = modelEntries.models
+  }, presetId), [provider, name, aliasDrafts, providerConfigDraft, capabilitiesDraft, selectedClientCompatibilityMode, presetId, clearedDeploymentFeedback])
+  const currentModels = useMemo(() => parseModels(modelsText), [modelsText])
   const customModels = useMemo(() => getProviderManualModels(provider), [provider])
   const allAvailableModels = useMemo(() => getPolicyAllowedProviderModels(provider, settings), [provider, settings])
   const parameterModels = useMemo(() => [...new Set([...allAvailableModels, ...currentModels])], [allAvailableModels, currentModels])
   const availableModels = useMemo(() => allAvailableModels.slice(0, API_KEY_PANEL_MODEL_SAMPLE_LIMIT), [allAvailableModels])
-  const modelSources = useMemo(() => groupProviderModelsBySource(provider, allAvailableModels), [allAvailableModels, provider])
-  const scopedModels = modelSourceId === null ? allAvailableModels : modelSources.find(source => source.id === modelSourceId)?.models ?? allAvailableModels
-  const modelSearchLabels = useMemo(() => new Map(allAvailableModels.map(model =>
-    [model, `${model} ${getProviderDisplayModel(provider, model)}`.toLowerCase()])), [allAvailableModels, provider])
-  const matchingModels = useMemo(() => modelQuery.trim()
-    ? scopedModels.filter(model => modelSearchLabels.get(model)?.includes(modelQuery.trim().toLowerCase()))
-    : scopedModels, [scopedModels, modelQuery, modelSearchLabels])
+  const catalogModels = useMemo(() => getPolicyAllowedProviderModels({ ...provider, enabledModels: undefined }, settings), [provider, settings])
+  const browsableModels = selectingModels ? catalogModels : allAvailableModels
+  const selectedModelSet = useMemo(() => new Set((enabledModels ?? allAvailableModels).map(model => model.trim())), [enabledModels, allAvailableModels])
+  const modelSources = useMemo(() => groupProviderModelsBySource(provider, browsableModels), [browsableModels, provider])
+  const scopedModels = modelSourceId === null ? browsableModels : modelSources.find(source => source.id === modelSourceId)?.models ?? browsableModels
+  const displayModel = useMemo(() => createProviderModelDisplay(provider), [provider])
+  const modelSearchLabels = useMemo(() => new Map(browsableModels.map(model =>
+    [model, `${model} ${displayModel(model)}`.toLowerCase()])), [browsableModels, displayModel])
+  const normalizedModelQuery = modelQuery.trim().toLowerCase()
+  const matchingModels = useMemo(() => normalizedModelQuery
+    ? scopedModels.filter(model => modelSearchLabels.get(model)?.includes(normalizedModelQuery))
+    : scopedModels, [scopedModels, normalizedModelQuery, modelSearchLabels])
   const currentModelPage = Math.min(modelPage, Math.max(0, Math.ceil(matchingModels.length / PROVIDER_MODEL_PAGE_SIZE) - 1))
   const visibleModels = matchingModels.slice(currentModelPage * PROVIDER_MODEL_PAGE_SIZE, (currentModelPage + 1) * PROVIDER_MODEL_PAGE_SIZE)
-  useEffect(() => { setModelPage(0) }, [modelQuery, modelSourceId, provider.id])
-  const remoteModels = useMemo(() => getRemoteModelIds(provider, availableModels), [availableModels, provider])
-  const remoteModelGroups = useMemo(() => buildRemoteModelGroups(provider, availableModels, t), [availableModels, provider, t])
+  useEffect(() => {
+    if (modelSourceId !== null && !modelSources.some(source => source.id === modelSourceId)) setModelSourceId(null)
+  }, [modelSourceId, modelSources, setModelSourceId])
+  useEffect(() => {
+    if (modelPage !== currentModelPage) setModelPage(currentModelPage)
+  }, [modelPage, currentModelPage, setModelPage])
+  const remoteModels = useMemo(() => getRemoteModelIds(provider, catalogModels), [catalogModels, provider])
+  const remoteModelGroups = useMemo(() => buildRemoteModelGroups(provider, catalogModels, t), [catalogModels, provider, t])
   const modelInventory = useMemo(() => summarizeProviderModelInventory(provider), [provider])
+  const modelEmptyMessage = catalogModels.length && provider.enabledModels?.length === 0 ? 'providerSettings.noEnabledModels'
+    : modelInventory.remoteModels || modelInventory.manualModels || modelInventory.aliases
+      ? 'providerSettings.noAvailableModels' : 'providerSettings.addModelHint'
   const preferredModel = getPolicyPreferredProviderModel(provider, settings)
   const capabilityModel = preferredModel ?? availableModels[0] ?? currentModels[0]
   const primaryModel = preferredModel ?? availableModels[0] ?? currentModels[0] ?? t('apiKeyPanel.noModelSet')
   const expanded = controlledExpanded ?? localExpanded
   const groupCount = hydratedGroups.length
   const hasDraftKey = !!credentialText.trim() || hydratedGroups.some((group) => group.enabled && !!group.apiKey?.trim())
-  const hasKey = hasDraftKey || credentialReadState === 'ready'
-    || (credentialReadState === 'idle' && hydratedGroups.some((group) => group.enabled))
+  const hasKey = hasDraftKey || hydratedGroups.some(group => group.enabled
+    && (!!groupKeyDisplay?.[group.id]?.mask || credentialReadState === 'idle'))
+    || (!hydratedGroups.length && !provider.credentialGroups?.length && credentialReadState === 'ready')
   const credentialEditorExpanded = credentialEditorOpen || credentialText.trim().length > 0
   const isDefault = defaultProvider === provider.id
   const capabilitySummary = useMemo(() => hideHeader ? '' : buildCapabilitySummary(provider, selectedPreset, t), [hideHeader, provider, selectedPreset, t])
   const isBusy = task !== 'idle'
+  const savingConnection = task === 'saving'
   const enabledGroupCount = hydratedGroups.filter((group) => group.enabled).length
   const problemGroupCount = hydratedGroups.filter((group) => group.lastModelSyncStatus === 'bad' || (group.failureCount ?? 0) > 0).length
   const credentialGroupsExpanded = credentialGroupsOpen || problemGroupCount > 0 || hydratedGroups.length <= API_KEY_PANEL_CREDENTIAL_GROUP_INLINE_LIMIT
   const visibleCredentialGroups = credentialGroupsExpanded ? hydratedGroups : hydratedGroups.slice(0, API_KEY_PANEL_CREDENTIAL_GROUP_INLINE_LIMIT)
   const hiddenCredentialGroupCount = Math.max(0, hydratedGroups.length - visibleCredentialGroups.length)
   const checkMessageNeedsAttention = provider.lastModelSyncStatus === 'bad'
-  const modelSyncIssue = checkMessageNeedsAttention
+  const partialCatalog = hasPartialCredentialCatalog(provider)
+  const modelSyncIssue = modelFetchConflict ? t('apiKeyPanel.modelFetchConflict') : checkMessageNeedsAttention
     ? describeProviderSyncFailure(provider, t) || t('apiKeyPanel.modelFetchFailed')
-    : modelFetchFailed ? t('apiKeyPanel.modelFetchFailed') : null
+    : modelFetchFailed ? t('apiKeyPanel.modelFetchFailed') : partialCatalog ? t('apiKeyPanel.modelFetchPartial') : null
   const protocolLabel = t(`providerSettings.protocol.${wireProtocol}`)
   const providerDisplayName = resolveProviderDisplayName(provider, t('providerSettings.customProvider'))
   const selectedPresetLabel = presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : selectedPreset.name
-  const draftSnapshot = JSON.stringify({ name, baseUrl, presetId, wireProtocol, enabledModels, modelsText, aliasDrafts, draftGroups, credentialSelection, credentialText, parameterDrafts, capabilitiesDraft, compatibilityDraft })
+  const draftSnapshot = JSON.stringify({ name, baseUrl, presetId, wireProtocol, enabledModels, modelsText, aliasDrafts, draftGroups, credentialSelection, credentialText, parameterDrafts, deploymentDrafts, clearedDeploymentFeedback, capabilitiesDraft, compatibilityDraft })
+  const currentDraftSnapshot = useRef(draftSnapshot)
+  currentDraftSnapshot.current = draftSnapshot
   const baseline = useRef(draftSnapshot)
-  const serverBaseline = useRef(providerEditVersion(provider))
+  const savedEditVersion = useMemo(() => providerEditVersion(provider), [provider])
+  const serverBaseline = useRef(savedEditVersion)
   const dirty = draftSnapshot !== baseline.current
-  const dirtyRef = useRef(dirty)
-  dirtyRef.current = dirty
-  const saveLock = useRef(false)
+  const saveLock = useRef<'saving' | 'clipboard' | 'probing' | null>(null)
   const lifetime = useSettingsLifetime()
   function resetEditor(next = provider) {
-    baseline.current = JSON.stringify({ name: next.name, baseUrl: next.baseUrl ?? '', presetId: initialProviderPresetId(next), wireProtocol: initialProviderWireProtocol(next), enabledModels: next.enabledModels, modelsText: formatModelEntries(next), aliasDrafts: next.modelAliases ?? [], draftGroups: next.credentialGroups ?? [], credentialSelection: next.credentialSelection ?? { strategy: 'balanced' }, credentialText: '', parameterDrafts: modelParameterDrafts(next.modelParameterOverrides), capabilitiesDraft: next.capabilities, compatibilityDraft: normalizeProviderClientCompatibilityMode(next.clientCompatibilityProfile) })
+    baseline.current = JSON.stringify({ name: next.name, baseUrl: next.baseUrl ?? '', presetId: initialProviderPresetId(next), wireProtocol: initialProviderWireProtocol(next), enabledModels: next.enabledModels, modelsText: formatModelEntries(next), aliasDrafts: next.modelAliases ?? [], draftGroups: next.credentialGroups ?? [], credentialSelection: next.credentialSelection ?? { strategy: 'balanced' }, credentialText: '', parameterDrafts: modelParameterDrafts(next.modelParameterOverrides), deploymentDrafts: modelDeploymentDrafts(next.modelDeploymentOverrides), clearedDeploymentFeedback: [], capabilitiesDraft: next.capabilities, compatibilityDraft: normalizeProviderClientCompatibilityMode(next.clientCompatibilityProfile) })
     serverBaseline.current = providerEditVersion(next)
-    dirtyRef.current = false
+    setProtocolChoiceIdentity(null)
     setName(next.name)
     setBaseUrl(next.baseUrl ?? '')
     setPresetId(initialProviderPresetId(next))
     setWireProtocol(initialProviderWireProtocol(next))
     setEnabledModels(next.enabledModels)
+    setModelSelection(selection => selection && { before: next.enabledModels })
     modelSelectionBaseline.current = { models: getProviderManualModels(next), aliases: next.modelAliases ?? [] }
     setModelsText(formatModelEntries(next))
     setAliasDrafts(next.modelAliases ?? [])
@@ -308,30 +379,30 @@ export function ApiKeyPanel({
     setCredentialSelection(next.credentialSelection ?? { strategy: 'balanced' })
     setCredentialText('')
     setParameterDrafts(modelParameterDrafts(next.modelParameterOverrides))
+    setDeploymentDrafts(modelDeploymentDrafts(next.modelDeploymentOverrides))
+    setClearedDeploymentFeedback([])
     setCapabilitiesDraft(next.capabilities)
     setCompatibilityDraft(normalizeProviderClientCompatibilityMode(next.clientCompatibilityProfile))
   }
   const requestEditorDiscard = useSettingsDraft(expanded && dirty, task !== 'idle', () => resetEditor(), JSON.stringify([provider.id, expanded, draftSnapshot]))
   const detectedPreset = getProviderPreset(detection.presetId)
   const detectedPresetLabel = detection.presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : detectedPreset.name
+  const showPresetSuggestion = connectionIdentity !== savedConnectionIdentity && connectionIdentity !== protocolChoiceIdentity
+    && detection.confidence !== 'low' && (detection.presetId !== presetId || (detection.wireProtocol && detection.wireProtocol !== wireProtocol))
+  const currentProtocolLabel = providerConfigDraft.isProtocolSelectable ? `${selectedPresetLabel} · ${protocolLabel}` : selectedPresetLabel
   useEffect(() => {
-    if (dirtyRef.current) return
+    // A saved edit skipped while the draft was dirty still applies once the draft is reverted.
+    if (dirty || serverBaseline.current === savedEditVersion) return
     resetEditor(provider)
-    setBaseUrl(provider.baseUrl ?? '')
-    setPresetId(initialProviderPresetId(provider))
-    setWireProtocol(initialProviderWireProtocol(provider))
-    setModelsText(formatModelEntries(provider))
-    setAliasDrafts(provider.modelAliases ?? [])
-    setDraftGroups(provider.credentialGroups ?? [])
     setModelEditing(false)
     setModelEvidenceOpen(false)
     setProviderIdentityOpen(false)
     setCapabilityOverridesOpen(false)
     setCredentialGroupsOpen(false)
-    setCredentialText('')
-  }, [provider.name, provider.baseUrl, provider.detectedPresetId, provider.id, provider.manualModels, provider.modelAliases, provider.models, provider.presetId, provider.wireProtocol, provider.modelParameterOverrides, provider.capabilities, provider.clientCompatibilityProfile, provider.credentialSelection, provider.enabledModels])
+  }, [dirty, savedEditVersion])
 
-  useEffect(() => { setWorkspaceView(initialView); setModelQuery(''); setModelFetchFailed(false) }, [initialView, provider.id])
+  useEffect(() => { setWorkspaceView(initialView) }, [initialView, provider.id])
+  useEffect(() => { setModelFetchFailed(false); setModelFetchConflict(false); setParameterModel(undefined); setParameterSearch(''); setAdvancedConnectionOpen(false) }, [provider.id])
 
   useEffect(() => () => {
     syncAndTestAbortController.current?.abort()
@@ -344,7 +415,7 @@ export function ApiKeyPanel({
   }, [controlledExpanded, initiallyExpanded, provider.id])
 
   useEffect(() => {
-    setGroupKeyMasks({})
+    setReadCredentialLabels(undefined)
     setCredentialReadState('idle')
   }, [provider.id])
 
@@ -354,12 +425,15 @@ export function ApiKeyPanel({
       return
     }
     let cancelled = false
-    setGroupKeyMasks({})
+    setReadCredentialLabels(undefined)
     setCredentialReadState('loading')
     void hydrateProviderKey(provider.id).then((keyed) => {
       if (cancelled) return
-      const masks = Object.fromEntries((keyed?.credentialGroups ?? []).map((group) => [group.id, maskSecret(group.apiKey ?? '')]))
-      setGroupKeyMasks(masks)
+      const byId = Object.fromEntries((keyed?.credentialGroups ?? []).map((group) => {
+        const mask = maskSecret(group.apiKey ?? '')
+        return [group.id, { mask, safeName: credentialDisplayNameForActions(group, mask) }]
+      }))
+      setReadCredentialLabels({ providerId: provider.id, sourceGroups: provider.credentialGroups, byId })
       const hasEnabledKey = keyed?.credentialGroups?.length
         ? keyed.credentialGroups.some(group => group.enabled && group.apiKey?.trim()) : !!keyed?.apiKey.trim()
       const hasStoredKey = keyed?.credentialGroups?.length
@@ -373,16 +447,25 @@ export function ApiKeyPanel({
     }
   }, [expanded, workspaceView, hydrateProviderKey, provider.id, provider.credentialGroups, credentialReadRequest])
 
-  async function save(showNotice = true): Promise<boolean> {
+  function assertCurrentDraft(expectedVersion: string): AIProvider {
+    const current = useSettingsStore.getState().providers.find(item => item.id === provider.id)
+    if (!current || providerEditVersion(current) !== expectedVersion || currentDraftSnapshot.current !== draftSnapshot) {
+      throw new ProviderConfigurationConflictError()
+    }
+    return current
+  }
+
+  async function save(showNotice = true, beforeCloseModelReview?: () => void): Promise<boolean> {
     const signal = lifetime.current?.signal
     if (signal?.aborted || saveLock.current) return false
+    const expectedVersion = serverBaseline.current
     const latest = useSettingsStore.getState().providers.find(item => item.id === provider.id)
-    if (!latest || serverBaseline.current !== providerEditVersion(latest)) {
+    if (!latest || expectedVersion !== providerEditVersion(latest)) {
       dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
       return false
     }
     Keyboard.dismiss()
-    saveLock.current = true
+    saveLock.current = 'saving'
     setTask('saving')
     try {
     const pastedGroups = createIncomingGroups(draftGroups.length, credentialText, t)
@@ -393,8 +476,14 @@ export function ApiKeyPanel({
     }
     setSelectionIssue(null)
     let modelParameterOverrides: AIProvider['modelParameterOverrides']
+    let modelDeploymentOverrides: AIProvider['modelDeploymentOverrides']
     try { modelParameterOverrides = parseModelParameterDrafts(parameterDrafts) } catch {
       setSelectionIssue(t('usage.parameterInvalid'))
+      setWorkspaceView('advanced')
+      return false
+    }
+    try { modelDeploymentOverrides = parseModelDeploymentDrafts(deploymentDrafts) } catch {
+      setSelectionIssue(t('modelDeployment.invalid'))
       setWorkspaceView('advanced')
       return false
     }
@@ -402,9 +491,10 @@ export function ApiKeyPanel({
     let resolvedDraftGroups = draftGroups
     let resolvedCredentialSelection = credentialSelection
     let incomingGroups = pastedGroups
+    let keyed: AIProvider | null | undefined
     const hasImportedGroups = draftGroups.some(group => !savedGroupIds.has(group.id))
     if ((pastedGroups.length || hasImportedGroups) && draftGroups.some(group => !group.apiKey?.trim())) {
-      const keyed = await hydrateProviderKey(provider.id, { signal })
+      keyed = await hydrateProviderKey(provider.id, { signal })
       if (signal?.aborted) return false
       if (!keyed) throw new Error('Stored provider credentials are unavailable')
       const storedKeys = new Map(keyed.credentialGroups?.map(group => [group.id, group.apiKey?.trim()]))
@@ -427,7 +517,7 @@ export function ApiKeyPanel({
       incomingGroups = pastedGroups.filter(group => !existingIdsByKey.has(group.apiKey?.trim() ?? ''))
     }
     const credentialGroups = mergeGroups(resolvedDraftGroups, incomingGroups, t)
-    const models = parseModelEntries(modelsText).models
+    const models = currentModels
     const modelAliases = normalizeAliasDrafts(aliasDrafts)
     const applied = applyProviderPreset({
       ...latest,
@@ -441,17 +531,38 @@ export function ApiKeyPanel({
         : 'islemind',
       credentialGroups,
       credentialSelection: resolvedCredentialSelection,
-      models,
+      models: latest.modelCatalogKnown === true || latest.lastModelSyncStatus === 'ok' ? latest.models : models,
       enabledModels: enabledModels === undefined ? undefined : [...new Set([...enabledModels,
         ...models.filter(model => !modelSelectionBaseline.current.models.includes(model)),
         ...modelAliases.filter(alias => !modelSelectionBaseline.current.aliases.some(saved => saved.alias === alias.alias)).map(alias => alias.alias)])],
       manualModels: models,
       modelAliases,
       modelParameterOverrides,
+      modelDeploymentOverrides,
       capabilities: capabilitiesDraft,
       enabled: latest.enabled,
       detectionStatus: latest.detectionStatus ?? 'detected',
     }, presetId)
+    const targetOrigin = connectionOrigin(applied)
+    if (targetOrigin && targetOrigin !== connectionOrigin(latest)) {
+      keyed ??= await hydrateProviderKey(provider.id, { signal })
+      if (signal?.aborted) return false
+      assertCurrentDraft(expectedVersion)
+      if (!keyed) throw new Error('Stored provider credentials are unavailable')
+      const keepsPrimary = !!keyed.apiKey.trim() && (keyed.apiKeySource?.kind === 'primary' || !latest.credentialGroups?.length)
+      const storedKeys = new Map(keyed.credentialGroups?.map(group => [group.id, group.apiKey?.trim()]))
+      const keepsGroup = credentialGroups.some(group => {
+        const key = storedKeys.get(group.id)
+        return !!key && (!group.apiKey?.trim() || group.apiKey.trim() === key)
+      })
+      // Saving changes the destination of retained keys, including paused ones.
+      if ((keepsPrimary || keepsGroup) && !await dialog.confirm({
+        title: t('apiKeyPanel.confirmOriginChange'), message: t('apiKeyPanel.confirmOriginChangeMessage', { origin: targetOrigin }),
+        confirmLabel: t('common.save'), cancelLabel: t('common.cancel'), tone: 'amber', signal,
+      })) return false
+      if (signal?.aborted) return false
+    }
+    assertCurrentDraft(expectedVersion)
     await updateProvider(provider.id, {
       ...applied,
       lastTestStatus: 'idle',
@@ -459,13 +570,16 @@ export function ApiKeyPanel({
       lastTestMessage: undefined,
       lastTestCode: undefined,
       lastModelTestCapabilityChecks: undefined,
-    }, { expectedProvider: latest, signal, preserveCredentialHealth: true })
+    }, { expectedProvider: latest, signal, preserveCredentialHealth: true,
+      ...(clearedDeploymentFeedback.length ? { clearDeploymentFeedbackModels: clearedDeploymentFeedback } : {}) })
     // Retrying a failed durable write must not be mistaken for an external edit.
     serverBaseline.current = providerEditVersion(useSettingsStore.getState().providers.find(item => item.id === provider.id) ?? applied)
     await useSettingsStore.getState().flushProviderPersistence()
     if (signal?.aborted) return false
     resetEditor(useSettingsStore.getState().providers.find(item => item.id === provider.id) ?? applied)
     setModelEditing(false)
+    beforeCloseModelReview?.()
+    setModelSelection(null)
     if (showNotice) {
       const message = pastedGroups.length ? t('apiKeyPanel.savedGroups', { count: credentialGroups.length }) : t('apiKeyPanel.savedConfig')
       dialog.toast({ title: t('apiKeyPanel.providerSaved', { name: resolveProviderDisplayName(applied, t('providerSettings.customProvider')) }), message, tone: 'mint' })
@@ -474,7 +588,7 @@ export function ApiKeyPanel({
     } catch (error) {
       if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
       return false
-    } finally { saveLock.current = false; if (!signal?.aborted) setTask('idle') }
+    } finally { saveLock.current = null; if (!signal?.aborted) setTask('idle') }
   }
 
   async function selectClientCompatibilityMode(mode: ProviderClientCompatibilityMode) {
@@ -485,7 +599,7 @@ export function ApiKeyPanel({
   async function applyLocalProviderChange(updates: Partial<AIProvider>, success?: { title: string; message?: string; tone: 'mint' }, expectedProvider = provider): Promise<void> {
     const signal = lifetime.current?.signal
     if (signal?.aborted || saveLock.current || isBusy || isActivationRunning) return
-    saveLock.current = true
+    saveLock.current = 'saving'
     setTask('saving')
     try {
       await updateProvider(provider.id, updates, { expectedProvider, signal })
@@ -494,7 +608,7 @@ export function ApiKeyPanel({
     } catch (error) {
       if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
     } finally {
-      saveLock.current = false
+      saveLock.current = null
       if (!signal?.aborted) setTask('idle')
     }
   }
@@ -515,24 +629,40 @@ export function ApiKeyPanel({
       setPresetId(draft.presetId)
       setWireProtocol(draft.wireProtocol)
       setBaseUrl(nextDraft.baseUrl)
+      setProtocolChoiceIdentity(JSON.stringify([provider.id, name.trim(), nextDraft.baseUrl.trim()]))
     }
-    const merged = mergeGroups(draftGroups, draft.provider.credentialGroups ?? [], t)
+    const importedGroups = draft.provider.credentialGroups ?? []
+    const merged = mergeGroups(draftGroups, importedGroups, t)
     setDraftGroups(merged)
     if (draft.provider.credentialSelection) {
       const preferred = draft.provider.credentialGroups?.find(group => group.id === draft.provider.credentialSelection?.preferredGroupId)
       setCredentialSelection({ strategy: draft.provider.credentialSelection.strategy,
         preferredGroupId: preferred ? merged.find(group => group.apiKey?.trim() === preferred.apiKey?.trim())?.id : undefined })
     }
-    setCredentialText('')
-    if (draft.provider.enabledModels !== undefined) {
-      setEnabledModels(draft.provider.enabledModels)
+    let nextModelsText = draft.modelText || modelsText
+    const hasModelOwnership = draft.provider.manualModels !== undefined
+      || draft.provider.modelCatalogKnown === true || !!draft.provider.invalidatedCatalogModels?.length
+      || importedGroups.some(group => group.availableModels !== undefined || group.modelCatalogKnown || group.invalidatedCatalogModels?.length)
+    if (hasModelOwnership) {
+      // A duplicate import may keep the saved key's catalog. Never promote a discarded catalog to manual models.
+      const importedManual = resolveImportedProviderManualModels(draft.provider, {
+        credentialGroups: draftGroups, invalidatedCatalogModels: provider.invalidatedCatalogModels,
+      })
+      const existingManual = new Set(currentModels)
+      nextModelsText = [modelsText, ...importedManual.filter(model => !existingManual.has(model))].filter(Boolean).join('\n')
+    }
+    const importedSelection = draft.provider.enabledModels
+    if (importedSelection !== undefined) {
+      setEnabledModels(importedSelection)
+      setModelSelection(selection => selection && { before: importedSelection })
       // An explicit import selects this draft; only subsequent manual additions auto-enable.
       modelSelectionBaseline.current = {
-        models: [...new Set([...getProviderManualModels(provider), ...parseModelEntries(draft.modelText || modelsText).models])],
+        models: [...new Set([...getProviderManualModels(provider), ...parseModels(nextModelsText)])],
         aliases: [...(provider.modelAliases ?? []), ...normalizeAliasDrafts(aliasDrafts)],
       }
     }
-    if (draft.modelText) setModelsText(draft.modelText)
+    if (!hasModelOwnership) setCredentialText('')
+    setModelsText(nextModelsText)
     const messageKey = source === 'clipboard' && draft.count > 1 ? 'providerSettings.importAppliedFirst' : 'providerSettings.importDetected'
     dialog.toast({
       title: t('providerSettings.clipboardDetected'),
@@ -542,10 +672,16 @@ export function ApiKeyPanel({
     return true
   }
 
+  function handleNameText(value: string) {
+    if (saveLock.current !== 'saving') setName(value)
+  }
+
   function handleBaseUrlText(value: string) {
+    // Reject input queued before the native fields reflect the save lock.
+    if (saveLock.current === 'saving') return
     if (looksLikeProviderImportConnectionText(value) && applyProviderImportDraftText(value, 'manual')) return
     setBaseUrl(value)
-    if (shouldSyncWireProtocolFromBaseUrl(providerConfigDraft)) setWireProtocol(inferProviderWireProtocolFromBaseUrl(value))
+    // Editing an existing address preserves its selected protocol; detection and protocol controls are explicit.
   }
 
   function handleCredentialText(value: string) {
@@ -556,7 +692,7 @@ export function ApiKeyPanel({
   async function readProviderClipboard() {
     const signal = lifetime.current?.signal
     if (signal?.aborted || isBusy || saveLock.current) return
-    saveLock.current = true
+    saveLock.current = 'clipboard'
     setTask('clipboard')
     dialog.toast({
       title: t('providerSettings.clipboardPermissionRequest'),
@@ -573,6 +709,10 @@ export function ApiKeyPanel({
       }
       const text = await Clipboard.getStringAsync()
       if (signal?.aborted) return
+      if (currentDraftSnapshot.current !== draftSnapshot) {
+        dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
+        return
+      }
       if (!text.trim()) {
         dialog.toast({ title: t('providerSettings.clipboardEmpty'), tone: 'amber' })
         return
@@ -587,7 +727,7 @@ export function ApiKeyPanel({
         tone: 'amber',
       })
     } finally {
-      saveLock.current = false
+      saveLock.current = null
       if (!signal?.aborted) setTask('idle')
     }
   }
@@ -600,16 +740,26 @@ export function ApiKeyPanel({
     }
   }
 
-  async function deleteDraftGroup(groupId: string) {
+  function deleteDraftGroup(groupId: string, event: GestureResponderEvent) {
+    if (Platform.OS === 'web') {
+      // RN Web can deliver keyboard activation from the document instead of the button.
+      const targets = [event?.currentTarget, event?.target] as unknown as (HTMLElement | undefined)[]
+      const trigger = targets.find(node => node && node.ownerDocument?.activeElement === node)
+      if (trigger) {
+        const panel = workspace.current as HTMLElement | null
+        const add = panel?.querySelector<HTMLElement>('[data-testid="provider-add-tokens"]')
+        if (add?.isConnected && add.ownerDocument === trigger.ownerDocument) add.focus()
+      }
+    }
     const group = draftGroups.find((item) => item.id === groupId)
-    const nextGroups = draftGroups.filter((group) => group.id !== groupId)
-    setDraftGroups(nextGroups)
+    setDraftGroups((groups) => groups.filter((item) => item.id !== groupId))
+    setCredentialSelection((current) => current.preferredGroupId === groupId ? { strategy: current.strategy } : current)
     // Credential removal is part of the local form until Save.
     dialog.toast({ title: t('settingsWorkspace.unsaved'), message: group?.label ?? providerDisplayName, tone: 'amber' })
   }
 
   async function acceptDetection() {
-    setPresetId(detection.presetId)
+    if (!showPresetSuggestion || isBusy || saveLock.current || isActivationRunning) return
     const preset = getProviderPreset(detection.presetId)
     applyPresetDraft(detection.presetId, detection.wireProtocol ?? inferProviderWireProtocolFromBaseUrl(baseUrl))
     const presetLabel = detection.presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : preset.name
@@ -619,38 +769,52 @@ export function ApiKeyPanel({
   async function probeDetection() {
     const signal = lifetime.current?.signal
     if (signal?.aborted || isBusy || saveLock.current || isActivationRunning) return
-    saveLock.current = true
+    saveLock.current = 'probing'
     setTask('probing')
-    dialog.toast({ title: t('apiKeyPanel.interfaceProbeStarted'), message: providerDisplayName, tone: 'mint' })
+    const expectedVersion = serverBaseline.current
     try {
-      const apiKey = await getProbeApiKey()
+      const current = assertCurrentDraft(expectedVersion)
+      const targetOrigin = providerSettingsEndpointOrigin({ baseUrl })
+      const canReuseSavedKey = !!targetOrigin && targetOrigin === connectionOrigin(current)
+      const apiKey = await getProbeApiKey(canReuseSavedKey, current.credentialGroups, signal)
       if (signal?.aborted) return
-      const result = await probeProviderPreset({ baseUrl, name: provider.name, apiKey }, { signal })
+      assertCurrentDraft(expectedVersion)
+      if (!apiKey?.trim()) {
+        dialog.notice({ title: t('apiKeyPanel.interfaceProbeDone'), tone: 'amber',
+          message: targetOrigin && !canReuseSavedKey ? t('apiKeyPanel.probeNewOriginKey', { origin: targetOrigin }) : t('apiKeyPanel.probeKeyUnavailable') })
+        return
+      }
+      dialog.toast({ title: t('apiKeyPanel.interfaceProbeStarted'), message: providerDisplayName, tone: 'mint' })
+      const result = await probeProviderPreset({ baseUrl, name, apiKey }, { signal })
       if (signal?.aborted) return
+      assertCurrentDraft(expectedVersion)
       if (!result.ok) {
         dialog.notice({ title: t('apiKeyPanel.interfaceProbeDone'), message: result.reason, tone: 'amber' })
         return
       }
       setPresetId(result.presetId)
-      applyPresetDraft(result.presetId, result.wireProtocol ?? inferProviderWireProtocolFromBaseUrl(baseUrl))
+      applyPresetDraft(result.presetId, result.wireProtocol ?? inferProviderWireProtocolFromBaseUrl(baseUrl), result.baseUrl ?? baseUrl)
       const presetLabel = result.presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : getProviderPreset(result.presetId).name
       dialog.toast({ title: t('apiKeyPanel.interfaceProbeDone'), message: `${providerDisplayName} · ${presetLabel}`, tone: 'mint' })
     } catch (error) {
       if (!signal?.aborted && !isProviderOperationAbort(error)) {
-        dialog.notice({ title: t('apiKeyPanel.interfaceProbeDone'), message: t('settingsSubsystem.loadFailed'), tone: 'danger' })
+        dialog.notice({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'apiKeyPanel.interfaceProbeDone'),
+          message: error instanceof ProviderConfigurationConflictError ? undefined : t('settingsSubsystem.loadFailed'), tone: 'danger' })
       }
     } finally {
-      saveLock.current = false
+      saveLock.current = null
       if (!signal?.aborted) setTask('idle')
     }
   }
 
-  async function syncAndTest() {
+  async function syncAndTest(event?: GestureResponderEvent) {
     const signal = lifetime.current?.signal
     if (signal?.aborted || isBusy || saveLock.current || syncAndTestAbortController.current) return
+    const focus = prepareModelReviewFocus(event, MODEL_REVIEW_HEADING)
     const abortController = new AbortController()
     syncAndTestAbortController.current = abortController
     setModelFetchFailed(false)
+    setModelFetchConflict(false)
     setTask('syncing')
     try {
       if (!await save(false)) return
@@ -669,19 +833,40 @@ export function ApiKeyPanel({
         signal: abortController.signal,
       })
       if (abortController.signal.aborted || syncAndTestAbortController.current !== abortController) return
-      const latest = useSettingsStore.getState().providers.find((item) => item.id === provider.id)
-      if (latest) setModelsText(formatModelEntries(latest))
+      const state = useSettingsStore.getState()
+      const latest = state.providers.find((item) => item.id === provider.id)
+      if (latest) resetEditor(latest)
+      const refreshed = latest ?? current
+      const reviewCount = result.synced ? getPolicyAllowedProviderModels({ ...refreshed, enabledModels: undefined }, state.settings).length : 0
+      if (result.synced) {
+        if (reviewCount > 0) {
+          focus?.queue()
+          setModelSelection({ before: refreshed.enabledModels })
+        }
+        setModelQuery('')
+        setModelSourceId(null)
+        setModelPage(0)
+      }
+      const partial = result.synced && hasPartialCredentialCatalog(refreshed)
+      const complete = result.synced && !partial
       // Fetching a catalog can succeed while this connection remains disabled.
       // Activation readiness must not turn that success into a warning.
       setModelFetchFailed(!result.synced)
       dialog.toast({
-        title: t(result.synced ? 'apiKeyPanel.fetchAndTestDone' : 'apiKeyPanel.fetchAndTestNeedsCheck'),
-        message: result.synced ? t('apiKeyPanel.modelCount', { count: getPolicyAllowedProviderModels({ ...(latest ?? current), enabledModels: undefined }, settings).length }) : providerDisplayName,
-        tone: result.synced ? 'mint' : 'amber',
+        replaceKey: `provider-model-discovery:${provider.id}`,
+        title: t(complete ? 'apiKeyPanel.fetchAndTestDone' : 'apiKeyPanel.fetchAndTestNeedsCheck'),
+        message: partial ? t('apiKeyPanel.modelFetchPartial') : complete
+          ? t('apiKeyPanel.modelCount', { count: reviewCount }) : providerDisplayName,
+        tone: complete ? 'mint' : 'amber',
       })
     } catch (error) {
-      if (!isProviderOperationAbort(error)) setModelFetchFailed(true)
+      if (!isProviderOperationAbort(error)) {
+        const conflict = error instanceof ProviderConfigurationConflictError
+        setModelFetchFailed(!conflict)
+        setModelFetchConflict(conflict)
+      }
     } finally {
+      focus?.stop()
       if (syncAndTestAbortController.current === abortController) {
         syncAndTestAbortController.current = null
         setTask('idle')
@@ -713,7 +898,7 @@ export function ApiKeyPanel({
     if (dirty && !await save(false)) return
     if (signal?.aborted) return
     setTask('saving')
-    saveLock.current = true
+    saveLock.current = 'saving'
     setSelectionIssue(null)
     try {
       const store = useSettingsStore.getState()
@@ -728,33 +913,42 @@ export function ApiKeyPanel({
         setSelectionIssue(t('chat.modelNotInProvider', { model, provider: providerDisplayName }))
         return
       }
+      const expected = snapshotProviderConfiguration(current)
+      const checkConnection = (enabled: boolean) => {
+        const latest = useSettingsStore.getState()
+        const configured = latest.providers.find(item => item.id === provider.id)
+        assertProviderSelectionConfiguration(configured, { ...expected, enabled })
+        if (!configured || !getPolicyAllowedProviderModels(configured, latest.settings).includes(model)) {
+          throw new ProviderConfigurationConflictError()
+        }
+      }
       const keyed = await store.hydrateProviderKey(provider.id)
       if (signal?.aborted) return
       checkPreference()
-      const credential = keyed?.credentialGroups?.length
-        ? keyed.credentialGroups.find(group => group.enabled && group.apiKey?.trim())?.apiKey?.trim() : keyed?.apiKey.trim()
-      const hasStoredGroupKey = keyed?.credentialGroups?.some(group => group.apiKey?.trim())
+      checkConnection(expected.enabled)
+      const credential = keyed ? chooseCredentialForModel(keyed, model).apiKey : ''
       const issue = keyed && getProviderConfigIssue(keyed, credential)
       if (!credential || issue) {
-        setSelectionIssue(!credential ? t(hasStoredGroupKey ? 'settingsSubsystem.connectionKeysDisabled' : 'chat.providerMissingKey') : t(issue!.messageKey ?? issue!.message))
+        const storedGroups = keyed?.credentialGroups?.filter(group => group.apiKey?.trim())
+        const missingKeyLabel = storedGroups?.some(group => group.enabled) ? 'apiKeyPanel.modelKeyUnavailable'
+          : storedGroups?.length ? 'settingsSubsystem.connectionKeysDisabled' : 'chat.providerMissingKey'
+        setSelectionIssue(!credential ? t(missingKeyLabel) : t(issue!.messageKey ?? issue!.message))
         setWorkspaceView('connection')
         return
       }
       // Choosing a model only changes local preferences. It never probes a
       // credential, dispatches work or rewrites an existing conversation.
-      await store.updateProvider(provider.id, { enabled: true }, { expectedProvider: current, signal })
+      await store.updateProvider(provider.id, { enabled: true }, { expectedProvider: expected, signal, preserveCredentialHealth: true })
       await store.flushProviderPersistence()
       if (signal?.aborted) return
       checkPreference()
-      await store.rememberPreferredModel(provider.id, model)
+      checkConnection(true)
+      await store.updateSettings({
+        defaultProvider: provider.id,
+        lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId: provider.id, model },
+      })
       if (signal?.aborted) return
-      const selectedPreference = useSettingsStore.getState().settings
-      if (selectedPreference.defaultProvider !== store.settings.defaultProvider
-        || selectedPreference.lastPreferredModel?.providerId !== provider.id
-        || selectedPreference.lastPreferredModel?.model !== model) throw new ProviderConfigurationConflictError()
-      store.updateSettings({ defaultProvider: provider.id })
-      await flushPersistedSettings()
-      if (signal?.aborted) return
+      checkConnection(true)
       const finalPreference = useSettingsStore.getState().settings
       if (finalPreference.defaultProvider !== provider.id || finalPreference.lastPreferredModel?.providerId !== provider.id
         || finalPreference.lastPreferredModel?.model !== model) throw new ProviderConfigurationConflictError()
@@ -766,7 +960,7 @@ export function ApiKeyPanel({
         setSelectionIssue(t(key))
         dialog.toast({ title: t(key), tone: 'danger' })
       }
-    } finally { saveLock.current = false; if (!signal?.aborted) setTask('idle') }
+    } finally { saveLock.current = null; if (!signal?.aborted) setTask('idle') }
   }
 
   function setDefaultProvider() {
@@ -778,7 +972,7 @@ export function ApiKeyPanel({
     const signal = lifetime.current?.signal
     if (signal?.aborted || saveLock.current || isBusy || isActivationRunning) return
     const expectedProvider = snapshotProviderConfiguration(provider)
-    saveLock.current = true
+    saveLock.current = 'saving'
     setTask('saving')
     try {
     const confirmed = await dialog.confirm({
@@ -798,9 +992,57 @@ export function ApiKeyPanel({
     } catch (error) {
       if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
     } finally {
-      saveLock.current = false
+      saveLock.current = null
       if (!signal?.aborted) setTask('idle')
     }
+  }
+
+  function selectModels(models: string[], selected: boolean) {
+    setEnabledModels(current => {
+      if (current === undefined && selected) return current
+      const matchingIds = new Set(models.map(model => model.trim()))
+      // Global access rules hide models without changing the connection's selection.
+      const next = new Set((current ?? getPolicyAllowedProviderModels(provider)).filter(model => !matchingIds.has(model.trim())))
+      if (selected) for (const model of models) next.add(model)
+      return [...next]
+    })
+  }
+
+  function prepareModelReviewFocus(event: GestureResponderEvent | undefined, targetId: string) {
+    const press = (event?.nativeEvent ?? event) as unknown as PointerEvent | undefined
+    const keyboard = press?.type === 'keyup' || (press?.type === 'click' && press.detail === 0 && !press.pointerType)
+    const trigger = keyboard ? focusedWebPressTarget(event) : undefined
+    if (!trigger) return
+    const doc = trigger.ownerDocument
+    let moved = false
+    // A disabled trigger can blur while waiting. Distinguish this from moving to another control.
+    const rememberFocusMove = (next: FocusEvent) => { if (next.target !== trigger) moved = true }
+    doc.addEventListener('focusin', rememberFocusMove, { signal: lifetime.current?.signal })
+    return {
+      queue: () => { if (!moved) modelReviewFocus.current = { trigger, targetId } },
+      stop: () => doc.removeEventListener('focusin', rememberFocusMove),
+    }
+  }
+
+  function openModelSelection(event: GestureResponderEvent) {
+    const focus = prepareModelReviewFocus(event, MODEL_REVIEW_HEADING)
+    focus?.queue()
+    focus?.stop()
+    setModelSelection({ before: enabledModels })
+  }
+
+  async function saveModelSelection(event: GestureResponderEvent) {
+    const focus = prepareModelReviewFocus(event, MODEL_SELECT_ACTION)
+    try { await save(true, focus?.queue) } finally { focus?.stop() }
+  }
+
+  function cancelModelSelection(event: GestureResponderEvent) {
+    if (!modelSelection) return
+    const focus = prepareModelReviewFocus(event, MODEL_SELECT_ACTION)
+    focus?.queue()
+    focus?.stop()
+    setEnabledModels(modelSelection.before)
+    setModelSelection(null)
   }
 
   function cancelModelEditing() {
@@ -816,8 +1058,7 @@ export function ApiKeyPanel({
   }
 
   function appendModelEntry(model: string) {
-    const parsed = parseModelEntries(modelsText)
-    if (parsed.models.includes(model)) {
+    if (currentModels.includes(model)) {
       setModelEditing(true)
       return
     }
@@ -832,7 +1073,9 @@ export function ApiKeyPanel({
 
   function selectWireProtocol(nextProtocol: ProviderWireProtocol) {
     setWireProtocol(nextProtocol)
-    setBaseUrl(resolveProviderConfigDraft({ provider, presetId, baseUrl, wireProtocol: nextProtocol }).baseUrl)
+    const nextBaseUrl = resolveProviderConfigDraft({ provider, presetId, baseUrl, wireProtocol: nextProtocol }).baseUrl
+    setBaseUrl(nextBaseUrl)
+    setProtocolChoiceIdentity(JSON.stringify([provider.id, name.trim(), nextBaseUrl.trim()]))
     dialog.toast({ title: t('apiKeyPanel.protocolChanged', { protocol: t(`providerSettings.protocol.${nextProtocol}`) }), tone: 'mint' })
   }
 
@@ -849,23 +1092,52 @@ export function ApiKeyPanel({
     setCapabilitiesDraft(next)
   }
 
-  function applyPresetDraft(nextPresetId: ProviderPresetId, nextWireProtocol: ProviderWireProtocol) {
-    const nextDraft = resolveProviderConfigDraft({ provider, presetId: nextPresetId, baseUrl, wireProtocol: nextWireProtocol })
+  function applyPresetDraft(nextPresetId: ProviderPresetId, nextWireProtocol: ProviderWireProtocol, nextBaseUrl = baseUrl) {
+    const nextDraft = resolveProviderConfigDraft({ provider, presetId: nextPresetId, baseUrl: nextBaseUrl, wireProtocol: nextWireProtocol })
     setPresetId(nextPresetId)
     setWireProtocol(nextWireProtocol)
     setBaseUrl(nextDraft.baseUrl)
+    setProtocolChoiceIdentity(JSON.stringify([provider.id, name.trim(), nextDraft.baseUrl.trim()]))
   }
 
-  async function getProbeApiKey(): Promise<string | undefined> {
-    const typed = parseCredentialGroups(credentialText, { explicit: true })[0]?.apiKey
-    if (typed) return typed
-    const keyed = await hydrateProviderKey(provider.id)
-    return keyed?.credentialGroups?.find((group) => group.enabled && group.apiKey?.trim())?.apiKey ?? keyed?.apiKey
+  async function getProbeApiKey(canReuseSavedKey: boolean, savedGroups: AIProvider['credentialGroups'], signal?: AbortSignal): Promise<string | undefined> {
+    if (credentialText.trim()) return selectProviderProbeCredential({ providerApiKey: '',
+      credentials: parseCredentialGroups(credentialText, { explicit: true }) }).apiKey
+    if (!canReuseSavedKey) {
+      const savedKeys = new Map(savedGroups?.map(group => [group.id, group.apiKey?.trim()]))
+      return selectProviderProbeCredential({ providerApiKey: '', selectionPolicy: credentialSelection,
+        credentials: draftGroups.filter(group => group.apiKey?.trim() && group.apiKey.trim() !== savedKeys.get(group.id)) }).apiKey
+    }
+    const keyed = await hydrateProviderKey(provider.id, { signal })
+    if (!keyed || signal?.aborted) return undefined
+    const stored = new Map(keyed.credentialGroups?.map(group => [group.id, group]))
+    return selectProviderProbeCredential({
+      providerApiKey: provider.credentialGroups?.length ? '' : keyed.apiKey,
+      credentials: draftGroups.map(group => ({ ...stored.get(group.id), ...group,
+        apiKey: group.apiKey?.trim() ? group.apiKey : stored.get(group.id)?.apiKey })),
+      selectionPolicy: credentialSelection,
+    }).apiKey
   }
 
   function setPanelExpanded(next: boolean) {
     if (controlledExpanded === undefined) setLocalExpanded(next)
     onExpandedChange?.(next)
+  }
+
+  function selectWorkspaceView(view: ProviderWorkspaceView) {
+    currentView.current = view
+    setWorkspaceView(view)
+    onViewChange?.(view)
+  }
+
+  async function saveWorkspace(event?: GestureResponderEvent) {
+    const chooseModel = workspaceView === 'connection'
+    const trigger = Platform.OS === 'web' && chooseModel ? event?.currentTarget as unknown as HTMLElement | undefined : undefined
+    const moveFocus = trigger && trigger.ownerDocument?.activeElement === trigger
+    const saved = await save()
+    if (!saved || !chooseModel || currentView.current !== 'connection') return
+    saveFocus.current = moveFocus ? trigger : null
+    selectWorkspaceView('models')
   }
 
   return (
@@ -874,10 +1146,10 @@ export function ApiKeyPanel({
       animate={{ opacity: provider.enabled ? 1 : 0.82 }}
       transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }}
       style={[{
-        borderRadius: Math.min(colors.ui.radius.panel, 8),
-        padding: compact ? 8 : 10,
-        backgroundColor: colors.ui.liquidGlass ? colors.ui.semantic.chrome.background : colors.ui.semantic.surface.muted,
-        borderWidth: colors.ui.monet ? 1 : StyleSheet.hairlineWidth,
+        ...pageSurfaceGeometry(colors.design!, 'panel'),
+        padding: hideHeader ? 0 : compact ? 8 : 10,
+        backgroundColor: hideHeader ? 'transparent' : colors.ui.liquidGlass ? colors.ui.semantic.chrome.background : colors.ui.semantic.surface.muted,
+        borderWidth: hideHeader ? 0 : colors.ui.monet ? 1 : StyleSheet.hairlineWidth,
         borderColor: colors.ui.liquidGlass ? colors.ui.actionBar.itemBorder : colors.ui.monet ? colors.material.stroke : colors.ui.semantic.chrome.border,
         marginBottom: hideHeader ? 0 : 8,
       }, style]}
@@ -895,7 +1167,7 @@ export function ApiKeyPanel({
               {provider.lastModelSyncStatus === 'bad' ? <MiniBadge label={t('apiKeyPanel.syncFailed')} tone="warning" /> : null}
             </View>
             <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 2, includeFontPadding: false }}>
-              {getProviderDisplayModel(provider, primaryModel)} · {t('apiKeyPanel.modelCount', { count: allAvailableModels.length })} · {t('apiKeyPanel.tokenGroups', { count: Math.max(groupCount, hasKey ? 1 : 0) })}
+              {displayModel(primaryModel)} · {t('apiKeyPanel.modelCount', { count: allAvailableModels.length })} · {t('apiKeyPanel.tokenGroups', { count: Math.max(groupCount, hasKey ? 1 : 0) })}
             </Text>
             <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 2, fontWeight: '800', includeFontPadding: false }}>
               {capabilitySummary}
@@ -909,8 +1181,10 @@ export function ApiKeyPanel({
       ) : null}
 
       {expanded ? (
-        <MotiView from={motion === 'full' ? { opacity: 0, translateY: -8 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={{ marginTop: hideHeader ? 0 : 10, gap: 10 }}>
-          <ProviderWorkspaceTabs value={workspaceView} onChange={view => { setWorkspaceView(view); onViewChange?.(view) }} />
+        <MotiView ref={Platform.OS === 'web' ? workspace : undefined} from={motion === 'full' ? { opacity: 0, translateY: -8 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={{ marginTop: hideHeader ? 0 : 10, gap: 10 }}>
+          <ProviderWorkspaceTabs value={workspaceView} onChange={selectWorkspaceView} />
+          {workspaceView !== 'connection' && workspaceView !== 'advanced' && providerSettingsEndpointOrigin(provider) ? <Text testID="provider-detail-origin"
+            style={[colors.design!.semantic.typography.caption, { color: colors.textSecondary }]}>{providerSettingsEndpointOrigin(provider)}</Text> : null}
           {workspaceView === 'connection' ? <IsleToggle title={t('settingsUx.useConnection')} description={t('settingsUx.localOnly')}
             active={provider.enabled} onPress={() => void toggleProviderEnabled()} /> : null}
           {workspaceView === 'connection' && connectionReferencesPort ? <ProviderConnectionReferences
@@ -918,11 +1192,11 @@ export function ApiKeyPanel({
           <View accessibilityLiveRegion="polite" style={{ gap: 4 }}>
             <Text accessibilityRole={credentialReadState === 'failed' ? 'alert' : undefined} style={{ color: colors.text, fontSize: 14, lineHeight: 22 }}>{t(dirty ? 'settingsWorkspace.unsaved' : credentialReadState === 'loading' ? 'common.loading' : credentialReadState === 'failed' ? 'settingsSubsystem.loadFailed' : credentialReadState === 'ready' ? 'settingsSubsystem.connectionReady' : credentialReadState === 'disabled' ? 'settingsSubsystem.connectionKeysDisabled' : credentialReadState === 'missing' ? 'settingsSubsystem.connectionMissing' : 'settingsSubsystem.savedNotVerified')} · {t(provider.enabled ? 'settings.enabled' : 'settings.disabled')}{isDefault ? ` · ${t('providerSettings.defaultConnection')}` : ''}</Text>
             {credentialReadState === 'failed' ? <MiniAction label={t('common.retry')} onPress={() => { setWorkspaceView('connection'); setCredentialReadRequest(value => value + 1) }} /> : null}
-            <Text style={{ color: colors.textSecondary, fontSize: 14 }}>{t('settingsSubsystem.modelCount', { count: modelInventory.selectableModels })}</Text>
-            {getProviderGatewayInfo(provider) ? <Text testID="provider-gateway-summary" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 21 }}>
+            {workspaceView === 'connection' || workspaceView === 'models' ? <Text style={{ color: colors.textSecondary, fontSize: 14 }}>{t('settingsSubsystem.modelCount', { count: modelInventory.selectableModels })}</Text> : null}
+            {workspaceView === 'connection' && getProviderGatewayInfo(provider) ? <Text testID="provider-gateway-summary" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 21 }}>
               {t(getProviderGatewayInfo(provider)?.kind === 'magpie' ? 'gateway.magpieSummary' : 'gateway.lanSummary')}
             </Text> : null}
-            {getProviderGatewayInfo(provider)?.loopback ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground, fontSize: 14, lineHeight: 21 }}>
+            {workspaceView === 'connection' && getProviderGatewayInfo(provider)?.loopback ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground, fontSize: 14, lineHeight: 21 }}>
               {t('gateway.loopbackHint')}
             </Text> : null}
           </View>
@@ -935,36 +1209,26 @@ export function ApiKeyPanel({
                 <View accessibilityRole="alert" style={{ flex: 1, minWidth: 0 }}>
                   <Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>{t('apiKeyPanel.latestCheck')}</Text>
                   <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 2 }}>{modelSyncIssue}</Text>
-                  {availableModels.length ? <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 2 }}>{t('settingsSubsystem.cachedModels')}</Text> : null}
+                  {availableModels.length && !partialCatalog ? <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 2 }}>{t('settingsSubsystem.cachedModels')}</Text> : null}
                 </View>
               </View>
-              {workspaceView === 'models' && hasKey ? <MiniAction label={t('apiKeyPanel.configureConnection')} disabled={isBusy} onPress={() => setWorkspaceView('connection')} /> : null}
+              {workspaceView === 'models' && hasKey && !modelFetchConflict ? <MiniAction label={t('apiKeyPanel.configureConnection')} disabled={isBusy} onPress={() => setWorkspaceView('connection')} /> : null}
             </View>
           ) : null}
-          {workspaceView === 'advanced' && providerConfigDraft.isProtocolSelectable ? (
-            <View style={{ padding: 10, gap: 8, ...panelCardStyle(colors) }}>
-              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{t('providerSettings.protocol.title')}</Text>
-              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                {PROVIDER_WIRE_PROTOCOL_OPTIONS.map((protocol) => (
-                  <ChoiceButton key={protocol} active={wireProtocol === protocol} label={t(`providerSettings.protocol.${protocol}`)} onPress={() => selectWireProtocol(protocol)} />
-                ))}
-              </View>
-              <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20 }}>{t('providerSettings.protocol.endpointNote')}</Text>
-            </View>
-          ) : null}
-
           {workspaceView === 'connection' ? (
             <IsleField
               label={t('providerSettings.name')}
-              inputProps={{ value: name, onChangeText: setName, autoCorrect: false }}
+              inputProps={{ testID: 'provider-connection-name', value: name, onChangeText: handleNameText, editable: !savingConnection, autoCorrect: false }}
             />
           ) : null}
           {workspaceView === 'connection' ? (
             <IsleField
               label={t('providerSettings.baseUrl')}
               inputProps={{
+                testID: 'provider-connection-url',
                 value: baseUrl,
                 onChangeText: handleBaseUrlText,
+                editable: !savingConnection,
                 autoCapitalize: 'none',
                 autoCorrect: false,
                 returnKeyType: 'done',
@@ -979,7 +1243,22 @@ export function ApiKeyPanel({
               <ProviderModelParameterEditor key={provider.id} provider={parameterPreviewProvider} models={parameterModels}
                 initialModel={capabilityModel} selectedModel={parameterModel} onSelectedModelChange={setParameterModel}
                 search={parameterSearch} onSearchChange={setParameterSearch} disabled={isBusy}
-                drafts={parameterDrafts} onChange={setParameterDrafts} />
+                drafts={parameterDrafts} onChange={setParameterDrafts} deploymentDrafts={deploymentDrafts} onDeploymentChange={setDeploymentDrafts}
+                onClearDeploymentFeedback={model => setClearedDeploymentFeedback(current => [...new Set([...current, model])])} />
+              <IslePressable testID="provider-advanced-connection-toggle" accessibilityRole="button" accessibilityState={{ expanded: advancedConnectionOpen }}
+                accessibilityLabel={t('modelConfiguration.connectionOptions')} onPress={() => setAdvancedConnectionOpen(value => !value)}
+                style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12 }}>
+                <Text style={[colors.design!.semantic.typography.label, { flex: 1, color: colors.text }]}>{t('modelConfiguration.connectionOptions')}</Text>
+                <AppIcon name={advancedConnectionOpen ? 'collapse' : 'back-next'} color={colors.textSecondary} size={16} />
+              </IslePressable>
+              <View style={{ display: advancedConnectionOpen ? 'flex' : 'none', gap: 14 }}>
+              {providerConfigDraft.isProtocolSelectable ? <View testID="provider-protocol-options" style={{ padding: 10, gap: 8, ...panelCardStyle(colors) }}>
+                <Text style={[colors.design!.semantic.typography.label, { color: colors.text }]}>{t('providerSettings.protocol.title')}</Text>
+                <WorkspaceTabs role="radio" testID="provider-protocol" accessibilityLabel={t('providerSettings.protocol.title')}
+                  value={wireProtocol} onChange={selectWireProtocol} disabled={isBusy} minItemWidth={140}
+                  tabs={PROVIDER_WIRE_PROTOCOL_OPTIONS.map(protocol => ({ value: protocol, label: t(`providerSettings.protocol.${protocol}`) }))} />
+                {providerConfigDraft.credentialMode === 'token-plan' ? <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('providerSettings.protocol.endpointNote')}</Text> : null}
+              </View> : null}
               {runtimeDetail ? <ProviderRuntimeDiagnosticsPanel detail={runtimeDetail} /> : null}
               <View style={{ gap: 8 }}>
                 <SectionHeader
@@ -990,6 +1269,7 @@ export function ApiKeyPanel({
                   {clientCompatibilityModes.map((mode) => (
                     <ChoiceButton
                       key={mode}
+                      testID={`provider-client-${mode}`}
                       active={selectedClientCompatibilityMode === mode}
                       label={t(`providerSettings.clientCompatibility.${mode}`)}
                       onPress={() => void selectClientCompatibilityMode(mode)}
@@ -998,26 +1278,27 @@ export function ApiKeyPanel({
                 </View>
               </View>
 
-              <View style={{ padding: 10, ...panelCardStyle(colors) }}>
+              <View testID="provider-protocol-current" style={{ padding: 10, gap: 12, ...panelCardStyle(colors) }}>
                 <SectionHeader
                   title={t('apiKeyPanel.autoDetect')}
-                  description={`${detection.reason} · ${t('apiKeyPanel.suggestedPreset', { name: detectedPresetLabel })}`}
+                  description={currentProtocolLabel}
                   action={
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                      <MiniAction label={t('apiKeyPanel.applyDetection')} onPress={() => void acceptDetection()}>
-                        <AppIcon name="search-check" color={colors.textTertiary} size={15} />
-                      </MiniAction>
-                      <MiniAction label={task === 'probing' ? t('apiKeyPanel.probing') : t('apiKeyPanel.detectInterface')} onPress={() => void probeDetection()} disabled={isBusy || !baseUrl.trim() || !hasKey}>
-                        <AppIcon name="spark" color={colors.textTertiary} size={15} />
-                      </MiniAction>
-                    </View>
+                    <MiniAction label={task === 'probing' ? t('apiKeyPanel.probing') : t('apiKeyPanel.detectInterface')} onPress={() => void probeDetection()} disabled={isBusy || !baseUrl.trim() || !hasKey}>
+                      <AppIcon name="spark" color={colors.textTertiary} size={15} />
+                    </MiniAction>
                   }
                 />
+                {showPresetSuggestion ? <View testID="provider-protocol-suggestion">
+                  <SectionHeader title={t('apiKeyPanel.suggestedPreset', { name: detectedPresetLabel })} description={detection.reason}
+                    action={<MiniAction label={t('apiKeyPanel.applyDetection')} onPress={() => void acceptDetection()} disabled={isBusy}>
+                      <AppIcon name="search-check" color={colors.textTertiary} size={15} />
+                    </MiniAction>} />
+                </View> : null}
               </View>
 
               <CompactDisclosureRow
                 title={t('apiKeyPanel.advancedInterfaceSettings')}
-                detail={`${selectedPresetLabel} · ${t('apiKeyPanel.suggestedPreset', { name: detectedPresetLabel })}`}
+                detail={selectedPresetLabel}
                 icon={<AppIcon name="settings-sliders" color={colors.textTertiary} size={15} />}
                 open={providerIdentityOpen}
                 onPress={() => setProviderIdentityOpen((value) => !value)}
@@ -1026,7 +1307,7 @@ export function ApiKeyPanel({
                 <MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={{ padding: 10, ...panelCardStyle(colors) }}>
                   <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
                   {PROVIDER_VENDOR_PRESETS.map((preset) => (
-                    <ChoiceButton key={preset.id} active={presetId === preset.id} label={preset.name} onPress={() => selectPreset(preset.id)} />
+                    <ChoiceButton key={preset.id} testID={`provider-preset-${preset.id}`} active={presetId === preset.id} label={preset.name} onPress={() => selectPreset(preset.id)} />
                   ))}
                   </View>
                 </MotiView>
@@ -1061,6 +1342,7 @@ export function ApiKeyPanel({
                   <AppIcon name="delete" color={colors.ui.tone.danger.foreground} size={15} />
                 </MiniAction>
               </View>
+              </View>
             </View>
           ) : null}
 
@@ -1080,6 +1362,12 @@ export function ApiKeyPanel({
             />
             {hydratedGroups.length ? (
               <View style={{ gap: 8 }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '700' }}>{t('apiKeyPanel.credentialStrategy')}</Text>
+                <WorkspaceTabs role="radio" testID="provider-credential-strategy" accessibilityLabel={t('apiKeyPanel.credentialStrategy')}
+                  value={credentialSelection.strategy} disabled={isBusy}
+                  tabs={PROVIDER_CREDENTIAL_SELECTION_STRATEGIES.map(value => ({ value, label: t(`apiKeyPanel.credentialStrategies.${value}`) }))}
+                  onChange={strategy => setCredentialSelection(current => ({ ...current, strategy }))} />
+                <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20 }}>{t(`apiKeyPanel.credentialStrategyDetails.${credentialSelection.strategy}`)}</Text>
                 {hydratedGroups.length > API_KEY_PANEL_CREDENTIAL_GROUP_INLINE_LIMIT ? (
                   <CompactDisclosureRow
                     title={credentialGroupsExpanded ? t('apiKeyPanel.hideCredentialGroups') : t('apiKeyPanel.showAllCredentialGroups', { count: hydratedGroups.length })}
@@ -1092,19 +1380,32 @@ export function ApiKeyPanel({
                     onPress={() => setCredentialGroupsOpen((value) => !value)}
                   />
                 ) : null}
-                {visibleCredentialGroups.map((group, index) => (
-                  <CredentialGroupRow
-                    key={group.id}
-                    group={group}
-                    index={index}
-                    maskedKey={groupKeyMasks[group.id] || maskSecret(group.apiKey ?? '')}
-                    emptyKeyLabel={t(credentialReadState === 'idle' || credentialReadState === 'loading' ? 'common.loading' : credentialReadState === 'failed' ? 'settingsSubsystem.loadFailed' : provider.credentialGroups?.some(existing => existing.id === group.id) ? 'settingsSubsystem.connectionMissing' : 'apiKeyPanel.newTokenPending')}
-                    onChangeLabel={(label) => updateDraftGroup(group.id, { label })}
-                    onChangeKey={(apiKey) => updateDraftGroup(group.id, { apiKey })}
-                    onToggle={() => updateDraftGroup(group.id, { enabled: !group.enabled })}
-                    onDelete={() => void deleteDraftGroup(group.id)}
-                  />
-                ))}
+                {visibleCredentialGroups.map((group, index) => {
+                  const stored = provider.credentialGroups?.some(existing => existing.id === group.id)
+                  const read = groupKeyDisplay?.[group.id]
+                  const maskedKey = read?.mask || maskSecret(group.apiKey ?? '')
+                  const safeName = credentialDisplayNameForActions(group, maskedKey)
+                  // A stored key is opaque to the draft. Only announce a name checked against that key.
+                  const accessibleName = !stored || safeName === read?.safeName ? safeName : ''
+                  return (
+                    <CredentialGroupRow
+                      key={group.id}
+                      group={group}
+                      index={index}
+                      preferred={credentialSelection.preferredGroupId === group.id}
+                      disabled={isBusy}
+                      onPrefer={() => setCredentialSelection(current => ({ strategy: current.strategy,
+                        ...(current.preferredGroupId === group.id ? {} : { preferredGroupId: group.id }) }))}
+                      maskedKey={maskedKey}
+                      accessibleName={accessibleName}
+                      emptyKeyLabel={t(credentialReadState === 'idle' || credentialReadState === 'loading' ? 'common.loading' : credentialReadState === 'failed' ? 'settingsSubsystem.loadFailed' : stored ? 'settingsSubsystem.connectionMissing' : 'apiKeyPanel.newTokenPending')}
+                      onChangeLabel={(label) => updateDraftGroup(group.id, { label })}
+                      onChangeKey={(apiKey) => updateDraftGroup(group.id, { apiKey })}
+                      onToggle={() => updateDraftGroup(group.id, { enabled: !group.enabled })}
+                      onDelete={event => deleteDraftGroup(group.id, event)}
+                    />
+                  )
+                })}
                 {hiddenCredentialGroupCount ? (
                   <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>
                     {t('apiKeyPanel.hiddenCredentialGroups', { count: hiddenCredentialGroupCount })}
@@ -1116,6 +1417,7 @@ export function ApiKeyPanel({
             )}
             <IslePressable
               haptic
+              testID="provider-add-tokens"
               accessibilityRole="button"
               accessibilityLabel={t('apiKeyPanel.addTokens')}
               accessibilityState={{ expanded: credentialEditorExpanded }}
@@ -1137,7 +1439,12 @@ export function ApiKeyPanel({
           </View> : null}
 
           {workspaceView === 'models' ? <View testID="provider-model-workspace" style={{ gap: 10 }}>
-              {modelEditing ? (
+              {selectingModels ? <SectionHeader title={t('apiKeyPanel.selectModels')} webHeadingTestID={MODEL_REVIEW_HEADING}
+                description={t('apiKeyPanel.modelsSelectedCount', { selected: catalogModels.filter(model => selectedModelSet.has(model.trim())).length, total: catalogModels.length })}
+                action={<View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  <MiniAction label={t('common.cancel')} disabled={isBusy} onPress={cancelModelSelection} />
+                  <MiniAction label={t('common.save')} disabled={isBusy} onPress={event => void saveModelSelection(event)} />
+                </View>} /> : modelEditing ? (
                 <SectionHeader
                   title={t('apiKeyPanel.modelList')}
                   description={t('apiKeyPanel.editing')}
@@ -1155,8 +1462,9 @@ export function ApiKeyPanel({
                   <ActionButton
                     label={t(!hasKey ? 'apiKeyPanel.configureConnection' : task === 'syncing' ? 'apiKeyPanel.fetchAndTestStarted' : modelSyncIssue ? 'apiKeyPanel.retryFetchModels' : 'apiKeyPanel.fetchModelsAndTest')}
                     busy={task === 'syncing'} secondary={availableModels.length > 0} disabled={isBusy}
-                    onPress={() => { if (!hasKey) setWorkspaceView('connection'); else void syncAndTest() }}
+                    onPress={event => { if (!hasKey) setWorkspaceView('connection'); else void syncAndTest(event) }}
                   />
+                  {catalogModels.length ? <MiniAction testID={MODEL_SELECT_ACTION} label={t('apiKeyPanel.selectModels')} onPress={openModelSelection} disabled={isBusy} /> : null}
                   <MiniAction label={t('common.edit')} onPress={enterModelEditing} disabled={isBusy}>
                     <AppIcon name="edit" color={colors.textTertiary} size={15} />
                   </MiniAction>
@@ -1164,27 +1472,39 @@ export function ApiKeyPanel({
               )}
               {!modelEditing ? <View testID="provider-model-choices" style={{ gap: 8 }}>
                 <ProviderModelSourceFilter sources={modelSources} selectedSourceId={modelSourceId} onSelect={setModelSourceId} colors={colors} />
-                {allAvailableModels.length > 5 ? <IsleSearchField accessibilityLabel={t('providerSettings.searchModels')}
+                {browsableModels.length > 5 || modelQuery ? <IsleSearchField accessibilityLabel={t('providerSettings.searchModels')}
                   value={modelQuery} onChangeText={setModelQuery} autoCapitalize="none" autoCorrect={false}
                   placeholder={t('providerSettings.searchModels')} clearAccessibilityLabel={t('common.clearSearch')}
                   onClear={() => setModelQuery('')} /> : null}
+                {selectingModels ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  <MiniAction label={t('apiKeyPanel.selectMatchingModels')} disabled={isBusy || !matchingModels.length} onPress={() => selectModels(matchingModels, true)} />
+                  <MiniAction label={t('apiKeyPanel.clearMatchingModels')} disabled={isBusy || !matchingModels.length} onPress={() => selectModels(matchingModels, false)} />
+                </View> : null}
                 {visibleModels.map(model => {
+                  const label = displayModel(model)
+                  if (selectingModels) return <ProviderModelSelectionRow key={model} model={model} label={label}
+                    selected={selectedModelSet.has(model.trim())} disabled={isBusy} onPress={() => selectModels([model], !selectedModelSet.has(model.trim()))} />
                   const selected = isDefault && provider.enabled && settings.lastPreferredModel?.providerId === provider.id && settings.lastPreferredModel.model === model
-                  return <IslePressable key={model} testID={`provider-use-model-${model}`} accessibilityRole="button"
-                    accessibilityLabel={`${t(dirty ? 'providerSettings.saveAndUseModel' : 'providerSettings.useModel')} ${getProviderDisplayModel(provider, model)} · ${model}`}
+                  return <View key={model} style={{ minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6,
+                    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
+                  <IslePressable testID={`provider-use-model-${model}`} accessibilityRole="button"
+                    accessibilityLabel={`${t(dirty ? 'providerSettings.saveAndUseModel' : 'providerSettings.useModel')} ${label} · ${model}`}
                     accessibilityState={{ selected, disabled: isBusy }} disabled={isBusy} onPress={() => void useModel(model)}
-                    style={{ minHeight: ISLE_MIN_TOUCH_TARGET, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8,
-                      borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
+                    style={{ flex: 1, minWidth: 0, minHeight: ISLE_MIN_TOUCH_TARGET, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text style={{ color: colors.text, fontSize: 15, lineHeight: 22 }}>{getProviderDisplayModel(provider, model)}</Text>
-                      <Text numberOfLines={2} style={{ color: colors.textTertiary, fontSize: 11, lineHeight: 16 }}>{model}</Text>
+                      <Text style={{ color: colors.text, fontSize: 15, lineHeight: 22 }}>{label}</Text>
+                      <Text numberOfLines={2} style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 18 }}>{model}</Text>
                     </View>
                     <Text style={{ flexShrink: 1, color: colors.primary, fontSize: 14, fontWeight: '700' }}>{t(selected ? 'settings.default' : 'settingsUx.use')}</Text>
                     <AppIcon name={selected ? 'check' : 'back-next'} color={colors.textSecondary} size={16} />
                   </IslePressable>
+                  <IsleButton testID={`provider-configure-model-${model}`} compact label={t('modelConfiguration.parameters')}
+                    accessibilityLabel={t('modelConfiguration.configureModel', { model: label })}
+                    disabled={isBusy} onPress={() => { setParameterModel(model); selectWorkspaceView('advanced') }} />
+                  </View>
                 })}
-                {!availableModels.length ? <Text style={{ color: colors.textSecondary, fontSize: 14 }}>{t('providerSettings.addModelHint')}</Text> : null}
-                {availableModels.length > 0 && !matchingModels.length ? <Text style={{ color: colors.textSecondary }}>{t('providerSettings.noMatchingModels')}</Text> : null}
+                {!browsableModels.length ? <Text testID="provider-model-empty" style={{ color: colors.textSecondary, fontSize: 14 }}>{t(modelEmptyMessage)}</Text> : null}
+                {browsableModels.length > 0 && !matchingModels.length ? <Text style={{ color: colors.textSecondary }}>{t('providerSettings.noMatchingModels')}</Text> : null}
                 <ProviderModelPagination total={matchingModels.length} page={currentModelPage} onChange={setModelPage} colors={colors} />
               </View> : null}
               <View style={{ gap: 10 }}>
@@ -1212,7 +1532,7 @@ export function ApiKeyPanel({
                     />
                     <ModelAliasEditor
                       aliases={aliasDrafts}
-                      models={Array.from(new Set([...availableModels, ...parseModelEntries(modelsText).models]))}
+                      models={Array.from(new Set([...availableModels, ...currentModels]))}
                       onChange={setAliasDrafts}
                     />
                   </View>
@@ -1255,8 +1575,9 @@ export function ApiKeyPanel({
             <ProviderUsageQueryEditor key={provider.id} provider={provider} />
           </View>
           {dirty ? <View style={{ gap: 8 }}><Text style={{ color: colors.textSecondary, fontSize: 14 }}>{t('settingsWorkspace.unsaved')}</Text><IsleButton label={t('settingsWorkspace.reset')} disabled={isBusy} onPress={() => void requestEditorDiscard(() => undefined)} /></View> : null}
-          {dirty || workspaceView === 'connection' ? (
-            <ActionButton label={t('settingsSubsystem.saveChoose')} busy={task === 'saving'} disabled={isBusy} onPress={() => void save().then(saved => { if (saved) setWorkspaceView('models') })} />
+          {!selectingModels && (dirty || workspaceView === 'connection') ? (
+            <ActionButton label={t(workspaceView === 'connection' ? 'settingsSubsystem.saveChoose' : 'common.save')}
+              busy={task === 'saving'} disabled={isBusy} onPress={event => void saveWorkspace(event)} />
           ) : null}
           {dirty ? <ActionButton label={t('settingsWorkspace.reload')} secondary disabled={isBusy} onPress={() => void requestEditorDiscard(() => resetEditor(useSettingsStore.getState().providers.find(item => item.id === provider.id) ?? provider))} /> : null}
         </MotiView>
@@ -1272,6 +1593,11 @@ export function ApiKeyPanel({
  * stored sentence is demoted to technical detail; otherwise the stored sentence is all
  * there is to show.
  */
+function hasPartialCredentialCatalog(provider: AIProvider): boolean {
+  return provider.lastModelSyncStatus === 'ok'
+    && provider.credentialGroups?.some(group => group.enabled && group.lastModelSyncStatus === 'bad') === true
+}
+
 function describeProviderSyncFailure(provider: AIProvider, t: TFunction): string {
   const code = provider.lastModelSyncCode ?? provider.lastTestCode
   if (!isUserFacingErrorCode(code)) return provider.lastModelSyncMessage ?? ''
@@ -1348,21 +1674,23 @@ function ProviderWorkspaceTabs({
   return <WorkspaceTabs testID="provider-detail-tabs" value={value} tabs={tabs} onChange={onChange} />
 }
 
-function ChoiceButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+function ChoiceButton({ label, active, onPress, testID }: { label: string; active: boolean; onPress: () => void; testID?: string }) {
   const { colors } = useAppTheme()
   return (
-    <IslePressable haptic accessibilityLabel={label} accessibilityState={{ selected: active }} onPress={onPress} style={{ minHeight: ISLE_MIN_TOUCH_TARGET, borderRadius: Math.min(colors.ui.radius.controlLarge, 8), paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', ...quietControlSurface(colors, active) }}>
-      <Text style={{ color: active ? colors.ui.control.primaryForeground : colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{label}</Text>
+    <IslePressable testID={testID} haptic accessibilityLabel={label} accessibilityState={{ selected: active }} onPress={onPress} style={{ minHeight: ISLE_MIN_TOUCH_TARGET, maxWidth: '100%', minWidth: 0, flexShrink: 1, borderRadius: Math.min(colors.ui.radius.controlLarge, 8), paddingHorizontal: 12, paddingVertical: 10, alignItems: 'center', justifyContent: 'center', ...quietControlSurface(colors, active) }}>
+      <Text style={{ maxWidth: '100%', flexShrink: 1, textAlign: 'center', color: active ? colors.ui.control.primaryForeground : colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{label}</Text>
     </IslePressable>
   )
 }
 
-function SectionHeader({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
+function SectionHeader({ title, description, action, webHeadingTestID }: { title: string; description?: string; action?: ReactNode; webHeadingTestID?: string }) {
   const { colors } = useAppTheme()
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: 10 }}>
       <View style={{ flexGrow: 1, flexBasis: 160, minWidth: 0 }}>
-        <Text style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{title}</Text>
+        <Text {...(Platform.OS === 'web' && webHeadingTestID ? { testID: webHeadingTestID, accessibilityRole: 'header',
+          accessibilityLabel: description ? `${title}. ${description}` : title, tabIndex: -1 } : {})}
+          style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{title}</Text>
         {description ? <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, marginTop: 2, includeFontPadding: false }}>{description}</Text> : null}
       </View>
       {action ? <View style={{ maxWidth: '100%' }}>{action}</View> : null}
@@ -1465,10 +1793,19 @@ function ProviderRuntimeDiagnosticsPanel({ detail }: { detail: RuntimeDiagnostic
   )
 }
 
+function credentialDisplayNameForActions(group: ProviderCredentialGroup, maskedKey: string) {
+  const name = group.label.trim()
+  return [group.apiKey?.trim(), maskedKey, group.id].some(value => value && name.includes(value)) ? '' : name
+}
+
 function CredentialGroupRow({
   group,
   index,
+  preferred,
+  disabled,
+  onPrefer,
   maskedKey,
+  accessibleName,
   emptyKeyLabel,
   onChangeLabel,
   onChangeKey,
@@ -1477,28 +1814,34 @@ function CredentialGroupRow({
 }: {
   group: ProviderCredentialGroup
   index: number
+  preferred: boolean
+  disabled: boolean
+  onPrefer: () => void
   maskedKey: string
+  accessibleName: string
   emptyKeyLabel: string
   onChangeLabel: (label: string) => void
   onChangeKey: (apiKey: string) => void
   onToggle: () => void
-  onDelete: () => void
+  onDelete: (event: GestureResponderEvent) => void
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const [editingKey, setEditingKey] = useState(false)
   const replaceLabel = t('providerSettings.replaceCredential')
   const replacementLabel = t('providerSettings.replacementCredential')
-  const credentialIdentity = [t('providerSettings.credentialPosition', { index: index + 1 }), group.label.trim()]
+  const credentialIdentity = [t('providerSettings.credentialPosition', { index: index + 1 }), accessibleName]
     .filter(Boolean).join(' · ')
   const statusText = group.lastModelSyncStatus === 'bad'
-    ? t('apiKeyPanel.syncFailed')
+    ? t(isUserFacingErrorCode(group.lastModelSyncCode) ? userFacingErrorCodeKey(group.lastModelSyncCode) : 'apiKeyPanel.syncFailed')
     : group.enabled ? undefined : t('apiKeyPanel.disabled')
   return (
-    <View style={{ padding: 10, gap: 8, ...panelCardStyle(colors, group.enabled ? colors.material.strokeStrong : colors.material.stroke) }}>
+    <View testID={`provider-credential-${group.id}`} style={{ padding: 10, gap: 8, ...panelCardStyle(colors, group.enabled ? colors.material.strokeStrong : colors.material.stroke) }}>
       <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <TextInput
           value={group.label}
+          editable={!disabled}
+          accessibilityLabel={`${t('apiKeyPanel.credentialName')} · ${index + 1}`}
           onChangeText={onChangeLabel}
           placeholder={t('apiKeyPanel.groupName', { index: index + 1 })}
           placeholderTextColor={colors.textTertiary}
@@ -1510,6 +1853,7 @@ function CredentialGroupRow({
           textAlignVertical={Platform.OS === 'android' ? 'center' : undefined}
           style={{
             flex: 1,
+            flexBasis: '100%',
             minWidth: 0,
             minHeight: 44,
             borderRadius: Math.min(colors.ui.radius.field, 8),
@@ -1522,23 +1866,27 @@ function CredentialGroupRow({
             fontWeight: '800',
           }}
         />
-        <IconIsleChip label={group.enabled ? t('apiKeyPanel.disabled') : t('apiKeyPanel.enabled')} onPress={onToggle} tone={group.enabled ? 'mint' : 'default'}>
+        <WorkspaceChoice testID={`provider-credential-preferred-${group.id}`} role="button" selected={preferred}
+          label={t(preferred ? 'apiKeyPanel.preferredCredential' : 'apiKeyPanel.preferCredential')}
+          accessibilityLabel={`${t(preferred ? 'apiKeyPanel.clearPreferredCredential' : 'apiKeyPanel.preferCredential')} · ${credentialIdentity}`}
+          disabled={disabled || (!group.enabled && !preferred)} onPress={onPrefer} style={{ flexGrow: 1 }} />
+        <IconIsleChip label={`${t(group.enabled ? 'apiKeyPanel.disableCredential' : 'apiKeyPanel.enableCredential')} · ${credentialIdentity}`} onPress={onToggle} disabled={disabled} tone={group.enabled ? 'mint' : 'default'}>
           <AppIcon name="power" color={group.enabled ? colors.ui.tone.success.foreground : colors.textTertiary} size={15} />
         </IconIsleChip>
-        <IconIsleChip label={t('common.delete')} onPress={onDelete} tone="danger">
+        <IconIsleChip label={`${t('common.delete')} · ${credentialIdentity}`} onPress={onDelete} disabled={disabled} tone="danger">
           <AppIcon name="delete" color={colors.ui.tone.danger.foreground} size={15} />
         </IconIsleChip>
       </View>
       <View style={{ flexDirection: 'row', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
         <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '700', maxWidth: '100%', includeFontPadding: false }}>{maskedKey || emptyKeyLabel}</Text>
         <MiniAction label={replaceLabel} accessibilityLabel={`${replaceLabel} · ${credentialIdentity}`}
-          expanded={editingKey} onPress={() => setEditingKey(value => !value)} />
+          expanded={editingKey} disabled={disabled} onPress={() => setEditingKey(value => !value)} />
         <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{hasCredentialModelCatalog(group) ? t('apiKeyPanel.modelCount', { count: group.availableModels?.length ?? 0 }) : t('providerSettings.importCatalogUnknown')}</Text>
         {statusText ? <Text style={{ color: group.lastModelSyncStatus === 'bad' ? colors.ui.tone.danger.foreground : colors.textTertiary, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{statusText}</Text> : null}
         {group.failureCount ? <Text style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{t('apiKeyPanel.failureCount', { count: group.failureCount })}</Text> : null}
       </View>
       {editingKey ? <IsleField label={replacementLabel} note={t('providerSettings.replaceCredentialHint')}
-        inputProps={{ accessibilityLabel: `${replacementLabel} · ${credentialIdentity}`, value: group.apiKey ?? '', onChangeText: onChangeKey, secureTextEntry: true, autoCapitalize: 'none', autoCorrect: false, autoComplete: 'off', placeholder: maskedKey }} /> : null}
+        inputProps={{ accessibilityLabel: `${replacementLabel} · ${credentialIdentity}`, value: group.apiKey ?? '', onChangeText: onChangeKey, editable: !disabled, secureTextEntry: true, autoCapitalize: 'none', autoCorrect: false, autoComplete: 'off', placeholder: maskedKey }} /> : null}
     </View>
   )
 }
@@ -1621,7 +1969,7 @@ function getRemoteModelIds(provider: AIProvider, allowedModels: string[]): strin
     .map((model) => model.trim())
     .filter((model) => {
       if (!model || manual.has(model) || seen.has(model)) return false
-      if (allowed.size && !allowed.has(model)) return false
+      if (!allowed.has(model)) return false
       seen.add(model)
       return true
     })
@@ -1636,12 +1984,12 @@ function buildRemoteModelGroups(provider: AIProvider, allowedModels: string[], t
       .map((model) => model.trim())
       .filter((model) => {
         if (!model || manual.has(model) || seen.has(model)) return false
-        if (allowed.size && !allowed.has(model)) return false
+        if (!allowed.has(model)) return false
         seen.add(model)
         return true
       })
   }
-  const groups = (provider.credentialGroups ?? []).map((group, index): TokenModelGroup => ({
+  const groups = (provider.credentialGroups ?? []).filter(group => group.enabled !== false).map((group, index): TokenModelGroup => ({
     id: group.id,
     label: group.label || t('apiKeyPanel.groupName', { index: index + 1 }),
     models: normalizeModels(group.availableModels),
@@ -1903,38 +2251,37 @@ function isProviderOperationAbort(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'name' in error && error.name === 'AbortError'
 }
 
-function IconIsleChip({ label, children, tone, onPress }: { label: string; children: ReactNode; tone: 'default' | 'mint' | 'danger'; onPress: () => void }) {
+function IconIsleChip({ label, children, tone, onPress, disabled = false }: { label: string; children: ReactNode; tone: 'default' | 'mint' | 'danger'; onPress: (event: GestureResponderEvent) => void; disabled?: boolean }) {
   const { colors } = useAppTheme()
   const toneToken = tone === 'mint' ? colors.ui.tone.success : tone === 'danger' ? colors.ui.tone.danger : colors.ui.tone.neutral
   return (
-    <IslePressable haptic accessibilityLabel={label} onPress={onPress} style={{ width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET, borderRadius: Math.min(colors.ui.radius.controlMiddle, 8), alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.liquidGlass ? colors.ui.actionBar.itemBackground : toneToken.background, borderWidth: colors.ui.monet ? 1 : StyleSheet.hairlineWidth, borderColor: colors.ui.liquidGlass ? colors.ui.actionBar.itemBorder : toneToken.border }}>
+    <IslePressable haptic accessibilityLabel={label} disabled={disabled} onPress={onPress} style={{ width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET, borderRadius: Math.min(colors.ui.radius.controlMiddle, 8), alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.liquidGlass ? colors.ui.actionBar.itemBackground : toneToken.background, borderWidth: colors.ui.monet ? 1 : StyleSheet.hairlineWidth, borderColor: colors.ui.liquidGlass ? colors.ui.actionBar.itemBorder : toneToken.border }}>
       {children}
     </IslePressable>
   )
 }
 
-function MiniAction({ label, accessibilityLabel = label, children, active = false, expanded, disabled = false, onPress }: {
-  label: string; accessibilityLabel?: string; children?: ReactNode; active?: boolean; expanded?: boolean; disabled?: boolean; onPress: () => void
+function MiniAction({ testID, label, accessibilityLabel = label, children, active = false, expanded, disabled = false, onPress }: {
+  testID?: string; label: string; accessibilityLabel?: string; children?: ReactNode; active?: boolean; expanded?: boolean; disabled?: boolean; onPress: (event: GestureResponderEvent) => void
 }) {
   const { colors } = useAppTheme()
   const accessibilityState = expanded === undefined ? { selected: active, disabled } : { expanded, disabled }
   return (
-    <IslePressable haptic accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={accessibilityState} disabled={disabled} onPress={onPress} style={{ minHeight: ISLE_MIN_TOUCH_TARGET, maxWidth: '100%', flexShrink: 1, borderRadius: Math.min(colors.ui.radius.controlLarge, 8), paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 5, ...quietControlSurface(colors, active), opacity: disabled ? 0.5 : 1 }}>
+    <IslePressable testID={testID} haptic accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={accessibilityState} disabled={disabled} onPress={onPress} style={{ minHeight: ISLE_MIN_TOUCH_TARGET, maxWidth: '100%', flexShrink: 1, borderRadius: Math.min(colors.ui.radius.controlLarge, 8), paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 5, ...quietControlSurface(colors, active), opacity: disabled ? 0.5 : 1 }}>
       {children}
       <Text style={{ flexShrink: 1, color: active ? colors.ui.control.primaryForeground : colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{label}</Text>
     </IslePressable>
   )
 }
 
-function ActionButton({ label, busy = false, secondary = false, disabled = false, onPress }: { label: string; busy?: boolean; secondary?: boolean; disabled?: boolean; onPress: () => void }) {
-  const { colors } = useAppTheme()
+function ActionButton({ label, busy = false, secondary = false, disabled = false, onPress }: { label: string; busy?: boolean; secondary?: boolean; disabled?: boolean; onPress: (event: GestureResponderEvent) => void }) {
   return (
     <IsleButton
       label={label}
       tone={secondary ? 'soft' : 'primary'}
       disabled={disabled}
       busy={busy}
-      icon={busy ? <HighFrameSpinner color={secondary ? colors.text : colors.ui.control.primaryForeground} size={16} /> : undefined}
+      icon={busy ? foreground => <HighFrameSpinner color={foreground} size={16} /> : undefined}
       onPress={onPress}
       style={{ flexGrow: 1 }}
     />
@@ -1942,5 +2289,9 @@ function ActionButton({ label, busy = false, secondary = false, disabled = false
 }
 
 function providerEditVersion(provider: AIProvider): string {
-  return JSON.stringify([provider.name, provider.baseUrl, initialProviderPresetId(provider), initialProviderWireProtocol(provider), formatModelEntries(provider), provider.modelAliases ?? [], withoutProviderCredentialHealth(provider).credentialGroups ?? [], provider.modelParameterOverrides, provider.capabilities, provider.clientCompatibilityProfile, provider.credentialSelection, provider.enabledModels])
+  return JSON.stringify([provider.id, provider.name, provider.baseUrl, provider.type, provider.credentialMode, provider.tokenPlanRegion, initialProviderPresetId(provider), initialProviderWireProtocol(provider), formatModelEntries(provider), provider.modelAliases ?? [], withoutProviderCredentialHealth(provider).credentialGroups ?? [], provider.modelParameterOverrides, provider.modelDeploymentOverrides, provider.capabilities, provider.clientCompatibilityProfile, provider.credentialSelection, provider.enabledModels])
+}
+
+function connectionOrigin(provider: AIProvider): string | undefined {
+  return providerSettingsEndpointOrigin({ baseUrl: getProviderEffectiveBaseUrl({ ...provider, baseUrl: sanitizeProviderBaseUrl(provider.baseUrl) }) })
 }

@@ -1,5 +1,6 @@
 import { normalizeModelRoutingPlan } from '@/core/modelRoutingPlan'
 import type { Conversation, Message } from '@/types/chatContracts'
+import { conversationAnswerGroups } from '../domain/conversationAnswerVersions'
 
 /**
  * A branch is a new Chat draft, not a copied run or workflow. Only transcript
@@ -11,9 +12,12 @@ export function createConversationBranchDraft(
   throughMessageId: string,
   identity: { id: string; title: string; now: number },
 ): Conversation | null {
-  const end = source.messages.findIndex(message => message.id === throughMessageId)
+  const groups = conversationAnswerGroups(source)
+  const end = groups.findIndex(group => group.messages.some(message => message.id === throughMessageId))
   if (end < 0 || !identity.id || identity.id === source.id) return null
-  const prefix = source.messages.slice(0, end + 1)
+  const prefix = groups.slice(0, end + 1).map((group, index) => index === end
+    ? group.messages.find(message => message.id === throughMessageId)!
+    : group.selected)
   if (prefix.some(message => message.status === 'sending' || message.status === 'streaming')) return null
 
   const messages = prefix.map<Message>((message, index) => ({
@@ -28,7 +32,8 @@ export function createConversationBranchDraft(
     status: message.status,
     errorCode: message.errorCode,
     errorProviderId: message.errorProviderId,
-    attachments: message.attachments?.map(attachment => ({ ...attachment })),
+    attachments: message.attachments?.map(attachment => ({ ...attachment,
+      ...(attachment.textSnapshot ? { textSnapshot: { ...attachment.textSnapshot } } : {}) })),
     citations: message.citations?.map(citation => ({
       ...citation,
       ...(citation.headingPath ? { headingPath: [...citation.headingPath] } : {}),

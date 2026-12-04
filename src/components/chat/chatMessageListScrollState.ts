@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
-import { Keyboard, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
+import { Keyboard, Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import type { FlashListRef, ViewToken } from '@shopify/flash-list'
 
 import type { Message } from '@/types/chatContracts'
+import type { ChatMessageScrollTarget } from './chatMessageFocus'
+import { useChatMessageFocusScroll } from './useChatMessageFocusScroll'
+import { useChatReadingPosition } from './useChatReadingPosition'
+import { useChatListBottomScroll } from './useChatListBottomScroll'
+import { useChatWebScrollIntent } from './useChatWebScrollIntent'
 
 import {
   AUTO_SCROLL_DELAY_MS,
@@ -15,6 +20,7 @@ import {
 } from './chatWorkspaceConstants'
 import {
   buildAssistantNavigationItems,
+  messageObservationKey,
   buildMessageScrollViewport,
   createEmptyMessageScrollViewport,
   shouldReplaceMessageScrollViewport,
@@ -31,6 +37,8 @@ const CHAT_CHROME_SCROLL_DELTA_FLOOR = 1
 type ChatChromeScrollDirection = -1 | 0 | 1
 
 export function useChatMessageListScrollController({
+  active = true,
+  focusTarget,
   activeActionMessageId,
   autoStickToBottom,
   chromeCollapsed,
@@ -47,6 +55,8 @@ export function useChatMessageListScrollController({
   setActiveActionMessageId,
   setPagerGestureLocked,
 }: {
+  active?: boolean
+  focusTarget?: ChatMessageScrollTarget
   activeActionMessageId: string | null
   autoStickToBottom: MutableRefObject<boolean>
   chromeCollapsed: boolean
@@ -63,10 +73,16 @@ export function useChatMessageListScrollController({
   setActiveActionMessageId: Dispatch<SetStateAction<string | null>>
   setPagerGestureLocked?: (locked: boolean) => void
 }) {
+  const scrollOwnerRef = useRef({ active, conversationId })
+  scrollOwnerRef.current = { active, conversationId }
+  const canScroll = useCallback(() => scrollOwnerRef.current.active && scrollOwnerRef.current.conversationId === conversationId, [conversationId])
+  const loadedConversation = useRef<string | undefined>(undefined)
+  const isListLoaded = useCallback(() => loadedConversation.current === conversationId, [conversationId])
   const [messageScrollViewport, setMessageScrollViewport] = useState<MessageScrollViewport>(() => createEmptyMessageScrollViewport())
   const messageScrollViewportRef = useRef<MessageScrollViewport>(messageScrollViewport)
+  const bottomScroll = useChatListBottomScroll({ active, conversationId, listRef, viewportRef: messageScrollViewportRef })
   const [unreadMessageCount, setUnreadMessageCount] = useState(0)
-  const observedMessageIdsRef = useRef<Set<string>>(new Set(messages.map((message) => message.id)))
+  const observedMessageIdsRef = useRef<Set<string>>(new Set(messages.map(messageObservationKey)))
   const userScrollInteractionActive = useRef(false)
   const assistantNavigationItems = useMemo(() => buildAssistantNavigationItems(messages), [messages])
   const assistantNavigationVisible = assistantNavigationItems.length > 1
@@ -95,6 +111,7 @@ export function useChatMessageListScrollController({
   const latestMessageScrollTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
   const userDragMomentumEligible = useRef(false)
   const userDragMomentumEligibilityTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const androidGestureLayoutChanged = useRef(false)
   const pagerGestureScrollReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const persistentPagerGestureLockRef = useRef(false)
   const lastLayoutScrollAt = useRef(0)
@@ -150,24 +167,13 @@ export function useChatMessageListScrollController({
     }, delayMs)
   }, [assistantNavigationVisible, clearAssistantNavigationHideTimer])
 
-  const shouldAutoFollowLatestMessage = useCallback(() => {
-    const viewport = messageScrollViewportRef.current
-    return autoStickToBottom.current &&
-      !userScrollInteractionActive.current &&
-      !userDragMomentumEligible.current &&
-      (!viewport.viewportHeight || !viewport.awayFromBottom)
-  }, [autoStickToBottom])
-
-  useEffect(() => {
-    messageScrollViewportRef.current = messageScrollViewport
-  }, [messageScrollViewport])
 
   useEffect(() => {
     const observed = observedMessageIdsRef.current
-    const nextObserved = new Set(messages.map((message) => message.id))
-    const appendedCount = messages.reduce((count, message) => count + (observed.has(message.id) ? 0 : 1), 0)
+    const nextObserved = new Set(messages.map(messageObservationKey))
+    const appendedCount = messages.reduce((count, message) => count + (observed.has(messageObservationKey(message)) ? 0 : 1), 0)
     observedMessageIdsRef.current = nextObserved
-    if (!messageScrollViewportRef.current.awayFromBottom) {
+    if (!messages.length || !messageScrollViewportRef.current.awayFromBottom) {
       setUnreadMessageCount(0)
       return
     }
@@ -221,27 +227,37 @@ export function useChatMessageListScrollController({
   }, [clearPagerGestureScrollReleaseTimer, setPagerGestureLocked])
 
   const commitMessageScrollViewport = useCallback((nextViewport: MessageScrollViewport) => {
+    const previous = messageScrollViewportRef.current
+    if (Platform.OS === 'android' && canScroll() &&
+        (userScrollInteractionActive.current || userDragMomentumEligible.current) &&
+        (Math.abs(nextViewport.contentHeight - previous.contentHeight) >= 1 ||
+          Math.abs(nextViewport.viewportHeight - previous.viewportHeight) >= 1)) {
+      androidGestureLayoutChanged.current = true
+    }
     messageScrollViewportRef.current = nextViewport
     setMessageScrollViewport((current) => {
       if (!shouldReplaceMessageScrollViewport(current, nextViewport)) return current
       return nextViewport
     })
-  }, [])
+  }, [canScroll])
 
   const clearPendingMessageScrolls = useCallback(() => {
     clearLatestMessageScrollTimers()
     clearLayoutScrollTimer()
-  }, [clearLatestMessageScrollTimers, clearLayoutScrollTimer])
+    bottomScroll.cancel()
+  }, [clearLatestMessageScrollTimers, clearLayoutScrollTimer, bottomScroll.cancel])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    loadedConversation.current = undefined
     setActiveActionMessageId(null)
     const emptyViewport = createEmptyMessageScrollViewport()
     messageScrollViewportRef.current = emptyViewport
     setMessageScrollViewport(emptyViewport)
     setUnreadMessageCount(0)
-    observedMessageIdsRef.current = new Set(messages.map((message) => message.id))
+    observedMessageIdsRef.current = new Set(messages.map(messageObservationKey))
     userScrollInteractionActive.current = false
     userDragMomentumEligible.current = false
+    androidGestureLayoutChanged.current = false
     if (userDragMomentumEligibilityTimer.current) {
       clearTimeout(userDragMomentumEligibilityTimer.current)
       userDragMomentumEligibilityTimer.current = null
@@ -268,28 +284,73 @@ export function useChatMessageListScrollController({
     }
   }, [clearAssistantNavigationJumpTimer, clearPendingMessageScrolls, clearPagerGestureScrollReleaseTimer, setPagerGestureLocked])
 
+  useLayoutEffect(() => {
+    if (!active) {
+      androidGestureLayoutChanged.current = false
+      clearPendingMessageScrolls()
+    }
+    return clearPendingMessageScrolls
+  }, [active, conversationId, clearPendingMessageScrolls])
+
+  const beginMessageFocus = useCallback(() => {
+    clearPendingMessageScrolls()
+    setActiveActionMessageId(null)
+    resetChromeScrollAccumulator()
+    restoreChrome()
+    assistantNavigationProgrammaticLockUntil.current = Date.now() + CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS
+  }, [clearPendingMessageScrolls, setActiveActionMessageId, resetChromeScrollAccumulator, restoreChrome])
+  const readingPosition = useChatReadingPosition({ active, conversationId, focusKey: focusTarget?.key,
+    messages, listRef, autoStickToBottom, onBegin: beginMessageFocus })
+  const recordReadingPosition = useCallback(() => readingPosition.record(lastScrollOffset.current), [readingPosition.record, lastScrollOffset])
+  const messageFocusScroll = useChatMessageFocusScroll({ target: focusTarget, active, listRef, autoStickToBottom,
+    isListLoaded, topInset: messageListTopInset, onBegin: beginMessageFocus, onSettled: recordReadingPosition })
+  const cancelMessageFocusScroll = useCallback(() => {
+    messageFocusScroll.cancel()
+    readingPosition.cancel()
+  }, [messageFocusScroll.cancel, readingPosition.cancel])
+
+  const shouldAutoFollowLatestMessage = useCallback(() => {
+    return canScroll() && messages.length > 0 && isListLoaded() &&
+      !readingPosition.pending() && !messageFocusScroll.pending() && autoStickToBottom.current &&
+      !userScrollInteractionActive.current && !userDragMomentumEligible.current
+  }, [autoStickToBottom, canScroll, isListLoaded, messageFocusScroll.pending, messages.length, readingPosition.pending])
+
+  const canAlignBottom = useCallback(() => {
+    const { viewportHeight, contentHeight } = messageScrollViewportRef.current
+    return shouldAutoFollowLatestMessage() && viewportHeight > 0 && contentHeight > viewportHeight
+  }, [shouldAutoFollowLatestMessage])
+
   const requestMessageLayoutScroll = useCallback((options?: { force?: boolean }) => {
+    if (!canScroll()) return
     const force = options?.force === true
     if (force) autoStickToBottom.current = true
-    if (!force && !shouldAutoFollowLatestMessage()) return
+    if (!force && !canAlignBottom()) return
     const now = Date.now()
     const wait = Math.max(0, AUTO_SCROLL_DELAY_MS - (now - lastLayoutScrollAt.current))
     if (wait === 0) {
       clearLayoutScrollTimer()
       lastLayoutScrollAt.current = now
-      listRef.current?.scrollToEnd({ animated: false })
+      bottomScroll.request(false)
       return
     }
     clearLayoutScrollTimer()
     layoutScrollTimer.current = setTimeout(() => {
       layoutScrollTimer.current = null
-      if (!force && !shouldAutoFollowLatestMessage()) return
+      if (!canScroll() || (!force && !canAlignBottom())) return
       lastLayoutScrollAt.current = Date.now()
-      listRef.current?.scrollToEnd({ animated: false })
+      bottomScroll.request(false)
     }, wait)
-  }, [autoStickToBottom, clearLayoutScrollTimer, listRef, shouldAutoFollowLatestMessage])
+  }, [autoStickToBottom, bottomScroll.request, canAlignBottom, canScroll, clearLayoutScrollTimer])
+
+  const handleListLoad = useCallback(() => {
+    if (scrollOwnerRef.current.conversationId !== conversationId) return
+    loadedConversation.current = conversationId
+    messageFocusScroll.handleListLoad()
+    requestMessageLayoutScroll()
+  }, [conversationId, messageFocusScroll.handleListLoad, requestMessageLayoutScroll])
 
   const scrollToLatestMessage = useCallback((animated = true, delay = 80, options?: { replacePending?: boolean; force?: boolean }) => {
+    if (!canScroll()) return
     const force = options?.force === true
     if (force) {
       autoStickToBottom.current = true
@@ -299,10 +360,11 @@ export function useChatMessageListScrollController({
     if (options?.replacePending) {
       clearLatestMessageScrollTimers()
       clearLayoutScrollTimer()
+      bottomScroll.cancel()
     }
     const scroll = () => {
-      if (!force && !shouldAutoFollowLatestMessage()) return
-      listRef.current?.scrollToEnd({ animated })
+      if (!canScroll() || (!force && !shouldAutoFollowLatestMessage())) return
+      bottomScroll.request(animated)
     }
     if (delay <= 0) {
       scroll()
@@ -313,9 +375,10 @@ export function useChatMessageListScrollController({
       scroll()
     }, delay)
     latestMessageScrollTimers.current.add(timer)
-  }, [autoStickToBottom, clearLatestMessageScrollTimers, clearLayoutScrollTimer, listRef, shouldAutoFollowLatestMessage])
+  }, [autoStickToBottom, bottomScroll.cancel, bottomScroll.request, canScroll, clearLatestMessageScrollTimers, clearLayoutScrollTimer, shouldAutoFollowLatestMessage])
 
   const scrollToMessageListBottom = useCallback(() => {
+    cancelMessageFocusScroll()
     setUnreadMessageCount(0)
     if (latestAssistantNavigationId) {
       setActiveAssistantNavigationId(latestAssistantNavigationId)
@@ -324,17 +387,24 @@ export function useChatMessageListScrollController({
     }
     onCloseOverlays()
     scrollToLatestMessage(true, 0, { force: true, replacePending: true })
-  }, [latestAssistantNavigationId, markAssistantNavigationJumping, onCloseOverlays, revealAssistantNavigation, scrollToLatestMessage])
+  }, [cancelMessageFocusScroll, latestAssistantNavigationId, markAssistantNavigationJumping, onCloseOverlays, revealAssistantNavigation, scrollToLatestMessage])
 
   const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (activeActionMessageId) setActiveActionMessageId(null)
+    if (!canScroll()) return
     const y = event.nativeEvent.contentOffset.y
     const delta = y - lastScrollOffset.current
+    // A version/attempt change can still be settling list height when its
+    // menu is opened. Only a user scroll dismisses the explicit action.
+    if (activeActionMessageId && (userScrollInteractionActive.current || userDragMomentumEligible.current)) {
+      setActiveActionMessageId(null)
+    }
     const viewportHeight = event.nativeEvent.layoutMeasurement.height
     const contentHeight = event.nativeEvent.contentSize.height
     const nextViewport = buildMessageScrollViewport(contentHeight, viewportHeight, y, USER_SCROLL_PAUSE_THRESHOLD)
+    const previous = messageScrollViewportRef.current
+    const measuredSizeChanged = Math.abs(contentHeight - previous.contentHeight) >= 1 || Math.abs(viewportHeight - previous.viewportHeight) >= 1
     commitMessageScrollViewport(nextViewport)
-    if (!nextViewport.awayFromBottom) {
+    if (!nextViewport.awayFromBottom && !messageFocusScroll.pending() && !readingPosition.pending()) {
       autoStickToBottom.current = true
       setUnreadMessageCount(0)
       if (
@@ -345,16 +415,18 @@ export function useChatMessageListScrollController({
       ) {
         setActiveAssistantNavigationId(latestAssistantNavigationId)
       }
-    } else if (userScrollInteractionActive.current || Math.abs(delta) > 4) {
+    } else if (userScrollInteractionActive.current || (isListLoaded() && !bottomScroll.pending() && !measuredSizeChanged && delta < -4)) {
+      // A move towards older rows without an owned jump can be a scrollbar
+      // or accessibility action. A forward seed or new layout isn't intent.
       autoStickToBottom.current = false
     }
     const userDrivenScroll = userScrollInteractionActive.current || userDragMomentumEligible.current
     const navigationScrollActivity = userDrivenScroll || (
-      nextViewport.awayFromBottom &&
+      !messageFocusScroll.pending() && nextViewport.awayFromBottom &&
       Math.abs(delta) > 4 &&
       Date.now() >= assistantNavigationProgrammaticLockUntil.current
     )
-    const chromeScrollActivity = navigationScrollActivity
+    const chromeScrollActivity = navigationScrollActivity && !readingPosition.pending()
     if (assistantNavigationVisible && navigationScrollActivity) {
       revealAssistantNavigation()
     }
@@ -382,12 +454,15 @@ export function useChatMessageListScrollController({
       resetChromeScrollAccumulator()
     }
     lastScrollOffset.current = y
-  }, [activeActionMessageId, assistantNavigationVisible, autoStickToBottom, chromeCollapsed, collapseChrome, commitMessageScrollViewport, lastScrollOffset, latestAssistantNavigationId, resetChromeScrollAccumulator, restoreChrome, revealAssistantNavigation, setActiveActionMessageId])
+    if (!messageFocusScroll.pending()) readingPosition.record(y)
+    if (measuredSizeChanged && nextViewport.awayFromBottom && !bottomScroll.pending()) requestMessageLayoutScroll()
+  }, [canScroll, isListLoaded, bottomScroll.pending, readingPosition.pending, readingPosition.record, messageFocusScroll.pending, activeActionMessageId, assistantNavigationVisible, autoStickToBottom, chromeCollapsed, collapseChrome, commitMessageScrollViewport, lastScrollOffset, latestAssistantNavigationId, requestMessageLayoutScroll, resetChromeScrollAccumulator, restoreChrome, revealAssistantNavigation, setActiveActionMessageId])
 
   const handleListTouchStart = useCallback(() => {
+    cancelMessageFocusScroll()
     Keyboard.dismiss()
     lockPagerGestureForMessageScroll()
-  }, [lockPagerGestureForMessageScroll])
+  }, [cancelMessageFocusScroll, lockPagerGestureForMessageScroll])
 
   const handleListTouchEnd = useCallback(() => {
     if (userScrollInteractionActive.current || userDragMomentumEligible.current) return
@@ -395,6 +470,7 @@ export function useChatMessageListScrollController({
   }, [releasePagerGestureAfterMessageScroll])
 
   const handleListScrollBeginDrag = useCallback(() => {
+    cancelMessageFocusScroll()
     resetChromeScrollAccumulator()
     lockPagerGestureForMessageScroll()
     assistantNavigationProgrammaticLockUntil.current = 0
@@ -405,9 +481,10 @@ export function useChatMessageListScrollController({
     }
     userScrollInteractionActive.current = true
     userDragMomentumEligible.current = true
+    androidGestureLayoutChanged.current = false
     autoStickToBottom.current = false
     clearPendingMessageScrolls()
-  }, [autoStickToBottom, clearPendingMessageScrolls, lockPagerGestureForMessageScroll, resetChromeScrollAccumulator, revealAssistantNavigation])
+  }, [cancelMessageFocusScroll, autoStickToBottom, clearPendingMessageScrolls, lockPagerGestureForMessageScroll, resetChromeScrollAccumulator, revealAssistantNavigation])
 
   const restoreAutoStickIfNearBottom = useCallback(() => {
     if (!messageScrollViewportRef.current.awayFromBottom) autoStickToBottom.current = true
@@ -420,6 +497,7 @@ export function useChatMessageListScrollController({
     userDragMomentumEligibilityTimer.current = setTimeout(() => {
       userDragMomentumEligible.current = false
       userDragMomentumEligibilityTimer.current = null
+      androidGestureLayoutChanged.current = false
     }, MESSAGE_LIST_MOMENTUM_ELIGIBILITY_MS)
     releasePagerGestureAfterMessageScroll(MESSAGE_LIST_MOMENTUM_ELIGIBILITY_MS + 40)
   }, [releasePagerGestureAfterMessageScroll, restoreAutoStickIfNearBottom])
@@ -437,7 +515,31 @@ export function useChatMessageListScrollController({
     clearPendingMessageScrolls()
   }, [autoStickToBottom, clearPendingMessageScrolls, lockPagerGestureForMessageScroll, revealAssistantNavigation])
 
+  const interruptWebProgrammaticScroll = useCallback(() => {
+    cancelMessageFocusScroll()
+    clearPendingMessageScrolls()
+    assistantNavigationProgrammaticLockUntil.current = 0
+    autoStickToBottom.current = false
+  }, [autoStickToBottom, cancelMessageFocusScroll, clearPendingMessageScrolls])
+
+  const cancelWebScrollInteraction = useCallback(() => {
+    userScrollInteractionActive.current = false
+    userDragMomentumEligible.current = false
+    if (userDragMomentumEligibilityTimer.current) {
+      clearTimeout(userDragMomentumEligibilityTimer.current)
+      userDragMomentumEligibilityTimer.current = null
+    }
+    releasePagerGestureAfterMessageScroll()
+  }, [releasePagerGestureAfterMessageScroll])
+
+  const webScrollIntent = useChatWebScrollIntent({ active, conversationId, listRef,
+    onStart: handleListScrollBeginDrag, onIntent: interruptWebProgrammaticScroll,
+    onEnd: handleListScrollEndDrag, onCancel: cancelWebScrollInteraction })
+
   const handleListMomentumScrollEnd = useCallback(() => {
+    if (scrollOwnerRef.current.conversationId !== conversationId) return
+    const layoutChangedWhileDragging = userDragMomentumEligible.current && androidGestureLayoutChanged.current
+    androidGestureLayoutChanged.current = false
     userScrollInteractionActive.current = false
     userDragMomentumEligible.current = false
     if (userDragMomentumEligibilityTimer.current) {
@@ -447,31 +549,44 @@ export function useChatMessageListScrollController({
     resetChromeScrollAccumulator()
     restoreAutoStickIfNearBottom()
     releasePagerGestureAfterMessageScroll()
-  }, [releasePagerGestureAfterMessageScroll, resetChromeScrollAccumulator, restoreAutoStickIfNearBottom])
+    const { awayFromBottom, contentHeight, viewportHeight, scrollY } = messageScrollViewportRef.current
+    // Android sends momentum end even for a slow release. Only replay a
+    // layout correction the gesture suppressed, without pulling back readers.
+    if (layoutChangedWhileDragging && !awayFromBottom && contentHeight - viewportHeight - scrollY >= 2) {
+      requestMessageLayoutScroll()
+    }
+  }, [conversationId, releasePagerGestureAfterMessageScroll, requestMessageLayoutScroll, resetChromeScrollAccumulator, restoreAutoStickIfNearBottom])
 
   const handleListLayout = useCallback((event: LayoutChangeEvent) => {
     const viewportHeight = Math.ceil(event.nativeEvent.layout.height)
+    if (scrollOwnerRef.current.conversationId !== conversationId || viewportHeight <= 0) return
     const currentViewport = messageScrollViewportRef.current
     commitMessageScrollViewport(buildMessageScrollViewport(currentViewport.contentHeight, viewportHeight, currentViewport.scrollY, USER_SCROLL_PAUSE_THRESHOLD))
-    if (shouldAutoFollowLatestMessage()) requestMessageLayoutScroll()
-  }, [commitMessageScrollViewport, requestMessageLayoutScroll, shouldAutoFollowLatestMessage])
+    requestMessageLayoutScroll()
+  }, [conversationId, commitMessageScrollViewport, requestMessageLayoutScroll])
 
   const handleListContentSizeChange = useCallback((_width: number, contentHeight: number) => {
     const measuredContentHeight = Math.ceil(contentHeight)
+    if (scrollOwnerRef.current.conversationId !== conversationId || measuredContentHeight <= 0) return
     const currentViewport = messageScrollViewportRef.current
     commitMessageScrollViewport(buildMessageScrollViewport(measuredContentHeight, currentViewport.viewportHeight, currentViewport.scrollY, USER_SCROLL_PAUSE_THRESHOLD))
-    if (shouldAutoFollowLatestMessage()) requestMessageLayoutScroll()
-  }, [commitMessageScrollViewport, requestMessageLayoutScroll, shouldAutoFollowLatestMessage])
+    requestMessageLayoutScroll()
+  }, [conversationId, commitMessageScrollViewport, requestMessageLayoutScroll])
 
   const handleMessageViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<Message>[] }) => {
+    if (!active) return
+    if (!messageFocusScroll.pending()) readingPosition.record(lastScrollOffset.current)
     if (assistantNavigationGestureActive.current || Date.now() < assistantNavigationProgrammaticLockUntil.current) return
     const firstAssistant = viewableItems
       .filter((token) => token.isViewable && token.item?.role === 'assistant' && typeof token.index === 'number')
       .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))[0]
     if (firstAssistant?.item?.id) setActiveAssistantNavigationId(firstAssistant.item.id)
-  }, [])
+  }, [active, lastScrollOffset, messageFocusScroll.pending, readingPosition.record])
 
   const scrollToAssistantNavigationItem = useCallback((item: AssistantNavigationItem, options?: AssistantNavigationScrollOptions) => {
+    if (!canScroll()) return
+    cancelMessageFocusScroll()
+    clearPendingMessageScrolls()
     const animated = options?.animated ?? true
     const settle = options?.settle === true
     autoStickToBottom.current = false
@@ -502,7 +617,7 @@ export function useChatMessageListScrollController({
         void retryRequest?.catch(() => undefined)
       }, 80)
     })
-  }, [autoStickToBottom, latestAssistantNavigationId, listRef, markAssistantNavigationJumping, messageListTopInset, onCloseOverlays, revealAssistantNavigation, scrollToLatestMessage])
+  }, [canScroll, cancelMessageFocusScroll, clearPendingMessageScrolls, autoStickToBottom, latestAssistantNavigationId, listRef, markAssistantNavigationJumping, messageListTopInset, onCloseOverlays, revealAssistantNavigation, scrollToLatestMessage])
 
   const handleAssistantNavigationInteractionStart = useCallback(() => {
     assistantNavigationGestureActive.current = true
@@ -516,13 +631,14 @@ export function useChatMessageListScrollController({
   }, [revealAssistantNavigation])
 
   useEffect(() => {
+    // A retained list may not emit new measurements when it becomes visible.
+    // Reading restoration has already claimed ownership in its layout effect.
     requestMessageLayoutScroll()
-  }, [messageListBottomPadding, requestMessageLayoutScroll])
+  }, [active, messageListBottomPadding, requestMessageLayoutScroll])
 
   useEffect(() => {
-    scrollToLatestMessage(false, 120, { force: true, replacePending: true })
-    scrollToLatestMessage(false, 360, { force: true })
-  }, [conversationId, scrollToLatestMessage])
+    if (!focusTarget && messages.length === 0) autoStickToBottom.current = true
+  }, [autoStickToBottom, focusTarget, messages.length])
 
   return {
     activeAssistantNavigationIndex,
@@ -535,6 +651,7 @@ export function useChatMessageListScrollController({
     handleAssistantNavigationInteractionStart,
     handleListContentSizeChange,
     handleListLayout,
+    handleListLoad,
     handleListMomentumScrollBegin,
     handleListMomentumScrollEnd,
     handleListScroll,
@@ -543,7 +660,7 @@ export function useChatMessageListScrollController({
     handleListTouchEnd,
     handleListTouchStart,
     handleMessageViewableItemsChanged,
-    messageListAwayFromBottom: messageScrollViewport.awayFromBottom,
+    messageListAwayFromBottom: messages.length > 0 && messageScrollViewport.awayFromBottom,
     messageListMaintainVisibleContentPosition,
     messageListViewabilityConfig,
     requestMessageLayoutScroll,
@@ -551,5 +668,6 @@ export function useChatMessageListScrollController({
     scrollToMessageListBottom,
     scrollToLatestMessage,
     unreadMessageCount,
+    webScrollIntent,
   }
 }

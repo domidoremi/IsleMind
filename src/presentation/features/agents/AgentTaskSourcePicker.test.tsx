@@ -1,0 +1,193 @@
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { AccessibilityInfo, Platform } from 'react-native'
+import type { ConversationSummary, ConversationSummaryPage, ConversationSummaryPageInput, ConversationSummaryReader } from '@/modules/conversations'
+import { AgentTaskSourcePicker } from './AgentTaskSourcePicker'
+
+jest.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, values?: { count?: number }) => typeof values?.count === 'number' ? `${key}: ${values.count}` : key,
+  i18n: { language: 'en' },
+}) }))
+jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
+  const colors = require('@/theme/colors').getColors('light', 'minimal')
+  return { colors, design: colors.design, canonicalThemeId: 'minimal', mode: 'light', isDark: false }
+} }))
+jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: (state: unknown) => unknown) => select({ settings: { hapticsEnabled: false } }) }))
+jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
+jest.mock('@/hooks/useTransparencyPreference', () => ({ useTransparencyPreference: () => false }))
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }))
+jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
+jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
+
+function summary(id: string, title: string): ConversationSummary {
+  return { id, title, updatedAt: 1 }
+}
+
+async function setup(loadSummaryPage: ConversationSummaryReader['loadSummaryPage']) {
+  const onClose = jest.fn(), onSelect = jest.fn(), onOpenChat = jest.fn()
+  return { onClose, onSelect, onOpenChat, view: await render(<AgentTaskSourcePicker repository={{ loadSummaryPage }}
+    onClose={onClose} onSelect={onSelect} onOpenChat={onOpenChat} />) }
+}
+
+it('searches all saved titles from a fresh cursor and selects exactly the tapped ID', async () => {
+  const load = jest.fn(async ({ query }: ConversationSummaryPageInput = {}) => query === 'budget notes'
+    ? { summaries: [summary('budget', 'Budget notes')], hasMore: false }
+    : { summaries: [summary('weekly', 'Weekly recap')], hasMore: true, nextCursor: 'older' })
+  const picker = await setup(load)
+  await waitFor(() => expect(picker.view.getByText('Weekly recap')).toBeTruthy())
+  await fireEvent.changeText(picker.view.getByLabelText('taskExperience.searchSource'), ' Budget　NOTES ')
+  expect(picker.view.queryByText('Weekly recap')).toBeNull()
+  expect(picker.view.queryByText('taskExperience.noSourceMatches')).toBeNull()
+  expect(picker.onSelect).not.toHaveBeenCalled()
+  await waitFor(() => expect(picker.view.getByText('Budget notes')).toBeTruthy())
+  expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: undefined, limit: 24, query: 'budget notes' }))
+  const result = picker.view.getByTestId('agent-task-source-budget')
+  await fireEvent.press(result)
+  await fireEvent.press(result)
+  expect(picker.onSelect).toHaveBeenCalledTimes(1)
+  expect(picker.onSelect).toHaveBeenCalledWith('budget')
+  expect(picker.onOpenChat).not.toHaveBeenCalled()
+})
+
+it('shows a read failure and lets the user retry before offering to open chat on a true empty history', async () => {
+  const load = jest.fn<Promise<ConversationSummaryPage>, [ConversationSummaryPageInput?]>()
+    .mockRejectedValueOnce(new Error('read failed'))
+    .mockResolvedValueOnce({ summaries: [], hasMore: false })
+  const picker = await setup(load)
+  await waitFor(() => expect(picker.view.getByText('taskExperience.sourceReadFailed')).toBeTruthy())
+  expect(picker.view.queryByText('taskExperience.noSources')).toBeNull()
+  await fireEvent.press(picker.view.getByRole('button', { name: 'common.retry' }))
+  await waitFor(() => expect(picker.view.getByText('taskExperience.noSources')).toBeTruthy())
+  expect(picker.onOpenChat).not.toHaveBeenCalled()
+  await fireEvent.press(picker.view.getByRole('button', { name: 'taskExperience.goToChat' }))
+  expect(picker.onOpenChat).toHaveBeenCalledTimes(1)
+  expect(picker.onSelect).not.toHaveBeenCalled()
+})
+
+it('cancels superseded searches, ignores stale completions and restores recent titles when cleared', async () => {
+  let finishStale!: (page: ConversationSummaryPage) => void
+  const stale = new Promise<ConversationSummaryPage>(resolve => { finishStale = resolve })
+  const load = jest.fn(async ({ query }: ConversationSummaryPageInput = {}) => {
+    if (query === 'stale') return stale
+    return { summaries: query ? [] : [summary('recent', 'Recent notes')], hasMore: false }
+  })
+  const picker = await setup(load)
+  const search = picker.view.getByLabelText('taskExperience.searchSource')
+  await fireEvent.changeText(search, 'stale')
+  await waitFor(() => expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'stale' })))
+  const staleSignal = load.mock.calls.at(-1)?.[0]?.signal
+  expect(staleSignal?.aborted).toBe(false)
+  await fireEvent.changeText(search, 'missing')
+  expect(staleSignal?.aborted).toBe(true)
+  await act(async () => finishStale({ summaries: [summary('stale', 'Stale result')], hasMore: false }))
+  await waitFor(() => expect(picker.view.getByText('taskExperience.noSourceMatches')).toBeTruthy())
+  expect(picker.view.queryByText('Stale result')).toBeNull()
+  expect(picker.view.queryByText('taskExperience.goToChat')).toBeNull()
+  await fireEvent.press(picker.view.getByRole('button', { name: 'common.clearSearch' }))
+  await waitFor(() => expect(picker.view.getByText('Recent notes')).toBeTruthy())
+  expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: undefined, query: '' }))
+})
+
+it('keeps the current matches while retrying an older page of the same search', async () => {
+  let failOlder = true
+  const load = jest.fn(async ({ query, cursor }: ConversationSummaryPageInput = {}) => {
+    if (!query) return { summaries: [], hasMore: false }
+    if (!cursor) return { summaries: [summary('newer', 'Receipts this month')], hasMore: true, nextCursor: 'next' }
+    if (failOlder) { failOlder = false; throw new Error('page unavailable') }
+    return { summaries: [summary('older', 'Receipts from March')], hasMore: false }
+  })
+  const picker = await setup(load)
+  await fireEvent.changeText(picker.view.getByLabelText('taskExperience.searchSource'), 'receipts')
+  await waitFor(() => expect(picker.view.getByText('Receipts this month')).toBeTruthy())
+  await fireEvent.press(picker.view.getByTestId('agent-task-sources-more'))
+  await waitFor(() => expect(picker.view.getByText('taskExperience.sourceReadFailed')).toBeTruthy())
+  expect(picker.view.getByText('Receipts this month')).toBeTruthy()
+  expect(picker.view.queryByText('taskExperience.noSourceMatches')).toBeNull()
+  await fireEvent.press(picker.view.getByRole('button', { name: 'common.retry' }))
+  await waitFor(() => expect(picker.view.getByText('Receipts from March')).toBeTruthy())
+  expect(picker.view.getByText('Receipts this month')).toBeTruthy()
+  expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'next', query: 'receipts' }))
+})
+
+it('keeps the pagination focus anchor through loading and retry without duplicating reads', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  try {
+    const recent = summary('recent', 'Recent notes')
+    let failPage!: (error: Error) => void
+    let finishRetry!: (page: ConversationSummaryPage) => void
+    const load = jest.fn<Promise<ConversationSummaryPage>, [ConversationSummaryPageInput?]>()
+      .mockResolvedValueOnce({ summaries: [recent], hasMore: true, nextCursor: 'older' })
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { failPage = reject }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve }))
+      .mockResolvedValueOnce({ summaries: [recent], hasMore: false })
+    const { view, onSelect, onOpenChat } = await setup(load)
+    const more = () => view.queryByTestId('agent-task-sources-more')
+    const pageStatus = () => view.getByTestId('agent-task-source-page-status')
+    const moreButton = await view.findByTestId('agent-task-sources-more')
+    const anchor = pageStatus()
+    expect(anchor).toHaveProp('tabIndex', -1)
+
+    await act(async () => { await Promise.all([fireEvent.press(moreButton), fireEvent.press(moreButton)]) })
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(pageStatus()).toBe(anchor)
+    expect(view.getByText('Recent notes')).toBeTruthy()
+
+    await act(async () => failPage(new Error('Page unavailable')))
+    expect(view.getByRole('alert')).toHaveTextContent('taskExperience.sourceReadFailed')
+    expect(pageStatus()).toBe(anchor)
+    expect(view.getByText('Recent notes')).toBeTruthy()
+    const retry = view.getByRole('button', { name: 'common.retry' })
+    await act(async () => { await Promise.all([fireEvent.press(retry), fireEvent.press(retry)]) })
+    expect(pageStatus()).toBe(anchor)
+    expect(load.mock.calls.slice(1).map(([input]) => input?.cursor)).toEqual(['older', 'older'])
+
+    await act(async () => finishRetry({ summaries: [summary('older', 'Older notes')], hasMore: true, nextCursor: 'oldest' }))
+    expect(pageStatus()).toBe(anchor)
+    expect(view.queryByRole('alert')).toBeNull()
+    expect(view.getByText('Older notes')).toBeTruthy()
+
+    await fireEvent.press(view.getByTestId('agent-task-sources-more'))
+    expect(load.mock.calls.slice(1).map(([input]) => input?.cursor)).toEqual(['older', 'older', 'oldest'])
+    expect(more()).toBeNull()
+    expect(view.getByText('Older notes')).toBeTruthy()
+    expect(view.getByTestId('agent-task-source-page-announcement')).toHaveProp('accessibilityLabel', 'taskExperience.noOlderSources')
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(onOpenChat).not.toHaveBeenCalled()
+    await view.unmount()
+  } finally {
+    platform.restore()
+  }
+})
+
+it('announces only distinct conversations added by an appended page', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'ios')
+  const announce = jest.spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined)
+  try {
+    const recent = summary('recent', 'Recent notes')
+    const older = summary('older', 'Older notes')
+    const load = jest.fn<Promise<ConversationSummaryPage>, [ConversationSummaryPageInput?]>()
+      .mockResolvedValueOnce({ summaries: [recent], hasMore: true, nextCursor: 'older' })
+      .mockResolvedValueOnce({ summaries: [recent, older, older], hasMore: true, nextCursor: 'oldest' })
+    const { view } = await setup(load)
+    const more = () => view.getByTestId('agent-task-sources-more')
+    await waitFor(() => expect(more()).toBeTruthy())
+    announce.mockClear()
+
+    await fireEvent.press(more())
+    expect(view.getAllByText('Recent notes')).toHaveLength(1)
+    expect(view.getAllByText('Older notes')).toHaveLength(1)
+    expect(announce.mock.calls).toEqual([['taskExperience.sourcesAdded: 1', { queue: true }]])
+    await view.unmount()
+  } finally {
+    announce.mockRestore()
+    platform.restore()
+  }
+})
+
+it('aborts an in-flight read when the picker closes', async () => {
+  const load = jest.fn((_input?: ConversationSummaryPageInput) => new Promise<ConversationSummaryPage>(() => {}))
+  const picker = await setup(load)
+  const signal = load.mock.calls[0][0]?.signal
+  expect(signal?.aborted).toBe(false)
+  await picker.view.unmount()
+  expect(signal?.aborted).toBe(true)
+})

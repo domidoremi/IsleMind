@@ -1,6 +1,6 @@
 import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
-import { useRef } from 'react'
+import { useId, useRef } from 'react'
 import { Keyboard, Platform } from 'react-native'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { SettingsHelpButton } from './SettingsHelp'
@@ -10,8 +10,12 @@ import { loadCapabilityReferenceCatalog } from '@/bootstrap/settingsReferenceCat
 import { resolveProviderConnectionLabel } from '@/presentation/features/settings/providerPresentation'
 import { getProviderSelectableModels } from '@/utils/providerModels'
 import { IsleToggle } from '@/components/ui/isle'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ScrollView, StyleSheet, View } from 'react-native'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { SettingsCapabilityActions, SettingsCapabilityCard } from './SettingsCapabilityCard'
+import { SettingsSection, SettingsSectionContext } from './SettingsSection'
 import { Text } from '@/components/ui/AppText'
 import { WorkspaceTabs } from '@/presentation/layout/WorkspaceTabs'
 import * as Clipboard from 'expo-clipboard'
@@ -99,9 +103,11 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const motion = useMotionPreference(true)
   const { t } = useTranslation()
   const dialog = useIsleDialog()
-  const { width, fontScale } = useWindowDimensions()
+  const saveFeedbackKey = useId()
+  const { width, fontScale } = useWorkspaceViewport()
+  const { resetScroll } = useContext(SettingsSectionContext)
   const compact = width / fontScale < 430
-  const actionCompact = width < 360
+  const actionCompact = width / fontScale < 360
   const subtleBorderWidth = colors.ui.monet ? 1 : StyleSheet.hairlineWidth
   const fieldRowStyle = { flexDirection: compact ? 'column' : 'row', gap: 10 } as const
   const fieldFlexStyle = compact ? undefined : { flex: 1, minWidth: 0 }
@@ -117,6 +123,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     borderColor: canonicalThemeId === 'monet' ? colors.material.stroke : colors.ui.semantic.chrome.border,
   } as const
   const [skills, setSkills] = useState<SkillDefinition[]>([])
+  const [query, setQuery] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [toolchainCatalog, setToolchainCatalog] = useState<ToolchainControlPlaneCatalogSnapshot | null>(null)
@@ -170,6 +177,9 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const sortedSkills = useMemo(() => [...skills].sort((a, b) => b.updatedAt - a.updatedAt), [skills])
   const workflowSkills = useMemo(() => sortedSkills.filter(isWorkflowSkill), [sortedSkills])
   const regularSkills = useMemo(() => sortedSkills.filter((skill) => !isWorkflowSkill(skill)), [sortedSkills])
+  const search = query.trim().toLocaleLowerCase()
+  const visibleSkills = regularSkills.filter(skill => [skill.name, skill.description ?? '', ...skill.tags]
+    .some(value => value.toLocaleLowerCase().includes(search)))
   const safeWorkflowFocus = useMemo(() => sanitizeWorkflowSettingsFocus(workflowFocus), [workflowFocus?.focus, workflowFocus?.reason, workflowFocus?.workflowId, workflowFocus?.workflowName, workflowFocus?.workflowExpectedOutput])
   const safePluginManifestFocus = useMemo(() => sanitizePluginManifestSettingsFocus(pluginManifestFocus), [
     pluginManifestFocus?.focus,
@@ -298,13 +308,16 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     try {
     const prompt = systemPrompt.trim()
     if (!prompt) {
-      dialog.toast({ title: t('skills.promptRequired'), tone: 'amber' })
+      setOperationError('skills.promptRequired')
+      dialog.toast({ title: t('skills.promptRequired'), tone: 'amber', replaceKey: saveFeedbackKey })
       return
     }
     const editing = editingSnapshot.current
     const parsedVariables = parseVariablesJson(variablesJson)
     if (parsedVariables === null) {
-      dialog.toast({ title: t('skills.variablesInvalid'), tone: 'amber' })
+      setAdvancedOpen(true)
+      setOperationError('skills.variablesInvalid')
+      dialog.toast({ title: t('skills.variablesInvalid'), tone: 'amber', replaceKey: saveFeedbackKey })
       return
     }
     const safeTags = mergeWorkflowSkillEditTags(editing, parseList(tags))
@@ -337,10 +350,18 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     if (lifetime.current?.signal.aborted) return
     resetForm()
     setFormOpen(false)
+    setSavedOpen(!isWorkflowSkill(skill))
+    setWorkflowsOpen(isWorkflowSkill(skill))
+    resetScroll?.(true)
     setSkills(current => [...current.filter(item => item.id !== skill.id), skill])
-    dialog.toast({ title: editing ? t('skills.updated') : t('skills.created'), message: skill.name, tone: 'mint' })
+    dialog.toast({ title: editing ? t('skills.updated') : t('skills.created'), message: skill.name, tone: 'mint', replaceKey: saveFeedbackKey })
     await refresh()
-    } catch (error) { if (!lifetime.current?.signal.aborted) setOperationError(error instanceof Error && error.name === 'ConversationSkillConflictError' ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed') }
+    } catch (error) {
+      if (lifetime.current?.signal.aborted) return
+      const key = error instanceof Error && error.name === 'ConversationSkillConflictError' ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'
+      setOperationError(key)
+      dialog.toast({ title: t(key), tone: 'danger', replaceKey: saveFeedbackKey })
+    }
     finally { saveLock.current = false; if (!lifetime.current?.signal.aborted) setSaving(false) }
   }
 
@@ -357,6 +378,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       const result = await DocumentPicker.getDocumentAsync({
         type: ['application/json', 'text/json', 'text/plain', 'text/markdown', '*/*'],
         copyToCacheDirectory: true,
+        base64: false, // Web must return the File before the bounded read.
       })
       if (result.canceled || !result.assets[0]) return
       const asset = result.assets[0]
@@ -484,8 +506,14 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     const nextState = currentState === 'enabled' ? 'disabled' : 'enabled'
     const reviewRequired = nextState === 'enabled' && isWorkflowSkillReviewRequired(skill)
     const confirmed = await dialog.confirm({
-      title: t(reviewRequired ? 'skills.reviewAgentWorkflowTitle' : nextState === 'enabled' ? 'skills.enableAgentWorkflowTitle' : 'skills.disableAgentWorkflowTitle'),
-      message: t(reviewRequired ? 'skills.reviewAgentWorkflowMessage' : nextState === 'enabled' ? 'skills.enableAgentWorkflowMessage' : 'skills.disableAgentWorkflowMessage', { name: skill.name }),
+      title: t(reviewRequired ? 'capabilityExperience.workflowReviewTitle' : nextState === 'enabled' ? 'skills.enableAgentWorkflowTitle' : 'skills.disableAgentWorkflowTitle'),
+      message: [t(reviewRequired ? 'capabilityExperience.workflowReviewMessage' : nextState === 'enabled' ? 'skills.enableAgentWorkflowMessage' : 'skills.disableAgentWorkflowMessage', { name: skill.name }),
+        ...(reviewRequired ? extractWorkflowDefinitionsFromSkillSnapshot(skill).map(workflow => [
+          workflow.name,
+          t('capabilityExperience.workflowPermissions.' + workflow.permissionCeiling),
+          ...workflow.steps.map((step, index) => `${index + 1}. ${step.title}${step.toolRequest ? ` · ${step.toolRequest.toolId ?? step.toolRequest.name ?? ''}` : ''}`),
+        ].join('\n')) : []),
+      ].join('\n\n'),
       confirmLabel: t(reviewRequired ? 'skills.reviewAndEnableWorkflow' : nextState === 'enabled' ? 'skills.enableWorkflow' : 'skills.disableWorkflow'),
       cancelLabel: t('common.cancel'),
       tone: nextState === 'enabled' ? 'mint' : 'amber',
@@ -572,6 +600,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   }
 
   function editSkill(skill: SkillDefinition) {
+    resetScroll?.(false)
     editingSnapshot.current = JSON.parse(JSON.stringify(skill)) as SkillDefinition
     baseline.current = JSON.stringify([skill.name, skill.description ?? '', skill.systemPrompt, skill.tags.join(', '), skill.layer, String(skill.priority ?? ''), skill.providerId ?? '', skill.model ?? '', typeof skill.temperature === 'number' ? String(skill.temperature) : '', typeof skill.maxTokens === 'number' ? String(skill.maxTokens) : '', (skill.enabledTools ?? []).join('\n'), (skill.knowledgeSources ?? []).join('\n'), skill.firstUserMessage ?? '', skill.expectedReplyFormat ?? '', skill.variables?.length ? JSON.stringify(skill.variables, null, 2) : '', skill.stackPolicy ?? 'append'])
     setFormOpen(true)
@@ -670,8 +699,9 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
         <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{t('settingsSubsystem.regularSkills')}</Text>
       </> : null}
       <SettingsTaskWorkspace value={formOpen ? 'edit' : importExportOpen ? 'import' : templatesOpen ? 'templates' : workflowsOpen ? 'workflows' : savedOpen ? 'saved' : null}
-        onTaskChange={id => { if (id !== 'edit') resetForm(); setFormOpen(id === 'edit'); setImportExportOpen(id === 'import'); setTemplatesOpen(id === 'templates'); setWorkflowsOpen(id === 'workflows'); setSavedOpen(id === 'saved') }} tasks={[
-        { id: 'edit', title: editingSkillId ? t('skills.edit') : t('skills.create'), description: t('settingsUx.skillHint'), icon: 'edit', content: <MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={foldoutPanelStyle}>
+        onTaskChange={id => { if (!id && formOpen) { resetForm(); return }; if (id !== 'edit') resetForm(); setFormOpen(id === 'edit'); setImportExportOpen(id === 'import'); setTemplatesOpen(id === 'templates'); setWorkflowsOpen(id === 'workflows'); setSavedOpen(id === 'saved') }} tasks={[
+        { id: 'edit', title: editingSkillId ? t('skills.edit') : t('skills.create'), description: t('settingsUx.skillHint'), icon: 'edit', content: <WorkspaceSurface role="reading" style={{ gap: 16 }}>
+          <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.skillScope')}</Text>
           <View style={{ gap: 10 }}>
           <IsleField label={t('skills.name')} inputProps={{ editable: !saving, value: name, onChangeText: setName, placeholder: t('skills.namePlaceholder') }} />
           <IsleField label={t('skills.description')} inputProps={{ editable: !saving, value: description, onChangeText: setDescription, placeholder: t('skills.descriptionPlaceholder') }} />
@@ -722,33 +752,38 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
           </View> : null}
           {operationError ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{t(operationError)}</Text> : null}
           <View style={{ flexDirection: actionCompact ? 'column' : 'row', flexWrap: actionCompact ? 'nowrap' : 'wrap', gap: 10 }}>
-            <IsleButton label={t('common.cancel')} disabled={saving} onPress={() => void requestDiscard(() => undefined)} style={actionButtonStyle} />
+            <IsleButton label={t('common.cancel')} disabled={saving} onPress={() => void requestDiscard(() => resetScroll?.(true))} style={actionButtonStyle} />
             <IsleButton label={t(saving ? 'settingsWorkspace.saving' : 'skills.saveSkill')} disabled={saving} icon={foreground => <AppIcon name="add" color={foreground} size={16} />} tone="primary" onPress={() => void saveSkill()} style={actionButtonStyle} />
           </View>
           </View>
-        </MotiView> },
-        { id: 'saved', title: t('skills.saved'), summary: String(regularSkills.length), description: t('skills.savedCollapsedDetail', { count: regularSkills.length }), icon: 'skills-sparkles', content: <MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={foldoutPanelStyle}>
-          <SkillFoldoutHeader title={`${t('skills.saved')} ${regularSkills.length}`} />
+        </WorkspaceSurface> },
+        { id: 'saved', title: t('skills.saved'), summary: String(regularSkills.length), description: t('skills.savedCollapsedDetail', { count: regularSkills.length }), icon: 'skills-sparkles', content: <View style={{ gap: 16 }}>
+          <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.savedSkillsHint')}</Text>
+          <IsleField label={t('capabilityExperience.searchSkills')} inputProps={{ testID: 'skill-catalog-search', value: query, onChangeText: setQuery, autoCorrect: false }} />
           <View style={{ gap: 8 }}>
-          {regularSkills.map((skill) => (
-              <IsleListItem
+          {visibleSkills.map((skill) => (
+              <SettingsCapabilityCard
                 key={skill.id}
                 title={skill.name}
                 description={skill.description || skill.systemPrompt}
-                leading={<IsleChip active>{t(`skills.layer.${skill.layer}`)}</IsleChip>}
-                trailing={
-                  <View style={{ flexDirection: actionCompact ? 'column' : 'row', flexWrap: actionCompact ? 'nowrap' : 'wrap', gap: 8, alignItems: actionCompact ? 'stretch' : 'center' }}>
+                testID={`skill-card-${skill.id}`}
+                descriptionLines={3}
+                metadata={<IsleChip active>{t(`skills.layer.${skill.layer}`)}</IsleChip>}
+                children={
+                  <SettingsCapabilityActions primary={
+                    <IsleButton label={t('common.edit')} disabled={saving} compact icon={foreground => <AppIcon name="edit" color={foreground} size={14} />} onPress={() => void requestDiscard(() => editSkill(skill))} style={actionButtonStyle} />
+                  }>
                     {!registeredToolchainSkillIds.has(createPortableSkillToolchainManifest(skill).id) ? <IsleButton label={t('skills.registerToolchain')} disabled={saving} compact icon={foreground => <AppIcon name="workflow" color={foreground} size={14} />} onPress={() => void runOperation(() => registerSkillInToolchain(skill))} style={actionButtonStyle} /> : <IsleChip active tone="mint">{t('skills.toolchainRegistered')}</IsleChip>}
-                    <IsleButton label={t('common.edit')} compact icon={foreground => <AppIcon name="edit" color={foreground} size={14} />} onPress={() => void requestDiscard(() => editSkill(skill))} style={actionButtonStyle} />
                     <IsleButton label={t(Platform.OS === 'web' ? 'skills.exportFile' : 'common.share')} disabled={saving} compact icon={foreground => <AppIcon name="download" color={foreground} size={14} />} onPress={() => void runOperation(() => exportSkillFile(skill), 'skills.exportFailed')} style={actionButtonStyle} />
                     <IsleButton label={t('common.delete')} disabled={saving} compact tone="danger" icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => void runOperation(() => removeSkill(skill))} style={actionButtonStyle} />
-                  </View>
+                  </SettingsCapabilityActions>
                 }
               />
             ))}
             {!regularSkills.length ? <SkillEmptyRow icon={<AppIcon name="skills-sparkles" color={colors.textTertiary} size={15} />} label={t('skills.empty')} detail={t('skills.emptyDetail')} /> : null}
+            {regularSkills.length > 0 && !visibleSkills.length ? <Text style={{ color: colors.textSecondary }}>{t('capabilityExperience.noResults')}</Text> : null}
           </View>
-        </MotiView> },
+        </View> },
         { id: 'import', title: t('skills.importExport'), description: t('skills.importExportCollapsedDetail'), icon: 'upload', content: <MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={foldoutPanelStyle}>
           <SkillFoldoutHeader title={t('skills.importExport')} />
           <View style={{ flexDirection: actionCompact ? 'column' : 'row', flexWrap: actionCompact ? 'nowrap' : 'wrap', gap: 10 }}>
@@ -756,18 +791,18 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
             <IsleButton label={t('settings.chooseFile')} disabled={saving} icon={foreground => <AppIcon name="json" color={foreground} size={16} />} onPress={() => void runOperation(() => importFromFile())} style={actionButtonStyle} />
           </View>
         </MotiView> },
-        { id: 'templates', title: t('skills.workflowTemplates'), description: t('skills.workflowTemplatesSubtitle'), icon: 'list-check', content: <MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={foldoutPanelStyle}>
+        { id: 'templates', title: t('skills.workflowTemplates'), description: t('skills.workflowTemplatesSubtitle'), icon: 'list-check', content: <SettingsSection id="templates"><MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={foldoutPanelStyle}>
           <SkillFoldoutHeader title={t('skills.workflowTemplates')} description={t('skills.workflowTemplatesSubtitle')} />
           <View style={{ gap: 8 }}>
             {workflowTemplates.map((workflow) => {
               const installed = installedWorkflowIds.has(workflow.id)
               return (
-                <IsleListItem
+                <SettingsCapabilityCard
                   key={workflow.id}
                   title={translateWorkflowTemplateName(workflow, t)}
                   description={buildWorkflowTemplateVisibleDefinition(workflow, t)}
-                  leading={<IsleChip active={installed}>{t(installed ? 'skills.workflowTemplateAlreadyInstalled' : 'skills.workflowTemplateAvailable')}</IsleChip>}
-                  trailing={
+                  metadata={<IsleChip active={installed}>{t(installed ? 'skills.workflowTemplateAlreadyInstalled' : 'skills.workflowTemplateAvailable')}</IsleChip>}
+                  children={
                     <IsleButton
                       label={t(installed ? 'skills.workflowTemplateAlreadyInstalled' : 'skills.installWorkflowTemplate')}
                       compact
@@ -781,7 +816,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
               )
             })}
           </View>
-        </MotiView> },
+        </MotiView></SettingsSection> },
         { id: 'workflows', title: t('skills.agentWorkflows'), description: t('skills.agentWorkflowsCollapsedDetail', { enabled: enabledWorkflowCount, total: workflowSkills.length, review: reviewRequiredWorkflowCount }), icon: 'workflow', content: <MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={foldoutPanelStyle}>
           <SkillFoldoutHeader title={`${t('skills.agentWorkflows')} ${workflowSkills.length}`} description={t('skills.agentWorkflowsSubtitle')} />
           <View style={{ gap: 8 }}>
@@ -852,26 +887,23 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
             const focused = focusedWorkflowSkill?.id === skill.id
             const workflowDefinition = [
               focused && workflowFocusContext ? t('skills.agentWorkflowRecoveryTargetDescription', { context: workflowFocusContext }) : '',
-              reviewRequired ? t('skills.workflowReviewRequiredNote') : '',
+              reviewRequired ? t('capabilityExperience.workflowReviewHint') : '',
               buildWorkflowVisibleDefinition(skill, t),
             ].filter(Boolean).join(' · ')
             return (
-              <IsleListItem
+              <SettingsCapabilityCard
                 key={skill.id}
                 title={skill.name}
                 description={workflowDefinition || skill.description || skill.systemPrompt}
-                leading={
+                metadata={
                   <View style={{ gap: 6, alignItems: 'flex-start' }}>
                     {focused ? <IsleChip active tone="mint">{t('skills.agentWorkflowRecoveryTarget')}</IsleChip> : null}
                     <IsleChip active={enabled && !reviewRequired} tone={reviewRequired ? 'amber' : 'default'}>{t(reviewRequired ? 'skills.workflowReviewRequired' : enabled ? 'settings.enabled' : 'settings.disabled')}</IsleChip>
                   </View>
                 }
-                style={focused ? {
-                  borderColor: colors.ui.tone.success.border,
-                  backgroundColor: colors.ui.tone.success.background,
-                } : undefined}
-                trailing={
-                  <View style={{ flexDirection: actionCompact ? 'column' : 'row', flexWrap: actionCompact ? 'nowrap' : 'wrap', gap: 8, alignItems: actionCompact ? 'stretch' : 'center' }}>
+                selected={focused}
+                children={
+                  <SettingsCapabilityActions primary={<>
                     <IsleButton
                       label={t(reviewRequired ? 'skills.reviewAndEnableWorkflow' : enabled ? 'skills.disableWorkflow' : 'skills.enableWorkflow')}
                       disabled={saving}
@@ -880,10 +912,11 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
                       onPress={() => void runOperation(() => updateWorkflowSkillState(skill))}
                       style={actionButtonStyle}
                     />
-                    <IsleButton label={t('common.edit')} compact icon={foreground => <AppIcon name="edit" color={foreground} size={14} />} onPress={() => void requestDiscard(() => editSkill(skill))} style={actionButtonStyle} />
+                    <IsleButton label={t('common.edit')} disabled={saving} compact icon={foreground => <AppIcon name="edit" color={foreground} size={14} />} onPress={() => void requestDiscard(() => editSkill(skill))} style={actionButtonStyle} />
+                  </>}>
                     <IsleButton label={t(Platform.OS === 'web' ? 'skills.exportFile' : 'common.share')} disabled={saving} compact icon={foreground => <AppIcon name="download" color={foreground} size={14} />} onPress={() => void runOperation(() => exportSkillFile(skill), 'skills.exportFailed')} style={actionButtonStyle} />
                     <IsleButton label={t('common.delete')} disabled={saving} compact tone="danger" icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => void runOperation(() => removeSkill(skill))} style={actionButtonStyle} />
-                  </View>
+                  </SettingsCapabilityActions>
                 }
               />
             )
@@ -1206,8 +1239,8 @@ function buildWorkflowVisibleDefinition(skill: SkillDefinition, t: TFunction): s
     .filter((tool): tool is string => Boolean(tool))
   )
   const summary = t('skills.agentWorkflowDefinitionSummary', {
-    output: workflow.expectedOutput ?? 'reply',
-    permission: workflow.permissionCeiling,
+    output: t(`capabilityExperience.workflowOutputs.${workflow.expectedOutput ?? 'reply'}`),
+    permission: t(`capabilityExperience.workflowPermissions.${workflow.permissionCeiling}`),
     steps: workflow.steps.length,
     tools: requiredTools.size,
   })
@@ -1215,7 +1248,7 @@ function buildWorkflowVisibleDefinition(skill: SkillDefinition, t: TFunction): s
     ? t('skills.agentWorkflowAcceptanceSummary', { count: workflow.acceptanceChecks.length })
     : ''
   const ragProfileSummary = buildWorkflowRagProfileSummary(collectWorkflowRagProfileRequirements(workflow), t)
-  return [summary, ragProfileSummary, acceptance, skill.description].filter(Boolean).join(' · ')
+  return [summary, ragProfileSummary, acceptance, workflow.description].filter(Boolean).join(' · ')
 }
 
 function buildPluginManifestImportReviewSummary(skill: SkillDefinition, t: TFunction): string {

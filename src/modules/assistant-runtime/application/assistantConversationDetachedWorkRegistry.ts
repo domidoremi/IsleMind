@@ -71,7 +71,7 @@ export function createAssistantConversationDetachedWorkRegistry(): AssistantConv
       // newer lease that now owns the same conversation/work key.
       if (conversationWork.get(entry.workId) !== entry) return
       conversationWork.delete(entry.workId)
-      if (conversationWork.size === 0) {
+      if (conversationWork.size === 0 && active.get(entry.conversationId) === conversationWork) {
         active.delete(entry.conversationId)
       }
     }

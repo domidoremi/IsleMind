@@ -94,6 +94,8 @@ export interface ProviderFailoverInput {
   trigger: ProviderFailoverTrigger
   original: ProviderFailoverRoute
   candidates: ProviderFailoverCandidate[]
+  /** Saved connection priority for a same-model group; it does not grant eligibility. */
+  connectionPriority?: ReadonlyMap<string, number>
   requiredCapabilities?: string[]
   streamStarted?: boolean
   /** Ephemeral consent for this request and exact candidate; all policy checks still apply. */
@@ -254,14 +256,14 @@ function evaluateCandidates(input: ProviderFailoverInput): { accepted: ProviderF
     }
     accepted.push(candidate)
   }
-  accepted.sort((left, right) => compareProviderFailoverCandidates(input.original, left, right))
+  accepted.sort((left, right) => compareProviderFailoverCandidates(input.original, left, right, input.connectionPriority))
   return { accepted, rejected }
 }
 
 function rejectCandidate(input: ProviderFailoverInput, candidate: ProviderFailoverCandidate): ProviderFailoverCandidateRejection['reason'] | undefined {
   if (providerFailoverRouteIdentityKey(candidate) === providerFailoverRouteIdentityKey(input.original)) return 'same_route'
-  if (candidate.cooldownActive === true) return 'cooldown'
-  if (candidate.healthy === false) return 'unhealthy'
+  const healthRejection = providerFailoverCandidateHealthRejection(candidate)
+  if (healthRejection) return healthRejection
   if (!providerAllowed(input, candidate)) return 'provider_not_approved'
   if (!crossProviderAllowed(input, candidate)) return 'cross_provider_disallowed'
   if (!capabilitiesSatisfied(input.requiredCapabilities ?? [], candidate.capabilities ?? [])) return 'capability_mismatch'
@@ -270,6 +272,11 @@ function rejectCandidate(input: ProviderFailoverInput, candidate: ProviderFailov
   if (!costWithinMaximum(input, candidate)) return 'cost_tier_exceeded'
   if (!costIncreaseAllowed(input, candidate)) return 'cost_tier_increase'
   return undefined
+}
+
+export function providerFailoverCandidateHealthRejection(candidate: ProviderFailoverCandidate): 'cooldown' | 'unhealthy' | undefined {
+  if (candidate.cooldownActive === true) return 'cooldown'
+  if (candidate.healthy === false) return 'unhealthy'
 }
 
 function providerAllowed(input: ProviderFailoverInput, candidate: ProviderFailoverCandidate): boolean {
@@ -360,7 +367,15 @@ function candidateRank(original: ProviderFailoverRoute, candidate: ProviderFailo
 }
 
 /** Reused by the bounded router so catalog order cannot hide the policy's preferred route. */
-export function compareProviderFailoverCandidates(original: ProviderFailoverRoute, left: ProviderFailoverCandidate, right: ProviderFailoverCandidate): number {
+export function compareProviderFailoverCandidates(original: ProviderFailoverRoute, left: ProviderFailoverCandidate, right: ProviderFailoverCandidate,
+  connectionPriority?: ReadonlyMap<string, number>): number {
+  if (connectionPriority && left.providerId !== right.providerId) {
+    if (left.providerId === original.providerId) return -1
+    if (right.providerId === original.providerId) return 1
+    const leftPriority = connectionPriority.get(left.providerId) ?? Number.MAX_SAFE_INTEGER
+    const rightPriority = connectionPriority.get(right.providerId) ?? Number.MAX_SAFE_INTEGER
+    if (leftPriority !== rightPriority) return leftPriority - rightPriority
+  }
   const rank = candidateRank(original, right) - candidateRank(original, left)
   if (rank) return rank
   const leftKey = providerFailoverRouteIdentityKey(left)

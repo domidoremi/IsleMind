@@ -242,20 +242,20 @@ async function assertVerifiedSecureStorageBehavior() {
 }
 
 async function assertProviderCredentialStorageBehavior() {
-  assert.equal(
+  assert.match(
     providerCredentialStorageKey('provider-main'),
-    'islemind.key.provider-main',
-    'provider credential storage preserves the historical provider key name',
+    /^islemind\.credentials\.v2\.provider\.[0-9a-f]+$/,
+    'provider credential storage uses the isolated v2 provider namespace',
   )
-  assert.equal(
+  assert.match(
     providerCredentialGroupStorageKey('provider-main', 'group-primary'),
-    'islemind.key.provider-main.group-primary',
-    'provider credential storage preserves the historical group key name',
+    /^islemind\.credentials\.v2\.group\.[0-9a-f]+\.[0-9a-f]+$/,
+    'provider credential storage uses the isolated v2 group namespace',
   )
-  assert.equal(
+  assert.notEqual(
     providerCredentialStorageKey('provider/compatible'),
-    'islemind.key.provider_compatible',
-    'provider credential storage preserves historical sanitized-key behavior',
+    providerCredentialStorageKey('provider_compatible'),
+    'provider credential identities preserve characters previously lost by sanitization',
   )
 
   const fixture = createMemorySecureStorage()
@@ -269,18 +269,12 @@ async function assertProviderCredentialStorageBehavior() {
   assert.equal(await credentials.getProviderCredential('provider-main'), null, 'provider credential delete is verified')
   assert.equal(await credentials.getCredentialGroupCredential('provider-main', 'group-primary'), null, 'group credential delete is verified')
 
-  const collision = await captureRejected(
-    () => credentials.applyMutations([
-      { providerId: 'provider/a', credential: 'first-secret' },
-      { providerId: 'provider?a', credential: 'second-secret' },
-    ]),
-    'sanitized provider-key collision must reject',
-  )
-  assertRedactedError(collision, {
-    code: 'invalid_identity',
-    scope: 'replacement',
-    secret: 'second-secret',
-  }, 'sanitized provider-key collision')
+  await credentials.applyMutations([
+    { providerId: 'provider/a', credential: 'first-secret' },
+    { providerId: 'provider?a', credential: 'second-secret' },
+  ])
+  assert.equal(await credentials.getProviderCredential('provider/a'), 'first-secret', 'formerly colliding provider identities retain independent values')
+  assert.equal(await credentials.getProviderCredential('provider?a'), 'second-secret', 'credential replacement cannot overwrite a different identity')
 
   const providerKey = providerCredentialStorageKey('rollback-provider')
   const groupKey = providerCredentialGroupStorageKey('rollback-provider', 'late-group')

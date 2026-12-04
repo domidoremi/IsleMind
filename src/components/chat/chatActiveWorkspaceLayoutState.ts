@@ -9,7 +9,10 @@ import type { ConversationHealth } from './conversationHealth'
 
 interface ChatActiveWorkspaceLayoutStateOptions {
   activeWindowWidth: number
+  activeWindowHeight: number
+  activeFontScale: number
   chromeHeight: number
+  chromeCollapsed: boolean
   composerPanel: ComposerPanel
   providerHealth: ConversationHealth | null
   setChromeCollapsed: Dispatch<SetStateAction<boolean>>
@@ -23,7 +26,10 @@ interface ChatActiveWorkspaceLayoutStateOptions {
 
 export function useChatActiveWorkspaceLayoutState({
   activeWindowWidth,
+  activeWindowHeight,
+  activeFontScale,
   chromeHeight,
+  chromeCollapsed,
   composerPanel,
   providerHealth,
   setChromeCollapsed,
@@ -46,6 +52,8 @@ export function useChatActiveWorkspaceLayoutState({
   )
   const chromeCollapseLocked = showOptions || !!providerHealth?.code
   const baseMessageListLayout = resolveProductMobileMessageListLayout(activeWindowWidth, {
+    viewportHeight: activeWindowHeight,
+    fontScale: activeFontScale,
     topChromeInset: Math.max(topChromeInset, visualTopInset),
     chromeHeight,
   })
@@ -75,6 +83,7 @@ export function useChatActiveWorkspaceLayoutState({
     emptyConversationTopPadding: messageListLayout.emptyConversationTopPadding,
     messageListLayout,
     messageListTopInset: messageListLayout.topInset,
+    messageListClipTop: Math.max(0, visualTopInset + topChromeInset, chromeCollapsed ? 0 : chromeHeight, healthClearance),
     providerHealthTopOffset,
     setProviderHealthHeight,
   }

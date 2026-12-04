@@ -1,12 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { ApiKeyPanel } from '@/components/settings/ApiKeyPanel'
 import { useSettingsStore } from '@/store/settingsStore'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { settingsStorePersistence } from '@/bootstrap/settingsStorePersistence'
 import { APPLICATION_DATA_STORAGE_KEYS } from '@/bootstrap/applicationDataRecords'
 import { getPolicyAllowedProviderModels } from '@/bootstrap/providerModelAccess'
+import { chooseCredentialForModel, countProviderCredentialsForModel, runCredentialGroupModelSync } from '@/modules/providers'
 import type { AIProvider } from '@/types/providerContracts'
 
 // This guard travels with the test when it is promoted to src; no candidate setup is required.
@@ -42,10 +43,14 @@ const mockToast = jest.fn()
 const mockClipboardText = jest.fn()
 const mockProbe = jest.fn(() => { throw Error('Unexpected provider probe') })
 const mockActivation = jest.fn(() => { throw Error('Unexpected activation') })
+const mockCatalogRefresh = jest.fn()
 const mockAvailabilityChange = jest.fn(async (_ids: readonly string[], mutation: () => Promise<unknown>) => mutation())
 jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, args?: { count?: number }) => key === 'apiKeyPanel.modelCount' ? `${key}:${args?.count}` : key,
+  i18n: { language: 'en' },
+}) }))
 jest.mock('expo-clipboard', () => ({ hasStringAsync: async () => true, getStringAsync: () => mockClipboardText() }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
@@ -62,7 +67,7 @@ jest.mock('@/bootstrap/providerRegistry', () => ({
 jest.mock('@/components/providers/useProviderActivationJob', () => ({
   useProviderActivationJob: () => ({ isActivationRunning: false, activateProviders: () => mockActivation() }),
 }))
-jest.mock('@/bootstrap/providerActivationRuntime', () => ({ syncAndTestProvider: () => mockActivation() }))
+jest.mock('@/bootstrap/providerActivationRuntime', () => ({ syncAndTestProvider: (...args: unknown[]) => mockCatalogRefresh(...args) }))
 jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({
   withProviderModelAvailabilityChanges: (...args: Parameters<typeof mockAvailabilityChange>) => mockAvailabilityChange(...args),
   providerModelAvailabilityRuntime: { invalidateAll: jest.fn(async () => undefined) },
@@ -87,6 +92,7 @@ const existingProvider: AIProvider = {
 
 beforeEach(async () => {
   jest.clearAllMocks()
+  mockCatalogRefresh.mockReset().mockImplementation(() => mockActivation())
   records.clear()
   secureRecords.clear()
   jest.mocked(AsyncStorage.getItem).mockImplementation(async key => records.get(key) ?? null)
@@ -167,6 +173,170 @@ async function verifyAndReload(screen: Screen, selection: string[], manualModels
   expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(selection)
 }
 
+it('warns when only one enabled key refreshes and preserves model ownership and review choices after reload', async () => {
+  const store = useSettingsStore.getState()
+  await store.updateProvider(existingProvider.id, {
+    models: ['removed-a', 'saved-model', 'shared-model', 'cached-b-only'], manualModels: [], enabledModels: ['saved-model'],
+    lastModelSyncStatus: 'ok', modelCatalogKnown: true,
+    credentialGroups: [
+      { id: 'key-a', label: 'A', enabled: true, apiKey: 'synthetic-review-a',
+        availableModels: ['removed-a', 'shared-model'], modelCatalogKnown: true, lastModelSyncStatus: 'ok' },
+      { id: 'key-b', label: 'B', enabled: true, apiKey: 'synthetic-review-b',
+        availableModels: ['saved-model', 'shared-model', 'cached-b-only'], modelCatalogKnown: true, lastModelSyncStatus: 'ok' },
+    ],
+  })
+  const discover = jest.fn(async (_provider: AIProvider, group: { id: string }) => {
+    if (group.id === 'key-b') throw new Error('Synthetic key directory not available')
+    return [{ id: 'fresh-model', name: 'Fresh model', provider: 'openai-compatible' as const },
+      { id: 'shared-model', name: 'Shared model', provider: 'openai-compatible' as const }]
+  })
+  mockCatalogRefresh.mockImplementationOnce(async (current: AIProvider) => {
+    const hydrated = (await store.hydrateProviderKey(current.id))!
+    const refreshed = await runCredentialGroupModelSync(hydrated, { fetchModels: discover, delay: async () => {} })
+    await store.updateProvider(current.id, refreshed, { expectedProvider: current })
+    await store.flushProviderPersistence()
+    return { synced: true, syncedGroups: 1 }
+  })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'apiKeyPanel.fetchAndTestNeedsCheck', tone: 'amber',
+  })))
+  expect(discover).toHaveBeenCalledTimes(2)
+  expect(within(screen.getByTestId('provider-model-sync-issue')).getByText('apiKeyPanel.modelFetchPartial')).toBeTruthy()
+  expect(screen.getAllByRole('checkbox')).toHaveLength(4)
+  expect(screen.getByTestId('provider-select-model-saved-model').props.accessibilityState.checked).toBe(true)
+  expect(screen.getByTestId('provider-select-model-fresh-model').props.accessibilityState.checked).toBe(false)
+  expect(screen.getByTestId('provider-select-model-shared-model').props.accessibilityState.checked).toBe(false)
+  expect(screen.queryByTestId('provider-select-model-removed-a')).toBeNull()
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(['saved-model'])
+  await fireEvent.press(screen.getByTestId('provider-select-model-fresh-model'))
+  await save(screen)
+  await verifyAndReload(screen, ['saved-model', 'fresh-model'], [])
+
+  const reloaded = (await store.hydrateProviderKey(existingProvider.id))!
+  expect(reloaded.credentialGroups).toMatchObject([
+    { id: 'key-a', lastModelSyncStatus: 'ok', availableModels: ['fresh-model', 'shared-model'] },
+    { id: 'key-b', lastModelSyncStatus: 'bad', availableModels: ['saved-model', 'shared-model', 'cached-b-only'] },
+  ])
+  expect(countProviderCredentialsForModel(reloaded, 'shared-model')).toBe(2)
+  expect(chooseCredentialForModel(reloaded, 'saved-model').credentialGroupId).toBe('key-b')
+  expect(chooseCredentialForModel(reloaded, 'fresh-model').credentialGroupId).toBe('key-a')
+  expect(countProviderCredentialsForModel(reloaded, 'removed-a')).toBe(0)
+  const reopened = await render(<Panel />)
+  const freshKey = within(reopened.getByTestId('provider-credential-key-a'))
+  const staleKey = within(reopened.getByTestId('provider-credential-key-b'))
+  expect(freshKey.getByText('apiKeyPanel.modelCount:2')).toBeTruthy()
+  expect(freshKey.queryByText('apiKeyPanel.syncFailed')).toBeNull()
+  expect(staleKey.getByText('apiKeyPanel.modelCount:3')).toBeTruthy()
+  expect(staleKey.getByText('apiKeyPanel.syncFailed')).toBeTruthy()
+  await fireEvent.press(reopened.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  expect(within(reopened.getByTestId('provider-model-sync-issue')).getByText('apiKeyPanel.modelFetchPartial')).toBeTruthy()
+  expect(reopened.getByRole('button', { name: 'apiKeyPanel.retryFetchModels' })).toBeTruthy()
+  expect(reopened.getByTestId('provider-use-model-saved-model')).toBeTruthy()
+  expect(reopened.getByTestId('provider-use-model-fresh-model')).toBeTruthy()
+  expect(reopened.queryByTestId('provider-use-model-shared-model')).toBeNull()
+  await fireEvent.press(reopened.getByTestId('provider-use-model-fresh-model'))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.modelSelected' })))
+  const savedSettings = JSON.parse(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)!)
+  expect(savedSettings.defaultProvider).toBe(existingProvider.id)
+  expect(savedSettings.lastPreferredModel).toMatchObject({ providerId: existingProvider.id, model: 'fresh-model' })
+})
+
+it('keeps the saved selection when a partial refresh leaves nothing to review, then opens on recovery', async () => {
+  const store = useSettingsStore.getState()
+  const model = 'saved-model'
+  await store.updateProvider(existingProvider.id, {
+    models: [model], manualModels: [], enabledModels: [model], modelCatalogKnown: true, lastModelSyncStatus: 'ok',
+    credentialGroups: [
+      { id: 'key-a', label: 'A', enabled: true, apiKey: 'synthetic-review-a', availableModels: [model], lastModelSyncStatus: 'ok' },
+      { id: 'key-b', label: 'B', enabled: true, apiKey: 'synthetic-review-b' },
+    ],
+  })
+  let recovered = false
+  mockCatalogRefresh.mockImplementation(async (current: AIProvider) => {
+    const hydrated = (await store.hydrateProviderKey(current.id))!
+    const refreshed = await runCredentialGroupModelSync(hydrated, { delay: async () => {},
+      async fetchModels(_provider, group) {
+        if (group.id === 'key-a') return []
+        if (!recovered) throw new Error('Synthetic backup catalog unavailable')
+        return [{ id: model, name: model, provider: current.type }]
+      },
+    })
+    await store.updateProvider(current.id, refreshed, { expectedProvider: current })
+    await store.flushProviderPersistence()
+    return { synced: true }
+  })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.fetchAndTestNeedsCheck' })))
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ models: [], enabledModels: [model] })
+  expect(screen.queryByText('apiKeyPanel.modelsSelectedCount')).toBeNull()
+  expect(screen.getByTestId('provider-model-empty')).toBeTruthy()
+
+  await screen.unmount()
+  useSettingsStore.setState({ providers: [] })
+  await act(async () => { await store.load() })
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual([model])
+  const reopened = await render(<Panel />)
+  await fireEvent.press(reopened.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  recovered = true
+  await fireEvent.press(reopened.getByRole('button', { name: 'apiKeyPanel.retryFetchModels' }))
+  await waitFor(() => expect(reopened.getByTestId(`provider-select-model-${model}`)).toHaveProp('accessibilityState', { checked: true, disabled: false }))
+  await save(reopened)
+  await verifyAndReload(reopened, [model], [])
+})
+
+it('keeps the durable model choice intact on a settings write failure and retries in one snapshot', async () => {
+  await useSettingsStore.getState().updateProvider(existingProvider.id, {
+    credentialGroups: [{ id: 'selection-key', label: 'Selection key', enabled: true, apiKey: 'synthetic-selection-key' }],
+  })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  const settingKey = APPLICATION_DATA_STORAGE_KEYS.SETTINGS
+  const choice = (value: string) => {
+    const { defaultProvider, lastPreferredModel } = JSON.parse(value)
+    return { defaultProvider, lastPreferredModel }
+  }
+  const before = choice(records.get(settingKey)!)
+  expect(before).toEqual({ defaultProvider: null, lastPreferredModel: undefined })
+  const incoming = {
+    defaultProvider: existingProvider.id,
+    lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId: existingProvider.id, model: 'saved-model' },
+  }
+  const persist = jest.mocked(AsyncStorage.setItem).getMockImplementation()!
+  const committed: ReturnType<typeof choice>[] = []
+  let fail = true
+  jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+    if (key !== settingKey) return persist(key, value)
+    const next = choice(value)
+    if (fail && next.defaultProvider === existingProvider.id) throw Error('Synthetic settings write failure')
+    await persist(key, value)
+    committed.push(next)
+  })
+  const selectModel = () => fireEvent.press(screen.getByTestId('provider-use-model-saved-model'))
+  await selectModel()
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' })))
+  const afterFailure = choice(records.get(settingKey)!)
+  const writesAfterFailure = committed.slice()
+  const reportedSuccessAfterFailure = mockToast.mock.calls.some(([message]) => message.title === 'providerSettings.modelSelected')
+
+  fail = false
+  await selectModel()
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.modelSelected' })))
+  expect(afterFailure).toEqual(before)
+  expect(writesAfterFailure).toEqual([])
+  expect(reportedSuccessAfterFailure).toBe(false)
+  expect(committed).toEqual([incoming])
+  expect(choice(records.get(settingKey)!)).toEqual(incoming)
+  await screen.unmount()
+  useSettingsStore.setState({ settings: initial.settings })
+  await useSettingsStore.getState().load()
+  expect(useSettingsStore.getState().settings).toMatchObject(incoming)
+})
+
 it.each([{ selection: [] }, { selection: ['import-a'] }])('keeps explicit clipboard selection $selection with new imported IDs through Save and reload', async ({ selection }) => {
   const screen = await render(<Panel />)
   await paste(screen, config(selection))
@@ -175,11 +345,122 @@ it.each([{ selection: [] }, { selection: ['import-a'] }])('keeps explicit clipbo
   await verifyAndReload(screen, selection, ['saved-model', 'import-a', 'import-b'])
 })
 
+it.each([{ selection: [] }, { selection: ['disabled-model'] }])('retains imported selection $selection when cancelling catalog review', async ({ selection }) => {
+  const screen = await render(<Panel />)
+  await paste(screen, config(selection, existingProvider.models))
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  const savedModel = screen.getByTestId('provider-select-model-saved-model')
+  expect(savedModel).toHaveProp('accessibilityState', { checked: false, disabled: false })
+  await fireEvent.press(savedModel)
+  expect(savedModel).toHaveProp('accessibilityState', { checked: true, disabled: false })
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(['saved-model'])
+
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await save(screen)
+  await verifyAndReload(screen, selection, existingProvider.models)
+})
+
+it('retains a newer explicit import when a catalog review is already open', async () => {
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  await fireEvent.press(screen.getByTestId('provider-select-model-disabled-model'))
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await paste(screen, config(['disabled-model'], existingProvider.models))
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  expect(screen.getByTestId('provider-select-model-saved-model')).toHaveProp('accessibilityState', { checked: false, disabled: false })
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await save(screen)
+  await verifyAndReload(screen, ['disabled-model'], existingProvider.models)
+})
+
 it('accepts explicit selection pasted into the address field', async () => {
   const screen = await render(<Panel />)
   await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), config(['import-b']))
   await save(screen)
   await verifyAndReload(screen, ['import-b'])
+})
+
+it('keeps a tagged model ID exact when importing a manual model and saving again after reload', async () => {
+  const model = 'qwen2.5:7b'
+  const screen = await render(<Panel />)
+  await paste(screen, JSON.stringify({ baseUrl: existingProvider.baseUrl, manualModels: [model], enabledModels: [model],
+    credentialGroups: [{ apiKey: 'synthetic-tagged-model-key', availableModels: [], modelCatalogKnown: true }],
+  }))
+  const expectedManual = [...existingProvider.manualModels!, model]
+  await save(screen)
+  await verifyAndReload(screen, [model], expectedManual)
+  expect(useSettingsStore.getState().providers[0].manualModels).toEqual(expectedManual)
+
+  const reopened = await render(<Panel />)
+  await fireEvent.changeText(reopened.getByLabelText('providerSettings.name'), 'Renamed fixture')
+  await save(reopened)
+  await verifyAndReload(reopened, [model], expectedManual)
+})
+
+it.each([undefined, ['only-in-catalog', 'explicit-manual'], []])(
+  'merges a structured catalog without replacing existing or unsaved manual edits (manualModels: %j)', async manualModels => {
+    const screen = await render(<Panel />)
+    await editModels(screen, 'saved-model\ndisabled-model\nunsaved-model')
+    await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
+    await fireEvent.changeText(screen.getByLabelText('providerSettings.tokens'), 'synthetic-unsaved-token')
+    await paste(screen, JSON.stringify({ baseUrl: existingProvider.baseUrl, models: ['only-in-catalog', 'unowned-model'], manualModels,
+      credentialGroups: [
+        { apiKey: 'synthetic-inactive-catalog', label: 'Inactive catalog', enabled: false,
+          modelCatalogKnown: true, availableModels: ['only-in-catalog'] },
+        { apiKey: 'synthetic-active-key', label: 'Active key', enabled: true },
+      ],
+    }))
+    await save(screen)
+    const addedManual = manualModels ?? ['unowned-model']
+    await verifyAndReload(screen, ['saved-model', 'unsaved-model', ...addedManual],
+      ['saved-model', 'disabled-model', 'unsaved-model', ...addedManual])
+    const provider = (await useSettingsStore.getState().hydrateProviderKey(existingProvider.id))!
+    expect(provider.credentialGroups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'Inactive catalog', enabled: false, availableModels: ['only-in-catalog'] }),
+      expect.objectContaining({ apiKey: 'synthetic-unsaved-token', enabled: true }),
+    ]))
+    expect(countProviderCredentialsForModel(provider, 'only-in-catalog')).toBe(0)
+    expect(chooseCredentialForModel(provider, 'only-in-catalog').source).toEqual({ kind: 'none' })
+  },
+)
+
+it.each([
+  { kind: 'invalidated catalog history', models: ['old-connection-model', 'old-key-model', 'new-manual-model'], modelCatalogKnown: undefined,
+    invalidatedCatalogModels: ['old-connection-model'], groupHistory: ['old-key-model'], manual: ['new-manual-model'] },
+  { kind: 'confirmed connection catalog', models: ['legacy-remote-model'], modelCatalogKnown: true,
+    invalidatedCatalogModels: undefined, groupHistory: undefined, manual: [] },
+])('does not turn saved import catalogs into manual models ($kind)', async ({
+  models, modelCatalogKnown, invalidatedCatalogModels, groupHistory, manual,
+}) => {
+  const screen = await render(<Panel />)
+  await paste(screen, JSON.stringify({ baseUrl: existingProvider.baseUrl, models, modelCatalogKnown, invalidatedCatalogModels,
+    credentialGroups: [{ apiKey: 'synthetic-unverified-catalog-key', invalidatedCatalogModels: groupHistory }],
+  }))
+  await save(screen)
+  const expectedManual = [...existingProvider.manualModels!, ...manual]
+  await verifyAndReload(screen, ['saved-model', ...manual], expectedManual)
+  expect(useSettingsStore.getState().providers[0].manualModels).toEqual(expectedManual)
+})
+
+it('preserves a newer local address instead of applying a late clipboard configuration', async () => {
+  let finish!: (text: string) => void
+  const pending = new Promise<string>(resolve => { finish = resolve })
+  mockClipboardText.mockReturnValueOnce(pending)
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(mockClipboardText).toHaveBeenCalledTimes(1))
+  const address = 'https://newer-local-fixture.invalid/v1'
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), address)
+  await act(async () => { finish(config(['import-a'])); await pending })
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(screen.getByLabelText('providerSettings.baseUrl').props.value).toBe(address)
+  await save(screen)
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ baseUrl: address, manualModels: existingProvider.manualModels })
 })
 
 it('imports explicit empty selection when all model IDs already exist (old regression)', async () => {
@@ -291,6 +572,81 @@ it('keeps legacy undefined selection while adding a manual model', async () => {
   useSettingsStore.setState({ providers: [] })
   await act(async () => { await useSettingsStore.getState().load() })
   expect(useSettingsStore.getState().providers[0].enabledModels).toBeUndefined()
+})
+
+it.each(['save', 'select-matching', 'deselect'] as const)('preserves default model selection unless it changes (%s)', async action => {
+  await useSettingsStore.getState().updateProvider(existingProvider.id, { enabledModels: undefined })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  const checkbox = screen.getByTestId('provider-select-model-disabled-model')
+  expect(checkbox).toHaveProp('accessibilityState', { checked: true, disabled: false })
+  if (action === 'select-matching') await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectMatchingModels' }))
+  if (action === 'deselect') await fireEvent.press(checkbox)
+  await save(screen)
+
+  const stored: AIProvider[] = JSON.parse(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)!)
+  const expectedSelection = action === 'deselect' ? ['saved-model'] : undefined
+  expect(stored[0].enabledModels).toEqual(expectedSelection)
+  await screen.unmount()
+  useSettingsStore.setState({ providers: [] })
+  await act(async () => { await useSettingsStore.getState().load() })
+  const { providers: [restored], settings } = useSettingsStore.getState()
+  expect(restored.enabledModels).toEqual(expectedSelection)
+  const expandedCatalog = { ...restored, manualModels: [...(restored.manualModels ?? []), 'future-model'] }
+  expect(getPolicyAllowedProviderModels(expandedCatalog, settings).includes('future-model')).toBe(action !== 'deselect')
+})
+
+it('restores policy-hidden models and aliases after saving a legacy selection and lifting the block', async () => {
+  const store = useSettingsStore.getState()
+  await store.updateProvider(existingProvider.id, {
+    models: [...existingProvider.models, 'policy-hidden-model'], manualModels: [], modelCatalogKnown: true,
+    enabledModels: undefined, modelAliases: [{ alias: 'policy-hidden-alias', model: 'policy-hidden-model' }],
+  })
+  await store.updateSettings({ modelBlocklist: ['policy-hidden-model'] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  expect(screen.queryByTestId('provider-select-model-policy-hidden-model')).toBeNull()
+  expect(screen.queryByTestId('provider-select-model-policy-hidden-alias')).toBeNull()
+  await fireEvent.press(screen.getByTestId('provider-select-model-disabled-model'))
+  await save(screen)
+
+  await screen.unmount()
+  useSettingsStore.setState({ providers: [] })
+  await act(async () => { await useSettingsStore.getState().load() })
+  const restored = useSettingsStore.getState().providers[0]
+  expect(getPolicyAllowedProviderModels(restored, useSettingsStore.getState().settings)).toEqual(['saved-model'])
+  await store.updateSettings({ modelBlocklist: [] })
+  expect(getPolicyAllowedProviderModels(restored, useSettingsStore.getState().settings).sort()).toEqual([
+    'policy-hidden-alias', 'policy-hidden-model', 'saved-model',
+  ])
+})
+
+it('applies bulk selection to all filtered pages and preserves unrelated choices', async () => {
+  const variants = ['Match-Variant', 'match-variant']
+  const matching = [...Array.from({ length: 30 }, (_, index) => `match-${index}`), ...variants]
+  const models = ['keep-model', 'leave-unselected', ...matching]
+  await useSettingsStore.getState().updateProvider(existingProvider.id, {
+    models, manualModels: models, enabledModels: ['keep-model', matching[0], variants[1]],
+  })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), 'match-')
+  const expectChecked = (model: string, checked: boolean) => {
+    expect(screen.getByTestId(`provider-select-model-${model}`)).toHaveProp('accessibilityState', { checked, disabled: false })
+  }
+  expectChecked(matching[0], true)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.clearMatchingModels' }))
+  expectChecked(matching[0], false)
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  for (const model of variants) expectChecked(model, false)
+
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectMatchingModels' }))
+  for (const model of variants) expectChecked(model, true)
+  await save(screen)
+  await verifyAndReload(screen, ['keep-model', ...matching], models)
 })
 
 it('does not auto-enable original disabled IDs restored by cancelling model editing after import', async () => {

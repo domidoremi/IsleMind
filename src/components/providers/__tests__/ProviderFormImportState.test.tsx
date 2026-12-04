@@ -59,18 +59,18 @@ beforeEach(() => {
   mockConfirm.mockResolvedValue(true)
 })
 
-it('saves imported paused keys, catalogs, model selection and preference after editing the address', async () => {
+it('saves imported paused keys, catalogs, catalog history and preference after editing the address', async () => {
   const submit = jest.fn().mockResolvedValue(undefined)
   const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
   try {
-    await paste(screen)
+    await paste(screen, { invalidatedCatalogModels: ['removed-model'] })
     await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'http://127.0.0.1:18741/edited/v1')
     await save(screen)
     expect(submit).toHaveBeenCalledTimes(1)
     const provider = submit.mock.calls[0][0]
     expect(provider).toMatchObject({ baseUrl: 'http://127.0.0.1:18741/edited/v1',
       wireProtocol: 'anthropic-compatible', enabled: false, models: ['Model', 'model'],
-      enabledModels: [], manualModels: ['model'], modelCatalogKnown: true })
+      enabledModels: [], manualModels: ['model'], modelCatalogKnown: true, invalidatedCatalogModels: ['removed-model'] })
     expect(provider.credentialGroups).toEqual([
       expect.objectContaining({ apiKey: pausedKey, label: 'Paused owner', enabled: false,
         availableModels: ['Model'], modelCatalogKnown: true }),
@@ -104,12 +104,13 @@ it('replaces the first imported model list and selection when another configurat
   const submit = jest.fn().mockResolvedValue(undefined)
   const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
   try {
-    await paste(screen)
+    await paste(screen, { invalidatedCatalogModels: ['removed-model'] })
     await paste(screen, { name: 'Replacement fixture', models: [], enabledModels: [], manualModels: [] })
     await save(screen)
     expect(submit.mock.calls[0][0]).toMatchObject({
       name: 'Replacement fixture', models: [], enabledModels: [], manualModels: [], modelCatalogKnown: true,
     })
+    expect(submit.mock.calls[0][0].invalidatedCatalogModels).toBeUndefined()
   } finally { await screen.unmount() }
 })
 

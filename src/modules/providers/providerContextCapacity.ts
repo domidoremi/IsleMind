@@ -7,9 +7,13 @@ export const FINAL_CONTEXT_WINDOW_RATIO = 0.85
 export const MAX_PROVIDER_REQUEST_CODE_UNITS = 16 * 1024 * 1024
 
 export class ProviderContextCapacityError extends Error {
-  constructor(readonly code: 'context_capacity' | 'request_too_large' | 'invalid_capacity' | 'media_estimate_unavailable' | 'reasoning_estimate_unavailable') {
+  constructor(readonly code: 'context_capacity' | 'max_tokens_exceeded' | 'request_too_large' | 'invalid_capacity' | 'media_estimate_unavailable' | 'reasoning_estimate_unavailable') {
     super(code)
     this.name = 'ProviderContextCapacityError'
+  }
+
+  get chatErrorCode() {
+    return this.code === 'context_capacity' || this.code === 'max_tokens_exceeded' ? this.code : undefined
   }
 }
 
@@ -100,8 +104,9 @@ export function checkProviderContextCapacity(input: {
   walk(input.body, [])
   const generation = input.body.generationConfig as Record<string, unknown> | undefined
   const outputConfig = input.body.inferenceConfig as Record<string, unknown> | undefined
-  const requestedOutput = input.body.max_completion_tokens ?? input.body.max_output_tokens ?? input.body.max_tokens
-    ?? generation?.maxOutputTokens ?? outputConfig?.maxTokens ?? input.modelMaxOutputTokens
+  const wireOutput = input.body.max_completion_tokens ?? input.body.max_output_tokens ?? input.body.max_tokens
+    ?? generation?.maxOutputTokens ?? outputConfig?.maxTokens
+  const requestedOutput = wireOutput ?? input.modelMaxOutputTokens
   if (typeof requestedOutput !== 'number' || !Number.isSafeInteger(requestedOutput) || requestedOutput <= 0) {
     throw new ProviderContextCapacityError('invalid_capacity')
   }
@@ -121,6 +126,7 @@ export function checkProviderContextCapacity(input: {
   const limit = Math.floor(input.contextWindow * FINAL_CONTEXT_WINDOW_RATIO)
   if (estimatedInputTokens + reservedOutput > limit) throw new ProviderContextCapacityError('context_capacity')
   return { estimatedInputTokens, rawInputTokens, managedTextBytes: textBytes,
+    wireOutputTokens: wireOutput == null ? undefined : requestedOutput,
     reservedOutputTokens: reservedOutput, limit, mediaEstimated: mediaCount > 0 }
 }
 

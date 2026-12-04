@@ -1,6 +1,7 @@
 import {
   createComposerSizeState,
   resolveComposerSizeState,
+  resolveComposerInputLineHeight,
 } from './composerLongDraftState'
 
 const lineHeight = 22
@@ -23,6 +24,21 @@ function measure(
 }
 
 describe('resolveComposerSizeState', () => {
+  it.each([
+    { fontScale: 1, height: 68.3636474609375, lines: 2 },
+    { fontScale: 1.6, height: 141.4545440673828, lines: 3 },
+  ])('uses actual Android pixel rows at scale $fontScale', ({ fontScale, height, lines }) => {
+    const nativeLineHeight = resolveComposerInputLineHeight(26, fontScale, 2.75)
+    const next = resolveComposerSizeState({ content: 'wrapped draft', measuredContentHeight: height,
+      lineHeight: nativeLineHeight, verticalPadding: 16, state: createComposerSizeState(), event: 'measure' })
+    expect(next.visualLineCount).toBe(lines)
+    expect(next.mode).toBe('compact')
+  })
+
+  it('retains fractional web and iOS row heights', () => {
+    expect(resolveComposerInputLineHeight(26, 1.6)).toBeCloseTo(41.6)
+  })
+
   it('uses 4/2 line hysteresis for Compact and Review', () => {
     const review = measure(4)
     expect(review.mode).toBe('review')

@@ -4,7 +4,9 @@ import { createChatWorkflowRuntime } from '@/bootstrap/chatWorkflowRuntime'
 import { systemClock } from '@/core'
 import { assistantExecutionHost } from '@/bootstrap/assistantExecutionHostRuntime'
 import { st } from '@/i18n/service'
-import { createConversationChatWorkflowReplyStarter } from '@/modules/conversations'
+import { conversationMessageRequestText, createConversationChatWorkflowReplyStarter, projectConversationTextAttachments } from '@/modules/conversations'
+import { prepareConversationTextAttachments } from './conversationTextAttachments'
+import { conversationAssistantDetachedWorkRegistry } from './conversationAssistantDetachedWorkRegistry'
 import {
   bindConversationTaskActivityCancellation,
   finishConversationTaskActivityForMessage,
@@ -12,6 +14,7 @@ import {
   startConversationTaskActivity,
 } from '@/modules/tasks'
 import { createConversationReplyDispatchController } from '@/presentation/features/conversations/conversationReplyDispatchController'
+import { captureConversationRestoreWriteGuard } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
   bindConversationMessageRuntime,
   releaseConversationMessageRuntime,
@@ -42,6 +45,7 @@ import {
   registerStreamAborter,
   setActiveStream,
 } from '@/services/chatStreamLifecycle'
+import { isConversationLocked } from '@/services/conversationLock'
 import { buildEstimatedUsage, estimateTextTokens } from '@/services/tokenUsage'
 import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { useChatStore } from '@/store/chatStore'
@@ -50,7 +54,8 @@ import { useSettingsStore } from '@/store/settingsStore'
 import { resolveChatWorkspaceReviewRuntime } from '@/bootstrap/tavernWorkspace'
 import type { Conversation } from '@/types/chatContracts'
 import type { Settings } from '@/types/settingsContracts'
-import { assertProviderSelectionConfiguration, snapshotProviderConfiguration } from '@/modules/providers'
+import { assertProviderSelectionConfiguration, snapshotProviderConfiguration, type ProviderChatExecutionConstraint } from '@/modules/providers'
+import { providerChatResolutionRuntime } from '@/bootstrap/providerChatResolutionRuntime'
 import type { ConversationRunProjection } from '@/modules/conversations'
 import type { Message } from '@/types/chatContracts'
 
@@ -62,6 +67,7 @@ const startConversationChatWorkflowReply = createConversationChatWorkflowReplySt
   clock: systemClock,
   createMessageId,
   createAbortController: () => new AbortController(),
+  captureStartGuard: captureConversationRestoreWriteGuard,
   stopConversation: stopConversationMessage,
   addMessage(conversationId, message) {
     useChatStore.getState().addMessage(conversationId, message)
@@ -74,6 +80,7 @@ const startConversationChatWorkflowReply = createConversationChatWorkflowReplySt
     )
   },
   getConversation(conversationId) {
+    if (isConversationLocked(conversationId)) return undefined
     return useChatStore.getState().conversations.find((item) => item.id === conversationId)
   },
   getMessage(conversationId, messageId) {
@@ -120,11 +127,20 @@ const startConversationChatWorkflowReply = createConversationChatWorkflowReplySt
       cancellationSignal: controller.signal,
     })
   },
-  resolveChatWorkflowReply: resolveConversationChatWorkflowAssistantMessage,
+  resolveChatWorkflowReply(input) {
+    const attachments = input.conversation.messages.findLast(message => message.role === 'user')?.attachments
+    if (!input.conversation.messages.some(message => message.attachments?.some(item => item.textSnapshot))) {
+      return resolveConversationChatWorkflowAssistantMessage(input)
+    }
+    return resolveConversationChatWorkflowAssistantMessage({ ...input,
+      conversation: { ...input.conversation, messages: projectConversationTextAttachments(input.conversation.messages) },
+      content: conversationMessageRequestText({ role: 'user', content: input.content, attachments }),
+    })
+  },
   startOrdinaryReply: startConversationAssistantReplyAfterHistoryProjection,
   classifyChatError,
   toUserFacingError,
-  sendFailedFallback: () => st('chatRunner.error.sendFailed'),
+  sendFailedFallback: () => st('chat.replyStartFailedAfterSave'),
   reportError(message) {
     useChatStore.getState().setError(message)
   },
@@ -134,9 +150,9 @@ const startConversationChatWorkflowReply = createConversationChatWorkflowReplySt
 
 // Only explicit send/retry/confirmed-workflow entry points recheck a latched
 // resource pause. Automatic continuations and workflow fallback stay fenced.
-async function startUserRequestedAssistantReply(conversationId: string): Promise<void> {
+async function startUserRequestedAssistantReply(conversationId: string, answerVersionOf?: string): Promise<void> {
   assistantExecutionHost.prepareUserResume()
-  await startConversationAssistantReplyAfterHistoryProjection(conversationId)
+  await startConversationAssistantReplyAfterHistoryProjection(conversationId, answerVersionOf)
 }
 
 const startUserRequestedChatWorkflowReply: typeof startConversationChatWorkflowReply = async (...args) => {
@@ -167,7 +183,7 @@ const conversationReplyDispatchController = createConversationReplyDispatchContr
     useChatStore.getState().setError(message)
   },
   sendFailedFallback() {
-    return st('chatRunner.error.sendFailed')
+    return st('chat.replyStartFailedAfterSave')
   },
 })
 
@@ -207,13 +223,14 @@ function sameResumeSnapshot(left: unknown, right: unknown): boolean {
 }
 
 const conversationMessageRuntime: ConversationMessageRuntime = {
+  captureAttachments: prepareConversationTextAttachments,
   dispatchAfterUserProjection: conversationReplyDispatchController.dispatch,
   startAfterHistoryProjection: startUserRequestedAssistantReply,
   startConfirmedWorkflowReply: startUserRequestedChatWorkflowReply,
   getLatestResponseRun: getLatestConversationResponseRun,
   cancelResponseRun: cancelConversationResponseRun,
   async resumePausedResponse(conversationId, assistantMessageId, identity, signal) {
-    if (signal?.aborted || restoringModelOperations.has(conversationId) || getActiveStream(conversationId)) return false
+    if (signal?.aborted || isConversationLocked(conversationId) || restoringModelOperations.has(conversationId) || getActiveStream(conversationId)) return false
     const selected = { runId: identity.runId, journalSequence: identity.journalSequence }
     const current = useChatStore.getState().conversations.find(item => item.id === conversationId)
     const target = pausedResponse(current, assistantMessageId, selected)
@@ -256,21 +273,43 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
       const providers = snapshotProviderConfiguration(settingsState.providers)
       const run = await getLatestConversationResponseRun(conversationId, assistantMessageId)
       const checkpoint = run?.lifecycleCheckpoint
+      const summaryRecovery = checkpoint?.recovery === 'reconciliation-required' ? checkpoint.summaryRecovery : undefined
       if (signal?.aborted || !run || run.id !== selected.runId || run.journalSequence !== selected.journalSequence
         || run.conversationId !== conversationId || run.responseMessageId !== assistantMessageId
         || run.status !== 'paused' || run.parentRunId || run.pendingModelOperation || run.engineVersion !== HARNESS_ENGINE_VERSION
-        || checkpoint?.recovery !== 'resumable' || checkpoint.phase === 'operation' || checkpoint.phase === 'confirmation'
+        || !checkpoint || (checkpoint.recovery !== 'resumable' && !summaryRecovery) || (summaryRecovery && run.routeDetails)
+        || checkpoint.phase === 'operation' || checkpoint.phase === 'confirmation'
         || checkpoint.phase === 'complete' || !checkpoint.request
         || !run.providerId?.trim() || !run.model?.trim() || checkpoint.request.conversationId !== conversationId
         || checkpoint.request.providerId !== run.providerId || checkpoint.request.model !== run.model) return false
       const expectedProvider = providers.find(provider => provider.id === run.providerId)
       if (!expectedProvider?.enabled) return false
-      const stillSelected = () => !controller.signal.aborted && !getActiveStream(conversationId)
+      const stillSelected = () => !controller.signal.aborted && !isConversationLocked(conversationId) && !getActiveStream(conversationId)
         && !!pausedResponse(useChatStore.getState().conversations.find(item => item.id === conversationId), assistantMessageId, selected)
         && sameResumeSnapshot(conversation, useChatStore.getState().conversations.find(item => item.id === conversationId))
         && sameResumeSnapshot(settings, useSettingsStore.getState().settings)
       if (!stillSelected()) return false
-      const hydrated = await settingsState.hydrateProviderKey(run.providerId)
+      const route = run.routeDetails
+      let executionConstraint: ProviderChatExecutionConstraint | undefined
+      if (summaryRecovery) {
+        executionConstraint = { identity: summaryRecovery.identity, scope: summaryRecovery.scope,
+          providerCatalog: [expectedProvider], fallbackUsed: false }
+      } else if (route) {
+        if (!route.scope) return false
+        executionConstraint = {
+          identity: { providerId: run.providerId, model: run.model, credentialSource: route.credentialSource,
+            protocolAdapterId: route.protocolAdapterId, endpointVariant: route.endpointVariant },
+          scope: route.scope, providerCatalog: [expectedProvider], fallbackUsed: false,
+        }
+      }
+      const hydrated = executionConstraint
+        ? (await providerChatResolutionRuntime.revalidate(executionConstraint, {
+            preferred: { providerId: run.providerId, model: run.model }, settings, signal: controller.signal,
+            allowFallback: false, isSelectionPolicyCurrent: stillSelected,
+            ...(executionConstraint.identity.credentialSource.kind === 'group'
+              ? { targetCredentialGroupId: executionConstraint.identity.credentialSource.groupId } : {}),
+          }))?.provider
+        : await settingsState.hydrateProviderKey(run.providerId)
       if (!hydrated?.enabled || hydrated.id !== expectedProvider.id || !stillSelected()) return false
       try {
         assertProviderSelectionConfiguration(useSettingsStore.getState().providers.find(provider => provider.id === expectedProvider.id), expectedProvider)
@@ -280,8 +319,15 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
       const provider = snapshotProviderConfiguration(hydrated)
       return await resumePausedConversationRun({
         conversation: { ...conversation, providerId: run.providerId, model: run.model },
+        responseMessageId: assistantMessageId,
         provider, settings, runId: run.id, expectedJournalSequence: selected.journalSequence,
         cancellationSignal: controller.signal,
+        ...(summaryRecovery ? { summaryRecovery } : {}),
+        ...(executionConstraint ? {
+          executionConstraint,
+          isSelectionPolicyCurrent: () => admitted && !released && !controller.signal.aborted
+            && !isConversationLocked(conversationId) && ownsProjection() && sameResumeSnapshot(settings, useSettingsStore.getState().settings),
+        } : {}),
         projection: async event => {
           if (event.run.id !== run.id || event.run.conversationId !== conversationId
             || event.run.responseMessageId !== assistantMessageId) return
@@ -325,13 +371,20 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
     }
   },
   async resumePendingModelOperation(conversationId, assistantMessageId, runId, approved, identity, signal) {
-    if (signal?.aborted || restoringModelOperations.has(conversationId) || getActiveStream(conversationId)) return false
+    if (signal?.aborted || isConversationLocked(conversationId) || restoringModelOperations.has(conversationId) || getActiveStream(conversationId)) return false
     restoringModelOperations.add(conversationId)
+    // Deletion must reach the run even before Harness has a cancellable active owner.
+    const lease = conversationAssistantDetachedWorkRegistry.acquire({ conversationId, workId: `approval-resume:${runId}` })
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    lease.signal.addEventListener('abort', cancel, { once: true })
+    signal?.addEventListener('abort', cancel, { once: true })
+    if (lease.signal.aborted || signal?.aborted) cancel()
     let projection: ConversationRunProjection | undefined
     let projected = false
     let timestamp: number | undefined
     const ownsProjection = () => {
-      if (getActiveStream(conversationId)) return false
+      if (lease.signal.aborted || getActiveStream(conversationId)) return false
       const conversation = useChatStore.getState().conversations.find(item => item.id === conversationId)
       const message = conversation?.messages.find(item => item.id === assistantMessageId)
       if (!message || message.role !== 'assistant' || message.timestamp !== timestamp) return false
@@ -350,7 +403,7 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
       const providers = snapshotProviderConfiguration(settingsState.providers)
       const reviewedIdentity = { continuationToken: identity.continuationToken, continuationDigest: identity.continuationDigest }
       const run = await getLatestConversationResponseRun(conversationId, assistantMessageId)
-      if (signal?.aborted || !run || run.id !== runId || run.conversationId !== conversationId
+      if (controller.signal.aborted || !run || run.id !== runId || run.conversationId !== conversationId
         || run.responseMessageId !== assistantMessageId || run.status !== 'awaiting-confirmation'
         || !run.providerId?.trim() || !run.model?.trim()
         || run.pendingModelOperation?.continuationToken !== reviewedIdentity.continuationToken
@@ -360,12 +413,12 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
       const providerId = run.providerId
       const model = run.model
       const expectedProvider = providers.find(provider => provider.id === providerId)
-      if (!expectedProvider?.enabled
+      if (!expectedProvider?.enabled || isConversationLocked(conversationId)
         || !sameResumeSnapshot(conversation, useChatStore.getState().conversations.find(item => item.id === conversationId))
         || !sameResumeSnapshot(settings, useSettingsStore.getState().settings)) return false
       // Restore only local credentials; an awaited read cannot retain old metadata.
       const hydrated = await settingsState.hydrateProviderKey(providerId)
-      if (signal?.aborted || getActiveStream(conversationId) || !hydrated?.enabled || hydrated.id !== expectedProvider.id) return false
+      if (controller.signal.aborted || isConversationLocked(conversationId) || getActiveStream(conversationId) || !hydrated?.enabled || hydrated.id !== expectedProvider.id) return false
       const latestConversation = useChatStore.getState().conversations.find(item => item.id === conversationId)
       const latestSettings = useSettingsStore.getState()
       if (!pendingResponse(latestConversation, assistantMessageId, runId)
@@ -380,12 +433,13 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
       const executionConversation = { ...conversation, providerId, model }
       return await resumeConversationModelOperation({
         conversation: executionConversation,
+        responseMessageId: assistantMessageId,
         provider,
         settings,
         runId,
         approved,
         ...reviewedIdentity,
-        ...(signal ? { cancellationSignal: signal } : {}),
+        cancellationSignal: controller.signal,
         // Waiting/streaming is evidence of durable admission, not an optimistic click.
         projection: async event => {
           if (event.run.id !== runId || event.run.conversationId !== conversationId
@@ -396,7 +450,7 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
               await recoverChatProjection(event.run, ownsProjection)
               return
             }
-            if (signal?.aborted || !pendingResponse(
+            if (controller.signal.aborted || !pendingResponse(
               useChatStore.getState().conversations.find(item => item.id === conversationId), assistantMessageId, runId,
             )) return
             projection = createPlainChatProjection({ conversation, assistantMessageId, provider }, () => undefined, ownsProjection)
@@ -413,6 +467,9 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
           await useChatStreamingStore.getState().flushStreamingMessage(conversationId, assistantMessageId, ownsProjection)
         }
       } finally {
+        lease.signal.removeEventListener('abort', cancel)
+        signal?.removeEventListener('abort', cancel)
+        lease.release()
         restoringModelOperations.delete(conversationId)
       }
     }

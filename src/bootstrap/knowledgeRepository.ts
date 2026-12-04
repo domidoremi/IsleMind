@@ -13,6 +13,7 @@ import {
   type KnowledgeDocumentClearOptions,
   type KnowledgeRepositoryOperationOptions,
   type KnowledgeRepositorySnapshot,
+  type KnowledgeSnapshotReplacementOptions,
 } from '@/modules/knowledge'
 import { createExpoSqliteDatabaseProvider, type SqliteDatabaseProvider } from '@/platform/storage'
 import {
@@ -370,18 +371,31 @@ async function recoverKnowledgeDocumentIndexes(documentIds: readonly string[] | 
   }
 }
 
-/** Replaces portable context records, then rebuilds every target-owned knowledge index. */
+/** Replaces portable context records, rebuilding document indexes unless only memories are replaced. */
 export async function replaceKnowledgeContextSnapshot(
   snapshot: KnowledgeRepositorySnapshot,
-  operation: KnowledgeRepositoryOperationOptions = {},
+  operation: KnowledgeSnapshotReplacementOptions = {},
 ): Promise<void> {
   throwIfAborted(operation.signal)
+  if (operation.memoriesOnly) {
+    await knowledgeRepository.replaceSnapshot(snapshot, operation)
+    return
+  }
+  const guarded = operation.expectedSnapshots !== undefined
+  // A stale restore must leave both the stored records and their indexes untouched.
+  if (guarded) await knowledgeRepository.replaceSnapshot(snapshot, operation)
   try {
+    throwIfAborted(operation.signal)
     await clearKnowledgeIndexes()
     throwIfAborted(operation.signal)
-    await knowledgeRepository.replaceSnapshot(snapshot, operation)
+    if (!guarded) await knowledgeRepository.replaceSnapshot(snapshot, operation)
     throwIfAborted(operation.signal)
-    await synchronizeKnowledgeChunkIndexes(snapshot.chunks, {}, operation.signal)
+    // A document may have been saved and indexed after the replacement committed,
+    // but before the global clear removed those new index rows.
+    const durableChunks = guarded
+      ? await knowledgeRepository.listChunks(undefined, { signal: operation.signal })
+      : snapshot.chunks
+    await synchronizeKnowledgeChunkIndexes(durableChunks, {}, operation.signal)
     throwIfAborted(operation.signal)
   } catch (error) {
     try {

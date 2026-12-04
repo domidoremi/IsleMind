@@ -1,6 +1,8 @@
+import { buildConversationTerminalUsage, getMessageResponseText, conversationAnswerGroups, selectConversationRequestMessages } from '@/modules/conversations'
 import type { Conversation, Message, MessageUsage } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import type { AssistantRun } from '@/modules/assistant-runtime'
+import { captureConversationRestoreWriteGuard } from './conversationStorePersistenceCommand'
 
 export interface ConversationControlActiveStream {
   controller: AbortController
@@ -25,16 +27,14 @@ export interface ConversationControlDependencies {
   getLatestResponseRun(conversationId: string, messageId: string): Promise<AssistantRun | undefined>
   hasActiveStream(conversationId: string): boolean
   recoverProjection(run: AssistantRun): Promise<void>
-  removeMessage(conversationId: string, messageId: string): void
   reportReplyStartFailure(kind: 'regenerate' | 'retry', error: unknown): void
   settleRunningTraces(
     conversationId: string,
     messageId: string,
     options: { fallbackStatus: ProcessTrace['status']; fallbackContent: string },
   ): void
-  startAssistantReplyAfterHistoryProjection(conversationId: string): Promise<void>
+  startAssistantReplyAfterHistoryProjection(conversationId: string, answerVersionOf?: string): Promise<void>
   traceText(key: 'recoveredEmpty' | 'recoveredStopped'): string
-  trimAfterMessage(conversationId: string, messageId: string): void
   updateMessage(conversationId: string, messageId: string, updates: Partial<Message>): void
   upsertTrace(conversationId: string, messageId: string, trace: ProcessTrace): void
   now(): number
@@ -77,19 +77,20 @@ export function createConversationControlController(
 
     const current = dependencies.getMessage(conversationId, active.messageId)
     const conversation = dependencies.getConversation(conversationId)
-    const inputMessages = conversation?.messages.filter(
-      (message) => message.id !== active.messageId && message.status !== 'error',
-    ) ?? []
-    const outputText = current?.responseText ?? current?.content ?? ''
+    const inputMessages = conversation ? selectConversationRequestMessages(conversation, active.messageId)
+      .filter(message => message.status !== 'error') : []
+    const outputText = getMessageResponseText(current)
     const completedAt = dependencies.now()
 
     dependencies.updateMessage(conversationId, active.messageId, {
       status: 'cancelled',
       completedAt,
       durationMs: current?.startedAt ? completedAt - current.startedAt : current?.durationMs,
-      usage: dependencies.buildEstimatedUsage(inputMessages, outputText),
-      estimatedTokens: true,
-      tokenCount: dependencies.estimateTextTokens(outputText),
+      ...buildConversationTerminalUsage({
+        outputText, providerUsage: current?.usage,
+        estimateUsage: () => dependencies.buildEstimatedUsage(inputMessages, outputText),
+        estimateTextTokens: dependencies.estimateTextTokens,
+      }),
     })
     dependencies.clearStreaming(conversationId, active.messageId)
     dependencies.finishCancelledTask(conversationId, active.messageId, 'user_stopped')
@@ -158,19 +159,20 @@ export function createConversationControlController(
       if (!current || (current.status !== 'streaming' && current.status !== 'sending')) continue
 
       const completedAt = dependencies.now()
-      const outputText = current.responseText ?? current.content ?? ''
-      const inputMessages = currentConversation?.messages.filter(
-        (message) => message.id !== messageId && message.status !== 'error',
-      ) ?? []
+      const outputText = getMessageResponseText(current)
+      const inputMessages = currentConversation ? selectConversationRequestMessages(currentConversation, messageId)
+        .filter(message => message.status !== 'error') : []
       dependencies.updateMessage(conversationId, messageId, {
         status: 'cancelled',
         responseText: outputText,
         content: outputText,
         completedAt,
         durationMs: current.startedAt ? completedAt - current.startedAt : current.durationMs,
-        usage: dependencies.buildEstimatedUsage(inputMessages, outputText),
-        estimatedTokens: true,
-        tokenCount: dependencies.estimateTextTokens(outputText),
+        ...buildConversationTerminalUsage({
+          outputText, providerUsage: current?.usage,
+          estimateUsage: () => dependencies.buildEstimatedUsage(inputMessages, outputText),
+          estimateTextTokens: dependencies.estimateTextTokens,
+        }),
       })
       dependencies.upsertTrace(
         conversationId,
@@ -188,43 +190,47 @@ export function createConversationControlController(
     }
   }
 
-  async function retry(conversationId: string, assistantMessageId: string): Promise<void> {
-    const conversation = dependencies.getConversation(conversationId)
-    if (!conversation) return
-    const assistantIndex = conversation.messages.findIndex(
-      (message) => message.id === assistantMessageId && message.role === 'assistant',
-    )
-    if (assistantIndex < 0) return
-    const previousUser = [...conversation.messages.slice(0, assistantIndex)]
-      .reverse()
-      .find((message) => message.role === 'user')
-    if (!previousUser) return
+  const pendingRestarts = new Map<string, Promise<void>>()
 
-    // Stop first so trimming cannot discard uncommitted output or traces.
-    await stop(conversationId)
-    dependencies.trimAfterMessage(conversationId, previousUser.id)
-    try {
-      await dependencies.startAssistantReplyAfterHistoryProjection(conversationId)
-    } catch (error) {
-      dependencies.reportReplyStartFailure('retry', error)
+  function restart(conversationId: string, messageId: string, kind: 'retry' | 'regenerate'): Promise<void> {
+    const pending = pendingRestarts.get(conversationId)
+    if (pending) return pending
+    const operation = (async () => {
+      const assertCanRestart = captureConversationRestoreWriteGuard()
+      assertCanRestart()
+      const conversation = dependencies.getConversation(conversationId)
+      if (!conversation) return
+      const latest = conversationAnswerGroups(conversation).at(-1)
+      if (!latest?.messages.some(message => message.id === messageId && message.role === 'assistant')) {
+        throw new Error('conversation_retry_requires_branch')
+      }
+      if (!conversation.messages.some(message => message.role === 'user')) return
+      await stop(conversationId)
+      assertCanRestart()
+      // The append owner rechecks this exact target after asynchronous stop.
+      // Old messages and their source/request identities are never removed.
+      await dependencies.startAssistantReplyAfterHistoryProjection(conversationId, messageId)
+    })().catch(error => {
+      dependencies.reportReplyStartFailure(kind, error)
       throw error
-    }
+    }).finally(() => {
+      if (pendingRestarts.get(conversationId) === operation) pendingRestarts.delete(conversationId)
+    })
+    pendingRestarts.set(conversationId, operation)
+    return operation
+  }
+
+  async function retry(conversationId: string, assistantMessageId: string): Promise<void> {
+    const message = dependencies.getMessage(conversationId, assistantMessageId)
+    if (!message || message.role !== 'assistant') return
+    await restart(conversationId, assistantMessageId, 'retry')
   }
 
   async function regenerateLastAssistant(conversationId: string): Promise<void> {
     const conversation = dependencies.getConversation(conversationId)
     if (!conversation) return
-    const lastAssistant = conversation.messages.at(-1)
-    if (!lastAssistant || lastAssistant.role !== 'assistant') return
-    // Stop first so removing the final assistant cannot discard its buffers.
-    await stop(conversationId)
-    dependencies.removeMessage(conversationId, lastAssistant.id)
-    try {
-      await dependencies.startAssistantReplyAfterHistoryProjection(conversationId)
-    } catch (error) {
-      dependencies.reportReplyStartFailure('regenerate', error)
-      throw error
-    }
+    const latest = conversationAnswerGroups(conversation).at(-1)?.selected
+    if (latest?.role === 'assistant') await restart(conversationId, latest.id, 'regenerate')
   }
 
   return {

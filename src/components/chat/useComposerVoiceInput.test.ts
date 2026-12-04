@@ -1,0 +1,190 @@
+import { act, renderHook } from '@testing-library/react-native'
+import { Linking } from 'react-native'
+import { useComposerVoiceInput } from './useComposerVoiceInput'
+
+const mockRecorder = {}
+const mockPermission = jest.fn()
+const mockStart = jest.fn()
+const mockCancel = jest.fn()
+const mockStop = jest.fn()
+const mockTranscribe = jest.fn()
+const mockDelete = jest.fn()
+
+jest.mock('@/services/speech', () => ({
+  useLocalAudioRecorder: () => ({ recorder: mockRecorder, durationMillis: 0 }),
+  getAudioRecordingAvailability: () => 'available',
+  requestMicrophonePermission: () => mockPermission(),
+  startLocalAudioRecording: (...args: unknown[]) => mockStart(...args),
+  cancelLocalAudioRecording: (...args: unknown[]) => mockCancel(...args),
+  stopLocalAudioRecording: (...args: unknown[]) => mockStop(...args),
+  transcribeLocalAudio: (...args: unknown[]) => mockTranscribe(...args),
+  deleteLocalAudioRecording: (...args: unknown[]) => mockDelete(...args),
+}))
+
+function deferred<T>() {
+  let resolve!: (result: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+beforeEach(() => {
+  jest.resetAllMocks()
+  mockPermission.mockResolvedValue({ granted: true })
+  mockStart.mockResolvedValue(undefined)
+  mockCancel.mockResolvedValue(undefined)
+  mockStop.mockResolvedValue('file:///recording.m4a')
+  mockDelete.mockResolvedValue(undefined)
+})
+
+afterEach(() => jest.restoreAllMocks())
+
+it('keeps microphone permission recovery available when system settings fails to open', async () => {
+  mockPermission.mockResolvedValueOnce({ granted: false, canAskAgain: false })
+  const openSettings = jest.spyOn(Linking, 'openSettings').mockRejectedValueOnce(new Error('Cannot open settings'))
+    .mockResolvedValueOnce(undefined)
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+
+  await act(() => view.result.current.begin())
+  await act(async () => { await expect(view.result.current.openSettings()).resolves.toBeUndefined() })
+  expect(view.result.current.state).toMatchObject({ phase: 'error', kind: 'permission', canAskAgain: false, settingsStatus: 'failed' })
+  expect(mockStart).not.toHaveBeenCalled()
+
+  await act(() => view.result.current.openSettings())
+  expect(openSettings).toHaveBeenCalledTimes(2)
+  expect(view.result.current.state.phase).toBe('idle')
+  expect(mockPermission).toHaveBeenCalledTimes(1)
+  expect(mockStart).not.toHaveBeenCalled()
+})
+
+it('ignores a late Settings result after dismissing the old permission error and starting again', async () => {
+  mockPermission.mockResolvedValueOnce({ granted: false, canAskAgain: false })
+  const settings = deferred<void>()
+  const openSettings = jest.spyOn(Linking, 'openSettings').mockReturnValue(settings.promise)
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+
+  await act(() => view.result.current.begin())
+  let opening!: Promise<void>
+  await act(() => { opening = view.result.current.openSettings() })
+  try {
+    await act(() => { void view.result.current.openSettings() })
+    await act(() => view.result.current.cancel())
+    await act(() => view.result.current.begin())
+    expect(view.result.current.state.phase).toBe('recording')
+  } finally {
+    await act(async () => { settings.resolve(undefined); await opening })
+  }
+  expect(view.result.current.state.phase).toBe('recording')
+  expect(openSettings).toHaveBeenCalledTimes(1)
+  expect(mockStart).toHaveBeenCalledTimes(1)
+})
+
+it('does not let a new recording compete with a cancelled native preparation', async () => {
+  const startEntered = deferred<AbortSignal | undefined>()
+  const finishStart = deferred<void>()
+  mockStart.mockImplementationOnce(async (_recorder: unknown, signal?: AbortSignal) => {
+    startEntered.resolve(signal)
+    await finishStart.promise
+    signal?.throwIfAborted()
+  })
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+  let starting!: Promise<void>
+  await act(async () => { starting = view.result.current.begin(); await startEntered.promise })
+  const signal = await startEntered.promise
+  let cancelling!: Promise<void>
+  await act(async () => { cancelling = view.result.current.cancel() })
+  expect(view.result.current.state.phase).toBe('cancelling')
+  expect(signal?.aborted).toBe(true)
+  await act(async () => { await view.result.current.begin() })
+  expect(mockStart).toHaveBeenCalledTimes(1)
+
+  await act(async () => { finishStart.resolve(undefined); await Promise.all([starting, cancelling]) })
+  expect(view.result.current.state.phase).toBe('idle')
+  expect(mockCancel).not.toHaveBeenCalled()
+  await act(async () => { await view.result.current.begin() })
+  expect(view.result.current.state.phase).toBe('recording')
+  expect(mockStart).toHaveBeenCalledTimes(2)
+})
+
+it('can cancel a still-unanswered permission request without waiting on the system prompt', async () => {
+  const permission = deferred<{ granted: boolean }>()
+  mockPermission.mockReturnValueOnce(permission.promise)
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript: jest.fn() }))
+  let starting!: Promise<void>
+  await act(() => { starting = view.result.current.begin() })
+  expect(view.result.current.state.phase).toBe('permission-request')
+  await act(async () => { await view.result.current.cancel() })
+  expect(view.result.current.state.phase).toBe('idle')
+
+  await act(async () => { permission.resolve({ granted: true }); await starting })
+  expect(mockStart).not.toHaveBeenCalled()
+})
+
+it('waits for a cancelled native stop before letting the recorder start again', async () => {
+  const nativeStop = deferred<string>()
+  const finishCleanup = deferred<void>()
+  mockStop.mockReturnValueOnce(nativeStop.promise)
+  mockDelete.mockReturnValueOnce(finishCleanup.promise)
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+
+  await act(async () => { await view.result.current.begin() })
+  let stopping!: Promise<void>
+  await act(() => { stopping = view.result.current.stop() })
+  expect(view.result.current.state.phase).toBe('stopping')
+  let cancelling!: Promise<void>
+  await act(async () => { cancelling = view.result.current.cancel() })
+  expect(view.result.current.state.phase).toBe('cancelling')
+  expect(mockCancel).not.toHaveBeenCalled()
+
+  await act(async () => { await view.result.current.begin() })
+  expect(mockStart).toHaveBeenCalledTimes(1)
+
+  await act(async () => { nativeStop.resolve('file:///cancelled.m4a') })
+  expect(mockDelete).toHaveBeenCalledWith('file:///cancelled.m4a')
+  expect(view.result.current.state.phase).toBe('cancelling')
+  await act(async () => { finishCleanup.resolve(undefined); await Promise.all([stopping, cancelling]) })
+  expect(mockTranscribe).not.toHaveBeenCalled()
+  expect(onTranscript).not.toHaveBeenCalled()
+  expect(view.result.current.state.phase).toBe('idle')
+
+  await act(async () => { await view.result.current.begin() })
+  expect(view.result.current.state.phase).toBe('recording')
+  expect(mockStart).toHaveBeenCalledTimes(2)
+})
+
+it('cancels a pending transcription without waiting for the provider', async () => {
+  const transcription = deferred<string>()
+  mockTranscribe.mockReturnValueOnce(transcription.promise)
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+
+  await act(async () => { await view.result.current.begin() })
+  let stopping!: Promise<void>
+  await act(async () => { stopping = view.result.current.stop() })
+  expect(view.result.current.state.phase).toBe('transcribing')
+  const signal = mockTranscribe.mock.calls[0][2] as AbortSignal
+  await act(async () => { await view.result.current.cancel() })
+  expect(signal.aborted).toBe(true)
+  expect(view.result.current.state.phase).toBe('idle')
+
+  await act(async () => { transcription.resolve('Outdated text'); await stopping })
+  expect(onTranscript).not.toHaveBeenCalled()
+  expect(view.result.current.state.phase).toBe('idle')
+})
+
+it.each(['', ' \t\n '])('keeps the draft unchanged and allows retry after an empty transcript (%j)', async (emptyTranscript) => {
+  mockTranscribe.mockResolvedValueOnce(emptyTranscript).mockResolvedValueOnce('Dictated text')
+  const onTranscript = jest.fn()
+  const view = await renderHook(() => useComposerVoiceInput({ enabled: true, onTranscript }))
+
+  await act(async () => { await view.result.current.begin() })
+  await act(async () => { await view.result.current.stop() })
+  expect(onTranscript).not.toHaveBeenCalled()
+  expect(view.result.current.state).toMatchObject({ phase: 'error', kind: 'transcription' })
+
+  await act(async () => { await view.result.current.retry() })
+  await act(async () => { await view.result.current.stop() })
+  expect(onTranscript).toHaveBeenCalledTimes(1)
+  expect(onTranscript).toHaveBeenCalledWith('Dictated text')
+  expect(view.result.current.state.phase).toBe('success')
+})

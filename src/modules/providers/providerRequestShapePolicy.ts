@@ -1,5 +1,6 @@
 import type { AIProvider } from '@/types/providerContracts'
 import { getModelConfig } from '@/types/modelCatalog'
+import { modelFieldIsDeploymentDeclared } from '@/types/modelDeployment'
 import type { ProviderSelectableAttachment } from './providerAttachments'
 import { selectProviderRequestAttachments } from './providerAttachments'
 import type { ProviderStructuredOutputRequest, ProviderStructuredOutputRequestShape } from './providerStructuredOutput'
@@ -43,7 +44,7 @@ export function createProviderRequestShapePolicy<Attachment extends ProviderSele
   })
 
   function resolveCapabilityManifest(request: Request): ProviderRequestShapeManifest {
-    const modelConfig = getModelConfig(request.model, request.provider.type, request.provider.modelConfigs)
+    const modelConfig = getModelConfig(request.model, request.provider.type, request.provider)
     const image = toolCapabilityPolicy.supportsProviderInputCapability(request.provider, modelConfig, 'vision')
     const file = toolCapabilityPolicy.supportsProviderInputCapability(request.provider, modelConfig, 'files')
     const toolsSupported = toolCapabilityPolicy.supportsNativeProviderTools(request.provider, modelConfig)
@@ -56,12 +57,14 @@ export function createProviderRequestShapePolicy<Attachment extends ProviderSele
     const resolvedModel = resolveProviderModelAlias(provider, request.model)
     if (!dependencies.modelCapabilityCanBeSent(provider, resolvedModel, capability)) return false
     if (provider.type !== 'openai-compatible' || provider.wireProtocol === 'anthropic-compatible') return true
-    const modelConfig = getModelConfig(resolvedModel, provider.type, provider.modelConfigs)
+    const modelConfig = getModelConfig(resolvedModel, provider.type, provider)
     const compatibilityCapability = capability === 'responseFormat' ? 'structuredOutput' : capability
     const declared = modelDeclaresCapability(modelConfig, capability)
     const providerDeclared = providerDeclaresCapability(provider, capability)
     if (!dependencies.compatibilityCapabilityCanBeSent(provider, compatibilityCapability, declared || providerDeclared)) return false
     if (providerDeclared) return true
+    if (declared && modelFieldIsDeploymentDeclared(modelConfig, capability === 'vision' ? 'supportsVision'
+      : capability === 'files' ? 'supportsFiles' : capability === 'tools' ? 'supportsTools' : 'supportedParameters')) return true
     if (modelConfig.source === 'remote' && declared) return true
     if (provider.modelConfigs?.some((item) => sameModelId(item.id, modelConfig.id)) && declared) return true
     if (!dependencies.usesProtocolReferenceEvidence(provider) && declared && (
@@ -123,7 +126,7 @@ export function createProviderRequestShapePolicy<Attachment extends ProviderSele
     const { provider, model } = request
     const family = providerRequestFamily(provider)
     const protocol = providerRequestProtocol(provider, dependencies.resolveProtocolAdapter(request).protocol)
-    const modelConfig = getModelConfig(model, provider.type, provider.modelConfigs)
+    const modelConfig = getModelConfig(model, provider.type, provider)
     const modelDeclared = modelDeclaresCapability(modelConfig, 'responseFormat')
     const contractClaimed = dependencies.compatibilityCapabilityCanBeSent(provider, 'structuredOutput', modelDeclared)
     const appRequestControl = contractClaimed && structuredOutputAppRequestControl(provider, modelConfig, family, protocol)

@@ -3,6 +3,7 @@ import { packChatMessages } from "@/bootstrap/contextPacking";
 import { decideRemoteCompact } from "@/bootstrap/providerRemoteCompact";
 import { emitRuntimeEvent } from "@/services/runtimeEvents";
 import { estimateTextTokens } from "@/services/tokenUsage";
+import type { Message } from "@/types/chatContracts";
 
 const contextPlanningPolicy = createContextPlanningPolicy({
   packChatMessages,
@@ -20,3 +21,7 @@ const contextPlanningPolicy = createContextPlanningPolicy({
 
 export const { buildContextPlannerPrompt, planChatContext } =
   contextPlanningPolicy;
+
+export function readSummaryDialogueContent(message: Pick<Message, 'status' | 'responseText' | 'content'>): string {
+  return message.status && message.status !== 'done' ? '' : (message.responseText ?? message.content).trim();
+}

@@ -96,7 +96,7 @@ it.each(cases)('keeps imported $mode $region when manually switching from $proto
     await paste(screen, identity, identity.protocol)
     await openProtocol(screen)
     await fireEvent.press(screen.getByLabelText(`providerSettings.protocol.${nextProtocol}`))
-    expect(screen.getByLabelText(`providerSettings.protocol.${nextProtocol}`).props.accessibilityState.selected).toBe(true)
+    expect(screen.getByRole('radio', { name: `providerSettings.protocol.${nextProtocol}` })).toBeChecked()
     // Check the displayed address too: a stale event handler may save correctly while showing the wrong region.
     expect(screen.getByLabelText('providerSettings.baseUrl').props.value).toBe(endpoint(identity, nextProtocol))
     await save(screen)

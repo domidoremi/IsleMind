@@ -1,10 +1,9 @@
-import { setExecutionTimeout, clearExecutionTimeout } from '@/core/executionTimers'
+import { withProviderOperationTimeout } from './providerTransportUtils'
 import type { AIProvider, ProviderCapabilities, ProviderPresetId, ProviderType, ProviderWireProtocol } from '@/types/providerContracts'
 import { getProviderRequestHeaders } from './providerHeaders'
-import { isGitHubModelsProvider } from './providerIdentityPolicy'
-import { resolveProviderModelDiscoveryEndpoint } from './providerModelDiscoveryAdapter'
+import { normalizeModelDiscoveryProvider, resolveProviderModelDiscoveryEndpoint } from './providerModelDiscoveryAdapter'
 import { defaultOpenAICompatibleBaseUrl } from './providerRouteAssembly'
-import { normalizeProviderIdentityMetadata } from './providerConfigPolicy'
+import { inferProviderWireProtocolFromBaseUrl, normalizeProviderIdentityMetadata } from './providerConfigPolicy'
 
 export interface ProviderPresetDescriptor {
   id: ProviderPresetId
@@ -18,7 +17,7 @@ export interface ProviderPresetDescriptor {
 }
 export interface ProviderDetectionInput { baseUrl?: string; apiKey?: string; name?: string }
 export interface ProviderDetectionResult { presetId: ProviderPresetId; wireProtocol?: ProviderWireProtocol; confidence: 'high' | 'medium' | 'low'; reason: string }
-export interface ProviderProbeResult extends ProviderDetectionResult { ok: boolean; endpoint?: string; status?: number }
+export interface ProviderProbeResult extends ProviderDetectionResult { ok: boolean; baseUrl?: string; endpoint?: string; status?: number }
 export interface ProviderProbeOptions { fetch: typeof fetch; timeoutMs?: number; signal?: AbortSignal }
 export interface ProviderRegistryMessages {
   detectedHost(value: string): string
@@ -47,7 +46,7 @@ export function createProviderRegistryPolicy(dependencies: ProviderRegistryPolic
     const normalizedName = input.name?.toLowerCase() ?? ''
     const host = getHost(baseUrl)
     for (const item of dependencies.presets) {
-      if (item.hostPatterns.some((pattern) => pattern.test(host) || pattern.test(baseUrl))) {
+      if (item.hostPatterns.some((pattern) => matchesRegistryHost(pattern, host))) {
         return { presetId: item.id, confidence: 'high', reason: dependencies.messages.detectedHost(host || baseUrl) }
       }
     }
@@ -85,33 +84,47 @@ export function createProviderRegistryPolicy(dependencies: ProviderRegistryPolic
     if (issue?.code === 'bad_base_url' || issue?.code === 'endpoint_unavailable') {
       return { ...heuristic, ok: false, reason: dependencies.messages.invalidConfiguration(issue.messageKey ?? issue.message, issue.message) }
     }
-    const probeProvider = {
-      id: 'probe',
-      type: 'openai-compatible' as const,
-      name: input.name?.trim() || 'Probe',
-      apiKey,
-      baseUrl: normalizeProbeBaseUrl(baseUrl),
-      models: [],
-      enabled: false,
-      presetId: heuristic.presetId,
-      detectedPresetId: heuristic.presetId,
+    const detectedPreset = getPreset(heuristic.presetId)
+    const openAIPresetId = ['openai-compatible', 'xiaomi-mimo'].includes(detectedPreset.type)
+      || (detectedPreset.type === 'openai' && heuristic.confidence === 'high') ? detectedPreset.id : 'custom-endpoint'
+    const buildCandidate = (presetId: ProviderPresetId, wireProtocol?: ProviderWireProtocol) => {
+      const provider = normalizeProviderIdentityMetadata({
+        id: 'probe', type: getPreset(presetId).type, name: input.name?.trim() || 'Probe',
+        apiKey, baseUrl: normalizeProbeConfigurationBaseUrl(baseUrl, getPreset(presetId)), models: [], enabled: false, presetId, detectedPresetId: presetId, wireProtocol,
+      })
+      // Probe the same model-list route and authentication that the selected configuration will use.
+      const discoveryProvider = normalizeModelDiscoveryProvider(provider)
+      const discoveryBaseUrl = normalizeProbeBaseUrl(defaultOpenAICompatibleBaseUrl(discoveryProvider))
+      return {
+        presetId, wireProtocol: provider.wireProtocol,
+        baseUrl: provider.type === 'xiaomi-mimo' ? provider.baseUrl : defaultOpenAICompatibleBaseUrl(provider),
+        catalogField: discoveryProvider.type === 'google' ? 'models' as const : 'data' as const,
+        endpoint: resolveProviderModelDiscoveryEndpoint(discoveryProvider, discoveryBaseUrl),
+        headers: getProviderRequestHeaders(discoveryProvider),
+      }
     }
-    const openAIBase = normalizeProbeBaseUrl(defaultOpenAICompatibleBaseUrl(probeProvider))
-    const openAIHeaders = getProviderRequestHeaders(probeProvider)
-    const openAICandidate = { presetId: 'custom-endpoint' as ProviderPresetId, wireProtocol: 'openai-compatible' as ProviderWireProtocol, endpoint: resolveProviderModelDiscoveryEndpoint(probeProvider, openAIBase), headers: openAIHeaders }
-    const anthropicProvider = { ...probeProvider, wireProtocol: 'anthropic-compatible' as const }
-    const anthropicCandidate = { presetId: 'custom-endpoint' as ProviderPresetId, wireProtocol: 'anthropic-compatible' as ProviderWireProtocol, endpoint: `${normalizeProbeBaseUrl(baseUrl)}/models`, headers: getProviderRequestHeaders(anthropicProvider) }
-    const candidates: Array<{ presetId: ProviderPresetId; wireProtocol?: ProviderWireProtocol; endpoint: string; headers: Record<string, string> }> = [
-      ...(heuristic.wireProtocol === 'anthropic-compatible' ? [anthropicCandidate, openAICandidate] : [openAICandidate, anthropicCandidate]),
-      { presetId: 'google' as ProviderPresetId, endpoint: `${normalizeProbeBaseUrl(baseUrl)}/models`, headers: getProviderRequestHeaders({ ...probeProvider, type: 'google' as const, presetId: 'google' as const, detectedPresetId: 'google' as const }) },
-    ]
+    const openAI = buildCandidate(openAIPresetId, 'openai-compatible')
+    const anthropicCompatible = buildCandidate(detectedPreset.type === 'xiaomi-mimo' ? detectedPreset.id : 'custom-endpoint', 'anthropic-compatible')
+    const anthropicNative = buildCandidate('anthropic')
+    const google = buildCandidate('google')
+    const candidates = heuristic.confidence === 'high' && detectedPreset.type === 'anthropic'
+      ? [anthropicNative, openAI, anthropicCompatible, google]
+      : heuristic.confidence === 'high' && detectedPreset.type === 'google'
+        ? [google, openAI, anthropicCompatible, anthropicNative]
+        : inferProviderWireProtocolFromBaseUrl(baseUrl) === 'anthropic-compatible'
+          ? [anthropicCompatible, openAI, anthropicNative, google]
+          : [openAI, anthropicCompatible, anthropicNative, google]
     for (const candidate of candidates) {
       throwIfRegistryProbeAborted(options.signal)
-      const result = await probeModelsEndpoint(options.fetch, candidate.endpoint, candidate.headers, options.timeoutMs ?? 6000, options.signal)
+      const result = await probeModelsEndpoint(options.fetch, candidate.endpoint, candidate.headers, candidate.catalogField, options.timeoutMs ?? 6000, options.signal)
       throwIfRegistryProbeAborted(options.signal)
       if (!result.ok) continue
-      const matched = mapProbePreset(candidate.presetId, baseUrl, heuristic, dependencies.presets, getPreset)
-      return { presetId: matched, wireProtocol: matched === 'custom-endpoint' ? candidate.wireProtocol : undefined, confidence: candidate.wireProtocol === 'openai-compatible' && heuristic.confidence !== 'low' ? heuristic.confidence : 'medium', reason: dependencies.messages.probeSuccess(getPreset(matched).name), ok: true, endpoint: redactProbeEndpoint(candidate.endpoint), status: result.status }
+      return {
+        presetId: candidate.presetId, wireProtocol: candidate.wireProtocol, baseUrl: candidate.baseUrl,
+        confidence: candidate.presetId === heuristic.presetId && heuristic.confidence === 'high' ? 'high' : 'medium',
+        reason: dependencies.messages.probeSuccess(getPreset(candidate.presetId).name), ok: true,
+        endpoint: redactProbeEndpoint(candidate.endpoint), status: result.status,
+      }
     }
     return { ...heuristic, ok: false, reason: dependencies.messages.probeMiss(heuristic.reason) }
   }
@@ -124,26 +137,58 @@ function throwIfRegistryProbeAborted(signal?: AbortSignal): void {
   throw Object.assign(new Error('Provider interface probe cancelled'), { name: 'AbortError' })
 }
 
-async function probeModelsEndpoint(fetcher: typeof fetch, endpoint: string, headers: Record<string, string>, timeoutMs: number, signal?: AbortSignal): Promise<{ ok: boolean; status?: number }> {
+async function probeModelsEndpoint(fetcher: typeof fetch, endpoint: string, headers: Record<string, string>, catalogField: 'data' | 'models', timeoutMs: number, signal?: AbortSignal): Promise<{ ok: boolean; status?: number }> {
   throwIfRegistryProbeAborted(signal)
-  const controller = new AbortController(); const forwardAbort = () => controller.abort(signal?.reason)
-  signal?.addEventListener('abort', forwardAbort, { once: true })
-  const timeout = setExecutionTimeout(() => controller.abort(), timeoutMs)
   try {
-    const response = await fetcher(endpoint, { method: 'GET', headers, signal: controller.signal })
-    throwIfRegistryProbeAborted(signal)
-    if (!response.ok) return { ok: false, status: response.status }
-    const data = await response.json().catch(() => null)
-    throwIfRegistryProbeAborted(signal)
-    return { ok: Array.isArray((data as { data?: unknown[] } | null)?.data) || Array.isArray((data as { models?: unknown[] } | null)?.models), status: response.status }
+    return await withProviderOperationTimeout(timeoutMs, signal, async (requestSignal, wait) => {
+      const response = await wait(fetcher(endpoint, { method: 'GET', headers, signal: requestSignal, redirect: 'error' }))
+      try {
+        throwIfRegistryProbeAborted(requestSignal)
+        if (!response.ok || response.redirected) return { ok: false, status: response.status }
+        const data: unknown = await wait(response.json())
+        throwIfRegistryProbeAborted(requestSignal)
+        return { ok: isProbeModelCatalog(data, catalogField), status: response.status }
+      } finally { if (requestSignal.aborted || !response.ok) void response.body?.cancel().catch(() => undefined) }
+    })
   } catch { throwIfRegistryProbeAborted(signal); return { ok: false } }
-  finally { clearExecutionTimeout(timeout); signal?.removeEventListener('abort', forwardAbort) }
 }
-function getHost(value: string): string { try { return new URL(value).host } catch { return value.replace(/^https?:\/\//i, '').split('/')[0] ?? '' } }
+function isProbeModelCatalog(value: unknown, field: 'data' | 'models'): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const envelope = value as Record<string, unknown>
+  if (envelope.error != null) return false
+  const items = envelope[field]
+  return Array.isArray(items) && items.every(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    const id = (item as Record<string, unknown>)[field === 'models' ? 'name' : 'id']
+    return typeof id === 'string' && !!id.trim() && id === id.trim() && !/[\u0000-\u001f]/u.test(id)
+      && (field !== 'models' || /^models\/.+/.test(id))
+  })
+}
+function getHost(value: string): string { try { return value.trim() ? new URL(normalizeProbeBaseUrl(value)).host : '' } catch { return '' } }
+function matchesRegistryHost(pattern: RegExp, host: string): boolean {
+  // Catalog patterns include domain suffixes, local host/port pairs and relay name labels.
+  // Match those only inside the URL host, at label boundaries; a domain cannot have an extra suffix.
+  const matcher = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, '') + 'g')
+  for (const match of host.matchAll(matcher)) {
+    const matched = match[0]
+    if (!matched) continue
+    const before = host.slice(0, match.index), after = host.slice(match.index + matched.length)
+    const domain = matched.includes('.') && !matched.endsWith('.')
+    if (before && !matched.startsWith('.') && !(domain ? /\.$/ : /[.-]$/).test(before)) continue
+    if (domain ? !after || /^:\d+$/.test(after) : !after || matched.endsWith('.') || /^[.:-]/.test(after)) return true
+  }
+  return false
+}
+function normalizeProbeConfigurationBaseUrl(value: string, preset: ProviderPresetDescriptor): string {
+  const baseUrl = normalizeProbeBaseUrl(value)
+  if (!['openai', 'anthropic', 'google'].includes(preset.type)) return baseUrl
+  const url = new URL(baseUrl)
+  const path = url.pathname.replace(/\/+$/, '')
+  const parent = preset.type === 'google'
+    ? path.replace(/\/models(?:\/[^/]+(?::(?:streamGenerateContent|generateContent))?)?$/i, '')
+    : path.replace(/\/(?:chat\/completions|responses|messages|models)$/i, '')
+  url.pathname = parent || new URL(preset.baseUrl!).pathname
+  return url.toString().replace(/\/+$/, '')
+}
 function normalizeProbeBaseUrl(value: string): string { const trimmed = value.trim().replace(/\/+$/, ''); return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}` }
 function redactProbeEndpoint(endpoint: string): string { return endpoint.replace(/([?&][^=&#]*(?:api[_-]?key|key|token|secret|password)[^=&#]*=)[^&#]+/gi, '$1[redacted]') }
-function mapProbePreset(id: ProviderPresetId, baseUrl: string, heuristic: ProviderDetectionResult, presets: readonly ProviderPresetDescriptor[], getPreset: (id: ProviderPresetId) => ProviderPresetDescriptor): ProviderPresetId {
-  const candidate = getPreset(id)
-  if (heuristic.confidence !== 'low') return heuristic.presetId
-  return presets.find((item) => item.hostPatterns.some((pattern) => pattern.test(baseUrl)) && item.type === candidate.type)?.id ?? id
-}

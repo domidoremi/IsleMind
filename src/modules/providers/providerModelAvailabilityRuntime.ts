@@ -3,6 +3,7 @@ import type { ProviderExecutionIdentity } from './providerExecutionTarget'
 import type { ProviderModelAvailabilityEvidence } from './providerModelAvailability'
 import type { ProviderModelAvailabilityRepository, ProviderModelHistoryCursor, ProviderModelHistoryFilter, ProviderModelHistoryPage, ProviderModelCurrent, ProviderModelOperation, ProviderModelRefreshSummary, ProviderModelScopeIdentity, ProviderModelObservationInput } from './providerModelAvailabilityContracts'
 import { canApplyProviderModelDiscoveryAbsence, type ProviderModelDiscoveryResult } from './providerModelDiscoveryEvidence'
+import { ProviderConfigurationConflictError } from './providerConfigurationMutation'
 import type { ProviderProbeResult } from './providerProbe'
 
 export interface ProviderModelAvailabilityPort {
@@ -32,12 +33,18 @@ export function createProviderModelAvailabilityRuntime(dependencies: ProviderMod
   let globalToken = 0
   let globalInvalidationFailed = false
 
-  async function begin(identity: ProviderModelScopeIdentity, operationId?: string) {
-    const token = tokens.get(identity.providerId) ?? 0
+  function captureProviderConfiguration(providerId: string) {
+    const token = tokens.get(providerId) ?? 0
     const global = globalToken
-    const check = () => {
-      if (globalInvalidationFailed || changing.has(identity.providerId) || changing.has('*') || global !== globalToken || token !== (tokens.get(identity.providerId) ?? 0)) throw new Error('Provider configuration changed during model admission')
+    return () => {
+      if (globalInvalidationFailed || changing.has(providerId) || changing.has('*') || global !== globalToken || token !== (tokens.get(providerId) ?? 0)) {
+        throw new ProviderConfigurationConflictError('Provider configuration changed during model admission')
+      }
     }
+  }
+
+  async function begin(identity: ProviderModelScopeIdentity, operationId?: string) {
+    const check = captureProviderConfiguration(identity.providerId)
     check()
     const scope = await repository.ensureScope(identity)
     check()
@@ -67,12 +74,15 @@ export function createProviderModelAvailabilityRuntime(dependencies: ProviderMod
   return {
     port,
     /** Uses the same in-process invalidation tokens as evidence operations. */
-    captureConfiguration() {
+    captureConfiguration(providerId?: string) {
+      if (providerId !== undefined) return captureProviderConfiguration(providerId)
       const global = globalToken
       const captured = new Map(tokens)
       return () => {
         if (globalInvalidationFailed || changing.size || global !== globalToken || tokens.size !== captured.size
-          || [...tokens].some(([providerId, token]) => captured.get(providerId) !== token)) throw new Error('Provider configuration changed during admission')
+          || [...tokens].some(([providerId, token]) => captured.get(providerId) !== token)) {
+          throw new ProviderConfigurationConflictError('Provider configuration changed during admission')
+        }
       }
     },
     async observeDiscovery(identity: ProviderModelScopeIdentity, execute: (operation: ProviderModelOperation) => Promise<ProviderModelDiscoveryResult>) {
@@ -82,7 +92,8 @@ export function createProviderModelAvailabilityRuntime(dependencies: ProviderMod
         || result.operation.epoch !== operation.epoch || result.operation.scopeId !== operation.scopeId
         || !result.scope || scopeKey(result.scope) !== scopeKey(identity)) throw new Error('Discovery evidence does not match its captured scope')
       const observedAt = dependencies.now()
-      const seen = new Set(result.advertisedModelIds)
+      // A cancelled refresh records its outcome without publishing any model evidence.
+      const seen = new Set(result.status === 'cancelled' ? [] : result.advertisedModelIds)
       const positives: ProviderModelObservationInput[] = [...seen].map((modelId, index) => ({
         eventKey: `${operation.operationId}:present:${index}`, modelId, observedAt, source: 'discovery', outcome: 'success',
         evidence: { kind: 'discovery_present', accessAuthoritative: result.valid && result.authority === 'access-authoritative' },
@@ -166,12 +177,16 @@ export function createProviderModelAvailabilityRuntime(dependencies: ProviderMod
       catch (error) { if (token === globalToken) globalInvalidationFailed = true; throw error }
       finally { releaseGlobalChange() }
     },
-    async clear() {
+    /** Delete evidence and keep admission closed through the caller's connection removal. */
+    async clear(mutation?: () => Promise<void>) {
       globalToken++; changing.set('*', (changing.get('*') ?? 0) + 1)
       const token = globalToken
-      try { await repository.clear(); if (token === globalToken) globalInvalidationFailed = false }
-      catch (error) { if (token === globalToken) globalInvalidationFailed = true; throw error }
-      finally { releaseGlobalChange() }
+      try {
+        try { await repository.clear() }
+        catch (error) { if (token === globalToken) globalInvalidationFailed = true; throw error }
+        if (token === globalToken) globalInvalidationFailed = false
+        await mutation?.()
+      } finally { releaseGlobalChange() }
     },
     cleanup: repository.cleanup,
   }

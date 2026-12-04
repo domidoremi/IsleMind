@@ -52,9 +52,24 @@ function assertPatchedReactNative(projectRoot) {
       || read('ReactCommon/react/renderer/scheduler/SurfaceHandler.cpp').includes('dirtyMeasurableNodesRecursive')) {
     throw new Error('The reviewed React Native 0.86.3 font-scale patch is required. Run bun install; re-review this plugin when upgrading React Native.')
   }
+  if (!read('ReactCommon/react/renderer/components/text/ParagraphShadowNode.cpp')
+    .includes('return staleFontLayout;')) {
+    throw new Error('The reviewed React Native 0.86.3 text-state font-scale patch is required. Run bun install; restored font sizes must refresh native text spans.')
+  }
   if (!read('ReactAndroid/src/main/java/com/facebook/react/uimanager/style/BorderInsets.kt')
     .includes('edgeInsets[edge.ordinal] = width?.takeUnless { it.isNaN() }')) {
     throw new Error('The reviewed React Native 0.86.3 border-inset reset patch is required. Run bun install; theme changes must not retain NaN clipping insets.')
+  }
+  const editor = read('ReactAndroid/src/main/java/com/facebook/react/views/textinput/ReactEditText.kt')
+  if (!editor.includes('isHandlingConfigurationChange') || !editor.includes('setSelection(startBefore, endBefore)')) {
+    throw new Error('The reviewed React Native 0.86.3 configuration-selection patch is required. Run bun install; rotation must preserve the native editor range.')
+  }
+  if (!editor.includes('override fun bringPointIntoView(offset: Int)') || !editor.includes('scrollY.coerceIn(maxOf(0, bottom - viewport), top)')) {
+    throw new Error('The reviewed React Native 0.86.3 cursor-row visibility patch is required. Run bun install; short editors must show the complete current line.')
+  }
+  if (!read('ReactAndroid/src/main/java/com/facebook/react/ReactRootView.java')
+    .includes('(softInputMode & WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)')) {
+    throw new Error('The reviewed React Native 0.86.3 keyboard-mode mask patch is required. Run bun install; navigation flags must not change keyboard coordinates.')
   }
 }
 

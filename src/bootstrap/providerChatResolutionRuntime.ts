@@ -1,7 +1,8 @@
 import { snapshotPlainData } from '@/core'
-import { assertProviderSelectionConfiguration, createProviderChatResolutionRuntime, indexProviderHealthRecords, requestProviderFallbackConfirmation,
+import { assertProviderSelectionConfiguration, createProviderChatResolutionRuntime, indexProviderHealthRecords, providerRetryAfterRemainingMs, requestProviderFallbackConfirmation,
   resolveProviderEndpointVariant, type ProviderRuntimeChatRequest } from '@/modules/providers'
 import { getProviderConfigIssue } from '@/types/providerBaseUrls'
+import { readModelDeploymentObservation } from '@/types/modelDeployment'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { buildProviderFallbackCandidates } from './providerFallbackCandidates'
 import { loadProviderHealthSnapshot } from './providerHealthRepository'
@@ -16,6 +17,11 @@ import { isProviderNetworkBlocked } from '@/utils/providerGateway'
 
 let readCurrentSettings: () => Settings | undefined = () => undefined
 let readCurrentProviders: () => readonly AIProvider[] | undefined = () => undefined
+
+/** Read learned bounds only after the executor has revalidated the same admission. */
+export function readCurrentProviderDeploymentLimits(providerId: string, model: string, groupId?: string, upstreamProviderId?: string) {
+  return readModelDeploymentObservation(readCurrentProviders()?.find(provider => provider.id === providerId), model, groupId, upstreamProviderId)
+}
 
 export const providerChatResolutionRuntime = createProviderChatResolutionRuntime({
   async readProviders(signal, { providers, providerIds }) {
@@ -78,8 +84,10 @@ export const providerChatResolutionRuntime = createProviderChatResolutionRuntime
   },
   async healthAllows(identity) {
     const health = await resolveProviderRuntimeHealthView({ providerId: identity.providerId, model: identity.model,
+      credentialSource: identity.credentialSource,
       ...(identity.credentialSource.kind === 'group' ? { credentialGroupId: identity.credentialSource.groupId } : {}) })
     return health?.status !== 'cooldown' && health?.status !== 'circuit-open'
+      && providerRetryAfterRemainingMs({ provider: { id: identity.providerId, apiKeySource: identity.credentialSource }, model: identity.model }) === 0
   },
 })
 

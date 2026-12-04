@@ -4,6 +4,8 @@ module.exports = ({ config }) => {
   const distributionChannel = process.env.ISLEMIND_DISTRIBUTION || (playProfile ? 'google-play' : 'github')
   const harnessAdmission = process.env.ISLEMIND_AGENT_HARNESS_ENABLED ?? '1'
   if (!['0', '1'].includes(harnessAdmission)) throw new Error('ISLEMIND_AGENT_HARNESS_ENABLED must be 0 or 1.')
+  const desktopLinkAdmission = process.env.ISLEMIND_DESKTOP_LINK_ENABLED ?? '0'
+  if (!['0', '1'].includes(desktopLinkAdmission)) throw new Error('ISLEMIND_DESKTOP_LINK_ENABLED must be 0 or 1.')
   if (!['github', 'google-play'].includes(distributionChannel)) {
     throw new Error('ISLEMIND_DISTRIBUTION must be github or google-play.')
   }
@@ -28,7 +30,8 @@ module.exports = ({ config }) => {
   }
   return {
     ...config,
-    extra: { ...config.extra, distributionChannel, agentHarnessEnabled: harnessAdmission === '1', contentReporting: reportingValues.every(Boolean) ? contentReporting : null },
+    plugins: [...(config.plugins || []), ...(desktopLinkAdmission === '1' ? ['./plugins/android-desktop-link/withAndroidDesktopLink'] : [])],
+    extra: { ...config.extra, distributionChannel, agentHarnessEnabled: harnessAdmission === '1', desktopLinkEnabled: desktopLinkAdmission === '1', contentReporting: reportingValues.every(Boolean) ? contentReporting : null },
     android: distributionChannel === 'google-play' ? {
       ...config.android,
       permissions: (config.android?.permissions || []).filter(permission => !playBlockedPermissions.includes(permission)),

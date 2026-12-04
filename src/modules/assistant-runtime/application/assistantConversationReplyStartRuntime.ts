@@ -209,6 +209,7 @@ export interface AssistantConversationReplyStartRequestPlanned<
     readonly mode: TCompactMode
     /** True only for native vendor server-side compaction paths. */
     readonly nativeServerCompact?: boolean
+    readonly reason?: string
     readonly strategy: TRemoteCompactStrategy
     readonly capabilityKind: TRemoteCompactCapabilityKind
     readonly remoteClassification: TRemoteCompactClassification
@@ -302,6 +303,7 @@ export type AssistantConversationReplyStartDurableDispatchOutcome<
 
 export interface AssistantConversationReplyStartInput {
   readonly conversationId: string
+  readonly answerVersionOf?: string
 }
 
 export type AssistantConversationReplyStartTerminalStage =
@@ -382,7 +384,7 @@ export interface AssistantConversationReplyStartRuntimeDependencies<
   TRemoteCompactStrategy,
   TRemoteCompactCapabilityKind,
   TRemoteCompactClassification,
-  TRemoteCompactProbe extends { readonly estimatedInputTokens: number },
+  TRemoteCompactProbe extends { readonly estimatedInputTokens: number; readonly contextPrompt?: string },
   TContextWindowState,
   TContextFragments extends readonly unknown[],
   TStreamLifecycle,
@@ -433,13 +435,14 @@ export interface AssistantConversationReplyStartRuntimeDependencies<
   /**
    * Conversations-owned barrier for the admitted turn. It persists the
    * placeholder and provider-normalized conversation in one existing owner
-   * transaction before any provider/context work is admitted.
+   * transaction before any provider/context work is admitted. A retired
+   * placeholder returns false without writing a stale snapshot.
    */
   readonly persistAdmissionConversation: (input: {
     readonly conversationId: string
     readonly assistantMessageId: string
     readonly conversation: NoInfer<TRuntimeConversation> | TConversation
-  }) => Promise<void>
+  }) => Promise<void | false>
   /**
    * Terminalizes the local placeholder when the Conversations-owned admission
    * snapshot cannot be persisted. The caller still receives the original
@@ -584,6 +587,7 @@ export interface AssistantConversationReplyStartRuntimeDependencies<
       readonly previousResponseId?: string
       readonly providerToolDeclarations?: TProviderToolDeclarations
       readonly modelOperationSession?: AssistantModelOperationSession
+      readonly applicationSummaryBaseContext?: string
       readonly sourceMessages: readonly TMessage[]
       readonly requestMessageId?: string
       readonly requestText: string
@@ -592,6 +596,7 @@ export interface AssistantConversationReplyStartRuntimeDependencies<
       readonly workspaceWritebackHandoff?: AssistantConversationWorkspaceWritebackHandoff
       readonly buildStreamLifecycle: (input: {
         readonly modelTraceId: string
+        readonly request: { readonly messages: TPackedMessages; readonly contextPrompt: string }
       }) => TStreamLifecycle
     }): Promise<AssistantConversationReplyStartDurableDispatchOutcome<
       AssistantConversationReplyStartStreamingOutcome
@@ -651,7 +656,7 @@ export function createAssistantConversationReplyStartRuntime<
   TRemoteCompactStrategy,
   TRemoteCompactCapabilityKind,
   TRemoteCompactClassification,
-  TRemoteCompactProbe extends { readonly estimatedInputTokens: number },
+  TRemoteCompactProbe extends { readonly estimatedInputTokens: number; readonly contextPrompt?: string },
   TContextWindowState,
   TContextFragments extends readonly unknown[],
   TStreamLifecycle,
@@ -722,7 +727,7 @@ export function createAssistantConversationReplyStartRuntime<
         try {
           // Cancellation has no normalized provider result. Persist the
           // placeholder once so recovery can observe the terminal turn.
-          await persistAdmissionConversation({
+          await dependencies.persistAdmissionConversation({
             conversationId: input.conversationId,
             assistantMessageId: assistantMessage.id,
             conversation,
@@ -758,11 +763,12 @@ export function createAssistantConversationReplyStartRuntime<
       stage: 'working',
     })
     try {
-      await persistAdmissionConversation({
+      const persisted = await dependencies.persistAdmissionConversation({
         conversationId: input.conversationId,
         assistantMessageId: assistantMessage.id,
         conversation: preferenceConversation,
       })
+      if (persisted === false) requestController.abort()
     } catch (error) {
       requestController.abort(error)
       dependencies.projectAdmissionPersistenceFailure?.({
@@ -1047,11 +1053,6 @@ export function createAssistantConversationReplyStartRuntime<
       settings,
       conversation,
     })
-    dependencies.projectLifecycleStage?.({
-      conversationId: input.conversationId,
-      assistantMessageId: assistantMessage.id,
-      stage: 'sending',
-    })
     const durableDispatchOutcome =
       await dependencies.durableDispatchRuntime.dispatch({
         runId,
@@ -1078,13 +1079,15 @@ export function createAssistantConversationReplyStartRuntime<
           : undefined,
         providerToolDeclarations: providerToolContext?.adapter.tools,
         modelOperationSession,
+        ...(compactDecision.enabled && compactDecision.reason === 'harness_admission_required'
+          ? { applicationSummaryBaseContext: remoteCompactProbe.contextPrompt } : {}),
         sourceMessages,
         requestMessageId: lastUserMessage?.id,
         requestText: lastUserMessage?.content ?? '',
         approvedToolContextIds: runtimeConversation.enabledTools ?? [],
         contextReceipt,
         workspaceWritebackHandoff,
-        buildStreamLifecycle({ modelTraceId }) {
+        buildStreamLifecycle({ modelTraceId, request }) {
           return dependencies.streamLifecycleRuntime.build({
             conversationId: input.conversationId,
             assistantMessageId: assistantMessage.id,
@@ -1096,8 +1099,8 @@ export function createAssistantConversationReplyStartRuntime<
             nativeSearchTraceId,
             providerWebSearchMode,
             systemPrompt,
-            packedMessages: activePrompt.messages,
-            baseContextPrompt: activePrompt.contextPrompt,
+            packedMessages: request.messages,
+            baseContextPrompt: request.contextPrompt,
             mcpTools: mcpContext.tools,
             providerTools: providerToolContext,
             workspaceWritebackHandoff,
@@ -1142,14 +1145,6 @@ export function createAssistantConversationReplyStartRuntime<
       outcome: providerStreamingOutcome,
       providerDispatchOutcome,
     }
-  }
-
-  async function persistAdmissionConversation(input: {
-    readonly conversationId: string
-    readonly assistantMessageId: string
-    readonly conversation: TRuntimeConversation | TConversation
-  }): Promise<void> {
-    await dependencies.persistAdmissionConversation(input)
   }
 
   function findLastUserMessage(

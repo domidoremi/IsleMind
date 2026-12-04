@@ -17,14 +17,14 @@ export function validateToolInputSchema(
 function validateObject(path: string, value: Record<string, unknown>, rules: Record<string, unknown>, errors: string[]): void {
   const properties = isRecord(rules.properties) ? rules.properties as Record<string, Record<string, unknown>> : {}
   const required = Array.isArray(rules.required) ? rules.required.filter((item): item is string => typeof item === 'string') : []
-  for (const key of required) if (value[key] === undefined || value[key] === null) errors.push(`${joinPath(path, key)} is required.`)
+  for (const key of required) if (!Object.prototype.hasOwnProperty.call(value, key) || value[key] === undefined) errors.push(`${joinPath(path, key)} is required.`)
   if (rules.additionalProperties === false) {
     const knownKeys = new Set(Object.keys(properties))
     for (const key of Object.keys(value)) if (!knownKeys.has(key)) errors.push(`${joinPath(path, key)} is not allowed.`)
   }
   for (const [key, childRules] of Object.entries(properties)) {
     const child = value[key]
-    if (child !== undefined && child !== null) validateValue(joinPath(path, key), child, childRules, errors)
+    if (Object.prototype.hasOwnProperty.call(value, key) && child !== undefined) validateValue(joinPath(path, key), child, childRules, errors)
   }
 }
 

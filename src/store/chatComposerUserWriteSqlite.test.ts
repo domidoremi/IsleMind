@@ -1,0 +1,182 @@
+import { conversationStorePersistence } from '@/bootstrap/conversationStorePersistence'
+import { createSqliteConversationRepository } from '@/modules/conversations'
+import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { sendConversationMessage } from '@/presentation/features/conversations/conversationMessageCommand'
+import { dispatchConversationMessageRuntime } from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
+import {
+  bindConversationStorePersistence,
+  loadConversationRecord,
+  releaseConversationStorePersistence,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import type { Conversation } from '@/types/chatContracts'
+import { useChatStore } from './chatStore'
+
+let mockRepository: ReturnType<typeof createSqliteConversationRepository>
+jest.mock('@/bootstrap/conversationPersistence', () => ({ get conversationPersistence() { return mockRepository } }))
+jest.mock('@/bootstrap/portableImportRecovery', () => ({}))
+jest.mock('./settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {}, providers: [] }) } }))
+jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
+jest.mock('yaml', () => ({ parseDocument: jest.fn() }))
+jest.mock('@/services/chatStreamLifecycle', () => ({ abortAllStreams: jest.fn(), abortStream: jest.fn(), hasActiveStream: () => false }))
+jest.mock('@/presentation/features/conversations/conversationMessageRuntimeBinding', () => ({
+  captureConversationMessageAttachments: async () => [], dispatchConversationMessageRuntime: jest.fn(async () => undefined),
+}))
+jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({
+  cancelAllConversationAssistantDetachedWork: jest.fn(), cancelConversationAssistantDetachedWork: jest.fn(),
+}))
+
+function signal() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+async function openSqliteFixture(rejectFirst: boolean) {
+  const { DatabaseSync } = require('node:sqlite')
+  const native = new DatabaseSync(':memory:')
+  const firstId = 'composer-first'
+  const started = signal()
+  const resume = signal()
+  let paused = false
+  let rejectionRemaining = rejectFirst
+  const executor: SqliteExecutor = {
+    async exec(sql) { native.exec(sql) },
+    async run(sql, values = []) {
+      if (!paused && /INSERT[\s\S]*INTO conversation_message_records\b/.test(sql) && values.includes(firstId)) {
+        paused = true
+        started.resolve()
+        await resume.promise
+      }
+      const result = native.prepare(sql).run(...values)
+      return { changes: Number(result.changes), lastInsertRowId: Number(result.lastInsertRowid) }
+    },
+    async getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      return (native.prepare(sql).get(...values) ?? null) as Row | null
+    },
+    async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      return native.prepare(sql).all(...values) as Row[]
+    },
+  }
+  const database: SqliteDatabase = { ...executor, async transaction(work) {
+    native.exec('BEGIN IMMEDIATE')
+    try { const result = await work(executor); native.exec('COMMIT'); return result }
+    catch (error) { native.exec('ROLLBACK'); throw error }
+  } }
+  mockRepository = createSqliteConversationRepository({ get: async () => database })
+  const chat: Conversation = {
+    id: 'config-fixture', title: 'Fixture chat', providerId: 'fixture', model: 'fixture', systemPrompt: '',
+    temperature: 0.3, maxTokens: 512, createdAt: 1, updatedAt: 1, messages: [],
+  }
+  await mockRepository.save(chat)
+  native.function('reject_fixture_first_insert', () => {
+    if (!rejectionRemaining) return 0
+    rejectionRemaining = false
+    return 1
+  })
+  native.exec(`CREATE TRIGGER fixture_reject_first_user BEFORE INSERT ON conversation_message_records
+    WHEN NEW.id = 'composer-first' AND reject_fixture_first_insert()
+    BEGIN SELECT RAISE(ABORT, 'fixture: first user insert failed'); END;`)
+  bindConversationStorePersistence(conversationStorePersistence)
+  const previous = useChatStore.getState()
+  useChatStore.setState({ conversations: [chat], draftConversationIds: new Set(), currentId: chat.id, error: null })
+  jest.mocked(dispatchConversationMessageRuntime).mockClear()
+  return { chat, firstId, started: started.promise, resume: resume.resolve, close() {
+    releaseConversationStorePersistence(conversationStorePersistence)
+    useChatStore.setState(previous, true)
+    native.close()
+  } }
+}
+
+it.each([true, false])('keeps a queued configuration save consistent with the first Composer insert (reject first: %s)', async rejectFirst => {
+  const { chat, firstId, started, resume, close } = await openSqliteFixture(rejectFirst)
+  const getState = useChatStore.getState
+  const content = 'One explicit send'
+  const sent = jest.fn()
+  const result = sendConversationMessage({ conversation: chat, content, draftSubmissionId: firstId, onUserMessageCommitted: sent })
+    .then(() => undefined, (error: unknown) => error)
+  try {
+    // Bound the wait if the send rejects before reaching the intended SQLite statement.
+    await Promise.race([started, result.then(() => { throw new Error('Send did not reach the SQLite insert') })])
+    const pending = getState().getCurrent()?.messages.map(message => message.id)
+    const pendingDispatches = jest.mocked(dispatchConversationMessageRuntime).mock.calls.length
+    getState().updateConversation(chat.id, { systemPrompt: 'Queued preference' })
+    resume()
+    const firstResult = await result
+    const queued = await loadConversationRecord(chat.id)
+
+    if (rejectFirst) {
+      expect(firstResult).toEqual(expect.objectContaining({ message: expect.stringContaining('first user insert failed') }))
+      expect({ stored: queued?.messages.map(message => message.id), preference: queued?.systemPrompt })
+        .toEqual({ stored: [], preference: 'Queued preference' })
+      expect(getState().getCurrent()?.messages).toEqual([])
+      expect(sent).not.toHaveBeenCalled()
+      expect(dispatchConversationMessageRuntime).not.toHaveBeenCalled()
+      await expect(mockRepository.hasAcceptedComposerSubmission(firstId, chat.id)).resolves.toBe(false)
+
+      getState().updateConversation(chat.id, { maxTokens: 768 })
+      expect(await loadConversationRecord(chat.id)).toMatchObject({ systemPrompt: 'Queued preference', maxTokens: 768, messages: [] })
+      const retryId = 'composer-explicit-retry'
+      await sendConversationMessage({ conversation: getState().getCurrent()!, content, draftSubmissionId: retryId, onUserMessageCommitted: sent })
+      const retried = await loadConversationRecord(chat.id)
+      expect(retried).toMatchObject({ systemPrompt: 'Queued preference', maxTokens: 768 })
+      expect(retried?.messages).toMatchObject([{ id: retryId, role: 'user', content }])
+      expect(getState().getCurrent()?.messages).toMatchObject([{ id: retryId, role: 'user', content }])
+      expect(sent.mock.calls).toEqual([[retryId]])
+      await expect(mockRepository.hasAcceptedComposerSubmission(retryId, chat.id)).resolves.toBe(true)
+    } else {
+      expect(firstResult).toBeUndefined()
+      expect(queued?.systemPrompt).toBe('Queued preference')
+      expect(queued?.messages).toMatchObject([{ id: firstId, role: 'user', content }])
+      expect(getState().getCurrent()?.messages).toMatchObject([{ id: firstId, role: 'user', content }])
+      expect(sent.mock.calls).toEqual([[firstId]])
+    }
+    expect(pending).toEqual([])
+    expect(pendingDispatches).toBe(0)
+    expect(dispatchConversationMessageRuntime).toHaveBeenCalledTimes(1)
+  } finally {
+    resume()
+    await result
+    await loadConversationRecord(chat.id).catch(() => undefined)
+    close()
+  }
+})
+
+it('deletes a transient chat after its queued first Composer insert without starting a reply', async () => {
+  const { chat: existing, firstId, started, resume, close } = await openSqliteFixture(false)
+  const getState = useChatStore.getState
+  const id = getState().createDraft('fixture', 'fixture')
+  const sent = jest.fn()
+  let sending: Promise<unknown> | undefined
+  let deleting: Promise<boolean> | undefined
+  try {
+    const draft = getState().getCurrent()!
+    expect(draft.id).toBe(id)
+    expect(getState().draftConversationIds.has(id)).toBe(true)
+    await expect(loadConversationRecord(id)).resolves.toBeUndefined()
+    sending = sendConversationMessage({
+      conversation: draft, content: 'First message of a transient chat', draftSubmissionId: firstId, onUserMessageCommitted: sent,
+    }).then(() => undefined, (error: unknown) => error)
+    await Promise.race([started, sending.then(() => { throw new Error('Send did not reach the SQLite insert') })])
+
+    deleting = getState().delete(id)
+    expect(getState().draftConversationIds.has(id)).toBe(true)
+    expect(getState().getCurrent()?.messages).toEqual([])
+    expect(sent).not.toHaveBeenCalled()
+    resume()
+
+    await expect(deleting).resolves.toBe(true)
+    await sending
+    await expect(loadConversationRecord(id)).resolves.toBeUndefined()
+    expect(getState().draftConversationIds.has(id)).toBe(false)
+    expect(getState().conversations.map(conversation => conversation.id)).toEqual([existing.id])
+    expect(getState().currentId).toBe(existing.id)
+    expect(sent.mock.calls).toEqual([[firstId]])
+    await expect(mockRepository.hasAcceptedComposerSubmission(firstId, id)).resolves.toBe(true)
+    expect(dispatchConversationMessageRuntime).not.toHaveBeenCalled()
+  } finally {
+    resume()
+    await Promise.allSettled([sending, deleting])
+    await loadConversationRecord(id).catch(() => undefined)
+    close()
+  }
+})

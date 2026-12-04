@@ -1,6 +1,5 @@
-import { useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
+import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
 import { AppState, BackHandler, Keyboard, Platform, type AppStateStatus } from 'react-native'
-import type { FlashListRef } from '@shopify/flash-list'
 
 import { extractUserFacingErrorDetail } from '@/core'
 import { st } from '@/i18n/service'
@@ -11,13 +10,9 @@ import {
   type AndroidLifecycleState,
 } from '@/platform/native/androidCompatibilityPolicy'
 import { useChatStore } from '@/store/chatStore'
-import type { Attachment, Message } from '@/types/chatContracts'
 
 import type { ComposerPanel } from './FloatingComposer'
-import { AUTO_SCROLL_DELAY_MS } from './chatWorkspaceConstants'
-import type { IntentDraft } from './chatStreamingIntentActions'
-
-type ApplyQuickStartDraft = (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
+import { cancelStreamingIntentDraft, type IntentDraft } from './chatStreamingIntentActions'
 
 function reportConversationRecoveryFailure(error: unknown): void {
   const message = extractUserFacingErrorDetail(error) || st('error.unknownError')
@@ -40,7 +35,6 @@ export interface ChatWorkspaceOverlayNavigationOptions {
   intentDraft: IntentDraft | null
   keyboardVisible: boolean
   onUnhandledAndroidBack?: () => void
-  onRestoreIntentDraft: ApplyQuickStartDraft
   setComposerPanel: Dispatch<SetStateAction<ComposerPanel>>
   setIntentDraft: (draft: IntentDraft | null) => void
   setPagerGestureLocked?: (locked: boolean) => void
@@ -48,40 +42,6 @@ export interface ChatWorkspaceOverlayNavigationOptions {
   showOptions: boolean
   workspaceReviewOpen: boolean
   onCloseWorkspaceReview: () => void
-}
-
-export interface ChatWorkspaceAutoScrollOptions {
-  active: boolean
-  autoStickToBottom: MutableRefObject<boolean>
-  keyboardLift: number
-  listRef: RefObject<FlashListRef<Message> | null>
-  messageSignature: string
-}
-
-export function useChatWorkspaceAutoScroll({
-  active,
-  autoStickToBottom,
-  keyboardLift,
-  listRef,
-  messageSignature,
-}: ChatWorkspaceAutoScrollOptions): void {
-  const autoScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const lastAutoScrollAt = useRef(0)
-
-  useEffect(() => {
-    if (!active) return undefined
-    const now = Date.now()
-    const wait = Math.max(32, AUTO_SCROLL_DELAY_MS - (now - lastAutoScrollAt.current))
-    if (autoScrollTimer.current) clearTimeout(autoScrollTimer.current)
-    autoScrollTimer.current = setTimeout(() => {
-      if (!autoStickToBottom.current) return
-      lastAutoScrollAt.current = Date.now()
-      listRef.current?.scrollToEnd({ animated: false })
-    }, wait)
-    return () => {
-      if (autoScrollTimer.current) clearTimeout(autoScrollTimer.current)
-    }
-  }, [active, autoStickToBottom, keyboardLift, listRef, messageSignature])
 }
 
 export function resolveWorkspaceOverlayLocked({
@@ -143,7 +103,6 @@ export function useChatWorkspaceOverlayNavigation({
   keyboardVisible,
   onCloseWorkspaceReview,
   onUnhandledAndroidBack,
-  onRestoreIntentDraft,
   setComposerPanel,
   setIntentDraft,
   setPagerGestureLocked,
@@ -184,8 +143,7 @@ export function useChatWorkspaceOverlayNavigation({
       if (plan.action === 'close-options') setShowOptions(false)
       if (plan.action === 'close-composer-panel') setComposerPanel(null)
       if (plan.action === 'restore-intent-draft' && intentDraft) {
-        onRestoreIntentDraft(intentDraft.content, intentDraft.attachments, true)
-        setIntentDraft(null)
+        cancelStreamingIntentDraft({ draft: intentDraft, setIntentDraft })
       }
       if (plan.action === 'dismiss-keyboard') Keyboard.dismiss()
       if (plan.action === 'navigate-up') onUnhandledAndroidBack?.()
@@ -199,7 +157,6 @@ export function useChatWorkspaceOverlayNavigation({
     keyboardVisible,
     onCloseWorkspaceReview,
     onUnhandledAndroidBack,
-    onRestoreIntentDraft,
     setComposerPanel,
     setIntentDraft,
     setShowOptions,

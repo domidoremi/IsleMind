@@ -84,6 +84,8 @@ export interface ProductMobileComposerToolsLayout {
 }
 
 export interface ProductMobileMessageListLayoutInput {
+  viewportHeight?: number
+  fontScale?: number
   topChromeInset?: number
   chromeHeight?: number
 }
@@ -163,7 +165,8 @@ export interface ProductMobileLayout {
 const MIN_TOUCH_TARGET = 44
 export const PRODUCT_MOBILE_COMPOSER_COLLAPSED_MIN_HEIGHT = 112
 export const PRODUCT_MOBILE_COMPOSER_COMPACT_BREAKPOINT = 400
-export const PRODUCT_MOBILE_CONVERSATION_NAVIGATION_BREAKPOINT = 720
+// An 880px reading column needs a 104px gutter on each side for the 84px rail.
+export const PRODUCT_MOBILE_CONVERSATION_NAVIGATION_BREAKPOINT = 1088
 export const PRODUCT_MOBILE_CONVERSATION_NAVIGATION_DOCK_CLEARANCE = 64
 const PRODUCT_MOBILE_COMPOSER_BOTTOM_EXTRA = 4
 const PRODUCT_MOBILE_COMPOSER_INNER_BOTTOM_EXTRA = 6
@@ -205,6 +208,11 @@ const PRODUCT_MOBILE_COMPOSER_TOOL_TITLE_HEIGHT = 14
 const PRODUCT_MOBILE_COMPOSER_TOOL_NOTICE_HEIGHT = 30
 const PRODUCT_MOBILE_COMPOSER_TOOL_CHIP_HEIGHT = 44
 const PRODUCT_MOBILE_COMPOSER_TOOL_GAP = 8
+
+export function resolveProductConversationNavigationCompact(viewportWidth: number, viewportHeight = Infinity, fontScale = 1): boolean {
+  return normalizeViewportWidth(viewportWidth) < PRODUCT_MOBILE_CONVERSATION_NAVIGATION_BREAKPOINT
+    || viewportHeight / Math.max(1, fontScale) < 620
+}
 
 export function resolveProductMobileLayout(viewportWidth: number): ProductMobileLayout {
   const width = normalizeViewportWidth(viewportWidth)
@@ -426,7 +434,7 @@ export function resolveProductMobileMessageListLayout(
       topInset - PRODUCT_MOBILE_MESSAGE_LIST_CHROME_UNDERLAP + 6,
     ),
     conversationNavigationDockClearance:
-      width < PRODUCT_MOBILE_CONVERSATION_NAVIGATION_BREAKPOINT
+      resolveProductConversationNavigationCompact(width, input.viewportHeight, input.fontScale)
         ? PRODUCT_MOBILE_CONVERSATION_NAVIGATION_DOCK_CLEARANCE
         : 0,
     readingColumnMaxWidth: PRODUCT_MOBILE_READING_COLUMN_MAX_WIDTH,

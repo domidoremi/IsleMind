@@ -19,6 +19,7 @@ export interface ProviderLocalRouterPolicy extends ProviderFailoverPolicy {
 export interface ProviderLocalRouterInput {
   original: ProviderFailoverRoute
   candidates: readonly ProviderFailoverCandidate[]
+  connectionPriority?: ReadonlyMap<string, number>
   trigger: ProviderFailoverTrigger
   requiredCapabilities?: readonly string[]
   streamStarted?: boolean
@@ -68,7 +69,7 @@ export function resolveLocalProviderRoute(input: ProviderLocalRouterInput): Prov
     .length
   const boundedCandidates = input.candidates
     .filter((candidate) => !attemptedKeys.has(providerFailoverRouteIdentityKey(candidate)))
-    .sort((left, right) => compareProviderFailoverCandidates(input.original, left, right))
+    .sort((left, right) => compareProviderFailoverCandidates(input.original, left, right, input.connectionPriority))
     .slice(0, policy.maxCandidates)
   const rejectedBeforePolicy = Math.max(0, input.candidates.length - boundedCandidates.length)
   const candidateLimitReached = input.candidates
@@ -79,6 +80,7 @@ export function resolveLocalProviderRoute(input: ProviderLocalRouterInput): Prov
     trigger: input.trigger,
     original: input.original,
     candidates: [...boundedCandidates],
+    connectionPriority: input.connectionPriority,
     requiredCapabilities: input.requiredCapabilities ? [...input.requiredCapabilities] : undefined,
     streamStarted: input.streamStarted,
     confirmedRoute: input.confirmedRoute,

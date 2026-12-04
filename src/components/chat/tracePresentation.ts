@@ -1,8 +1,8 @@
 import type { Message } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import { st } from '@/i18n/service'
-import { clampTraceText, redactSensitiveText } from '@/core'
-import { WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
+import { clampTraceText, redactSensitiveText, stripPrivateProtocolText } from '@/core'
+import { WORK_ARTIFACT_TOOL_NAME, WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
 
 const TRACE_COPY_CONTENT_LIMIT = 2400
 const TRACE_DISPLAY_TITLE_LIMIT = 160
@@ -145,7 +145,7 @@ function settledWorkflowActivityLabel(traces: ProcessTrace[]): string | undefine
     if (trace.metadata?.hiddenSignature) continue
     if (trace.status !== 'done' && trace.status !== 'skipped' && trace.status !== 'cancelled') continue
     if (isSettledWorkflowRecoveryTrace(trace)) {
-      const summary = metadataSummary(trace.metadata)
+      const summary = metadataSummaryForTrace(trace)
       if (summary) return summary
     }
   }
@@ -176,13 +176,13 @@ function isWorkflowRecoveryEnvelope(trace: ProcessTrace): boolean {
 }
 
 function isCompletedWorkArtifactFollowUpTrace(trace: ProcessTrace): boolean {
-  const metadata = trace.metadata ?? {}
-  return trace.type === 'tool' &&
-    trace.status === 'done' &&
-    metadata.source === 'work-artifact' &&
-    metadata.contract === WORK_ARTIFACT_WORKFLOW_CONTRACT &&
-    typeof metadata.followUpPrompt === 'string' &&
-    Boolean(metadata.followUpPrompt.trim())
+  return isWorkArtifactAuditTrace(trace) && trace.status === 'done' &&
+    hasTraceMetadataText(trace.metadata?.followUpPrompt)
+}
+
+export function isWorkArtifactAuditTrace(trace: ProcessTrace): boolean {
+  return trace.type === 'tool' && trace.metadata?.source === 'work-artifact' &&
+    trace.metadata?.contract === WORK_ARTIFACT_WORKFLOW_CONTRACT
 }
 
 export function isAgentIntentTrace(trace: ProcessTrace): boolean {
@@ -230,15 +230,26 @@ export function metadataSummary(metadata?: Record<string, unknown>): string {
 export function metadataSummaryForTrace(trace: ProcessTrace): string {
   const metadata = trace.metadata
   if (!metadata) return ''
+  if (isWorkArtifactAuditTrace(trace)) return workArtifactAuditMetadataSummary(metadata)
   return metadataSummary(isTrustedWorkflowMetadataTrace(trace) ? metadata : omitWorkflowTraceMetadata(metadata))
 }
 
 function isTrustedWorkflowMetadataTrace(trace: ProcessTrace): boolean {
-  return isAgentPlanTrace(trace) || isWorkflowRecoveryMetadataTrace(trace)
+  return isAgentPlanTrace(trace) || isWorkflowRecoveryEnvelope(trace)
 }
 
-function isWorkflowRecoveryMetadataTrace(trace: ProcessTrace): boolean {
-  return isWorkflowRecoveryEnvelope(trace) || isCompletedWorkArtifactFollowUpTrace(trace)
+function workArtifactAuditMetadataSummary(metadata: Record<string, unknown>): string {
+  // A structural audit can extract prose from arbitrary input without keeping
+  // its original boundaries. Only show structured facts from this trace.
+  const evidenceCount = finiteNonNegativeNumber(metadata.evidenceCount)
+  const sourceCount = finiteNonNegativeNumber(metadata.sourceEvidenceCount)
+  const gapCount = finiteNonNegativeNumber(metadata.qualityGapCount)
+  return joinTraceMetaParts([
+    typeof metadata.qualityAuditOk === 'boolean' ? st(metadata.qualityAuditOk ? 'trace.meta.qualityAuditPassed' : 'trace.meta.qualityAuditFailed') : '',
+    evidenceCount === undefined ? '' : st('trace.meta.evidence', { count: evidenceCount }),
+    sourceCount === undefined ? '' : st('trace.meta.sources', { count: sourceCount }),
+    gapCount === undefined ? '' : st('trace.meta.qualityGaps', { value: gapCount }),
+  ])
 }
 
 function omitWorkflowTraceMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
@@ -600,6 +611,7 @@ function ragFallbackReasonsMetaSummary(metadata: Record<string, unknown>): strin
 
 export function traceStageLabel(trace: ProcessTrace): string {
   const metadata = trace.metadata ?? {}
+  if (isWorkArtifactAuditTrace(trace)) return st('trace.stage.observation')
   if (isProviderRequestStatusTrace(trace)) return st('trace.stage.request')
   if (isAgentIntentTrace(trace)) return st('trace.stage.intent')
   if (isAgentPlanTrace(trace)) return st('trace.stage.plan')
@@ -641,10 +653,12 @@ export function formatProcessTraceForCopy(trace: ProcessTrace): string {
 }
 
 export function safeProcessTraceTitle(trace: ProcessTrace): string {
+  if (isWorkArtifactAuditTrace(trace)) return `Agent ${WORK_ARTIFACT_TOOL_NAME}`
   return clampTraceText(redactSensitiveText(trace.title), TRACE_DISPLAY_TITLE_LIMIT).replace(/\n\[output truncated\]$/, '')
 }
 
 export function safeProcessTraceContent(trace: ProcessTrace, limit = TRACE_DISPLAY_CONTENT_LIMIT): string {
+  if (isWorkArtifactAuditTrace(trace)) return ''
   // Raw reasoning is provider-private by default. Only an explicitly marked
   // safe/display summary may cross into a user-facing detail or copy surface.
   if (trace.type === 'reasoning') {
@@ -654,7 +668,7 @@ export function safeProcessTraceContent(trace: ProcessTrace, limit = TRACE_DISPL
       : typeof metadata.displaySummary === 'string'
         ? metadata.displaySummary
         : ''
-    return summary ? clampTraceText(redactSensitiveText(summary.trim()), limit) : ''
+    return summary ? clampTraceText(redactSensitiveText(stripPrivateProtocolText(summary).trim()), limit) : ''
   }
   const content = trace.content?.trim()
   return content ? clampTraceText(redactSensitiveText(content), limit) : ''

@@ -24,6 +24,22 @@ function provider(overrides: Partial<AIProvider> = {}): AIProvider {
 }
 
 describe('provider metadata persistence identity validation', () => {
+  const observed = { contextWindow: 8192, observedAt: 21, credentialGroupId: 'key-a' }
+  it.each([
+    { kind: 'legacy', stored: { schema: 'islemind.provider-model-observations.v1', models: { actual: observed } },
+      expected: { schema: 'islemind.provider-model-observations.v2', models: { actual: [observed] } } },
+    { kind: 'malformed', stored: { schema: 'islemind.provider-model-observations.v2',
+      models: { actual: [observed, { ...observed, maxOutputTokens: 123 }] } }, expected: undefined },
+  ])('loads a connection with $kind optional observations when storage refuses writes', async ({ stored, expected }) => {
+    const record = { ...provider({ modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1',
+      models: { actual: { contextWindow: 16384 } } } }), modelDeploymentObservations: stored }
+    const beforeLoad = JSON.stringify(record)
+    const write = jest.fn(async () => { throw new Error('Storage is read-only') })
+    const persistence = createProviderMetadataPersistence({ read: async () => [record], write })
+    await expect(persistence.load()).resolves.toEqual([{ ...record, modelDeploymentObservations: expected }])
+    expect(write).not.toHaveBeenCalled()
+    expect(JSON.stringify(record)).toBe(beforeLoad)
+  })
   it('round-trips explicit empty model selections and rejects malformed lists before writing', async () => {
     let records: readonly AIProvider[] = []
     const write = jest.fn(async (value: readonly AIProvider[]) => { records = JSON.parse(JSON.stringify(value)) })
@@ -90,6 +106,19 @@ describe('provider metadata persistence identity validation', () => {
     expect(writes[0]?.[0]?.presetId).toBe('custom-endpoint')
     expect(writes[0]?.[0]?.detectedPresetId).toBe(expectedDetectedPresetId)
     expect(writes[0]?.[0]?.wireProtocol).toBe(expectedProtocol)
+  })
+
+  it('still reports a failed write for a required protocol identity migration', async () => {
+    const persisted = { ...provider(), presetId: retiredAnthropicCompatiblePresetId, wireProtocol: undefined }
+    const failure = new Error('Storage is read-only')
+    const write = jest.fn(async () => { throw failure })
+    const persistence = createProviderMetadataPersistence({ read: async () => [persisted], write })
+    await expect(persistence.load({ persistMigration: false })).resolves.toEqual([
+      { ...persisted, presetId: 'custom-endpoint', wireProtocol: 'anthropic-compatible' },
+    ])
+    expect(write).not.toHaveBeenCalled()
+    await expect(persistence.load()).rejects.toBe(failure)
+    expect(write).toHaveBeenCalledTimes(1)
   })
 
   it('does not rewrite current metadata', async () => {

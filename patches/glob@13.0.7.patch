@@ -1,0 +1,58 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -26,2 +26,2 @@
+-  "main": "./dist/commonjs/index.min.js",
+-  "module": "./dist/esm/index.min.js",
++  "main": "./dist/commonjs/index.js",
++  "module": "./dist/esm/index.js",
+@@ -41,9 +41,9 @@
+     ".": {
+       "import": {
+         "types": "./dist/esm/index.d.ts",
+-        "default": "./dist/esm/index.min.js"
++        "default": "./dist/esm/index.js"
+       },
+       "require": {
+         "types": "./dist/commonjs/index.d.ts",
+-        "default": "./dist/commonjs/index.min.js"
++        "default": "./dist/commonjs/index.js"
+       }
+diff --git a/dist/commonjs/ignore.js b/dist/commonjs/ignore.js
+--- a/dist/commonjs/ignore.js
++++ b/dist/commonjs/ignore.js
+@@ -22,13 +22,14 @@ class Ignore {
+     absoluteChildren;
+     platform;
+     mmopts;
+-    constructor(ignored, { nobrace, nocase, noext, noglobstar, platform = defaultPlatform, }) {
++    constructor(ignored, { nobrace, nocase, noext, noglobstar, platform = defaultPlatform, braceExpandMax = 10_000, }) {
+         this.relative = [];
+         this.absolute = [];
+         this.relativeChildren = [];
+         this.absoluteChildren = [];
+         this.platform = platform;
+         this.mmopts = {
++            braceExpandMax,
+             dot: true,
+             nobrace,
+             nocase,
+diff --git a/dist/esm/ignore.js b/dist/esm/ignore.js
+--- a/dist/esm/ignore.js
++++ b/dist/esm/ignore.js
+@@ -19,13 +19,14 @@ export class Ignore {
+     absoluteChildren;
+     platform;
+     mmopts;
+-    constructor(ignored, { nobrace, nocase, noext, noglobstar, platform = defaultPlatform, }) {
++    constructor(ignored, { nobrace, nocase, noext, noglobstar, platform = defaultPlatform, braceExpandMax = 10_000, }) {
+         this.relative = [];
+         this.absolute = [];
+         this.relativeChildren = [];
+         this.absoluteChildren = [];
+         this.platform = platform;
+         this.mmopts = {
++            braceExpandMax,
+             dot: true,
+             nobrace,
+             nocase,

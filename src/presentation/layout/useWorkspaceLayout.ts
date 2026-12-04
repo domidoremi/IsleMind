@@ -1,6 +1,6 @@
-import { useWindowDimensions } from 'react-native'
+import { useWorkspaceViewport } from './WorkspaceViewport'
 import { resolveWorkspaceLayout } from './workspaceLayout'
 
 export function useWorkspaceLayout() {
-  return resolveWorkspaceLayout(useWindowDimensions())
+  return resolveWorkspaceLayout(useWorkspaceViewport())
 }

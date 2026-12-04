@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { createLazyComponent } from '@/utils/lazyLoad'
 import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
+import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 
 const Content = createLazyComponent(async () => {
   const [{ AgentRunScreen }, { agentTaskRuntime }, { loadWorkspaceEditReview }] = await Promise.all([
@@ -9,8 +10,11 @@ const Content = createLazyComponent(async () => {
     import('@/bootstrap/workspaceEditReview'),
   ])
   return { default: ({ runId }: { runId: string }) => <AgentRunScreen runtime={agentTaskRuntime} runId={runId} loadWorkspaceEditReview={loadWorkspaceEditReview}
-    onFreshRun={(conversationId) => router.push({ pathname: '/agent', params: { conversationId } })}
-    onOpenRun={(id) => router.push({ pathname: '/agent/run/[runId]', params: { runId: id } })} /> }
+    onOpenConversation={(conversationId, messageId) => router.push({ pathname: '/chat/[id]', params: {
+      id: encodeDynamicRouteParam(conversationId), ...(messageId ? { messageId: encodeURIComponent(messageId) } : {}), returnTo: 'tasks',
+    } })}
+    onFreshRun={(conversationId) => router.push({ pathname: '/agent', params: { conversationId: encodeURIComponent(conversationId) } })}
+    onOpenRun={(id) => router.push({ pathname: '/agent/run/[runId]', params: { runId: encodeDynamicRouteParam(id) } })} /> }
 })
 /** Stable notification target. Navigation is deliberately not an approval/resume action. */
 export default function AgentRunRoute() {

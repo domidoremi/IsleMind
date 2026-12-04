@@ -1,3 +1,12 @@
+import { measureJsonCharacters, sha256Hex } from '@/core'
+
+/** Exact bounded identity for persisted execution and authorization decisions. */
+export function stableIdentityDigest(input: unknown): string {
+  measureJsonCharacters(input)
+  return `sha256:${sha256Hex(stableIdentityString(input))}`
+}
+
+/** Compact legacy/catalog identity. Do not use it to authorize or deduplicate effects. */
 export function stableIdentityHash(input: unknown): string {
   const text = stableIdentityString(input)
   let hash = 2166136261

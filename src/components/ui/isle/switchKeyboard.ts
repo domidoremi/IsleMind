@@ -1,6 +1,6 @@
 import { Platform } from 'react-native'
 
-/** RN Web handles Enter on switches, but only gives button roles Space support. */
+/** RN Web handles Enter on toggle controls, but only gives button roles Space support. */
 export function switchKeyboardProps(onToggle: () => void, disabled = false) {
   return Platform.OS === 'web' ? {
     onKeyDown: (event: { key: string; repeat?: boolean; defaultPrevented?: boolean; preventDefault(): void; stopPropagation(): void }) => {

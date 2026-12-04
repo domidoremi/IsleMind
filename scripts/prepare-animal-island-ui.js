@@ -4,7 +4,7 @@ const { execFileSync } = require('node:child_process')
 
 const repository = 'https://github.com/domidoremi/animal-island-ui.git'
 // Saved RN 0.86.3-compatible input; update only after paired-source validation.
-const pairedUiRevision = 'ae0494b53e417ba3ed4b931961ec1494d86e86b2'
+const pairedUiRevision = 'e3bab12643e5d6d4c966c64f0512dd48e4cd41d7'
 const sharedRuntimes = ['react', 'react-native', 'react-native-svg']
 
 /** Outside-root workspaces cannot resolve hoisted dependencies by walking upwards.

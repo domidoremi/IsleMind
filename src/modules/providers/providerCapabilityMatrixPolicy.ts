@@ -1,4 +1,5 @@
 import type { AIModel, AIProvider, ProviderPresetId } from '@/types/providerContracts'
+import { modelFieldIsDeploymentDeclared } from '@/types/modelDeployment'
 import { isAzureOpenAIProvider, isAzureOpenAIV1Provider } from './providerAzureRouting'
 import {
   getBedrockRuntimeSupportIssue,
@@ -145,7 +146,7 @@ export interface ProviderCapabilityMatrixNativeToolSupport {
 }
 
 export interface ProviderCapabilityMatrixPolicyDependencies {
-  getModelConfig(modelId: string, providerType?: AIProvider['type'], modelConfigs?: AIModel[]): AIModel
+  getModelConfig(modelId: string, providerType?: AIProvider['type'], modelConfigs?: AIModel[] | AIProvider): AIModel
   getProviderPreset(presetId: ProviderPresetId | undefined): { id: ProviderPresetId }
   getHostedProviderSupportIssue(
     provider: AIProvider,
@@ -254,7 +255,7 @@ function buildProviderCapabilityMatrix(provider: AIProvider): ProviderCapability
 
 function buildProviderModelCapabilityMatrix(provider: AIProvider, modelId: string): ProviderModelCapabilityMatrix {
   const resolvedModelId = dependencies.resolveProviderModelAlias(provider, modelId)
-  const modelConfig = dependencies.getModelConfig(resolvedModelId, provider.type, provider.modelConfigs)
+  const modelConfig = dependencies.getModelConfig(resolvedModelId, provider.type, provider)
   return {
     providerId: provider.id,
     modelId,
@@ -368,7 +369,7 @@ function buildStreamingStatus(provider: AIProvider): ProviderCapabilityStatus {
     return { area: 'streaming', level: 'partial', contractStatus, reason: 'provider configuration disables streaming; runtime falls back to non-streaming requests even when the provider contract has streaming evidence' }
   }
   const nonStreamingModels = providerKnownModelIds(provider)
-    .filter((modelId) => dependencies.getModelConfig(modelId, provider.type, provider.modelConfigs).supportsStreaming === false)
+    .filter((modelId) => dependencies.getModelConfig(modelId, provider.type, provider).supportsStreaming === false)
   if (nonStreamingModels.length) {
     return { area: 'streaming', level: 'partial', contractStatus, reason: `streaming is contract-aware, but ${nonStreamingModels.slice(0, 3).join(', ')} ${nonStreamingModels.length === 1 ? 'is' : 'are'} model-cataloged as non-streaming so runtime and fallback use non-streaming requests for those models` }
   }
@@ -429,8 +430,11 @@ function buildModelStreamingCapability(provider: AIProvider, modelConfig: AIMode
   if (provider.capabilities?.streaming === false || modelConfig.supportsStreaming === false) {
     return modelCapability('streaming', 'unsupported', 'model-metadata', 'provider or model metadata disables streaming for this model')
   }
-  if (modelConfig.source === 'remote') {
-    return modelCapability('streaming', 'verified', 'remote-model-metadata', 'remote model metadata does not disable streaming')
+  if (modelConfig.supportsStreaming === true && modelConfig.fieldEvidence?.supportsStreaming?.source === 'manual') {
+    return modelCapability('streaming', 'manual', 'manual-declaration', 'streaming is explicitly configured for this deployment')
+  }
+  if (modelConfig.supportsStreaming === true && modelFieldIsDeploymentDeclared(modelConfig, 'supportsStreaming')) {
+    return modelCapability('streaming', 'verified', 'remote-model-metadata', 'remote model metadata declares streaming')
   }
   const contractStatus = resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'streaming')
   if (contractStatus === 'supported' && modelHasNonRelayCatalogEvidence(provider, modelConfig)) {
@@ -444,10 +448,13 @@ function buildModelToolsCapability(provider: AIProvider, modelConfig: AIModel): 
   if (!decision.supported) {
     return modelCapability('tools', 'unsupported', decision.reason === 'blocked_model_tools_disabled' ? 'model-metadata' : 'unsupported-contract', `provider-native tools are blocked: ${decision.reason}`)
   }
+  if (modelConfig.fieldEvidence?.supportsTools?.source === 'manual') {
+    return modelCapability('tools', 'manual', 'manual-declaration', 'tool support is explicitly configured for this deployment')
+  }
   if (provider.capabilities?.nativeTools === true && providerUsesProtocolReferenceEvidence(provider) && modelConfig.source !== 'remote') {
     return modelCapability('tools', 'manual', 'manual-declaration', 'provider-native tools are enabled by an explicit relay capability declaration')
   }
-  if (modelConfig.source === 'remote' && modelConfig.supportsTools === true) {
+  if (modelFieldIsDeploymentDeclared(modelConfig, 'supportsTools') && modelConfig.supportsTools === true) {
     return modelCapability('tools', 'verified', 'remote-model-metadata', 'remote model metadata declares tool support')
   }
   if (modelHasNonRelayCatalogEvidence(provider, modelConfig)) {
@@ -463,10 +470,13 @@ function buildModelVisionCapability(provider: AIProvider, modelConfig: AIModel):
   if (!dependencies.providerSupportsVisionInput(provider, modelConfig)) {
     return modelCapability('vision', 'unsupported', unsupportedInputCapabilitySource(provider, modelConfig, 'vision'), 'vision input is not allowed by provider contract, explicit declarations, or model metadata')
   }
+  if (modelConfig.fieldEvidence?.supportsVision?.source === 'manual') {
+    return modelCapability('vision', 'manual', 'manual-declaration', 'image input is explicitly configured for this deployment')
+  }
   if (provider.capabilities?.vision === true && providerUsesProtocolReferenceEvidence(provider) && modelConfig.source !== 'remote') {
     return modelCapability('vision', 'manual', 'manual-declaration', 'vision is enabled by an explicit relay capability declaration')
   }
-  if (modelConfig.source === 'remote' && modelConfig.supportsVision === true) {
+  if (modelFieldIsDeploymentDeclared(modelConfig, 'supportsVision') && modelConfig.supportsVision === true) {
     return modelCapability('vision', 'verified', 'remote-model-metadata', 'remote model metadata declares vision support')
   }
   if (modelHasNonRelayCatalogEvidence(provider, modelConfig) && modelConfig.supportsVision === true) {
@@ -482,10 +492,13 @@ function buildModelFilesCapability(provider: AIProvider, modelConfig: AIModel): 
   if (!dependencies.providerSupportsFileInput(provider, modelConfig)) {
     return modelCapability('files', 'unsupported', unsupportedInputCapabilitySource(provider, modelConfig, 'files'), 'file input is not allowed by provider contract, explicit declarations, or model metadata')
   }
+  if (modelConfig.fieldEvidence?.supportsFiles?.source === 'manual') {
+    return modelCapability('files', 'manual', 'manual-declaration', 'file input is explicitly configured for this deployment')
+  }
   if (provider.capabilities?.files === true && providerUsesProtocolReferenceEvidence(provider) && modelConfig.source !== 'remote') {
     return modelCapability('files', 'manual', 'manual-declaration', 'file input is enabled by an explicit relay capability declaration')
   }
-  if (modelConfig.source === 'remote' && modelConfig.supportsFiles === true) {
+  if (modelFieldIsDeploymentDeclared(modelConfig, 'supportsFiles') && modelConfig.supportsFiles === true) {
     return modelCapability('files', 'verified', 'remote-model-metadata', 'remote model metadata declares file input support')
   }
   if (modelHasNonRelayCatalogEvidence(provider, modelConfig) && modelConfig.supportsFiles === true) {
@@ -501,10 +514,13 @@ function buildModelReasoningCapability(provider: AIProvider, modelConfig: AIMode
   if (!dependencies.providerSupportsReasoning(provider, modelConfig.id)) {
     return modelCapability('reasoning', 'unsupported', providerCompatibilityCapabilityCanBeSentForProvider(provider, 'reasoning', provider.capabilities?.reasoningEffort === true) ? 'model-metadata' : 'unsupported-contract', 'reasoning controls are not allowed by provider contract, explicit declarations, or model metadata')
   }
+  if (modelConfig.fieldEvidence?.reasoningMode?.source === 'manual' || modelConfig.fieldEvidence?.reasoningEfforts?.source === 'manual') {
+    return modelCapability('reasoning', 'manual', 'manual-declaration', 'reasoning controls are explicitly configured for this deployment')
+  }
   if (provider.capabilities?.reasoningEffort === true && providerUsesProtocolReferenceEvidence(provider) && modelConfig.source !== 'remote') {
     return modelCapability('reasoning', 'manual', 'manual-declaration', 'reasoning controls are enabled by an explicit relay capability declaration')
   }
-  if (modelConfig.source === 'remote' && Boolean(modelConfig.reasoningMode || modelConfig.reasoningEfforts?.length)) {
+  if (modelFieldIsDeploymentDeclared(modelConfig, 'reasoningMode') && Boolean(modelConfig.reasoningMode || modelConfig.reasoningEfforts?.length)) {
     return modelCapability('reasoning', 'verified', 'remote-model-metadata', 'remote model metadata declares reasoning controls')
   }
   if (modelHasNonRelayCatalogEvidence(provider, modelConfig) && Boolean(modelConfig.reasoningMode || modelConfig.reasoningEfforts?.length)) {
@@ -521,6 +537,9 @@ function buildModelResponseFormatCapability(provider: AIProvider, modelConfig: A
   const allowed = providerCompatibilityCapabilityCanBeSentForProvider(provider, 'structuredOutput', modelDeclaresResponseFormat)
   if (!allowed) {
     return modelCapability('responseFormat', 'unsupported', 'unsupported-contract', 'response_format is not allowed until provider contract, remote metadata, or manual model metadata declares it')
+  }
+  if (modelDeclaresResponseFormat && modelConfig.fieldEvidence?.supportedParameters?.source === 'manual') {
+    return modelCapability('responseFormat', 'manual', 'manual-declaration', 'request parameters are explicitly configured for this deployment')
   }
   if (modelConfig.source === 'remote' && modelDeclaresResponseFormat) {
     return modelCapability('responseFormat', 'verified', 'remote-model-metadata', 'remote model metadata declares response_format support')
@@ -761,7 +780,7 @@ function buildDeprecationStatus(provider: AIProvider): ProviderCapabilityStatus 
       reason: `service migration notice effective ${evidence.serviceMigration.effectiveDate}: ${evidence.serviceMigration.notes} ${evidence.serviceMigration.sourceUrl}` }
   }
   const deprecatedModels = providerKnownModelIds(provider)
-    .map((modelId) => ({ modelId, config: dependencies.getModelConfig(modelId, provider.type, provider.modelConfigs) }))
+    .map((modelId) => ({ modelId, config: dependencies.getModelConfig(modelId, provider.type, provider) }))
     .filter((item) => item.config.deprecated === true)
   if (deprecatedModels.length) {
     const examples = deprecatedModels
@@ -812,7 +831,7 @@ function buildVisionStatus(provider: AIProvider): ProviderCapabilityStatus {
   const contractStatus = resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'vision')
   const modelIds = providerKnownModelIds(provider)
   const visionModels = modelIds
-    .map((modelId) => ({ modelId, config: dependencies.getModelConfig(modelId, provider.type, provider.modelConfigs) }))
+    .map((modelId) => ({ modelId, config: dependencies.getModelConfig(modelId, provider.type, provider) }))
     .filter((item) => dependencies.providerSupportsVisionInput(provider, item.config))
   if (visionModels.length) {
     const sourceBacked = visionModels.some((item) => item.config.source === 'remote' || item.config.sourceUrl)
@@ -841,7 +860,7 @@ function buildFileStatus(provider: AIProvider): ProviderCapabilityStatus {
   const contractStatus = resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'files')
   const modelIds = providerKnownModelIds(provider)
   const fileModels = modelIds
-    .map((modelId) => ({ modelId, config: dependencies.getModelConfig(modelId, provider.type, provider.modelConfigs) }))
+    .map((modelId) => ({ modelId, config: dependencies.getModelConfig(modelId, provider.type, provider) }))
     .filter((item) => dependencies.providerSupportsFileInput(provider, item.config))
   if (fileModels.length) {
     const sourceBacked = fileModels.some((item) => item.config.source === 'remote' || item.config.sourceUrl)
@@ -937,7 +956,7 @@ function buildNativeSearchStatus(provider: AIProvider): ProviderCapabilityStatus
 function buildReasoningStatus(provider: AIProvider): ProviderCapabilityStatus {
   const contractStatus = resolveProviderCompatibilityCapabilityStatus(getProviderCompatibilityEvidenceForProvider(provider).id, 'reasoning')
   const reasoningModels = providerKnownModelIds(provider)
-    .map((modelId) => ({ modelId, config: dependencies.getModelConfig(modelId, provider.type, provider.modelConfigs) }))
+    .map((modelId) => ({ modelId, config: dependencies.getModelConfig(modelId, provider.type, provider) }))
     .filter((item) => dependencies.providerSupportsReasoning(provider, item.modelId))
   if (reasoningModels.length) {
     const sourceBacked = reasoningModels.some((item) => item.config.source === 'remote' || item.config.sourceUrl)

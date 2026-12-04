@@ -43,7 +43,7 @@ function withLocalBuildFixture(options, check) {
   const modules = new Map()
   const messages = []
   const opened = new Set()
-  const state = { root: temporaryRoot, sourcePath, generatedPath, commands, compilations, events, write, digest }
+  const state = { root: temporaryRoot, sourcePath, generatedPath, commands, compilations, events, write, digest, evaluate }
   const event = (kind, details = {}) => {
     events.push({ kind, ...details })
     options.onEvent?.(kind, state, details)
@@ -191,7 +191,8 @@ function withLocalBuildFixture(options, check) {
     write(`jdk/bin/${process.platform === 'win32' ? 'javac.exe' : 'javac'}`, '')
     options.setup?.(state)
     try {
-      evaluate('build-local-android-apk', options.args ?? ['--release', '--all-variants', '--release-arch', 'x86_64'])
+      if (options.execute) options.execute(state)
+      else evaluate('build-local-android-apk', options.args ?? ['--release', '--all-variants', '--release-arch', 'x86_64'])
     } catch (error) {
       state.error = error
     }
@@ -207,6 +208,66 @@ function withLocalBuildFixture(options, check) {
     assert.ok(sandboxRoot.startsWith(temporaryBase), 'cleanup stays in the owned OS-temporary root')
     fs.rmSync(inside(sandboxRoot), { recursive: true, force: true })
   }
+}
+
+function assertAbiConfiguration() {
+  const legacySplits = `
+    def islemindAbiFilters = (findProperty('islemindAbiFilters') ?: 'arm64-v8a,x86_64')
+            .split(',')
+            .collect { it.trim() }
+            .findAll { it }
+    def islemindUniversalApk = (findProperty('islemindUniversalApk') ?: 'true').toBoolean()
+    def islemindEnableAbiSplits = (findProperty('islemindEnableAbiSplits') ?: 'true').toBoolean()
+
+    splits {
+        abi {
+            reset()
+            enable islemindEnableAbiSplits
+            universalApk islemindUniversalApk
+            include(*islemindAbiFilters)
+        }
+    }
+`
+  const ndkSetting = 'debugSymbolLevel "SYMBOL_TABLE"'
+  for (const [name, splits, hasNdk, legacyFilter] of [
+    ['fresh Expo', '', false, ''],
+    ['fresh with NDK settings', '', true, ''],
+    ['generated legacy', legacySplits, true, '\n            abiFilters(*islemindAbiFilters)'],
+  ]) {
+    withLocalBuildFixture({
+      execute(state) {
+        const ndk = hasNdk ? `
+        ndk {${legacyFilter}
+            ${ndkSetting}
+        }` : ''
+        const appGradle = state.write('android/app/build.gradle', `android {${splits}
+    defaultConfig {${ndk}
+    }
+    signingConfigs {
+        debug {}
+    }
+    buildTypes {
+        release {}
+    }
+}
+`)
+        state.evaluate('configure-android-release')
+        const configured = fs.readFileSync(appGradle, 'utf8')
+        assert.match(configured, /findProperty\('islemindAbiFilters'\) \?: 'arm64-v8a,x86_64'/, name)
+        assert.match(configured, /findProperty\('islemindEnableAbiSplits'\) \?: 'true'\)\.toBoolean\(\)/, name)
+        assert.match(configured, /findProperty\('islemindUniversalApk'\) \?: 'true'\)\.toBoolean\(\)/, name)
+        assert.match(configured, /splits\s*\{\s*abi\s*\{\s*reset\(\)\s*enable islemindEnableAbiSplits\s*universalApk islemindUniversalApk\s*include\(\*islemindAbiFilters\)/, name)
+        assert.equal(configured.match(/abiFilters\(\*islemindAbiFilters\)/g)?.length, 1, name)
+        assert.match(configured, /ndk\s*\{\s*if \(!islemindEnableAbiSplits\) abiFilters\(\*islemindAbiFilters\)/, name)
+        assert.equal(configured.match(/\bndk\s*\{/g)?.length, 1, `${name}: at most one NDK block`)
+        assert.equal(configured.includes(ndkSetting), hasNdk, `${name}: unrelated NDK setting is preserved`)
+
+        state.evaluate('configure-android-release')
+        assert.equal(fs.readFileSync(appGradle, 'utf8'), configured, `${name}: repeated configuration is stable`)
+      },
+    }, result => assert.ifError(result.error))
+  }
+  console.log('Android ABI configuration: fresh and legacy Gradle fixture cases passed')
 }
 
 function assertLocalBuildSourceCapture() {
@@ -657,10 +718,14 @@ V2 Signer: certificate SHA-256 digest: ${releaseDigest}
   assert.ok(fs.existsSync(path.join(root, sqlitePatch)), 'the registered SQLite WAL-reset backport exists')
   assert.ok(packageJson.expo?.autolinking?.android?.buildFromSource?.includes('expo-sqlite'),
     'SQLite must build the patched source rather than use an unpatched prebuilt AAR')
+  const releaseInputs = new Set(freshnessContract.collectReleaseInputFiles(root))
   for (const releaseInput of [
     ...Object.values(packageJson.patchedDependencies),
+    'index.ts',
+    'index.web.ts',
     'react-native.config.js',
     'scripts/patch-onnxruntime-16kb.js',
+    'scripts/patch-reanimated-mounting-guard.js',
     'scripts/android-release-build-contract.js',
     'scripts/android-build-toolchain.js',
     'mise.toml',
@@ -670,13 +735,15 @@ V2 Signer: certificate SHA-256 digest: ${releaseDigest}
     'scripts/validate-android-release-signing.js',
     'scripts/write-release-source-snapshots.js',
   ]) {
-    assert.ok(freshnessContract.releaseBuildInputPaths.includes(releaseInput), `release freshness tracks ${releaseInput}`)
+    assert.ok(releaseInputs.has(path.join(root, releaseInput)), `release freshness tracks ${releaseInput}`)
   }
 
+  assertAbiConfiguration()
   assertLocalBuildSourceCapture()
 
   console.log('Android release hardening tests passed')
 }
 
 if (process.argv.includes('--focus=build-source')) assertLocalBuildSourceCapture()
+else if (process.argv.includes('--focus=abi-config')) assertAbiConfiguration()
 else run()

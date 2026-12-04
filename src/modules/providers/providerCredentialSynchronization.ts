@@ -1,9 +1,10 @@
 import type { AIModel, AIProvider, ProviderCredentialGroup, ProviderCredentialSource } from '@/types/providerContracts'
-import { failure, success, type ProviderOperationResult } from './providerOperationResult'
+import { failure, ProviderOperationFailure, success, type ProviderOperationResult } from './providerOperationResult'
 
 export interface ProviderCredentialSynchronizationOptions {
   timeoutMs?: number
   signal?: AbortSignal
+  assertCurrentConfiguration?(): void
   credentialSource?: ProviderCredentialSource
   forceRefresh?: boolean
 }
@@ -22,6 +23,7 @@ export interface ProviderCredentialSynchronizationDependencies {
     dependencies: {
       fetchModels(provider: AIProvider, group: ProviderCredentialGroup): Promise<AIModel[]>
       signal?: AbortSignal
+      assertCurrentConfiguration?(): void
     },
   ): Promise<AIProvider>
   fetchModels(
@@ -53,6 +55,11 @@ export function createProviderCredentialSynchronization(
         return failure('missing_key', dependencies.messages.saveTokenGroupFirst)
       }
 
+      const savedTimeoutMs = provider.syncPolicy?.timeoutMs
+      const timeoutMs = options.timeoutMs ?? (
+        typeof savedTimeoutMs === 'number' && savedTimeoutMs > 0 && savedTimeoutMs <= 2_147_483_647
+          ? savedTimeoutMs : undefined
+      )
       const sourceGroups = groups.length
         ? provider.credentialGroups
         : [{
@@ -73,12 +80,13 @@ export function createProviderCredentialSynchronization(
             const result = await dependencies.fetchModels(
               source,
               group.apiKey ?? '',
-              { ...options, forceRefresh: true, credentialSource: group.source ?? { kind: 'group', groupId: group.id } },
+              { ...options, timeoutMs, forceRefresh: true, credentialSource: group.source ?? { kind: 'group', groupId: group.id } },
             )
-            if (!result.ok && result.code !== 'empty_models') throw new Error(result.message)
+            if (!result.ok && result.code !== 'empty_models') throw new ProviderOperationFailure(result.code, result.message)
             return result.data ?? []
           },
           signal: options.signal,
+          assertCurrentConfiguration: options.assertCurrentConfiguration,
         },
       )
       return success(dependencies.messages.credentialGroupsSynced, synchronized)

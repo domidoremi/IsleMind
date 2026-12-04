@@ -1,5 +1,5 @@
 import { createAssistantConversationReplyStartRuntime } from '@/modules/assistant-runtime'
-import { filterSendableAttachments, resolveConversationContextSettings, resolveConversationSceneSettings } from '@/modules/conversations'
+import { filterSendableAttachments, resolveConversationContextSettings, resolveConversationSceneSettings, selectConversationRequestMessages } from '@/modules/conversations'
 import { conversationAssistantContextAcquisitionRuntime } from '@/bootstrap/conversationAssistantContextAcquisitionRuntime'
 import { projectConversationAssistantFailure } from '@/bootstrap/conversationAssistantMessageProjection'
 import { conversationAssistantPlainChatHandoffRuntime } from '@/bootstrap/conversationAssistantPlainChatHandoffRuntime'
@@ -49,7 +49,7 @@ export const conversationAssistantReplyStartRuntime =
     },
     replySessionRuntime: conversationAssistantReplySessionRuntime,
     providerAdmissionRuntime: conversationAssistantProviderAdmissionRuntime,
-    persistAdmissionConversation({ conversation }: { conversation: Conversation }) {
+    async persistAdmissionConversation({ conversation, assistantMessageId }): Promise<void | false> {
       // Admission normalizes provider-owned conversation fields, while a
       // concurrent stop/recovery command may have already terminalized the
       // placeholder in the live store. Persist the admitted identity with
@@ -59,15 +59,13 @@ export const conversationAssistantReplyStartRuntime =
         .getState()
         .conversations
         .find((item) => item.id === conversation.id)
-      const snapshot = latestConversation
-        ? {
-            ...conversation,
-            title: latestConversation.title,
-            messages: latestConversation.messages,
-            updatedAt: latestConversation.updatedAt,
-          }
-        : conversation
-      return saveConversationRecord(snapshot)
+      if (!latestConversation?.messages.some(message => message.id === assistantMessageId && message.role === 'assistant')) return false
+      return saveConversationRecord({
+        ...conversation,
+        title: latestConversation.title,
+        messages: latestConversation.messages,
+        updatedAt: latestConversation.updatedAt,
+      })
     },
     projectAdmissionPersistenceFailure({
       conversationId,
@@ -118,9 +116,10 @@ export const conversationAssistantReplyStartRuntime =
       }
     },
     getLatestConversation(conversationId) {
-      return useChatStore
+      const conversation = useChatStore
         .getState()
         .conversations.find((conversation) => conversation.id === conversationId)
+      return conversation ? { ...conversation, messages: selectConversationRequestMessages(conversation) } : undefined
     },
     getSettings() {
       return useSettingsStore.getState().settings
@@ -139,8 +138,10 @@ export const conversationAssistantReplyStartRuntime =
 
 export async function startConversationAssistantReplyAfterHistoryProjection(
   conversationId: string,
+  answerVersionOf?: string,
 ): Promise<void> {
   await conversationAssistantReplyStartRuntime.start({
     conversationId,
+    ...(answerVersionOf ? { answerVersionOf } : {}),
   })
 }

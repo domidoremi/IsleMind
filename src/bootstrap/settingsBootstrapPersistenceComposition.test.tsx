@@ -119,14 +119,14 @@ afterEach(async () => {
   useSettingsStore.setState(initial, true)
 })
 
-it('validates a supported preference without replacing the original record or taking ownership of normalization', async () => {
+it('validates a supported preference without mutating or normalizing its stored identity', async () => {
   const saved = persistedSettings({
     ...preference, providerId: ` ${provider.id} `, model: ' reviewed-alias ',
   })
   const read = jest.fn().mockResolvedValue(saved)
   const write = jest.fn().mockResolvedValue(undefined)
   const persistence = createSettingsPersistence({ read, write })
-  await expect(persistence.load()).resolves.toBe(saved)
+  await expect(persistence.load()).resolves.toStrictEqual(saved)
   expect(saved.lastPreferredModel).toEqual({
     ...preference, providerId: ` ${provider.id} `, model: ' reviewed-alias ',
   })
@@ -248,19 +248,42 @@ it.each([
   await hook.unmount()
 })
 
-it('retains the existing nonblocking generic optional-settings policy through actual secure hydration without reclassifying it as saved-preference validation', async () => {
+it('loads saved settings and connections after an optional secure read fails, without replacing them on the next edit', async () => {
+  records.set(APPLICATION_DATA_STORAGE_KEYS.SETTINGS, JSON.stringify({
+    ...persistedSettings(), observabilitySinkApiKeyConfigured: true,
+  }))
   const before = new Map(records)
   jest.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(
     new Error('isolated optional secure hydration unavailable'),
   )
   const hook = await renderHook(() => useBootstrap())
-  await waitFor(() => expect(hook.result.current.ready).toBe(true))
-  expect(hook.result.current.errorCount).toBe(1)
-  expect(mockRunRecovery).toHaveBeenCalledTimes(1)
-  expect(mockTaskRecovery).toHaveBeenCalledTimes(1)
-  expect(records).toEqual(before)
-  expect(jest.mocked(AsyncStorage.setItem)).not.toHaveBeenCalled()
-  await hook.unmount()
+  try {
+    await waitFor(() => expect(hook.result.current.ready).toBe(true))
+    expect(hook.result.current.errorCount).toBe(1)
+    expect(mockRunRecovery).toHaveBeenCalledTimes(1)
+    expect(mockTaskRecovery).toHaveBeenCalledTimes(1)
+    await flushPersistedSettings()
+    await useSettingsStore.getState().flushProviderPersistence()
+    expect(records).toEqual(before)
+    expect(jest.mocked(AsyncStorage.setItem)).not.toHaveBeenCalled()
+
+    const keptSettings = {
+      defaultProvider: provider.id, lastPreferredModel: preference,
+      providerAllowlist: ['kept-provider-policy'], webSearchEnabled: false,
+      observabilitySinkApiKeyConfigured: true,
+    }
+    const { settings, providers } = useSettingsStore.getState()
+    expect(settings).toMatchObject(keptSettings)
+    expect(providers).toMatchObject([{ id: provider.id, models: provider.models, modelAliases: provider.modelAliases }])
+
+    await act(async () => {
+      await useSettingsStore.getState().updateSettings({ assistantDisplayName: 'Name changed after startup' })
+    })
+    expect(readSettingsRecord()).toMatchObject({ ...keptSettings, assistantDisplayName: 'Name changed after startup' })
+    expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).toBe(before.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS))
+  } finally {
+    await hook.unmount()
+  }
 })
 
 it.each([undefined, null])('preserves the existing absent preference behavior for actual saved value %s without inventing a preference', async value => {
@@ -360,9 +383,44 @@ it('keeps actual admission closed while required settings are pending even when 
     expect(hook.result.current.errorCount).toBe(1)
     expect(mockRunRecovery).toHaveBeenCalledTimes(1)
     expect(mockTaskRecovery).toHaveBeenCalledTimes(1)
-    expect(useSettingsStore.getState().settings).toBe(initial.settings)
+    expect(useSettingsStore.getState().settings).toMatchObject({
+      defaultProvider: provider.id, lastPreferredModel: preference,
+    })
   } finally {
     read.resolve(raw)
+    await hook.unmount()
+  }
+})
+
+it('starts with read-only provider storage when only saved model observations need repair', async () => {
+  const model = provider.models[0]
+  const observation = { observedAt: 21, contextWindow: 8192 }
+  const damagedId = 'second-provider'
+  const raw = JSON.stringify([
+    { ...provider, modelDeploymentObservations: { schema: 'islemind.provider-model-observations.v1', models: { [model]: observation } } },
+    { ...provider, id: damagedId, modelDeploymentObservations: { schema: 'islemind.provider-model-observations.v2', models: { [model]: [{ observedAt: 21 }] } } },
+  ])
+  records.set(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS, raw)
+  jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+    if (key === APPLICATION_DATA_STORAGE_KEYS.PROVIDERS) throw new Error('Provider storage is read-only')
+    records.set(key, value)
+  })
+  const hook = await renderHook(() => useBootstrap())
+  try {
+    await waitFor(() => expect(hook.result.current.status).not.toBe('loading'))
+    expect(hook.result.current.status).toBe('ready')
+    expect(mockRunRecovery).toHaveBeenCalledTimes(1)
+    const store = useSettingsStore.getState()
+    expect(store.settings).toMatchObject({ defaultProvider: provider.id, lastPreferredModel: preference })
+    expect(store.providers.map(item => item.id)).toEqual([provider.id, damagedId])
+    expect(store.providers[0].modelDeploymentObservations).toEqual({
+      schema: 'islemind.provider-model-observations.v2', models: { [model]: [observation] },
+    })
+    expect(store.providers[1].modelDeploymentObservations).toBeUndefined()
+    await store.flushProviderPersistence()
+    expect(AsyncStorage.setItem).not.toHaveBeenCalledWith(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS, expect.any(String))
+    expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).toBe(raw)
+  } finally {
     await hook.unmount()
   }
 })

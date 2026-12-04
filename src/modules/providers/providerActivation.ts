@@ -4,9 +4,11 @@ import { setExecutionTimeout, clearExecutionTimeout } from '@/core/executionTime
 import type { Settings } from '@/types/settingsContracts'
 import type { AIProvider, ProviderOperationCode } from '@/types/providerContracts'
 import type { ProviderModelTestEvidenceResult } from './providerModelTestEvidence'
+import type { ProviderModelTestOptions } from './providerModelTest'
 import { projectProviderModelTestHealth } from './providerModelTestHealthProjection'
 import type { ProviderOperationResult } from './providerOperationResult'
 import { bindProviderActivationConfiguration } from './providerActivationConfigurationBoundary'
+import type { ProviderCredentialSynchronizationOptions } from './providerCredentialSynchronization'
 import { credentialCanUseProviderModel, primaryCredentialModelCatalog, type CredentialModelCatalog } from './providerModelCatalog'
 
 const ACTIVATION_TEST_MODELS_PER_CREDENTIAL = 3
@@ -58,15 +60,16 @@ export interface ProviderActivationFailure {
 
 export interface ProviderActivationDependencies {
   translate(key: string, values?: ProviderActivationTranslationValues): string
+  captureCredentialConfiguration?(providerId: string): () => void
   synchronizeProviderCredentials(
     provider: AIProvider,
-    options?: { timeoutMs?: number; signal?: AbortSignal },
+    options?: ProviderCredentialSynchronizationOptions,
   ): Promise<ProviderOperationResult<AIProvider>>
   testProviderModel(
     provider: AIProvider,
     model: string,
     apiKey: string,
-    options?: { checkParameters?: boolean; timeoutMs?: number; signal?: AbortSignal },
+    options?: ProviderModelTestOptions,
   ): Promise<ProviderOperationResult<ProviderModelTestEvidenceResult>>
   getAvailableModels(provider: AIProvider): string[]
   getManualModels(provider: AIProvider): string[]
@@ -154,7 +157,8 @@ export function createProviderActivation(
     options: ProviderActivationOptions,
   ): Promise<ProviderActivationResult> {
     const operation = activationOperation(options.signal)
-    ports = bindProviderActivationConfiguration(provider.id, ports)
+    const boundPorts = bindProviderActivationConfiguration(provider.id, ports)
+    ports = boundPorts
     if (options.enable && !provider.enabled) {
       await updateProvider(ports, provider.id, { enabled: true }, operation)
       emitStage(ports, {
@@ -166,9 +170,19 @@ export function createProviderActivation(
       }, options.signal)
     }
 
+    // A key replacement can leave all saved provider metadata unchanged.
+    const captureCredentials = () => dependencies.captureCredentialConfiguration?.(provider.id)
+    let checkCredentials = captureCredentials()
+    const assertCurrentConfiguration = () => {
+      boundPorts.assertCurrentConfiguration?.()
+      checkCredentials?.()
+    }
+    const credentialOperation = checkCredentials ? { ...operation, checkCurrent: () => checkCredentials?.() } : operation
     throwIfProviderActivationAborted(options.signal)
+    assertCurrentConfiguration()
     const initial = await ports.hydrateProviderKey(provider.id, operation)
     throwIfProviderActivationAborted(options.signal)
+    assertCurrentConfiguration()
     const result: ProviderActivationResult = {
       providerId: provider.id,
       providerName: provider.name,
@@ -185,6 +199,11 @@ export function createProviderActivation(
       messages: [],
       failures: [],
     }
+    const finish = () => {
+      assertCurrentConfiguration()
+      if (isProviderActivationReady(result)) ports.onReadyConfiguration?.(assertCurrentConfiguration)
+      return result
+    }
 
     if (!initial) {
       pushFailure(result, translate('providerActivation.providerMissing'))
@@ -195,7 +214,7 @@ export function createProviderActivation(
         message: translate('providerActivation.stageProviderMissing', { name: provider.name }),
         tone: 'danger',
       }, options.signal)
-      return result
+      return finish()
     }
 
     let current = initial
@@ -211,7 +230,7 @@ export function createProviderActivation(
         lastTestMessage: undefined,
         lastTestCode: undefined,
         lastModelTestCapabilityChecks: undefined,
-      }, operation)
+      }, credentialOperation)
       emitStage(ports, {
         providerId: provider.id,
         providerName: provider.name,
@@ -219,7 +238,7 @@ export function createProviderActivation(
         message: translate('providerActivation.stageMissingToken', { name: provider.name }),
         tone: 'amber',
       }, options.signal)
-      return result
+      return finish()
     }
 
     result.syncAttempted = true
@@ -233,33 +252,46 @@ export function createProviderActivation(
     const sync = await dependencies.synchronizeProviderCredentials(current, {
       timeoutMs: options.modelSyncTimeoutMs,
       ...(options.signal ? { signal: options.signal } : {}),
+      assertCurrentConfiguration,
     })
     throwIfProviderActivationAborted(options.signal)
+    assertCurrentConfiguration()
     if (sync.data) {
-      await updateProvider(ports, provider.id, sync.data, operation)
+      // Hydration creates this group for execution only; its key still lives in the primary slot.
+      const [group, ...otherGroups] = sync.data.credentialGroups ?? []
+      const syntheticPrimary = !provider.credentialGroups?.length && !otherGroups.length
+        && group?.id === 'default' && group.source?.kind === 'primary'
+      await updateProvider(ports, provider.id, syntheticPrimary ? { ...sync.data, credentialGroups: [] } : sync.data, {
+        ...credentialOperation,
+        // Advance only for this write's own scope change while it still owns the queue.
+        ...(checkCredentials ? { onAvailabilityScopeChanged: () => { checkCredentials = captureCredentials() } } : {}),
+      })
       const hydrated = await ports.hydrateProviderKey(provider.id, operation)
       throwIfProviderActivationAborted(options.signal)
+      assertCurrentConfiguration()
       current = hydrated ?? sync.data
       result.modelCount = countPolicyAllowedAvailableModels(current, options.accessSettings)
       result.syncedGroups = countSyncedGroups(current)
     }
     result.synced = sync.ok && result.syncedGroups > 0
     if (!sync.ok || !result.synced) {
-      collectSyncFailures(result, current, sync.message)
+      collectSyncFailures(result, sync.data ?? current, sync.message)
     }
 
     if (options.testModels !== true) {
       const preferredModel = dependencies.getPreferredModel(current)
       if (result.synced && result.modelCount === 0) {
-        await clearLastModelTest(ports, provider.id, undefined, operation)
+        await clearLastModelTest(ports, provider.id, undefined, credentialOperation)
+        assertCurrentConfiguration()
         emitStage(ports, { providerId: provider.id, providerName: provider.name, stage: 'done',
           message: translate(countPolicyAllowedAvailableModels({ ...current, enabledModels: undefined }, options.accessSettings) > 0
             ? 'providerActivation.modelsAwaitSelection' : 'providerSettings.addModelHint'), tone: 'mint' }, options.signal)
-        return result
+        return finish()
       }
       if (!preferredModel) {
         pushFailure(result, translate('providerActivation.noModels'), { code: 'empty_models' })
-        await clearLastModelTest(ports, provider.id, undefined, operation)
+        await clearLastModelTest(ports, provider.id, undefined, credentialOperation)
+        assertCurrentConfiguration()
         emitStage(ports, {
           providerId: provider.id,
           providerName: provider.name,
@@ -267,11 +299,12 @@ export function createProviderActivation(
           message: translate('providerActivation.stageNoModels', { name: provider.name }),
           tone: 'amber',
         }, options.signal)
-        return result
+        return finish()
       }
       const skippedMessage = translate('providerActivation.modelTestSkipped', { model: preferredModel })
       result.ready = result.enabled && result.failures.length === 0
-      await clearLastModelTest(ports, provider.id, skippedMessage, operation)
+      await clearLastModelTest(ports, provider.id, skippedMessage, credentialOperation)
+      assertCurrentConfiguration()
       emitStage(ports, {
         providerId: provider.id,
         providerName: provider.name,
@@ -281,7 +314,7 @@ export function createProviderActivation(
           : translate('providerActivation.stageFailed', { name: provider.name }),
         tone: result.ready ? 'mint' : 'amber',
       }, options.signal)
-      return result
+      return finish()
     }
 
     const candidates = limitActivationCandidates(
@@ -290,7 +323,8 @@ export function createProviderActivation(
     )
     if (!candidates.length) {
       pushFailure(result, translate('providerActivation.noModels'), { code: 'empty_models' })
-      await clearLastModelTest(ports, provider.id, undefined, operation)
+      await clearLastModelTest(ports, provider.id, undefined, credentialOperation)
+      assertCurrentConfiguration()
       emitStage(ports, {
         providerId: provider.id,
         providerName: provider.name,
@@ -298,7 +332,7 @@ export function createProviderActivation(
         message: translate('providerActivation.stageNoModels', { name: provider.name }),
         tone: 'amber',
       }, options.signal)
-      return result
+      return finish()
     }
 
     emitStage(ports, {
@@ -311,6 +345,7 @@ export function createProviderActivation(
     let lastCapabilityChecks: AIProvider['lastModelTestCapabilityChecks'] | undefined
     for (const [index, candidate] of candidates.entries()) {
       throwIfProviderActivationAborted(options.signal)
+      assertCurrentConfiguration()
       const test = await dependencies.testProviderModel(
         current,
         candidate.model,
@@ -318,19 +353,22 @@ export function createProviderActivation(
         {
           checkParameters: options.checkParameters,
           timeoutMs: options.modelTestTimeoutMs,
+          assertCurrentConfiguration,
           ...(options.signal ? { signal: options.signal } : {}),
         },
       )
       throwIfProviderActivationAborted(options.signal)
+      assertCurrentConfiguration()
       const health = projectProviderModelTestHealth(test)
       if (health.credentialGroupHealth !== undefined) {
         await ports.updateProviderCredentialGroupHealth(
           provider.id,
           test.credentialGroupId ?? candidate.groupId,
           health.credentialGroupHealth,
-          operation,
+          credentialOperation,
         )
         throwIfProviderActivationAborted(options.signal)
+        assertCurrentConfiguration()
       }
       lastCapabilityChecks = test.data?.capabilityChecks ?? lastCapabilityChecks
       result.tested = true
@@ -346,7 +384,8 @@ export function createProviderActivation(
           lastTestMessage: test.message,
           lastTestCode: test.code,
           lastModelTestCapabilityChecks: test.data?.capabilityChecks,
-        }, operation)
+        }, credentialOperation)
+        assertCurrentConfiguration()
         emitStage(ports, {
           providerId: provider.id,
           providerName: provider.name,
@@ -354,7 +393,7 @@ export function createProviderActivation(
           message: translate('providerActivation.stageDone', { name: provider.name, model: candidate.model }),
           tone: 'mint',
         }, options.signal)
-        return result
+        return finish()
       }
 
       pushFailure(result, test.message, {
@@ -381,7 +420,8 @@ export function createProviderActivation(
       lastTestMessage: dedupeMessages(result.failures.map((item) => item.message)).slice(0, 3).join('\n') || translate('providerActivation.noModels'),
       lastTestCode: lastFailure?.code ?? 'unknown',
       lastModelTestCapabilityChecks: lastCapabilityChecks,
-    }, operation)
+    }, credentialOperation)
+    assertCurrentConfiguration()
     emitStage(ports, {
       providerId: provider.id,
       providerName: provider.name,
@@ -389,7 +429,7 @@ export function createProviderActivation(
       message: translate('providerActivation.stageFailed', { name: provider.name }),
       tone: 'danger',
     }, options.signal)
-    return result
+    return finish()
   }
 
   function buildTestCandidates(

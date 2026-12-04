@@ -1,10 +1,12 @@
 import type { Attachment } from '@/types/chatContracts'
 import type { AIModel, AIProvider, ProviderType, ProviderProtocolAdapterId } from '@/types/providerContracts'
+import { modelFieldIsDeploymentDeclared, modelReasoningIsExplicitlyDisabled } from '@/types/modelDeployment'
 import type { GenerationParameterKey, ReasoningEffort } from '@/core'
 import { isBedrockRuntimeProvider } from './providerAwsBedrockRouting'
-import { dashScopePreservesThinkingByDefault, dashScopeSupportsMaxCompletionTokens } from './providerDashScopePolicy'
+import { dashScopePreservesThinkingByDefault, dashScopeSupportsMaxCompletionTokens, isDashScopeEffortModel } from './providerDashScopePolicy'
 import { hasLocalAIChatReasoningReplay } from './providerLocalAIReasoningReplay'
-import { normalizeDeepSeekReasoningEffort } from './providerOpenAICompatibleThinking'
+import { isMiniMaxEffortModel, normalizeDeepSeekReasoningEffort } from './providerOpenAICompatibleThinking'
+import { normalizeAnthropicEffort, supportsAnthropicAdaptiveThinking, usesAnthropicOutputConfigOnlyThinking } from './providerAnthropicThinking'
 import {
   getProviderCompatibilityEvidenceForProvider,
   providerCompatibilityCapabilityCanBeSentForProvider,
@@ -38,7 +40,7 @@ export type {
 } from './providerStructuredOutput'
 
 export interface ProviderConformancePolicyDependencies {
-  getModelConfig(model: string, providerType?: ProviderType, modelConfigs?: AIModel[]): AIModel
+  getModelConfig(model: string, providerType?: ProviderType, modelConfigs?: AIModel[] | AIProvider): AIModel
   filterSendableAttachments(attachments: Attachment[] | undefined): Attachment[]
   hardenProviderRequestBody(input: ProviderRequestHardeningInput): ProviderRequestHardeningResult
   getReasoningEffortOptions(provider: AIProvider | undefined, model: string | undefined): ReasoningEffort[]
@@ -343,7 +345,7 @@ export function createProviderConformancePolicy(
 ): ProviderConformancePolicy {
   function resolveProviderCapabilityManifest(input: ProviderConformanceRequest): ProviderCapabilityManifest {
   const provider = input.provider
-  const modelConfig = dependencies.getModelConfig(input.model, provider.type, provider.modelConfigs)
+  const modelConfig = dependencies.getModelConfig(input.model, provider.type, provider)
   const family = inferProviderConformanceFamily(provider)
   const protocol = inferProtocol(input, family)
   const requestShape = inferReasoningRequestShape(input, family, protocol)
@@ -677,7 +679,7 @@ function inferProtocol(input: ProviderConformanceRequest, family: ProviderConfor
     case 'xiaomi-mimo-anthropic': return 'xiaomi-mimo-anthropic-compatible'
   }
   if (family === 'openai') {
-    const config = dependencies.getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+    const config = dependencies.getModelConfig(input.model, input.provider.type, input.provider)
     return config.preferredEndpoint === 'responses' || input.webSearchMode === 'native' ? 'openai-responses' : 'openai-chat-completions'
   }
   if (family === 'anthropic') return 'anthropic-messages'
@@ -685,12 +687,12 @@ function inferProtocol(input: ProviderConformanceRequest, family: ProviderConfor
   if (family === 'deepseek') return 'openai-compatible'
   if (family === 'minimax') return input.provider.wireProtocol === 'anthropic-compatible' ? 'anthropic-compatible' : 'openai-compatible'
   if (family === 'xai') {
-    const config = dependencies.getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+    const config = dependencies.getModelConfig(input.model, input.provider.type, input.provider)
     return config.preferredEndpoint === 'responses' && providerResponsesApiCanBeSent(input.provider) ? 'openai-responses' : 'openai-compatible'
   }
   if (family === 'aws-bedrock' && isBedrockRuntimeProvider(input.provider)) return 'anthropic-messages'
   if (usesOpenAIResponsesProtocol(input, family)) {
-    const config = dependencies.getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+    const config = dependencies.getModelConfig(input.model, input.provider.type, input.provider)
     return config.preferredEndpoint === 'responses' || input.webSearchMode === 'native' ? 'openai-responses' : 'openai-compatible'
   }
   if (['dashscope', 'moonshot', 'bigmodel', 'baidu-qianfan', 'baichuan', 'zero-one', 'stepfun', 'mistral', 'groq', 'together', 'fireworks', 'perplexity', 'cohere', 'cerebras', 'sambanova', 'nvidia-nim', 'huggingface', 'github-models', 'deepinfra', 'novita', 'siliconflow', 'modelscope', 'tencent-hunyuan', 'volcengine-ark', 'azure-openai', 'aws-bedrock', 'vertex-ai', 'ollama', 'lm-studio', 'vllm', 'sglang', 'openrouter', 'newapi', 'sub2api'].includes(family)) return 'openai-compatible'
@@ -729,29 +731,47 @@ function providerResponsesApiCanBeSent(provider: AIProvider): boolean {
 }
 
 function inferReasoningRequestShape(input: ProviderConformanceRequest, family: ProviderConformanceFamily, protocol: ProviderConformanceProtocol): ProviderReasoningRequestShape {
-  const config = dependencies.getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+  const config = dependencies.getModelConfig(input.model, input.provider.type, input.provider)
+  if (modelReasoningIsExplicitlyDisabled(config)) return 'none'
   if (!providerReasoningCanBeSent(input.provider, config)) return 'none'
   if (providerProtocolReferenceDisablesCapability(input.provider, config, 'reasoningEffort')) return 'none'
-  if (family === 'openai-compatible' && config.source === 'remote' && config.reasoningMode === 'openai-effort') {
-    if (protocol === 'openai-responses') return 'openai-responses-reasoning'
-    if (protocol === 'openai-compatible') return 'openai-reasoning-effort'
+  if (config.fieldEvidence?.reasoningMode?.source === 'manual'
+    || family === 'openai-compatible' && modelFieldIsDeploymentDeclared(config, 'reasoningMode')) {
+    if (config.reasoningMode === 'openai-effort') {
+      if (protocol === 'openai-responses') return 'openai-responses-reasoning'
+      if (protocol === 'openai-compatible' || protocol === 'openai-chat-completions') return 'openai-reasoning-effort'
+    }
+    if (protocol === 'openai-compatible' && config.reasoningMode && [
+      'deepseek-thinking', 'dashscope-thinking', 'kimi-thinking', 'minimax-thinking', 'siliconflow-thinking-budget',
+      'xai-reasoning-effort', 'groq-reasoning-effort', 'together-reasoning-effort', 'fireworks-reasoning-effort',
+      'perplexity-reasoning-effort', 'cohere-reasoning-effort', 'cerebras-reasoning-effort',
+      'sambanova-reasoning-effort', 'huggingface-reasoning-effort', 'deepinfra-reasoning-effort',
+    ].includes(config.reasoningMode)) return config.reasoningMode as ProviderReasoningRequestShape
   }
   if (family === 'openai' && dependencies.isOpenAIReasoningModel(input.provider, input.model)) {
     return protocol === 'openai-responses' ? 'openai-responses-reasoning' : 'openai-reasoning-effort'
   }
   if (family === 'anthropic' || family === 'anthropic-compatible') {
     if (config.reasoningMode === 'anthropic-thinking' || dependencies.isClaudeThinkingModel(input.provider, input.model)) {
-      if (usesAnthropicOutputConfigOnlyThinkingModel(input.model)) return 'anthropic-output-config-effort'
-      return supportsAnthropicAdaptiveThinkingModel(input.model) ? 'anthropic-adaptive' : 'anthropic-budget'
+      if (usesAnthropicOutputConfigOnlyThinking(input.model)) return 'anthropic-output-config-effort'
+      return supportsAnthropicAdaptiveThinking(input.model) ? 'anthropic-adaptive' : 'anthropic-budget'
     }
   }
-  if (family === 'google' && dependencies.isGeminiThinkingModel(input.provider, input.model)) {
-    return dependencies.isGeminiThinkingLevelModel(input.model) || config.reasoningMode === 'gemini-thinking-level' ? 'gemini-thinking-level' : 'gemini-thinking-budget'
+  if (family === 'google' && (dependencies.isGeminiThinkingModel(input.provider, input.model)
+    || config.reasoningMode === 'gemini-thinking-level' || config.reasoningMode === 'gemini-thinking-budget')) {
+    return config.reasoningMode === 'gemini-thinking-budget' ? 'gemini-thinking-budget'
+      : dependencies.isGeminiThinkingLevelModel(input.model) || config.reasoningMode === 'gemini-thinking-level' ? 'gemini-thinking-level' : 'gemini-thinking-budget'
   }
   if (family === 'deepseek' && (config.reasoningMode === 'deepseek-thinking' || dependencies.isDeepSeekThinkingModel(input.provider, input.model))) return 'deepseek-thinking'
+  if (family === 'dashscope' && config.reasoningMode === 'openai-effort' && isDashScopeEffortModel(input.model)) {
+    return protocol === 'openai-responses' ? 'openai-responses-reasoning' : 'openai-reasoning-effort'
+  }
   if (family === 'dashscope' && (config.reasoningMode === 'dashscope-thinking' || dependencies.isDashScopeThinkingModel(input.provider, input.model))) return 'dashscope-thinking'
   if (family === 'moonshot' && config.reasoningMode === 'openai-effort') return 'openai-reasoning-effort'
   if (family === 'moonshot' && (config.reasoningMode === 'kimi-thinking' || dependencies.isKimiThinkingModel(input.provider, input.model))) return 'kimi-thinking'
+  if (family === 'minimax' && config.reasoningMode === 'openai-effort' && isMiniMaxEffortModel(input.model)) {
+    return protocol === 'anthropic-compatible' ? 'anthropic-output-config-effort' : 'openai-reasoning-effort'
+  }
   if (family === 'minimax' && config.reasoningMode === 'minimax-thinking' && dependencies.isMiniMaxThinkingModel(input.provider, input.model)) return 'minimax-thinking'
   if (family === 'xai' && (config.reasoningMode === 'xai-reasoning-effort' || dependencies.isXAIReasoningModel(input.provider, input.model))) return 'xai-reasoning-effort'
   if (family === 'ollama' && config.reasoningMode === 'openai-effort') return 'openai-reasoning-effort'
@@ -842,7 +862,7 @@ function inferStructuredOutput(
   family: ProviderConformanceFamily,
   protocol: ProviderConformanceProtocol
 ): ProviderCapabilityManifest['structuredOutput'] {
-  const modelConfig = dependencies.getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+  const modelConfig = dependencies.getModelConfig(input.model, input.provider.type, input.provider)
   const contractClaimed = providerCompatibilityCapabilityCanBeSentForProvider(
     input.provider,
     'structuredOutput',
@@ -877,7 +897,7 @@ function structuredOutputAppRequestControl(
   family: ProviderConformanceFamily,
   protocol: ProviderConformanceProtocol
 ): boolean {
-  const modelConfig = dependencies.getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+  const modelConfig = dependencies.getModelConfig(input.model, input.provider.type, input.provider)
   const modelDeclaresOpenAIResponseFormat = modelSupportsOpenAIResponseFormat(modelConfig, protocol)
   if (family === 'openai' && (protocol === 'openai-responses' || protocol === 'openai-chat-completions')) return true
   if (family === 'anthropic' && protocol === 'anthropic-messages') return true
@@ -907,7 +927,7 @@ function modelSupportsOpenAIResponseFormat(modelConfig: AIModel, protocol: Provi
 }
 
 function openRouterModelSupportsStructuredOutput(input: ProviderConformanceRequest): boolean {
-  const modelConfig = dependencies.getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+  const modelConfig = dependencies.getModelConfig(input.model, input.provider.type, input.provider)
   const supportedParameters = modelConfig.supportedParameters?.map((item) => item.toLowerCase())
   if (!supportedParameters?.length) return true
   return supportedParameters.includes('response_format') || supportedParameters.includes('structured_outputs')
@@ -919,7 +939,7 @@ function nativeWebSearchToolType(
   protocol: ProviderConformanceProtocol
 ): ProviderCapabilityManifest['tools']['nativeWebSearchToolType'] {
   if (input.webSearchMode !== 'native') return undefined
-  const modelConfig = dependencies.getModelConfig(input.model, input.provider.type, input.provider.modelConfigs)
+  const modelConfig = dependencies.getModelConfig(input.model, input.provider.type, input.provider)
   if (providerProtocolReferenceDisablesCapability(input.provider, modelConfig, 'nativeSearch')) return undefined
   if (family === 'openai' && protocol === 'openai-responses') return 'web_search'
   if (family === 'xai' && protocol === 'openai-responses') return 'web_search'
@@ -996,6 +1016,7 @@ function providerReasoningValue(shape: ProviderReasoningRequestShape, effort: Re
   if (shape === 'kimi-thinking') return OFF_EFFORTS.has(effort) ? 'disabled' : 'enabled'
   if (shape === 'minimax-thinking') return OFF_EFFORTS.has(effort) ? 'disabled' : 'adaptive'
   if (shape === 'xai-reasoning-effort') {
+    if (dependencies.getModelConfig(model).reasoningEfforts?.includes(effort)) return effort
     if (dependencies.isXAIMultiAgentReasoningModel(model)) {
       if (effort === 'xhigh' || effort === 'max') return 'xhigh'
       if (effort === 'high') return 'high'
@@ -1053,9 +1074,8 @@ function providerReasoningValue(shape: ProviderReasoningRequestShape, effort: Re
   if (shape === 'siliconflow-thinking-budget') return OFF_EFFORTS.has(effort) ? undefined : siliconFlowThinkingBudgetValue(effort)
   if (shape === 'xiaomi-mimo-thinking') return OFF_EFFORTS.has(effort) ? 'disabled' : 'enabled'
   if (shape === 'anthropic-output-config-effort' || shape === 'anthropic-adaptive') {
-    if (effort === 'max') return 'max'
-    if (effort === 'xhigh') return /claude-(fable-5|mythos-5|opus-4-[78])/i.test(model) ? 'xhigh' : 'max'
-    return effort
+    if (isMiniMaxEffortModel(model)) return effort
+    return normalizeAnthropicEffort(model, effort)
   }
   if (shape === 'anthropic-budget') {
     if (effort === 'low') return 1024
@@ -1119,6 +1139,7 @@ function downgradeReasoningEffort(requested: ReasoningEffort, supported: Reasoni
   if (requested === 'max' && supported.includes('high')) return 'high'
   if (requested === 'minimal' && supported.includes('low')) return 'low'
   if (requested === 'none' && supported.includes('minimal')) return 'minimal'
+  if (requested === 'none' && supported.includes('low')) return 'low'
   if (supported.includes('medium')) return 'medium'
   if (supported.includes('high')) return 'high'
   return supported[0]
@@ -1211,14 +1232,6 @@ function requestedModalities(attachments: Attachment[] | undefined): string[] {
     else modalities.add('file')
   }
   return Array.from(modalities)
-}
-
-function supportsAnthropicAdaptiveThinkingModel(modelId: string): boolean {
-  return /claude-(mythos-preview|opus-4-8|opus-4-7|opus-4-6|sonnet-4-6)/i.test(modelId)
-}
-
-function usesAnthropicOutputConfigOnlyThinkingModel(modelId: string): boolean {
-  return /claude-(fable-5|mythos-5)/i.test(modelId)
 }
 
 function providerSourceUrl(family: ProviderConformanceFamily): string | undefined {

@@ -1,5 +1,6 @@
 import {
   DEFAULT_USAGE_PRICING_ENTRIES,
+  LEGACY_CONVERSATION_USAGE_IMPORT,
   USAGE_RECORD_SCHEMA,
   createSqliteUsagePortableSnapshotRepository,
   createSqliteUsageRecordRepository,
@@ -9,6 +10,7 @@ import {
   type UsageAttemptReason,
   type UsageOperationSource,
   type UsagePricingEntry,
+  type UsagePortableSnapshotRepository,
   type UsageRecordFilter,
   type UsageRecordPageRequest,
   type UsageRecord,
@@ -16,7 +18,7 @@ import {
   type UsageStatisticsSnapshot,
   type UsageDetailReference,
 } from '@/modules/diagnostics'
-import type { ReportedProviderExecution, UsageExecutionReference } from '@/core'
+import { isUsageLinkIdentity, sha256Hex, throwIfAborted, type ReportedProviderExecution, type UsageExecutionReference } from '@/core'
 import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 import type { MessageUsage } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -25,7 +27,7 @@ import { conversationPersistence } from '@/bootstrap/conversationPersistence'
 import { responseUsageReceipts } from './responseUsageReceipts'
 
 const usageRecordRepository = createSqliteUsageRecordRepository(createExpoSqliteDatabaseProvider())
-export const usagePortableSnapshotRepository = createSqliteUsagePortableSnapshotRepository(
+const durableUsageSnapshots = createSqliteUsagePortableSnapshotRepository(
   createExpoSqliteDatabaseProvider(),
 )
 export const usageStatisticsService = createUsageStatisticsService(usageRecordRepository, {
@@ -35,8 +37,33 @@ export const usageStatisticsService = createUsageStatisticsService(usageRecordRe
 
 let recordSequence = 0
 let legacyImportPromise: Promise<void> | undefined
+let legacyImportGeneration = 0
+let legacyImportWrite: Promise<boolean> | undefined
+let usageReplacement: Promise<void> | undefined
 let lastRetentionAt = 0
 const pendingUsageWrites = new Set<Promise<boolean>>()
+
+export const usagePortableSnapshotRepository: UsagePortableSnapshotRepository = {
+  load: durableUsageSnapshots.load,
+  async replace(snapshot, options) {
+    const previous = usageReplacement
+    let release!: () => void
+    const latest = new Promise<void>(resolve => { release = resolve })
+    usageReplacement = latest
+    try {
+      // Drain only an admitted write. A scan must not hold up a restore, and
+      // its result is stale once replacement commits.
+      await previous
+      await legacyImportWrite?.catch(() => undefined)
+      await durableUsageSnapshots.replace(snapshot, options)
+      legacyImportGeneration += 1
+      legacyImportPromise = undefined
+    } finally {
+      if (usageReplacement === latest) usageReplacement = undefined
+      release()
+    }
+  },
+}
 
 export interface ProviderUsageAttemptInput {
   provider: Pick<AIProvider, 'id' | 'name' | 'type' | 'baseUrl' | 'credentialMode' | 'tokenPlanRegion' | 'wireProtocol'>
@@ -83,18 +110,21 @@ async function persistProviderUsageAttempt(input: ProviderUsageAttemptInput): Pr
     const providerId = bounded(input.provider.id, 120) || 'unknown-provider'
     const upstreamModel = bounded(input.upstreamModel, 240) || 'unknown-model'
     const plan = input.execution?.routingPlan
-    const originalProviderId = plan?.mode === 'group' ? plan.selectedProviderId : plan?.primaryProviderId
-    const originalModel = plan?.mode === 'group' ? plan.selectedModel : plan?.primaryModel
-    const usedBackup = plan && (originalProviderId !== providerId || originalModel !== (plan.mode === 'group' ? upstreamModel : input.requestedModel ?? upstreamModel))
+    const originalProviderId = (plan?.mode === 'group' ? plan.selectedProviderId : plan?.primaryProviderId) ?? input.originalProviderId
+    const originalModel = (plan?.mode === 'group' ? plan.selectedModel : plan?.primaryModel) ?? input.originalModel
+    const comparableModel = plan?.mode === 'group' ? upstreamModel : input.requestedModel ?? upstreamModel
+    const routeChanged = (originalProviderId !== undefined && originalProviderId !== providerId)
+      || (originalModel !== undefined && originalModel !== comparableModel)
     const attribution = resolveUsageRouteAttribution({
       actualProviderId: providerId,
       actualModel: upstreamModel,
-      originalProviderId: originalProviderId ?? input.originalProviderId,
-      originalModel: originalModel ?? input.originalModel,
+      originalProviderId,
+      originalModel,
       attempt: input.attempt,
       attemptReason: input.attemptReason,
       retryCount: input.retryCount,
-      failoverCount: input.failoverCount ?? (usedBackup ? 1 : plan?.mode === 'group' ? 0 : undefined),
+      // A fallback attempt can recover on the same provider, model, and key.
+      failoverCount: input.failoverCount ?? Number(routeChanged),
       attemptIdentity: input.attemptIdentity ?? recordId,
     })
     return await usageStatisticsService.record({
@@ -105,7 +135,7 @@ async function persistProviderUsageAttempt(input: ProviderUsageAttemptInput): Pr
       providerId,
       providerType: bounded(input.provider.type, 64),
       providerName: bounded(input.provider.name, 120),
-      ...(input.credentialGroupId ? { credentialGroupId: bounded(input.credentialGroupId, 120) } : {}),
+      ...(isUsageLinkIdentity(input.credentialGroupId) ? { credentialGroupId: input.credentialGroupId } : {}),
       requestedModel: bounded(input.requestedModel ?? upstreamModel, 240) || upstreamModel,
       upstreamModel,
       originalProviderId: attribution.originalProviderId,
@@ -130,7 +160,7 @@ async function persistProviderUsageAttempt(input: ProviderUsageAttemptInput): Pr
       attempt: Math.max(0, Math.floor(input.attempt)),
       attemptReason: input.attemptReason,
       ...(input.correlationId ? { correlationId: bounded(input.correlationId, 160) } : {}),
-      ...(input.conversationId ? { conversationId: bounded(input.conversationId, 160) } : {}),
+      ...(isUsageLinkIdentity(input.conversationId) ? { conversationId: input.conversationId } : {}),
       ...(input.runId ? { runId: bounded(input.runId, 160) } : {}),
       tokens: usage ? {
         ...(finiteCount(usage.inputTokens) === undefined ? {} : { inputTokens: finiteCount(usage.inputTokens) }),
@@ -153,15 +183,17 @@ async function persistProviderUsageAttempt(input: ProviderUsageAttemptInput): Pr
 export async function loadUsageStatistics(
   request: UsageRecordPageRequest = {},
 ): Promise<UsageStatisticsSnapshot> {
-  await ensureLegacyUsageImported()
-  await Promise.allSettled([...pendingUsageWrites])
+  await waitForUsageRecords()
   await runUsageRetentionIfDue()
   return usageStatisticsService.snapshot(request)
 }
 
+export function loadUsageConversationTitles(conversationIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+  return conversationPersistence.loadConversationTitles(conversationIds)
+}
+
 export async function loadUsageExecutionDetail(reference: UsageDetailReference) {
-  await ensureLegacyUsageImported()
-  await Promise.allSettled([...pendingUsageWrites])
+  await waitForUsageRecords()
   return usageStatisticsService.detail(reference)
 }
 
@@ -179,8 +211,28 @@ export async function loadRecentProviderUsage(providerIds: readonly string[]): P
   return records
 }
 
-export function exportUsageStatistics(filter: UsageRecordFilter | undefined, format: 'csv' | 'json'): Promise<string> {
+export async function exportUsageStatistics(filter: UsageRecordFilter | undefined, format: 'csv' | 'json'): Promise<string> {
+  await waitForUsageRecords()
   return usageStatisticsService.export(filter, format)
+}
+
+export const loadUsagePortableSnapshotForExport: UsagePortableSnapshotRepository['load'] = async ({ signal } = {}) => {
+  throwIfAborted(signal)
+  const ready = waitForUsageRecords({ requireLegacyImport: true })
+  if (signal) {
+    let abort!: () => void
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => {
+        try { throwIfAborted(signal) } catch (error) { reject(error) }
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      abort()
+    })
+    try { await Promise.race([ready, cancelled]) }
+    finally { signal.removeEventListener('abort', abort) }
+  } else await ready
+  throwIfAborted(signal)
+  return durableUsageSnapshots.load({ signal })
 }
 
 export function listUsagePricingEntries() {
@@ -196,23 +248,42 @@ export function deleteUsagePricingEntry(id: string): Promise<void> {
 }
 
 export async function clearUsageStatistics(): Promise<void> {
-  legacyImportPromise = Promise.resolve()
   await Promise.allSettled([...pendingUsageWrites])
-  await usageStatisticsService.clear()
+  await usageStatisticsService.clear(LEGACY_CONVERSATION_USAGE_IMPORT)
+  legacyImportGeneration += 1
+  legacyImportPromise = Promise.resolve()
   responseUsageReceipts.clear()
 }
 
-async function ensureLegacyUsageImported(): Promise<void> {
-  legacyImportPromise ??= importLegacyUsage().catch(() => undefined)
+async function waitForUsageRecords({ requireLegacyImport = false } = {}): Promise<void> {
+  const legacyImport = ensureLegacyUsageImported()
+  // A selective backup may be the only copy of usage from legacy conversations.
+  await (requireLegacyImport ? legacyImport : legacyImport.catch(() => undefined))
+  await Promise.allSettled([...pendingUsageWrites])
+}
+
+function ensureLegacyUsageImported(): Promise<void> {
+  if (usageReplacement) return usageReplacement.then(ensureLegacyUsageImported)
+  if (!legacyImportPromise) {
+    const attempt = importLegacyUsage(legacyImportGeneration)
+    legacyImportPromise = attempt
+    void attempt.catch(() => {
+      // A successful clear may already have sealed the import in this process.
+      if (legacyImportPromise === attempt) legacyImportPromise = undefined
+    })
+  }
   return legacyImportPromise
 }
 
-async function importLegacyUsage(): Promise<void> {
+async function importLegacyUsage(generation: number): Promise<void> {
   const conversations = await conversationPersistence.loadAll()
+  while (usageReplacement) await usageReplacement
+  if (generation !== legacyImportGeneration) return
   const records: UsageRecord[] = []
   for (const conversation of conversations) {
     for (const message of conversation.messages ?? []) {
-      if (message.role !== 'assistant' || message.usageExecution || (!message.usage && message.durationMs === undefined)) continue
+      if (message.role !== 'assistant' || message.usageAccounting === 'provider-attempts'
+        || message.usageExecution || (!message.usage && message.durationMs === undefined)) continue
       const completedAt = message.completedAt ?? message.timestamp
       const startedAt = message.startedAt ?? Math.max(message.timestamp, completedAt - (message.durationMs ?? 0))
       const status: UsageRecordStatus = message.status === 'done'
@@ -233,7 +304,7 @@ async function importLegacyUsage(): Promise<void> {
       } : {}
       records.push({
         schema: USAGE_RECORD_SCHEMA,
-        id: `legacy-message:${bounded(conversation.id, 160)}:${bounded(message.id, 160)}`,
+        id: legacyUsageRecordId(conversation.id, message.id),
         occurredAt: startedAt,
         completedAt,
         providerId: bounded(message.providerId ?? 'unknown', 120),
@@ -248,13 +319,27 @@ async function importLegacyUsage(): Promise<void> {
         durationMs: Math.max(0, completedAt - startedAt),
         attempt: 0,
         attemptReason: 'initial',
-        conversationId: bounded(conversation.id, 160),
+        ...(isUsageLinkIdentity(conversation.id) ? { conversationId: conversation.id } : {}),
         tokens: legacyTokens,
         costProvenance: 'unavailable',
       })
     }
   }
-  await usageRecordRepository.importOnce('legacy-conversation-messages:v1', records)
+  const write = usageRecordRepository.importOnce(LEGACY_CONVERSATION_USAGE_IMPORT, records)
+  legacyImportWrite = write
+  try {
+    await write
+  } finally {
+    if (legacyImportWrite === write) legacyImportWrite = undefined
+  }
+}
+
+function legacyUsageRecordId(conversationId: string, messageId: string): string {
+  const original = `legacy-message:${conversationId}:${messageId}`
+  if (isUsageLinkIdentity(conversationId) && isUsageLinkIdentity(messageId)
+    && !conversationId.includes(':') && !messageId.includes(':') && isUsageLinkIdentity(original)) return original
+  // Encode the full pair without separator ambiguity or identifier truncation.
+  return `legacy-message-v2:${sha256Hex(JSON.stringify([conversationId, messageId]))}`
 }
 
 async function runUsageRetentionIfDue(now = Date.now()): Promise<void> {
@@ -265,7 +350,10 @@ async function runUsageRetentionIfDue(now = Date.now()): Promise<void> {
 
 function nextUsageRecordId(providerId: string, startedAt: number): string {
   recordSequence = (recordSequence + 1) % Number.MAX_SAFE_INTEGER
-  return `provider-call:${bounded(providerId, 80)}:${startedAt}:${recordSequence}`
+  const nonce = globalThis.crypto?.randomUUID?.()
+    ?? `${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
+  // Keep the sequence ahead of the nonce so timestamp ties retain local attempt order.
+  return `provider-call-v2:${startedAt}:${String(recordSequence).padStart(16, '0')}:${nonce}:${bounded(providerId, 80)}`
 }
 
 function finiteCount(value: number | undefined): number | undefined {

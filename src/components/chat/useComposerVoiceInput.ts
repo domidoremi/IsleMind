@@ -35,6 +35,8 @@ export function useComposerVoiceInput({
   const appendedOperationRef = useRef<number | null>(null)
   const activeUriRef = useRef<string | null>(null)
   const transcriptionAbortRef = useRef<AbortController | null>(null)
+  const preparationRef = useRef<{ controller: AbortController; settled: Promise<void> } | null>(null)
+  const stopCompletionRef = useRef<Promise<void> | null>(null)
 
   useEffect(() => {
     stateRef.current = state
@@ -83,25 +85,26 @@ export function useComposerVoiceInput({
         return
       }
 
-      await startLocalAudioRecording(recorder)
-      if (!isCurrentOperation(operation)) {
-        await cancelLocalAudioRecording(recorder, true)
-        return
-      }
-      transition({ type: 'recording-started' })
+      const controller = new AbortController()
+      const settled = (async () => {
+        await startLocalAudioRecording(recorder, controller.signal)
+        if (!isCurrentOperation(operation)) {
+          await cancelLocalAudioRecording(recorder, true)
+          return
+        }
+        transition({ type: 'recording-started' })
+      })()
+      preparationRef.current = { controller, settled }
+      try { await settled }
+      finally { if (preparationRef.current?.controller === controller) preparationRef.current = null }
     } catch {
       if (isCurrentOperation(operation)) {
         transition({ type: 'fail', kind: 'recording' })
       }
-      await cancelLocalAudioRecording(recorder, false)
     }
   }, [enabled, isCurrentOperation, recorder, transition])
 
-  const stop = useCallback(async () => {
-    if (stateRef.current.phase !== 'recording') return
-    const operation = operationRef.current
-    transition({ type: 'stop' })
-
+  const stopAndTranscribe = useCallback(async (operation: number) => {
     let uri: string | null = null
     try {
       uri = await stopLocalAudioRecording(recorder)
@@ -115,7 +118,11 @@ export function useComposerVoiceInput({
       const transcript = await transcribeLocalAudio(uri, undefined, abortController.signal)
       if (!isCurrentOperation(operation) || abortController.signal.aborted) return
 
-      if (appendedOperationRef.current !== operation && transcript.trim()) {
+      if (!transcript.trim()) {
+        transition({ type: 'fail', kind: 'transcription' })
+        return
+      }
+      if (appendedOperationRef.current !== operation) {
         appendedOperationRef.current = operation
         onTranscript(transcript)
       }
@@ -125,18 +132,26 @@ export function useComposerVoiceInput({
         transition({ type: 'fail', kind: 'transcription' })
       }
     } finally {
-      if (transcriptionAbortRef.current && operationRef.current === operation) {
+      if (operationRef.current === operation) {
         transcriptionAbortRef.current = null
+        activeUriRef.current = null
       }
-      const cleanupUri = uri ?? activeUriRef.current
-      activeUriRef.current = null
-      await deleteLocalAudioRecording(cleanupUri)
+      await deleteLocalAudioRecording(uri)
     }
   }, [isCurrentOperation, onTranscript, recorder, transition])
 
+  const stop = useCallback(async () => {
+    if (stateRef.current.phase !== 'recording') return
+    transition({ type: 'stop' })
+    const completion = stopAndTranscribe(operationRef.current)
+    stopCompletionRef.current = completion
+    try { await completion }
+    finally { if (stopCompletionRef.current === completion) stopCompletionRef.current = null }
+  }, [stopAndTranscribe, transition])
+
   const cancel = useCallback(async () => {
     const previousState = stateRef.current
-    if (previousState.phase === 'idle') return
+    if (previousState.phase === 'idle' || previousState.phase === 'cancelling') return
 
     const operation = operationRef.current + 1
     operationRef.current = operation
@@ -147,15 +162,34 @@ export function useComposerVoiceInput({
     const shouldStopRecorder = previousState.phase === 'recording'
     const cleanupUri = activeUriRef.current
     activeUriRef.current = null
-    await cancelLocalAudioRecording(recorder, shouldStopRecorder)
+    const preparation = previousState.phase === 'permission-request' ? preparationRef.current : null
+    if (preparation) {
+      preparation.controller.abort()
+      await preparation.settled.catch(() => undefined)
+    } else if (previousState.phase === 'stopping' && stopCompletionRef.current) {
+      // The invalidated stop will clean up locally without starting transcription.
+      await stopCompletionRef.current
+    } else {
+      await cancelLocalAudioRecording(recorder, shouldStopRecorder)
+    }
     await deleteLocalAudioRecording(cleanupUri)
     if (isCurrentOperation(operation)) transition({ type: 'reset' })
   }, [isCurrentOperation, recorder, transition])
 
   const openSettings = useCallback(async () => {
-    await Linking.openSettings()
-    transition({ type: 'reset' })
-  }, [transition])
+    const current = stateRef.current
+    if (!mountedRef.current || !enabled || current.phase !== 'error' || current.kind !== 'permission' ||
+      current.canAskAgain || current.settingsStatus === 'opening') return
+
+    const operation = operationRef.current
+    transition({ type: 'settings-opening' })
+    try {
+      await Linking.openSettings()
+      if (isCurrentOperation(operation)) transition({ type: 'reset' })
+    } catch {
+      if (isCurrentOperation(operation)) transition({ type: 'settings-failed' })
+    }
+  }, [enabled, isCurrentOperation, transition])
 
   useEffect(() => {
     if (!enabled && state.phase !== 'idle') void cancel()
@@ -167,6 +201,7 @@ export function useComposerVoiceInput({
       mountedRef.current = false
       operationRef.current += 1
       transcriptionAbortRef.current?.abort()
+      preparationRef.current?.controller.abort()
       const shouldStopRecorder = stateRef.current.phase === 'recording'
       const cleanupUri = activeUriRef.current
       activeUriRef.current = null

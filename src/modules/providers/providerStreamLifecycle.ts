@@ -32,7 +32,9 @@ export function observeProviderStreamLifecycle(json: any, defaultProtocol: Provi
   const protocol = type.startsWith('response.') ? 'openai-responses'
     : Array.isArray(json?.choices) ? 'openai-chat' : defaultProtocol
   const error = json?.error ?? json?.response?.error
-  if (type === 'error' || type === 'response.failed' || (error && typeof error === 'object')) {
+  const responsesCompletion = type === 'response.completed' || type === 'response.done'
+  if (type === 'error' || type === 'response.failed' || (responsesCompletion && json?.response?.status === 'failed')
+    || (error && (typeof error === 'object' || typeof error === 'string'))) {
     const detail = error && typeof error === 'object' ? error : json
     const numericStatus = Number(detail?.code)
     const errorType = [detail?.type, detail?.code, detail?.status]
@@ -49,7 +51,8 @@ export function observeProviderStreamLifecycle(json: any, defaultProtocol: Provi
       streamProtocol: protocol, terminal: true,
       streamOutcome: {
         status: 'failed', protocol, reason: errorType || type || 'upstream_error',
-        message: typeof detail?.message === 'string' ? detail.message.slice(0, 512) : 'Provider reported a streaming failure.',
+        message: typeof error === 'string' ? error.slice(0, 512)
+          : typeof detail?.message === 'string' ? detail.message.slice(0, 512) : 'Provider reported a streaming failure.',
         code, httpStatus,
       },
     }
@@ -57,11 +60,11 @@ export function observeProviderStreamLifecycle(json: any, defaultProtocol: Provi
   if (type === 'response.incomplete') {
     return observation('openai-responses', 'incomplete', String(json?.response?.incomplete_details?.reason ?? 'response_incomplete'), true)
   }
-  if (type === 'response.completed') {
+  if (responsesCompletion) {
     if (json?.response?.status && json.response.status !== 'completed') {
-      return observation('openai-responses', 'incomplete', String(json.response.status), true)
+      return observation('openai-responses', 'incomplete', String(json.response.incomplete_details?.reason ?? json.response.status), true)
     }
-    return observation('openai-responses', 'completed', 'response.completed', true)
+    return observation('openai-responses', 'completed', type, true)
   }
   if (protocol === 'anthropic') {
     if (type === 'message_stop') return observation(protocol, 'completed', 'message_stop', true)

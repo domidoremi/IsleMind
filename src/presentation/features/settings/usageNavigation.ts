@@ -1,3 +1,4 @@
+import { isUsageLinkIdentity } from '@/core'
 import type { UsageDetailReference, UsageOperationSource, UsageRecordFilter, UsageRecordStatus } from '@/modules/diagnostics'
 import type { UsageStatisticsFilters, UsageStatisticsTab } from '@/components/settings/UsageStatisticsContent'
 
@@ -7,7 +8,7 @@ export type ProviderDetailTab = 'connection' | 'models' | 'usage' | 'advanced'
 export const USAGE_STATUSES: UsageRecordStatus[] = ['success', 'failed', 'cancelled', 'limited', 'partial']
 export const USAGE_SOURCES: UsageOperationSource[] = ['chat', 'agent', 'tavern', 'tool-continuation', 'memory', 'context', 'knowledge', 'embedding', 'transcription', 'speech', 'media', 'other']
 export const DEFAULT_USAGE_FILTERS: UsageStatisticsFilters = {
-  dateRange: '30d', provider: 'all', model: 'all', status: 'all', requestSource: 'all', includeEstimates: false,
+  dateRange: '30d', provider: 'all', model: undefined, status: 'all', requestSource: 'all', includeEstimates: false,
 }
 
 export function routeValue(value: string | string[] | undefined): string | undefined {
@@ -16,7 +17,7 @@ export function routeValue(value: string | string[] | undefined): string | undef
 
 export function usageRouteIdentity(value: string | string[] | undefined): string | undefined {
   const id = routeValue(value)
-  return id && id.length <= 256 && id.trim() === id && !/[\u0000-\u001f\u007f]/u.test(id) ? id : undefined
+  return isUsageLinkIdentity(id) ? id : undefined
 }
 
 export function providerDetailTab(value: string | string[] | undefined): ProviderDetailTab | undefined {
@@ -26,7 +27,7 @@ export function providerDetailTab(value: string | string[] | undefined): Provide
 
 export function parseUsageDetailReference(params: UsageRouteParams): UsageDetailReference | undefined {
   const id = usageRouteIdentity(params.id)
-  const kind = routeValue(params.kind) ?? 'request'
+  const kind = params.kind === undefined ? 'request' : routeValue(params.kind)
   return id && (kind === 'request' || kind === 'response' || kind === 'attempt') ? { kind, id } : undefined
 }
 
@@ -35,21 +36,23 @@ export function parseUsageRoute(params: UsageRouteParams): { filters: UsageStati
   const status = routeValue(params.status)
   const source = routeValue(params.source)
   const view = routeValue(params.view)
+  const legacyModel = usageRouteIdentity(params.model)
   const startAt = timestamp(params.startAt)
   const endAt = timestamp(params.endAt)
   const validWindow = startAt !== undefined && endAt !== undefined && startAt < endAt
+  const validAllTimeCutoff = dateRange === 'all' && params.startAt === undefined && endAt !== undefined
   const offset = Number(routeValue(params.offset) ?? 0)
   return {
     filters: {
       ...DEFAULT_USAGE_FILTERS,
       dateRange: dateRange && ['24h', '7d', '30d', '90d', 'all'].includes(dateRange) ? dateRange : '30d',
       provider: usageRouteIdentity(params.providerId) ?? 'all',
-      model: usageRouteIdentity(params.model) ?? 'all',
+      model: usageRouteIdentity(params.modelId) ?? (legacyModel === 'all' ? undefined : legacyModel),
       status: status && USAGE_STATUSES.includes(status as UsageRecordStatus) ? status : 'all',
       requestSource: source && USAGE_SOURCES.includes(source as UsageOperationSource) ? source : 'all',
       includeEstimates: routeValue(params.estimates) === 'true',
       ...(usageRouteIdentity(params.conversationId) ? { conversation: usageRouteIdentity(params.conversationId) } : {}),
-      ...(validWindow ? { startAt, endAt } : {}),
+      ...(validWindow ? { startAt, endAt } : validAllTimeCutoff ? { endAt } : {}),
     },
     view: view === 'overview' || view === 'conversations' || view === 'requests' ? view : 'overview',
     offset: Number.isSafeInteger(offset) && offset >= 0 && offset <= 1_000_000 ? offset : 0,
@@ -65,7 +68,7 @@ export function buildUsageRecordFilter(filters: UsageStatisticsFilters, now = Da
     ...(startAt === undefined ? {} : { startAt }),
     endAt,
     ...(filters.provider === 'all' ? {} : { providerIds: [filters.provider] }),
-    ...(filters.model === 'all' ? {} : { models: [filters.model] }),
+    ...(filters.model === undefined ? {} : { models: [filters.model] }),
     ...(filters.status === 'all' ? {} : { statuses: [filters.status as UsageRecordStatus] }),
     ...(filters.requestSource === 'all' ? {} : { operationSources: [filters.requestSource as UsageOperationSource] }),
     ...(filters.conversation ? { conversationIds: [filters.conversation] } : {}),
@@ -78,7 +81,7 @@ export function usageRouteSnapshot(filters: UsageStatisticsFilters, view: UsageS
     range: filters.dateRange,
     view,
     providerId: filters.provider === 'all' ? undefined : filters.provider,
-    model: filters.model === 'all' ? undefined : filters.model,
+    modelId: filters.model,
     conversationId: filters.conversation,
     status: filters.status === 'all' ? undefined : filters.status,
     source: filters.requestSource === 'all' ? undefined : filters.requestSource,
@@ -87,6 +90,12 @@ export function usageRouteSnapshot(filters: UsageStatisticsFilters, view: UsageS
     endAt: range.endAt === undefined ? undefined : String(range.endAt),
     offset: offset ? String(offset) : undefined,
   }
+}
+
+/** Expo's local param hook also decodes values set through setParams. */
+export function encodeUsageRouteSnapshot(snapshot: ReturnType<typeof usageRouteSnapshot>) {
+  const encode = (value: string | undefined) => value === undefined ? undefined : encodeURIComponent(value)
+  return { ...snapshot, providerId: encode(snapshot.providerId), modelId: encode(snapshot.modelId), conversationId: encode(snapshot.conversationId) }
 }
 
 function timestamp(value: string | string[] | undefined): number | undefined {

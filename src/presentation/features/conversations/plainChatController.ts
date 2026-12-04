@@ -19,6 +19,7 @@ export interface PlainChatProjectionInput {
 
 export interface PlainChatRuntimeInput {
   conversation: Conversation
+  responseMessageId: string
   provider: AIProvider
   settings: Settings
   executionConstraint?: ProviderChatExecutionConstraint
@@ -72,6 +73,7 @@ export function createPlainChatController(
 
       const runtime = input.createRuntime({
         conversation: input.conversation,
+        responseMessageId: input.assistantMessageId,
         provider: input.provider,
         settings: input.settings,
         ...(input.executionConstraint ? { executionConstraint: input.executionConstraint } : {}),
@@ -116,7 +118,9 @@ export function createPlainChatController(
 }
 
 export function isPlainChatEligible(input: PlainChatEligibilityInput): boolean {
+  // Plain Chat cannot carry provider-native compaction into the request.
   return !input.hasAttachments &&
+    input.settings.remoteCompactMode !== 'required' &&
     !input.settings.webSearchEnabled &&
     !input.conversation.skillIds?.length &&
     !input.conversation.skillSnapshot &&

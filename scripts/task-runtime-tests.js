@@ -463,11 +463,12 @@ async function testMcpToolAdapter(core, integrationsModule) {
 }
 
 async function testConfirmationAndExecution(core, integrationsModule, runtime, persistence) {
-  const created = await runtime.create({
+  const input = {
     runId: core.asAssistantRunId('run-task-confirmation'),
     toolId: 'requires-confirmation',
     idempotencyKey: 'fixture-confirmation-task',
-  })
+  }
+  const created = await runtime.create(input)
   assert.equal(created.ok, true, 'task creation persists a policy decision')
   if (!created.ok) throw new Error(created.error.message)
   assert.equal(created.value.status, 'awaiting-confirmation')
@@ -517,11 +518,8 @@ async function testConfirmationAndExecution(core, integrationsModule, runtime, p
     ['task.created', 'task.confirmed', 'task.started', 'task.artifact-recorded', 'task.succeeded'],
   )
 
-  const duplicate = await runtime.create({
-    toolId: 'requires-confirmation',
-    idempotencyKey: 'fixture-confirmation-task',
-  })
-  assert.equal(duplicate.ok, true, 'idempotency resolves to the original durable task')
+  const duplicate = await runtime.create({ ...input })
+  assert.equal(duplicate.ok, true, 'the same request and owner resolve to the original durable task')
   if (!duplicate.ok) throw new Error(duplicate.error.message)
   assert.equal(duplicate.value.id, completed.value.id)
 }

@@ -44,14 +44,12 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
     </IslePressable>
 
   return <View testID="document-context-workspace" style={{ minWidth: 0, gap: 12 }}>
-    {wide ? <Text accessibilityRole="header" style={[typography.label, { color: colors.textSecondary }]}>{t('taskWorkspace.context')}</Text> : null}
     <View testID="document-context-actions" style={[styles.tools, { flexDirection: wide ? 'column' : 'row' }]}>
       {draft.origin ? tool('document-origin-toggle', t(originOpen ? 'documents.hideOrigin' : 'documents.showOrigin'), t('taskWorkspace.sources'), 'source', originOpen, () => selectSource('origin')) : null}
       {draft.reviewContext ? tool('document-review-toggle', t(reviewOpen ? 'documents.review.hide' : 'documents.review.show'), t('taskWorkspace.review'), 'list-check', reviewOpen, () => selectSource('review')) : null}
       {tool('document-revision-toggle', t(view.panel === 'revision' ? 'documents.revision.close' : 'documents.revision.open'), t('taskWorkspace.revision'), 'edit', view.panel === 'revision', () => dispatch({ type: 'toggle-panel', panel: 'revision' }))}
       {tool('document-storage-toggle', t('documents.storage'), t('taskWorkspace.details'), 'settings-sliders', view.panel === 'details', () => dispatch({ type: 'toggle-panel', panel: 'details' }))}
     </View>
-    {view.panel === null && wide ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('taskWorkspace.contextHint')}</Text> : null}
     <WorkspaceSurface role="support" testID="document-context-panel"
       style={view.panel === null ? styles.hidden : { gap: 14 }}>
       <View style={styles.panelHeader}>

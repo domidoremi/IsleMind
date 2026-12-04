@@ -1,9 +1,19 @@
 import { act, renderHook } from '@testing-library/react-native'
+import { conversationProviderAdmissionRuntime } from '@/bootstrap/conversationProviderAdmissionRuntime'
+import { providerChatResolutionRuntime } from '@/bootstrap/providerChatResolutionRuntime'
+import { resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
+import type { ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { captureConversationTextAttachments } from '@/modules/conversations'
+import { bindProviderFallbackConfirmation, createProviderChatResolutionRuntime, createProviderFallbackCandidateBuilder, isProviderModelEnabled } from '@/modules/providers'
+import { sendConversationMessage } from '@/presentation/features/conversations/conversationMessageCommand'
+import { createConversationMessageController } from '@/presentation/features/conversations/conversationMessageController'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
+import type { Attachment, Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import { useChatSetupWorkspaceState } from './chatSetupWorkspaceState'
 
+jest.mock('@/presentation/features/conversations/conversationMessageCommand', () => ({ sendConversationMessage: jest.fn() }))
 jest.mock('@/bootstrap/providerModelAccess', () => ({
   ...jest.requireActual('@/bootstrap/providerModelAccess'),
   getProviderModelDisplayCandidates: ({ providers }: { providers: AIProvider[] }) => providers.map(provider => ({ provider })),
@@ -72,6 +82,129 @@ it('carries the selected plan to a newly created conversation and clears it for 
   expect(screen.result.current.setupConversation.routingPlan).toBeUndefined()
 })
 
+it.each([
+  'decline B', 'confirm B', 'explicitly select B', 'decline B after strategy edit', 'decline B after consent edit',
+  'reselect group with B after strategy edit', 'confirm B after A is deleted', 'exclude text-only B for an image after A is deleted',
+] as const)(
+  'keeps the Home group preference through first-turn admission: %s', async scenario => {
+    const model = 'shared-model'
+    const [first, second] = ['group-a', 'group-b'].map(id => ({ ...provider, id, models: [model], enabledModels: [model],
+      apiKey: `fixture-credential-${id}` }))
+    const primary = { providerId: first.id, model }
+    const alternate = { providerId: second.id, model }
+    const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'home-first-turn-group', name: 'Shared model',
+      mode: 'group', primary, crossProvider: 'ask', group: { model, members: [primary, alternate], strategy: 'priority' } }
+    const explicitlySelectB = scenario === 'explicitly select B'
+    const reselectGroupWithB = scenario === 'reselect group with B after strategy edit'
+    const imageRequested = scenario === 'exclude text-only B for an image after A is deleted'
+    const deleteA = scenario === 'confirm B after A is deleted' || imageRequested
+    const selectB = explicitlySelectB || reselectGroupWithB
+    const expectDispatch = scenario === 'confirm B' || scenario === 'confirm B after A is deleted' || selectB
+    const id = 'home-group-chat'
+    const settingsState = useSettingsStore.getState()
+    const state = useChatStore.getState()
+    let liveProviders = explicitlySelectB ? [{ ...first, enabled: false }, second] : [first, second]
+    let chatState = state
+    const remember = jest.fn(async () => {})
+    jest.spyOn(useSettingsStore, 'getState').mockImplementation(() => ({ ...settingsState, providers: liveProviders, rememberPreferredModel: remember }))
+    jest.spyOn(useChatStore, 'getState').mockImplementation(() => chatState)
+    const runtime = createProviderChatResolutionRuntime({
+      readProviders: async () => liveProviders, isOnline: async () => true, loadHealthRecords: async () => ({}),
+      buildCandidates: createProviderFallbackCandidateBuilder({ projectModel: () => ({ deprecated: false, upstreamModel: model, capabilities: ['text'] }) }),
+      configurationValid: () => true, accessAllowed: isProviderModelEnabled,
+      resolveIdentity: (connection, selectedModel, credentialSource) => ({ providerId: connection.id, model: selectedModel,
+        credentialSource, protocolAdapterId: 'openai-chat', endpointVariant: 'native' }),
+      getAvailability: async identity => ({ scope: { scopeId: identity.providerId, epoch: 'fixture' }, availability: 'unknown' }),
+      healthAllows: async () => true,
+    })
+    jest.spyOn(providerChatResolutionRuntime, 'resolvePreferred').mockImplementation(runtime.resolvePreferred)
+    const confirm = jest.fn(async () => expectDispatch || imageRequested)
+    const releaseConfirmation = bindProviderFallbackConfirmation(id, confirm)
+    const dispatch = jest.fn()
+    const admit = jest.spyOn(conversationProviderAdmissionRuntime, 'admitConversation')
+    try {
+      const input = options(liveProviders)
+      input.createConversation.mockImplementation((providerId, model) => {
+        const conversation = { ...screen.result.current.setupConversation, id, providerId, model }
+        chatState = { ...state, conversations: [conversation], currentId: id, draftConversationIds: new Set([id]) }
+        return id
+      })
+      input.updateConversation.mockImplementation((_id, updates) => {
+        chatState = { ...chatState, conversations: [{ ...chatState.conversations[0], ...updates }] }
+      })
+      jest.mocked(sendConversationMessage).mockImplementationOnce(createConversationMessageController({
+        createMessageId: () => 'unexpected-id', normalizeContent: text => text, now: () => 1,
+        estimateTextTokens: jest.fn(), buildEstimatedUsage: jest.fn(),
+        store: {
+          async commitUserMessage(_id, message) {
+            const committed = { ...chatState.conversations[0], messages: [message] }
+            chatState = { ...chatState, conversations: [committed], draftConversationIds: new Set() }
+            return committed
+          },
+          getConversation: () => chatState.conversations[0], getPendingHistoryRemoval: () => undefined, setError: jest.fn(),
+        },
+        async dispatchLegacyMessage({ conversation }) {
+          const result = await conversationProviderAdmissionRuntime.admitConversation({ conversation, providers: liveProviders,
+            settings: settingsState.settings, signal: new AbortController().signal })
+          if (result.kind === 'ready') dispatch(result.provider.id, result.executionModel)
+        },
+      }).send)
+
+      const screen = await renderHook(useChatSetupWorkspaceState, { initialProps: input })
+      const initial = resolveRoutingPlanSelection(plan, liveProviders)!
+      expect(initial.provider.id).toBe(explicitlySelectB ? second.id : first.id)
+      await act(() => { expect(screen.result.current.switchSetupProviderModel(initial.provider, initial.model, plan)).toBe(true) })
+      if (!explicitlySelectB) {
+        liveProviders = deleteA ? [second] : [{ ...first, enabled: false }, second]
+        await screen.rerender({ ...input, providers: liveProviders })
+      }
+      const available = resolveRoutingPlanSelection(plan, liveProviders)!
+      expect(available.provider.id).toBe(second.id)
+      let expectedPlan = plan
+      if (scenario === 'decline B after strategy edit' || reselectGroupWithB) {
+        expectedPlan = { ...plan, group: { ...plan.group!, strategy: 'health-first' } }
+        await act(() => {
+          expect(screen.result.current.switchSetupProviderModel(available.provider, available.model, expectedPlan, 'routing-preference')).toBe(true)
+        })
+        expect(screen.result.current.setupConversation).toMatchObject({ ...primary, routingPlan: expectedPlan })
+        if (reselectGroupWithB) await act(() => {
+          expect(screen.result.current.switchSetupProviderModel(available.provider, available.model, expectedPlan)).toBe(true)
+        })
+      }
+      if (scenario === 'decline B after consent edit') {
+        const allowPlan = { ...plan, crossProvider: 'allow' as const }
+        await act(() => {
+          expect(screen.result.current.switchSetupProviderModel(available.provider, available.model, allowPlan, 'routing-preference')).toBe(true)
+        })
+        expect(screen.result.current.setupConversation).toMatchObject({ ...primary, routingPlan: allowPlan })
+        await act(() => {
+          expect(screen.result.current.switchSetupProviderModel(available.provider, available.model, plan, 'routing-preference')).toBe(true)
+        })
+      }
+      const attachments: Attachment[] = imageRequested ? [{ id: 'fixture-image', type: 'image', name: 'fixture.png',
+        uri: '', mimeType: 'image/png', size: 5, base64: 'aW1hZ2U=' }] : []
+      await act(async () => { await screen.result.current.submitSetup('First group message', attachments, 'composer-first-group-message') })
+
+      const preference = selectB ? alternate : primary
+      expect(confirm.mock.calls).toEqual(selectB || imageRequested ? [] : [[expect.objectContaining({
+        conversationId: id, preferred: primary, candidate: expect.objectContaining(alternate),
+      })]])
+      expect(admit).toHaveBeenCalledWith(expect.objectContaining({ conversation: expect.objectContaining(preference) }))
+      expect(input.createConversation).toHaveBeenCalledWith(preference.providerId, model)
+      expect(chatState.conversations).toEqual([expect.objectContaining({ ...preference, routingPlan: expectedPlan,
+        messages: [expect.objectContaining({ id: 'composer-first-group-message', content: 'First group message' })],
+      })])
+      expect(dispatch.mock.calls).toEqual(expectDispatch ? [[second.id, model]] : [])
+      expect(await admit.mock.results[0].value).toMatchObject(expectDispatch
+        ? { kind: 'ready', provider: { id: second.id } }
+        : { kind: 'rejected', reason: imageRequested ? 'model_unavailable' : 'confirmation_declined' })
+      expect(remember.mock.calls).toEqual(reselectGroupWithB ? [[first.id, model], [second.id, model]] : [[preference.providerId, model]])
+    } finally {
+      releaseConfirmation()
+    }
+  },
+)
+
 it('returns setup selection success without creating a conversation or emitting a success toast', async () => {
   const remember = jest.spyOn(useSettingsStore.getState(), 'rememberPreferredModel').mockResolvedValue(undefined)
   const input = options()
@@ -139,4 +272,130 @@ it('preserves a model beyond both samples when creating a new chat', async () =>
     await screen.result.current.submitSetup('hello', [])
   })
   expect(input.createConversation).toHaveBeenCalledWith(gateway.id, selectedModel)
+})
+
+const setupText = 'Compare the examples from the saved notes.'
+const setupDocument: Attachment = { id: 'saved-notes', savedDocumentId: 'notes', name: 'Saved notes.txt',
+  type: 'text', uri: '', mimeType: 'text/plain', size: 0 }
+
+it('reports a configuration block without queueing another copy of a Composer-owned draft', async () => {
+  const input = options([])
+  const screen = await renderHook(() => useChatSetupWorkspaceState(input))
+
+  await act(async () => {
+    expect(await screen.result.current.submitSetup(setupText, [setupDocument], 'composer-config')).toBe(false)
+  })
+
+  expect(input.createConversation).not.toHaveBeenCalled()
+  expect(input.applyQuickStartDraft).not.toHaveBeenCalled()
+  expect(input.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'chat.noProviderConnected' }))
+})
+
+it.each(['not admitted', 'navigated away', 'rejected', 'admitted'] as const)('reports whether the Home turn was accepted: %s', async outcome => {
+  const input = options()
+  const state = useChatStore.getState()
+  const id = 'first-turn'
+  const draftSubmissionId = 'composer-first-turn'
+  const rejection = new Error('fixture: attachment capture rejected')
+  const select = jest.fn()
+  let currentState = state
+  jest.spyOn(useChatStore, 'getState').mockImplementation(() => currentState)
+  const screen = await renderHook(() => useChatSetupWorkspaceState(input))
+  const draft = { ...screen.result.current.setupConversation, id, messages: [] }
+  input.createConversation.mockImplementation(() => {
+    currentState = { ...state, select, currentId: id, conversations: [draft], draftConversationIds: new Set([id]) }
+    return id
+  })
+  jest.mocked(sendConversationMessage).mockImplementationOnce(async message => {
+    if (outcome === 'rejected') throw rejection
+    if (outcome === 'navigated away') {
+      currentState = { ...currentState, currentId: 'other-conversation', conversations: [], draftConversationIds: new Set() }
+    } else if (outcome === 'admitted') {
+      currentState = { ...currentState, draftConversationIds: new Set(), conversations: [{ ...draft, messages: [{
+        id: draftSubmissionId, role: 'user', content: setupText, timestamp: 100, status: 'done',
+      }] }] }
+      message.onUserMessageCommitted?.(draftSubmissionId)
+    }
+  })
+
+  await act(async () => {
+    const sending = screen.result.current.submitSetup(setupText, [setupDocument], draftSubmissionId)
+    if (outcome === 'rejected') await expect(sending).rejects.toBe(rejection)
+    else await expect(sending).resolves.toBe(outcome === 'admitted' ? undefined : false)
+  })
+
+  expect(sendConversationMessage).toHaveBeenCalledWith(expect.objectContaining({ content: setupText,
+    attachments: [setupDocument], draftSubmissionId }))
+  expect(select.mock.calls).toEqual(outcome === 'not admitted' || outcome === 'rejected' ? [[null]] : [])
+  expect(input.applyQuickStartDraft).not.toHaveBeenCalled()
+})
+
+it.each(['commit failed', 'reply startup failed'] as const)('does not confuse a Home message write with reply startup: %s', async outcome => {
+  const input = options()
+  const state = useChatStore.getState()
+  const id = 'first-turn-receipt'
+  const submissionId = 'composer-first-turn-receipt'
+  const failure = new Error(outcome === 'commit failed' ? 'fixture: disk full' : 'fixture: cannot read workflow definitions')
+  const select = jest.fn()
+  const setError = jest.fn()
+  let currentState = { ...state, select, setError }
+  let committed: Conversation | undefined
+  let finishWrite!: () => void
+  let writeStarted!: () => void
+  const writing = new Promise<void>(resolve => { finishWrite = resolve })
+  const started = new Promise<void>(resolve => { writeStarted = resolve })
+  jest.spyOn(useChatStore, 'getState').mockImplementation(() => currentState)
+  const screen = await renderHook(() => useChatSetupWorkspaceState(input))
+  const draft = { ...screen.result.current.setupConversation, id, messages: [] }
+  input.createConversation.mockImplementation(() => {
+    currentState = { ...currentState, currentId: id, conversations: [draft], draftConversationIds: new Set([id]) }
+    return id
+  })
+  const dispatchLegacyMessage = jest.fn(async () => { throw failure })
+  const controller = createConversationMessageController({
+    createMessageId: () => 'unexpected-id', normalizeContent: text => text.trim(), now: () => 100,
+    estimateTextTokens: () => 1, buildEstimatedUsage: () => ({} as never), dispatchLegacyMessage,
+    prepareAttachments: items => captureConversationTextAttachments(items, async documentId => ({
+      schema: 'islemind.document-attachment.v1', documentId, revision: 'r2',
+      title: setupDocument.name, text: 'Saved notes', updatedAt: 50,
+    })),
+    store: {
+      async commitUserMessage(_id, message) {
+        writeStarted()
+        await writing
+        if (outcome === 'commit failed') throw failure
+        committed = { ...draft, messages: [message] }
+        currentState = { ...currentState, conversations: [committed], draftConversationIds: new Set() }
+        return committed
+      },
+      getConversation: () => currentState.conversations[0], getPendingHistoryRemoval: () => undefined, setError,
+    },
+  })
+  jest.mocked(sendConversationMessage).mockImplementationOnce(controller.send)
+
+  await act(async () => {
+    const sending = screen.result.current.submitSetup(setupText, [setupDocument], submissionId)
+    const settled = sending.then(result => result, (error: unknown) => error)
+    await started
+    expect(currentState.draftConversationIds.has(id)).toBe(true)
+    expect(currentState.conversations).toEqual([draft])
+    expect(committed).toBeUndefined()
+    expect(dispatchLegacyMessage).not.toHaveBeenCalled()
+    finishWrite()
+    expect(await settled).toBe(outcome === 'commit failed' ? failure : undefined)
+  })
+
+  expect(input.applyQuickStartDraft).not.toHaveBeenCalled()
+  if (outcome === 'commit failed') {
+    expect(select.mock.calls).toEqual([[null]])
+    expect(committed).toBeUndefined()
+    expect(dispatchLegacyMessage).not.toHaveBeenCalled()
+    expect(setError.mock.calls).toEqual([[null]])
+  } else {
+    expect(select).not.toHaveBeenCalled()
+    expect(dispatchLegacyMessage).toHaveBeenCalledTimes(1)
+    expect(committed?.messages).toEqual([expect.objectContaining({ id: submissionId, role: 'user', content: setupText,
+      attachments: [expect.objectContaining({ textSnapshot: expect.objectContaining({ documentId: setupDocument.savedDocumentId }) })] })])
+    expect(setError).toHaveBeenLastCalledWith(expect.stringContaining('chat.replyStartFailedAfterSave'))
+  }
 })

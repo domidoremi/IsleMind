@@ -31,6 +31,7 @@ export function projectConversationAssistantFailure(input: {
   errorCode?: ChatErrorCode
   providerId?: string
   providerUsage?: MessageUsage
+  discardPartialResponse?: boolean
 }): void {
   createProjectionExecutor(input).projectFailure(() => {
     const conversation = useChatStore.getState().conversations.find(
@@ -43,6 +44,7 @@ export function projectConversationAssistantFailure(input: {
       errorCode: input.errorCode ?? 'unknown',
       providerId: input.providerId,
       providerUsage: input.providerUsage,
+      discardPartialResponse: input.discardPartialResponse,
       completedAt: Date.now(),
     })
   })

@@ -9,6 +9,7 @@ import { resolveThemeComponentExpression } from '@/theme/themeExpression'
 import { IslePanel } from './Panel'
 import { IsleButton } from './Controls'
 import { IsleMotionFrame } from './ThemeMotion'
+import { IsleLandscape } from './IsleLandscape'
 
 interface EmptyStateProps {
   title: string
@@ -27,7 +28,7 @@ interface EmptyStateProps {
 
 export function IsleEmptyState({ title, description, actionLabel, actionGlyph, actionBusy = false, actionDisabled = false, onAction, compact: compactOverride, contextual = false, tone = 'empty', icon, testID }: EmptyStateProps) {
   const { colors, canonicalThemeId } = useAppTheme()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, height, fontScale } = useWindowDimensions()
   const navigation = useNavigationTrigger(onAction ?? (() => undefined))
   const actionPress = actionGlyph ? navigation.trigger : onAction
   const expression = tone === 'error'
@@ -39,6 +40,7 @@ export function IsleEmptyState({ title, description, actionLabel, actionGlyph, a
   const material = canonicalThemeId === 'material'
   const glass = canonicalThemeId === 'liquid-glass'
   const compact = compactOverride ?? width / fontScale < 390
+  const showLandscape = tone === 'empty' && !contextual && !compact && height / fontScale >= 720 && fontScale <= 1.2
   const iconSize = minimal ? 38 : contextual ? 48 : compact ? 64 : 72
   const panelMaxWidth = Math.min(380, Math.max(0, width - (compact ? 36 : 48)))
   const actionMinWidth = Math.max(124, Math.min(148, panelMaxWidth * 0.44))
@@ -65,7 +67,7 @@ export function IsleEmptyState({ title, description, actionLabel, actionGlyph, a
   return (
     <View testID={testID} style={{ flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 18 : 24, paddingVertical: contextual ? 18 : 28 }}>
       <IsleMotionFrame role="section" testID={`${tone === 'error' ? 'error' : 'empty'}-state-experience-${canonicalThemeId}`} style={{ width: '100%', maxWidth: panelMaxWidth, alignItems: minimal ? 'stretch' : 'center' }}>
-        <View
+        {showLandscape ? <IsleLandscape colors={colors} style={{ maxWidth: 280, marginBottom: 20, alignSelf: 'center' }} /> : <View
           accessible={false}
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
@@ -96,7 +98,7 @@ export function IsleEmptyState({ title, description, actionLabel, actionGlyph, a
           </> : null}
           {monet ? <View accessible={false} pointerEvents="none" importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', top: 4, left: 10, right: 10, height: 2, borderRadius: 2, backgroundColor: colors.ui.control.focus, opacity: 0.22 }} /> : null}
           <AppIcon name={icon ?? (tone === 'error' ? 'warning' : 'message')} color={tone === 'error' ? colors.ui.tone.danger.foreground : colors.ui.icon.accentForeground} size={minimal ? 20 : contextual ? 22 : 30} strokeWidth={minimal ? appIconStroke.regular : appIconStroke.fine} />
-        </View>
+        </View>}
         <IslePanel material={panelMaterial} elevated={expression.elevation !== 'none'} radius={panelRadius} style={{ width: '100%', maxWidth: panelMaxWidth }} contentStyle={{ padding: contentPadding }}>
           <View
             accessible

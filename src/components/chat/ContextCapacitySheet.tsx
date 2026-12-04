@@ -10,13 +10,17 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
 
 import { loadContextCapacity, type ContextCapacityLoadResult, type ContextReportedInput } from '@/bootstrap/contextCapacityRuntime'
-import { previewDraftContextCapacity, type DraftContextCapacityResult } from '@/bootstrap/contextCapacityDraftRuntime'
+import { previewDraftContextCapacity, readDraftContextTextAttachments, type DraftContextCapacityResult } from '@/bootstrap/contextCapacityDraftRuntime'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
-import { ISLE_MIN_TOUCH_TARGET, IsleOverlayPressable, IslePressable } from '@/components/ui/isle'
+import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
+import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { resolveThemeMotion } from '@/theme/themeMotion'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
+import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
+import { usageRouteIdentity } from '@/presentation/features/settings/usageNavigation'
 import { ContextCapacitySources } from './ContextCapacitySources'
 import { ToolDeclarationReport } from './ToolDeclarationReport'
 import { useReadChatContextDraft, type ChatContextDraft } from './chatContextDraft'
@@ -40,7 +44,7 @@ const KNOWN_SEGMENT_TYPES = new Set([
 const WARNING_RATIO = 0.7
 const DANGER_RATIO = 0.9
 
-type SheetState = { kind: 'loading' } | ContextCapacityLoadResult | Exclude<DraftContextCapacityResult, { kind: 'ready' }>
+type SheetState = { kind: 'loading' | 'draft-documents-failed' } | ContextCapacityLoadResult | Exclude<DraftContextCapacityResult, { kind: 'ready' }>
 
 export function ContextCapacitySheet({
   visible,
@@ -51,9 +55,10 @@ export function ContextCapacitySheet({
   conversationId: string
   onClose: () => void
 }) {
-  const { colors } = useAppTheme()
+  const { colors, canonicalThemeId } = useAppTheme()
   const { t } = useTranslation()
   const motion = useMotionPreference(true)
+  const overlayMotion = resolveThemeMotion({ themeId: canonicalThemeId, role: 'overlay', intensity: motion, readable: true })
   const insets = useSafeAreaInsets()
   const { width, height } = useWindowDimensions()
   const [loaded, setLoaded] = useState<{ conversationId: string; state: SheetState }>()
@@ -61,6 +66,8 @@ export function ContextCapacitySheet({
   const [mode, setMode] = useState<'recorded' | 'draft'>('recorded')
   const [selectedType, setSelectedType] = useState<string>()
   const [draftSnapshot, setDraftSnapshot] = useState<{ conversationId: string; draft: ChatContextDraft | undefined; capturedAt: number }>()
+  const [draftRequest, setDraftRequest] = useState(0)
+  const [draftRead, setDraftRead] = useState<{ conversationId: string; status: 'loading' | 'ready' | 'failed'; source: ChatContextDraft | undefined }>()
   const readDraft = useReadChatContextDraft()
   const conversation = useChatStore(state => state.conversations.find(item => item.id === conversationId))
   const providers = useSettingsStore(state => state.providers)
@@ -73,7 +80,8 @@ export function ContextCapacitySheet({
     })
   }, [visible, mode, conversationId, conversation, providers, settings, draftSnapshot])
   const state: SheetState = mode === 'draft'
-    ? draftPreview ?? { kind: 'draft-unavailable' }
+    ? draftRead?.conversationId !== conversationId || draftRead.status === 'loading' ? { kind: 'loading' }
+      : draftRead.status === 'failed' ? { kind: 'draft-documents-failed' } : draftPreview ?? { kind: 'draft-unavailable' }
     : loaded?.conversationId === conversationId ? loaded.state : { kind: 'loading' }
 
   useEffect(() => {
@@ -96,13 +104,27 @@ export function ContextCapacitySheet({
     setDraftSnapshot(undefined)
   }, [conversationId, visible])
 
+  useEffect(() => {
+    if (!visible || mode !== 'draft') return
+    const controller = new AbortController()
+    const source = readDraft?.()
+    setDraftRead({ conversationId, status: 'loading', source })
+    setDraftSnapshot(undefined)
+    void readDraftContextTextAttachments(source?.ready ? source.textAttachments ?? [] : [], { signal: controller.signal }).then(textAttachments => {
+      if (controller.signal.aborted) return
+      setDraftSnapshot({ conversationId, draft: source ? { ...source, textAttachments } : undefined, capturedAt: Date.now() })
+      setDraftRead({ conversationId, status: 'ready', source })
+    }).catch(() => { if (!controller.signal.aborted) setDraftRead({ conversationId, status: 'failed', source }) })
+    return () => controller.abort()
+  }, [conversationId, visible, mode, draftRequest, readDraft])
+
   function closeCurrentView() {
     if (selectedType) setSelectedType(undefined)
     else onClose()
   }
 
   function showDraft() {
-    setDraftSnapshot({ conversationId, draft: readDraft?.(), capturedAt: Date.now() })
+    setDraftRequest(value => value + 1)
     setSelectedType(undefined)
     setMode('draft')
   }
@@ -111,6 +133,12 @@ export function ContextCapacitySheet({
 
   const sheetMaterial = colors.material.sheet
   const borderWidth = colors.ui.monet ? 1 : StyleSheet.hairlineWidth
+  const draftSource = mode === 'draft' && draftRead?.conversationId === conversationId ? draftRead.source : undefined
+  const draftDocuments = (draftSource?.textAttachments ?? []).map(attachment => {
+    const detail = draftPreview?.kind === 'ready' ? draftPreview.textDocuments.find(item => item.attachmentId === attachment.id) : undefined
+    return { attachment, detail, title: detail?.title ?? attachment.name,
+      documentId: detail?.documentId ?? attachment.savedDocumentId ?? attachment.textSnapshot?.documentId }
+  })
 
   return (
     <Modal
@@ -122,24 +150,22 @@ export function ContextCapacitySheet({
       onRequestClose={closeCurrentView}
     >
       <View style={styles.modalRoot}>
-        <IsleOverlayPressable
-          accessible={false}
-          accessibilityRole="none"
+        <AppBackdrop
           onPress={onClose}
           style={[StyleSheet.absoluteFill, { backgroundColor: colors.backdrop }]}
         />
         <MotiView
-          from={motion === 'full' ? { opacity: 0, translateY: 18 } : { opacity: 1, translateY: 0 }}
-          animate={{ opacity: 1, translateY: 0 }}
-          transition={{ type: 'timing', duration: motion === 'full' ? 180 : 0 }}
+          from={overlayMotion.from}
+          animate={overlayMotion.animate}
+          transition={overlayMotion.transition}
           accessibilityViewIsModal
           testID="chat-context-capacity-sheet"
           style={{
             width: Math.min(640, width),
             maxHeight: Math.max(120, height - Math.max(insets.top, 16) - 16),
             alignSelf: 'center',
-            borderTopLeftRadius: Math.min(colors.ui.radius.modal, 8),
-            borderTopRightRadius: Math.min(colors.ui.radius.modal, 8),
+            borderTopLeftRadius: colors.ui.radius.modal,
+            borderTopRightRadius: colors.ui.radius.modal,
             backgroundColor: sheetMaterial.surface,
             borderWidth,
             borderBottomWidth: 0,
@@ -190,18 +216,45 @@ export function ContextCapacitySheet({
             {mode === 'draft' && draftPreview?.kind === 'ready' ? <Text style={[styles.previewHint, { color: colors.textTertiary }]}>
               {t('chat.contextCapacity.draftIdentity', { model: draftPreview.requestedModel, count: draftPreview.draftCharacters })}
             </Text> : null}
-            <ContextCapacityContent state={state} preview={mode === 'draft'} selectedType={selectedType} onSelectSource={setSelectedType} />
+            {draftDocuments.length ? <View testID="chat-context-draft-documents" style={{ gap: 8 }}>
+              <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>{t('chat.contextCapacity.draftDocuments')}</Text>
+              <Text style={[styles.previewHint, { color: colors.textSecondary }]}>{t('chat.contextCapacity.draftDocumentsHint')}</Text>
+              {draftDocuments.map(document => {
+                const { attachment, detail, title, documentId } = document
+                const name = draftDocuments.some(other => other !== document && other.title === title)
+                  ? `${title} · ${documentId ?? attachment.id}` : title
+                return <View key={attachment.id} testID={`chat-context-draft-document-${attachment.id}`} style={{ gap: 6, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }}>
+                  <Text style={[styles.sectionTitle, { color: colors.text }]}>{title}</Text>
+                  <Text selectable style={[styles.previewHint, { color: colors.textSecondary }]}>{documentId}</Text>
+                  {detail ? <Text testID={`chat-context-draft-document-cost-${attachment.id}`} style={[styles.previewHint, { color: colors.textSecondary }]}>
+                    {t('chat.contextCapacity.draftDocumentEstimate', { count: detail.characters, tokens: detail.estimatedTokens })}
+                  </Text> : null}
+                  <IslePressable accessibilityRole="button" accessibilityLabel={t('chat.removeAttachment', { name })}
+                    disabled={!draftSource?.removeTextAttachment} onPress={() => {
+                      readDraft?.()?.removeTextAttachment?.(attachment)
+                      showDraft()
+                    }} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' }}>
+                    <Text style={[styles.previewHint, { color: colors.ui.icon.accentForeground }]}>{t('chat.contextCapacity.removeDraftDocument')}</Text>
+                  </IslePressable>
+                </View>
+              })}
+            </View> : null}
+            {mode === 'draft' && draftPreview?.kind === 'ready' && draftPreview.historyTextDocumentCount > 0 ? <Text style={[styles.previewHint, { color: colors.textSecondary }]}>
+              {t('chat.contextCapacity.historyDocuments', { count: draftPreview.historyTextDocumentCount })}
+            </Text> : null}
+            <ContextCapacityContent state={state} preview={mode === 'draft'} selectedType={selectedType} onSelectSource={setSelectedType}
+              conversationId={conversationId} beforeOpeningRequest={onClose} />
             {mode === 'recorded' && state.kind !== 'loading' ? <IslePressable accessibilityRole="button"
               accessibilityLabel={t('chat.contextCapacity.refreshRecorded')} onPress={() => { setSelectedType(undefined); setRefresh(value => value + 1) }}
-              style={styles.tab}>
+              style={styles.action}>
               <Text style={{ color: colors.ui.icon.accentForeground, fontSize: 13 }}>{t('chat.contextCapacity.refreshRecorded')}</Text>
             </IslePressable> : null}
             {mode === 'draft' ? <IslePressable accessibilityRole="button" accessibilityLabel={t('chat.contextCapacity.refreshDraft')}
-              onPress={showDraft} style={styles.tab}>
+              onPress={showDraft} style={styles.action}>
               <Text style={{ color: colors.ui.icon.accentForeground, fontSize: 13 }}>{t('chat.contextCapacity.refreshDraft')}</Text>
             </IslePressable> : null}
             <IslePressable accessibilityRole="button" accessibilityLabel={t('usage.contextSettings')}
-              onPress={() => { onClose(); router.push({ pathname: '/settings/context', params: { conversationId, returnTo: 'chat' } }) }}
+              onPress={() => { onClose(); router.push({ pathname: '/settings/context', params: { conversationId: encodeURIComponent(conversationId), returnTo: 'chat' } }) }}
               style={{ minHeight: 44, paddingVertical: 12 }}>
               <Text style={{ color: colors.ui.icon.accentForeground, fontSize: 14, lineHeight: 22 }}>{t('usage.contextSettings')}</Text>
             </IslePressable>
@@ -211,24 +264,34 @@ export function ContextCapacitySheet({
     </Modal>
   )
 }
-export function ContextCapacityContent({ state, preview = false, selectedType, onSelectSource }: {
+export function ContextCapacityContent({ state, preview = false, selectedType, onSelectSource, conversationId, beforeOpeningRequest }: {
   state: SheetState
   preview?: boolean
   selectedType?: string
   onSelectSource?: (type: string | undefined) => void
+  conversationId?: string
+  beforeOpeningRequest?: () => void
 }) {
   const identity = state.kind === 'ready'
     ? JSON.stringify([state.view.runId, state.view.capturedAt, state.view.providerId, state.view.model, state.view.manifestId])
     : state.kind
   const [selection, setSelection] = useState<{ identity: string; type?: string }>()
   const type = onSelectSource ? selectedType : selection?.identity === identity ? selection.type : undefined
+  const attemptId = !preview && state.kind === 'ready' ? usageRouteIdentity(state.reportedInput?.attemptId) : undefined
+  const openReportedRequest = attemptId && conversationId ? () => {
+    beforeOpeningRequest?.()
+    router.push({ pathname: '/request/[id]', params: {
+      id: encodeDynamicRouteParam(attemptId), kind: 'attempt', conversationId: encodeURIComponent(conversationId),
+    } })
+  } : undefined
   return <SheetBody state={state} preview={preview} selectedType={type}
-    onSelectSource={onSelectSource ?? (type => setSelection({ identity, type }))} />
+    openReportedRequest={openReportedRequest} onSelectSource={onSelectSource ?? (type => setSelection({ identity, type }))} />
 }
-function SheetBody({ state, preview, selectedType, onSelectSource }: {
+function SheetBody({ state, preview, selectedType, openReportedRequest, onSelectSource }: {
   state: SheetState
   preview: boolean
   selectedType?: string
+  openReportedRequest?: () => void
   onSelectSource: (type: string | undefined) => void
 }) {
   const { colors } = useAppTheme()
@@ -239,7 +302,7 @@ function SheetBody({ state, preview, selectedType, onSelectSource }: {
       <View style={styles.placeholder}>
         <AppLoadingIndicator color={colors.textSecondary} />
         <Text style={[styles.placeholderMessage, { color: colors.textSecondary }]}>
-          {t('chat.contextCapacity.loading')}
+          {t(preview ? 'chat.contextCapacity.loadingDraft' : 'chat.contextCapacity.loading')}
         </Text>
       </View>
     )
@@ -264,17 +327,19 @@ function SheetBody({ state, preview, selectedType, onSelectSource }: {
   }
   if (state.kind !== 'ready') {
     return <Notice tone="neutral" title={t('chat.contextCapacity.draftUnavailableTitle')}
-      message={t(state.kind === 'draft-busy' ? 'chat.contextCapacity.draftBusy'
+      message={t(state.kind === 'draft-documents-failed' ? 'chat.contextCapacity.draftDocumentsFailed' : state.kind === 'draft-busy' ? 'chat.contextCapacity.draftBusy'
         : state.kind === 'draft-unbound' ? 'chat.contextCapacity.draftUnbound' : 'chat.contextCapacity.draftUnavailable')} />
   }
-  return <CapacityReport view={state.view} preview={preview} reportedInput={state.reportedInput} selectedType={selectedType} onSelectSource={onSelectSource} />
+  return <CapacityReport view={state.view} preview={preview} reportedInput={state.reportedInput} selectedType={selectedType}
+    openReportedRequest={openReportedRequest} onSelectSource={onSelectSource} />
 }
 
-function CapacityReport({ view, preview, reportedInput, selectedType, onSelectSource }: {
+function CapacityReport({ view, preview, reportedInput, selectedType, openReportedRequest, onSelectSource }: {
   view: ContextCapacityView
   preview: boolean
   reportedInput?: ContextReportedInput
   selectedType?: string
+  openReportedRequest?: () => void
   onSelectSource: (type: string | undefined) => void
 }) {
   const { colors } = useAppTheme()
@@ -308,6 +373,10 @@ function CapacityReport({ view, preview, reportedInput, selectedType, onSelectSo
         <Text style={[styles.measurementHint, { color: colors.textTertiary }]}>
           {t(reportedInput ? 'chat.contextCapacity.reportedInputHint' : 'chat.contextCapacity.reportedInputUnavailable')}
         </Text>
+        {openReportedRequest ? <IslePressable accessibilityRole="button" onPress={openReportedRequest}
+          style={[styles.action, { alignSelf: 'flex-start' }]}>
+          <Text style={[styles.previewHint, { color: colors.ui.icon.accentForeground }]}>{t('chat.contextCapacity.openReportedRequest')}</Text>
+        </IslePressable> : null}
       </View> : null}
       {!preview && view.toolDeclarations ? <ToolDeclarationReport receipt={view.toolDeclarations} /> : null}
 
@@ -437,19 +506,20 @@ function CompressionRow({ view }: { view: ContextCapacityView }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const tone = colors.ui.tone.info
+  const { strategy, keptMessageCount, savedTokens } = view.compression
+  const title = strategy === 'application-model-summary' ? t('chat.contextCapacity.compressionModelSummary')
+    : strategy === 'structured-v2' ? t('chat.contextCapacity.compressionLocal')
+    : strategy === 'single-message-truncation' ? t('chat.contextCapacity.compressionTruncated')
+    : t('chat.contextCapacity.compressionTitle')
   return (
     <View style={[styles.compression, { backgroundColor: tone.background, borderColor: tone.border }]}>
       <AppIcon name="memory-brain" color={tone.foreground} size={14} strokeWidth={appIconStroke.regular} />
       <View style={styles.compressionCopy}>
-        <Text numberOfLines={1} style={[styles.compressionTitle, { color: colors.text }]}>
-          {t('chat.contextCapacity.compressionTitle')}
+        <Text style={[styles.compressionTitle, { color: colors.text }]}>
+          {title}
         </Text>
-        <Text numberOfLines={2} style={[styles.compressionDetail, { color: colors.textSecondary }]}>
-          {`${t('chat.contextCapacity.compressionDetail', {
-            strategy: view.compression.strategy,
-            kept: view.compression.keptMessageCount,
-            source: view.compression.sourceMessageCount,
-          })} · ${t('chat.contextCapacity.compressionSaved', { count: view.compression.savedTokens })}`}
+        <Text style={[styles.compressionDetail, { color: colors.textSecondary }]}>
+          {`${t('chat.contextCapacity.compressionKept', { count: keptMessageCount })} · ${t('chat.contextCapacity.compressionSaved', { count: savedTokens })}`}
         </Text>
       </View>
     </View>
@@ -519,8 +589,8 @@ const styles = StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: 'flex-end' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 6, paddingVertical: 10 },
   headerCopy: { flex: 1, minWidth: 0 },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: '800', includeFontPadding: false },
-  subtitle: { marginTop: 2, fontSize: 11, lineHeight: 15, fontWeight: '600', includeFontPadding: false },
+  title: { fontSize: 18, lineHeight: 24, fontWeight: '700', includeFontPadding: false },
+  subtitle: { marginTop: 2, fontSize: 12, lineHeight: 18, fontWeight: '500', includeFontPadding: false },
   closeAction: {
     width: ISLE_MIN_TOUCH_TARGET,
     height: ISLE_MIN_TOUCH_TARGET,
@@ -530,7 +600,8 @@ const styles = StyleSheet.create({
   body: { paddingHorizontal: 16, paddingTop: 12, gap: 10 },
   tabs: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 12 },
   tab: { minHeight: 44, justifyContent: 'center', paddingVertical: 8, borderBottomWidth: 2 },
-  previewHint: { fontSize: 12, lineHeight: 18 },
+  action: { minHeight: 44, justifyContent: 'center', paddingVertical: 8 },
+  previewHint: { fontSize: 13, lineHeight: 20 },
   reported: { gap: 4 },
   placeholder: { paddingVertical: 36, alignItems: 'center', gap: 10 },
   placeholderMessage: { fontSize: 12, lineHeight: 17, fontWeight: '600', textAlign: 'center' },
@@ -554,10 +625,10 @@ const styles = StyleSheet.create({
   metric: { flex: 1, minWidth: 0, gap: 1 },
   metricValue: { fontSize: 13, lineHeight: 18, fontWeight: '800', includeFontPadding: false },
   metricLabel: { fontSize: 9.5, lineHeight: 13, fontWeight: '600', includeFontPadding: false },
-  sectionTitle: { marginTop: 2, fontSize: 12, lineHeight: 16, fontWeight: '800' },
+  sectionTitle: { marginTop: 2, fontSize: 14, lineHeight: 20, fontWeight: '700' },
   segment: { gap: 4, minHeight: 44, paddingVertical: 6 },
   segmentHeader: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
-  segmentLabel: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, fontWeight: '700' },
+  segmentLabel: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, fontWeight: '600' },
   segmentTokens: { fontSize: 11, lineHeight: 15, fontWeight: '700' },
   segmentShare: { minWidth: 34, fontSize: 10.5, lineHeight: 15, fontWeight: '700', textAlign: 'right' },
   segmentTrack: { height: 5, borderRadius: 3, overflow: 'hidden' },
@@ -575,7 +646,7 @@ const styles = StyleSheet.create({
   compressionTitle: { fontSize: 11.5, lineHeight: 16, fontWeight: '800' },
   compressionDetail: { marginTop: 1, fontSize: 10, lineHeight: 14, fontWeight: '600' },
   notice: { padding: 9, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, gap: 2 },
-  noticeTitle: { fontSize: 11.5, lineHeight: 16, fontWeight: '800' },
-  noticeMessage: { fontSize: 10.5, lineHeight: 15, fontWeight: '600' },
+  noticeTitle: { fontSize: 13, lineHeight: 20, fontWeight: '700' },
+  noticeMessage: { fontSize: 13, lineHeight: 20, fontWeight: '400' },
   failureCodes: { marginTop: 2, fontSize: 9.5, lineHeight: 13, fontWeight: '600' },
 })

@@ -1,12 +1,77 @@
 import {
   CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS,
+  CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH,
   CONVERSATION_COMPOSER_DRAFT_SCHEMA,
   CONVERSATION_COMPOSER_DRAFT_TTL_MS,
   createConversationComposerDraftPersistence,
   normalizeConversationComposerDraftEnvelope,
+  type ConversationComposerDraftEnvelope,
 } from './conversationComposerDraft'
 
+function signal() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+function sharedDraftStorage(initial: unknown = null) {
+  let stored: unknown = initial
+  let tail = Promise.resolve()
+  let notifyNextLockRequest: (() => void) | undefined
+  const storage = {
+    read: async () => stored,
+    write: jest.fn(async (value: ConversationComposerDraftEnvelope) => { stored = value }),
+    remove: jest.fn(async () => { stored = null }),
+    runExclusive<T>(work: () => Promise<T>): Promise<T> {
+      const result = tail.then(work)
+      tail = result.then(() => undefined, () => undefined)
+      notifyNextLockRequest?.()
+      notifyNextLockRequest = undefined
+      return result
+    },
+  }
+  const create = (hasAcceptedSubmission?: (key: string, id: string) => Promise<boolean>) =>
+    createConversationComposerDraftPersistence({ storage, now: () => 100, hasAcceptedSubmission })
+  function pauseNextWrite(fail = false) {
+    const writing = signal()
+    const queued = signal()
+    const release = signal()
+    storage.write.mockImplementationOnce(async value => {
+      notifyNextLockRequest = queued.resolve
+      writing.resolve()
+      await release.promise
+      if (fail) throw new Error('storage')
+      stored = value
+    })
+    return { writing: writing.promise, queued: queued.promise, release: release.resolve }
+  }
+  return { create, storage, pauseNextWrite }
+}
+
 describe('conversation composer draft persistence', () => {
+  it('restores a full sendable draft after a cold load and never commits a truncated rejected save', async () => {
+    let stored: unknown = null
+    let fail = false
+    const storage = { read: async () => stored, write: async (value: unknown) => { if (fail) throw Error('storage'); stored = value }, remove: async () => { if (fail) throw Error('storage'); stored = null } }
+    const persistence = createConversationComposerDraftPersistence({ storage, now: () => 100 })
+    const content = '中文 😀 '.repeat(8_000) + '结'.repeat(2_000)
+    expect(content.length).toBe(CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH)
+    await persistence.save('long', content)
+    const cold = createConversationComposerDraftPersistence({ storage, now: () => 100 })
+    expect((await cold.load('long'))?.content).toBe(content)
+    const committed = JSON.stringify(stored)
+    await expect(persistence.save('long', content + 'extra')).rejects.toThrow('draft_content_too_large')
+    expect((await persistence.load('long'))?.content).toBe(content)
+    expect(JSON.stringify(stored)).toBe(committed)
+    fail = true
+    await expect(persistence.save('long', 'failed replacement')).rejects.toThrow('storage')
+    expect((await persistence.load('long'))?.content).toBe(content)
+    expect(JSON.stringify(stored)).toBe(committed)
+    await expect(persistence.remove('long')).rejects.toThrow('storage')
+    expect((await persistence.load('long'))?.content).toBe(content)
+    expect(JSON.stringify(stored)).toBe(committed)
+  })
+
   it('normalizes untrusted records, removes stale entries, and keeps the newest bounded set', () => {
     const now = CONVERSATION_COMPOSER_DRAFT_TTL_MS + 10_000
     const drafts = normalizeConversationComposerDraftEnvelope({
@@ -21,6 +86,40 @@ describe('conversation composer draft persistence', () => {
     }, now)
 
     expect(drafts).toEqual([{ key: 'keep', content: 'latest', updatedAt: now }])
+  })
+
+  describe.each([
+    { label: 'a future schema', raw: { schema: 'islemind.composer-drafts.v2', drafts: [{ key: 'chat', content: 'Future draft', updatedAt: 100, extra: { version: 2 } }] } },
+    { label: 'a malformed envelope', raw: { schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts: { chat: { content: 'Unrecognized draft', updatedAt: 100 } } } },
+  ])('draft storage containing $label', ({ raw }) => {
+    it.each(['load', 'save', 'append', 'remove'] as const)('rejects %s without changing the raw record', async method => {
+      const { create, storage } = sharedDraftStorage(structuredClone(raw))
+      const persistence = create()
+      const operations = {
+        load: () => persistence.load('chat'),
+        save: () => persistence.save('chat', 'New draft'),
+        append: () => persistence.append!('chat', 'New passage'),
+        remove: () => persistence.remove('chat'),
+      }
+
+      const [result] = await Promise.allSettled([operations[method]()])
+
+      expect({ result: result.status, stored: await storage.read() }).toEqual({ result: 'rejected', stored: raw })
+      expect(storage.write).not.toHaveBeenCalled()
+      expect(storage.remove).not.toHaveBeenCalled()
+    })
+
+    it('allows an explicit clear and makes the empty store usable again', async () => {
+      const { create, storage } = sharedDraftStorage(structuredClone(raw))
+      const persistence = create()
+
+      await persistence.clear()
+      expect(storage.remove).toHaveBeenCalledTimes(1)
+      expect(await storage.read()).toBeNull()
+      await expect(persistence.load('chat')).resolves.toBeNull()
+      await persistence.save('chat', 'New draft')
+      await expect(create().load('chat')).resolves.toMatchObject({ content: 'New draft' })
+    })
   })
 
   it('coalesces concurrent reads and serializes saves/removals', async () => {
@@ -55,6 +154,164 @@ describe('conversation composer draft persistence', () => {
     await expect(persistence.load('conversation-1')).resolves.toBeNull()
   })
 
+  it.each(['ordinary save', 'cold append'] as const)('keeps a newer %s ahead of a delayed submission confirmation', async (edit) => {
+    const { create, storage, pauseNextWrite } = sharedDraftStorage()
+    const composer = create()
+    const cold = create()
+    const documents = [{ id: 'selection', documentId: 'saved-document', name: 'Local notes' }]
+    const content = 'Retained passage'
+    const base = { key: 'chat', content, updatedAt: 100, documents }
+    await composer.save('chat', edit === 'cold append' ? '' : content, 100, documents, 'submitted')
+    await expect(composer.load('chat')).resolves.toEqual({ ...base, content: edit === 'cold append' ? '' : content, submissionId: 'submitted' })
+
+    const write = pauseNextWrite()
+    const editing = edit === 'ordinary save' ? cold.save('chat', content, 100, documents) : cold.append!('chat', content)
+    await write.writing
+    const confirmation = composer.remove('chat', 'submitted')
+    await write.queued
+    write.release()
+    await Promise.all([editing, confirmation])
+
+    await expect(composer.load('chat')).resolves.toEqual(base)
+    expect(storage.remove).not.toHaveBeenCalled()
+
+    await cold.save('chat', content, 100, documents, 'submitted-again')
+    await composer.remove('chat', 'submitted-again')
+    await expect(cold.load('chat')).resolves.toBeNull()
+    expect(storage.remove).toHaveBeenCalledTimes(1)
+  })
+
+  describe.each(['text-only save', 'cold append'] as const)('%s after submission acceptance', (edit) => {
+    const acceptedId = 'accepted-submission'
+    const ignoredIds: ReadonlySet<string> = new Set([acceptedId])
+    const documents = [{ id: 'selection', documentId: 'saved-document', name: 'Local notes' }]
+    const writeDraft = (draft: ReturnType<typeof createConversationComposerDraftPersistence>) => edit === 'cold append'
+      ? draft.append!('chat', 'Unsent edit', ignoredIds)
+      : draft.save('chat', 'Unsent edit', undefined, undefined, undefined, ignoredIds)
+
+    it('does not take content or document selections from the accepted snapshot', async () => {
+      const { create } = sharedDraftStorage()
+      await create().save('chat', 'Already sent', 100, documents, acceptedId)
+
+      const lookup = jest.fn(async () => { throw new Error('message receipt unavailable') })
+      await writeDraft(create(lookup))
+
+      await expect(create().load('chat')).resolves.toEqual({ key: 'chat', content: 'Unsent edit', updatedAt: 100 })
+      expect(lookup).not.toHaveBeenCalled()
+    })
+
+    it.each([undefined, `${acceptedId}-other`])('uses a new record with ID %s written while waiting for the shared lock', async (submissionId) => {
+      const { create, pauseNextWrite } = sharedDraftStorage()
+      const first = create()
+      const second = create()
+      await first.save('chat', 'Already sent', 100, documents, acceptedId)
+      const newDocuments = [{ id: 'new-selection', documentId: 'new-saved-document', name: 'New local notes' }]
+      const write = pauseNextWrite()
+      const replacing = first.save('chat', 'New draft', 100, newDocuments, submissionId)
+      await write.writing
+      const editing = writeDraft(second)
+      await write.queued
+      write.release()
+      await Promise.all([replacing, editing])
+
+      await expect(create().load('chat')).resolves.toEqual({
+        key: 'chat', content: edit === 'cold append' ? 'New draft\n\nUnsent edit' : 'Unsent edit', updatedAt: 100, documents: newDocuments,
+      })
+    })
+  })
+
+  describe('drafts with an unreadable submission receipt', () => {
+    const documents = [{ id: 'selection', documentId: 'saved-document', name: 'Local notes' }]
+    const previous = { key: 'chat', content: 'Earlier draft', updatedAt: 100, documents, submissionId: 'submitted' }
+    const initial = { schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts: [previous] }
+    const lookupError = new Error('message receipt unavailable')
+
+    it.each(['append', 'save'] as const)('rejects restore and a merging %s without changing storage until the receipt can be checked', async method => {
+      const { create, storage } = sharedDraftStorage(initial)
+      let unreadable = true
+      const cold = create(async () => {
+        if (unreadable) throw lookupError
+        return method === 'append'
+      })
+
+      await expect(cold.load('chat')).rejects.toBe(lookupError)
+      await expect(cold[method]!('chat', 'New text')).rejects.toBe(lookupError)
+      expect(storage.write).not.toHaveBeenCalled()
+      expect(storage.remove).not.toHaveBeenCalled()
+      expect(await storage.read()).toEqual(initial)
+
+      unreadable = false
+      await cold[method]!('chat', 'New text')
+      // A confirmed receipt drops the old text and documents; a missing receipt preserves the documents.
+      await expect(create().load('chat')).resolves.toEqual({ key: 'chat', content: 'New text', updatedAt: 100,
+        ...(method === 'save' ? { documents } : {}) })
+    })
+
+    it('allows a save that explicitly replaces the document selections without checking the old receipt', async () => {
+      const { create } = sharedDraftStorage(initial)
+      const lookup = jest.fn(async () => { throw lookupError })
+
+      await create(lookup).save('chat', 'Replacement', 100, [])
+
+      await expect(create().load('chat')).resolves.toEqual({ key: 'chat', content: 'Replacement', updatedAt: 100 })
+      expect(lookup).not.toHaveBeenCalled()
+    })
+
+    it('allows a text-only replacement when the old draft has no document selections to inherit', async () => {
+      const { create } = sharedDraftStorage()
+      await create().save('chat', 'Earlier draft', 100, [], 'submitted')
+      const lookup = jest.fn(async () => { throw lookupError })
+
+      await create(lookup).save('chat', 'Replacement')
+
+      await expect(create().load('chat')).resolves.toEqual({ key: 'chat', content: 'Replacement', updatedAt: 100 })
+      expect(lookup).not.toHaveBeenCalled()
+    })
+  })
+
+  it('returns the newer draft from the same load when another owner replaces a confirmed submission', async () => {
+    const { create, storage } = sharedDraftStorage()
+    const writer = create()
+    await writer.save('chat', 'Already sent', 100, [], 'submitted')
+    const checking = signal()
+    const release = signal()
+    const reader = create(async () => {
+      checking.resolve()
+      await release.promise
+      return true
+    })
+
+    const loading = reader.load('chat')
+    await checking.promise
+    await writer.save('chat', 'New draft', 100, [])
+    release.resolve()
+
+    await expect(loading).resolves.toEqual({ key: 'chat', content: 'New draft', updatedAt: 100 })
+    expect(storage.remove).not.toHaveBeenCalled()
+  })
+
+  it('does not clear the prior record when persistence of the submitted marker fails', async () => {
+    const { create, storage, pauseNextWrite } = sharedDraftStorage()
+    const composer = create()
+    const cold = create()
+    const documents = [{ id: 'selection', documentId: 'saved-document', name: 'Local notes' }]
+    const content = 'Retained passage'
+    await cold.save('chat', content, 100, documents, 'prior-submission')
+
+    const write = pauseNextWrite(true)
+    const saving = composer.save('chat', content, 100, documents, 'failed-submission')
+    const failed = saving.catch((error: unknown) => error)
+    await write.writing
+    const confirmation = cold.remove('chat', 'failed-submission')
+    await write.queued
+    write.release()
+    const [failure] = await Promise.all([failed, confirmation])
+    expect(failure).toEqual(new Error('storage'))
+
+    await expect(cold.load('chat')).resolves.toEqual({ key: 'chat', content, updatedAt: 100, documents, submissionId: 'prior-submission' })
+    expect(storage.remove).not.toHaveBeenCalled()
+  })
+
   it('does not resurrect cached records when reset races the first read', async () => {
     let resolveRead!: (value: unknown) => void
     let stored: unknown = {
@@ -82,6 +339,23 @@ describe('conversation composer draft persistence', () => {
     expect(stored).toBeNull()
   })
 
+  it('keeps the existing drafts when a failed clear is followed by a new save without Web Locks', async () => {
+    let stored: ConversationComposerDraftEnvelope | null = null
+    const remove = jest.fn(async () => { stored = null })
+    const storage = { read: async () => stored, write: async (value: ConversationComposerDraftEnvelope) => { stored = value }, remove }
+    const dependencies = { storage, now: () => 100 }
+    const writer = createConversationComposerDraftPersistence(dependencies)
+    await writer.save('original', 'Existing draft')
+    remove.mockRejectedValueOnce(new Error('storage'))
+
+    await expect(writer.clear()).rejects.toThrow('storage')
+    await writer.save('new', 'New draft')
+
+    const reader = createConversationComposerDraftPersistence(dependencies)
+    await expect(reader.load('original')).resolves.toMatchObject({ content: 'Existing draft' })
+    await expect(reader.load('new')).resolves.toMatchObject({ content: 'New draft' })
+  })
+
   it('bounds the persisted record count', async () => {
     let stored: any = null
     const persistence = createConversationComposerDraftPersistence({
@@ -98,5 +372,237 @@ describe('conversation composer draft persistence', () => {
     }
     expect(stored.drafts).toHaveLength(CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS)
     expect(stored.drafts[0].key).toBe(`draft-${CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS + 2}`)
+  })
+
+  it.each(['save', 'append'] as const)('retains a confirmed %s at capacity when timestamps match', async method => {
+    let stored: unknown = null
+    const storage = { read: async () => stored, write: async (value: unknown) => { stored = value }, remove: async () => { stored = null } }
+    const dependencies = { storage, now: () => 100 }
+    const writer = createConversationComposerDraftPersistence(dependencies)
+    for (let index = 0; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index += 1) {
+      await writer.save(`existing-${index}`, `draft ${index}`)
+    }
+
+    await writer[method]!('new-draft', 'New content')
+
+    const freshReader = createConversationComposerDraftPersistence(dependencies)
+    await expect(writer.load('new-draft')).resolves.toMatchObject({ content: 'New content' })
+    await expect(freshReader.load('new-draft')).resolves.toMatchObject({ content: 'New content' })
+    expect(stored).toMatchObject({ drafts: expect.arrayContaining([expect.objectContaining({ key: 'new-draft' })]) })
+  })
+
+  it('does not repersist a draft evicted by an append when another draft is removed', async () => {
+    let stored: unknown = null
+    let time = 100
+    const storage = { read: async () => stored, write: async (value: unknown) => { stored = value }, remove: async () => { stored = null } }
+    const dependencies = { storage, now: () => ++time }
+    const writer = createConversationComposerDraftPersistence(dependencies)
+    await writer.save('oldest', 'Old content')
+    for (let index = 1; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index += 1) {
+      await writer.save(`existing-${index}`, `draft ${index}`)
+    }
+    await writer.append!('new-draft', 'Source passage')
+    const beforeRemoval = createConversationComposerDraftPersistence(dependencies)
+    await expect(beforeRemoval.load('oldest')).resolves.toBeNull()
+
+    await writer.remove('new-draft')
+
+    await expect(writer.load('oldest')).resolves.toBeNull()
+    const freshReader = createConversationComposerDraftPersistence(dependencies)
+    await expect(freshReader.load('oldest')).resolves.toBeNull()
+    await expect(freshReader.load('existing-1')).resolves.toMatchObject({ content: 'draft 1' })
+  })
+})
+
+describe('failed queue recovery storage', () => {
+  const documents = [{ id: 'selection', documentId: 'saved-document', name: 'Local notes' }]
+
+  it('restores parked content separately after a cold open and moves the exact FIFO record once', async () => {
+    const { create, storage } = sharedDraftStorage()
+    const first = create()
+    await first.save('chat', 'Existing draft')
+    const legacy = await storage.read() as ConversationComposerDraftEnvelope
+    expect(legacy).not.toHaveProperty('deferredDrafts')
+    await first.defer!('chat', 'composer-first', '', documents)
+    await first.defer!('chat', 'composer-second', 'Second recovery', [])
+    await first.defer!('chat', 'composer-first', 'Duplicate ignored', [])
+    expect((await storage.read() as ConversationComposerDraftEnvelope).drafts).toEqual(legacy.drafts)
+
+    const cold = create()
+    const head = { key: 'chat', submissionId: 'composer-first', content: '', updatedAt: 100, documents }
+    await expect(cold.load('chat')).resolves.toMatchObject({ content: 'Existing draft' })
+    await expect(cold.loadDeferred!('chat')).resolves.toEqual(head)
+    await expect(cold.promoteDeferred!('chat', head.submissionId)).resolves.toBeNull()
+    await cold.remove('chat')
+    await expect(cold.load('chat')).resolves.toBeNull()
+    await expect(cold.promoteDeferred!('chat', 'composer-second')).resolves.toBeNull()
+    await expect(cold.promoteDeferred!('chat', head.submissionId)).resolves.toEqual(head)
+    await expect(cold.promoteDeferred!('chat', head.submissionId)).resolves.toBeNull()
+
+    const reopened = create()
+    await expect(reopened.load('chat')).resolves.toEqual(head)
+    await expect(reopened.loadDeferred!('chat')).resolves.toMatchObject({ submissionId: 'composer-second' })
+    await expect(reopened.promoteDeferred!('chat', 'composer-second')).resolves.toBeNull()
+  })
+
+  it('retires a matching queued primary and protects its adopted recovery from late queue cleanup', async () => {
+    const { create, storage, pauseNextWrite } = sharedDraftStorage()
+    const queuedId = 'composer-queued'
+    const adoptionId = 'composer-recovery'
+    const lookup = jest.fn(async (_key: string, _id: string) => false)
+    const writer = create(lookup)
+    await writer.save('chat', 'Queued content', 100, documents, queuedId)
+    const queued = await storage.read()
+    storage.write.mockRejectedValueOnce(new Error('storage'))
+    await expect(writer.defer!('chat', queuedId, 'Queued content', documents)).rejects.toThrow('storage')
+    expect(await storage.read()).toEqual(queued)
+
+    const original = { key: 'chat', submissionId: queuedId, content: 'Queued content', updatedAt: 100, documents }
+    await writer.defer!('chat', queuedId, original.content, documents)
+    expect(await storage.read()).toEqual({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts: [], deferredDrafts: [original] })
+    await create().remove('chat', queuedId)
+    await expect(create().loadDeferred!('chat')).resolves.toEqual(original)
+
+    const write = pauseNextWrite()
+    const promotion = writer.promoteDeferred!('chat', queuedId, new Set([queuedId]), adoptionId)
+    await write.writing
+    const lateCleanup = create().remove('chat', queuedId)
+    await write.queued
+    write.release()
+
+    const adopted = { ...original, submissionId: adoptionId }
+    await expect(promotion).resolves.toEqual(adopted)
+    await lateCleanup
+    expect(lookup).toHaveBeenCalledWith('chat', queuedId)
+    expect(await storage.read()).toEqual({ schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA, drafts: [adopted] })
+    await expect(create().load('chat')).resolves.toEqual(adopted)
+  })
+
+  it('does not replace a new draft committed ahead of a waiting promotion under the shared lock', async () => {
+    const { create, pauseNextWrite } = sharedDraftStorage()
+    const editor = create()
+    const recovery = create()
+    await recovery.defer!('chat', 'composer-failed', 'Parked content', documents)
+    const write = pauseNextWrite()
+    const saving = editor.save('chat', 'Newer edit')
+    await write.writing
+    const promotion = recovery.promoteDeferred!('chat', 'composer-failed')
+    await write.queued
+    write.release()
+    await saving
+    await expect(promotion).resolves.toBeNull()
+    await expect(create().load('chat')).resolves.toMatchObject({ content: 'Newer edit' })
+    await expect(create().loadDeferred!('chat')).resolves.toMatchObject({ content: 'Parked content', documents })
+  })
+
+  it.each(['receipt check', 'draft write'] as const)('does not publish a promotion overtaken by deletion during the %s', async blockedAt => {
+    const { storage, pauseNextWrite } = sharedDraftStorage()
+    const receipt = signal(), finishReceipt = signal()
+    let generation = '0'
+    const open = () => createConversationComposerDraftPersistence({
+      storage, now: () => 100, readRecoveryGeneration: async () => generation,
+      hasAcceptedSubmission: async (_key, id) => {
+        if (blockedAt === 'receipt check' && id === 'composer-old') {
+          receipt.resolve()
+          await finishReceipt.promise
+        }
+        return false
+      },
+    })
+    const owner = open()
+    await owner.defer!('chat', 'composer-old', 'Parked before deletion', documents)
+    const write = blockedAt === 'draft write' ? pauseNextWrite() : undefined
+    const promotion = owner.promoteDeferred!('chat', 'composer-old', undefined, 'composer-old-adoption')
+    await (write?.writing ?? receipt.promise)
+    generation = '7' // Deletion committed, then the same ID returned from backup.
+    write?.release()
+    finishReceipt.resolve()
+    await expect(promotion).resolves.toBeNull()
+    const restored = open()
+    await expect(restored.load('chat')).resolves.toBeNull()
+    await expect(restored.loadDeferred!('chat')).resolves.toBeNull()
+    await restored.defer!('chat', 'composer-new', 'Parked after restore', [])
+    await expect(restored.promoteDeferred!('chat', 'composer-new')).resolves.toMatchObject({ content: 'Parked after restore' })
+  })
+
+  it('checks durable receipts before exposing or promoting parked drafts and replaces only accepted primaries', async () => {
+    const { create, storage } = sharedDraftStorage()
+    const writer = create()
+    await writer.save('chat', 'Accepted primary', 100, [], 'composer-local-accepted')
+    await writer.defer!('chat', 'composer-accepted', 'Accepted recovery', [])
+    await writer.defer!('chat', 'composer-failed', 'Still unsent', documents)
+    const initial = await storage.read()
+    const unreadable = create(async () => { throw new Error('receipt unavailable') })
+    await expect(unreadable.loadDeferred!('chat')).rejects.toThrow('receipt unavailable')
+    await expect(unreadable.promoteDeferred!('chat', 'composer-accepted')).rejects.toThrow('receipt unavailable')
+    expect(await storage.read()).toEqual(initial)
+
+    const lookup = jest.fn(async (_key: string, id: string) => id === 'composer-accepted')
+    const reader = create(lookup)
+    await expect(reader.loadDeferred!('chat')).resolves.toMatchObject({ submissionId: 'composer-failed' })
+    await expect(reader.promoteDeferred!('chat', 'composer-failed', new Set(['composer-local-accepted'])))
+      .resolves.toMatchObject({ content: 'Still unsent', documents, submissionId: 'composer-failed' })
+    expect(lookup).not.toHaveBeenCalledWith('chat', 'composer-local-accepted')
+    expect(await storage.read()).not.toHaveProperty('deferredDrafts')
+    await reader.remove('chat', 'composer-local-accepted')
+    await expect(reader.load('chat')).resolves.toMatchObject({ submissionId: 'composer-failed' })
+  })
+
+  it('keeps both lanes intact when the single promotion write fails and can retry after a cold open', async () => {
+    const { create, storage } = sharedDraftStorage()
+    const writer = create()
+    await writer.save('unrelated', 'Keep this primary')
+    await writer.save('chat', 'Previously accepted', 100, [], 'composer-previous')
+    await writer.defer!('chat', 'composer-failed', 'Parked content', documents)
+    const initial = await storage.read()
+    const lookup = async (_key: string, id: string) => id === 'composer-previous'
+    storage.write.mockRejectedValueOnce(new Error('storage'))
+    await expect(create(lookup).promoteDeferred!('chat', 'composer-failed')).rejects.toThrow('storage')
+    expect(await storage.read()).toEqual(initial)
+
+    await expect(create(lookup).promoteDeferred!('chat', 'composer-failed')).resolves.toMatchObject({ content: 'Parked content', documents })
+    await expect(create().loadDeferred!('chat')).resolves.toBeNull()
+    await expect(create().load('unrelated')).resolves.toMatchObject({ content: 'Keep this primary' })
+  })
+
+  it('keeps a separate cap without evicting recovery and frees expired capacity without a reload', async () => {
+    let stored: ConversationComposerDraftEnvelope | null = null
+    let time = 100
+    const storage = { read: async () => stored, write: async (value: ConversationComposerDraftEnvelope) => { stored = value }, remove: async () => { stored = null } }
+    const owner = createConversationComposerDraftPersistence({ storage, now: () => time })
+    for (let index = 0; index < CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS; index++) {
+      await owner.save(`primary-${index}`, `Primary ${index}`)
+    }
+    for (let index = 0; index < 24; index++) {
+      await owner.defer!('chat', `composer-${index}`, `Recovery ${index}`, [])
+    }
+    const initial = await storage.read()
+    expect(initial?.drafts).toHaveLength(CONVERSATION_COMPOSER_DRAFT_MAX_RECORDS)
+    expect(initial?.deferredDrafts).toHaveLength(24)
+    await expect(owner.defer!('chat', 'composer-overflow', 'No slot yet', [])).rejects.toThrow('deferred_draft_limit_reached')
+    expect(await storage.read()).toEqual(initial)
+
+    time += CONVERSATION_COMPOSER_DRAFT_TTL_MS + 1
+    await expect(owner.loadDeferred!('chat')).resolves.toBeNull()
+    await owner.defer!('chat', 'composer-after-expiry', 'Now available', [])
+    expect((await storage.read())?.deferredDrafts).toMatchObject([{ submissionId: 'composer-after-expiry' }])
+  })
+
+  it('cleans only the named recovery on conversation deletion and removes both lanes on reset', async () => {
+    const { create, storage } = sharedDraftStorage()
+    const writer = create()
+    await writer.save('chat', 'Independent primary')
+    await writer.defer!('chat', 'composer-first', 'First recovery', [])
+    await writer.defer!('chat', 'composer-next', 'Next recovery', [])
+    await writer.defer!('other', 'composer-other', 'Other recovery', [])
+    await writer.removeDeferred!('chat')
+    await expect(create().loadDeferred!('chat')).resolves.toBeNull()
+    await expect(create().load('chat')).resolves.toMatchObject({ content: 'Independent primary' })
+    await expect(create().loadDeferred!('other')).resolves.toMatchObject({ content: 'Other recovery' })
+
+    await writer.clear()
+    expect(await storage.read()).toBeNull()
+    await expect(create().load('chat')).resolves.toBeNull()
+    await expect(create().loadDeferred!('other')).resolves.toBeNull()
   })
 })

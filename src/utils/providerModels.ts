@@ -1,5 +1,5 @@
 import { getModelConfig } from '@/types/modelCatalog'
-import type { AIProvider, ModelAlias, ProviderCredentialGroup } from '@/types/providerContracts'
+import type { AIModel, AIProvider, ModelAlias, ProviderCredentialGroup } from '@/types/providerContracts'
 import { normalizeModelId } from '@/utils/modelReasoning'
 import { getProviderRemoteModelSources, isProviderModelSelected } from '@/modules/providers'
 export type ModelQuickGroup =
@@ -65,10 +65,11 @@ const HISTORICAL_DEEPSEEK_MODEL_SETS = [
 ]
 
 export function hasRemoteProviderModelEvidence(provider: AIProvider): boolean {
-  return provider.lastModelSyncStatus === 'ok' ||
+  return provider.modelCatalogKnown === true ||
+    provider.lastModelSyncStatus === 'ok' ||
     provider.lastTestStatus === 'ok' ||
     provider.modelConfigs?.some((model) => model.source === 'remote') ||
-    provider.credentialGroups?.some((group) => group.lastModelSyncStatus === 'ok') ||
+    provider.credentialGroups?.some((group) => group.modelCatalogKnown === true || group.lastModelSyncStatus === 'ok') ||
     false
 }
 
@@ -162,30 +163,67 @@ export function resolveProviderModelAlias(provider: Pick<AIProvider, 'modelAlias
   return match?.model ?? model
 }
 
-export function getProviderDisplayModel(provider: Pick<AIProvider, 'modelAliases' | 'modelConfigs' | 'type'> | undefined, model: string | null): string {
+type ModelDisplayProvider = Pick<AIProvider, 'modelAliases' | 'modelConfigs' | 'type'>
+
+/** Create a display lookup for a catalog without scanning its configs for each row. */
+export function createProviderModelDisplay(provider: ModelDisplayProvider) {
+  const aliases = new Map(normalizeProviderModelAliases(provider).map(alias => [alias.alias.toLowerCase(), alias]))
+  const configs = new Map<string, AIModel>()
+  const rawConfigs = new Map<string, AIModel>()
+  const byName = new Map<string, { id: string | undefined; multiple?: boolean }>()
+  for (const config of provider.modelConfigs ?? []) {
+    const rawId = config.id
+    const id = rawId?.trim()
+    if (id && !configs.has(id)) configs.set(id, config)
+    if (rawId && !rawConfigs.has(rawId)) rawConfigs.set(rawId, config)
+    const name = config.name?.trim().toLowerCase()
+    if (name === undefined) continue
+    const entry = byName.get(name)
+    if (!entry) byName.set(name, { id })
+    else if (entry.id !== id) entry.multiple = true
+  }
+  return (model: string): string => {
+    const id = model.trim()
+    if (!id) return model
+    const alias = aliases.get(id.toLowerCase())
+    if (alias) return `${alias.alias} (${alias.model})`
+    return formatProviderModelName(id, configs.get(id), () => {
+      const rawConfig = rawConfigs.get(model)
+      return getModelConfig(model, provider.type, { ...provider, modelConfigs: rawConfig ? [rawConfig] : [] }).name
+    }, name => {
+      const sameName = byName.get(name)
+      return Boolean(sameName && (sameName.multiple || sameName.id !== id))
+    })
+  }
+}
+
+export function getProviderDisplayModel(provider: ModelDisplayProvider | undefined, model: string | null): string {
   if (model === null) return ''
   const normalized = model.trim()
   if (!normalized) return model
   const match = provider ? normalizeProviderModelAliases(provider).find((item) => item.alias.toLowerCase() === normalized.toLowerCase()) : undefined
   if (match) return `${match.alias} (${match.model})`
   const exactConfig = provider?.modelConfigs?.find((item) => sameProviderModelId(item.id, normalized))
-  const displayName = exactConfig?.name?.trim() || getModelConfig(model, provider?.type, provider?.modelConfigs).name
-  if (exactConfig?.upstreamProvider) {
-    const source = exactConfig.upstreamProvider
-    const sourceName = source.automatic ? 'Auto' : source.name
-    const separator = displayName.indexOf(' / ')
-    const normalizeSource = (value: string) => value.toLowerCase().replace(/[\s_-]+/g, '')
-    const prefix = separator >= 0 ? normalizeSource(displayName.slice(0, separator)) : ''
-    const name = prefix && [sourceName, source.id].some(value => normalizeSource(value) === prefix)
-      ? displayName.slice(separator + 3) : displayName
-    return `${sourceName} / ${name}`
-  }
-  if (!provider?.modelConfigs?.length) return displayName
-  const normalizedDisplayName = displayName.trim().toLowerCase()
-  const duplicates = provider.modelConfigs.filter((item) =>
-    item.name?.trim().toLowerCase() === normalizedDisplayName && !sameProviderModelId(item.id, normalized)
+  return formatProviderModelName(normalized, exactConfig, () => getModelConfig(model, provider?.type, provider).name,
+    name => provider?.modelConfigs?.some(item =>
+      item.name?.trim().toLowerCase() === name && !sameProviderModelId(item.id, normalized)) ?? false,
   )
-  return duplicates.length ? `${displayName} (${modelDisplaySuffix(normalized)})` : displayName
+}
+
+function formatProviderModelName(id: string, config: AIModel | undefined, fallbackName: () => string, hasDuplicateName: (name: string) => boolean): string {
+  const name = config?.name?.trim() || fallbackName()
+  if (config?.upstreamProvider) return formatModelSourceName(config.upstreamProvider, name)
+  return hasDuplicateName(name.trim().toLowerCase()) ? `${name} (${modelDisplaySuffix(id)})` : name
+}
+
+function formatModelSourceName(source: NonNullable<AIModel['upstreamProvider']>, displayName: string): string {
+  const sourceName = source.automatic ? 'Auto' : source.name
+  const separator = displayName.indexOf(' / ')
+  const normalizeSource = (value: string) => value.toLowerCase().replace(/[\s_-]+/g, '')
+  const prefix = separator >= 0 ? normalizeSource(displayName.slice(0, separator)) : ''
+  const name = prefix && [sourceName, source.id].some(value => normalizeSource(value) === prefix)
+    ? displayName.slice(separator + 3) : displayName
+  return `${sourceName} / ${name}`
 }
 
 function sameProviderModelId(left: string | undefined, right: string | undefined): boolean {
@@ -293,7 +331,7 @@ function normalizeModelFamilyText(value: string): string {
 }
 
 export function isProviderChatCompatibleModel(provider: AIProvider, model: string): boolean {
-  return getModelConfig(resolveProviderModelAlias(provider, model), provider.type, provider.modelConfigs).chatCompatible !== false
+  return getModelConfig(resolveProviderModelAlias(provider, model), provider.type, provider).chatCompatible !== false
 }
 
 function filterChatCompatibleModels(provider: AIProvider, models: string[]): string[] {

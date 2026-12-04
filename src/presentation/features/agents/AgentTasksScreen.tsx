@@ -1,112 +1,142 @@
-import { useCallback, useRef, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
-import { ScrollView } from '@/components/ui/AppScrollView'
+import { useRef, type RefObject } from 'react'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
+import { FlatList } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
-import { useFocusEffect } from 'expo-router'
+import { FeedbackAnnouncement } from '@/components/ui/FeedbackGlyph'
 import { useTranslation } from 'react-i18next'
-import { IsleButton, IsleInput, IslePanel, IsleToggle, IslePressable, IsleSelect } from '@/components/ui/isle'
-import { IsleEmptyState } from '@/components/ui/isle/EmptyState'
+import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleInput, IslePressable, IsleSelect, IsleToggle } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
-import { FeedbackGlyph } from '@/components/ui/FeedbackGlyph'
-import { WorkspaceIntro } from '@/components/ui/WorkspaceIntro'
 import { useAppTheme } from '@/hooks/useAppTheme'
-import { sanitizeTraceDisplayText } from '@/core'
 import type { AgentTaskPort } from './agentTaskPort'
-import type { AgentDefinition, AssistantRunSummary } from '@/modules/assistant-runtime'
+import type { AssistantRunSummary } from '@/modules/assistant-runtime'
+import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
+import { WORKSPACE_LIST_MAX_WIDTH } from '@/presentation/layout/workspaceLayout'
+import { WorkspaceChoice } from '@/presentation/layout/WorkspaceChoice'
+import { AgentTaskListItem } from './AgentTaskListItem'
+import { AGENT_TASK_FILTERS, filterAgentTaskPage } from './agentTaskListPresentation'
+import { useAgentTaskLaunch } from './useAgentTaskLaunch'
+import { useAgentTaskBrowse } from './useAgentTaskBrowse'
+import { AgentSection } from './AgentSection'
+
+export type AgentTaskSource = { phase: 'loading' | 'missing' | 'failed' } | { phase: 'ready'; title: string }
 
 /** Task commands are injected; this screen never owns an executor or a polling loop. */
-export function AgentTasksScreen({ runtime, conversationId, onOpenRun, onManageAgents }: {
-  runtime: AgentTaskPort; conversationId?: string; onOpenRun(id: string): void; onManageAgents(): void
+export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingRef, onRetrySource, onNewTask, onOpenRun, onManageAgents, onOpenConversation, onOpenDesktop }: {
+  runtime: AgentTaskPort; conversationId?: string; source?: AgentTaskSource; onRetrySource?(): void; onNewTask?(): void;
+  pageHeadingRef?: RefObject<View | null>;
+  onOpenRun(id: string): void; onManageAgents(): void; onOpenConversation?(): void; onOpenDesktop?(): void
 }) {
   const { t } = useTranslation(); const { colors } = useAppTheme()
-  const [agents, setAgents] = useState<AgentDefinition[]>([])
-  const [runs, setRuns] = useState<readonly AssistantRunSummary[]>([])
-  const [agentId, setAgentId] = useState(''); const [text, setText] = useState('')
-  const [taskKind, setTaskKind] = useState<'chat' | 'research' | 'artifact'>('chat')
-  const [background, setBackground] = useState(false); const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(false); const [loading, setLoading] = useState(true)
-  const [errorDetail, setErrorDetail] = useState<string>()
-  const [pageAfter, setPageAfter] = useState(''); const [refresh, setRefresh] = useState(0)
-  const locked = useRef(false); const lifetime = useRef(0)
-  useFocusEffect(useCallback(() => {
-    const epoch = ++lifetime.current
-    let reading = false; let again = false
-    const loadRuns = async () => {
-      if (reading) { again = true; return }
-      reading = true
-      do {
-        again = false
-        try { const rows = await runtime.listRuns(conversationId); if (epoch === lifetime.current) setRuns(rows) }
-        catch { if (epoch === lifetime.current) setError(true) }
-      } while (again && epoch === lifetime.current)
-      reading = false
-    }
-    setLoading(true); setError(false); setErrorDetail(undefined)
-    void Promise.all([loadRuns(), runtime.definitions.list({ afterId: pageAfter, limit: 50 }).then((rows) => {
-      if (epoch === lifetime.current) { setAgents(rows); setAgentId((current) => rows.some((a) => a.id === current) ? current : rows[0]?.id ?? '') }
-    })]).catch(() => { if (epoch === lifetime.current) setError(true) })
-      .finally(() => { if (epoch === lifetime.current) setLoading(false) })
-    const unsubscribe = runtime.subscribe(({ journalEntry }) => { if (journalEntry.type !== 'stream.event') void loadRuns() })
-    return () => { ++lifetime.current; unsubscribe() }
-  }, [runtime, conversationId, pageAfter, refresh]))
-  const body = { color: colors.textSecondary, fontSize: 14, lineHeight: 21 }
-  async function start() {
-    if (locked.current || !conversationId || !agentId || !text.trim()) return
-    locked.current = true; setBusy(true); setError(false); setErrorDetail(undefined)
-    const epoch = lifetime.current
-    try {
-      const input = { conversationId, agentId, text, background, taskKind }
-      const run = await runtime.start(input)
-      if (epoch === lifetime.current) { setText(''); onOpenRun(run.id) }
-    } catch (cause) {
-      if (epoch === lifetime.current) {
-        setError(true)
-        setErrorDetail(cause instanceof Error ? sanitizeTraceDisplayText(cause.message, 400) : undefined)
+  const layout = useWorkspaceLayout()
+  const launch = useAgentTaskLaunch(runtime, conversationId, onOpenRun)
+  const { agentId, text, taskKind, background } = launch.draft
+  const { busy, acceptAgents } = launch
+  const browse = useAgentTaskBrowse(runtime, conversationId, acceptAgents)
+  const { agents, runs, catalogLoading, catalogError, historyLoading, historyError } = browse
+  const { pageAfter, before, query, filter } = browse.state
+  const list = useRef<FlatList<AssistantRunSummary>>(null)
+  const typography = colors.design!.semantic.typography
+  const body = [typography.body, { color: colors.textSecondary }]
+  const sourceReady = !source || source.phase === 'ready'
+  const selectedAgent = agents.find(agent => agent.id === agentId)
+  const refreshing = catalogLoading || historyLoading
+  const canStart = sourceReady && !busy && !refreshing && !catalogError && !historyError && !!selectedAgent && !!text.trim()
+  const sourceTitle = source?.phase === 'ready' ? source.title.trim() || t('conversation.untitled') : undefined
+  const visibleRuns = filterAgentTaskPage(runs, filter, query)
+  const emptyMessage = t(runs.length || before ? 'taskExperience.noMatches' : 'agentTasks.empty')
+  const resultMessage = historyLoading || historyError ? undefined : visibleRuns.length
+    ? t('taskExperience.pageCount', { shown: visibleRuns.length, count: runs.length }) : emptyMessage
+  const showSearch = runs.length > 0 || !!before || !!query || filter !== 'all'
+  const changePage = (event: GestureResponderEvent, cursor?: NonNullable<typeof before>) => {
+    if (Platform.OS === 'web' && pageHeadingRef?.current) {
+      const button = event.currentTarget as unknown as HTMLElement | null
+      // The new page removes its paging buttons while loading. Move focus before that commit.
+      if (button && button.ownerDocument.activeElement === button) {
+        (pageHeadingRef.current as unknown as HTMLElement).focus({ preventScroll: true })
       }
     }
-    finally { locked.current = false; setBusy(false) }
+    browse.change({ before: cursor })
+    list.current?.scrollToOffset({ offset: 0, animated: false })
   }
-  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, padding: 20, gap: 20 }}>
-    <WorkspaceIntro title={t('livelyUi.agentEmptyTitle')} description={t('agentTasks.newRunHint')} icon="workflow" />
-    {error ? <Text accessibilityRole="alert" style={body}>{t('agentTasks.failed')}</Text> : null}
-    {error && errorDetail ? <Text selectable accessibilityLiveRegion="polite" style={body}>{errorDetail}</Text> : null}
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-      <IsleButton label={t('agents.title')} onPress={onManageAgents} disabled={busy} />
-      <IsleButton label={t('agentTasks.refresh')} onPress={() => setRefresh((n) => n + 1)} busy={loading} disabled={busy || loading} />
+  return <FlatList ref={list} testID="agent-task-list" data={visibleRuns} keyExtractor={run => run.id}
+    initialNumToRender={12} maxToRenderPerBatch={12} windowSize={7} keyboardShouldPersistTaps="handled"
+    contentContainerStyle={{ flexGrow: 1, width: '100%', alignSelf: 'center', maxWidth: WORKSPACE_LIST_MAX_WIDTH, paddingHorizontal: layout.gutter, paddingBottom: 24 }}
+    ListHeaderComponent={<View style={{ gap: 8, paddingBottom: 8 }}>
+    <FeedbackAnnouncement message={resultMessage} testID="agent-task-result-announcement" />
+    <View style={styles.commands}>
+      {onNewTask && !conversationId ? <IsleButton compact testID="agent-tasks-new" label={t('taskExperience.newTask')}
+        tone="primary" icon={color => <AppIcon name="add" size={16} color={color} />} onPress={onNewTask} /> : null}
+      {onOpenDesktop ? <IsleButton compact label={t('desktopAgent.title')} onPress={onOpenDesktop} /> : null}
+      <View style={{ flex: 1 }} />
+      <IslePressable accessibilityRole="button" accessibilityLabel={t('agentTasks.refresh')}
+        accessibilityState={{ busy: refreshing, disabled: busy || refreshing }} disabled={busy || refreshing}
+        onPress={() => { launch.refresh(); browse.refresh() }} style={styles.iconAction}>
+        <AppIcon name="refresh" size={18} color={colors.textSecondary} />
+      </IslePressable>
     </View>
-    {conversationId ? <IslePanel contentStyle={{ padding: 16, gap: 12 }}>
-      <Text style={body}>{t('agentTasks.selectAgent')}</Text>
-      {loading ? <Text style={body}>{t('agentTasks.loading')}</Text> : agents.length ? <IsleSelect value={agentId}
-        options={agents.map((a) => ({ label: a.name, value: a.id }))} onChange={(id) => { if (!busy) setAgentId(id) }} />
-        : <Text style={body}>{t('agentTasks.noAgents')}</Text>}
+    {conversationId ? <View testID="agent-task-compose" style={{ gap: 8, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
+      <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('taskExperience.newTask')}</Text>
+      {sourceTitle ? <Text testID="agent-task-source-title" style={body}>{t('taskExperience.sourceTitle', { title: sourceTitle })}</Text>
+        : source?.phase === 'loading' ? <Text accessibilityLiveRegion="polite" style={body}>{t('agentTasks.loading')}</Text>
+          : !sourceReady ? <View style={{ alignItems: 'flex-start', gap: 6 }}>
+            <Text accessibilityRole="alert" style={body}>{t(source?.phase === 'missing' ? 'taskExperience.sourceMissing' : 'taskExperience.sourceReadFailed')}</Text>
+            {source?.phase === 'failed' && onRetrySource ? <IsleButton compact label={t('common.retry')} onPress={onRetrySource} /> : null}
+          </View> : null}
+      {catalogError ? <Text accessibilityRole="alert" style={body}>{t('agentTasks.catalogLoadFailed')}</Text> : null}
+      {catalogLoading ? <Text style={body}>{t('agentTasks.loading')}</Text> : agents.length ? <IsleSelect value={selectedAgent?.id} testID="agent-task-agent" accessibilityLabel={t('agentTasks.selectAgent')} disabled={busy}
+        options={agents.map((a) => ({ label: a.name, value: a.id }))} onChange={(id) => launch.change({ agentId: id })} />
+        : !catalogError ? <View style={{ alignItems: 'flex-start', gap: 6 }}>
+          <Text style={body}>{t('agentTasks.noAgents')}</Text>
+          <IsleButton compact label={t('taskExperience.setUpAssistant')} onPress={onManageAgents} disabled={busy} />
+        </View> : null}
+      {pageAfter || agents.length === 50 ?
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {pageAfter ? <IsleButton label={t('agentTasks.firstPage')} onPress={() => setPageAfter('')} disabled={busy} /> : null}
-        {agents.length === 50 ? <IsleButton label={t('agentTasks.nextPage')} onPress={() => setPageAfter(agents[49].id)} disabled={busy} /> : null}
+        {pageAfter ? <IsleButton label={t('agentTasks.firstPage')} onPress={() => browse.change({ pageAfter: '' })} disabled={busy} /> : null}
+        {agents.length === 50 ? <IsleButton label={t('agentTasks.nextPage')} onPress={() => browse.change({ pageAfter: agents[49].id })} disabled={busy || catalogLoading} /> : null}
+      </View> : null}
+      <IsleInput placeholder={t('agentTasks.request')} accessibilityLabel={t('agentTasks.request')} value={text}
+        onChangeText={value => launch.change({ text: value })} multiline numberOfLines={3} maxLength={32_000} editable={!busy} />
+      <AgentSection testID="agent-task-options" title={t('taskExperience.taskOptions')}
+        summary={[taskKind !== 'chat' ? t(`agentTasks.kind.${taskKind}`) : '', background ? t('taskExperience.backgroundAllowed') : ''].filter(Boolean).join(' · ')}>
+        <IsleSelect value={taskKind} testID="agent-task-kind" accessibilityLabel={t('taskExperience.taskKind')} disabled={busy}
+          options={(['chat', 'research', 'artifact'] as const).map(value => ({ value, label: t(`agentTasks.kind.${value}`) }))}
+          onChange={value => launch.change({ taskKind: value as typeof taskKind })} />
+        <IsleToggle title={t('agentTasks.background')} description={t('agentTasks.backgroundHint')} active={background} disabled={busy}
+          onPress={() => launch.change({ background: !background })} />
+      </AgentSection>
+      {launch.error !== undefined ? <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ gap: 8 }}>
+        <Text style={[body, { color: colors.ui.tone.danger.foreground }]}>{t('agentTasks.failed')}</Text>
+        {launch.error ? <Text selectable style={body}>{launch.error}</Text> : null}
+      </View> : null}
+      <View style={styles.commands}>
+        <IsleButton label={t('agentTasks.start')} tone="primary" onPress={() => { if (canStart) void launch.start() }}
+          busy={busy} disabled={!canStart} />
+        {sourceReady && onOpenConversation ? <IsleButton compact testID="agent-tasks-open-chat" label={t('taskExperience.openConversation')} onPress={onOpenConversation} disabled={busy} /> : null}
       </View>
-      <IsleSelect value={taskKind} options={(['chat', 'research', 'artifact'] as const).map((value) => ({ value, label: t(`agentTasks.kind.${value}`) }))}
-        onChange={(value) => { if (!busy) setTaskKind(value as typeof taskKind) }} />
-      <IsleInput label={t('agentTasks.request')} accessibilityLabel={t('agentTasks.request')} value={text}
-        onChangeText={setText} multiline numberOfLines={5} maxLength={32_000} editable={!busy} />
-      <IsleToggle title={t('agentTasks.background')} description={t('agentTasks.backgroundHint')}
-        active={background} disabled={busy} onPress={() => setBackground(current => !current)} />
-      <IsleButton label={t('agentTasks.start')} onPress={() => { void start() }} busy={busy} disabled={busy || loading || error || !agentId || !text.trim()} />
-    </IslePanel> : <Text style={body}>{t('agentTasks.openConversation')}</Text>}
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.ui.section.divider }}>
-      <Text accessibilityRole="header" style={{ flex: 1, color: colors.text, fontSize: 18, fontWeight: '700' }}>{t('agentTasks.history')}</Text>
-      <FeedbackGlyph phase={loading ? 'pending' : 'idle'} label={t('agentTasks.loading')} />
-    </View>
-    {!runs.length && !loading && !error ? <IsleEmptyState title={t('agentTasks.empty')} description={t('livelyUi.agentEmptyDescription')} icon="workflow" contextual /> : null}
-    <View accessibilityRole="list">
-      {runs.map((run) => <IslePressable key={run.id} haptic accessibilityRole="button" accessibilityLabel={`${t('agentTasks.openRun')} ${run.id}`} onPress={() => onOpenRun(run.id)}
-        style={{ paddingVertical: 18, minHeight: 80, flexDirection: 'row', alignItems: 'center', gap: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
-        <View pointerEvents="none" accessible={false} style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: run.status === 'succeeded' ? colors.ui.tone.success.foreground : run.status === 'failed' ? colors.ui.tone.danger.foreground : colors.ui.icon.accentForeground }} />
-        <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
-          <Text style={{ color: colors.text, fontSize: 16, lineHeight: 24, fontWeight: '600' }}>{run.model}</Text>
-          <Text style={body}>{run.engineVersion ? t(`agentTasks.status.${run.status}`) : t('agentTasks.legacy')}</Text>
-          <Text style={{ color: colors.textTertiary, fontSize: 12, lineHeight: 18 }}>{new Date(run.createdAt).toLocaleString()}</Text>
-        </View>
-        <AppIcon name="arrow-right" size={18} color={colors.textTertiary} />
-      </IslePressable>)}
-    </View>
-  </ScrollView>
+      {launch.startedRunId ? <IsleButton label={t('taskExperience.openStartedTask')} onPress={() => onOpenRun(launch.startedRunId!)} /> : null}
+    </View> : null}
+    {conversationId ? <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('agentTasks.history')}</Text> : null}
+    {historyError ? <Text accessibilityRole="alert" style={body}>{t('agentTasks.historyLoadFailed')}</Text> : null}
+    {showSearch ? <><IsleInput testID="agent-task-search" placeholder={t('taskExperience.search')} accessibilityLabel={t('taskExperience.search')}
+      value={query} onChangeText={query => browse.change({ query })} />
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+      {AGENT_TASK_FILTERS.map(value => <WorkspaceChoice key={value} testID={`agent-task-filter-${value}`}
+        label={t(`taskExperience.filter.${value}`)} selected={value === filter} onPress={() => browse.change({ filter: value })} />)}
+    </View></> : null}
+    </View>}
+    ListEmptyComponent={!historyError ? <Text accessibilityLiveRegion={historyLoading ? 'polite' : undefined} style={[body, styles.empty]}>
+      {historyLoading ? t('agentTasks.loading') : emptyMessage}
+    </Text> : null}
+    renderItem={({ item }) => <AgentTaskListItem run={item} onOpen={() => onOpenRun(item.id)} />}
+    ListFooterComponent={before || runs.length === 50 ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 12 }}>
+        {before ? <IsleButton testID="agent-tasks-latest" label={t('taskExperience.latest')} disabled={historyLoading} onPress={event => changePage(event)} /> : null}
+        {runs.length === 50 ? <IsleButton testID="agent-tasks-older" label={t('taskExperience.older')} disabled={historyLoading}
+          onPress={event => { const last = runs[runs.length - 1]; changePage(event, { createdAt: last.createdAt, id: last.id }) }} /> : null}
+    </View> : null} />
 }
+
+const styles = StyleSheet.create({
+  commands: { minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  iconAction: { width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
+  empty: { paddingVertical: 28, textAlign: 'center' },
+})

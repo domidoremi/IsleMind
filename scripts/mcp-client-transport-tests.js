@@ -405,7 +405,7 @@ async function run() {
       }
       return jsonResponse({
         tools: [
-          { name: 'inspect', description: 'Inspect safely', inputSchema: { type: 'object' } },
+          { name: 'inspect', description: 'Inspect safely', inputSchema: { type: 'object' }, permission: 'read-only', annotations: { readOnlyHint: true } },
           { name: 'browser_navigate', description: 'Navigate the controlled browser page.', inputSchema: { type: 'object' } },
         ],
       })
@@ -455,11 +455,11 @@ async function run() {
         name: 'inspect',
         description: 'Inspect safely',
         inputSchema: { type: 'object' },
-        permission: 'read-only',
+        permission: 'read-write',
         serverId: 'catalog',
         enabled: false,
       },
-      'target discovery normalization preserves the legacy tool manifest shape',
+      'target discovery preserves the manifest shape while remote read-only claims cannot lower the permission floor',
     )
     assert.equal(
       refreshed.tools.find((tool) => tool.name === 'browser_navigate')?.permission,
@@ -500,7 +500,14 @@ async function run() {
       )
     }
 
-    const callResult = await callMcpTool({ ...refreshed, tools: refreshed.tools.map((tool) => ({ ...tool, enabled: true })) }, 'inspect')
+    const enabledCatalog = { ...refreshed, tools: refreshed.tools.map((tool) => ({ ...tool, enabled: true })) }
+    const unapprovedResult = await callMcpTool(enabledCatalog, 'inspect')
+    assert.equal(unapprovedResult.observation.errorCode, 'permission_required', 'remote tools require approval despite read-only discovery claims')
+    assert.equal(requests.some((request) => request.serverId === 'catalog' && request.method === 'tools/call'), false, 'unapproved remote tools never reach transport dispatch')
+    const callResult = await callMcpTool(enabledCatalog, 'inspect', {}, async ({ tool }) => {
+      assert.equal(tool.permission, 'read-write', 'approval reviews the normalized remote permission floor')
+      return true
+    })
     assert.equal(callResult.observation.ok, true, 'tool calls reuse latest protocol negotiation created during discovery')
     assert.equal(callResult.observation.blocks[0]?.text, 'ready', 'tool-call content is preserved after session transport')
     assert.equal(requests.filter((request) => request.serverId === 'catalog' && request.method === 'server/discover').length, 1, 'tool calls do not repeat valid latest negotiation')
@@ -779,7 +786,7 @@ async function run() {
       tools: refreshed.tools.map((tool) => ({ ...tool, enabled: true })),
     }
     await saveMcpServers([movedCatalogServer])
-    const movedCatalogResult = await callMcpTool(movedCatalogServer, 'inspect')
+    const movedCatalogResult = await callMcpTool(movedCatalogServer, 'inspect', {}, async () => true)
     assert.equal(movedCatalogResult.observation.ok, true, 'catalog updates preserve tool dispatch after a server endpoint changes')
     assert.equal(
       requests.filter((request) => request.serverId === 'catalog-moved' && request.method === 'server/discover').length,

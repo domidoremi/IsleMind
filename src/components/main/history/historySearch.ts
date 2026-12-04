@@ -1,0 +1,93 @@
+import type { Conversation, Message } from '@/types/chatContracts'
+import type { AIProvider } from '@/types/providerContracts'
+import type { UserFacingErrorTranslate } from '@/core'
+import { getProviderDisplayModel } from '@/utils/providerModels'
+import { toConversationRowData, type ConversationRowData } from '@/components/conversations/conversationRowData'
+import { scanHistoryMessageText } from './historyAssistantText'
+import { scanHistoryTextMatch } from './historyTextSearch'
+
+const FIELD_WEIGHT = { title: 520, model: 320, provider: 280, message: 180, systemPrompt: 140 }
+const FIRST_MESSAGE_COUNT = 2
+const RECENT_MESSAGE_COUNT = 8
+const EXACT_BOOST = 240
+const PREFIX_BOOST = 120
+const POSITION_BOOST = 90
+
+type SearchField = keyof typeof FIELD_WEIGHT
+type SearchFieldReader = [Exclude<SearchField, 'message'>, () => string | undefined] | ['message', () => Message]
+type SearchMatch = { field: SearchField; preview: string; score: number }
+export type HistorySearchResult = SearchMatch & { conversation: ConversationRowData }
+
+const FIELD_LABEL: Record<SearchField, string> = {
+  title: 'conversation.searchMatchTitle',
+  provider: 'conversation.searchMatchProvider',
+  model: 'conversation.searchMatchModel',
+  systemPrompt: 'conversation.searchMatchSystemPrompt',
+  message: 'conversation.searchMatchMessage',
+}
+
+export function historySearchFieldLabel(field: SearchField) {
+  return FIELD_LABEL[field]
+}
+
+/** Search the text shown in chat, retaining only the best match for each conversation. */
+export function* scanHistoryConversations(conversations: readonly Conversation[], query: string,
+  providers: ReadonlyMap<string, AIProvider>, translate: UserFacingErrorTranslate,
+): Generator<void, HistorySearchResult[]> {
+  const results: HistorySearchResult[] = []
+  for (const conversation of conversations) {
+    const match = yield* scanConversation(conversation, query, providers, translate)
+    if (match) {
+      results.push({ ...match, conversation: toConversationRowData(conversation, match.preview) })
+    }
+    yield
+  }
+  return results
+}
+
+export function compareHistorySearchResults(a: HistorySearchResult, b: HistorySearchResult): number {
+  return b.score - a.score || b.conversation.updatedAt - a.conversation.updatedAt
+}
+
+function* scanConversation(conversation: Conversation, query: string, providers: ReadonlyMap<string, AIProvider>,
+  translate: UserFacingErrorTranslate,
+): Generator<void, SearchMatch | undefined> {
+  const provider = conversation.providerId ? providers.get(conversation.providerId) : undefined
+  let best: SearchMatch | undefined
+  for (const [field, read] of conversationFields(conversation, provider)) {
+    const weight = FIELD_WEIGHT[field]
+    if (best && best.score >= weight + EXACT_BOOST + PREFIX_BOOST + POSITION_BOOST) {
+      // All message fields share a weight and come last. Once none can outrank the winner, stop.
+      if (field === 'message') break
+      continue
+    }
+    const text = field === 'message' ? (yield* scanHistoryMessageText(read(), translate)) : read()
+    const match = yield* scanHistoryTextMatch(text, query)
+    if (match) {
+      const score = weight + (match.exact ? EXACT_BOOST : 0) + (match.offset === 0 ? PREFIX_BOOST : 0)
+        + Math.max(0, POSITION_BOOST - match.offset)
+      if (!best || score > best.score) best = { field, score, preview: match.preview }
+    }
+    // A single chat can contain many short fields that finish within one text slice.
+    yield
+  }
+  return best
+}
+
+function* conversationFields(conversation: Conversation, provider: AIProvider | undefined): Generator<SearchFieldReader> {
+  yield ['title', () => conversation.title]
+  yield ['provider', () => provider?.name]
+  yield ['provider', () => conversation.providerId ?? undefined]
+  yield ['model', () => getProviderDisplayModel(provider, conversation.model)]
+  yield ['model', () => conversation.model ?? undefined]
+  yield ['systemPrompt', () => conversation.systemPrompt]
+
+  // Keep the earlier tie order for excerpts, without limiting which messages may match.
+  const { messages } = conversation
+  const firstEnd = Math.min(FIRST_MESSAGE_COUNT, messages.length)
+  const recentStart = Math.max(firstEnd, messages.length - RECENT_MESSAGE_COUNT)
+  const body = (index: number) => () => messages[index]
+  for (let index = 0; index < firstEnd; index++) yield ['message', body(index)]
+  for (let index = recentStart; index < messages.length; index++) yield ['message', body(index)]
+  for (let index = recentStart - 1; index >= firstEnd; index--) yield ['message', body(index)]
+}

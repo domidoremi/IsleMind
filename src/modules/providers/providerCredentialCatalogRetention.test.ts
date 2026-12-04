@@ -1,6 +1,6 @@
 import type { AIProvider } from '@/types/providerContracts'
 import { mergeModelConfig } from '@/types/modelCatalog'
-import { runCredentialGroupModelSync } from './providerCredentialGroups'
+import { chooseCredentialForModel, runCredentialGroupModelSync } from './providerCredentialGroups'
 
 function fixture(): AIProvider {
   return {
@@ -84,4 +84,28 @@ it('keeps fresh successful metadata for a model also cached by a failed key', as
   expect(result.modelConfigs).toHaveLength(1)
   expect(result.modelConfigs![0]).toMatchObject({ name: 'Fresh shared', supportsVision: false })
   expect(result.modelAvailability![0].credentialGroupIds).toEqual(['owned-a', 'owned-b'])
+})
+
+it('does not use catalog success or failure as chat health when balancing two keys for the same model', async () => {
+  const provider = fixture()
+  const model = 'owned-shared'
+  const [a, b] = provider.credentialGroups!
+  Object.assign(a, { availableModels: [model], failureCount: 3, lastUsedAt: 20, lastFailureAt: 20 })
+  Object.assign(b, { availableModels: [model], failureCount: 0, lastUsedAt: 30 })
+  provider.models = [model]
+  expect(chooseCredentialForModel(provider, model).credentialGroupId).toBe(b.id)
+
+  const result = await runCredentialGroupModelSync(provider, {
+    fetchModels: async (_source, group) => {
+      if (group.id === b.id) throw new Error('Synthetic catalog failure')
+      return [{ id: model, name: 'Shared', provider: 'openai' }]
+    },
+    delay: async () => {},
+  })
+
+  expect(result.credentialGroups).toMatchObject([
+    { availableModels: [model], lastModelSyncStatus: 'ok', failureCount: 3, lastUsedAt: 20, lastFailureAt: 20 },
+    { availableModels: [model], lastModelSyncStatus: 'bad', failureCount: 0, lastUsedAt: 30 },
+  ])
+  expect(chooseCredentialForModel(result, model).credentialGroupId).toBe(b.id)
 })

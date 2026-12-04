@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Animated, Easing, View, type GestureResponderEvent } from 'react-native'
+import { Animated, Easing, Platform, View, type GestureResponderEvent } from 'react-native'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import * as Haptics from 'expo-haptics'
 import { useTranslation } from 'react-i18next'
@@ -44,9 +44,11 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
   const selectedIndex = levels.indexOf(selected)
   const selectedFraction = selectedIndex / Math.max(1, levels.length - 1)
   const [dragIndex, setDragIndex] = useState<number>()
+  const [webFocusVisible, setWebFocusVisible] = useState(false)
   const [feedback, setFeedback] = useState<ReasoningControlValue>()
   const [feedbackVisible, setFeedbackVisible] = useState(false)
   const [railWidth, setRailWidth] = useState(0)
+  const [surfaceHeight, setSurfaceHeight] = useState(SURFACE_HEIGHT)
   const trackPresence = useRef(new Animated.Value(showTrack ? 1 : 0)).current
   const position = useRef(new Animated.Value(selectedFraction)).current
   const pressPresence = useRef(new Animated.Value(0)).current
@@ -66,9 +68,12 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
     gesture.current.startValue === value ? dragIndex : undefined
   const previewIndex = activeDragIndex ?? selectedIndex
   const preview = levels[previewIndex] ?? 'default'
+  const keyboardFeedback = Platform.OS === 'web' && webFocusVisible && showTrack && !disabled
+  const visibleFeedback = keyboardFeedback ? preview : feedback
   const effect = resolveReasoningEffortEffect(available ? preview : 'none', colors, !!isDark)
   const effectKey = `${effect.themeId}:${effect.start}:${effect.end}:${isDark}`
   const trackHeight = effect.trackHeight
+  const stackedWebLabel = Platform.OS === 'web' && available && railWidth > 0 && railWidth + TRACK_INSET * 2 < 112
 
   useEffect(() => {
     effectProgress.stopAnimation()
@@ -245,14 +250,61 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
     chooseIndex(completed.index, false)
   }
   const adjust = (direction: number) => {
-    if (!available || disabled) return
-    cancelDrag()
     const latest = current.current
+    if (!latest.available || latest.disabled) return
+    cancelDrag()
     chooseIndex(Math.max(0, Math.min(latest.levels.length - 1, latest.selectedIndex + direction)))
   }
+  const activate = () => {
+    cancelDrag()
+    const latest = current.current
+    if (!latest.available || latest.disabled) return
+    if (latest.compact) latest.onExpand()
+    else chooseIndex((latest.selectedIndex + 1) % latest.levels.length)
+  }
+  const webAccessibilityProps = Platform.OS === 'web' ? {
+    'aria-valuemin': 0,
+    'aria-valuemax': levels.length - 1,
+    'aria-valuenow': previewIndex,
+    'aria-valuetext': available ? levelLabel(preview) : t('chat.reasoningBar.fixed'),
+    'aria-disabled': !available || !!disabled,
+    'aria-orientation': 'horizontal' as const,
+    tabIndex: available && !disabled ? 0 as const : -1 as const,
+    onFocus: (event: { currentTarget?: unknown }) => {
+      const target = event.currentTarget as { matches?(selector: string): boolean } | undefined
+      setWebFocusVisible(target?.matches?.(':focus-visible') ?? true)
+    },
+    onBlur: () => { setWebFocusVisible(false); cancelDrag() },
+    onKeyDown: (event: {
+      key: string; repeat?: boolean; defaultPrevented?: boolean
+      altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean
+      nativeEvent?: { isComposing?: boolean }
+      preventDefault(): void; stopPropagation(): void
+    }) => {
+      const latest = current.current
+      if (!latest.available || latest.disabled || event.defaultPrevented || event.altKey ||
+        event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent?.isComposing) return
+      const direction = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1
+          : event.key === 'PageUp' ? 2 : event.key === 'PageDown' ? -2 : 0
+      const activation = event.key === 'Enter' || event.key === ' '
+      if (!direction && !activation && event.key !== 'Home' && event.key !== 'End' &&
+        !(event.key === 'Escape' && gesture.current)) return
+      event.preventDefault()
+      event.stopPropagation()
+      setWebFocusVisible(true)
+      if (direction) adjust(direction)
+      else if (activation) { if (!event.repeat) activate() }
+      else {
+        cancelDrag()
+        if (event.key === 'Home') chooseIndex(0)
+        if (event.key === 'End') chooseIndex(latest.levels.length - 1)
+      }
+    },
+  } : {}
   const railTranslate = position.interpolate({ inputRange: [0, 1], outputRange: [-railWidth / 2, 0], extrapolate: 'clamp' })
   const thumbTranslate = position.interpolate({ inputRange: [0, 1], outputRange: [0, railWidth], extrapolate: 'clamp' })
-  const feedbackWidth = Math.min(FEEDBACK_WIDTH, railWidth + TRACK_INSET * 2)
+  const feedbackWidth = Math.min(Platform.OS === 'web' ? 112 : FEEDBACK_WIDTH, railWidth + TRACK_INSET * 2)
   const feedbackEdge = Math.min(0.49, Math.max(0.001, (feedbackWidth / 2 - TRACK_INSET) / Math.max(1, railWidth)))
   const feedbackTranslate = position.interpolate({
     inputRange: [0, feedbackEdge, 1 - feedbackEdge, 1],
@@ -260,7 +312,7 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
     extrapolate: 'clamp',
   })
 
-  return <View testID="chat-reasoning-bar" accessible focusable accessibilityRole="adjustable"
+  return <View {...webAccessibilityProps} testID="chat-reasoning-bar" accessible focusable accessibilityRole="adjustable"
     accessibilityLabel={t('chat.quickReasoning')}
     accessibilityHint={t(!available ? 'chat.reasoningBar.fixedHint' : compact ? 'chat.reasoningBar.compactHint' : 'chat.reasoningBar.inlineHint')}
     accessibilityState={{ disabled: !available || !!disabled }}
@@ -270,13 +322,7 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
     onAccessibilityAction={event => {
       if (event.nativeEvent.actionName === 'increment') adjust(1)
       if (event.nativeEvent.actionName === 'decrement') adjust(-1)
-      if (event.nativeEvent.actionName === 'activate') {
-        cancelDrag()
-        const latest = current.current
-        if (!latest.available || latest.disabled) return
-        if (latest.compact) latest.onExpand()
-        else chooseIndex((latest.selectedIndex + 1) % latest.levels.length)
-      }
+      if (event.nativeEvent.actionName === 'activate') activate()
     }}
     onLayout={event => {
       const width = Math.max(0, event.nativeEvent.layout.width - TRACK_INSET * 2)
@@ -287,32 +333,44 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
     onResponderGrant={startDrag} onResponderMove={moveDrag} onResponderRelease={finishDrag}
     onResponderTerminationRequest={() => !gesture.current || !!current.current.disabled}
     onResponderTerminate={cancelDrag} onTouchCancel={cancelDrag}
-    style={{ height: ISLE_MIN_TOUCH_TARGET, minWidth: 0, borderRadius: ISLE_MIN_TOUCH_TARGET / 2,
-      overflow: 'hidden', opacity: disabled || !available ? 0.45 : 1 }}>
+    style={{ minHeight: ISLE_MIN_TOUCH_TARGET, height: showTrack ? ISLE_MIN_TOUCH_TARGET : undefined,
+      minWidth: 0, justifyContent: 'center', borderRadius: ISLE_MIN_TOUCH_TARGET / 2,
+      overflow: 'hidden', opacity: disabled || !available ? 0.45 : 1,
+      ...(Platform.OS === 'web' ? { outlineStyle: 'solid', outlineColor: colors.primary,
+        outlineWidth: webFocusVisible && available && !disabled ? 2 : 0, outlineOffset: -2 } : {}) }}>
     <Animated.View pointerEvents="none" accessible={false}
+      {...(Platform.OS === 'web' ? { 'aria-hidden': true } : {})}
       testID={compact ? 'chat-reasoning-compact' : !available ? 'chat-reasoning-inline' : undefined}
-      style={{ position: 'absolute', left: 0, right: 0, top: (ISLE_MIN_TOUCH_TARGET - SURFACE_HEIGHT) / 2,
-        height: SURFACE_HEIGHT, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center',
-        justifyContent: 'center', gap: 6,
+      onLayout={event => {
+        const height = Math.ceil(event.nativeEvent.layout.height)
+        // Retained pages report zero size while hidden; keep the last visible surface.
+        if (height > 0) setSurfaceHeight(height)
+      }}
+      style={{ position: showTrack ? 'absolute' : 'relative', left: 0, right: 0,
+        minHeight: SURFACE_HEIGHT, marginVertical: (ISLE_MIN_TOUCH_TARGET - SURFACE_HEIGHT) / 2,
+        paddingHorizontal: stackedWebLabel ? 6 : 10, paddingVertical: stackedWebLabel ? 4 : 6,
+        flexDirection: stackedWebLabel ? 'column' : 'row', alignItems: 'center',
+        justifyContent: 'center', gap: stackedWebLabel ? 2 : 6,
         opacity: trackPresence.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
         transform: [{ scale: trackPresence.interpolate({ inputRange: [0, 1], outputRange: [1, 0.88] }) }] }}>
-      <Svg width={railWidth + TRACK_INSET * 2} height={SURFACE_HEIGHT} style={{ position: 'absolute', left: 0, top: 0 }}>
+      <Svg width={railWidth + TRACK_INSET * 2} height={surfaceHeight} style={{ position: 'absolute', left: 0, top: 0 }}>
         <Defs><LinearGradient id={`${gradientId}-surface`} x1="0%" y1="0%" x2="100%" y2="100%">
           <Stop offset="0%" stopColor={effect.start} stopOpacity={effect.surfaceOpacity[0]} />
           <Stop offset="100%" stopColor={effect.end} stopOpacity={effect.surfaceOpacity[1]} />
         </LinearGradient></Defs>
         <Rect testID="chat-reasoning-surface" x="0.5" y="0.5" width={Math.max(0, railWidth + TRACK_INSET * 2 - 1)}
-          height={SURFACE_HEIGHT - 1} rx={Math.min((SURFACE_HEIGHT - 1) / 2, effect.surfaceRadius)}
+          height={surfaceHeight - 1} rx={Math.min((surfaceHeight - 1) / 2, effect.surfaceRadius)}
           fill={`url(#${gradientId}-surface)`} stroke={effect.end} strokeOpacity={effect.borderOpacity} strokeWidth="0.7" />
       </Svg>
-      {available ? <ReasoningEffortGlyph level={preview} effect={effect} size={24}
+      {available ? <ReasoningEffortGlyph level={preview} effect={effect} size={stackedWebLabel ? 16 : 24}
         id={`${gradientId}-compact`} progress={effectProgress} variant="compact" /> : null}
-      <Text numberOfLines={1} style={{ minWidth: 0, flexShrink: 1, fontSize: 12,
-        fontWeight: '600', letterSpacing: 0.1, color: colors.textSecondary }}>
+      <Text testID="chat-reasoning-label" style={{ minWidth: 0, maxWidth: '100%', flexShrink: 1, fontSize: 12, lineHeight: 16,
+        fontWeight: '600', letterSpacing: 0.1, textAlign: 'center', color: colors.textSecondary }}>
         {available ? levelLabel(preview) : t('chat.reasoningBar.fixed')}
       </Text>
     </Animated.View>
     {available ? <Animated.View pointerEvents="none" accessible={false}
+      {...(Platform.OS === 'web' ? { 'aria-hidden': true } : {})}
       testID={showTrack ? 'chat-reasoning-track' : undefined}
       style={{ position: 'absolute', left: TRACK_INSET, right: TRACK_INSET, top: 0,
         height: ISLE_MIN_TOUCH_TARGET, opacity: trackPresence,
@@ -344,7 +402,7 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
         <Animated.View testID={showTrack ? 'chat-reasoning-thumb' : undefined}
           style={{ position: 'absolute', left: -THUMB_SIZE / 2, top: (trackHeight - THUMB_SIZE) / 2,
             width: THUMB_SIZE, height: THUMB_SIZE, borderRadius: THUMB_SIZE / 2,
-            opacity: feedbackOpacity.interpolate({ inputRange: [0, 1], outputRange: [1, 0.12] }),
+            opacity: keyboardFeedback ? 0.12 : feedbackOpacity.interpolate({ inputRange: [0, 1], outputRange: [1, 0.12] }),
             transform: [{ translateX: thumbTranslate },
               { scale: pressPresence.interpolate({ inputRange: [0, 1], outputRange: [1, 1.2] }) }] }}>
           <Animated.View style={{ position: 'absolute', left: -7, top: -7,
@@ -357,14 +415,14 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
               id={`${gradientId}-thumb`} progress={effectProgress} variant="thumb" />
           </View>
         </Animated.View>
-        {showTrack && !disabled && feedbackVisible && feedback && feedbackScope.current === `${modelKey}:${levelsKey}` ? <Animated.View
+        {showTrack && !disabled && visibleFeedback && (keyboardFeedback || feedbackVisible && feedbackScope.current === `${modelKey}:${levelsKey}`) ? <Animated.View
           testID="chat-reasoning-feedback" pointerEvents="none" accessible={false}
           style={{ position: 'absolute', left: 0, top: (trackHeight - FEEDBACK_HEIGHT) / 2,
             width: feedbackWidth, height: FEEDBACK_HEIGHT, borderRadius: Math.min(FEEDBACK_HEIGHT / 2, effect.surfaceRadius),
-            backgroundColor: colors.ui.composer.shellBackground, paddingHorizontal: 8,
+            backgroundColor: Platform.OS === 'web' ? colors.surface : colors.ui.composer.shellBackground, paddingHorizontal: 8,
             flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center',
-            opacity: feedbackOpacity, transform: [{ translateX: feedbackTranslate },
-              { scale: feedbackOpacity.interpolate({ inputRange: [0, 1], outputRange: [0.82, 1] }) }] }}>
+            opacity: keyboardFeedback ? 1 : feedbackOpacity, transform: [{ translateX: feedbackTranslate },
+              { scale: keyboardFeedback ? 1 : feedbackOpacity.interpolate({ inputRange: [0, 1], outputRange: [0.82, 1] }) }] }}>
           <Svg width={feedbackWidth} height={FEEDBACK_HEIGHT} style={{ position: 'absolute', left: 0, top: 0 }}>
             <Defs><LinearGradient id={`${gradientId}-feedback`} x1="0%" y1="0%" x2="100%" y2="100%">
               <Stop offset="0%" stopColor={effect.start} stopOpacity={effect.surfaceOpacity[0] * 1.6} />
@@ -378,7 +436,7 @@ export function ComposerReasoningBar({ options, value, disabled, modelKey, compa
             id={`${gradientId}-feedback-mark`} progress={effectProgress} variant="feedback" />
           <Text testID="chat-reasoning-feedback-label" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}
             style={{ minWidth: 0, flexShrink: 1, fontSize: 12, fontWeight: '600', color: colors.text }}>
-            {levelLabel(feedback)}
+            {levelLabel(visibleFeedback)}
           </Text>
         </Animated.View> : null}
       </View>

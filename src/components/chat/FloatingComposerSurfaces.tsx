@@ -2,14 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import Animated, {
   cancelAnimation,
   Easing,
+  KeyboardState,
   interpolateColor,
   runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated'
-import { Platform, Pressable, StyleSheet, View, useWindowDimensions, type LayoutChangeEvent, type TextInputSubmitEditingEvent, type TextInputProps } from 'react-native'
+import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type LayoutChangeEvent, type TextInputSubmitEditingEvent, type TextInputProps } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
+import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { Modal } from '@/components/ui/AppModal'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -71,6 +74,7 @@ export interface MessageInputToolLabels {
 }
 
 export interface MessageInputLongDraftTools {
+  editLocked?: boolean
   labels: MessageInputToolLabels
   canUndo: boolean
   canRedo: boolean
@@ -133,6 +137,44 @@ export function ComposerOverlay({
   })
   const animatedWidth = useSharedValue(targetWidth)
   const keyboardProgress = useSharedValue(Math.max(0, keyboardLift))
+  const nativeHidden = useSharedValue(false)
+  const nativeFrame = keyboardMotion.nativeFrame
+  const nativeSettleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelNativeSettle = useCallback(() => {
+    if (nativeSettleTimer.current) clearTimeout(nativeSettleTimer.current)
+    nativeSettleTimer.current = null
+  }, [])
+  const reconcileNativeSettle = useCallback(() => {
+    cancelNativeSettle()
+    // Rotation can deliver CLOSING after the completed hide event and finish
+    // OPEN with the old height. Allow queued keyboard events to settle, then
+    // reconcile against RN's global keyboard visibility without remounting.
+    nativeSettleTimer.current = setTimeout(() => {
+      nativeSettleTimer.current = null
+      if (nativeFrame?.state.value === KeyboardState.OPEN && !Keyboard.isVisible()) {
+        nativeHidden.value = true
+      }
+    }, 80)
+  }, [cancelNativeSettle, nativeFrame, nativeHidden])
+  useEffect(() => cancelNativeSettle, [cancelNativeSettle])
+
+  useAnimatedReaction(() => nativeFrame?.state.value ?? KeyboardState.UNKNOWN, (state, previous) => {
+    if (state === previous) return
+    if (state === KeyboardState.OPENING || state === KeyboardState.CLOSING) {
+      nativeHidden.value = false
+      runOnJS(cancelNativeSettle)()
+    } else if (state === KeyboardState.OPEN) {
+      runOnJS(reconcileNativeSettle)()
+    } else {
+      runOnJS(cancelNativeSettle)()
+    }
+  })
+
+  useEffect(() => {
+    // A completed hide can precede a stale OPEN frame. Keep that override
+    // until the next transition, while shown keyboards use live native height.
+    nativeHidden.value = keyboardMotion.phase === 'hide'
+  }, [keyboardMotion.phase, keyboardMotion.durationMs, nativeHidden])
 
   useEffect(() => {
     animatedWidth.value = withTiming(targetWidth, {
@@ -154,12 +196,22 @@ export function ComposerOverlay({
   ])
 
   const widthStyle = useAnimatedStyle(() => ({ width: animatedWidth.value }))
-  const keyboardStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: -keyboardProgress.value }],
-  }))
+  const keyboardStyle = useAnimatedStyle(() => {
+    // Follow the IME on the UI thread while it moves. Completed JS events still
+    // own settled layout/reading clearance and provide the platform fallback.
+    let height = keyboardProgress.value
+    if (nativeFrame) {
+      const state = nativeFrame.state.value
+      if (state === KeyboardState.CLOSED) height = 0
+      else if (state === KeyboardState.OPEN) height = nativeHidden.value ? 0 : nativeFrame.height.value
+      else if (state !== KeyboardState.UNKNOWN) height = nativeFrame.height.value
+    }
+    return { transform: [{ translateY: -Math.max(0, height) }] }
+  })
 
   return (
     <AnimatedView
+      testID="composer-keyboard-frame"
       pointerEvents="box-none"
       style={[styles.overlay, keyboardStyle]}
     >
@@ -269,7 +321,7 @@ export function MessageInput({
   inputRef,
   onSelectionChange,
   onSubmitEditing,
-  onContentSizeChange,
+  onContentHeightChange,
   onFocus,
   onBlur,
   reviewExpandVisible,
@@ -299,7 +351,7 @@ export function MessageInput({
   inputRef: RefObject<TextInput | null>
   onSelectionChange: (selection: ComposerTextSelection) => void
   onSubmitEditing: (event: TextInputSubmitEditingEvent) => void
-  onContentSizeChange: TextInputProps['onContentSizeChange']
+  onContentHeightChange: (height: number) => void
   onFocus: () => void
   onBlur: () => void
   reviewExpandVisible: boolean
@@ -434,7 +486,7 @@ export function MessageInput({
       key: 'undo',
       label: tools.labels.undo,
       hint: tools.labels.undoHint,
-      disabled: !tools.canUndo,
+      disabled: tools.editLocked || !tools.canUndo,
       onPress: tools.onUndo,
       children: (foreground) => <AppIcon name="undo" color={foreground} size={16} />,
     }),
@@ -442,7 +494,7 @@ export function MessageInput({
       key: 'redo',
       label: tools.labels.redo,
       hint: tools.labels.redoHint,
-      disabled: !tools.canRedo,
+      disabled: tools.editLocked || !tools.canRedo,
       onPress: tools.onRedo,
       children: (foreground) => (
         <AppIcon
@@ -457,6 +509,7 @@ export function MessageInput({
       key: 'unordered-list',
       label: tools.labels.unorderedList,
       hint: tools.labels.unorderedListHint,
+      disabled: tools.editLocked,
       onPress: () => tools.onMarkdown('unordered-list'),
       children: (foreground) => <Text style={{ color: foreground, fontSize: 18 }}>•</Text>,
     }),
@@ -464,6 +517,7 @@ export function MessageInput({
       key: 'ordered-list',
       label: tools.labels.orderedList,
       hint: tools.labels.orderedListHint,
+      disabled: tools.editLocked,
       onPress: () => tools.onMarkdown('ordered-list'),
       children: (foreground) => <Text style={{ color: foreground, fontSize: 12, fontWeight: '900' }}>1.</Text>,
     }),
@@ -471,6 +525,7 @@ export function MessageInput({
       key: 'quote',
       label: tools.labels.quote,
       hint: tools.labels.quoteHint,
+      disabled: tools.editLocked,
       onPress: () => tools.onMarkdown('quote'),
       children: (foreground) => <Text style={{ color: foreground, fontSize: 16, fontWeight: '900' }}>❯</Text>,
     }),
@@ -478,6 +533,7 @@ export function MessageInput({
       key: 'code-block',
       label: tools.labels.codeBlock,
       hint: tools.labels.codeBlockHint,
+      disabled: tools.editLocked,
       onPress: () => tools.onMarkdown('code-block'),
       children: (foreground) => <AppIcon name="code" color={foreground} size={16} />,
     }),
@@ -495,6 +551,7 @@ export function MessageInput({
       key: 'clear-text',
       label: tools.labels.clearText,
       hint: tools.labels.clearTextHint,
+      disabled: tools.editLocked,
       onPress: tools.onClearText,
       children: (foreground, disabled) => (
         <AppIcon
@@ -531,6 +588,23 @@ export function MessageInput({
           {tools.labels.characterCount}
         </Text>
       </AnimatedView> : null}
+      {/* Android may report the fixed input viewport while applying a JS draft.
+          Measure the same text independently so that height cannot measure itself. */}
+      {Platform.OS === 'android' ? <Text
+        testID="composer-text-measurement"
+        pointerEvents="none"
+        accessible={false}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+        textBreakStrategy={inputProps?.textBreakStrategy}
+        allowFontScaling={inputProps?.allowFontScaling}
+        maxFontSizeMultiplier={inputProps?.maxFontSizeMultiplier}
+        style={[styles.messageInput, colors.design?.semantic.typography.body, {
+          position: 'absolute', top: 0, left: 0, opacity: 0,
+          paddingTop: paddingVertical, paddingBottom: paddingVertical,
+        }]}
+        onLayout={event => onContentHeightChange(event.nativeEvent.layout.height)}
+      >{value || ' '}</Text> : null}
       <TextInput
         {...inputProps}
         ref={inputRef}
@@ -554,7 +628,7 @@ export function MessageInput({
         placeholder={placeholder}
         placeholderTextColor={colors.ui.input.placeholderForeground}
         underlineColorAndroid="transparent"
-        onContentSizeChange={onContentSizeChange}
+        onContentSizeChange={Platform.OS === 'android' ? undefined : event => onContentHeightChange(event.nativeEvent.contentSize.height)}
         onFocus={onFocus}
         onBlur={onBlur}
         style={[
@@ -564,8 +638,10 @@ export function MessageInput({
             height: bodyHeight,
             color: colors.text,
             backgroundColor: 'transparent',
-            paddingTop: singleLineInput ? 0 : paddingVertical,
-            paddingBottom: singleLineInput ? 0 : paddingVertical,
+            // Content-size measurements include text padding. Keep it independent
+            // of bodyHeight so a native measurement cannot change its own input.
+            paddingTop: paddingVertical,
+            paddingBottom: paddingVertical,
             textAlignVertical: singleLineInput ? 'center' : 'top',
           },
         ]}
@@ -929,9 +1005,8 @@ export function ModelMenu({
     >
       <View ref={menuRootRef} style={styles.menuRoot} accessibilityViewIsModal>
         <AnimatedView testID="model-menu-backdrop" style={[StyleSheet.absoluteFill, { backgroundColor: colors.backdrop }, backdropMotionStyle]}>
-          <Pressable
+          <AppBackdrop
             testID="model-menu-dismiss"
-            accessible={false}
             onPress={closeMenu}
             style={StyleSheet.absoluteFill}
           />

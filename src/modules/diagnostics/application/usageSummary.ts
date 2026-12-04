@@ -1,4 +1,5 @@
 import type { UsageDailyRollup, UsageRecord, UsageStatisticsSummary, UsageTokenCounts } from '../contracts'
+import { compareUsageAttempts } from './usageAttemptOrder'
 
 export function deduplicateUsageAttempts(records: readonly UsageRecord[]): UsageRecord[] {
   const unique = new Map<string, UsageRecord>()
@@ -23,6 +24,7 @@ export function knownUsageTotal(tokens: UsageTokenCounts): number | undefined {
 export function summarizeUsageRecords(
   input: readonly UsageRecord[],
   rollups: readonly UsageDailyRollup[] = [],
+  routeSwitchIds?: ReadonlySet<string>,
 ): UsageStatisticsSummary {
   const records = deduplicateUsageAttempts(input)
   const archivedCount = sumCounts(rollups.map(value => value.requestCount))
@@ -78,7 +80,8 @@ export function summarizeUsageRecords(
       ...rollups.map(value => value.measurementSource === 'estimated' ? value.requestCount : 0)]),
     retryCount: sumCounts([records.filter(value => value.attemptReason === 'retry' || value.attemptReason === 'rectification').length,
       ...rollups.map(value => value.retryCount ?? 0)]),
-    failoverCount: sumCounts([countUsageRouteSwitches(records), ...rollups.map(value => value.failoverCount ?? 0)]),
+    failoverCount: sumCounts([routeSwitchIds === undefined ? usageRouteSwitchAttempts(records).length
+      : records.filter(value => routeSwitchIds.has(value.id)).length, ...rollups.map(value => value.failoverCount ?? 0)]),
     costSampleCount,
     unknownCostCount: Math.max(0, attemptCount - costSampleCount),
     tokenSampleCount: sumCounts([records.filter(value => knownUsageTotal(value.tokens) !== undefined).length,
@@ -114,23 +117,25 @@ function sumCounts(values: readonly number[]): number {
 
 /** Count recorded target changes once, including a scoped fallback's explicit original target. */
 export function usageRouteSwitchAttempts(records: readonly UsageRecord[]): UsageRecord[] {
-  const previous = new Map<string, string>()
+  const previous = new Map<string, UsageRecord>()
   const switches: UsageRecord[] = []
-  for (const record of [...records].sort((left, right) => left.occurredAt - right.occurredAt
-    || left.completedAt - right.completedAt || left.id.localeCompare(right.id))) {
-    const key = record.execution?.logicalRequestId ?? `historical:${record.id}`
-    const target = JSON.stringify([record.providerId, record.requestedModel])
-    const earlier = previous.get(key)
-    const original = JSON.stringify([record.originalProviderId ?? record.providerId, record.originalModel ?? record.requestedModel])
-    if ((earlier !== undefined && earlier !== target)
-      || (earlier === undefined && record.attemptReason === 'fallback' && original !== target)) switches.push(record)
-    previous.set(key, target)
+  for (const record of [...records].sort(compareUsageAttempts)) {
+    const requestId = record.execution?.logicalRequestId
+    const earlier = requestId === undefined ? undefined : previous.get(requestId)
+    if (earlier) {
+      const switchedGroup = earlier.credentialGroupId !== undefined && record.credentialGroupId !== undefined
+        && earlier.credentialGroupId !== record.credentialGroupId
+      if (earlier.providerId !== record.providerId || earlier.requestedModel !== record.requestedModel || switchedGroup) {
+        switches.push(record)
+      }
+    } else if (record.attemptReason === 'fallback'
+      && ((record.originalProviderId ?? record.providerId) !== record.providerId
+        || (record.originalModel ?? record.requestedModel) !== record.requestedModel)) {
+      switches.push(record)
+    }
+    if (requestId !== undefined) previous.set(requestId, record)
   }
   return switches
-}
-
-function countUsageRouteSwitches(records: readonly UsageRecord[]): number {
-  return usageRouteSwitchAttempts(records).length
 }
 
 function cacheReadTokens(tokens: UsageTokenCounts): number | undefined {

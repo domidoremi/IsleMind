@@ -1,11 +1,15 @@
 import { describe, expect, it } from '@jest/globals'
+import { randomUUID } from 'node:crypto'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type {
   SqliteDatabase,
   SqliteDatabaseProvider,
   SqliteExecutor,
   SqliteValue,
 } from '@/platform/storage'
-import type { UsagePortableSnapshot, UsageRecord } from '../contracts'
+import { LEGACY_CONVERSATION_USAGE_IMPORT, USAGE_PORTABLE_SNAPSHOT_SCHEMA, type UsagePortableSnapshot, type UsageRecord } from '../contracts'
 import { createUsageStatisticsService } from '../application/usageStatistics'
 import { createSqliteUsagePortableSnapshotRepository, createSqliteUsageRecordRepository } from './sqliteUsageRecordRepository'
 
@@ -21,7 +25,7 @@ interface BunDatabase {
   close(): void
 }
 
-function createBunSqliteFixture(): {
+function createBunSqliteFixture(filename = ':memory:'): {
   provider: SqliteDatabaseProvider
   database: SqliteDatabase
   close(): void
@@ -29,7 +33,7 @@ function createBunSqliteFixture(): {
   const { Database } = require('bun:sqlite') as {
     Database: new (filename: string) => BunDatabase
   }
-  const native = new Database(':memory:')
+  const native = new Database(filename)
   const executor: SqliteExecutor = {
     async exec(source) {
       native.exec(source)
@@ -166,6 +170,313 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
       expect((await portable.load()).records[0].execution?.routingPlan).toEqual(routingPlan)
     } finally { fixture.close() }
   })
+  it('counts a same-connection credential switch after reopening and after retention', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const writer = createSqliteUsageRecordRepository(fixture.provider)
+      await writer.append(callAttempt('preferred', { credentialGroupId: 'group-a', status: 'limited', statusCode: 429 }))
+      await writer.append(callAttempt('fallback', {
+        credentialGroupId: 'group-b', occurredAt: 120, completedAt: 140, attempt: 1, attemptReason: 'fallback',
+        status: 'success', reportedExecution: { model: 'actual-b', source: 'response.model' },
+        measurementSource: 'provider', tokens: { inputTokens: 7, outputTokens: 3, totalTokens: 10 },
+      }))
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const reader = createUsageStatisticsService(repository)
+      const detail = await reader.detail({ kind: 'request', id: 'call-a' })
+      expect(detail?.attempts.map(({ providerId, upstreamModel, credentialGroupId, status }) =>
+        [providerId, upstreamModel, credentialGroupId, status])).toEqual([
+        ['provider-1', 'model-1', 'group-a', 'limited'], ['provider-1', 'model-1', 'group-b', 'success'],
+      ])
+      expect(detail?.requests[0]).toMatchObject({ status: 'success', attemptCount: 2, failoverCount: 1,
+        reportedExecution: { model: 'actual-b', source: 'response.model' }, summary: { totalTokens: 10 } })
+      const expected = { requestCount: 2, successCount: 1, failoverCount: 1, totalTokens: 10 }
+      expect(detail?.summary).toMatchObject(expected)
+      const filter = { providerIds: ['provider-1'], models: ['model-1'] }
+      expect((await reader.snapshot({ filter })).summary).toMatchObject(expected)
+
+      await repository.compactBefore(200)
+      await expect(repository.listAll()).resolves.toEqual([])
+      expect((await reader.snapshot({ filter })).summary).toMatchObject({ ...expected, archivedAttemptCount: 2 })
+    } finally { fixture.close() }
+  })
+  it('reads filtered attempts once for both the record page and the usage summary', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const statistics = createUsageStatisticsService(repository)
+      const execution = { schema: 'islemind.request-execution.v1' as const, logicalRequestId: 'cross-boundary' }
+      await repository.append(callAttempt('outside', { occurredAt: 95, completedAt: 105, credentialGroupId: 'key-a',
+        execution: { ...execution, requestStartedAt: 95 }, tokens: { totalTokens: 50 } }))
+      await repository.append(callAttempt('inside', { occurredAt: 120, completedAt: 130, credentialGroupId: 'key-b',
+        execution: { ...execution, requestStartedAt: 120 }, tokens: { totalTokens: 7 } }))
+      await repository.append(callAttempt('other', { occurredAt: 140, completedAt: 150, execution: undefined,
+        tokens: { totalTokens: 3 } }))
+      const request = { filter: { startAt: 100, endAt: 200, includeEstimated: true }, limit: 1.5, offset: 1 }
+      const expected = await repository.list(request)
+      const getAll = fixture.database.getAll.bind(fixture.database)
+      const filteredReads: string[] = []
+      fixture.database.getAll = (sql, parameters) => {
+        if (/FROM usage_records WHERE .*COALESCE\(requestStartedAt, occurredAt\).*ORDER BY occurredAt DESC/u.test(sql)) {
+          filteredReads.push(sql)
+        }
+        return getAll(sql, parameters)
+      }
+
+      const page = await statistics.snapshot(request)
+      expect(page.records).toEqual(expected)
+      expect(page.records.records.map(record => record.id)).toEqual(['inside'])
+      expect(page.summary).toMatchObject({ requestCount: 2, failoverCount: 1, totalTokens: 10 })
+      expect(filteredReads).toHaveLength(1)
+      await expect(statistics.snapshot({ offset: 0.5 })).rejects.toThrow('Usage page offset is invalid.')
+    } finally { fixture.close() }
+  })
+
+  it('reads only the visible routes when paging a large unchanged ledger', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const cache = createUsageStatisticsService(repository)
+      const control = createUsageStatisticsService({ ...repository, readSnapshotRevision: undefined })
+      const records: UsageRecord[] = [callAttempt('archived', { execution: undefined })]
+      for (let index = 0; index < 5_000; index += 1) {
+        const occurredAt = 172_800_000 + index * 1000
+        const execution = { schema: 'islemind.request-execution.v1' as const,
+          logicalRequestId: `request-${index}`, requestStartedAt: occurredAt }
+        const estimated = index % 7 === 0
+        records.push(callAttempt(`start-${index}`, { occurredAt, completedAt: occurredAt + 1, execution,
+          credentialGroupId: 'key-a', status: 'limited', tokens: { totalTokens: 13 },
+          ...(estimated ? { dataSource: 'estimated', measurementSource: 'estimated' } : {}) }))
+        if (index % 5 === 0) records.push(callAttempt(`retry-${index}`, { occurredAt: occurredAt + 10,
+          completedAt: occurredAt + 11, execution, credentialGroupId: 'key-a', attempt: 1, attemptReason: 'retry' }))
+        records.push(callAttempt(`end-${index}`, { occurredAt: occurredAt + 20, completedAt: occurredAt + 21, execution,
+          credentialGroupId: 'key-b', attempt: 2, attemptReason: 'fallback', status: 'success',
+          ...(index % 2 ? { providerId: 'provider-2', providerName: 'Provider 2' } : {}),
+          tokens: { totalTokens: 17 }, measurementSource: 'provider' }))
+      }
+      await repository.importOnce('large-test-fixture', records)
+      await repository.compactBefore(1_000)
+      const request = { filter: { startAt: 0, endAt: 604_800_000 }, limit: 25 }
+      const first = await cache.snapshot(request)
+      expect(first.summary).toMatchObject({ logicalRequestCount: 5_000, failoverCount: 5_000, archivedAttemptCount: 1 })
+      expect(first.requests).toMatchObject({ total: 5_000, hasMore: true })
+      const readCounts = { calls: 0, rows: 0 }
+      const getAll = fixture.database.getAll.bind(fixture.database)
+      fixture.database.getAll = async (sql, parameters) => {
+        const rows = await getAll(sql, parameters)
+        readCounts.calls += 1
+        readCounts.rows += rows.length
+        return rows as never
+      }
+
+      const nextRequest = { ...request, offset: 25 }
+      const next = await cache.snapshot(nextRequest)
+      expect(readCounts.calls).toBe(1)
+      expect(readCounts.rows).toBeGreaterThanOrEqual(50)
+      expect(readCounts.rows).toBeLessThanOrEqual(75)
+      readCounts.calls = 0
+      readCounts.rows = 0
+      expect(await cache.snapshot(request)).toEqual(first)
+      expect(readCounts.calls).toBe(1)
+      expect(readCounts.rows).toBeLessThanOrEqual(75)
+      readCounts.calls = 0
+      readCounts.rows = 0
+      expect(await control.snapshot(nextRequest)).toEqual(next)
+      expect(readCounts.calls).toBe(102)
+      expect(readCounts.rows).toBeGreaterThan(25_000)
+      expect(await control.snapshot(request)).toEqual(first)
+    } finally { fixture.close() }
+  }, 20_000)
+
+  it('does not reuse a page after appends, another connection restores, or the ledger is cleared', async () => {
+    const filename = join(tmpdir(), `islemind-usage-test-${randomUUID()}.db`)
+    const reader = createBunSqliteFixture(filename)
+    const writer = createBunSqliteFixture(filename)
+    try {
+      const repository = createSqliteUsageRecordRepository(reader.provider)
+      const portable = createSqliteUsagePortableSnapshotRepository(writer.provider)
+      const statistics = createUsageStatisticsService(repository)
+      const original = callAttempt('before', { status: 'success', tokens: { totalTokens: 5 } })
+      await repository.append(original)
+      const request = { filter: { startAt: 0, endAt: 1_000 }, limit: 1 }
+      expect((await statistics.snapshot(request)).requestOutcomes?.successCount).toBe(1)
+      await repository.append(callAttempt('after', { occurredAt: 200, completedAt: 210,
+        dataSource: 'estimated', measurementSource: 'estimated', status: 'limited' }))
+      const appended = await statistics.snapshot(request)
+      expect(appended.requestOutcomes).toMatchObject({ successCount: 0, limitedCount: 1 })
+      expect(appended.requests.requests[0]).toMatchObject({ status: 'limited', attemptCount: 2 })
+      expect(appended.summary.totalTokens).toBe(5)
+
+      await portable.replace({ ...snapshot, records: [{ ...original, tokens: { totalTokens: 42 } }], dailyRollups: [] })
+      const replaced = await statistics.snapshot(request)
+      expect(replaced.summary.totalTokens).toBe(42)
+      expect(replaced.requestOutcomes?.successCount).toBe(1)
+      await repository.clear()
+      expect((await statistics.snapshot(request)).requests.total).toBe(0)
+    } finally {
+      writer.close()
+      reader.close()
+      rmSync(filename, { force: true })
+    }
+  })
+
+  it('uses hidden route predecessors for filtered switch counts without including their usage', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const statistics = createUsageStatisticsService(repository)
+      for (const switched of [true, false]) {
+        const logicalRequestId = switched ? 'switched' : 'same-key'
+        const execution = { schema: 'islemind.request-execution.v1' as const, logicalRequestId, requestStartedAt: 50 }
+        await repository.append(callAttempt(`${logicalRequestId}-start`, { execution, credentialGroupId: 'key-a',
+          measurementSource: 'provider', tokens: { totalTokens: 100 }, costProvenance: 'supplier-known', totalCostNanodollars: 1000 }))
+        await repository.append(callAttempt(`${logicalRequestId}-fallback`, { execution,
+          credentialGroupId: switched ? 'key-b' : 'key-a', occurredAt: 120, completedAt: 140,
+          status: 'success', attemptReason: 'fallback', failoverCount: 1, measurementSource: 'provider', tokens: { totalTokens: 9 },
+          costProvenance: 'supplier-known', totalCostNanodollars: 90 }))
+      }
+      const filter = { search: 'success', providerIds: ['provider-1'] }
+      const filtered = await statistics.snapshot({ filter, limit: 1 })
+      expect(filtered.records).toMatchObject({ total: 2, hasMore: true })
+      const expected = { requestCount: 2, failoverCount: 1, totalTokens: 18, totalCostNanodollars: 180 }
+      expect(filtered.summary).toMatchObject(expected)
+      expect(filtered.providers).toMatchObject([expected])
+      expect(filtered.models).toMatchObject([expected])
+      expect(filtered.trends).toMatchObject([expected])
+      expect(filtered.conversations).toMatchObject([expected])
+      expect(filtered.requests.requests).toMatchObject([{ reference: { id: 'same-key' }, attemptCount: 2, failoverCount: 0,
+        summary: { requestCount: 1, failoverCount: 0, totalTokens: 9, totalCostNanodollars: 90 } }])
+      const next = await statistics.snapshot({ filter, limit: 1, offset: 1 })
+      expect(next.requests.requests).toMatchObject([{ reference: { id: 'switched' }, attemptCount: 2, failoverCount: 1,
+        summary: { requestCount: 1, failoverCount: 1, totalTokens: 9, totalCostNanodollars: 90 } }])
+    } finally { fixture.close() }
+  })
+
+  it('keeps complete-route deduplication scoped to visible requests in each original batch', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      const records: UsageRecord[] = []
+      for (let index = 0; index < 102; index += 1) {
+        const occurredAt = 2_000 + (102 - index) * 10
+        const execution = { schema: 'islemind.request-execution.v1' as const,
+          logicalRequestId: `request-${index}`, requestStartedAt: occurredAt }
+        records.push(callAttempt(`matching-${index}`, { occurredAt, completedAt: occurredAt + 1, execution, status: 'success' }))
+        if (index >= 98) records.push(callAttempt(`hidden-${index}`, { execution, occurredAt: occurredAt + 2,
+          completedAt: occurredAt + 3, attempt: 1, attemptReason: 'retry', attemptIdentity: 'reused-identity',
+          dataSource: 'estimated', measurementSource: 'estimated' }))
+      }
+      await portable.replace({ ...snapshot, records, dailyRollups: [] })
+      const completeReads: number[] = []
+      const statistics = createUsageStatisticsService({ ...repository, listAll(filter) {
+        if (filter?.logicalRequestIds) completeReads.push(filter.logicalRequestIds.length)
+        return repository.listAll(filter)
+      } })
+      const request = { filter: { startAt: 2_000, endAt: 4_000 }, offset: 98, limit: 4 }
+      const cold = await statistics.snapshot(request)
+      expect(cold.requestOutcomes).toMatchObject({ requestCount: 102, failedCount: 4 })
+      expect(cold.requests.requests).toMatchObject([
+        { reference: { id: 'request-98' }, status: 'failed', attemptCount: 2 },
+        { reference: { id: 'request-99' }, status: 'success', attemptCount: 1 },
+        { reference: { id: 'request-100' }, status: 'failed', attemptCount: 2 },
+        { reference: { id: 'request-101' }, status: 'success', attemptCount: 1 },
+      ])
+      expect(await statistics.snapshot(request)).toEqual(cold)
+      const subset = await statistics.snapshot({ ...request, offset: 99, limit: 3 })
+      expect(subset.requests.requests).toMatchObject([
+        { reference: { id: 'request-99' }, status: 'failed', attemptCount: 2 },
+        { reference: { id: 'request-100' }, status: 'failed', attemptCount: 2 },
+        { reference: { id: 'request-101' }, status: 'success', attemptCount: 1 },
+      ])
+      expect(completeReads).toEqual([100, 2, 4, 3])
+    } finally { fixture.close() }
+  })
+
+  it('reuses complete route rows but rereads hidden attempts when estimates are excluded', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const routeReads: (readonly string[])[] = []
+      const statistics = createUsageStatisticsService({ ...repository, listAll(filter) {
+        if (filter?.logicalRequestIds) routeReads.push(filter.logicalRequestIds)
+        return repository.listAll(filter)
+      } })
+      for (let index = 0; index < 101; index += 1) {
+        const execution = { schema: 'islemind.request-execution.v1' as const,
+          logicalRequestId: `request-${index}`, requestStartedAt: index + 50 }
+        await repository.append(callAttempt(`start-${index}`, { execution, credentialGroupId: 'key-a',
+          occurredAt: 200, completedAt: 210,
+          dataSource: 'estimated', measurementSource: 'estimated', tokens: { totalTokens: 100 } }))
+        await repository.append(callAttempt(`end-${index}`, { execution, credentialGroupId: 'key-b',
+          occurredAt: 220, completedAt: 240, status: 'success', attemptReason: 'fallback', tokens: { totalTokens: 9 } }))
+      }
+      const fullFilter = { includeEstimated: true }
+      const all = await statistics.snapshot({ filter: fullFilter, limit: 1 })
+      expect(all.summary).toMatchObject({ requestCount: 202, failoverCount: 101, totalTokens: 11009 })
+      expect(all.requestOutcomes).toMatchObject({ requestCount: 101, successCount: 101, failedCount: 0 })
+      expect(all.requests.requests[0]).toMatchObject({ attemptCount: 2, failoverCount: 1, status: 'success' })
+      expect(JSON.parse(await statistics.export(fullFilter, 'json')).confirmedRouteSwitchRecordIds).toHaveLength(101)
+      expect(routeReads).toHaveLength(0)
+
+      const scoped = await statistics.snapshot({ limit: 1 })
+      expect(routeReads.map(ids => ids.length)).toEqual([100, 1])
+      expect(scoped.summary).toMatchObject({ requestCount: 101, failoverCount: 101, totalTokens: 909 })
+      expect(scoped.requestOutcomes).toEqual(all.requestOutcomes)
+      expect(scoped.requests.requests[0]).toMatchObject({ attemptCount: 2, failoverCount: 1,
+        summary: { requestCount: 1, failoverCount: 1, totalTokens: 9 } })
+
+      routeReads.length = 0
+      const filtered = await statistics.snapshot({ filter: { includeEstimated: true, search: 'success', startAt: 149 } })
+      expect(routeReads.map(ids => ids.length)).toEqual([2])
+      expect(filtered.summary).toMatchObject({ requestCount: 2, failoverCount: 2, totalTokens: 18 })
+    } finally { fixture.close() }
+  })
+
+  it('exports confirmed route switches without exporting hidden attempts or rewriting historical counters', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const statistics = createUsageStatisticsService(repository)
+      for (const switched of [true, false]) {
+        const logicalRequestId = switched ? 'switched' : 'same-key'
+        const execution = { schema: 'islemind.request-execution.v1' as const, logicalRequestId, requestStartedAt: 50 }
+        await repository.append(callAttempt(`${logicalRequestId}-start`, { execution, credentialGroupId: 'key-a' }))
+        await repository.append(callAttempt(`${logicalRequestId}-end`, {
+          execution, credentialGroupId: switched ? 'key-b' : 'key-a', occurredAt: 120, completedAt: 140,
+          status: 'success', attemptReason: switched ? 'retry' : 'fallback', ...(switched ? {} : { failoverCount: 1 }),
+        }))
+      }
+      const filter = { search: 'success' }
+      const [header, ...rows] = (await statistics.export(filter, 'csv')).split('\n')
+      const columns = header!.split(',')
+      expect(rows.map(row => row.split(',')).map(cells => [
+        cells[columns.indexOf('attempt_identity')], cells[columns.indexOf('attempt_reason')], cells[columns.indexOf('failover_count')],
+      ])).toEqual([['wire-switched-end', 'retry', '1'], ['wire-same-key-end', 'fallback', '0']])
+
+      const json = JSON.parse(await statistics.export(filter, 'json'))
+      expect(json.records).toHaveLength(2)
+      expect(json.records.map((record: UsageRecord) => [record.id, record.failoverCount]))
+        .toEqual([['switched-end', undefined], ['same-key-end', 1]])
+      expect(json.confirmedRouteSwitchRecordIds).toEqual(['switched-end'])
+    } finally { fixture.close() }
+  })
+
+  it('keeps a historical attempt independent of an imported request with a colliding name', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const legacy = callAttempt('legacy', { execution: undefined, credentialGroupId: 'group-a' })
+      const request = callAttempt('current', {
+        occurredAt: 120, completedAt: 140, credentialGroupId: 'group-b', status: 'success',
+        execution: { schema: 'islemind.request-execution.v1', logicalRequestId: 'historical:legacy', requestStartedAt: 120 },
+      })
+      await createSqliteUsagePortableSnapshotRepository(fixture.provider).replace({
+        ...snapshot, records: [legacy, request], dailyRollups: [],
+      })
+      const statistics = await createUsageStatisticsService(createSqliteUsageRecordRepository(fixture.provider)).snapshot()
+      expect(statistics.requests.total).toBe(2)
+      expect(statistics.summary).toMatchObject({ requestCount: 2, legacyAttemptCount: 1, logicalRequestCount: 1, failoverCount: 0 })
+    } finally { fixture.close() }
+  })
   it('upgrades old columns, backfills valid identities and keeps unlinked history unlinked', async () => {
     const fixture = createBunSqliteFixture()
     try {
@@ -212,12 +523,67 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
       await expect(repository.listAll({ providerIds: [first.providerId], statuses: ['limited'] })).resolves.toEqual([])
       const service = createUsageStatisticsService(repository)
       const filtered = await service.snapshot({ filter: { providerIds: [first.providerId], statuses: ['success'] }, limit: 1 })
-      expect(filtered.summary).toMatchObject({ logicalRequestCount: 1, requestCount: 1, unknownCostCount: 1 })
+      expect(filtered.summary).toMatchObject({ logicalRequestCount: 1, requestCount: 1, unknownCostCount: 1, failoverCount: 0 })
       expect(filtered.summary.totalCostNanodollars).toBeUndefined()
-      expect(filtered.requests.requests[0]).toMatchObject({ status: 'success', providerId: 'provider-2', attemptCount: 2 })
+      expect(filtered.requests.requests[0]).toMatchObject({ status: 'success', providerId: 'provider-2', attemptCount: 2,
+        failoverCount: 1, summary: { failoverCount: 0 } })
       expect(filtered.requestOutcomes).toMatchObject({ requestCount: 1, successCount: 1, failedCount: 0 })
       expect((await service.detail({ kind: 'response', id: 'reply-a' }))?.summary).toMatchObject({ requestCount: 2, totalCostNanodollars: 25, unknownCostCount: 1 })
       await expect(repository.latestByProvider(['provider-1', 'provider-2'])).resolves.toEqual(expect.arrayContaining([last]))
+    } finally { fixture.close() }
+  })
+
+  it.each([false, true])('uses the final same-millisecond fallback (v2 record IDs: %s) across detail, summaries and filters', async (current) => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const occurredAt = 1_800_000_000_000
+      const recordId = (providerId: string, sequence: number) => current
+        ? `provider-call-v2:${occurredAt}:${String(sequence).padStart(16, '0')}:one-process:${providerId}`
+        : `provider-call:${providerId}:${occurredAt}:${sequence}`
+      const firstProvider = `provider:z:${occurredAt}`
+      const lastProvider = 'provider:a:10'
+      const first = callAttempt(recordId(firstProvider, 9), { providerId: firstProvider, occurredAt, completedAt: occurredAt,
+        status: 'limited', statusCode: 429, durationMs: 0 })
+      const last = callAttempt(recordId(lastProvider, 10), { providerId: lastProvider, occurredAt, completedAt: occurredAt,
+        status: 'failed', statusCode: 503, durationMs: 0, attemptReason: 'fallback',
+        originalProviderId: first.providerId, originalModel: first.requestedModel })
+      // Insert out of order so the result must come from the persisted IDs.
+      await repository.append(last)
+      await repository.append(first)
+      const service = createUsageStatisticsService(repository)
+      const detail = await service.detail({ kind: 'request', id: 'call-a' })
+      expect(detail?.attempts.map(record => record.id)).toEqual([first.id, last.id])
+      expect(detail?.requests[0]).toMatchObject({ status: 'failed', originalProviderId: firstProvider, providerId: lastProvider, failoverCount: 1 })
+      const usage = await service.snapshot()
+      expect(usage.requests.requests[0]).toMatchObject({ status: 'failed', originalProviderId: firstProvider, providerId: lastProvider })
+      expect(usage.requestOutcomes).toMatchObject({ requestCount: 1, failedCount: 1, limitedCount: 0 })
+      await expect(repository.latestByRequest(['call-a'])).resolves.toEqual([last])
+      expect((await repository.listAll({ statuses: ['failed'] })).map(record => record.id).sort()).toEqual([first.id, last.id].sort())
+      await expect(repository.listAll({ statuses: ['limited'] })).resolves.toEqual([])
+    } finally { fixture.close() }
+  })
+
+  it('keeps stable run ordering across legacy, current and unrecognized IDs', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const run = { runId: 'shared-run' }
+      const legacyFirst = callAttempt('provider-call:provider-1:100:9', run)
+      const legacyLast = callAttempt('provider-call:provider-1:100:10', run)
+      await repository.append(legacyLast)
+      await repository.append(legacyFirst)
+      await expect(repository.findRunAttempts('shared-run', 'provider-1')).resolves.toMatchObject({ records: [legacyFirst, legacyLast] })
+
+      const current = callAttempt('provider-call-v2:100:0000000000000001:restored:provider-1', run)
+      // A timestamp mismatch leaves this ID opaque; the numeric suffix is not evidence.
+      const opaque = callAttempt('provider-call:provider-1:999:2', { ...run, status: 'success' })
+      await repository.append(opaque)
+      await repository.append(current)
+      const service = createUsageStatisticsService(repository)
+      await expect(service.runAttempts('shared-run', 'provider-1')).resolves.toMatchObject({ records: [legacyFirst, legacyLast, current, opaque] })
+      await expect(repository.latestByRequest(['call-a'])).resolves.toEqual([opaque])
+      expect((await service.detail({ kind: 'request', id: 'call-a' }))?.requests[0].status).toBe('success')
     } finally { fixture.close() }
   })
 
@@ -268,6 +634,27 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
       await expect(repository.findExecution({ kind: 'request', id: 'call-a' })).resolves.toEqual({ records: [], truncated: false })
       await expect(repository.listRollups()).resolves.toEqual([])
       await expect(repository.latestByProvider(['provider-1'])).resolves.toEqual([])
+    } finally { fixture.close() }
+  })
+
+  it('does not recreate cleared usage from conversations when the first legacy import arrives later', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const service = createUsageStatisticsService(repository)
+      const marker = 'legacy-conversation-messages:v1'
+      await repository.append(callAttempt('before-clear'))
+      await service.clear(marker)
+
+      // A pending first load, or one after app restart, can still read the original message.
+      const reopened = createSqliteUsageRecordRepository(fixture.provider)
+      const legacy = callAttempt('legacy-message:conversation:message', { dataSource: 'legacy-message', execution: undefined })
+      await expect(reopened.importOnce(marker, [legacy])).resolves.toBe(false)
+      await expect(reopened.listAll()).resolves.toEqual([])
+
+      const newAttempt = callAttempt('after-clear')
+      await reopened.append(newAttempt)
+      await expect(reopened.listAll()).resolves.toEqual([newAttempt])
     } finally { fixture.close() }
   })
 
@@ -387,16 +774,18 @@ describeWithBunSqlite('SQLite usage portable snapshots', () => {
     } finally { fixture.close() }
   })
 
-  it('round-trips estimated records and atomically replaces all persisted usage state', async () => {
+  it('round-trips estimated records and only replaces the legacy import marker when it was recorded', async () => {
     const fixture = createBunSqliteFixture()
     try {
       const repository = createSqliteUsagePortableSnapshotRepository(fixture.provider)
       await repository.replace(snapshot)
-      await expect(repository.load()).resolves.toEqual(snapshot)
+      await expect(repository.load()).resolves.toEqual({
+        ...snapshot, schema: USAGE_PORTABLE_SNAPSHOT_SCHEMA, legacyConversationUsageImported: false,
+      })
 
       await fixture.database.run(
         'INSERT INTO usage_import_markers (id, completedAt) VALUES (?, ?)',
-        ['legacy-import', 100],
+        [LEGACY_CONVERSATION_USAGE_IMPORT, 100],
       )
       const replacement: UsagePortableSnapshot = {
         schema: 'islemind.usage-portable-snapshot.v1',
@@ -410,7 +799,14 @@ describeWithBunSqlite('SQLite usage portable snapshots', () => {
       }
       await repository.replace(replacement)
 
-      await expect(repository.load()).resolves.toEqual(replacement)
+      const upgraded = { ...replacement, schema: USAGE_PORTABLE_SNAPSHOT_SCHEMA, legacyConversationUsageImported: true } as const
+      await expect(repository.load()).resolves.toEqual(upgraded)
+      await expect(fixture.database.getFirst<{ completedAt: number }>(
+        'SELECT completedAt FROM usage_import_markers WHERE id = ?', [LEGACY_CONVERSATION_USAGE_IMPORT],
+      )).resolves.toEqual({ completedAt: 100 })
+
+      await repository.replace({ ...upgraded, legacyConversationUsageImported: false })
+      await expect(repository.load()).resolves.toEqual({ ...upgraded, legacyConversationUsageImported: false })
       await expect(fixture.database.getFirst<{ count: number }>(
         'SELECT COUNT(*) AS count FROM usage_import_markers',
       )).resolves.toEqual({ count: 0 })

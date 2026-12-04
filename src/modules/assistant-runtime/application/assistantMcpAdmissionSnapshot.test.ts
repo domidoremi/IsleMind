@@ -12,6 +12,7 @@ import type { ProcessTrace } from '@/core'
 type Provider = { id: string; credential: { token: string } }
 type Settings = {
   runtimeLogEnabled: boolean
+  remoteCompactMode?: 'off' | 'auto' | 'required'
   tools: { readOnly: boolean; maxCalls: number; outputChars: number }
   generation: { maxTokens: number }
 }
@@ -187,6 +188,8 @@ it.each([
   ['malformed tagged request', 'fallback', 1],
 ] as const)('captures %s entry settings from %s without admitting a tagged task', async (firstOutput, source, reads) => {
   const f = fixture()
+  f.settings.remoteCompactMode = 'required'
+  f.fallbackSettings.remoteCompactMode = 'required'
   f.parseRequest.mockImplementation(output => {
     expect(output).toBe(firstOutput)
     expect(f.getSettings).toHaveBeenCalledTimes(reads)
@@ -276,6 +279,36 @@ it.each(['supplied', 'fallback'] as const)(
     expect(f.synthesize).toHaveBeenCalledTimes(1)
   },
 )
+
+it.each(['supplied', 'fallback'] as const)('blocks tagged tool effects under the %s required policy', async source => {
+  const f = fixture()
+  const admitted = source === 'supplied' ? f.settings : f.fallbackSettings
+  admitted.remoteCompactMode = 'required'
+  f.parseRequest.mockImplementation(() => {
+    admitted.remoteCompactMode = 'off'
+    return { ...f.request, arguments: { query: 'private argument' } }
+  })
+  f.taskGate.resolve({ observation: f.observation })
+
+  await expect(f.runtime.execute({ ...f.input, settings: source === 'supplied' ? admitted : undefined }))
+    .rejects.toThrow('chatRunner.error.remoteCompactToolContinuationUnsupported')
+  for (const port of [f.findTool, f.resolveLimits, f.executeTask, f.truncateBlocks, f.buildPendingActionProjection,
+    f.buildRevisionMessages, f.resolveGenerationParameters, f.synthesize, f.onStreamEvent, f.recordTrace]) {
+    expect(port).not.toHaveBeenCalled()
+  }
+})
+
+it.each(['auto', 'off'] as const)('keeps tagged synthesis available under %s without remote continuation compaction', async mode => {
+  const f = fixture()
+  f.settings.remoteCompactMode = mode
+  f.taskGate.resolve({ observation: f.observation })
+
+  await expect(f.runtime.execute(f.input)).resolves.toEqual({ text: 'synthesized answer', usage: f.usage })
+  expect(f.executeTask).toHaveBeenCalledTimes(1)
+  expect(f.synthesize).toHaveBeenCalledWith(expect.objectContaining({
+    remoteCompactEligible: false, settings: expect.objectContaining({ remoteCompactMode: mode }),
+  }))
+})
 
 it('routes the detached built-in manifest without borrowing mutated caller identity or confirmation', async () => {
   const f = fixture()

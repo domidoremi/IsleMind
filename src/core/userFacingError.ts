@@ -39,6 +39,7 @@ const USER_FACING_ERROR_CODES = [
   'network_error',
   'timeout',
   'rate_limited',
+  'context_capacity',
   'max_tokens_exceeded',
   'provider_conformance_blocked',
 ] as const

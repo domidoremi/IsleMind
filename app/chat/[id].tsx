@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import { BackHandler, Platform, View } from 'react-native'
+import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router'
 import { useTranslation } from 'react-i18next'
+import { useIsFocused, type NavigationProp, type ParamListBase } from 'expo-router/react-navigation'
 import { ChatWorkspace } from '@/components/chat/ChatWorkspace'
-import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
-import { IsleButton } from '@/components/ui/isle'
+import { IsleButton, IsleEmptyState } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { RuntimeRepairChatParams } from '@/presentation/features/conversations/RuntimeRepairConversationWorkspace'
 import { useChatStore } from '@/store/chatStore'
 import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
 import { resolveConversationReturnAction } from '@/presentation/app-shell/routeReturnPolicy'
+import { useRouteRecovery } from '@/presentation/app-shell/useRouteRecovery'
 import { createLazyComponent } from '@/utils/lazyLoad'
 
 const RuntimeRepairConversationWorkspace = createLazyComponent(
@@ -21,7 +23,11 @@ const RuntimeRepairConversationWorkspace = createLazyComponent(
 export default function ConversationDeepLinkScreen() {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
-  const params = useLocalSearchParams() as RuntimeRepairChatParams
+  const openHistory = useRouteRecovery('history')
+  const params = useLocalSearchParams() as RuntimeRepairChatParams & { messageId?: string | string[] }
+  const focused = useIsFocused()
+  const navigation = useNavigation<NavigationProp<ParamListBase>>()
+  const dismissMessageFocus = useCallback(() => navigation.setParams({ messageId: undefined }), [navigation])
   const id = routeParamText(params.id)
   const isRuntimeRepair = routeParamText(params.source) === 'runtime-repair'
   const conversation = useChatStore(
@@ -83,6 +89,9 @@ export default function ConversationDeepLinkScreen() {
     return (
       <ChatWorkspace
         conversation={conversation}
+        active={focused}
+        focusMessageId={routeParamText(params.messageId)}
+        onDismissMessageFocus={dismissMessageFocus}
         showBack
         onHistory={returnToPreviousSurface}
       />
@@ -110,30 +119,11 @@ export default function ConversationDeepLinkScreen() {
       onBack={returnToPreviousSurface}
       backLabel={t('common.back')}
     >
-      {colors.ui.family === 'monet' ? (
-        <View testID="missing-chat-monet" style={{ flex: 1, paddingHorizontal: 24, justifyContent: 'center', alignItems: 'flex-start' }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <View style={{ width: 48, height: 48, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.icon.accentBackground }}>
-              <AppIcon name="conversation" color={colors.ui.icon.accentForeground} size={25} strokeWidth={appIconStroke.strong} />
-            </View>
-            <Text style={{ flex: 1, color: colors.text, fontSize: 26, lineHeight: 31, fontWeight: '900' }}>{t('conversation.notFound')}</Text>
-          </View>
-          <IsleButton label={t('conversation.viewHistory')} tone="primary" onPress={() => router.push('/conversations')} style={{ marginTop: 24 }} />
-        </View>
-      ) : colors.ui.family === 'material' ? (
-        <View testID="missing-chat-material" style={{ flex: 1, marginHorizontal: 24, marginTop: 42, paddingLeft: 18, borderLeftWidth: 2, borderLeftColor: colors.ui.section.divider }}>
-          <View style={{ width: 42, height: 42, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.semantic.surface.muted }}>
-            <AppIcon name="conversation" color={colors.ui.control.link} size={22} strokeWidth={appIconStroke.strong} />
-          </View>
-          <Text style={{ color: colors.text, fontSize: 20, lineHeight: 28, fontWeight: '800', marginTop: 18 }}>{t('conversation.notFound')}</Text>
-          <IsleButton label={t('conversation.viewHistory')} tone="default" onPress={() => router.push('/conversations')} style={{ marginTop: 22, alignSelf: 'flex-start' }} />
-        </View>
-      ) : (
-        <View testID="missing-chat-minimal" style={{ flex: 1, paddingHorizontal: 28, justifyContent: 'center', alignItems: 'center' }}>
-          <Text style={{ color: colors.text, fontSize: 21, lineHeight: 28, fontWeight: '800', textAlign: 'center' }}>{t('conversation.notFound')}</Text>
-          <IsleButton label={t('conversation.viewHistory')} tone="primary" onPress={() => router.push('/conversations')} style={{ marginTop: 20, alignSelf: 'center' }} />
-        </View>
-      )}
+      <ScrollView contentContainerStyle={{ flexGrow: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingVertical: 24 }}>
+        <IsleEmptyState contextual compact icon="conversation" testID="missing-conversation"
+          title={t('conversation.notFound')} description={t('routeUnavailable.conversationHint')}
+          actionLabel={t('conversation.viewHistory')} onAction={openHistory} />
+      </ScrollView>
     </ThemeDetailFrame>
   )
 }

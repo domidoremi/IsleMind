@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { CompactKeyboardEditingContext } from '@/presentation/layout/useCompactKeyboardEditing'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Platform,
-  useWindowDimensions,
 } from 'react-native'
 import type { FlashListRef } from '@shopify/flash-list'
 import { router } from 'expo-router'
+import { useNavigationState, useRoute } from 'expo-router/react-navigation'
 import { useTranslation } from 'react-i18next'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useIsleDialog, type IsleBackgroundState } from '@/components/ui/isle'
@@ -15,7 +17,7 @@ import { useMainPagerGestureLock } from '@/components/main/MainPagerGestureLock'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { sendConversationMessage as sendMessage } from '@/presentation/features/conversations/conversationMessageCommand'
-import { getConversationMetrics, isMessageResponseActive } from '@/modules/conversations'
+import { conversationAnswerGroups, getConversationMetrics, isMessageResponseActive } from '@/modules/conversations'
 import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/tasks'
 import type { Attachment, Conversation, Message } from '@/types/chatContracts'
 import { getConversationReasoningEffortOptions } from '@/bootstrap/providerConversationGeneration'
@@ -44,30 +46,23 @@ import { ChatWorkspaceReviewSheet } from './ChatWorkspaceReviewSheet'
 import { resolveChatAssistantDisplayName, resolveChatIdentityTitle } from './chatIdentityPresentation'
 import { useChatWorkspaceReviewState } from './chatWorkspaceReviewState'
 import { buildPendingStreamingNotice, getMessageActivityLabel } from './messageActivityPreview'
-import {
-  type IntentDraft,
-  type PendingStreamingMessage,
-  usePendingStreamingMessageDispatch,
-} from './chatStreamingIntentActions'
+import { usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
+import { ChatWorkspaceDraftContext, useChatWorkspaceDraftSession } from './useChatWorkspaceDraftSession'
 import { pushChatSettingsRoute } from './chatSettingsRoutes'
 import { useChatWorkspaceKeyboardState } from './chatWorkspaceKeyboard'
-import { useChatWorkspaceAutoScroll, useChatWorkspaceConversationRecovery, useChatWorkspaceOverlayNavigation } from './chatWorkspaceLifecycleState'
+import { useChatWorkspaceConversationRecovery, useChatWorkspaceOverlayNavigation } from './chatWorkspaceLifecycleState'
 import { useChatWorkspaceProviderHealthState } from './chatWorkspaceProviderHealthState'
 import { useChatFallbackConfirmation } from './useChatFallbackConfirmation'
 import { ChatContextDraftProvider } from './chatContextDraft'
+import { ChatComposerRetentionContext, useChatWorkspaceRetention } from './useChatWorkspaceRetention'
 
 export type { RuntimeRepairIntent } from './RuntimeRepairIntentCard'
-
-interface ComposerDraftPayload {
-  content: string
-  key: string
-  attachments?: Attachment[]
-  restoreIfEmpty?: boolean
-}
 
 interface ChatWorkspaceProps {
   conversation: Conversation | null
   active?: boolean
+  focusMessageId?: string
+  onDismissMessageFocus?: () => void
   showBack?: boolean
   embedded?: boolean
   initialDraft?: string
@@ -84,21 +79,37 @@ interface ChatWorkspaceProps {
 }
 
 export function ChatWorkspace(props: ChatWorkspaceProps) {
-  return <PageFeedbackBoundary scopeKey={props.conversation?.id}>
+  const route = useRoute()
+  const draftSession = useChatWorkspaceDraftSession(props.conversation?.id ?? '__setup__')
+  const foregroundConversationKey = useNavigationState(state => {
+    const current = state.routes[state.index]
+    return current?.name === 'index' || current?.name === 'chat/[id]' ? current.key : undefined
+  })
+  const selectedConversationId = useChatStore(state => state.currentId)
+  const retainComposer = useChatWorkspaceRetention({ active: props.active ?? true,
+    conversationId: props.conversation?.id ?? null, selectedConversationId,
+    workspaceRouteKey: route.key, foregroundConversationKey })
+  // Transfer the editor and share unsent input by conversation identity.
+  // Execution observers stay in their existing workspace while it is covered.
+  return <ChatComposerRetentionContext.Provider value={retainComposer}>
+    <PageFeedbackBoundary scopeKey={props.conversation?.id}>
     <ChatContextDraftProvider scopeKey={props.conversation?.id ?? '__setup__'}>
-      <ChatWorkspaceBody {...props} />
+      <ChatWorkspaceDraftContext.Provider value={draftSession}>
+        <ChatWorkspaceBody {...props} />
+      </ChatWorkspaceDraftContext.Provider>
     </ChatContextDraftProvider>
-  </PageFeedbackBoundary>
+    </PageFeedbackBoundary>
+  </ChatComposerRetentionContext.Provider>
 }
 
-function ChatWorkspaceBody({ conversation, active = true, showBack = false, embedded = false, initialDraft, initialDraftKey, restoreInitialDraftIfEmpty, initialRequestedOutputMode = 'auto', shellNavigation = false, topChromeInset = 0, showSetupEmptyState = true, runtimeRepairIntent, settingsTransitionActive = false, onHistory, onSettings }: ChatWorkspaceProps) {
+function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDismissMessageFocus, showBack = false, embedded = false, initialDraft, initialDraftKey, restoreInitialDraftIfEmpty, initialRequestedOutputMode = 'auto', shellNavigation = false, topChromeInset = 0, showSetupEmptyState = true, runtimeRepairIntent, settingsTransitionActive = false, onHistory, onSettings }: ChatWorkspaceProps) {
   const { colors, isLiquidGlass } = useAppTheme()
   const { t } = useTranslation()
   const chatSystemPromptPlaceholder = t(CHAT_PRESENTATION_CATALOG.systemPromptPlaceholderKey)
   const dialog = useIsleDialog()
   const insets = useSafeAreaInsets()
   const visualTopInset = embedded ? 0 : Math.max(insets.top, 0)
-  const { height: windowHeight, width: windowWidth } = useWindowDimensions()
+  const { height: windowHeight, width: windowWidth } = useWorkspaceViewport()
   const motion = useMotionPreference(true)
   const chatMotion = Platform.OS === 'android' && !isLiquidGlass && motion === 'full' ? 'reduced' : motion
   const updateConversation = useChatStore((state) => state.updateConversation)
@@ -113,18 +124,15 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
   const updateProvider = useSettingsStore((state) => state.updateProvider)
   const assistantDisplayName = resolveChatAssistantDisplayName(settings.assistantDisplayName)
   const chatEmptyTitle = resolveChatIdentityTitle(assistantDisplayName, t(CHAT_PRESENTATION_CATALOG.emptyTitleKey))
-  // Keep the composer visually empty; the field itself already communicates its purpose.
-  const chatComposerPlaceholder = ''
+  const chatComposerPlaceholder = t(CHAT_PRESENTATION_CATALOG.composerPlaceholderKey)
   const pagerGestureLock = useMainPagerGestureLock()
   const setPagerGestureLocked = pagerGestureLock?.setLocked
   const listRef = useRef<FlashListRef<Message>>(null)
   const [showOptions, setShowOptions] = useState(false)
-  const [pendingStreamingMessage, setPendingStreamingMessage] = useState<PendingStreamingMessage | null>(null)
-  const [intentDraft, setIntentDraft] = useState<IntentDraft | null>(null)
+  const { pendingStreamingMessage, setPendingStreamingMessage, intentDraft, setIntentDraft,
+    quickStartDraft, applyQuickStartDraft: retainQuickStartDraft } = useContext(ChatWorkspaceDraftContext)!
   const [composerPanel, setComposerPanel] = useState<ComposerPanel>(null)
   const [composerOutputMode, setComposerOutputMode] = useState<ConversationChatWorkflowRuntimeRequestedOutput>(initialRequestedOutputMode)
-  const [quickStartDraft, setQuickStartDraft] = useState<ComposerDraftPayload | null>(null)
-  const quickStartSequence = useRef(0)
   const lastScrollOffset = useRef(0)
   const autoStickToBottom = useRef(true)
   const modelAccessSettings = useMemo(
@@ -163,12 +171,11 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
   const isStreaming = !!streamingMessage
   const runtimeConversationId = runtimeConversation?.id
   const runtimeConversationTitle = runtimeConversation?.title
-  const lastMessage = runtimeConversation?.messages.at(-1)
-  const latestCompression = useMemo<CompressionSummary | null>(() => findLatestCompressionSummary(runtimeConversation?.messages ?? []), [runtimeConversation?.messages])
-  const regenerableAssistantId = lastMessage?.role === 'assistant' ? lastMessage.id : undefined
-  const messageSignature = runtimeConversation
-    ? `${runtimeConversation.messages.length}:${lastMessage?.id ?? ''}:${lastMessage?.status ?? ''}:${streamingMessage?.id ?? ''}:${streamingMessage?.status ?? ''}`
-    : 'none'
+  const latestAnswerGroup = useMemo(() => runtimeConversation ? conversationAnswerGroups(runtimeConversation).at(-1) : undefined, [runtimeConversation])
+  const latestCompression = useMemo<CompressionSummary | null>(() => findLatestCompressionSummary(latestAnswerGroup), [latestAnswerGroup])
+  const lastAnswer = latestAnswerGroup?.selected
+  const regenerableAssistantId = !isStreaming && lastAnswer?.role === 'assistant' && runtimeConversation?.messages.some(message => message.role === 'user')
+    ? lastAnswer.id : undefined
   const activityLabel = streamingMessage
     ? getMessageActivityLabel(streamingMessage, t, assistantDisplayName)
     : ''
@@ -189,17 +196,11 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
   })
   const applyQuickStartDraft = useCallback((draft: string, attachments: Attachment[] = [], restoreIfEmpty = false) => {
     if (!draft.trim() && attachments.length === 0) return
-    quickStartSequence.current += 1
-    setQuickStartDraft({
-      content: draft,
-      key: `composer-draft-${quickStartSequence.current}`,
-      attachments: attachments.length > 0 ? attachments : undefined,
-      restoreIfEmpty,
-    })
+    retainQuickStartDraft(draft, attachments, restoreIfEmpty)
     setShowOptions(false)
     setComposerPanel(null)
     markChromeActive()
-  }, [markChromeActive])
+  }, [markChromeActive, retainQuickStartDraft])
   const setupState = useChatSetupWorkspaceState({
     active,
     applyQuickStartDraft,
@@ -253,6 +254,7 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
   }, [memoryItems])
   const switchableProviders = quickModelProviders
   const {
+    compactKeyboardEditing,
     composerBottomInset,
     composerLayout,
     keyboardLift,
@@ -352,21 +354,12 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
     keyboardVisible,
     onCloseWorkspaceReview: workspaceReview.sheetProps.onClose,
     onUnhandledAndroidBack: showBack ? goBack : undefined,
-    onRestoreIntentDraft: applyQuickStartDraft,
     setComposerPanel,
     setIntentDraft,
     setPagerGestureLocked,
     setShowOptions,
     showOptions,
     workspaceReviewOpen: workspaceReview.sheetProps.open,
-  })
-
-  useChatWorkspaceAutoScroll({
-    active,
-    autoStickToBottom,
-    keyboardLift,
-    listRef,
-    messageSignature,
   })
 
   useEffect(() => {
@@ -379,13 +372,20 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
     conversation: runtimeConversation,
     isStreaming,
     onApplyStarter: applyQuickStartDraft,
+    onReplyStartFailure: (conversationId) => {
+      if (useChatStore.getState().currentId !== conversationId) return
+      dialog.toast({ title: t('chat.replyStartFailedAfterSave'), tone: 'warning', dedupeKey: 'reply-start-failed-after-save' })
+    },
     pendingStreamingMessage,
+    onSendFailure: saved => dialog.toast({ title: t(saved ? 'chat.pendingSendFailedMessage' : 'chat.pendingSendNotSaved'),
+      tone: 'warning', dedupeKey: 'pending-send-failed' }),
     sendMessage,
     setPendingStreamingMessage,
   })
 
   if (!conversation) {
     return (
+      <CompactKeyboardEditingContext.Provider value={compactKeyboardEditing}>
       <ChatSetupWorkspace
         backgroundState={backgroundState}
         collapseQuickTools={collapseQuickTools}
@@ -429,13 +429,17 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
         topChromeInset={topChromeInset}
         visualTopInset={visualTopInset}
       />
+      </CompactKeyboardEditingContext.Provider>
     )
   }
 
   if (!runtimeConversation) return null
   return (
-    <>
+    <CompactKeyboardEditingContext.Provider value={compactKeyboardEditing}>
       <ChatActiveWorkspace
+      active={active}
+      focusMessageId={focusMessageId}
+      onDismissMessageFocus={onDismissMessageFocus}
       conversation={runtimeConversation}
       provider={provider}
       providerHealth={providerHealth}
@@ -450,7 +454,7 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
       initialAttachments={effectiveInitialAttachments}
       restoreInitialDraftIfEmpty={effectiveRestoreInitialDraftIfEmpty}
       runtimeRepairIntent={runtimeRepairIntent}
-      intentDraft={intentDraft}
+      intentDraft={active ? intentDraft : null}
       composerCommands={composerCommands}
       composerReferences={composerReferences}
       multimodalPolicy={runtimeMultimodalPolicy}
@@ -525,6 +529,6 @@ function ChatWorkspaceBody({ conversation, active = true, showBack = false, embe
       settingsTransitionActive={settingsTransitionActive}
       />
       <ChatWorkspaceReviewSheet {...workspaceReview.sheetProps} />
-    </>
+    </CompactKeyboardEditingContext.Provider>
   )
 }

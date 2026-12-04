@@ -190,7 +190,7 @@ function assertBlockedNativeDeviceEvidenceResult(result) {
   assert.ok(result.device && typeof result.device === 'object', 'blocked native device result records device metadata')
   assert.ok(Array.isArray(result.errors) && result.errors.length > 0, 'blocked native device result records the blocking reason')
   assert.ok(
-    result.status !== 'blocked-native-ui-verification' || /expected native UI text|transient or blocking native UI text|Composer tools trigger|unsupported interaction/.test(JSON.stringify(result.errors)),
+    result.status !== 'blocked-native-ui-verification' || /expected native UI text|transient or blocking native UI text|Composer tools trigger|unsupported interaction|did not focus com\.islemind\.uiuxdebug|Unable to stop com\.islemind\.uiuxdebug/.test(JSON.stringify(result.errors)),
     'blocked native UI verification records the missing expected UI text or visible transient blocker',
   )
 }
@@ -199,9 +199,10 @@ function assertNativeEvidenceResult(result, worklist) {
   assert.equal(result.schema, 'islemind.product-mobile-native-adb-results.v1', 'native evidence result schema is stable')
   assert.equal(result.status, 'captured', 'native evidence result is captured when screenshots are present')
   assert.match(result.runner ?? '', /ADB/i, 'native evidence result records ADB runner')
-  assert.equal(typeof result.expectedAppPackage, 'string', 'native evidence result records expected package identity')
+  assert.equal(result.expectedAppPackage, 'com.islemind.uiuxdebug', 'native evidence must come from the isolated app')
   assert.ok(result.device && typeof result.device === 'object', 'native evidence result records device metadata')
   assert.equal(result.displaySizeRestored, true, 'native evidence collector restores the adb display size after viewport emulation')
+  assert.equal(result.displaySizeRestoredAfterInteractionProofs, true, 'native evidence collector restores the display size after interaction proofs')
 
   for (const key of worklist.resultAcceptance.requiresDeviceMetadata) {
     assert.ok(result.device[key] !== undefined && result.device[key] !== null, `native device metadata includes ${key}`)
@@ -259,7 +260,7 @@ function assertNativeEvidenceResult(result, worklist) {
         `${expected.id} absent UI text evidence records one of ${expectedGroup.join(' / ')}`,
       )
     }
-    assert.equal(Number(capture.logcatFatalErrors), 0, `${expected.id} records zero fatal logcat errors`)
+    assert.equal(capture.logcatFatalErrors, 0, `${expected.id} records zero fatal logcat errors`)
     assert.equal(capture.primaryControlsClipped, false, `${expected.id} records unclipped primary controls`)
 
     const screenshot = normalizeEvidencePath(capture.screenshot)
@@ -342,7 +343,12 @@ function assertNativeInteractionProofs(result, worklist) {
       const screenshotDimensionsPx = assertPng(path.join(root, screenshot), `${expected.id} interaction screenshot`)
       assert.equal(Number(proof.screenshotDimensionsPx?.width), screenshotDimensionsPx.width, `${expected.id} interaction screenshot width matches PNG IHDR`)
       assert.equal(Number(proof.screenshotDimensionsPx?.height), screenshotDimensionsPx.height, `${expected.id} interaction screenshot height matches PNG IHDR`)
-      assert.equal(Number(proof.logcatFatalErrors), 0, `${expected.id} records zero fatal logcat errors after interaction`)
+      assert.ok(
+        dimensionsMatchViewport(screenshotDimensionsPx, proof.actualViewportPx),
+        `${expected.id} PNG IHDR dimensions match the interaction viewport`,
+      )
+      assert.equal(proof.screenshotMatchesDeviceViewport, true, `${expected.id} interaction screenshot dimensions match the native device viewport`)
+      assert.equal(proof.logcatFatalErrors, 0, `${expected.id} records zero fatal logcat errors after interaction`)
       assert.equal(proof.primaryControlsClipped, false, `${expected.id} records unclipped primary controls after interaction`)
     } else {
       assert.match(proof.blockedReason ?? '', /native recapture|native UI|interaction proof/i, `${expected.id} pending/blocked interaction proof records the reason`)
@@ -449,4 +455,4 @@ function dimensionsMatchViewport(dimensions, viewport) {
 
 if (require.main === module) run()
 
-module.exports = { run }
+module.exports = { run, assertBlockedNativeDeviceEvidenceResult, assertNativeInteractionProofs }

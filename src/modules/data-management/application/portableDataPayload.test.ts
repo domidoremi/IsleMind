@@ -1,15 +1,278 @@
-import { getModelConfig } from '@/types/modelCatalog'
-import { describe, expect, it } from '@jest/globals'
+import { describe, expect, it, jest } from '@jest/globals'
+import type { PortableDataImportFailureReason } from '../contracts'
 import type { UsagePortableSnapshotRepository } from '@/modules/diagnostics'
 import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
+import { chooseCredentialForModel, getProviderApiEndpoint } from '@/modules/providers'
 import type { AIProvider } from '@/types/providerContracts'
+import { getModelConfig } from '@/types/modelCatalog'
 import type { Settings } from '@/types/settingsContracts'
+import { getProviderSelectableModels } from '@/utils/providerModels'
 import {
   createPortableDataPayloadRuntime,
   type PortableDataApplicationImportPlan,
   type PortableDataPayloadRuntimeDependencies,
 } from './portableDataPayload'
 import { createPortableBackupEnvelope } from './portableBackupPolicy'
+import { createPortableDataApplication } from './portableDataApplication'
+
+const retiredOpenAICompatiblePresetId = ['custom', 'openai', 'compatible'].join('-')
+const retiredAnthropicCompatiblePresetId = ['custom', 'anthropic', 'compatible'].join('-')
+
+it('round-trips deployment overrides with models and rejects invalid limits before restoring', async () => {
+  const source = provider({ models: ['custom'], modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1',
+    models: { custom: { contextWindow: 65536, maxOutputTokens: 1024, supportsTools: false, supportedParameters: [] } } } })
+  const exported = await runtime([], [], null, [source]).payloadRuntime.exportPayload()
+  const target = runtime()
+  expect((await target.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
+  const restored = target.importedPlans[0].providerMetadata[0]
+  expect(restored.modelDeploymentOverrides).toEqual(source.modelDeploymentOverrides)
+  expect(getModelConfig('custom', restored.type, restored).maxOutputTokens).toBe(1024)
+  exported.providers![0].modelDeploymentOverrides!.models.custom.contextWindow = -1
+  const invalid = runtime()
+  expect((await invalid.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(false)
+  expect(invalid.importedPlans).toHaveLength(0)
+})
+
+it('preserves a successful empty catalog after a failed refresh through backup restore', async () => {
+  const source = provider({ models: [], modelCatalogKnown: true, lastModelSyncStatus: 'bad',
+    lastTestStatus: 'ok', lastTestModel: 'stale', enabledModels: ['stale'],
+    credentialGroups: [{ id: 'empty', label: 'Empty', enabled: true, availableModels: [], modelCatalogKnown: true, lastModelSyncStatus: 'bad' }] })
+  const exported = await runtime([], [], null, [source]).payloadRuntime.exportPayload()
+  const target = runtime()
+  expect((await target.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
+  expect(target.importedPlans[0].providerMetadata[0]).toMatchObject({ modelCatalogKnown: true, lastModelSyncStatus: 'bad', models: [],
+    credentialGroups: [{ modelCatalogKnown: true, availableModels: [], lastModelSyncStatus: 'bad' }] })
+})
+
+it('restores replaced-key model history without turning it into an available catalog', async () => {
+  const source = provider({ models: [], manualModels: [], enabledModels: ['old-model'],
+    credentialGroups: [{ id: 'replaced', label: 'Replaced', enabled: true, availableModels: [],
+      modelCatalogKnown: false, invalidatedCatalogModels: ['old-model'] }] })
+  const exported = await runtime([], [], null, [source]).payloadRuntime.exportPayload()
+  const target = runtime()
+  expect((await target.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
+  expect(target.importedPlans[0].providerMetadata[0]).toMatchObject({ models: [], enabledModels: ['old-model'],
+    credentialGroups: [{ availableModels: [], modelCatalogKnown: false, invalidatedCatalogModels: ['old-model'] }] })
+})
+
+it.each([{ categories: ['providers'] }, { categories: ['models'] }, { categories: ['providers', 'models'] }] as const)(
+  'does not attribute an earlier catalog to a retained key when restoring $categories', async ({ categories }) => {
+    const oldGroup = { id: 'a', label: 'A', enabled: true, availableModels: ['old-only', 'shared'], lastModelSyncStatus: 'ok' as const }
+    const otherGroup = { id: 'b', label: 'B', enabled: true, availableModels: ['shared', 'current-only'], lastModelSyncStatus: 'ok' as const }
+    const source = provider({ models: ['old-only', 'shared'], manualModels: ['explicit'], enabledModels: ['old-only', 'shared', 'explicit'],
+      lastModelSyncStatus: 'ok', credentialGroups: [oldGroup, { ...otherGroup, availableModels: ['shared'] }],
+      credentialSelection: { strategy: 'balanced', preferredGroupId: 'a' } })
+    const current = provider({ models: ['shared', 'current-only'], manualModels: ['local'], lastModelSyncStatus: 'ok',
+      credentialGroups: [{ ...oldGroup, availableModels: [], modelCatalogKnown: false, lastModelSyncStatus: 'idle', invalidatedCatalogModels: ['old-only', 'shared'] }, otherGroup],
+      credentialSelection: source.credentialSelection })
+    const { json } = await runtime([], [], null, [source]).payloadRuntime.exportJson({ selection: { mode: 'selective', categories: [...categories] } })
+    const target = runtime([], [], null, [current])
+    expect((await target.payloadRuntime.importJson(json)).ok).toBe(true)
+    const [plan] = target.importedPlans
+    expect(plan.preserveSecureState).toBe(true)
+    const [metadata] = plan.providerMetadata
+    const restored = { ...metadata, credentialGroups: metadata.credentialGroups?.map(group => ({ ...group, apiKey: `synthetic-current-${group.id}` })) }
+    expect(chooseCredentialForModel(restored, 'old-only').source).toEqual({ kind: 'none' })
+    expect(chooseCredentialForModel(restored, 'shared').source).toEqual({ kind: 'group', groupId: 'b' })
+    expect(chooseCredentialForModel(restored, 'current-only').source).toEqual({ kind: 'group', groupId: 'b' })
+    expect(restored.credentialGroups?.[0]).toMatchObject({ availableModels: [], modelCatalogKnown: false, lastModelSyncStatus: 'idle' })
+    expect(getProviderSelectableModels(restored).sort()).toEqual(categories.some(category => category === 'models')
+      ? ['explicit', 'shared'] : ['current-only', 'local', 'shared'])
+  },
+)
+
+it.each([{ categories: ['models'] }, { categories: ['providers', 'models'] }] as const)(
+  'does not give a primary key the backup catalog when restoring $categories', async ({ categories }) => {
+    const source = provider({ models: ['old-only', 'shared'], manualModels: ['explicit'], enabledModels: ['old-only', 'shared', 'explicit'],
+      lastModelSyncStatus: 'ok' })
+    const current = provider({ models: ['current-only', 'shared'], manualModels: [], lastModelSyncStatus: 'ok' })
+    const { json } = await runtime([], [], null, [source]).payloadRuntime.exportJson({ selection: { mode: 'selective', categories } })
+    const target = runtime([], [], null, [current])
+    expect((await target.payloadRuntime.importJson(json)).ok).toBe(true)
+    const [metadata] = target.importedPlans[0].providerMetadata
+    expect(metadata.models).toEqual(['current-only', 'shared'])
+    expect(getProviderSelectableModels(metadata).sort()).toEqual(['explicit', 'shared'])
+    const restored = { ...metadata, apiKey: 'synthetic-current-primary' }
+    expect(chooseCredentialForModel(restored, 'old-only').source).toEqual({ kind: 'none' })
+    expect(chooseCredentialForModel(restored, 'shared').source).toEqual({ kind: 'primary' })
+  },
+)
+
+it.each(['removed', 'unchanged', 'retargeted'] as const)('does not reuse a test result for a %s alias after models-only restore', async change => {
+  const alias = 'tested-alias', model = 'gpt-4o-mini', replacement = 'gpt-4o'
+  const current = provider({ models: [], manualModels: [], credentialGroups: [], invalidatedCatalogModels: [model],
+    modelAliases: [{ alias, model }], lastTestStatus: 'ok', lastTestModel: alias })
+  const source = provider({ models: [], manualModels: [], modelAliases: change === 'removed' ? []
+    : [{ alias, model: change === 'retargeted' ? replacement : model }] })
+  const { json } = await runtime([], [], null, [source]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: ['models'] },
+  })
+  const target = runtime([], [], null, [current])
+  expect((await target.payloadRuntime.importJson(json)).ok).toBe(true)
+  const [restored] = target.importedPlans[0].providerMetadata
+  expect(getProviderSelectableModels(restored)).toEqual(change === 'removed' ? [] : [alias])
+  expect(restored).toMatchObject({ models: [], manualModels: [], credentialGroups: [], invalidatedCatalogModels: [model],
+    lastTestStatus: change === 'unchanged' ? 'ok' : 'idle', lastTestModel: change === 'unchanged' ? alias : undefined })
+})
+
+it('keeps a matched connection and its key bindings while adding a new disconnected connection', async () => {
+  const source = provider({ name: 'Backup compatible', baseUrl: 'https://backup.invalid/v1', wireProtocol: 'anthropic-compatible',
+    enabled: true, models: ['backup-model'], manualModels: [], lastModelSyncStatus: 'ok',
+    credentialGroups: [{ id: 'a', label: 'A', enabled: true, source: { kind: 'primary' }, availableModels: ['backup-model'] }] })
+  const current = provider({ name: 'Current compatible', baseUrl: 'https://current.invalid/v1', enabled: false,
+    credentialGroups: [{ id: 'a', label: 'A', enabled: false, availableModels: [] }],
+    credentialSelection: { strategy: 'least-recently-used', preferredGroupId: 'a' } })
+  const unrelated = provider({ id: 'unrelated', baseUrl: 'https://other.invalid/v1', models: [], manualModels: ['local'] })
+  const { json } = await runtime([], [], null, [source, { ...source, id: 'new-connection' }]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: ['providers', 'models'] },
+  })
+  const target = runtime([], [], null, [current, unrelated])
+  const confirmRestore = jest.fn(async (_preview: import('../contracts').PortableDataRestorePreview) => true)
+  expect((await target.payloadRuntime.importJson(json, { confirmRestore })).ok).toBe(true)
+  const [existing, stillUnrelated, created] = target.importedPlans[0].providerMetadata
+  expect(getProviderApiEndpoint(existing)).toBe('https://current.invalid/v1/chat/completions')
+  expect(existing).toMatchObject({ name: current.name, enabled: false, credentialSelection: current.credentialSelection,
+    credentialGroups: [{ id: 'a', enabled: false, availableModels: [] }] })
+  expect(existing.credentialGroups![0].source).toBeUndefined()
+  expect(existing.invalidatedCatalogModels).toContain('backup-model')
+  expect(stillUnrelated).toMatchObject({ ...unrelated })
+  expect(created).toMatchObject({ id: 'new-connection', baseUrl: source.baseUrl, enabled: false, models: [],
+    credentialGroups: [{ id: 'a', availableModels: [] }] })
+  expect(created.credentialGroups![0].source).toBeUndefined()
+  expect(getProviderSelectableModels(created)).toEqual([])
+  expect(confirmRestore.mock.calls[0][0].actions).toEqual(expect.arrayContaining([
+    { category: 'providers', id: source.id, action: 'skip' },
+    { category: 'providers', id: created.id, action: 'create' },
+  ]))
+})
+
+it.each([true, false])('reviews model configuration by connection when restoring connections: %s', async restoreConnections => {
+  const incoming = provider({ models: ['older-catalog'], manualModels: ['manual'], enabledModels: [] })
+  const unmatched = provider({ id: 'unmatched', models: ['manual'], manualModels: ['manual'] })
+  const target = runtime([], [], null, [provider({ manualModels: ['current'] }), provider({ id: 'other', models: ['manual'] })])
+  const envelope = createPortableBackupEnvelope({
+    app: 'islemind', version: 2, providers: [incoming, unmatched], conversations: [], settings: null, exportedAt: 1,
+  }, { mode: 'selective', categories: restoreConnections ? ['models', 'providers'] : ['models'] })
+  const confirmRestore = jest.fn(async (_preview: import('../contracts').PortableDataRestorePreview) => true)
+
+  expect((await target.payloadRuntime.importJson(JSON.stringify(envelope), { confirmRestore })).ok).toBe(true)
+  const [review] = confirmRestore.mock.calls[0]
+  expect(review.counts.models).toBe(2)
+  expect(review.actions.filter(({ category }) => category === 'models')).toEqual([
+    { category: 'models', id: incoming.id, action: 'replace' },
+    { category: 'models', id: unmatched.id, action: restoreConnections ? 'create' : 'skip' },
+  ])
+  expect(review.conflicts.filter(({ category }) => category === 'models')).toEqual([{ category: 'models', id: incoming.id }])
+  const restored = target.importedPlans[0].providerMetadata
+  expect(restored.find(({ id }) => id === incoming.id)).toMatchObject({ manualModels: ['manual'], enabledModels: [] })
+  expect(restored.some(({ id }) => id === unmatched.id)).toBe(restoreConnections)
+})
+
+it.each(['added', 'removed'] as const)('requires a fresh review when a model settings owner is %s', async change => {
+  const incoming = provider({ manualModels: ['restored'] })
+  const live = change === 'removed' ? [provider({ manualModels: ['current'] })] : []
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [incoming]).payloadRuntime.exportJson({ selection: { mode: 'selective', categories: ['models'] } })
+
+  const result = await target.payloadRuntime.importJson(json, { async confirmRestore() {
+    if (change === 'added') live.push(provider({ manualModels: ['new local'] }))
+    else live.pop()
+    return true
+  } })
+  expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+  expect(target.importedPlans).toEqual([])
+})
+
+it('retains the catalog in a full legacy restore that supplies its own credentials', async () => {
+  const source = provider({ models: ['old-only'], manualModels: [], credentialGroups: [
+    { id: 'a', label: 'A', apiKey: 'synthetic-backup-credential', enabled: true, availableModels: ['old-only'], lastModelSyncStatus: 'ok' },
+  ] })
+  const target = runtime()
+  expect((await target.payloadRuntime.importJson(payload(source))).ok).toBe(true)
+  const plan = target.importedPlans[0]
+  expect(plan.preserveSecureState).toBe(false)
+  expect(plan.credentialProviders[0].credentialGroups![0].apiKey).toBe('synthetic-backup-credential')
+  expect(getProviderSelectableModels(plan.providerMetadata[0])).toEqual(['old-only'])
+})
+
+it('keeps device-specific destinations while selectively restoring other settings', async () => {
+  const incoming = { theme: 'dark', proxyMode: 'custom-base-url', proxyBaseUrl: 'https://backup-proxy.invalid',
+    customSearchEndpoint: 'https://backup-search.invalid', observabilitySinkEndpointUrl: 'https://backup-logs.invalid' } as Settings
+  const current = { theme: 'light', proxyMode: 'off', proxyBaseUrl: 'https://current-proxy.invalid',
+    customSearchEndpoint: 'https://current-search.invalid' } as Settings
+  const source = runtime([], [], incoming)
+  const { json } = await source.payloadRuntime.exportJson({ selection: { mode: 'selective', categories: ['settings'] } })
+  const target = runtime([], [], current)
+  expect((await target.payloadRuntime.importJson(json)).ok).toBe(true)
+  const [plan] = target.importedPlans
+  expect(plan.settings).toMatchObject({ ...current, theme: 'dark' })
+  expect(plan.settings?.observabilitySinkEndpointUrl).toBeUndefined()
+  const full = runtime([], [], current)
+  expect((await full.payloadRuntime.importJson((await source.payloadRuntime.exportJson()).json)).ok).toBe(true)
+  expect(full.importedPlans[0].settings).toMatchObject({ ...incoming })
+})
+
+it.each([undefined, ['providers'], ['models'], ['providers', 'models']] as const)('preserves removed-group catalog history through backup selection %j', async categories => {
+  const source = provider({ models: [], manualModels: [], enabledModels: ['removed-model'],
+    credentialGroups: [], invalidatedCatalogModels: ['removed-model'] })
+  const exported = await runtime([], [], null, [source]).payloadRuntime.exportJson(categories
+    ? { selection: { mode: 'selective', categories: [...categories] } } : undefined)
+  const current = { ...source, invalidatedCatalogModels: ['current-removed'] }
+  const unrelated = { ...source, id: 'other-connection', invalidatedCatalogModels: undefined }
+  const target = runtime([], [], null, [current, unrelated])
+  expect((await target.payloadRuntime.importJson(exported.json)).ok).toBe(true)
+  const restored = target.importedPlans[0].providerMetadata
+  expect(restored[0]).toMatchObject({ models: [], credentialGroups: [], invalidatedCatalogModels: categories === undefined
+    ? ['removed-model'] : categories[0] === 'models' ? ['current-removed'] : ['current-removed', 'removed-model'] })
+  if (categories) expect(restored.find(value => value.id === unrelated.id)?.invalidatedCatalogModels).toBeUndefined()
+})
+
+it.each([undefined, ['models'], ['providers']] as const)('does not transfer server feedback through a restore with selection %j', async categories => {
+  const source = provider({ baseUrl: 'https://source.invalid/v1', models: ['custom'],
+    modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1', models: { custom: { contextWindow: 65536 } } },
+    modelDeploymentObservations: { schema: 'islemind.provider-model-observations.v2', models: { custom: [
+      { contextWindow: 8192, observedAt: 1 }, { maxOutputTokens: 128, observedAt: 2, credentialGroupId: 'key-b' },
+    ] } } })
+  const { payloadRuntime } = runtime([], [], null, [source])
+  expect(JSON.stringify(await payloadRuntime.exportPayload())).not.toContain('modelDeploymentObservations')
+  const exported = await payloadRuntime.exportJson(categories
+    ? { selection: { mode: 'selective', categories: [...categories] } } : undefined)
+  expect(exported.json).not.toContain('modelDeploymentObservations')
+  // Inject older runtime evidence after projection to exercise actual parsing and merging.
+  const incoming = JSON.parse(exported.json)
+  const incomingPayload = incoming.payload ?? incoming
+  incomingPayload.providers[0].modelDeploymentObservations = { schema: 'islemind.provider-model-observations.v1',
+    models: { custom: { contextWindow: 1024, observedAt: 3 } } }
+  const target = runtime([], [], null, [{ ...source, baseUrl: 'https://target.invalid/v1' }])
+  expect((await target.payloadRuntime.importJson(JSON.stringify(incoming))).ok).toBe(true)
+  const restored = target.importedPlans[0].providerMetadata[0]
+  expect(restored.modelDeploymentObservations).toBeUndefined()
+  expect(restored.modelDeploymentOverrides).toEqual(source.modelDeploymentOverrides)
+})
+
+it('round-trips full large catalogs, tail metadata, aliases and selections through backup', async () => {
+  const models = Array.from({ length: 1200 }, (_, i) => `portable-catalog-${i}`)
+  const source = provider({
+    models, manualModels: [], lastModelSyncStatus: 'ok', enabledModels: ['tail-alias'],
+    modelAliases: [{ alias: 'tail-alias', model: models[1199] }],
+    modelConfigs: models.map(id => ({ ...getModelConfig(id, 'openai-compatible'), contextWindow: 196608 })),
+    credentialGroups: [
+      { id: 'a', label: 'A', enabled: true, availableModels: models, lastModelSyncStatus: 'ok' },
+      { id: 'b', label: 'B', enabled: false, availableModels: [models[1199]], lastModelSyncStatus: 'ok' },
+    ],
+  })
+  const exported = await runtime([], [], null, [source]).payloadRuntime.exportPayload()
+  expect(exported.providers![0].models).toHaveLength(1200)
+  const target = runtime()
+  expect((await target.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
+  const restored = target.importedPlans[0].providerMetadata[0]
+  expect(restored.models).toHaveLength(1200)
+  expect(restored.credentialGroups![0].availableModels).toHaveLength(1200)
+  expect(restored.credentialGroups![1]).toMatchObject({ enabled: false, availableModels: [models[1199]] })
+  expect(restored.modelConfigs!.find(config => config.id === models[1199])!.contextWindow).toBe(196608)
+  expect(restored.enabledModels).toEqual(['tail-alias'])
+  expect(restored.modelAliases).toEqual(source.modelAliases)
+})
 
 it('restores a conversation bound to a non-primary group member with its independent plan snapshot', async () => {
   const exported = await runtime().payloadRuntime.exportPayload()
@@ -49,43 +312,58 @@ it('preserves key selection through backup restore and rejects malformed selecti
   expect(refused.importedPlans).toHaveLength(0)
 })
 
-it('preserves a successful empty catalog after a failed refresh through backup restore', async () => {
-  const source = provider({ models: [], modelCatalogKnown: true, lastModelSyncStatus: 'bad',
-    lastTestStatus: 'ok', lastTestModel: 'stale', enabledModels: ['stale'],
-    credentialGroups: [{ id: 'empty', label: 'Empty', enabled: true, availableModels: [], modelCatalogKnown: true, lastModelSyncStatus: 'bad' }] })
-  const exported = await runtime([], [], null, [source]).payloadRuntime.exportPayload()
+it('retains exact document attachment snapshots in portable history and rejects live document handles', async () => {
+  const exported = await runtime().payloadRuntime.exportPayload()
+  const textSnapshot = { schema: 'islemind.document-attachment.v1' as const, documentId: 'doc', revision: 'r1',
+    title: 'Original title', text: 'Original saved text', updatedAt: 2 }
+  exported.conversations = [{ id: 'snapshot-chat', title: 'Snapshot', providerId: null, model: null,
+    systemPrompt: '', temperature: 0, maxTokens: 1, createdAt: 1, updatedAt: 2,
+    messages: [{ id: 'user', role: 'user', status: 'done', timestamp: 2, content: 'Question',
+      attachments: [{ id: 'attachment', type: 'text', uri: '', mimeType: 'text/plain', size: 19, name: textSnapshot.title, textSnapshot }] }] }]
   const target = runtime()
   expect((await target.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
-  expect(target.importedPlans[0].providerMetadata[0]).toMatchObject({ modelCatalogKnown: true, lastModelSyncStatus: 'bad', models: [],
-    credentialGroups: [{ modelCatalogKnown: true, availableModels: [], lastModelSyncStatus: 'bad' }] })
+  expect(target.importedPlans[0].conversations[0].messages[0].attachments?.[0].textSnapshot).toEqual(textSnapshot)
+  Object.assign(exported.conversations[0].messages[0].attachments![0].textSnapshot!, { unrelatedMetadata: 'not part of captured text' })
+  const normalized = runtime()
+  expect((await normalized.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
+  expect(normalized.importedPlans[0].conversations[0].messages[0].attachments?.[0].textSnapshot).not.toHaveProperty('unrelatedMetadata')
+  exported.conversations[0].messages[0].attachments![0].savedDocumentId = 'doc'
+  expect((await runtime().payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(false)
 })
 
-it('round-trips full large catalogs, tail metadata, aliases and selections through backup', async () => {
-  const models = Array.from({ length: 1200 }, (_, i) => `portable-catalog-${i}`)
-  const source = provider({
-    models, manualModels: [], lastModelSyncStatus: 'ok', enabledModels: ['tail-alias'],
-    modelAliases: [{ alias: 'tail-alias', model: models[1199] }],
-    modelConfigs: models.map(id => ({ ...getModelConfig(id, 'openai-compatible'), contextWindow: 196608 })),
-    credentialGroups: [
-      { id: 'a', label: 'A', enabled: true, availableModels: models, lastModelSyncStatus: 'ok' },
-      { id: 'b', label: 'B', enabled: false, availableModels: [models[1199]], lastModelSyncStatus: 'ok' },
-    ],
-  })
-  const exported = await runtime([], [], null, [source]).payloadRuntime.exportPayload()
-  expect(exported.providers![0].models).toHaveLength(1200)
+it('preserves all answer versions and rejects invalid selection/attempt references on import', async () => {
+  const exported = await runtime().payloadRuntime.exportPayload()
+  const messages = ['first', 'second', 'stopped'].map((id, index) => ({ id, role: 'assistant' as const, content: id,
+    timestamp: index + 1, status: index === 2 ? 'cancelled' as const : 'done' as const,
+    ...(index ? { answerVersionOf: 'first' } : {}),
+    usageExecution: { schema: 'islemind.message-usage-reference.v1' as const, responseExecutionId: `run-${id}`, requestIds: [`req-${id}`] } }))
+  exported.conversations = [{ id: 'versions', title: 'Versions', providerId: null, model: null, systemPrompt: '',
+    temperature: 0, maxTokens: 10, createdAt: 1, updatedAt: 4, messages, answerVersionSelections: { first: 'first' } }]
   const target = runtime()
   expect((await target.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
-  const restored = target.importedPlans[0].providerMetadata[0]
-  expect(restored.models).toHaveLength(1200)
-  expect(restored.credentialGroups![0].availableModels).toHaveLength(1200)
-  expect(restored.credentialGroups![1]).toMatchObject({ enabled: false, availableModels: [models[1199]] })
-  expect(restored.modelConfigs!.find(config => config.id === models[1199])!.contextWindow).toBe(196608)
-  expect(restored.enabledModels).toEqual(['tail-alias'])
-  expect(restored.modelAliases).toEqual(source.modelAliases)
+  const imported = target.importedPlans[0].conversations[0]
+  expect(imported.answerVersionSelections).toEqual({ first: 'first' })
+  expect(imported.messages.map(message => [message.id, message.answerVersionOf, message.usageExecution])).toEqual(messages.map(message => [message.id, message.answerVersionOf, message.usageExecution]))
+  exported.conversations[0].answerVersionSelections = { first: 'stopped' }
+  expect((await runtime().payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(false)
+  exported.conversations[0].answerVersionSelections = { first: 'second' }
+  exported.conversations[0].messages[1].answerVersionOf = 'foreign'
+  expect((await runtime().payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(false)
 })
 
-const retiredOpenAICompatiblePresetId = ['custom', 'openai', 'compatible'].join('-')
-const retiredAnthropicCompatiblePresetId = ['custom', 'anthropic', 'compatible'].join('-')
+it('preserves the accounting owner of an unmeasured cancelled turn through portable restore', async () => {
+  const exported = await runtime().payloadRuntime.exportPayload()
+  exported.conversations = [{ id: 'stopped', title: 'Stopped', providerId: 'p', model: 'm', systemPrompt: '',
+    temperature: 0, maxTokens: 10, createdAt: 1, updatedAt: 4, messages: [{ id: 'answer', role: 'assistant',
+      content: '', status: 'cancelled', timestamp: 1, durationMs: 3, usageAccounting: 'provider-attempts' }] }]
+  const target = runtime()
+  expect((await target.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
+  const restored = target.importedPlans[0].conversations[0].messages[0]
+  expect(restored.usageAccounting).toBe('provider-attempts')
+  expect(restored.durationMs).toBe(3)
+  expect(restored.usage).toBeUndefined()
+  expect(restored.usageExecution).toBeUndefined()
+})
 
 it('round-trips scene templates, provenance and explicit scopes through a complete portable import', async () => {
   const scene = { schema: 'islemind.scene-plan.v1' as const, id: 'scene', name: 'Research', revision: 2,
@@ -166,6 +444,17 @@ function payload(providerMetadata: unknown): string {
   })
 }
 
+function recordImportedPlan(importedPlans: PortableDataApplicationImportPlan[]): PortableDataPayloadRuntimeDependencies['recovery'] {
+  return {
+    async importApplication({ buildPlan }) {
+      const plan = await buildPlan()
+      if (!plan) return { status: 'rolled_back', cancellationObserved: false, reason: 'preview_changed' }
+      importedPlans.push(plan)
+      return { status: 'committed', cancellationObserved: false }
+    },
+  }
+}
+
 function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assistant-runtime/agentDefinition').AgentDefinition[] = [], settings: Settings | null = null, providers: AIProvider[] = []) {
   const importedPlans: PortableDataApplicationImportPlan[] = []
   const dependencies: PortableDataPayloadRuntimeDependencies = {
@@ -177,7 +466,7 @@ function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assi
       loadMcpServers: async () => [],
       loadLanguagePreferenceSource: async () => 'system',
     },
-    conversations: { loadAll: async () => [] },
+    conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
     knowledge: {
       exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
       importMemoriesForReview: async () => undefined,
@@ -189,20 +478,76 @@ function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assi
     },
     usage: usageRepository(),
     documents: { loadSnapshot: async () => documents },
-    recovery: {
-      importApplication: async (plan) => {
-        importedPlans.push(plan)
-        return { status: 'committed', cancellationObserved: false }
-      },
-    },
+    recovery: recordImportedPlan(importedPlans),
     now: () => 1,
     reportFailure: () => undefined,
   }
   return {
     payloadRuntime: createPortableDataPayloadRuntime(dependencies),
+    dependencies,
     importedPlans,
   }
 }
+
+it.each<[
+  Awaited<ReturnType<PortableDataPayloadRuntimeDependencies['recovery']['importApplication']>>,
+  PortableDataImportFailureReason,
+]>([
+  [{ status: 'recovery_required', cancellationObserved: false }, 'recovery_required'],
+  [{ status: 'recovery_required', cancellationObserved: true }, 'recovery_required'],
+  [{ status: 'rolled_back', cancellationObserved: true, reason: 'cancelled_waiting_for_lock' }, 'operation_cancelled'],
+  [{ status: 'rolled_back', cancellationObserved: true }, 'operation_cancelled'],
+  [{ status: 'rolled_back', cancellationObserved: false, reason: 'protected_storage_required' }, 'protected_storage_required'],
+  [{ status: 'rolled_back', cancellationObserved: false }, 'persistence_failed'],
+])('reports durable file import outcome %j as %s', async (outcome, reason) => {
+  const { dependencies } = runtime()
+  const controller = new AbortController()
+  const reportFailure = jest.fn(() => {
+    if (outcome.status === 'recovery_required' && !outcome.cancellationObserved) throw new Error('Diagnostics unavailable')
+  })
+  const payloadRuntime = createPortableDataPayloadRuntime({
+    ...dependencies,
+    recovery: { async importApplication() {
+      if (outcome.cancellationObserved) controller.abort()
+      return outcome
+    } },
+    reportFailure,
+  })
+  const refresh = jest.fn(async () => undefined)
+  const application = createPortableDataApplication({
+    payload: { ...payloadRuntime, clearAllData: async () => undefined },
+    transfer: {
+      selectJsonFile: async () => ({ ok: true, json: payload(provider()) }),
+      exportJsonFile: async () => ({ uri: 'unused' }),
+    },
+    projections: { refresh },
+  })
+
+  await expect(application.importFromJsonFileDetailed({ signal: controller.signal })).resolves.toEqual({ ok: false, kind: 'invalid', reason })
+  expect(refresh).not.toHaveBeenCalled()
+  expect(reportFailure).toHaveBeenCalledTimes(outcome.reason === 'cancelled_waiting_for_lock' ? 0 : 1)
+})
+
+it('preserves the successful file import while its restored settings are waiting to load', async () => {
+  const { dependencies } = runtime()
+  const payloadRuntime = createPortableDataPayloadRuntime({
+    ...dependencies,
+    recovery: { async importApplication() {
+      return { status: 'committed', cancellationObserved: false, settingsRefreshPending: true }
+    } },
+  })
+  const application = createPortableDataApplication({
+    payload: { ...payloadRuntime, clearAllData: async () => undefined },
+    transfer: {
+      selectJsonFile: async () => ({ ok: true, json: payload(provider()) }),
+      exportJsonFile: async () => ({ uri: 'unused' }),
+    },
+  })
+
+  await expect(application.importFromJsonFileDetailed()).resolves.toMatchObject({
+    ok: true, kind: 'islemind', settingsRefreshPending: true,
+  })
+})
 
 describe('portable Agent definitions', () => {
   const { createAgentDefinition } = require('@/modules/assistant-runtime/agentDefinition') as typeof import('@/modules/assistant-runtime/agentDefinition')
@@ -263,6 +608,37 @@ describe('portable saved documents', () => {
     } })
     expect(result).toMatchObject({ ok: false, reason: 'operation_cancelled' })
     expect(importedPlans).toEqual([])
+  })
+
+  it.each(['edited', 'deleted'] as const)('requires a new confirmation if a selected document is %s while its restore preview is open', async change => {
+    const live = [{ ...document }]
+    const { payloadRuntime, importedPlans } = runtime(live)
+    const json = (await payloadRuntime.exportJson({ selection: { mode: 'selective', categories: ['documents'] } })).json
+    const result = await payloadRuntime.importJson(json, { confirmRestore: (preview) => {
+      expect(preview.actions).toContainEqual({ category: 'documents', id: document.id, action: 'replace' })
+      if (change === 'deleted') live.pop()
+      else live[0] = { ...document, revision: 'write-2', body: 'A new local edit', updatedAt: 3 }
+      return true
+    } })
+    expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+    expect(importedPlans).toEqual([])
+  })
+
+  it('binds only documents the backup would change when confirming a selective restore', async () => {
+    const live = [{ ...document }, { ...document, id: 'unrelated' }]
+    const { payloadRuntime, importedPlans } = runtime(live)
+    const envelope = createPortableBackupEnvelope({
+      app: 'islemind', version: 1, exportedAt: 1, conversations: [], providers: [], settings: null,
+      savedDocuments: [document, { ...document, id: 'new-document' }],
+    }, { mode: 'selective', categories: ['documents'] }, 1)
+    const result = await payloadRuntime.importJson(JSON.stringify(envelope), { confirmRestore: () => {
+      live[1] = { ...live[1], revision: 'write-2', body: 'Another document saved', updatedAt: 3 }
+      return true
+    } })
+    expect(result.ok).toBe(true)
+    expect(importedPlans[0]?.reviewedDocumentRevisions).toEqual(new Map<string, string | null>([
+      [document.id, document.revision], ['new-document', null],
+    ]))
   })
 
   it('hands selected documents to recovery without converting them to Knowledge or successful answers', async () => {
@@ -477,7 +853,7 @@ describe('portable provider identity validation', () => {
         loadMcpServers: async () => [],
         loadLanguagePreferenceSource: async () => 'system',
       },
-      conversations: { loadAll: async () => [] },
+      conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
@@ -489,12 +865,7 @@ describe('portable provider identity validation', () => {
       },
       usage: usageRepository(),
       documents: { loadSnapshot: async () => [] },
-      recovery: {
-        importApplication: async (plan) => {
-          importedPlans.push(plan)
-          return { status: 'committed', cancellationObserved: false }
-        },
-      },
+      recovery: recordImportedPlan(importedPlans),
       now: () => 10,
       reportFailure: () => undefined,
     })
@@ -528,7 +899,7 @@ describe('portable provider identity validation', () => {
         loadMcpServers: async () => [],
         loadLanguagePreferenceSource: async () => 'system',
       },
-      conversations: { loadAll: async () => [] },
+      conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
@@ -546,12 +917,7 @@ describe('portable provider identity validation', () => {
         },
         replace: async () => undefined,
       },
-      recovery: {
-        importApplication: async (plan) => {
-          importedPlans.push(plan)
-          return { status: 'committed', cancellationObserved: false }
-        },
-      },
+      recovery: recordImportedPlan(importedPlans),
       now: () => 10,
       reportFailure: () => undefined,
     })
@@ -596,7 +962,7 @@ describe('portable provider identity validation', () => {
         loadMcpServers: async () => [],
         loadLanguagePreferenceSource: async () => 'user',
       },
-      conversations: { loadAll: async () => [] },
+      conversations: { loadAll: async () => [], loadReplacementSnapshot: async () => [] },
       knowledge: {
         exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
         importMemoriesForReview: async () => undefined,
@@ -608,12 +974,7 @@ describe('portable provider identity validation', () => {
       },
       usage: usageRepository(),
       documents: { loadSnapshot: async () => [] },
-      recovery: {
-        importApplication: async (plan) => {
-          importedPlans.push(plan)
-          return { status: 'committed', cancellationObserved: false }
-        },
-      },
+      recovery: recordImportedPlan(importedPlans),
       now: () => 10,
       reportFailure: () => undefined,
     })
@@ -622,6 +983,7 @@ describe('portable provider identity validation', () => {
       models: ['restored-model'],
       manualModels: ['restored-model'],
       enabledModels: [],
+      modelParameterOverrides: { schema: 'islemind.provider-model-parameters.v1', models: { 'restored-model': { maxTokens: 200 } } },
     })
     const envelope = createPortableBackupEnvelope({
       app: 'islemind',
@@ -645,8 +1007,10 @@ describe('portable provider identity validation', () => {
     })
     expect(importedPlans[0].providerMetadata[0]).toMatchObject({
       name: 'Current provider metadata',
-      models: ['restored-model'],
+      manualModels: ['restored-model'],
       enabledModels: [],
+      modelParameterOverrides: importedProvider.modelParameterOverrides,
     })
+    expect(getProviderSelectableModels(importedPlans[0].providerMetadata[0])).toEqual([])
   })
 })

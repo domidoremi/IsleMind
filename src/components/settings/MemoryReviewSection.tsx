@@ -106,12 +106,24 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
   // Search/review entry points can open details initially, but cannot override an explicit close.
   const [filtersOpen, setFiltersOpen] = useState<boolean | undefined>()
   const [reviewOpen, setReviewOpen] = useState<boolean | undefined>()
-  const filtersVisible = filtersOpen ?? hasMemoryFilters
+  const filtersVisible = filtersOpen ?? (memoryStatusFocus !== 'all' || memorySortMode !== 'updated')
   const reviewVisible = reviewOpen ?? (memoryReviewFocus !== 'all' || canConfirmFilteredMemories || canRejectFilteredMemories)
   const averageConfidenceLabel = memoryReviewSummary.averageConfidence === undefined ? '-' : `${Math.round(memoryReviewSummary.averageConfidence * 100)}%`
 
   return (
     <ThemeExpressionRegion componentId="memory">
+      {memories.length ? <IsleField
+                label={t('contextPanel.memoryFilter')}
+                style={{ marginBottom: 10 }}
+                inputProps={{
+                  testID: 'memory-search',
+                  value: memoryFilter,
+                  onChangeText: onSetMemoryFilter,
+                  autoCapitalize: 'none',
+                  autoCorrect: false,
+                  placeholder: t('contextPanel.memoryFilterPlaceholder'),
+                }}
+              /> : null}
       {memories.length ? (
         <View testID="memory-lifecycle-summary" style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
           {renderDebugStat(t('contextPanel.memoryPendingCount'), String(memoryStatusCounts.pending))}
@@ -212,7 +224,7 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
                   </Text>
                 </IslePressable>
               ) : null}
-              {pendingMemories.length ? (
+              {pendingMemories.length && !hasMemoryFilters ? (
                 <IslePressable
                   haptic
                   onPress={() => onConfirmPendingMemories()}
@@ -276,17 +288,6 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
                   </IslePressable>
                 ))}
               </View>
-              <IsleField
-                label={t('contextPanel.memoryFilter')}
-                style={{ marginBottom: 10 }}
-                inputProps={{
-                  value: memoryFilter,
-                  onChangeText: onSetMemoryFilter,
-                  autoCapitalize: 'none',
-                  autoCorrect: false,
-                  placeholder: t('contextPanel.memoryFilterPlaceholder'),
-                }}
-              />
               <View testID="memory-sort-mode" style={{ marginBottom: 10 }}>
                 <Text style={{ color: colors.textTertiary, fontSize: 14, fontWeight: '700', marginBottom: 6 }}>{t('contextPanel.memorySort')}</Text>
                 <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>

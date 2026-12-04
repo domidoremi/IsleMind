@@ -1,10 +1,10 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
-import { useRef, useState, type ReactNode } from 'react'
-import { View } from 'react-native'
+import { useRef, useState, type ReactNode, type Ref } from 'react'
+import { View, type PressableProps } from 'react-native'
 import { FlatList } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
-import { IsleButton, IsleChip, IslePressable } from '@/components/ui/isle'
+import { IsleChip, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import type { MessageCitation } from '@/types/contextContracts'
@@ -12,6 +12,8 @@ import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import { useCanonicalSourceController } from './useCanonicalSourceController'
 import { useSourceReaderPosition, type SourceReadingSession } from './useSourceReadingSession'
+import { SourceExcerptAction } from './SourceExcerptAction'
+import { useSourceActionFocus } from './useSourceActionFocus'
 
 export interface CanonicalSourceReaderProps {
   conversationId: string
@@ -21,48 +23,55 @@ export interface CanonicalSourceReaderProps {
   readLocalSource: KnowledgeLocalSourceReader['readLocalSource']
   header: ReactNode
   reading?: SourceReadingSession
+  requestedSectionId?: string
+  excerptUpdatedAt?: number
 }
 
 /** A disposable, scoped read projection; captured citation text is never rewritten. */
-export function CanonicalSourceReader({ conversationId, messageId, messageTimestamp, citation, readLocalSource, header, reading }: CanonicalSourceReaderProps) {
+export function CanonicalSourceReader({ conversationId, messageId, messageTimestamp, citation, readLocalSource, header, reading, requestedSectionId, excerptUpdatedAt }: CanonicalSourceReaderProps) {
   const { colors } = useAppTheme()
   const { t, i18n } = useTranslation()
   const layout = useWorkspaceLayout()
-  const controller = useCanonicalSourceController({ conversationId, messageId, citation, readLocalSource })
-  const { document, memory, chunks, citedChunk, showAll, updatedAt, status } = controller
+  const controller = useCanonicalSourceController({ conversationId, messageId, citation, readLocalSource, requestedSectionId })
+  const { document, memory, chunks, citedChunk, selectedChunk, showAll, updatedAt, status } = controller
   const [detailsKey, setDetailsKey] = useState<string>()
   const detailsIdentity = JSON.stringify([conversationId, messageId, citation.id])
+  const commandFocus = useSourceActionFocus(JSON.stringify([
+    conversationId, messageId, citation.type, citation.id, citation.documentId, citation.chunkId, requestedSectionId,
+  ]), status === 'loading')
   const detailsOpen = detailsKey === detailsIdentity
   const typography = colors.design!.semantic.typography
   const list = useRef<FlatList>(null)
-  const readingKey = JSON.stringify(['saved', conversationId, messageId, citation.id, updatedAt, showAll, status])
+  const readingKey = JSON.stringify(['saved', conversationId, messageId, citation.id, requestedSectionId, updatedAt, showAll, status])
   const reader = useSourceReaderPosition(reading, readingKey, status !== 'loading', offset => list.current?.scrollToOffset({ offset, animated: false }))
   const textStyle = { ...typography.body, color: colors.text }
   const captionStyle = { ...typography.caption, color: colors.textSecondary }
 
   return (
-    <WorkspaceSurface role="reading" testID="source-local-workspace" style={{ flex: 1, minHeight: 0, marginHorizontal: 12, marginTop: 12, marginBottom: 16, padding: 16, gap: 12 }}>
-      <View testID="source-reader-commands" style={{ minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-        {status !== 'ready' ? <Text testID="source-reader-label" style={[typography.label, {
-          color: colors.textSecondary, flexGrow: 1, flexBasis: layout.wide ? 'auto' : '100%',
-        }]}>{t('source.currentSavedSource')}</Text> : null}
-        <View testID="source-reader-actions" style={{ minWidth: 0, maxWidth: '100%', flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {citedChunk && chunks.length > 1 ? <IsleButton compact
-            label={t(showAll ? 'source.showCitedSection' : 'source.showAllSavedSections', { count: chunks.length })}
-            onPress={controller.toggleSections} /> : null}
-          {status !== 'unlinked' ? <IsleButton compact label={t('source.refreshSavedSource')} onPress={controller.refreshSource} /> : null}
-        </View>
-      </View>
+    <WorkspaceSurface role="reading" testID="source-local-workspace" style={{ flex: 1, minHeight: 0, marginHorizontal: 12, marginTop: 12, marginBottom: 16, paddingHorizontal: 16, paddingVertical: 0 }}>
     <FlatList key={readingKey} ref={list} {...reader}
+      onScrollBeginDrag={commandFocus.cancel}
       testID="canonical-source-reader"
       style={{ flex: 1, minWidth: 0, minHeight: 0 }}
       data={controller.visibleChunks}
       keyExtractor={(chunk) => chunk.id}
       initialNumToRender={3}
       windowSize={5}
-      contentContainerStyle={{ paddingTop: 8, paddingBottom: 24, gap: 20 }}
+      contentContainerStyle={{ paddingTop: 24, paddingBottom: 40, gap: 20 }}
       ListHeaderComponent={
         <View style={{ gap: 12 }}>
+          <View testID="source-reader-commands" style={{ minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            {status !== 'ready' ? <Text testID="source-reader-label" style={[typography.label, {
+              color: colors.textSecondary, flexGrow: 1, flexBasis: layout.wide ? 'auto' : '100%',
+            }]}>{t('source.currentSavedSource')}</Text> : null}
+            <View testID="source-reader-actions" style={{ minWidth: 0, maxWidth: '100%', flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {selectedChunk && chunks.length > 1 ? <SourceReaderAction controlRef={commandFocus.sections}
+                label={t(showAll ? requestedSectionId ? 'source.excerpt.showSelectedSection' : 'source.showCitedSection' : 'source.showAllSavedSections', { count: chunks.length })}
+                onPress={event => { commandFocus.request('sections', event?.currentTarget); controller.toggleSections() }} /> : null}
+              {status !== 'unlinked' ? <SourceReaderAction controlRef={commandFocus.refresh} label={t('source.refreshSavedSource')}
+                onPress={event => { commandFocus.request('refresh', event?.currentTarget); controller.refreshSource() }} /> : null}
+            </View>
+          </View>
           <Text selectable accessibilityRole="header" style={[typography.headline, { color: colors.text }]}>{document?.title ?? citation.title}</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
           {!detailsOpen ? <Text style={[captionStyle, { flex: 1, minWidth: 0 }]}>{t('source.currentSavedSourceSummary')}</Text> : null}
@@ -89,6 +98,12 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
             ) : null}
             {document ? (
               <View style={{ gap: 8 }}>
+                {requestedSectionId ? <Text accessibilityRole={selectedChunk ? undefined : 'alert'} style={captionStyle}>
+                  {t(selectedChunk ? 'source.excerpt.selectedSection' : 'source.excerpt.sectionMissing')}
+                </Text> : null}
+                {excerptUpdatedAt !== undefined && updatedAt !== excerptUpdatedAt ? <Text accessibilityRole="alert" style={captionStyle}>
+                  {t('source.excerpt.sourceChanged')}
+                </Text> : null}
                 {document.status !== 'ready' ? <Text accessibilityRole="alert" style={textStyle}>{t('source.savedDocumentNotReady')}</Text> : null}
                 {citation.chunkId && !citedChunk ? <Text accessibilityRole="alert" style={textStyle}>{t('source.citedSectionMissing')}</Text> : null}
                 {!chunks.length ? <Text style={textStyle}>{t('source.noSavedText')}</Text> : null}
@@ -98,6 +113,8 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
               <View style={{ gap: 8, marginTop: 12 }}>
                 <IsleChip>{t(`source.memoryStatus_${memory.status}`)}</IsleChip>
                 <Text selectable style={textStyle}>{memory.content}</Text>
+                <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id, title: citation.title,
+                  scope: 'saved', updatedAt, availableText: memory.content }} />
               </View>
             ) : null}
         </View>
@@ -110,9 +127,27 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
           </Text>
           {item.headingPath?.length ? <Text style={captionStyle}>{item.headingPath.join(' / ')}</Text> : null}
           <Text selectable style={textStyle}>{item.content}</Text>
+          {document?.status === 'ready' ? <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id,
+            title: document.title, documentId: document.id, chunkId: item.id, updatedAt,
+            scope: 'saved', availableText: item.content }} /> : null}
         </View>
       )}
     />
     </WorkspaceSurface>
   )
+}
+
+function SourceReaderAction({ label, onPress, controlRef }: {
+  label: string; onPress: PressableProps['onPress']; controlRef: Ref<View>
+}) {
+  const { colors } = useAppTheme()
+  const [focused, setFocused] = useState(false)
+  return <IslePressable ref={controlRef} accessibilityRole="button" accessibilityLabel={label} haptic onPress={onPress}
+    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+    style={{ minWidth: 44, minHeight: 44, maxWidth: '100%', flexShrink: 1, justifyContent: 'center',
+      paddingHorizontal: 12, paddingVertical: 8, borderRadius: colors.design!.semantic.radius.medium,
+      borderWidth: 1, borderColor: focused ? colors.ui.semantic.control.focus : 'transparent',
+      backgroundColor: colors.ui.minimal ? 'transparent' : colors.ui.icon.accentBackground }}>
+    <Text style={[colors.design!.semantic.typography.label, { color: colors.text, textAlign: 'center' }]}>{label}</Text>
+  </IslePressable>
 }

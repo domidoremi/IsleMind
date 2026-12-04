@@ -6,6 +6,11 @@ import type {
 } from '@/modules/tasks'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import type { Settings } from '@/types/settingsContracts'
+import {
+  CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR,
+  getConversationStoreRestoreRevision,
+  isConversationStoreRestoreBlocked,
+} from './conversationStorePersistenceCommand'
 
 export interface ConversationReplyDispatchInput {
   conversation: Conversation
@@ -91,6 +96,8 @@ export function createConversationReplyDispatchController<
       workflowId,
       requestedOutput,
     }) {
+      const restoreRevision = getConversationStoreRestoreRevision()
+      if (isConversationStoreRestoreBlocked()) throw new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
       const normalizedContent = dependencies.normalizeContent(content)
       if (!normalizedContent && attachments.length === 0) return
 
@@ -109,6 +116,9 @@ export function createConversationReplyDispatchController<
         conversation,
         settings,
       )
+      if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) {
+        throw new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+      }
       const limits = dependencies.resolveWorkflowRunLimits(settings)
       void dependencies.startWorkflowReply(conversation, normalizedContent, {
         ...(normalizedWorkflowId ? { workflowId: normalizedWorkflowId } : {}),

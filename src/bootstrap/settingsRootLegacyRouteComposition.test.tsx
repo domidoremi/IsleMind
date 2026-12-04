@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
-import { Platform } from 'react-native'
+import { Platform, useWindowDimensions } from 'react-native'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import HomeRoute from '../../app/index'
 import SettingsRoute from '../../app/settings/index'
@@ -21,6 +21,7 @@ import { CANONICAL_THEME_IDS, type Settings } from '@/types/settingsContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import { APPLICATION_DATA_STORAGE_KEYS } from './applicationDataRecords'
 import { settingsStorePersistence } from './settingsStorePersistence'
+import { WorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 
 type FixtureRoute = { pathname: string; params: Record<string, string>; key: number }
 type FixtureHref = string | { pathname: string; params?: Record<string, string> }
@@ -63,6 +64,9 @@ jest.mock('expo-router', () => ({
   usePathname: () => mockRoute.pathname,
   useLocalSearchParams: () => mockRoute.params,
   useNavigation: () => mockNavigation,
+  useNavigationContainerRef: () => ({ getRootState: () => ({
+    routes: [{ name: mockRoute.pathname.slice(1) || 'index', params: mockRoute.params }], index: 0,
+  }) }),
   router: {
     push: (destination: FixtureHref) => mockPush(destination),
     replace: (destination: FixtureHref) => mockReplace(destination),
@@ -73,6 +77,12 @@ jest.mock('expo-router', () => ({
 jest.mock('expo-router/react-navigation', () => ({
   NavigationContext: require('react').createContext(null),
   useIsFocused: () => true,
+  useNavigation: () => mockNavigation,
+  useRoute: () => ({ key: `fixture-${mockRoute.key}`, name: mockRoute.pathname.slice(1) || 'index', params: mockRoute.params }),
+  useNavigationState: (select: (state: unknown) => unknown) => select({
+    index: 0,
+    routes: [{ key: `fixture-${mockRoute.key}`, name: mockRoute.pathname.slice(1) || 'index', params: mockRoute.params }],
+  }),
   usePreventRemove: (blocked: boolean, handler: RemovalGuard['handler']) => {
     const ReactRuntime = require('react') as typeof React
     const id = ReactRuntime.useId()
@@ -218,9 +228,12 @@ function FixtureRouteHost({ initialRoute }: { initialRoute: FixtureHref }) {
   throw new Error(`Unexpected route admission: ${current.pathname}`)
 }
 type Screen = Awaited<ReturnType<typeof screen>>
+function FixtureViewport({ children }: { children: React.ReactNode }) {
+  return <WorkspaceViewport value={useWindowDimensions()}>{children}</WorkspaceViewport>
+}
 function screen(initialRoute: FixtureHref = '/settings') {
   return render(<IsleThemeProvider><IsleDialogProvider>
-    <FixtureRouteHost initialRoute={initialRoute} />
+    <FixtureViewport><FixtureRouteHost initialRoute={initialRoute} /></FixtureViewport>
   </IsleDialogProvider></IsleThemeProvider>)
 }
 async function appeared(view: Screen) {
@@ -364,9 +377,6 @@ it('mounts the actual settings entry route, pager and lazy navigation without re
   const view = await screen()
   await rootReady(view)
   expect(view.getByTestId('settings-entry-providers')).toBeTruthy()
-  expect(view.queryByTestId('settings-entry-agents')).toBeNull()
-  expect(view.queryByTestId('settings-entry-knowledge')).toBeNull()
-  await fireEvent.press(view.getByTestId('settings-task-capabilities'))
   expect(view.getByTestId('settings-entry-agents')).toBeTruthy()
   expect(view.getByTestId('settings-entry-knowledge')).toBeTruthy()
   expect(view.queryByText(provider.name)).toBeNull()
@@ -574,7 +584,8 @@ it('falls back through the actual invalid legacy route without loading or rewrit
   const before = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS_SEARCH)
   const view = await screen({ pathname: '/settings/category/invalid', params: { category: 'invalid' } })
   await appeared(view)
-  expect(view.getByText('settings.controlSearchEmpty')).toBeTruthy()
+  expect(view.getByTestId('unavailable-route')).toBeTruthy()
+  expect(view.getByText('routeUnavailable.heading')).toBeTruthy()
   expect(view.queryByLabelText('settings.search')).toBeNull()
   expect(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS_SEARCH)).toBe(before)
   expect(storageEvents.some(event => event.key === APPLICATION_DATA_STORAGE_KEYS.SETTINGS_SEARCH)).toBe(false)

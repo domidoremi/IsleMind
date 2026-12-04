@@ -68,13 +68,14 @@ export type WorkflowContinuationReason =
   | "cancelled"
   | "work-artifact-follow-up";
 
-export interface WorkflowContinuationAction {
-  reason: WorkflowContinuationReason;
-  suggestedUserPrompt: string;
+export type WorkflowContinuationAction = {
   workflowId?: string;
   workflowName?: string;
   workflowExpectedOutput?: string;
-}
+} & (
+  | { reason: Exclude<WorkflowContinuationReason, "work-artifact-follow-up">; suggestedUserPrompt: string }
+  | { reason: "work-artifact-follow-up" }
+);
 
 export interface WorkflowEvidenceRepairAction {
   reason: "evidence_insufficient";
@@ -571,38 +572,6 @@ export function createWorkflowMessageActionPolicy(
     );
   }
 
-  function buildCompletedWorkArtifactFollowUpPromptWithStepContext(
-    prompt: string,
-    metadata: Record<string, unknown>,
-    workflowContext: Pick<
-      WorkflowContinuationAction,
-      "workflowId" | "workflowName" | "workflowExpectedOutput"
-    >,
-  ): string {
-    const stepTitle = sanitizeOptionalPendingActionText(
-      metadata.stepTitle,
-      PENDING_ACTION_DETAIL_LIMIT,
-    );
-    const stepNumber = sanitizePositiveActionCount(metadata.stepNumber);
-    const planStepCount = sanitizePositiveActionCount(metadata.planStepCount);
-    const context = [
-      formatPendingActionWorkflowContext(
-        workflowContext.workflowName,
-        workflowContext.workflowExpectedOutput,
-        workflowContext.workflowId,
-      ),
-      formatPendingActionStepContext(stepTitle, stepNumber, planStepCount),
-    ]
-      .filter(Boolean)
-      .join("\n");
-    if (!context || prompt.includes(context)) return prompt;
-    return appendWorkflowActionPromptSuffix(
-      prompt,
-      context,
-      WORKFLOW_ACTION_PROMPT_LIMIT,
-    );
-  }
-
   function isCompletedWorkArtifactFollowUpTrace(
     trace: WorkflowMessageActionTrace,
   ): boolean {
@@ -753,24 +722,11 @@ export function createWorkflowMessageActionPolicy(
           };
         }
         if (isCompletedWorkArtifactFollowUpTrace(trace)) {
-          const prompt = safeWorkflowActionText(
-            String(metadata.followUpPrompt),
-            WORKFLOW_ACTION_PROMPT_LIMIT,
-          );
-          if (!prompt) continue;
-          const workflowContext = {
-            ...readLatestWorkflowContinuationContext(traces, index),
-            ...readWorkflowContinuationContext(metadata),
-          };
+          // Legacy receipts prove eligibility, not where the follow-up text came from.
           return {
             reason: "work-artifact-follow-up",
-            suggestedUserPrompt:
-              buildCompletedWorkArtifactFollowUpPromptWithStepContext(
-                prompt,
-                metadata,
-                workflowContext,
-              ),
-            ...workflowContext,
+            ...readLatestWorkflowContinuationContext(traces, index),
+            ...readWorkflowContinuationContext(metadata),
           };
         }
       }

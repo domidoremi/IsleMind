@@ -8,6 +8,8 @@ import type {
   ToolDeclarationMode,
 } from '@/core'
 import * as v from 'valibot'
+import { assertCapturedTextAttachments, conversationMessageRequestText } from './conversationTextAttachments'
+import { hasValidConversationAnswerVersions, selectConversationRequestMessages } from './conversationAnswerVersions'
 import { normalizeConversationContextPolicy } from './conversationContextPolicy'
 import { normalizeConversationResourceScope, normalizeConversationScenePlanSource } from './conversationScenePlan'
 import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
@@ -52,10 +54,13 @@ const generationParameterOverridesSchema = v.object({
 
 const legacyMessageSchema = v.object({
   id: v.string(),
+  answerVersionOf: v.optional(v.string()),
+  status: v.optional(v.picklist(['sending', 'streaming', 'done', 'error', 'cancelled'])),
   role: v.picklist(['user', 'assistant']),
   content: v.optional(v.string()),
   text: v.optional(v.string()),
   responseText: v.optional(v.string()),
+  attachments: v.optional(v.array(v.unknown())),
 })
 
 const legacyConversationSchema = v.object({
@@ -71,13 +76,16 @@ const legacyConversationSchema = v.object({
   maxTokens: v.optional(v.number()),
   generationParameterOverrides: v.optional(generationParameterOverridesSchema),
   messages: v.array(legacyMessageSchema),
+  answerVersionSelections: v.optional(v.record(v.string(), v.string())),
 })
 
 export function parseConversationSnapshot(value: unknown): ConversationSnapshot | undefined {
   if (!hasSupportedConversationSchema(value)) return undefined
+  if (!hasValidConversationAnswerVersions(value)) return undefined
   const parsed = v.safeParse(legacyConversationSchema, value)
   if (!parsed.success) return undefined
   if (!parsed.output.id.trim()) return undefined
+  try { for (const message of parsed.output.messages) assertCapturedTextAttachments(message.attachments) } catch { return undefined }
   const contextPolicyValue = (value as Record<string, unknown>).contextPolicyOverride
   const contextPolicyOverride = normalizeConversationContextPolicy(contextPolicyValue)
   if (contextPolicyValue !== undefined && !contextPolicyOverride) return undefined
@@ -94,8 +102,9 @@ export function parseConversationSnapshot(value: unknown): ConversationSnapshot 
   if (routingValue !== undefined && (!routingPlan || !isModelRoutingPlanTarget(routingPlan,
     { providerId: parsed.output.providerId ?? '', model: parsed.output.model ?? '' }))) return undefined
 
-  const messages = parsed.output.messages.flatMap<ChatMessageInput>((message) => {
-    const text = message.responseText ?? message.text ?? message.content ?? ''
+  const messages = selectConversationRequestMessages(parsed.output).flatMap<ChatMessageInput>((message) => {
+    const text = conversationMessageRequestText({ role: message.role,
+      content: message.responseText ?? message.text ?? message.content ?? '', attachments: message.attachments as { textSnapshot?: unknown }[] | undefined })
     if (!text.trim()) return []
     return [{ id: message.id, role: message.role, text }]
   })

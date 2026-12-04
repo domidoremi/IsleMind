@@ -1,7 +1,9 @@
 import { Redirect, usePathname } from 'expo-router'
+import { UnavailableRouteScreen, routeRecoveryDestination } from '@/presentation/app-shell/UnavailableRouteScreen'
 
-/** Return stale links to the nearest workspace. */
+/** Keep named legacy shortcuts; explain unknown links and offer their workspace. */
 export default function NotFoundScreen() {
   const pathname = usePathname()
-  return <Redirect href={pathname.startsWith('/settings/') ? '/settings' : '/'} />
+  if (['/home', '/companion', '/tavern'].includes(pathname.replace(/\/$/, ''))) return <Redirect href="/" />
+  return <UnavailableRouteScreen destination={routeRecoveryDestination(pathname)} />
 }

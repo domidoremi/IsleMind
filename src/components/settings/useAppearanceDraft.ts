@@ -14,7 +14,11 @@ export function appearanceSelection(settings: AppearanceSettings) {
 export type AppearanceSelection = ReturnType<typeof appearanceSelection>
 
 /** Color previews stay local; discrete choices and Apply share one durable commit. */
-export function useAppearanceDraft(settings: AppearanceSettings, select: (selection: ThemeSelection, event?: GestureResponderEvent, canCommit?: () => boolean) => Promise<boolean>) {
+export function useAppearanceDraft(
+  settings: AppearanceSettings,
+  select: (selection: ThemeSelection, event?: GestureResponderEvent, canCommit?: () => boolean) => Promise<boolean>,
+  onDiscard?: () => void,
+) {
   const source = appearanceSelection(settings)
   const sourceKey = JSON.stringify(source)
   const [draft, setDraft] = useState(source)
@@ -40,6 +44,7 @@ export function useAppearanceDraft(settings: AppearanceSettings, select: (select
     if (locked.current || lifetime.current?.signal.aborted) return
     const next = read()
     setDraft(next); setBaseline(JSON.stringify(next)); setError(undefined); setSaved(false)
+    onDiscard?.()
   }
   useSettingsDraft(dirty, busy, discard, draftKey)
 
@@ -53,6 +58,7 @@ export function useAppearanceDraft(settings: AppearanceSettings, select: (select
     if (locked.current || signal?.aborted) return false
     if (JSON.stringify(read()) !== baseline) { setError('conflict'); return false }
     const selectionKey = JSON.stringify(selection)
+    const retryUnchanged = error === 'saveFailed' && selectionKey === baseline
     locked.current = true; setBusy(true); setSaved(false); setError(undefined)
     let committedKey: string | undefined
     try {
@@ -62,6 +68,9 @@ export function useAppearanceDraft(settings: AppearanceSettings, select: (select
       committedKey = memory
       setBaseline(memory)
       if (memory !== selectionKey) { setError('conflict'); return false }
+      // The transition deliberately skips an already-active appearance. A failed
+      // disk save still needs a new write when retrying that same live selection.
+      if (retryUnchanged) useSettingsStore.getState().updateSettings(selection)
       await flushPersistedSettings()
       if (signal?.aborted) return false
       if (JSON.stringify(read()) !== selectionKey) { setError('conflict'); return false }

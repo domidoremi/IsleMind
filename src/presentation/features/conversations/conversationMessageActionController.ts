@@ -1,13 +1,11 @@
-import type { Message } from '@/types/chatContracts'
-
-export type ConversationMessageActionInput = Pick<Message, 'content' | 'responseText'>
+import { readVisibleChatMessageText, type ChatMessageTextSource } from '@/services/chatInternalOutputGuard'
 
 export interface ConversationMessageActionControllerDependencies {
   writeText(text: string): Promise<unknown>
 }
 
 export interface ConversationMessageActionController {
-  copyFinalText(message: ConversationMessageActionInput): Promise<void>
+  copyFinalText(message: ChatMessageTextSource): Promise<boolean>
 }
 
 /**
@@ -19,11 +17,12 @@ export function createConversationMessageActionController(
 ): ConversationMessageActionController {
   return {
     async copyFinalText(message) {
-      const finalText = message.responseText ?? message.content
-      if (!finalText.trim()) return
+      const finalText = readVisibleChatMessageText(message)
+      if (!finalText.trim()) return false
 
       const copied = await dependencies.writeText(finalText)
       if (copied === false) throw new Error('Clipboard write failed')
+      return true
     },
   }
 }

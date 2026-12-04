@@ -3,6 +3,7 @@ import type { MessageCitation } from './contextContracts'
 import type { ChatErrorCode, ProviderProtocolAdapterId } from './providerContracts'
 import type { ProcessTrace } from '@/core'
 import type { SkillSnapshot } from './skillContracts'
+import type { SavedDocumentTextSnapshot } from '@/core'
 
 export interface Attachment {
   id: string
@@ -12,7 +13,12 @@ export interface Attachment {
   mimeType: string
   size: number
   base64?: string
+  /** Composer selection only. Resolved from the saved document before accepting a turn. */
+  savedDocumentId?: string
+  /** Immutable user-selected text, retained with the message rather than a live read handle. */
+  textSnapshot?: SavedDocumentTextSnapshot
 }
+
 
 export interface CommandReference {
   id: string
@@ -62,6 +68,8 @@ export interface MessageResponseLifecycle {
 export interface Message {
   id: string
   role: MessageRole
+  /** Another attempt at the same answer; points to the first assistant row, never a run. */
+  answerVersionOf?: string
   /** Provider/model captured for this assistant turn; absent on legacy rows. */
   providerId?: string
   model?: string
@@ -80,6 +88,8 @@ export interface Message {
   status: MessageStatus
   tokenCount?: number
   usage?: MessageUsage
+  /** Provider attempts own accounting, including turns that never reached transport. */
+  usageAccounting?: 'provider-attempts'
   durationMs?: number
   startedAt?: number
   completedAt?: number
@@ -139,6 +149,8 @@ export interface Conversation {
   scenePlanSource?: ConversationScenePlanSource
   resourceScopeOverride?: ConversationResourceScopeOverride
   messages: Message[]
+  /** Explicit completed-answer selection by first assistant row ID. Absent means latest completed. */
+  answerVersionSelections?: Record<string, string>
   createdAt: number
   updatedAt: number
 }

@@ -1,6 +1,7 @@
 import { createVerifiedSecureKeyValueStorage } from '@/core'
-import { createProviderCredentialStorage } from '@/modules/providers'
+import { createProviderCredentialStorage, retireProviderCredentialRateLimits } from '@/modules/providers'
 import { createExpoSecureKeyValueStoragePort } from '@/platform/secureStorage'
+import type { AIProvider } from '@/types/providerContracts'
 
 export const KNOWN_SEARCH_SECURE_KEYS = Object.freeze([
   'islemind.key.tavily',
@@ -14,11 +15,27 @@ const rawSecureKeyValueStorage = createExpoSecureKeyValueStoragePort()
 
 export const secureKeyValueStorage = createVerifiedSecureKeyValueStorage(rawSecureKeyValueStorage)
 export const providerCredentialStorage = createProviderCredentialStorage(secureKeyValueStorage, {
-  async withMutation(providerIds, mutate) {
-    const { withProviderModelAvailabilityChanges } = await import('./providerModelAvailabilityRuntime')
-    await withProviderModelAvailabilityChanges(providerIds, mutate)
+  async withMutation(providerIds, mutate, changed) {
+    const [{ withProviderModelAvailabilityChanges }, { providerHealthRepository }] = await Promise.all([
+      import('./providerModelAvailabilityRuntime'), import('./providerHealthRepository'),
+    ])
+    await withProviderModelAvailabilityChanges(providerIds, async () => {
+      await mutate()
+      retireProviderCredentialRateLimits(changed)
+      // A health-storage fault must not report a completed secure write as failed.
+      await providerHealthRepository.retireCredentialFailures(changed).catch(() => undefined)
+    })
   },
 })
+
+/** A response from the old key cannot reapply health after its replacement commits. */
+export async function runIfProviderCredentialCurrent(provider: Pick<AIProvider, 'id' | 'apiKey' | 'apiKeySource'> | undefined,
+  work: () => void | Promise<void>): Promise<void> {
+  const source = provider?.apiKeySource
+  if (!provider || !source || source.kind === 'none' || !provider.apiKey.trim()) { await work(); return }
+  await providerCredentialStorage.runIfCredentialCurrent({ providerId: provider.id,
+    groupId: source.kind === 'group' ? source.groupId : undefined }, provider.apiKey, async () => { await work() })
+}
 
 export async function clearKnownSearchSecureKeys(): Promise<void> {
   await Promise.all(KNOWN_SEARCH_SECURE_KEYS.map((key) => secureKeyValueStorage.removeItem(key)))

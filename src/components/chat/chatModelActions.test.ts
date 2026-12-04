@@ -1,5 +1,6 @@
 import type { AIProvider } from '@/types/providerContracts'
 import type { Conversation } from '@/types/chatContracts'
+import type { ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { confirmConversationModelSwitch } from './chatModelActions'
 
 const mockLocked = jest.fn()
@@ -68,4 +69,44 @@ it('keeps same-model selections behind the validated store boundary', () => {
   expect(input.switchConversationModel).toHaveBeenCalledWith('chat', 'current', 'current-model')
   expect(input.setShowOptions).toHaveBeenCalledWith(false)
   expect(input.dialog.toast).not.toHaveBeenCalled()
+})
+
+function group(): ModelRoutingPlan {
+  return { schema: 'islemind.model-routing-plan.v1', id: 'group', name: 'Shared model', mode: 'group',
+    primary: { providerId: 'current', model: 'current-model' }, crossProvider: 'ask',
+    group: { model: 'current-model', strategy: 'round-robin', members: [
+      { providerId: 'current', model: 'current-model' }, { providerId: 'next', model: 'current-model' },
+    ] } }
+}
+
+it.each(['strategy', 'consent'] as const)('keeps the selected group open after a validated %s adjustment', field => {
+  const input = options(), current = group()
+  input.activeConversation.routingPlan = current
+  input.nextModel = 'current-model'
+  const routingPlan = field === 'strategy' ? { ...current, group: { ...current.group!, strategy: 'health-first' as const } }
+    : { ...current, crossProvider: 'allow' as const }
+  expect(confirmConversationModelSwitch({ ...input, routingPlan, intent: 'routing-preference' })).toBe(true)
+  expect(input.switchConversationModel).toHaveBeenCalledWith('chat', 'next', 'current-model', { routingPlan })
+  expect(input.setShowOptions).not.toHaveBeenCalled()
+})
+
+it.each(['locked', 'streaming', 'policy', 'switch'] as const)('rejects a routing preference at the %s boundary', reason => {
+  const input = options(), routingPlan = group()
+  input.activeConversation.routingPlan = routingPlan
+  if (reason === 'locked') mockLocked.mockReturnValue(true)
+  if (reason === 'streaming') mockStreaming.mockReturnValue(true)
+  if (reason === 'policy') mockAccess.mockReturnValue({ allowed: false })
+  if (reason === 'switch') input.switchConversationModel.mockReturnValue(false)
+  expect(confirmConversationModelSwitch({ ...input, routingPlan, intent: 'routing-preference' })).toBe(false)
+  expect(input.setShowOptions).not.toHaveBeenCalled()
+  if (reason !== 'switch') expect(input.switchConversationModel).not.toHaveBeenCalled()
+})
+
+it.each(['same-group', 'different-group', 'changed-members'] as const)('closes after selecting %s as a model choice', kind => {
+  const input = options(), current = group()
+  input.activeConversation.routingPlan = current
+  const routingPlan = kind === 'different-group' ? { ...current, id: 'other' }
+    : kind === 'changed-members' ? { ...current, group: { ...current.group!, members: current.group!.members.slice(0, 1) } } : current
+  expect(confirmConversationModelSwitch({ ...input, routingPlan, ...(kind === 'same-group' ? {} : { intent: 'routing-preference' as const }) })).toBe(true)
+  expect(input.setShowOptions).toHaveBeenCalledWith(false)
 })

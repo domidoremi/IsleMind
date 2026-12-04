@@ -34,7 +34,19 @@ it('changes the actual family without remounting an input or replacing explicit 
   }
 })
 
-async function onPlatform(os: 'web' | 'ios', operation: () => Promise<void>) {
+it('keeps Android landscape editing in the app while allowing an explicit fullscreen override', async () => {
+  await onPlatform('android', async () => {
+    const screen = await render(<>
+      <TextInput testID="inline-editor" multiline value="Preserved draft" />
+      <TextInput testID="fullscreen-editor" disableFullscreenUI={false} />
+    </>)
+    expect(screen.getByTestId('inline-editor').props.disableFullscreenUI).toBe(true)
+    expect(screen.getByTestId('inline-editor').props.value).toBe('Preserved draft')
+    expect(screen.getByTestId('fullscreen-editor').props.disableFullscreenUI).toBe(false)
+  })
+})
+
+async function onPlatform(os: 'web' | 'ios' | 'android', operation: () => Promise<void>) {
   const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!
   Object.defineProperty(Platform, 'OS', { configurable: true, value: os })
   try { await operation() }

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { useTranslation } from 'react-i18next'
@@ -7,18 +7,22 @@ import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import type { MessageCitation } from '@/types/contextContracts'
+import { useSourceReaderPosition, type SourceReadingSession } from './useSourceReadingSession'
 
-export function WebSourceSnapshot({ url, citation, nativeFailure, onOpenExternal, context }: {
+export function WebSourceSnapshot({ url, citation, nativeFailure, onOpenExternal, context, reading }: {
   url?: string
   citation?: MessageCitation
   nativeFailure: boolean
   onOpenExternal?: () => Promise<void>
   context?: ReactNode
+  reading?: SourceReadingSession
 }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
-  return <ScrollView testID="web-source-snapshot" style={{ flex: 1, minHeight: 0 }}
+  const scroll = useRef<ScrollView>(null)
+  const reader = useSourceReaderPosition(reading, 'captured', true, y => scroll.current?.scrollTo({ y, animated: false }))
+  return <ScrollView ref={scroll} {...reader} testID="web-source-snapshot" style={{ flex: 1, minHeight: 0 }}
     contentContainerStyle={{ padding: 12, paddingBottom: 32 }}>
     <WorkspaceSurface role="reading" style={{ gap: 20 }}>
       <View style={{ gap: 10 }}>

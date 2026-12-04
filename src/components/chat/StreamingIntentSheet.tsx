@@ -1,5 +1,8 @@
 import type { ReactNode } from 'react'
 import { StyleSheet, View, useWindowDimensions } from 'react-native'
+import { ScrollView } from '@/components/ui/AppScrollView'
+import { Modal } from '@/components/ui/AppModal'
+import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 import type { EdgeInsets } from 'react-native-safe-area-context'
@@ -13,6 +16,7 @@ import type { Attachment } from '@/types/chatContracts'
 import { previewPendingText } from './messageActivityPreview'
 
 export type StreamingInputIntent = 'guide' | 'queue' | 'interrupt'
+export type StreamingInputProcessing = Extract<StreamingInputIntent, 'queue' | 'interrupt'>
 
 export function StreamingIntentSheet({
   draft,
@@ -21,7 +25,7 @@ export function StreamingIntentSheet({
   onCancel,
   onChoose,
 }: {
-  draft: { content: string; attachments: Attachment[] }
+  draft: { content: string; attachments: Attachment[]; processing?: StreamingInputProcessing }
   insets: EdgeInsets
   keyboardLift: number
   onCancel: () => void
@@ -30,25 +34,34 @@ export function StreamingIntentSheet({
   const { colors, isLiquidGlass } = useAppTheme()
   useAppUpdateBlocker(true, 'streaming-intent')
   const { t } = useTranslation()
-  const { width } = useWindowDimensions()
+  const { width, height } = useWindowDimensions()
   const preview = previewPendingText(draft.content, draft.attachments, t)
-  const compact = width < 390
+  const compact = width < 600
   const dismissSurface = isLiquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted
   const dismissBorder = colors.ui.monet ? colors.material.stroke : isLiquidGlass ? colors.ui.actionBar.itemBorder : colors.ui.semantic.chrome.border
-  const bottomOffset = Math.max(0, keyboardLift) + Math.max(insets.bottom, 10) + 106
   return (
-    <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: bottomOffset, zIndex: 55, paddingHorizontal: 14 }}>
-      <IsleSheet>
+    <Modal transparent visible animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={onCancel}>
+      <View style={{ flex: 1, justifyContent: 'flex-end', paddingTop: Math.max(insets.top, 12),
+        paddingBottom: Math.max(insets.bottom, 10) + Math.max(0, keyboardLift), paddingHorizontal: 12 }}>
+      <AppBackdrop onPress={() => { if (!draft.processing) onCancel() }} style={[StyleSheet.absoluteFill, { backgroundColor: colors.backdrop }]} />
+      <View accessibilityViewIsModal testID="chat-streaming-intent-sheet"
+        style={{ maxHeight: Math.max(120, height - Math.max(insets.top, 12) - Math.max(insets.bottom, 10) - Math.max(0, keyboardLift)),
+          width: '100%', maxWidth: 600, alignSelf: 'center' }}>
+      <IsleSheet style={{ flexShrink: 1 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <View style={{ flex: 1 }}>
-              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{t('chat.responseStillGenerating')}</Text>
-              <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, marginTop: 2, fontWeight: '700' }}>
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.text, fontSize: 17, lineHeight: 24, fontWeight: '700' }}>
+                {t(draft.processing === 'queue' ? 'chat.streamingInputSaving'
+                  : draft.processing === 'interrupt' ? 'chat.streamingInputStopping' : 'chat.streamingInputTitle')}</Text>
+              <Text numberOfLines={2} style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 4 }}>
                 {preview}
               </Text>
             </View>
             <IslePressable
               haptic
               onPress={onCancel}
+              disabled={!!draft.processing}
+              accessibilityState={{ disabled: !!draft.processing }}
               accessibilityRole="button"
               accessibilityLabel={t('chat.cancelStreamingIntent')}
               style={{ width: 44, height: 44, borderRadius: colors.ui.radius.controlLarge, alignItems: 'center', justifyContent: 'center', backgroundColor: dismissSurface, borderWidth: colors.ui.monet ? 1 : StyleSheet.hairlineWidth, borderColor: dismissBorder }}
@@ -56,19 +69,21 @@ export function StreamingIntentSheet({
               <AppIcon name="close" color={colors.textTertiary} size={16} strokeWidth={appIconStroke.strong} />
             </IslePressable>
           </View>
-          <View style={{ flexDirection: 'row', flexWrap: compact ? 'wrap' : 'nowrap', gap: 8, marginTop: 11 }}>
-            <IntentAction label={t('chat.intentGuide')} description={t('chat.intentGuideDescription')} onPress={() => onChoose('guide')}>
-              <AppIcon name="trace" color={colors.ui.icon.accentForeground} size={16} strokeWidth={appIconStroke.strong} />
-            </IntentAction>
-            <IntentAction label={t('chat.intentQueue')} description={t('chat.intentQueueDescription')} onPress={() => onChoose('queue')}>
+          <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingTop: 16, gap: 12 }}>
+          <View style={{ flexDirection: compact ? 'column' : 'row', gap: 8 }}>
+            <IntentAction disabled={!!draft.processing} label={t('chat.intentQueue')} description={t('chat.intentQueueDescription')} onPress={() => onChoose('queue')}>
               <AppIcon name="menu-output" color={colors.ui.icon.accentForeground} size={16} strokeWidth={appIconStroke.strong} />
             </IntentAction>
-            <IntentAction label={t('chat.intentInterrupt')} description={t('chat.intentInterruptDescription')} danger onPress={() => onChoose('interrupt')}>
+            <IntentAction disabled={!!draft.processing} label={t('chat.intentInterrupt')} description={t('chat.intentInterruptDescription')} danger onPress={() => onChoose('interrupt')}>
               <AppIcon name="split" color={colors.ui.tone.danger.foreground} size={16} strokeWidth={appIconStroke.strong} />
             </IntentAction>
           </View>
+          <Text style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 18 }}>{t('chat.streamingInputLifetime')}</Text>
+          </ScrollView>
       </IsleSheet>
-    </View>
+      </View>
+      </View>
+    </Modal>
   )
 }
 
@@ -76,12 +91,14 @@ function IntentAction({
   label,
   description,
   danger = false,
+  disabled = false,
   children,
   onPress,
 }: {
   label: string
   description: string
   danger?: boolean
+  disabled?: boolean
   children: ReactNode
   onPress: () => void
 }) {
@@ -94,15 +111,16 @@ function IntentAction({
     <IslePressable
       haptic
       onPress={onPress}
+      disabled={disabled}
+      accessibilityState={{ disabled }}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityHint={description}
       style={{
         flexGrow: 1,
         flexShrink: 1,
-        flexBasis: '31%',
         minWidth: 0,
-        minHeight: 60,
+        minHeight: 72,
         borderRadius: actionRadius,
         paddingHorizontal: 10,
         paddingVertical: 9,
@@ -113,9 +131,9 @@ function IntentAction({
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
         {children}
-        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: danger ? colors.ui.tone.danger.foreground : colors.text, fontSize: 13, fontWeight: '800' }}>{label}</Text>
+        <Text style={{ flex: 1, minWidth: 0, color: danger ? colors.ui.tone.danger.foreground : colors.text, fontSize: 15, lineHeight: 22, fontWeight: '700' }}>{label}</Text>
       </View>
-      <Text numberOfLines={2} style={{ color: colors.textTertiary, fontSize: 10, lineHeight: 14, fontWeight: '800', marginTop: 4 }}>
+      <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 4 }}>
         {description}
       </Text>
     </IslePressable>

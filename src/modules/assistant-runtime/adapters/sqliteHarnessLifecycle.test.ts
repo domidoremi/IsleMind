@@ -1,14 +1,25 @@
 import { describe, expect, it } from '@jest/globals'
+import { createHash } from 'node:crypto'
 import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, type ChatRequest } from '@/core'
+import { createSqliteConversationRepository } from '@/modules/conversations'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import type { ProviderGateway } from '@/modules/providers'
+import {
+  createChatWorkspaceWritebackRuntime, createEmptyTavernSnapshot,
+  createSqliteTavernChatWorkspaceWritebackReceiptLookup, createSqliteTavernChatWorkspaceWritebackStore,
+  createSqliteTavernWorkspaceRepository, createTavernChatWorkspaceWritebackAdapter,
+  createTavernChatWorkspaceWritebackChangeSetResolver, tavernSnapshotCodec,
+} from '@/modules/workspaces'
 import { createAssistantRuntime } from '../runtime'
 import { createAgentDefinition } from '../agentDefinition'
 import { createHarnessCheckpoint, projectRunSnapshot } from '../harnessCheckpoint'
+import { createAssistantConversationWorkspaceWritebackRecoveryRuntime } from '../application/assistantConversationWorkspaceWritebackRecoveryRuntime'
+import type { AssistantConversationWorkspaceWritebackOutcomeProjection } from '../application/assistantConversationFinalizationRuntime'
+import type { AssistantConversationWorkspaceWritebackHandoff } from '../workspaceWritebackContracts'
 import { isModelOperationConfirmationExpired, MODEL_OPERATION_CONFIRMATION_TTL_MS, type AssistantModelOperationSession, type AssistantModelOperationTurnOutcome, type AssistantRun, type AssistantRunGovernance, type PendingModelOperation } from '../contracts'
 import { createSqliteAssistantRunPersistence } from './sqliteAssistantRunStore'
 import { createSqliteRunBudgetStore } from './sqliteRunBudgetStore'
-import { runBudgetTotals } from '../application/runBudget'
+import { RunBudgetAdmissionError, runBudgetTotals } from '../application/runBudget'
 import { DELEGATE_OPERATION } from '../agentCollaboration'
 import { createModelOperationBatch, advanceModelOperationBatch } from '../application/modelOperationBatch'
 import { buildAssistantRequestHash } from '../application/requestIdentity'
@@ -21,15 +32,18 @@ function deferred<T = void>() {
   return { promise, resolve }
 }
 
-function fixture() {
+function fixture(observeQuery?: (sql: string, parameters: readonly SqliteValue[]) => void, databaseImage?: Uint8Array) {
   const { Database } = require('bun:sqlite')
-  const native = new Database(':memory:')
+  const native = databaseImage ? Database.deserialize(databaseImage) : new Database(':memory:')
   native.exec('PRAGMA foreign_keys=ON')
   const executor: SqliteExecutor = {
     async exec(sql) { native.exec(sql) },
     async run(sql, values = []) { const result = native.query(sql).run(...values); return { changes: result.changes, lastInsertRowId: Number(result.lastInsertRowid) } },
     async getFirst<Row extends object>(sql: string, values: readonly SqliteValue[] = []) { return native.query(sql).get(...values) as Row | null },
-    async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) { return native.query(sql).all(...values) as Row[] },
+    async getAll<Row extends object>(sql: string, values: readonly SqliteValue[] = []) {
+      observeQuery?.(sql, values)
+      return native.query(sql).all(...values) as Row[]
+    },
   }
   let tail = Promise.resolve()
   const database: SqliteDatabase = { ...executor, transaction(work) {
@@ -53,6 +67,16 @@ const request: ChatRequest = { schema: CHAT_REQUEST_SCHEMA, conversationId: 'con
   messages: [{ id: 'user', role: 'user', text: 'work' }], generationParameterSources: {} }
 const context = { schema: 'islemind.context-snapshot.v1' as const, id: asContextSnapshotId('context'), createdAt: 1,
   conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
+const deferredActivity = {
+  kind: 'chat' as const, conversationId: request.conversationId, providerId: request.providerId, model: request.model,
+  context, deferFirstRequestCapture: true,
+}
+const firstDispatch = {
+  request: { ...request, messages: [{ id: 'summary', role: 'system' as const, text: 'Final compacted context' }, ...request.messages] },
+  contextReceipt: buildAssistantContextPlanReceipt({ providerId: request.providerId, model: request.model,
+    conversationId: request.conversationId, compressionEpoch: 1, activePrompt: { compressionTriggered: true,
+      compressionMetadata: { strategy: 'application-model-summary', summaryTokens: 14, sourceTokens: 120, compressedTokens: 30 } } }),
+}
 const definition = () => createAgentDefinition({ id: 'agent', name: 'Agent', providerId: 'provider', modelId: 'model' })
 const finalGateway = (capture?: (request: ChatRequest) => void): ProviderGateway => ({ describe: () => undefined,
   async *stream(value) { capture?.(value); yield { type: 'text-delta', text: 'done' } } })
@@ -65,6 +89,105 @@ const continuationRequest = (): ChatRequest => ({ ...request, messages: [...requ
   { id: 'receipt', role: 'tool', toolCallId: 'call', name: 'write', text: 'already completed' }] })
 
 describe('Harness lifecycle (real SQLite)', () => {
+  it('pages summaries with the captured assistant name without loading prompts or results', async () => {
+    const fx = fixture()
+    const definition = createAgentDefinition({ id: 'writer', name: 'Name when executed', providerId: 'provider', modelId: 'model' })
+    try {
+      for (let i = 0; i < 53; i++) {
+        await fx.persistence.save({ id: asAssistantRunId(`summary-${String(i).padStart(2, '0')}`),
+          engineVersion: 'islemind.harness.v1', kind: 'chat', conversationId: request.conversationId,
+          providerId: request.providerId, model: request.model, contextSnapshotId: context.id,
+          status: 'succeeded', createdAt: 100, completedAt: 101, journalSequence: 1,
+          result: { outputText: 'Private full output', streamEventCount: 1 },
+          ...(i === 0 ? {} : { agentDefinition: definition }),
+        })
+      }
+      definition.name = 'Changed after execution'
+      const first = await fx.persistence.listRuns!({ limit: 50 })
+      expect(first).toHaveLength(50)
+      expect(first[0]).toMatchObject({ id: 'summary-52', agentName: 'Name when executed' })
+      expect(first[0]).not.toHaveProperty('result')
+      expect(first[0]).not.toHaveProperty('agentDefinition')
+      expect(JSON.stringify(first)).not.toContain('Private full output')
+      const last = first[first.length - 1]
+      const older = await fx.persistence.listRuns!({ limit: 50, before: { createdAt: last.createdAt, id: last.id } })
+      expect(older.map(row => row.id)).toEqual(['summary-02', 'summary-01', 'summary-00'])
+      expect(older[2]).not.toHaveProperty('agentName')
+      expect(await fx.persistence.listRuns!({ conversationId: 'another-conversation', limit: 50 })).toEqual([])
+    } finally { fx.native.close() }
+  })
+
+  it('seeks global and scoped run pages across equal and older timestamps without sorting the table', async () => {
+    const plans: string[][] = []
+    const fx = fixture((sql, values) => {
+      if (!sql.includes('AS ownershipJson FROM assistant_runs')) return
+      const rows = fx.native.query(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as { detail: string }[]
+      plans.push(rows.map(row => row.detail))
+    })
+    const scope = "conversation-quoted'"
+    try {
+      for (const [id, createdAt, conversationId] of [
+        ['run-z', 9, scope], ['run-y', 9, 'other'], ['run-x', 9, scope],
+        ['run-a', 9, scope], ['run:m', 8, scope], ['run-k', 8, 'other'], ['run-h', 7, scope],
+      ] as const) {
+        await fx.persistence.save({ id: asAssistantRunId(id), kind: 'chat', conversationId, providerId: 'provider', model: 'model',
+          contextSnapshotId: context.id, status: 'succeeded', createdAt, completedAt: 10, journalSequence: 1,
+          result: { outputText: 'Private full output', streamEventCount: 1 } })
+      }
+      const ids = async (input: Parameters<NonNullable<typeof fx.persistence.listRuns>>[0]) =>
+        (await fx.persistence.listRuns!(input)).map(row => row.id)
+
+      expect(await ids({ limit: 2 })).toEqual(['run-z', 'run-y'])
+      expect(await ids({ limit: 4, before: { createdAt: 9, id: 'run-y' } })).toEqual(['run-x', 'run-a', 'run:m', 'run-k'])
+      expect(await ids({ conversationId: scope, limit: 2 })).toEqual(['run-z', 'run-x'])
+      expect(await ids({ conversationId: scope, limit: 3, before: { createdAt: 9, id: 'run-x' } })).toEqual(['run-a', 'run:m', 'run-h'])
+      expect(await ids({ conversationId: scope, limit: 2, before: { createdAt: 8, id: 'run:m' } })).toEqual(['run-h'])
+      expect(await ids({ conversationId: 'missing', before: { createdAt: 9, id: 'run-x' } })).toEqual([])
+
+      expect(plans).toHaveLength(6)
+      expect(plans.flat().join('\n')).not.toMatch(/TEMP B-TREE|SCAN assistant_runs(?:$|\n)/i)
+      expect(plans[0].join('\n')).toMatch(/SCAN assistant_runs USING INDEX assistant_runs_history_idx/)
+      expect(plans[1].join('\n')).toMatch(/SEARCH assistant_runs USING INDEX assistant_runs_history_idx \(\(createdAt,id\)<\(\?,\?\)\)/)
+      expect(plans[2].join('\n')).toMatch(/SEARCH assistant_runs USING INDEX assistant_runs_conversation_history_idx \(conversationId=\?\)/)
+      for (const plan of plans.slice(3)) {
+        expect(plan.join('\n')).toMatch(/SEARCH assistant_runs USING INDEX assistant_runs_conversation_history_idx \(conversationId=\? AND \(createdAt,id\)<\(\?,\?\)\)/)
+      }
+    } finally { fx.native.close() }
+  })
+
+  it('upgrades a v12 run store without changing existing run data', async () => {
+    const fx = fixture()
+    const id = asAssistantRunId('pre-index-run')
+    try {
+      await fx.persistence.save({ id, kind: 'chat', conversationId: 'older-chat', providerId: 'provider', model: 'model',
+        contextSnapshotId: context.id, status: 'succeeded', createdAt: 7, completedAt: 8, journalSequence: 1,
+        result: { outputText: 'Retained output', streamEventCount: 1 } })
+      // Reproduce the deployed v12 layout on this synthetic database.
+      fx.native.exec(`DROP INDEX IF EXISTS assistant_runs_history_idx;
+        DROP INDEX IF EXISTS assistant_runs_conversation_history_idx;
+        DROP INDEX IF EXISTS assistant_runs_pending_workspace_receipt_idx;
+        ALTER TABLE assistant_runs DROP COLUMN workspaceWritebackReceiptSupersededBy;
+        ALTER TABLE assistant_runs DROP COLUMN workspaceWritebackReceiptReconciled;
+        DELETE FROM platform_schema_migrations WHERE scope = 'assistant-runtime' AND version IN (13, 14, 15);`)
+      const indexes = () => fx.native.query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'assistant_runs' ORDER BY name")
+        .all().map((row: { name: string }) => row.name)
+      const previousIndexes = indexes()
+      const stored = fx.native.query('SELECT * FROM assistant_runs WHERE id = ?').get(id)
+      const reopened = createSqliteAssistantRunPersistence(fx.provider)
+
+      expect(await reopened.listRuns!({ conversationId: 'older-chat' })).toEqual([
+        { id, conversationId: 'older-chat', providerId: 'provider', model: 'model', status: 'succeeded', createdAt: 7 },
+      ])
+      expect(indexes()).toEqual([...previousIndexes, 'assistant_runs_history_idx', 'assistant_runs_conversation_history_idx',
+        'assistant_runs_pending_workspace_receipt_idx'].sort())
+      expect(fx.native.query('SELECT * FROM assistant_runs WHERE id = ?').get(id)).toEqual({
+        ...stored as object, workspaceWritebackReceiptReconciled: 0, workspaceWritebackReceiptSupersededBy: null,
+      })
+      expect(fx.native.query("SELECT version FROM platform_schema_migrations WHERE scope = 'assistant-runtime' ORDER BY version DESC LIMIT 1").get())
+        .toEqual({ version: 15 })
+    } finally { fx.native.close() }
+  })
+
   it.each(['full', 'discovery'] as const)('round-trips %s declaration diagnostics, accepts old receipts, and refuses malformed stored counts', async mode => {
     const fx = fixture()
     const runId = asAssistantRunId(`tool-declarations-${mode}`)
@@ -296,6 +419,70 @@ describe('Harness lifecycle (real SQLite)', () => {
     } finally { release.resolve(); await execution; fx.native.close() }
   })
 
+  it.each([true, false])('resumes the same root after a budget write fault only with complete provider usage (%s)', async complete => {
+    const fx = fixture()
+    const runId = asAssistantRunId('receipt-write-failed')
+    const entered = deferred()
+    const release = deferred()
+    const terminalWrite = deferred<unknown>()
+    const limits = { tokens: 350, modelRequests: 2, tools: 1, activeMs: 60_000 }
+    const governance = (budgets: ReturnType<typeof createSqliteRunBudgetStore>, now: number): AssistantRunGovernance => ({
+      async created(run) { await budgets.create(run.id, run.agentDefinition?.budget) },
+      async lifecycle(run) { await budgets.setActive(run.id, run.status === 'running', now) },
+      async beforeAttempt(run, target) {
+        await budgets.reserve(run.id, { runId: run.id, attemptId: target.attemptId, inputEstimate: 100, outputReservation: 200 }, now)
+      },
+      admissionPauseReason(error) { return error instanceof RunBudgetAdmissionError ? 'budget_exhausted' : undefined },
+    })
+    const target = (attemptId: string) => ({ attemptId, providerId: request.providerId, model: request.model,
+      credentialSource: { kind: 'primary' as const }, protocolAdapterId: 'openai-chat' as const, endpointVariant: 'custom' })
+    const budgets = createSqliteRunBudgetStore(fx.provider)
+    const first = createAssistantRuntime({ persistence: fx.persistence, governance: governance(budgets, 10),
+      providerGateway: { describe: () => undefined, async *stream(_, options) {
+        await options.onExecutionTarget?.(target('first'))
+        entered.resolve()
+        await release.promise
+        try {
+          await budgets.settle({ attemptId: 'first', sequence: 0, settled: true, complete,
+            usage: { source: 'provider', inputTokens: 13, ...(complete ? { outputTokens: 5 } : {}) } })
+          terminalWrite.resolve(undefined)
+        } catch (error) { terminalWrite.resolve(error) }
+      } }, clock: { now: () => 10 }, ids: { next: () => 'unused' } })
+    const execution = first.execute({ runId, request, context, agentDefinition: { ...definition(), budget: limits } })
+    try {
+      await Promise.race([entered.promise, execution.then(result => {
+        throw new Error(`The first provider attempt was not admitted: ${JSON.stringify(result)}`)
+      })])
+      fx.native.exec(`CREATE TRIGGER fail_terminal_budget BEFORE UPDATE OF snapshotJson ON harness_run_budgets
+        WHEN json_extract(NEW.snapshotJson, '$.attempts[0].settled') = 1
+        BEGIN SELECT RAISE(ABORT, 'terminal budget unavailable'); END;`)
+      expect((await first.pause(runId)).ok).toBe(true)
+      release.resolve()
+      expect(await terminalWrite.promise).toEqual(expect.objectContaining({ message: 'terminal budget unavailable' }))
+      expect((await execution).ok).toBe(true)
+      fx.native.exec('DROP TRIGGER fail_terminal_budget')
+      // New store and runtime over the same SQLite data; do not replay the old attempt.
+      const reopened = createSqliteRunBudgetStore(fx.provider)
+      let dispatched = 0
+      const resumed = createAssistantRuntime({ persistence: createSqliteAssistantRunPersistence(fx.provider), governance: governance(reopened, 20),
+        providerGateway: { describe: () => undefined, async *stream(_, options) {
+          await options.onExecutionTarget?.(target('second'))
+          dispatched++
+          yield { type: 'text-delta', text: 'new attempt' }
+        } }, clock: { now: () => 20 }, ids: { next: () => 'unused' } })
+      const stopped = deferred<AssistantRun | undefined>()
+      expect((await resumed.resume({ runId, onSettled: result => stopped.resolve(result.ok ? result.value : undefined) })).ok).toBe(true)
+      const run = await stopped.promise
+      expect({ id: run?.id, status: run?.status, reason: run?.lifecycleCheckpoint?.waitingReason }).toEqual(complete
+        ? { id: runId, status: 'succeeded', reason: undefined }
+        : { id: runId, status: 'paused', reason: 'budget_exhausted' })
+      expect(dispatched).toBe(complete ? 1 : 0)
+      expect(runBudgetTotals((await reopened.get(runId))!, 20)).toMatchObject({
+        actualTokens: complete ? 18 : 0, chargedTokens: complete ? 318 : 300, modelRequests: complete ? 2 : 1,
+      })
+    } finally { release.resolve(); await execution; fx.native.close() }
+  })
+
   it('dynamically delegates two independent children through the same kernel and persists scope and links', async () => {
     const fx = fixture(); const entered = deferred(); const release = deferred(); let childCount = 0; let rootCalls = 0
     const root = definition(); root.modelBinding.actionCapability = 'native_tool_calling'; root.delegateAgentIds = ['child']
@@ -512,6 +699,259 @@ describe('Harness lifecycle (real SQLite)', () => {
     } finally { release.resolve(); fx.native.close() }
   })
 
+  it('commits the finalized Rich snapshot, receipt, and checkpoint together before first dispatch', async () => {
+    const fx = fixture(); const runId = asAssistantRunId('rich-first-dispatch'); const runtime = fx.runtime(finalGateway())
+    const dispatched: ChatRequest[] = []
+    try {
+      const outcome = await runtime.executeActivity({ ...deferredActivity, runId, executor: {
+        async execute({ checkpointFirstProviderDispatch, checkpointTextDelta }) {
+          expect((await fx.persistence.list(runId)).map(entry => entry.type)).toEqual(['run.created', 'run.started'])
+          expect(await fx.persistence.getRequestSnapshot(runId)).toBeUndefined()
+          expect((await fx.persistence.get(runId))?.lifecycleCheckpoint).toBeUndefined()
+          await expect(checkpointTextDelta!('premature stream')).rejects.toThrow('not been checkpointed')
+          const commit = checkpointFirstProviderDispatch!(firstDispatch)
+          await expect(checkpointFirstProviderDispatch!({ ...firstDispatch, request })).rejects.toThrow('already been submitted')
+          await commit
+          const reopened = createSqliteAssistantRunPersistence(fx.provider)
+          const snapshot = await reopened.getRequestSnapshot(runId)
+          const journal = await reopened.list(runId)
+          expect(journal[2]).toMatchObject({ type: 'run.checkpointed', data: { firstProviderDispatch: true } })
+          expect(snapshot).toMatchObject({ request: firstDispatch.request, contextReceipt: firstDispatch.contextReceipt,
+            capturedAt: journal[2].occurredAt })
+          expect((await reopened.get(runId))?.lifecycleCheckpoint).toMatchObject({ phase: 'provider', stepIndex: 0,
+            request: firstDispatch.request, requestHash: snapshot?.requestHash, capabilityRevision: snapshot?.capabilityRevision })
+          dispatched.push(firstDispatch.request)
+          await checkpointTextDelta!('from the main provider')
+          return {}
+        },
+      } })
+      expect(outcome).toMatchObject({ ok: true, value: { result: { outputText: 'from the main provider' } } })
+      expect(dispatched).toEqual([firstDispatch.request])
+    } finally { fx.native.close() }
+  })
+
+  it('rolls back a failed first Rich checkpoint without dispatching or leaving a resumable request', async () => {
+    const fx = fixture(); const runId = asAssistantRunId('rich-first-dispatch-rollback'); let dispatches = 0
+    try {
+      await fx.persistence.listRecoverable()
+      fx.native.exec(`CREATE TRIGGER fail_first_dispatch BEFORE INSERT ON assistant_run_journal
+        WHEN NEW.type = 'run.checkpointed' AND json_extract(NEW.dataJson, '$.firstProviderDispatch') = 1
+        BEGIN SELECT RAISE(ABORT, 'Interrupted before first dispatch commit'); END;`)
+      const result = await fx.runtime(finalGateway()).executeActivity({ ...deferredActivity, runId, executor: {
+        async execute({ checkpointFirstProviderDispatch }) {
+          await checkpointFirstProviderDispatch!(firstDispatch)
+          dispatches++
+          return {}
+        },
+      } })
+      expect(result).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      expect(dispatches).toBe(0)
+      expect(await fx.persistence.getRequestSnapshot(runId)).toBeUndefined()
+      expect((await fx.persistence.get(runId))?.lifecycleCheckpoint).toBeUndefined()
+      expect((await fx.persistence.list(runId)).map(entry => entry.type)).toEqual(['run.created', 'run.started'])
+      const recovery = fx.runtime(finalGateway(() => { dispatches++ }))
+      expect(await recovery.recoverInterruptedRuns()).toMatchObject({ ok: true,
+        value: [{ id: runId, status: 'failed', failure: { code: 'interrupted' } }] })
+      expect((await recovery.resume({ runId })).ok).toBe(false)
+      expect(dispatches).toBe(0)
+    } finally { fx.native.close() }
+  })
+
+  it.each(['local-structured-v2', 'application-model-summary'] as const)(
+    'recovers a deferred Rich request after restart without repeating the summary (%s)', async strategy => {
+    const fx = fixture(); const runId = asAssistantRunId('rich-first-dispatch-restart')
+    let summaries = 0; const requests: ChatRequest[] = []
+    const final = { ...firstDispatch, contextReceipt: { ...firstDispatch.contextReceipt,
+      compression: { ...firstDispatch.contextReceipt.compression, strategy } } }
+    try {
+      await fx.persistence.listRecoverable()
+      fx.native.exec(`CREATE TRIGGER fail_terminal_result BEFORE INSERT ON assistant_run_journal
+        WHEN NEW.type = 'run.failed' BEGIN SELECT RAISE(ABORT, 'Process lost after first dispatch commit'); END;`)
+      const gateway = finalGateway(value => requests.push(value))
+      const result = await fx.runtime(gateway).executeActivity({ ...deferredActivity, runId, executor: {
+        async execute({ checkpointFirstProviderDispatch }) {
+          summaries++
+          await checkpointFirstProviderDispatch!(final)
+          throw new Error('Interrupted before entering the main provider')
+        },
+      } })
+      expect(result).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      expect(requests).toEqual([])
+      const reopened = fx.runtime(gateway); const finished = deferred()
+      reopened.subscribe(({ run }) => { if (run.status === 'succeeded') finished.resolve() })
+      const expectsResume = strategy === 'local-structured-v2'
+      expect(await reopened.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [{ id: runId, status: 'paused',
+        lifecycleCheckpoint: { recovery: expectsResume ? 'resumable' : 'reconciliation-required' } }] })
+      expect(await fx.persistence.getRequestSnapshot(runId)).toMatchObject(final)
+      const resumed = await reopened.resume({ runId })
+      if (expectsResume) {
+        expect(resumed.ok).toBe(true)
+        await finished.promise
+        expect(requests).toEqual([final.request])
+      } else {
+        expect(resumed).toMatchObject({ ok: false, error: { code: 'run_not_active' } })
+        expect((await fx.persistence.list(runId)).map(entry => entry.type))
+          .toEqual(['run.created', 'run.started', 'run.checkpointed', 'run.paused'])
+        expect(requests).toEqual([])
+        expect(await reopened.cancel(runId)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+      }
+      expect(summaries).toBe(1)
+    } finally { fx.native.close() }
+  })
+
+  it.each(['authorized', 'binding-rejected', 'scope-mismatch', 'route-already-recorded', 'route-write-failed',
+    'second-target', 'trace-only', 'early-text'] as const)(
+    'requires fresh authority to dispatch the exact saved summary after restart (%s)', async variant => {
+      let fx = fixture()
+      const runId = asAssistantRunId('summary-bound-first-dispatch')
+      const identity = { providerId: request.providerId, model: request.model, credentialSource: { kind: 'group' as const, groupId: 'original' },
+        endpointVariant: 'compatible', protocolAdapterId: 'openai-compatible-chat' as const }
+      const scope = { scopeId: 'original-slot', epoch: 'first-epoch' }
+      const summaryRecovery = { schema: 'islemind.application-summary-recovery.v1' as const, identity, scope,
+        bodyDigest: createHash('sha256').update(JSON.stringify(firstDispatch.request)).digest('hex') }
+      const final = { ...firstDispatch, summaryRecovery, contextReceipt: { ...firstDispatch.contextReceipt,
+        contextPolicy: { schema: 'islemind.context-policy-receipt.v1' as const, mode: 'auto' as const,
+          threshold: 0.75, source: 'global' as const, requestBudgetTokens: 100,
+          enabled: true, strategy: 'application-model-summary', modelSummaryEnabled: true } } }
+      const transfers: ChatRequest[] = []
+      const readReopened = () => fx.persistence
+      let bindingReads = 0
+      let genericCalls = 0
+      let summaryCalls = 0
+      try {
+        await fx.persistence.listRecoverable()
+        fx.native.exec(`CREATE TRIGGER fail_terminal_summary BEFORE INSERT ON assistant_run_journal
+          WHEN NEW.type = 'run.failed' BEGIN SELECT RAISE(ABORT, 'Process lost after first dispatch commit'); END;`)
+        const generic = finalGateway(() => { genericCalls++ })
+        const initial = await fx.runtime(generic).executeActivity({ ...deferredActivity, runId, executor: {
+          async execute({ checkpointFirstProviderDispatch, recordProviderExecutionTarget }) {
+            summaryCalls++
+            await checkpointFirstProviderDispatch!(final)
+            if (variant === 'route-already-recorded') {
+              await recordProviderExecutionTarget!({ ...identity, providerId: 'live-fallback', scope, attemptId: 'original-attempt' })
+            }
+            throw new Error('Process stopped without a reply')
+          },
+        } })
+        expect(initial).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+        fx.native.exec('DROP TRIGGER fail_terminal_summary')
+        const reopenedDb = fixture(undefined, fx.native.serialize())
+        fx.native.close()
+        fx = reopenedDb
+        const reopened = fx.runtime(generic)
+        expect(await reopened.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [{ id: runId, status: 'paused' }] })
+        const paused = (await readReopened().get(runId))!
+        expect(paused.lifecycleCheckpoint?.summaryRecovery).toEqual(variant === 'route-already-recorded' ? undefined : summaryRecovery)
+        expect(await reopened.resume({ runId, expectedJournalSequence: paused.journalSequence })).toMatchObject({ ok: false })
+        const rejectStale = async () => { bindingReads++; return undefined }
+        expect(await reopened.resume({ runId, bindSummaryRecovery: rejectStale })).toMatchObject({ ok: false })
+        expect(await reopened.resume({ runId, expectedJournalSequence: paused.journalSequence - 1,
+          bindSummaryRecovery: rejectStale })).toMatchObject({ ok: false })
+        if (paused.lifecycleCheckpoint?.summaryRecovery) expect(await reopened.steer(runId, 'change the saved body')).toMatchObject({ ok: false })
+        if (variant === 'route-write-failed') fx.native.exec(`CREATE TRIGGER fail_summary_route BEFORE INSERT ON assistant_run_journal
+          WHEN NEW.type = 'provider.route-selected' BEGIN SELECT RAISE(ABORT, 'Route storage failed'); END;`)
+        const settled = deferred<Parameters<NonNullable<import('../contracts').ResumeAssistantRunInput['onSettled']>>[0]>()
+        const resumed = await reopened.resume({ runId, expectedJournalSequence: paused.journalSequence,
+          onSettled: settled.resolve,
+          async bindSummaryRecovery(authority) {
+            bindingReads++
+            expect(authority.run.id).toBe(runId)
+            expect(authority.checkpoint.summaryRecovery).toEqual(summaryRecovery)
+            expect(authority.contextReceipt).toEqual(final.contextReceipt)
+            expect(authority.checkpoint.request).toEqual(final.request)
+            if (variant === 'binding-rejected') return undefined
+            const providerGateway: ProviderGateway = { describe: () => undefined, async *stream(value, options) {
+              expect(value).toEqual(final.request)
+              expect(options.fallbackRoutes ?? []).toEqual([])
+              expect(options.fallbackProviderIds ?? []).toEqual([])
+              yield { type: 'trace', traceId: 'prepare', traceType: 'request', traceStatus: 'done' }
+              if (variant === 'trace-only') return
+              if (variant === 'early-text') yield { type: 'text-delta', text: 'Unbound output' }
+              await options.onExecutionTarget!({ ...identity, scope: variant === 'scope-mismatch' ? { ...scope, epoch: 'replacement' } : scope,
+                attemptId: 'resumed-attempt' })
+              expect((await readReopened().get(runId))?.lifecycleCheckpoint?.summaryRecovery).toBeUndefined()
+              transfers.push(value)
+              if (variant === 'second-target') {
+                await options.onExecutionTarget!({ ...identity, scope, attemptId: 'duplicate-attempt' })
+                transfers.push(value)
+              }
+              yield { type: 'text-delta', text: 'Recovered exact request' }
+            } }
+            return providerGateway
+          },
+        })
+        const outcome = await settled.promise
+        expect(bindingReads).toBe(variant === 'route-already-recorded' ? 0 : 1)
+        expect(summaryCalls).toBe(1)
+        expect(genericCalls).toBe(0)
+        const last = await readReopened().get(runId)
+        const journal = await readReopened().list(runId)
+        expect(journal.some(entry => entry.type === 'stream.event' && entry.data?.traceId === 'prepare')).toBe(false)
+        if (variant === 'authorized') {
+          expect(resumed.ok).toBe(true)
+          expect(transfers).toEqual([final.request])
+          expect(last).toMatchObject({ status: 'succeeded', result: { outputText: 'Recovered exact request' } })
+        } else {
+          expect(transfers).toEqual(variant === 'second-target' ? [final.request] : [])
+          if (variant === 'route-write-failed') {
+            expect(outcome).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+            expect(last?.lifecycleCheckpoint?.summaryRecovery).toEqual(summaryRecovery)
+            expect(journal.some(entry => entry.type === 'provider.route-selected')).toBe(false)
+          } else if (variant === 'trace-only' || variant === 'early-text') {
+            expect(outcome).toMatchObject({ ok: false, error: { code: 'provider_failed' } })
+            expect(last?.status).toBe('failed')
+            expect(journal.some(entry => entry.type === 'provider.route-selected' || entry.type === 'stream.event')).toBe(false)
+          } else {
+            expect(last?.status).toBe(variant === 'scope-mismatch' || variant === 'second-target' ? 'failed' : 'paused')
+          }
+        }
+      } finally { fx.native.close() }
+    },
+  )
+
+  it('rejects first Rich request capture after an explicit pause during the summary', async () => {
+    const fx = fixture(); const runId = asAssistantRunId('rich-first-dispatch-paused'); const runtime = fx.runtime(finalGateway())
+    const entered = deferred(); const release = deferred(); let dispatches = 0
+    try {
+      const completion = runtime.executeActivity({ ...deferredActivity, runId, executor: {
+        async execute({ checkpointFirstProviderDispatch }) {
+          entered.resolve(); await release.promise
+          await checkpointFirstProviderDispatch!(firstDispatch)
+          dispatches++
+          return {}
+        },
+      } })
+      await entered.promise
+      expect((await runtime.pause(runId)).ok).toBe(true)
+      release.resolve()
+      expect(await completion).toMatchObject({ ok: true, value: { status: 'paused' } })
+      expect(dispatches).toBe(0)
+      expect(await fx.persistence.getRequestSnapshot(runId)).toBeUndefined()
+      expect((await runtime.resume({ runId })).ok).toBe(false)
+    } finally { release.resolve(); fx.native.close() }
+  })
+
+  it('blocks first Rich dispatch when the external signal aborts during checkpoint commit', async () => {
+    const fx = fixture(); const runId = asAssistantRunId('rich-first-dispatch-cancelled'); const runtime = fx.runtime(finalGateway())
+    const controller = new AbortController(); let dispatches = 0
+    try {
+      const result = await runtime.executeActivity({ ...deferredActivity, runId, cancellationSignal: controller.signal,
+        onPersisted({ journalEntry }) {
+          if (journalEntry.data?.firstProviderDispatch === true) controller.abort()
+        },
+        executor: { async execute({ checkpointFirstProviderDispatch }) {
+          await checkpointFirstProviderDispatch!(firstDispatch)
+          dispatches++
+          return {}
+        } },
+      })
+      expect(result).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+      expect((await fx.persistence.get(runId))?.status).toBe('cancelled')
+      expect(await fx.persistence.getRequestSnapshot(runId)).toMatchObject({ request: firstDispatch.request })
+      expect(dispatches).toBe(0)
+    } finally { fx.native.close() }
+  })
+
   it('accepted steering produces a bounded next turn even without tools', async () => {
     const fx = fixture(); const entered = deferred(); const release = deferred(); const requests: ChatRequest[] = []
     const runtime = fx.runtime({ describe: () => undefined, async *stream(value) {
@@ -677,6 +1117,148 @@ describe('Harness lifecycle (real SQLite)', () => {
       expect((await runtime.resume({ runId: asAssistantRunId('safe') })).ok).toBe(true)
       await finished.promise
       expect(dispatched).toBe(1)
+    } finally { fx.native.close() }
+  })
+
+  it('recovers a committed Rich Chat workspace receipt on a second startup after a receipt read fault', async () => {
+    let failReceiptRead = true
+    let receiptLookups = 0
+    const targetPlans: string[] = []
+    const fx = fixture((sql, values) => {
+      if (sql.includes('workspaceWritebackReceiptReconciled = 0')) {
+        const plan = fx.native.query(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as { detail: string }[]
+        targetPlans.push(plan.map(({ detail }) => detail).join('\n'))
+      }
+      if (!sql.includes('FROM workspace_tavern_chat_writeback_receipts')) return
+      receiptLookups++
+      if (failReceiptRead) {
+        failReceiptRead = false
+        throw new Error('Transient workspace receipt read fault')
+      }
+    })
+    const runId = asAssistantRunId('writeback-interrupted')
+    const messageId = 'writeback-response'
+    const workspaceId = 'writeback-scope'
+    const finalOutput = 'The lantern promise remains intact.'
+    const options = () => ({ signal: new AbortController().signal })
+    const digestProvider = {
+      async digestCanonicalPayload(value: string) {
+        return `sha256:${createHash('sha256').update(value, 'utf8').digest('hex')}`
+      },
+    }
+    const repository = createSqliteTavernWorkspaceRepository({
+      databaseProvider: fx.provider, codec: tavernSnapshotCodec, now: () => 100,
+    })
+    const handoff: AssistantConversationWorkspaceWritebackHandoff = {
+      schema: 'islemind.assistant-conversation-workspace-writeback-handoff.v1',
+      assistantRunId: runId, conversationId: request.conversationId, assistantMessageId: messageId,
+      workspaceId, repositoryAuthorityRevision: 1, latestUserInput: 'Remember the lantern promise.',
+      orderedCharacterIds: [], occurredAt: 200,
+      idempotencyKey: `islemind.chat-workspace-writeback.v1:sha256:${'a'.repeat(64)}`,
+      policy: { schema: 'islemind.assistant-conversation-workspace-writeback-policy.v1',
+        summary: 'commit', characterUpdates: 'review', lorebookUpdates: 'review',
+        relationshipMemoryUpdates: 'review', sceneUpdates: 'review' },
+    }
+    const writeback = createChatWorkspaceWritebackRuntime({ port: createTavernChatWorkspaceWritebackAdapter({
+      resolver: createTavernChatWorkspaceWritebackChangeSetResolver({ handoff, digestProvider }),
+      store: createSqliteTavernChatWorkspaceWritebackStore({
+        runtime: 'native', databaseProvider: fx.provider, codec: tavernSnapshotCodec, digestProvider,
+      }),
+      digestProvider,
+    }) })
+    const projections: AssistantConversationWorkspaceWritebackOutcomeProjection[] = []
+    let gatewayCalls = 0
+    const gateway = finalGateway(() => { gatewayCalls++ })
+    let writebackCalls = 0
+    async function startup() {
+      const persistence = createSqliteAssistantRunPersistence(fx.provider)
+      const runtime = createAssistantRuntime({ persistence, providerGateway: gateway,
+        clock: { now: () => 300 }, ids: { next: () => 'unused' } })
+      const recovered = await runtime.recoverInterruptedRuns()
+      if (!recovered.ok) throw new Error(recovered.error.message)
+      const lookup = createSqliteTavernChatWorkspaceWritebackReceiptLookup({
+        runtime: 'native', databaseProvider: fx.provider,
+      })
+      const messages = createSqliteConversationRepository(fx.provider)
+      const receipts = createAssistantConversationWorkspaceWritebackRecoveryRuntime({
+        listTargets: () => persistence.listWorkspaceWritebackRecoveryTargets(),
+        lookupReceipt: (identity, options) => lookup.lookup(identity, options),
+        async projectWorkspaceWritebackOutcome(projection, { signal }) {
+          const result = await messages.persistRecoveredWorkspaceWritebackTrace(projection.conversationId,
+            projection.assistantMessageId, {
+              id: `workspace-writeback:${projection.assistantRunId}`, title: 'Workspace writeback', type: 'system',
+              status: projection.status === 'no_changes' ? 'skipped' : 'done',
+              startedAt: projection.occurredAt ?? 0, completedAt: projection.occurredAt ?? 0, durationMs: 0,
+              metadata: { assistantRunId: projection.assistantRunId, status: projection.status, origin: projection.origin,
+                workspaceId: projection.workspaceId, repositoryAuthorityRevision: projection.repositoryAuthorityRevision,
+                authorityRevision: projection.authorityRevision },
+            }, signal)
+          if (result.outcome === 'projected') projections.push(projection)
+          return result.outcome
+        },
+        markReconciled: (target) => persistence.markWorkspaceWritebackReceiptReconciled(target.assistantRunId),
+      })
+      return { runs: recovered.value, receipts: await receipts.reconcile(options()) }
+    }
+    try {
+      await createSqliteConversationRepository(fx.provider).save({
+        id: request.conversationId, title: 'Unopened workspace conversation', providerId: request.providerId,
+        model: request.model, systemPrompt: '', temperature: 0, maxTokens: 100, createdAt: 1, updatedAt: 2,
+        messages: [{ id: messageId, role: 'assistant', content: finalOutput, status: 'done', timestamp: 2 }],
+      })
+      const created = await repository.createScope({
+        scopeId: workspaceId, snapshot: createEmptyTavernSnapshot(100), updatedAt: 100,
+      }, options())
+      expect(created.ok).toBe(true)
+      // Leave the receipt committed and the AssistantRun still running at the cold-start boundary.
+      await fx.persistence.listRecoverable()
+      fx.native.exec(`CREATE TRIGGER fail_writeback_run_success BEFORE INSERT ON assistant_run_journal
+        WHEN NEW.type = 'run.succeeded' BEGIN SELECT RAISE(ABORT, 'Interrupted before terminal commit'); END;`)
+      const interrupted = await fx.runtime(gateway).executeActivity({
+        runId, kind: 'chat', conversationId: request.conversationId, responseMessageId: messageId,
+        providerId: request.providerId, model: request.model, request, context, workspaceWritebackHandoff: handoff,
+        executor: { async execute({ signal }) {
+          writebackCalls++
+          const result = await writeback.writeback({ assistantRunId: runId, conversationId: request.conversationId,
+            assistantMessageId: messageId, workspaceId, idempotencyKey: handoff.idempotencyKey,
+            expectedAuthorityRevision: handoff.repositoryAuthorityRevision, finalOutput }, { signal })
+          expect(result).toMatchObject({ status: 'applied', receipt: { authorityRevision: 2 } })
+          return { outcome: 'succeeded', outputText: finalOutput }
+        } },
+      })
+      expect(interrupted).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      expect(await fx.persistence.get(runId)).toMatchObject({ status: 'running', lifecycleCheckpoint: { phase: 'provider' } })
+      const committed = await repository.load(options())
+      expect(committed).toMatchObject({ ok: true, value: { revision: 2, scopes: [{
+        scopeId: workspaceId, snapshot: { narrativeSummaries: [{ id: messageId, summary: expect.stringContaining(finalOutput) }] },
+      }] } })
+      fx.native.exec('DROP TRIGGER fail_writeback_run_success')
+
+      const first = await startup()
+      expect(first.runs).toMatchObject([{ id: runId, status: 'paused' }])
+      expect(first.receipts).toMatchObject({ checkedRunCount: 1, failedReceiptCount: 1, projectedReceiptCount: 0 })
+      expect(projections).toEqual([])
+
+      const second = await startup()
+      expect(second.runs).toEqual([])
+      expect(second.receipts).toMatchObject({ checkedRunCount: 1, failedReceiptCount: 0, projectedReceiptCount: 1 })
+      expect(projections).toMatchObject([{ assistantRunId: runId, conversationId: request.conversationId,
+        assistantMessageId: messageId, workspaceId, idempotencyKey: handoff.idempotencyKey,
+        authorityRevision: 2, repositoryAuthorityRevision: 1, status: 'applied', origin: 'recovered' }])
+      const third = await startup()
+      expect(third.receipts).toMatchObject({ checkedRunCount: 0, projectedReceiptCount: 0 })
+      expect(receiptLookups).toBe(2)
+      expect(projections).toHaveLength(1)
+      const reopened = await createSqliteConversationRepository(fx.provider).loadRecord(request.conversationId)
+      expect(reopened?.messages[0].retrievalTrace).toMatchObject([{
+        id: `workspace-writeback:${runId}`, status: 'done', metadata: { origin: 'recovered', authorityRevision: 2 },
+      }])
+      expect(targetPlans).toHaveLength(3)
+      for (const plan of targetPlans) expect(plan).toContain('USING INDEX assistant_runs_pending_workspace_receipt_idx')
+      expect(await fx.persistence.get(runId)).toMatchObject({ status: 'paused' })
+      expect(await repository.load(options())).toEqual(committed)
+      expect(writebackCalls).toBe(1)
+      expect(gatewayCalls).toBe(0)
     } finally { fx.native.close() }
   })
 

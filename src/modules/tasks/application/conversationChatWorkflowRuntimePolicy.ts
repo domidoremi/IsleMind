@@ -141,8 +141,8 @@ export interface ConversationChatWorkflowRuntimeAssistantMessagePatch {
   reasoning?: ProcessTrace[]
   retrievalTrace?: ProcessTrace[]
   toolCalls?: ProcessTrace[]
-  usage: MessageUsage
-  tokenCount: number
+  usage?: MessageUsage
+  tokenCount?: number
   errorCode?: ChatErrorCode
   durationMs?: number
   completedAt: number

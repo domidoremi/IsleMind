@@ -5,7 +5,11 @@ import { executionResources } from './executionResources'
 
 jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: { settle: jest.fn(async () => undefined) } }))
 jest.mock('./usageStatisticsRuntime', () => ({ recordProviderUsageAttempt: jest.fn(async () => undefined) }))
-jest.mock('./providerRuntimeHealth', () => ({ recordProviderRuntimeSuccess: jest.fn(), recordProviderRuntimeFailure: jest.fn() }))
+jest.mock('./providerRuntimeHealth', () => ({
+  ...jest.requireActual('./providerRuntimeHealth'),
+  recordProviderRuntimeSuccess: jest.fn(),
+  recordProviderRuntimeFailure: jest.fn(),
+}))
 jest.mock('@/platform/native/runtimeLog', () => ({ appendRuntimeLog: jest.fn() }))
 jest.mock('@/services/runtimeEvents', () => ({ emitRuntimeEvent: jest.fn() }))
 jest.mock('./providerRetryRuntime', () => ({ ...jest.requireActual('./providerRetryRuntime'), delayProviderRetry: async () => undefined }))

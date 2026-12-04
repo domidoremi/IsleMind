@@ -1,6 +1,7 @@
 import type { Message } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import { clampTraceText, redactSensitiveText } from '@/core'
+import { readVisibleChatMessageText } from './chatInternalOutputGuard'
 
 const ANDROID_UNDO_OPERATIONS_PROMPT_LIMIT = 2400
 const ANDROID_UNDO_OPERATION_PROMPT_ITEM_LIMIT = 1200
@@ -35,7 +36,7 @@ export function buildAndroidUndoPromptContext(message: Message, emptyResponse: s
 }
 
 export function boundedAndroidUndoResult(message: Message): string {
-  return safeChatPromptText(message.responseText ?? message.content, ANDROID_UNDO_PROMPT_TEXT_LIMIT)
+  return safeChatPromptText(readVisibleChatMessageText(message), ANDROID_UNDO_PROMPT_TEXT_LIMIT)
 }
 
 export function safeChatPromptText(value: unknown, limit: number): string {

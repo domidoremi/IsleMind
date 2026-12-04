@@ -27,7 +27,7 @@ describe('explicit Chat model preference saves', () => {
     source = { id: 'c', title: 'History', providerId: null, model: null, systemPrompt: '', temperature: 0.2, maxTokens: 128, createdAt: 1, updatedAt: 1,
       messages: [{ id: 'a', role: 'assistant', content: 'Unknown historical identity', status: 'done', timestamp: 1 }] }
     saveRecord = jest.fn(async () => undefined)
-    persistence = { loadRecords: async () => [source], loadPage: async () => ({ conversations: [source], hasMore: false }), loadRecord: async () => source,
+    persistence = { loadHistoryPage: async () => ({ rows: [], hasMore: false }), loadRecord: async () => source,
       saveRecord, deleteRecord: jest.fn(async () => undefined), replaceRecords: jest.fn(), readActiveSelection: async () => null, writeActiveSelection: jest.fn(async () => undefined) }
     bindConversationStorePersistence(persistence)
     useChatStore.setState({ conversations: [source], currentId: 'c', draftConversationIds: new Set(), error: null })

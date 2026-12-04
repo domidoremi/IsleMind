@@ -7,6 +7,7 @@ export type ProviderCredentialStorageErrorCode =
   | 'delete_failed'
   | 'verification_failed'
   | 'rollback_failed'
+  | 'legacy_recovery_required'
 
 export type ProviderCredentialStorageScope = 'provider' | 'credential_group' | 'replacement'
 
@@ -15,7 +16,9 @@ export class ProviderCredentialStorageError extends Error {
   readonly scope: ProviderCredentialStorageScope
 
   constructor(code: ProviderCredentialStorageErrorCode, scope: ProviderCredentialStorageScope) {
-    super(`Provider credential storage ${scope} operation failed.`)
+    super(code === 'legacy_recovery_required'
+      ? 'Legacy provider credential migration requires credential re-entry or recovery.'
+      : `Provider credential storage ${scope} operation failed.`)
     this.name = 'ProviderCredentialStorageError'
     this.code = code
     this.scope = scope
@@ -60,12 +63,22 @@ export interface ProviderCredentialMutation {
   readonly credential: string | null
 }
 
+export type ProviderCredentialSlot = Pick<ProviderCredentialMutation, 'providerId' | 'groupId'>
+
 export interface ProviderCredentialMutationOptions {
   signal?: AbortSignal
   beforeMutation?: () => void
+  /** Commit related metadata while rollback and the mutation fence still apply. */
+  commitMetadata?: () => void | Promise<void>
 }
 
 export interface ProviderCredentialStorage {
+  /** One-time upgrade of the persisted pre-import inventory; reads never fall back to legacy keys. */
+  migrateLegacyCredentials(
+    inventory: readonly ProviderCredentialInventory[],
+    reservedLegacyKeys: readonly string[],
+    readLegacyRecoverySources?: () => Promise<readonly ProviderCredentialSlot[]>,
+  ): Promise<void>
   getProviderCredential(providerId: string): Promise<string | null>
   getProviderCredentials(providerId: string, credentialGroupIds: readonly string[], options?: ProviderCredentialReadOptions): Promise<ProviderCredentialSnapshot>
   setProviderCredential(providerId: string, credential: string): Promise<void>
@@ -75,20 +88,23 @@ export interface ProviderCredentialStorage {
   deleteCredentialGroupCredential(providerId: string, groupId: string): Promise<void>
   applyMutations(mutations: readonly ProviderCredentialMutation[], options?: ProviderCredentialMutationOptions): Promise<void>
   replaceCredentials(input: ProviderCredentialReplacementInput): Promise<void>
+  runIfCredentialCurrent(slot: ProviderCredentialSlot, expected: string, work: () => Promise<void>): Promise<void>
 }
 
 export interface ProviderCredentialMutationLifecycle {
   /** Secret-free fence around the existing verified/rollback-capable mutation. */
-  withMutation(providerIds: readonly string[], mutate: () => Promise<void>): Promise<void>
+  withMutation(providerIds: readonly string[], mutate: () => Promise<void>, changed: readonly ProviderCredentialSlot[]): Promise<void>
 }
 
 export function providerCredentialStorageKey(providerId: string): string {
-  return `islemind.key.${credentialIdentitySegment(providerId, 'provider')}`
+  return `islemind.credentials.v2.provider.${credentialIdentitySegment(providerId, 'provider')}`
 }
 
 export function providerCredentialGroupStorageKey(providerId: string, groupId: string): string {
-  return `${providerCredentialStorageKey(providerId)}.${credentialIdentitySegment(groupId, 'credential_group')}`
+  return `islemind.credentials.v2.group.${credentialIdentitySegment(providerId, 'provider')}.${credentialIdentitySegment(groupId, 'credential_group')}`
 }
+
+const LEGACY_MIGRATION_KEY = 'islemind.credentials.v2.migration'
 
 /**
  * Owns stable provider key identities, verified effects, and rollback of a
@@ -131,7 +147,7 @@ export function createProviderCredentialStorage(
     }
   }
 
-  async function applyTarget(target: ReadonlyMap<string, string | null>, providerIds: readonly string[], options: ProviderCredentialMutationOptions = {}): Promise<void> {
+  async function applyTarget(target: ReadonlyMap<string, ProviderCredentialMutation>, options: ProviderCredentialMutationOptions = {}): Promise<void> {
     const check = () => {
       if (options.signal?.aborted) {
         if (options.signal.reason !== undefined) throw options.signal.reason
@@ -145,45 +161,119 @@ export function createProviderCredentialStorage(
     for (const key of keys) before.set(key, await readKey(key, 'replacement'))
 
     const mutate = async () => {
-      // Once a secure write starts, finish the existing verified/rollback path.
       check()
+      let committing = false
       try {
-      for (const key of keys) {
-        const value = target.get(key) ?? null
-        if (value === null) await deleteKey(key, 'replacement')
-        else await setKey(key, value, 'replacement')
-      }
-    } catch (error) {
-      let rollbackFailed = false
-      for (const key of [...keys].reverse()) {
-        try {
-          const value = before.get(key) ?? null
+        for (const key of keys) {
+          const value = target.get(key)!.credential
           if (value === null) await deleteKey(key, 'replacement')
           else await setKey(key, value, 'replacement')
-        } catch {
-          rollbackFailed = true
         }
+        if (options.commitMetadata) {
+          committing = true
+          check()
+          const commit = options.commitMetadata()
+          if (commit) await commit
+        }
+      } catch (error) {
+        let rollbackFailed = false
+        for (const key of [...keys].reverse()) {
+          try {
+            const value = before.get(key) ?? null
+            if (value === null) await deleteKey(key, 'replacement')
+            else await setKey(key, value, 'replacement')
+          } catch {
+            rollbackFailed = true
+          }
+        }
+        if (rollbackFailed) throw new ProviderCredentialStorageError('rollback_failed', 'replacement')
+        if (committing || error instanceof ProviderCredentialStorageError) throw error
+        throw new ProviderCredentialStorageError('write_failed', 'replacement')
       }
-      if (rollbackFailed) {
-        throw new ProviderCredentialStorageError('rollback_failed', 'replacement')
-      }
-      if (error instanceof ProviderCredentialStorageError) throw error
-      throw new ProviderCredentialStorageError('write_failed', 'replacement')
-    } }
+    }
     // Comparing values here only detects a secure-storage mutation. It never
     // attributes an execution or discloses a credential/fingerprint to the fence.
-    if (lifecycle && keys.some((key) => before.get(key) !== target.get(key))) {
-      await lifecycle.withMutation([...new Set(providerIds)], mutate)
+    const changed = keys.flatMap(key => {
+      const { providerId, groupId, credential } = target.get(key)!
+      return before.get(key) !== credential ? [{ providerId, groupId }] : []
+    })
+    if (lifecycle && changed.length) {
+      await lifecycle.withMutation([...new Set(changed.map(slot => slot.providerId))], mutate, changed)
     } else await mutate()
   }
 
-  async function mutateOne(providerId: string, key: string, value: string | null, scope: ProviderCredentialStorageScope) {
+  async function mutateOne(slot: ProviderCredentialSlot, key: string, value: string | null, scope: ProviderCredentialStorageScope) {
     const mutate = () => value === null ? deleteKey(key, scope) : setKey(key, value, scope)
-    if (lifecycle && await readKey(key, scope) !== value) await lifecycle.withMutation([providerId], mutate)
+    if (lifecycle && await readKey(key, scope) !== value) await lifecycle.withMutation([slot.providerId], mutate, [slot])
     else await mutate()
   }
 
   return Object.freeze({
+    migrateLegacyCredentials(
+      inventory: readonly ProviderCredentialInventory[],
+      reservedLegacyKeys: readonly string[],
+      readLegacyRecoverySources?: () => Promise<readonly ProviderCredentialSlot[]>,
+    ) {
+      // Capture before queuing, as for regular credential mutations.
+      const slots = inventory.flatMap(({ providerId, credentialGroupIds = [] }) => [
+        { providerId }, ...credentialGroupIds.map(groupId => ({ providerId, groupId })),
+      ])
+      const reserved = new Set(reservedLegacyKeys)
+      const candidates = slots.map((slot: ProviderCredentialSlot) => ({
+        slot,
+        key: slot.groupId === undefined ? providerCredentialStorageKey(slot.providerId)
+          : providerCredentialGroupStorageKey(slot.providerId, slot.groupId),
+        legacyKey: legacyCredentialStorageKey(slot),
+      }))
+      const counts = new Map<string, number>()
+      for (const { legacyKey } of candidates) counts.set(legacyKey, (counts.get(legacyKey) ?? 0) + 1)
+      return enqueue(async () => {
+        if (await readKey(LEGACY_MIGRATION_KEY, 'replacement') === 'complete') return
+        const owned = new Set(candidates.map(candidate => candidate.key))
+        // Old recovery sidecars may already contain a value copied through a
+        // colliding legacy key. Validate every source before creating any v2 key.
+        for (const slot of await readLegacyRecoverySources?.() ?? []) {
+          const key = slot.groupId === undefined ? providerCredentialStorageKey(slot.providerId)
+            : providerCredentialGroupStorageKey(slot.providerId, slot.groupId)
+          const legacyKey = legacyCredentialStorageKey(slot)
+          if (!owned.has(key) || reserved.has(legacyKey) || counts.get(legacyKey) !== 1
+            || !isUnambiguousLegacyIdentity(slot)) {
+            throw new ProviderCredentialStorageError('legacy_recovery_required', 'replacement')
+          }
+        }
+        for (const { slot, key, legacyKey } of candidates) {
+          // Lossy IDs and shared/reserved keys have no provable owner. Preserve
+          // them for recovery; the connection needs an explicitly entered key.
+          if (reserved.has(legacyKey) || counts.get(legacyKey) !== 1
+            || !isUnambiguousLegacyIdentity(slot)) continue
+          const source = await readKey(legacyKey, 'replacement')
+          if (source === null) continue
+          let current = await readKey(key, 'replacement')
+          if (current === null) {
+            try {
+              await setKey(key, source, 'replacement')
+              current = await readKey(key, 'replacement')
+              if (current !== source) throw new ProviderCredentialStorageError('verification_failed', 'replacement')
+            } catch (error) {
+              // The old value remains authoritative until the copy is verified.
+              try { await deleteKey(key, 'replacement') }
+              catch { throw new ProviderCredentialStorageError('rollback_failed', 'replacement') }
+              throw error
+            }
+          }
+          // A later explicit v2 write wins; never replace it with an old value.
+          if (current !== source) continue
+          await deleteKey(legacyKey, 'replacement')
+          if (await readKey(legacyKey, 'replacement') !== null) {
+            throw new ProviderCredentialStorageError('verification_failed', 'replacement')
+          }
+        }
+        await setKey(LEGACY_MIGRATION_KEY, 'complete', 'replacement')
+        if (await readKey(LEGACY_MIGRATION_KEY, 'replacement') !== 'complete') {
+          throw new ProviderCredentialStorageError('verification_failed', 'replacement')
+        }
+      })
+    },
     getProviderCredential(providerId: string) {
       const key = providerCredentialStorageKey(providerId)
       return enqueue(() => readKey(key, 'provider'))
@@ -220,11 +310,11 @@ export function createProviderCredentialStorage(
     },
     setProviderCredential(providerId: string, credential: string) {
       const key = providerCredentialStorageKey(providerId)
-      return enqueue(() => mutateOne(providerId, key, credential, 'provider'))
+      return enqueue(() => mutateOne({ providerId }, key, credential, 'provider'))
     },
     deleteProviderCredential(providerId: string) {
       const key = providerCredentialStorageKey(providerId)
-      return enqueue(() => mutateOne(providerId, key, null, 'provider'))
+      return enqueue(() => mutateOne({ providerId }, key, null, 'provider'))
     },
     getCredentialGroupCredential(providerId: string, groupId: string) {
       const key = providerCredentialGroupStorageKey(providerId, groupId)
@@ -232,32 +322,35 @@ export function createProviderCredentialStorage(
     },
     setCredentialGroupCredential(providerId: string, groupId: string, credential: string) {
       const key = providerCredentialGroupStorageKey(providerId, groupId)
-      return enqueue(() => mutateOne(providerId, key, credential, 'credential_group'))
+      return enqueue(() => mutateOne({ providerId, groupId }, key, credential, 'credential_group'))
     },
     deleteCredentialGroupCredential(providerId: string, groupId: string) {
       const key = providerCredentialGroupStorageKey(providerId, groupId)
-      return enqueue(() => mutateOne(providerId, key, null, 'credential_group'))
+      return enqueue(() => mutateOne({ providerId, groupId }, key, null, 'credential_group'))
     },
     async applyMutations(mutations: readonly ProviderCredentialMutation[], options?: ProviderCredentialMutationOptions) {
       const target = buildMutationTarget(mutations)
-      const providerIds = mutations.map((item) => item.providerId)
-      const captured = { signal: options?.signal, beforeMutation: options?.beforeMutation }
-      return enqueue(() => applyTarget(target, providerIds, captured))
+      const captured = { signal: options?.signal, beforeMutation: options?.beforeMutation, commitMetadata: options?.commitMetadata }
+      return enqueue(() => applyTarget(target, captured))
     },
     async replaceCredentials(input: ProviderCredentialReplacementInput) {
       const target = buildReplacementTarget(input)
-      const providerIds = [...input.current, ...input.replacement].map((item) => item.providerId)
-      return enqueue(() => applyTarget(target, providerIds))
+      return enqueue(() => applyTarget(target))
+    },
+    runIfCredentialCurrent({ providerId, groupId }: ProviderCredentialSlot, expected: string, work: () => Promise<void>) {
+      const key = groupId === undefined ? providerCredentialStorageKey(providerId) : providerCredentialGroupStorageKey(providerId, groupId)
+      return enqueue(async () => {
+        if ((await readKey(key, groupId === undefined ? 'provider' : 'credential_group'))?.trim() === expected.trim()) await work()
+      })
     },
   })
 }
 
-function buildMutationTarget(mutations: readonly ProviderCredentialMutation[]): Map<string, string | null> {
+function buildMutationTarget(mutations: readonly ProviderCredentialMutation[]): Map<string, ProviderCredentialMutation> {
   if (!Array.isArray(mutations)) {
     throw new ProviderCredentialStorageError('invalid_identity', 'replacement')
   }
-  const target = new Map<string, string | null>()
-  const identities = new Map<string, string>()
+  const target = new Map<string, ProviderCredentialMutation>()
   for (const mutation of mutations) {
     if (
       !isPlainRecord(mutation) ||
@@ -270,73 +363,44 @@ function buildMutationTarget(mutations: readonly ProviderCredentialMutation[]): 
     const providerId = mutation.providerId as string
     const groupId = mutation.groupId as string | undefined
     const credential = mutation.credential as string | null
-    const hasGroup = groupId !== undefined
-    const key = hasGroup
-      ? providerCredentialGroupStorageKey(providerId, groupId)
-      : providerCredentialStorageKey(providerId)
-    const identity = hasGroup
-      ? `group:${providerId}:${groupId}`
-      : `provider:${providerId}`
-    registerTarget(target, identities, key, identity, normalizeReplacementCredential(credential))
+    registerTarget(target, providerId, groupId, normalizeReplacementCredential(credential))
   }
   return target
 }
 
-function buildReplacementTarget(input: ProviderCredentialReplacementInput): Map<string, string | null> {
+function buildReplacementTarget(input: ProviderCredentialReplacementInput): Map<string, ProviderCredentialMutation> {
   if (!isPlainRecord(input) || !Array.isArray(input.current) || !Array.isArray(input.replacement)) {
     throw new ProviderCredentialStorageError('invalid_identity', 'replacement')
   }
-  const target = new Map<string, string | null>()
-  const identities = new Map<string, string>()
+  const target = new Map<string, ProviderCredentialMutation>()
   for (const provider of input.current) {
-    const providerKey = providerCredentialStorageKey(provider.providerId)
-    registerTarget(target, identities, providerKey, `provider:${provider.providerId}`, null)
+    registerTarget(target, provider.providerId, undefined, null)
     for (const groupId of provider.credentialGroupIds ?? []) {
-      registerTarget(
-        target,
-        identities,
-        providerCredentialGroupStorageKey(provider.providerId, groupId),
-        `group:${provider.providerId}:${groupId}`,
-        null,
-      )
+      registerTarget(target, provider.providerId, groupId, null)
     }
   }
 
   for (const provider of input.replacement) {
-    const providerKey = providerCredentialStorageKey(provider.providerId)
-    registerTarget(
-      target,
-      identities,
-      providerKey,
-      `provider:${provider.providerId}`,
-      normalizeReplacementCredential(provider.credential),
-    )
+    registerTarget(target, provider.providerId, undefined, normalizeReplacementCredential(provider.credential))
     for (const group of provider.credentialGroups ?? []) {
-      registerTarget(
-        target,
-        identities,
-        providerCredentialGroupStorageKey(provider.providerId, group.groupId),
-        `group:${provider.providerId}:${group.groupId}`,
-        normalizeReplacementCredential(group.credential),
-      )
+      registerTarget(target, provider.providerId, group.groupId, normalizeReplacementCredential(group.credential))
     }
   }
   return target
 }
 
 function registerTarget(
-  target: Map<string, string | null>,
-  identities: Map<string, string>,
-  key: string,
-  identity: string,
-  value: string | null,
+  target: Map<string, ProviderCredentialMutation>,
+  providerId: string,
+  groupId: string | undefined,
+  credential: string | null,
 ): void {
-  const previous = identities.get(key)
-  if (previous && previous !== identity) {
+  const key = groupId === undefined ? providerCredentialStorageKey(providerId) : providerCredentialGroupStorageKey(providerId, groupId)
+  const previous = target.get(key)
+  if (previous && (previous.providerId !== providerId || previous.groupId !== groupId)) {
     throw new ProviderCredentialStorageError('invalid_identity', 'replacement')
   }
-  identities.set(key, identity)
-  target.set(key, value)
+  target.set(key, { providerId, groupId, credential })
 }
 
 function normalizeReplacementCredential(value: string | null | undefined): string | null {
@@ -351,7 +415,22 @@ function credentialIdentitySegment(value: string, scope: ProviderCredentialStora
   if (typeof value !== 'string' || !value || value.length > 256) {
     throw new ProviderCredentialStorageError('invalid_identity', scope)
   }
-  return value.replace(/[^a-zA-Z0-9._-]/g, '_')
+  // Fixed-width UTF-16 encoding preserves every accepted JS string, including
+  // Unicode and lone surrogates, using only Expo SecureStore's allowed alphabet.
+  let encoded = ''
+  for (let index = 0; index < value.length; index++) encoded += value.charCodeAt(index).toString(16).padStart(4, '0')
+  return encoded
+}
+
+function legacyCredentialStorageKey({ providerId, groupId }: ProviderCredentialSlot): string {
+  const segment = (value: string) => value.replace(/[^a-zA-Z0-9._-]/g, '_')
+  return `islemind.key.${segment(providerId)}${groupId === undefined ? '' : `.${segment(groupId)}`}`
+}
+
+function isUnambiguousLegacyIdentity({ providerId, groupId }: ProviderCredentialSlot): boolean {
+  // An underscore could be any previously sanitized character; a dot could
+  // belong to a provider or the separator before a group. Neither is claimed.
+  return /^[a-zA-Z0-9-]+$/.test(providerId) && (groupId === undefined || /^[a-zA-Z0-9-]+$/.test(groupId))
 }
 
 function projectStorageError(

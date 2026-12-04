@@ -1,18 +1,20 @@
 import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useSettingsStore } from '@/store/settingsStore'
-import { useRef } from 'react'
-import { SettingsSection, SettingsSectionContext, useSettingsTarget } from './SettingsSection'
+import { useId, useRef } from 'react'
+import { SettingsSection, SettingsSectionContext } from './SettingsSection'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { SettingsHelpButton } from './SettingsHelp'
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { StyleSheet, View, useWindowDimensions } from 'react-native'
+import { StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { userFacingErrorDetail } from '@/core'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IsleField, IsleListItem, IslePressable, IsleToggle, useIsleDialog } from '@/components/ui/isle'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import { SettingsCapabilityCard } from './SettingsCapabilityCard'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { listMcpServers, refreshMcpManifest, removeMcpServer, upsertMcpServer } from '@/bootstrap/mcpCatalog'
@@ -46,9 +48,10 @@ export function McpSettingsContent() {
   const motion = useMotionPreference(true)
   const { t } = useTranslation()
   const dialog = useIsleDialog()
-  const { width, fontScale } = useWindowDimensions()
+  const configurationFeedbackKey = useId()
+  const { width, fontScale } = useWorkspaceViewport()
   const compact = width / fontScale < 430
-  const actionCompact = width < 360
+  const actionCompact = width / fontScale < 360
   const enabled = useSettingsStore(state => state.settings.mcpEnabled ?? true)
   const updateSettings = useSettingsStore(state => state.updateSettings)
   const [servers, setServers] = useState<McpServerConfig[]>([])
@@ -63,21 +66,16 @@ export function McpSettingsContent() {
   const lifetime = useSettingsLifetime()
   const readGeneration = useRef(0)
   const draftServerId = useRef<string | null>(null)
-  const target = useSettingsTarget()
   const { resetScroll } = useContext(SettingsSectionContext)
   const [url, setUrl] = useState('')
-  const [managementOpen, setManagementOpen] = useState(false)
+  const [query, setQuery] = useState('')
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null)
   const [pendingServerId, setPendingServerId] = useState<string | null>(null)
-  const [presetsOpen, setPresetsOpen] = useState(false)
-  const [addOpen, setAddOpen] = useState(false)
   const [activeTask, setActiveTask] = useState<string | null>(null)
-  const [builtInOpen, setBuiltInOpen] = useState(false)
   const [installingPresetId, setInstallingPresetId] = useState<string | null>(null)
-  const discardDraft = () => { draftServerId.current = null; setEditingServer(null); setName(''); setUrl(''); setAddOpen(false); setActiveTask(null) }
+  const discardDraft = () => { draftServerId.current = null; setSelectedServerId(editingServer?.id ?? null); setEditingServer(null); setName(''); setUrl(''); setActiveTask(null) }
   useSettingsDraft(false, installingPresetId !== null || pendingServerId !== null, () => undefined)
-  const requestCloseDraft = useSettingsDraft(editingServer ? name !== editingServer.name || url !== editingServer.url : Boolean(name || url), saving, discardDraft, JSON.stringify([editingServer?.id, addOpen, name, url]))
-  useEffect(() => { if (target === 'mcp-add') { setManagementOpen(true); setAddOpen(true); setActiveTask('mcp-add') } }, [target])
+  const requestCloseDraft = useSettingsDraft(editingServer ? name !== editingServer.name || url !== editingServer.url : Boolean(name || url), saving, discardDraft, JSON.stringify([editingServer?.id, activeTask, name, url]))
   const remotePresets = useMemo(() => listMcpRemotePresets(), [])
   const userServers = useMemo(() => servers.filter((server) => server.id !== 'islemind-builtins'), [servers])
   const installedPresetIds = useMemo(() => new Set(remotePresets.flatMap((preset) => (
@@ -85,6 +83,8 @@ export function McpSettingsContent() {
   ))), [remotePresets, userServers])
   const builtInServer = servers.find((server) => server.id === 'islemind-builtins')
   const selectedServer = servers.find((server) => server.id === selectedServerId)
+  const search = query.trim().toLocaleLowerCase()
+  const visibleServers = userServers.filter(server => [server.name, endpointOrigin(server.url)].some(value => value.toLocaleLowerCase().includes(search)))
   const subtleBorderWidth = colors.ui.monet ? 1 : StyleSheet.hairlineWidth
   const foldoutPanelStyle = {
     borderRadius: Math.min(colors.ui.radius.card, 8),
@@ -134,6 +134,7 @@ export function McpSettingsContent() {
           setOperationError(undefined)
           const saved = current.find(item => item.id === editingId)
           if (saved) {
+            setSelectedServerId(null)
             setEditingServer(saved)
             draftServerId.current = saved.id
             setName(saved.name)
@@ -149,15 +150,15 @@ export function McpSettingsContent() {
   async function addServer() {
     const signal = lifetime.current?.signal
     if (signal?.aborted || saveLock.current || operationLock.current) return
+    setOperationError(undefined)
     const endpoint = normalizeMcpServerUrl({ id: '', url })
     if (!endpoint) {
-      dialog.toast({ title: t('mcp.urlRequired'), tone: 'amber' })
+      dialog.toast({ title: t('mcp.urlRequired'), tone: 'amber', replaceKey: configurationFeedbackKey })
       return
     }
     saveLock.current = true
     readGeneration.current += 1
     setSaving(true)
-    setOperationError(undefined)
     try {
     const now = Date.now()
     draftServerId.current ??= `mcp-${now}-${Math.random().toString(36).slice(2, 8)}`
@@ -185,12 +186,12 @@ export function McpSettingsContent() {
     setServers(current => [...current.filter(item => item.id !== server.id), server])
     await refresh()
     if (signal?.aborted) return
-    dialog.toast({ title: t(editingServer ? 'settingsWorkspace.saved' : 'mcp.added'), message: endpointChanged ? t('settingsSubsystem.configurationChanged') : server.name, tone: 'mint' })
+    dialog.toast({ title: t(editingServer ? 'settingsWorkspace.saved' : 'mcp.added'), message: endpointChanged ? t('settingsSubsystem.configurationChanged') : server.name, tone: 'mint', replaceKey: configurationFeedbackKey })
     } catch (error) {
       if (signal?.aborted) return
       const key = error instanceof McpCatalogConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'
       setOperationError(key)
-      dialog.toast({ title: t(key), tone: 'danger' })
+      dialog.toast({ title: t(key), tone: 'danger', replaceKey: configurationFeedbackKey })
     } finally { saveLock.current = false; if (!signal?.aborted) setSaving(false) }
   }
 
@@ -357,16 +358,20 @@ export function McpSettingsContent() {
     {!activeTask && !selectedServer ? <IsleToggle title={t('settings.mcp')} active={enabled} onPress={() => updateSettings({ mcpEnabled: !enabled })} /> : null}
     {!activeTask && !selectedServer ? <>
       {!loadFailed ? <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{!loaded ? t('common.loading') : t('settingsSubsystem.remoteSummary', { enabled: userServers.filter(server => server.enabled).length, disabled: userServers.filter(server => !server.enabled).length })}</Text> : null}
+      <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.connectionScope')}</Text>
+      <IsleField label={t('capabilityExperience.searchServers')} inputProps={{ testID: 'mcp-search', value: query, onChangeText: setQuery, autoCorrect: false }} />
       <View style={{ marginTop: 20, gap: 8 }}>
       <Text accessibilityRole="header" style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '700' }}>{t('settingsUx.configuredTools')}</Text>
-      {userServers.map(server => <IslePressable key={server.id} accessibilityRole="button" accessibilityLabel={server.name} onPress={() => { resetScroll?.(false); setSelectedServerId(server.id) }}
+      {visibleServers.map(server => <IslePressable key={server.id} testID={`mcp-connection-${server.id}`} accessibilityRole="button" accessibilityLabel={server.name} onPress={() => { resetScroll?.(false); setSelectedServerId(server.id) }}
         style={{ minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 0.5, borderBottomColor: colors.ui.section.divider }}>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}><Text style={{ color: colors.text, fontSize: 16 }}>{server.name}</Text>
+          <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13 }}>{endpointOrigin(server.url)}</Text>
           <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{t(server.enabled ? 'settings.enabled' : 'settings.disabled')} · {t('settingsSubsystem.lastConnection', { status: t(`mcp.status.${server.status}`) })}</Text>
           <Text style={{ color: colors.textSecondary, fontSize: 13 }}>{t('settingsSubsystem.approvedTools', { count: server.tools.filter(tool => tool.enabled && server.approvedToolNames.includes(tool.name)).length, total: server.tools.length })}</Text></View>
         <AppIcon name="back-next" color={colors.textSecondary} size={18} />
       </IslePressable>)}
       {loaded && !userServers.length ? <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{t('settingsUx.noRemoteTools')}</Text> : null}
+      {loaded && userServers.length > 0 && !visibleServers.length ? <Text style={{ color: colors.textSecondary }}>{t('capabilityExperience.noResults')}</Text> : null}
     </View>
     </> : null}
     {selectedServer ? <SettingsTaskWorkspace value={selectedServer.id} onTaskChange={id => setSelectedServerId(id ?? null)} tasks={[{
@@ -375,26 +380,28 @@ export function McpSettingsContent() {
         <McpServerDetails key={selectedServer.id} busy={pendingServerId !== null} server={selectedServer} onRefresh={refreshServer} onToggleServer={toggleServer} onToggleTool={toggleTool} onDelete={deleteServer} />
       </>,
     }]} /> : <SettingsTaskWorkspace value={activeTask} onTaskChange={id => { if (id !== 'mcp-add' && editingServer) discardDraft(); setActiveTask(id ?? null) }} tasks={[
-      { id: 'mcp-add', title: t(editingServer ? 'settingsSubsystem.configuration' : 'mcp.addServer'), description: t('settingsUx.mcpAddHint'), icon: 'add', content: <SettingsSection id="mcp-add"><View style={{ gap: 10 }}>
+      { id: 'mcp-add', title: t(editingServer ? 'settingsSubsystem.configuration' : 'mcp.addServer'), description: t('settingsUx.mcpAddHint'), icon: 'add', content: <SettingsSection id="mcp-add"><WorkspaceSurface role="reading" style={{ gap: 16 }}>
+          <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.connectionHint')}</Text>
           <View style={{ gap: 10 }}>
             <IsleField label={t('mcp.name')} inputProps={{ editable: !saving, value: name, onChangeText: setName, placeholder: 'Local tools' }} />
             <IsleField label={t('mcp.url')} inputProps={{ editable: !saving, value: url, onChangeText: setUrl, placeholder: 'https://example.com/mcp', keyboardType: 'url', autoCapitalize: 'none', autoCorrect: false }} />
+            {editingServer && normalizeMcpServerUrl(editingServer) !== normalizeMcpServerUrl({ id: '', url }) ? <Text accessibilityLiveRegion="polite" style={{ color: colors.ui.tone.warning.foreground }}>{t('capabilityExperience.endpointChanged')}</Text> : null}
             <IsleButton label={t(saving ? 'settingsWorkspace.saving' : 'settingsWorkspace.save')} disabled={saving || pendingServerId !== null || installingPresetId !== null} icon={foreground => <AppIcon name="add" color={foreground} size={16} />} tone="primary" onPress={() => void addServer()} style={actionCompact ? { alignSelf: 'stretch' } : { alignSelf: 'flex-start', minWidth: 0 }} />
             <IsleButton label={t('settingsWorkspace.cancel')} disabled={saving} onPress={() => void requestCloseDraft(() => undefined)} />
           </View>
-        </View></SettingsSection> },
+        </WorkspaceSurface></SettingsSection> },
       { id: 'mcp-presets', title: t('mcp.presetsTitle'), description: t('mcp.presetsSubtitle'), icon: 'mcp-network', content: <MotiView from={motion === 'full' ? { opacity: 0, translateY: -6 } : undefined} animate={{ opacity: 1, translateY: 0 }} transition={{ type: 'timing', duration: motion === 'full' ? 144 : 0 }} style={foldoutPanelStyle}>
                   <View style={{ gap: 8 }}>
                     {remotePresets.map((preset) => {
                       const installed = installedPresetIds.has(preset.id)
                       const installing = installingPresetId === preset.id
                       return (
-                        <IsleListItem
+                        <SettingsCapabilityCard
                           key={preset.id}
                           title={preset.name}
                           description={[t(`mcp.presets.${preset.id}.useCase`), t(`mcp.presetSource.${preset.source}`), t(`mcp.presetAuthentication.${preset.authentication}`)].join(' · ')}
-                          leading={<IsleChip active={installed}>{t(installed ? 'mcp.presetInstalledState' : 'mcp.presetAvailable')}</IsleChip>}
-                          trailing={
+                          metadata={<IsleChip active={installed}>{t(installed ? 'mcp.presetInstalledState' : 'mcp.presetAvailable')}</IsleChip>}
+                          children={
                             <IsleButton
                               label={t(installed ? 'mcp.presetInstalledState' : installing ? 'mcp.presetInstalling' : 'mcp.installPreset')}
                               compact
@@ -470,10 +477,11 @@ function McpServerDetails({
   const motion = useMotionPreference(true)
   const { colors } = useAppTheme()
   const { t } = useTranslation()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const compact = width / fontScale < 430
-  const actionCompact = width < 360
-  const [toolsOpen, setToolsOpen] = useState(false)
+  const actionCompact = width / fontScale < 360
+  const [toolsOpen, setToolsOpen] = useState(true)
+  const [informationOpen, setInformationOpen] = useState(false)
   const [resourcesOpen, setResourcesOpen] = useState(false)
   const [promptsOpen, setPromptsOpen] = useState(false)
   const mutedSurface = colors.ui.liquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted
@@ -503,25 +511,19 @@ function McpServerDetails({
     <View style={{ flexDirection: actionCompact ? 'column' : 'row', flexWrap: actionCompact ? 'nowrap' : 'wrap', gap: 8, justifyContent: 'flex-end', alignItems: actionCompact ? 'stretch' : 'center' }}>
       {!readonly ? <IsleButton label={t(server.enabled ? 'mcp.disableServer' : 'mcp.enableServer')} disabled={busy} compact tone={server.enabled ? 'mint' : 'soft'} onPress={() => void onToggleServer(server)} style={actionButtonStyle} /> : null}
       <IsleButton label={t(busy ? 'mcp.refreshing' : 'settingsSubsystem.refreshManifest')} disabled={busy || !server.enabled} compact icon={foreground => <AppIcon name="refresh" color={foreground} size={14} />} onPress={() => void onRefresh(server)} style={actionButtonStyle} />
-      {!readonly ? <IsleButton label={t('common.delete')} disabled={busy} compact tone="danger" icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => void onDelete(server)} style={actionButtonStyle} /> : null}
     </View>
   )
   return (
     <WorkspaceSurface role="reading" testID={`mcp-server-detail-${server.id}`} style={{ padding: 12, gap: 12 }}>
-      <IsleListItem
-        title={server.name}
-        description={[server.url, t('mcp.refreshSummary', { tools: server.tools.length, resources: server.resources.length, prompts: server.prompts.length })].join('\n')}
-        leading={<IsleChip active={server.enabled}>{t(server.enabled ? 'settings.enabled' : 'settings.disabled')}</IsleChip>}
-      />
+      <View style={{ gap: 10 }}>
+        <IsleChip active={server.enabled} style={{ alignSelf: 'flex-start' }}>{t(server.enabled ? 'settings.enabled' : 'settings.disabled')}</IsleChip>
+        {!readonly ? <Text selectable style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{endpointOrigin(server.url)}</Text> : null}
+        <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t(readonly ? 'capabilityExperience.builtinScope' : 'capabilityExperience.approvedOnly')}</Text>
+      </View>
       <Text style={{ color: colors.textSecondary }}>{t('settingsSubsystem.lastConnection', { status: t(`mcp.status.${server.status}`) })}</Text>
       {server.status === 'error' ? <Text accessibilityRole="alert" selectable style={{ color: colors.ui.tone.danger.foreground }}>{t('mcp.refreshFailed')}{userFacingErrorDetail(server.lastError)}</Text> : null}
       {actions}
-      <Text style={{ color: colors.textSecondary }}>{t('settingsSubsystem.approvedTools', { count: server.tools.filter(tool => tool.enabled && server.approvedToolNames.includes(tool.name)).length, total: server.tools.length })}</Text>
       <View style={{ gap: 8 }}>
-          <View style={{ borderRadius: Math.min(colors.ui.radius.controlMiddle, 8), padding: 8, gap: 4, backgroundColor: mutedSurface, borderWidth: StyleSheet.hairlineWidth, borderColor: pluginValidation.ok ? colors.ui.section.divider : colors.ui.tone.warning.border }}>
-            <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, fontWeight: '700', includeFontPadding: false }}>{t('mcp.pluginManifest')}</Text>
-            <Text style={{ color: pluginValidation.ok ? colors.textTertiary : colors.ui.tone.warning.foreground, fontSize: 14, lineHeight: 20, fontWeight: '800', includeFontPadding: false }}>{pluginPreview}</Text>
-          </View>
           <McpDisclosureRow
             title={t('mcp.toolsTitle', { count: server.tools.length })}
             detail={t('mcp.toolsCollapsedDetail', { approved: server.tools.filter((tool) => tool.enabled && server.approvedToolNames.includes(tool.name)).length, total: server.tools.length })}
@@ -535,13 +537,14 @@ function McpServerDetails({
                 <IsleToggle
                   key={tool.name}
                   title={tool.name}
-                  description={tool.description ?? t('mcp.noDescription')}
+                  description={[t(`capabilityExperience.toolScope.${['read-only', 'read-write', 'destructive'].includes(tool.permission) ? tool.permission : 'unknown'}`), tool.description ?? t('mcp.noDescription')].join(' · ')}
                   active={tool.enabled && server.approvedToolNames.includes(tool.name)}
-                  icon={<AppIcon name="shield" color={colors.text} size={18} />}
+                  disabled={readonly || busy}
+                  icon={foreground => <AppIcon name="shield" color={foreground} size={18} />}
                   onPress={() => readonly || busy ? undefined : void onToggleTool(server, tool)}
                 />
               ))}
-              {!server.tools.length ? <McpEmptyRow icon={<AppIcon name="shield" color={colors.textTertiary} size={15} />} label={t('mcp.noTools')} /> : null}
+              {!server.tools.length ? <McpEmptyRow icon={<AppIcon name="shield" color={colors.textTertiary} size={15} />} label={t(server.status === 'disconnected' ? 'capabilityExperience.noToolsYet' : 'mcp.noTools')} /> : null}
             </MotiView>
           ) : null}
           <McpDisclosureRow
@@ -585,8 +588,24 @@ function McpServerDetails({
             </MotiView>
           ) : null}
       </View>
+      <McpDisclosureRow title={t('capabilityExperience.connectionDetails')} detail={t('capabilityExperience.moreInformation')}
+        icon={<AppIcon name="info" color={colors.textSecondary} size={16} />} open={informationOpen} onPress={() => setInformationOpen(value => !value)} />
+      {informationOpen ? <View testID="mcp-connection-information" style={{ gap: 12 }}>
+        <Text selectable style={{ color: colors.textSecondary }}>{server.url}</Text>
+        <Text style={{ color: colors.textSecondary }}>{server.transport}</Text>
+        <View style={{ padding: 12, gap: 6, backgroundColor: mutedSurface }}>
+          <Text style={{ color: colors.textSecondary }}>{t('mcp.pluginManifest')}</Text>
+          <Text style={{ color: pluginValidation.ok ? colors.textSecondary : colors.ui.tone.warning.foreground }}>{pluginPreview}</Text>
+        </View>
+      </View> : null}
+      {!pluginValidation.ok && !informationOpen ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{pluginPreview}</Text> : null}
+      {!readonly ? <IsleButton label={t('common.delete')} disabled={busy} compact tone="danger" icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => void onDelete(server)} style={{ alignSelf: 'flex-start' }} /> : null}
     </WorkspaceSurface>
   )
+}
+
+function endpointOrigin(value: string): string {
+  try { const origin = new URL(value).origin; return origin === 'null' ? '' : origin } catch { return '' }
 }
 
 function McpDisclosureRow({ title, detail, icon, open, onPress }: { title: string; detail: string; icon: ReactNode; open: boolean; onPress: () => void }) {

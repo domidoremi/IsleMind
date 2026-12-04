@@ -10,6 +10,7 @@ import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/c
 import { buildWorkflowSkillSavePreview } from '@/bootstrap/workflowSkills'
 import type { WorkflowSkillSavePreview } from '@/modules/tasks'
 import { boundedAndroidUndoResult, safeChatPromptText } from '@/services/chatAndroidUndoPrompt'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Message } from '@/types/chatContracts'
 import { summarizeWorkArtifact, validateWorkArtifactQuality } from '@/utils/workArtifact'
 
@@ -23,24 +24,29 @@ export function safeWorkflowStarterPrompt(value: unknown): string {
   return safeChatPromptText(value, 1400)
 }
 
-export function readCompletedWorkArtifactTraceFollowUpPrompt(message: Message): string {
-  const continuationAction = getWorkflowContinuationActionFromMessage(message)
-  if (continuationAction?.reason !== 'work-artifact-follow-up') return ''
-  return safeWorkflowStarterPrompt(continuationAction.suggestedUserPrompt)
-}
-
-export function readValidatedWorkArtifactBodyFollowUpPrompt(message: Message): string {
-  const workArtifact = summarizeWorkArtifact(message.responseText ?? message.content)
+function readValidatedWorkArtifactBodyFollowUpPrompt(message: Message, t: TFunction): string {
+  const workArtifact = summarizeWorkArtifact(readVisibleChatMessageText(message, t))
   const audit = validateWorkArtifactQuality(workArtifact)
   if (!audit.ok) return ''
   return safeWorkflowStarterPrompt(workArtifact.followUpPrompt)
+}
+
+export function buildWorkArtifactContinuationPrompt(
+  message: Message,
+  t: TFunction,
+  reason = getWorkflowContinuationActionFromMessage(message)?.reason,
+): string {
+  return readValidatedWorkArtifactBodyFollowUpPrompt(message, t) ||
+    (reason === 'work-artifact-follow-up' ? t('messageBubble.continueWorkArtifactPrompt') : '')
 }
 
 export function buildWorkflowContinuationPrompt(message: Message, t: TFunction): string {
   const pendingAction = getWorkflowPendingActionFromMessage(message)
   const continuationAction = getWorkflowContinuationActionFromMessage(message)
   return safeWorkflowStarterPrompt(pendingAction?.suggestedUserPrompt) ||
-    safeWorkflowStarterPrompt(continuationAction?.suggestedUserPrompt) ||
+    (continuationAction?.reason === 'work-artifact-follow-up'
+      ? buildWorkArtifactContinuationPrompt(message, t, continuationAction.reason)
+      : safeWorkflowStarterPrompt(continuationAction?.suggestedUserPrompt)) ||
     safeWorkflowStarterPrompt(t('messageBubble.continueAgentWorkflowPrompt', {
       result: boundedWorkflowResult(message) || t('messageBubble.emptyResponse'),
     }))

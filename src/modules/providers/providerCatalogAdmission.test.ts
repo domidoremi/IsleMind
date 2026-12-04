@@ -156,3 +156,17 @@ it('allows direct explicit model attempts before discovery without treating empt
   expect(chooseCredentialForModel(p, 'explicit-model').credentialGroupId).toBe('unknown')
   expect(chooseCredentialForModel(provider(), 'explicit-model').source.kind).toBe('none')
 })
+
+it('allows deliberate manual and alias configuration of a model from an invalidated key catalog', () => {
+  const p = provider({ models: ['stale'], modelCatalogKnown: false, credentialGroups: [key('replaced', [], {
+    lastModelSyncStatus: undefined, invalidatedCatalogModels: ['stale'],
+  })] })
+  expect(chooseCredentialForModel(p, 'stale').source.kind).toBe('none')
+  expect(candidates(p)).toEqual([])
+  const manual = { ...p, manualModels: ['stale'] }
+  const alias = { ...p, modelAliases: [{ alias: 'friendly', model: 'stale' }], enabledModels: ['friendly'] }
+  expect(chooseCredentialForModel(manual, 'stale').credentialGroupId).toBe('replaced')
+  expect(chooseCredentialForModel(alias, 'friendly').credentialGroupId).toBe('replaced')
+  expect(candidates(manual).some(candidate => candidate.model === 'stale')).toBe(true)
+  expect(candidates(alias).some(candidate => candidate.model === 'friendly')).toBe(true)
+})

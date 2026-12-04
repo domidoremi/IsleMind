@@ -6,7 +6,7 @@ import type {
   SaveWorkflowSkillSuggestionInput,
   SaveWorkflowSkillSuggestionResult,
 } from '@/modules/tasks'
-import type { Conversation } from '@/types/chatContracts'
+import type { Attachment, Conversation } from '@/types/chatContracts'
 
 import type { ConversationMessageInput } from './conversationMessageController'
 
@@ -27,7 +27,7 @@ export type ConversationMessageRuntimeDispatch = (
   input: ConversationMessageInput,
 ) => Promise<void>
 
-export type ConversationReplyRuntimeStart = (conversationId: string) => Promise<void>
+export type ConversationReplyRuntimeStart = (conversationId: string, answerVersionOf?: string) => Promise<void>
 
 export interface ConversationConfirmedWorkflowReplyStartOptions {
   explicitToolRequest: ConversationToolRequest
@@ -42,6 +42,7 @@ export type ConversationConfirmedWorkflowReplyRuntimeStart = (
 ) => Promise<void>
 
 export interface ConversationMessageRuntime {
+  captureAttachments?: (attachments: readonly Attachment[], options?: { signal?: AbortSignal }) => Promise<Attachment[]>
   dispatchAfterUserProjection: ConversationMessageRuntimeDispatch
   startAfterHistoryProjection: ConversationReplyRuntimeStart
   startConfirmedWorkflowReply: ConversationConfirmedWorkflowReplyRuntimeStart
@@ -83,6 +84,7 @@ export function bindConversationMessageRuntime(
 ): void {
   if (!runtime) {
     runtime = {
+      captureAttachments: nextRuntime.captureAttachments,
       dispatchAfterUserProjection: nextRuntime.dispatchAfterUserProjection,
       startAfterHistoryProjection: nextRuntime.startAfterHistoryProjection,
       startConfirmedWorkflowReply: nextRuntime.startConfirmedWorkflowReply,
@@ -146,6 +148,16 @@ export async function dispatchConversationMessageRuntime(
   await dispatch(input)
 }
 
+export async function captureConversationMessageAttachments(
+  attachments: readonly Attachment[], options?: { signal?: AbortSignal },
+): Promise<Attachment[]> {
+  if (runtime?.captureAttachments) return runtime.captureAttachments(attachments, options)
+  if (attachments.some(item => item.savedDocumentId !== undefined || item.textSnapshot !== undefined)) {
+    throw new Error(CONVERSATION_MESSAGE_RUNTIME_UNINITIALIZED_ERROR)
+  }
+  return [...attachments]
+}
+
 /**
  * Starts a reply only after presentation has selected the exact conversation
  * history to run. Retry and regenerate await this seam so startup failures are
@@ -153,13 +165,14 @@ export async function dispatchConversationMessageRuntime(
  */
 export async function startConversationReplyAfterHistoryProjectionRuntime(
   conversationId: string,
+  answerVersionOf?: string,
 ): Promise<void> {
   const start = runtime?.startAfterHistoryProjection
   if (!start) {
     throw new Error(CONVERSATION_REPLY_STARTER_UNINITIALIZED_ERROR)
   }
 
-  await start(conversationId)
+  await start(conversationId, answerVersionOf)
 }
 
 /**
@@ -226,6 +239,7 @@ function hasSameRuntimeMethods(
   nextRuntime: ConversationMessageRuntime,
 ): boolean {
   return currentRuntime.dispatchAfterUserProjection === nextRuntime.dispatchAfterUserProjection
+    && currentRuntime.captureAttachments === nextRuntime.captureAttachments
     && currentRuntime.startAfterHistoryProjection === nextRuntime.startAfterHistoryProjection
     && currentRuntime.startConfirmedWorkflowReply === nextRuntime.startConfirmedWorkflowReply
     && currentRuntime.getLatestResponseRun === nextRuntime.getLatestResponseRun

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { Keyboard, KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { Modal } from '@/components/ui/AppModal'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { MotiView } from 'moti'
@@ -12,6 +13,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import { createLazyComponent, LazyLoadingFallback } from '@/utils/lazyLoad'
 
 import type { ModelAccessSettings } from './chatModelSelection'
+import { useChatModelBrowse } from './useChatModelBrowse'
 import { useChatOptionsDraftCommits } from './useChatOptionsDraftCommits'
 
 const ProviderSettingsContent = createLazyComponent(
@@ -38,7 +40,7 @@ interface ChatAiConfigurationSheetProps {
   switchableProviders: AIProvider[]
   settings: ModelAccessSettings
   scope?: 'essential' | 'full'
-  onSwitchModel: (provider: AIProvider, model: string, routingPlan?: Conversation['routingPlan']) => void
+  onSwitchModel: (provider: AIProvider, model: string, routingPlan?: Conversation['routingPlan'], intent?: 'routing-preference') => void
   onDraftChange?: (updates: ConversationDraftPatch) => void
   onCopyLink?: () => void
   onClose: () => void
@@ -59,10 +61,11 @@ export function ChatAiConfigurationSheet({
   onClose,
 }: ChatAiConfigurationSheetProps) {
   const { colors } = useAppTheme()
+  const modelBrowse = useChatModelBrowse(conversation.id)
   const draftCommits = useChatOptionsDraftCommits()
   const sheetMotion = useThemeMotion('overlay', { readable: true })
   const insets = useSafeAreaInsets()
-  const { height } = useWindowDimensions()
+  const { height, width } = useWindowDimensions()
   const [view, setView] = useState<'configuration' | 'providers'>(initialView)
   const subtleBorderWidth = colors.ui.monet ? 1 : StyleSheet.hairlineWidth
   const sheetLayout = resolveProductMobileChatConfigurationSheetLayout(height, {
@@ -103,9 +106,7 @@ export function ChatAiConfigurationSheet({
       onRequestClose={handleRequestClose}
     >
       <View testID="chat-ai-configuration-panel" accessibilityViewIsModal style={{ flex: 1 }}>
-        <Pressable
-          accessible={false}
-          accessibilityRole="none"
+        <AppBackdrop
           onPress={closeCurrentView}
           style={[StyleSheet.absoluteFill, { backgroundColor: colors.backdrop }]}
         />
@@ -120,13 +121,19 @@ export function ChatAiConfigurationSheet({
             transition={sheetMotion.transition}
             style={{
               height: sheetLayout.height,
+              width: '100%',
+              maxWidth: view === 'providers' ? 800 : 600,
+              alignSelf: 'center',
+              marginBottom: width >= 640 ? 12 : 0,
               maxHeight: '100%',
               overflow: 'hidden',
               borderTopLeftRadius: colors.ui.radius.modal,
               borderTopRightRadius: colors.ui.radius.modal,
+              borderBottomLeftRadius: width >= 640 ? colors.ui.radius.modal : 0,
+              borderBottomRightRadius: width >= 640 ? colors.ui.radius.modal : 0,
               backgroundColor: colors.material.sheet.surface,
               borderWidth: subtleBorderWidth,
-              borderBottomWidth: 0,
+              borderBottomWidth: width >= 640 ? subtleBorderWidth : 0,
               borderColor: colors.material.sheet.border,
             }}
           >
@@ -141,6 +148,7 @@ export function ChatAiConfigurationSheet({
               </View>
             ) : (
               <ChatOptionsPanel
+                modelBrowse={modelBrowse}
                 draftCommits={draftCommits}
                 embedded
                 placement="sheet"

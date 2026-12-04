@@ -1,6 +1,10 @@
 import type { AIProvider } from '@/types/providerContracts'
 
-// Reviewed 2026-10-31: qwen-api-via-openai-chat-completions on help.aliyun.com.
+// Reviewed 2026-11-26: Qwen4-Max and qwen-api-via-openai-chat-completions on help.aliyun.com.
+export function isDashScopeEffortModel(model: string): boolean {
+  return model.toLowerCase() === 'qwen4-max'
+}
+
 export function isDashScopeChatContract(provider: AIProvider): boolean {
   if (provider.type !== 'openai-compatible' || provider.wireProtocol === 'anthropic-compatible') return false
   const preset = provider.presetId ?? provider.detectedPresetId
@@ -17,6 +21,7 @@ export function isDashScopeChatContract(provider: AIProvider): boolean {
 export function dashScopeSupportsMaxCompletionTokens(provider: AIProvider, model: string): boolean {
   if (!isDashScopeChatContract(provider)) return false
   const normalized = model.toLowerCase()
+  if (isDashScopeEffortModel(model)) return true
   const qwen = /^qwen3\.(\d+)-(max|plus|flash)(?:-\d{4}(?:-\d{2}-\d{2})?)?$/.exec(normalized)
   if (qwen) return Number(qwen[1]) >= (qwen[2] === 'max' ? 7 : 5)
   const kimi = /^kimi-k(\d+)\.(\d+)(?:-code)?(?:-\d{4}(?:-\d{2}-\d{2})?)?$/.exec(normalized)
@@ -32,6 +37,7 @@ export function dashScopeSupportsMaxCompletionTokens(provider: AIProvider, model
 export function dashScopePreservesThinkingByDefault(provider: AIProvider, model: string): boolean {
   if (!isDashScopeChatContract(provider)) return false
   return [
+    'qwen4-max',
     'qwen3.8-max', 'qwen3.8-max-0902', 'qwen3.8-flash', 'qwen3.8-omni-flash',
     'kimi-k2.7-code', 'kimi/kimi-k2.7-code', 'kimi/kimi-k2.7-code-highspeed',
   ].includes(model.toLowerCase())

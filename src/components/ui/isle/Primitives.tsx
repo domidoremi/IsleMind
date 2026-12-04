@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import { Platform, StyleSheet, View, useWindowDimensions, type StyleProp, type TextInputProps, type ViewStyle } from 'react-native'
-import { Text } from '@/components/ui/AppText'
+import { AppFontContext, Text } from '@/components/ui/AppText'
 import { AnimatePresence, MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -77,7 +77,7 @@ export function IsleIconButton({
         testID={`theme-icon-button-${canonicalThemeId}-${size}`}
         style={[{ width: dimension, height: dimension, minHeight: dimension, borderRadius: radius }, style]}
       >
-        <GlassSurface colors={colors} variant="navigation" borderRadius={radius} style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+        <GlassSurface colors={colors} variant="navigation" borderRadius={radius} style={{ flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' }}>
           {/* Inline SVGs otherwise paint underneath the positioned Web blur. */}
           <View testID="glass-icon-content" pointerEvents="none" style={{ position: 'relative', zIndex: 1 }}>
             {typeof children === 'function' ? children(disabled ? colors.ui.control.disabledForeground : colors.text) : children}
@@ -562,6 +562,7 @@ export function IsleDisclosure({
   danger?: boolean
 }) {
   const { colors } = useAppTheme()
+  const fontFamily = useContext(AppFontContext)
   const accentMotion = useThemeMotion('accent')
   const summaryMotion = useThemeMotion('section', { readable: true })
   const { t } = useTranslation()
@@ -609,8 +610,8 @@ export function IsleDisclosure({
       >
       <View style={{ minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
         <View style={{ flex: 1, minWidth: 0, minHeight: summary && !expanded ? 32 : 28, justifyContent: 'center' }}>
-          <Text numberOfLines={1} style={{ color: danger ? colors.ui.tone.danger.foreground : colors.text, fontSize: 15, lineHeight: 21, fontWeight: '700', includeFontPadding: false, textAlignVertical: 'center' }}>{title}</Text>
-          {summary && !expanded ? <Text numberOfLines={1} style={{ color: colors.textTertiary, fontSize: 11, lineHeight: 15, marginTop: 2, fontWeight: '500', includeFontPadding: false, textAlignVertical: 'center' }}>{summary}</Text> : null}
+          <Text numberOfLines={1} style={[colors.design?.semantic.typography.label, { fontFamily, color: danger ? colors.ui.tone.danger.foreground : colors.text, includeFontPadding: false, textAlignVertical: 'center' }]}>{title}</Text>
+          {summary && !expanded ? <Text numberOfLines={1} style={[colors.design?.semantic.typography.caption, { fontFamily, color: colors.textTertiary, marginTop: 2, includeFontPadding: false, textAlignVertical: 'center' }]}>{summary}</Text> : null}
         </View>
         <MotiView animate={{ rotate: expanded ? '180deg' : '0deg' }} transition={accentMotion.intensity === 'full' ? accentMotion.transition : { type: 'timing', duration: 1 }}>
           <AppIcon name="collapse" color={danger ? colors.ui.tone.danger.foreground : colors.textTertiary} size={19} />
@@ -625,7 +626,7 @@ export function IsleDisclosure({
             exit={summaryMotion.exit}
             transition={summaryMotion.transition}
           >
-            <Text style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 17, marginTop: 8, includeFontPadding: false, textAlignVertical: 'center' }}>{summary}</Text>
+            <Text style={[colors.design?.semantic.typography.body, { fontFamily, color: colors.textSecondary, marginTop: 8, includeFontPadding: false, textAlignVertical: 'center' }]}>{summary}</Text>
           </MotiView>
         ) : null}
       </AnimatePresence>

@@ -43,7 +43,7 @@ export const providerRequestParameterPolicy = createProviderRequestParameterPoli
     minTopP: PROVIDER_PLATFORM_MIN_TOP_P, maxTopP: PROVIDER_PLATFORM_MAX_TOP_P, minTopK: PROVIDER_PLATFORM_MIN_TOP_K,
     maxTopK: PROVIDER_PLATFORM_MAX_TOP_K, minOutputTokens: PROVIDER_PLATFORM_MIN_OUTPUT_TOKENS,
   },
-  resolveModelConfig: (model, provider) => getModelConfig(model, provider.type, provider.modelConfigs),
+  resolveModelConfig: (model, provider) => getModelConfig(model, provider.type, provider),
   modelSupportsSamplingControls: reasoning.modelSupportsSamplingControls,
   isXiaomiMimoReasoningModel: reasoning.isXiaomiMimoReasoningModel,
   isMiniMaxProvider,
@@ -53,7 +53,7 @@ export const providerRequestParameterPolicy = createProviderRequestParameterPoli
 export const { clampMaxTokens, isXiaomiMimoThinkingActive, normalizeTemperature, normalizeXiaomiMimoThinking, resolveProviderRequestParameters, supportsSamplingControls } = providerRequestParameterPolicy
 
 export const openAIRequestPolicy = createOpenAIRequestPolicy({
-  resolveModelConfig: (model, provider) => getModelConfig(model, provider.type, provider.modelConfigs),
+  resolveModelConfig: (model, provider) => getModelConfig(model, provider.type, provider),
   getReasoningEffortOptions: reasoning.getReasoningEffortOptions,
   providerSupportsReasoning: reasoning.providerSupportsReasoning,
   normalizeFireworksReasoningEffort: reasoning.normalizeFireworksReasoningEffort,
@@ -67,13 +67,13 @@ export const openAIRequestPolicy = createOpenAIRequestPolicy({
 })
 export const { buildOpenAIResponsesReasoning, normalizeOpenAIReasoningEffort, openAICompatibleReasoningReplayField, openAIResponsesNativeWebSearchTool, shouldIncludeOpenAIResponsesEncryptedReasoning, shouldReplayOpenAICompatibleReasoningContent, usesOpenAIResponses } = openAIRequestPolicy
 
-export const googleThinkingPolicy = createGoogleThinkingPolicy({ resolveModelConfig: (model, provider) => getModelConfig(model, 'google', provider.modelConfigs), isGeminiThinkingLevelModel: reasoning.isGeminiThinkingLevelModel, isGeminiThinkingModel: reasoning.isGeminiThinkingModel })
+export const googleThinkingPolicy = createGoogleThinkingPolicy({ resolveModelConfig: (model, provider) => getModelConfig(model, 'google', provider), isGeminiThinkingLevelModel: reasoning.isGeminiThinkingLevelModel, isGeminiThinkingModel: reasoning.isGeminiThinkingModel })
 export const { normalizeGoogleThinkingConfig } = googleThinkingPolicy
 
-export const anthropicThinkingPolicy = createAnthropicThinkingPolicy({ resolveModelConfig: (model, provider) => getModelConfig(model, provider.type, provider.modelConfigs), isClaudeThinkingModel: reasoning.isClaudeThinkingModel, clampMaxTokens, reasoningExplicitlyDeclaredForModel: providerCompatibilityReasoningExplicitlyDeclaredForModel, reasoningCanBeSentForProvider: providerCompatibilityCapabilityCanBeSentForProvider })
+export const anthropicThinkingPolicy = createAnthropicThinkingPolicy({ resolveModelConfig: (model, provider) => getModelConfig(model, provider.type, provider), isClaudeThinkingModel: reasoning.isClaudeThinkingModel, clampMaxTokens, reasoningExplicitlyDeclaredForModel: providerCompatibilityReasoningExplicitlyDeclaredForModel, reasoningCanBeSentForProvider: providerCompatibilityCapabilityCanBeSentForProvider })
 export const { normalizeAnthropicThinking } = anthropicThinkingPolicy
 
-export const openAICompatibleThinkingPolicy = createOpenAICompatibleThinkingPolicy({ resolveModelConfig: (model, provider) => getModelConfig(model, provider.type, provider.modelConfigs), isDashScopeThinkingModel: reasoning.isDashScopeThinkingModel, isDeepSeekThinkingModel: reasoning.isDeepSeekThinkingModel, isKimiThinkingModel: reasoning.isKimiThinkingModel, isMiniMaxThinkingModel: reasoning.isMiniMaxThinkingModel, isSiliconFlowReasoningModel: reasoning.isSiliconFlowReasoningModel, isModelScopeProvider, isSiliconFlowProvider, reasoningExplicitlyDeclaredForModel: providerCompatibilityReasoningExplicitlyDeclaredForModel, reasoningCanBeSentForProvider: providerCompatibilityCapabilityCanBeSentForProvider })
+export const openAICompatibleThinkingPolicy = createOpenAICompatibleThinkingPolicy({ resolveModelConfig: (model, provider) => getModelConfig(model, provider.type, provider), isDashScopeThinkingModel: reasoning.isDashScopeThinkingModel, isDeepSeekThinkingModel: reasoning.isDeepSeekThinkingModel, isKimiThinkingModel: reasoning.isKimiThinkingModel, isMiniMaxThinkingModel: reasoning.isMiniMaxThinkingModel, isSiliconFlowReasoningModel: reasoning.isSiliconFlowReasoningModel, isModelScopeProvider, isSiliconFlowProvider, reasoningExplicitlyDeclaredForModel: providerCompatibilityReasoningExplicitlyDeclaredForModel, reasoningCanBeSentForProvider: providerCompatibilityCapabilityCanBeSentForProvider })
 export const { isKimiSamplingLocked, normalizeDashScopeThinking, normalizeDeepSeekThinking, normalizeKimiPreservedThinking, normalizeKimiThinking, normalizeMiniMaxThinking, normalizeSiliconFlowThinking, shouldRequestMiniMaxReasoningSplit } = openAICompatibleThinkingPolicy
 export { normalizeDashScopeThinkingBudget, normalizeSiliconFlowThinkingBudget } from '@/modules/providers'
 

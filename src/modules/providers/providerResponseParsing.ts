@@ -1,8 +1,8 @@
 import type { MessageUsage } from '@/types/chatContracts'
 import type { ProcessTrace, ReportedProviderExecution } from '@/core'
-import { extractReportedProviderExecution } from './providerReportedExecution'
+import { createProviderReportedModelFilter, extractReportedProviderExecution } from './providerReportedExecution'
 import type { AIProvider, ProviderType } from '@/types/providerContracts'
-import { MAX_PROVIDER_RESPONSE_CHARACTERS, ProviderResponseLimitError } from './providerTransportUtils'
+import { MAX_PROVIDER_RESPONSE_CHARACTERS, ProviderResponseLimitError, readProviderResponseTextWithAbort } from './providerTransportUtils'
 import { assertProviderResponseContextCapacity, ProviderContextCapacityError } from './providerContextCapacity'
 
 import {
@@ -41,6 +41,7 @@ import {
 import { extractUsage } from './providerUsage'
 import { finishProviderStream, ProviderStreamLifecycleError } from './providerStreamLifecycle'
 import type { ProviderResponseParsingResult, ProviderStreamOutcome, ProviderStreamProtocol } from './providerResponseContracts'
+import type { ProviderStreamParseOptions } from './providerStreamParsing'
 
 export type { ProviderResponseParsingResult } from './providerResponseContracts'
 
@@ -79,7 +80,7 @@ export interface ProviderResponseParsingPolicyDependencies {
   parseStreamChunk(
     chunk: string,
     providerType: ProviderType,
-    options?: { includeReasoning?: boolean; protocol?: ProviderStreamProtocol },
+    options?: ProviderStreamParseOptions,
   ): ProviderParsedStreamChunk
   extractTraces(
     json: any,
@@ -103,6 +104,7 @@ export interface ProviderResponseParsingPolicy {
   parseProviderNonStreamingResponse(
     response: Response,
     request: ProviderResponseParsingRequest,
+    signal?: AbortSignal,
   ): Promise<ProviderResponseParsingResult>
   parseProviderBufferedStreamResponse(
     raw: string,
@@ -127,8 +129,9 @@ export interface ProviderResponseParsingPolicy {
 export function createProviderResponseParsingPolicy(
   dependencies: ProviderResponseParsingPolicyDependencies,
 ): ProviderResponseParsingPolicy {
-  async function readProviderResponseBody(response: Response): Promise<ProviderResponseBody> {
-    const text = await dependencies.readResponseText(response)
+  async function readProviderResponseBody(response: Response, signal?: AbortSignal): Promise<ProviderResponseBody> {
+    const text = signal ? await readProviderResponseTextWithAbort(() => dependencies.readResponseText(response), signal)
+      : await dependencies.readResponseText(response)
     if (text.length > MAX_PROVIDER_RESPONSE_CHARACTERS) throw new ProviderResponseLimitError()
     const trimmed = text.trim()
     if (!trimmed) return { text, json: null }
@@ -167,8 +170,9 @@ export function createProviderResponseParsingPolicy(
   async function parseProviderNonStreamingResponse(
     response: Response,
     request: ProviderResponseParsingRequest,
+    signal?: AbortSignal,
   ): Promise<ProviderResponseParsingResult> {
-    const body = await readProviderResponseBody(response)
+    const body = await readProviderResponseBody(response, signal)
     if (!body.json) {
       if (providerResponseTextLooksLikeSse(body.text)) {
         const parsedSse = parseProviderBufferedStreamResponse(
@@ -217,6 +221,7 @@ export function createProviderResponseParsingPolicy(
 
     const parsed = dependencies.parseStreamChunk(raw, providerType, {
       includeReasoning: providerReasoningResponseCanBeParsed(request),
+      allowReportedModel: createProviderReportedModelFilter(request.provider),
       ...(expectedProtocol ? { protocol: expectedProtocol } : {}),
     })
     const text = stripProviderTextToolCallBlocks(parsed.text)
@@ -253,7 +258,7 @@ export function createProviderResponseParsingPolicy(
     request: ProviderResponseParsingRequest,
   ): ProviderResponseParsingResult {
     const result = parseProviderCompletionBody(json, request)
-    const reportedExecution = extractReportedProviderExecution(json)
+    const reportedExecution = extractReportedProviderExecution(json, createProviderReportedModelFilter(request.provider))
     return { ...result, ...(reportedExecution ? { reportedExecution } : {}) }
   }
 

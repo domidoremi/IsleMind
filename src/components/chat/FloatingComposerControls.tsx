@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react'
-import { StyleSheet, View } from 'react-native'
+import type { ReactNode, Ref } from 'react'
+import { StyleSheet, View, type PressableProps } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
 
@@ -14,6 +14,7 @@ import { resolveChatControlBorder, resolveChatControlSurface } from './chatChrom
 const QUICK_TOOL_HIT_SLOP = { top: 8, right: 6, bottom: 8, left: 6 }
 
 export function ComposerToolButton({
+  ref,
   label,
   stateLabel,
   accessibilityHint,
@@ -28,6 +29,7 @@ export function ComposerToolButton({
   disabled = false,
   onPress,
 }: {
+  ref?: Ref<View>
   label: string
   stateLabel?: string
   accessibilityHint?: string
@@ -46,7 +48,7 @@ export function ComposerToolButton({
   maxWidth?: number
   children: ReactNode
   disabled?: boolean
-  onPress: () => void
+  onPress: NonNullable<PressableProps['onPress']>
 }) {
   const { colors, isLiquidGlass } = useAppTheme()
   const motion = useMotionPreference(true)
@@ -61,6 +63,7 @@ export function ComposerToolButton({
   const activeForeground = activeSurface === 'quiet' ? colors.ui.icon.accentForeground : colors.ui.control.primaryForeground
   return (
     <IslePressable
+      ref={ref}
       testID={testID}
       haptic
       disabled={disabled}

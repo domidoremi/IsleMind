@@ -82,7 +82,7 @@ beforeEach(() => {
   })
   mockDiscard.mockReset().mockResolvedValue(undefined)
   useSettingsStore.setState({ ...initial,
-    updateSettings: (patch) => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, ...patch } }),
+    updateSettings: async (patch) => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, ...patch } }),
     settings: {
     ...initial.settings, autoApkDownloadEnabled: false, proxyMode: 'off', ignoredApkUpdate: undefined,
   } }, true)

@@ -42,6 +42,8 @@ export interface PackChatMessagesInput<
   contextPrompt?: string;
   modelContextWindow: number;
   maxOutputTokens: number;
+  /** Effective total output when the wire format already bounds reasoning. */
+  reservedOutputTokens?: number;
   systemPrompt?: string;
   reasoningEffort?: TReasoningEffort;
   provider?: TProvider;
@@ -199,13 +201,13 @@ export function createContextPackingPolicy<
       TProviderType
     >,
   ): PackedChatMessages => {
-    const reasoningReserveTokens = dependencies.estimateReasoningReserve({
+    const reasoningReserveTokens = input.reservedOutputTokens === undefined ? dependencies.estimateReasoningReserve({
       reasoningEffort: input.reasoningEffort,
       provider: input.provider,
       providerType: input.providerType,
       model: input.model,
-    });
-    const reservedOutputTokens = input.maxOutputTokens + reasoningReserveTokens;
+    }) : 0;
+    const reservedOutputTokens = input.reservedOutputTokens ?? input.maxOutputTokens + reasoningReserveTokens;
     const modelBudget = Math.max(
       512,
       Math.floor(input.modelContextWindow * INPUT_CONTEXT_RATIO) -

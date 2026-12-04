@@ -70,7 +70,7 @@ export interface ConversationGenerationParameterRequest {
 }
 
 export interface ProviderConversationGenerationPolicyDependencies {
-  getModelConfig(modelId: string, providerType?: AIProvider['type'], modelConfigs?: AIModel[]): AIModel
+  getModelConfig(modelId: string, providerType?: AIProvider['type'], modelConfigs?: AIModel[] | AIProvider | null): AIModel
   resolveProviderRequestParameters(
     request: ProviderRequestParameterInput,
     options?: ProviderRequestParameterOptions,
@@ -109,7 +109,7 @@ export function createProviderConversationGenerationPolicy(
   function resolveConversationGenerationParameterRanges(
     input: ConversationGenerationParameterRangeInput,
   ): ConversationGenerationParameterRanges {
-    const config = input.modelConfig ?? dependencies.getModelConfig(input.model, input.provider?.type, input.provider?.modelConfigs)
+    const config = input.modelConfig ?? dependencies.getModelConfig(input.model, input.provider?.type, input.provider)
     const resolved = input.provider ? dependencies.resolveProviderRequestParameters({
       provider: input.provider,
       model: input.model,

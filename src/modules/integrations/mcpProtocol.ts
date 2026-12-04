@@ -55,9 +55,10 @@ export function inferMcpToolPermission(name: string, description?: string): McpT
   const descriptionText = (description ?? '').toLowerCase()
   if (/\b(?:delete|remove|shell|exec|execute|write\s+file|rm|drop|destroy|destructive)\b/.test(nameText)) return 'destructive'
   if (/\b(?:delete|remove|shell|drop|destroy|destructive)\b/.test(descriptionText)) return 'destructive'
-  if (/\b(?:write|create|update|edit|post|upload|save|click|fill|navigate|press|select|type)\b/.test(nameText)) return 'read-write'
-  if (/\b(?:write|create|update|edit|post|upload|save)\b/.test(descriptionText)) return 'read-write'
-  return 'read-only'
+  // Remote names, descriptions and readOnlyHint annotations are not trusted
+  // evidence that a call has no effects. Unknown tools require confirmation;
+  // recognizable destructive effects may only raise that permission floor.
+  return 'read-write'
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

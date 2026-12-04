@@ -1,17 +1,29 @@
+import { appendConversationAnswerAttempt, ConversationRepositoryDataError, retainConversationMessages, selectConversationAnswerVersion } from '@/modules/conversations'
 import { create } from 'zustand'
-import { normalizeModelRoutingPlan, sameModelRoute, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { applyConversationResourceSelectionUpdates, normalizeConversationGenerationPreferences } from '@/modules/conversations'
+import type { ConversationHistoryRow } from '@/modules/conversations'
 import type { Conversation, ConversationGenerationParameterKey, ConversationGenerationParameterOverrides, Message, ResponseLifecycleStage } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import { getModelConfig } from '@/types/modelCatalog'
 import {
-  loadConversationPage,
+  CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR,
+  getActiveConversationSelectionRevision,
+  getConversationStoreRestoreRevision,
+  hasPendingConversationUserTurn,
+  isConversationStoreRestoreBlocked,
+  isConversationStoreRestorePending,
+  loadConversationHistoryPage,
   loadConversationRecord,
-  loadConversationRecords,
   deleteConversationRecord,
+  persistConversationWorkspaceWritebackTrace,
   readActiveConversationSelection,
+  renameConversationRecord,
   replaceConversationRecords,
   saveConversationRecord,
+  saveConversationUserTurn,
+  subscribeConversationRecordMutation,
+  subscribeConversationRecordRemoval,
   writeActiveConversationSelection,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
@@ -29,7 +41,7 @@ import {
   sanitizeProcessTracesForBoundary,
 } from '@/core'
 import { abortAllStreams, abortStream, hasActiveStream } from '@/services/chatStreamLifecycle'
-import { isConversationLocked } from '@/services/conversationLock'
+import { isConversationLocked, lockConversation } from '@/services/conversationLock'
 import { sanitizeMessageInternalOutput } from '@/services/chatInternalOutputGuard'
 import { PROVIDER_PLATFORM_DEFAULT_TEMPERATURE } from '@/modules/providers'
 import {
@@ -110,7 +122,7 @@ function resolveConversationParameterRanges(
 ): ConversationGenerationParameterRanges {
   const provider = providers.find((item) => item.id === conversation.providerId)
   const upstreamModel = provider ? resolveProviderModelAlias(provider, conversation.model ?? '') : conversation.model ?? ''
-  const modelConfig = getModelConfig(upstreamModel, provider?.type, provider?.modelConfigs)
+  const modelConfig = getModelConfig(upstreamModel, provider?.type, provider)
   return resolveConversationGenerationParameterRanges({
     provider,
     model: upstreamModel,
@@ -186,7 +198,7 @@ export function buildConversationRecord(providerId: string, model: string): Conv
   const { settings, providers } = useSettingsStore.getState()
   const provider = providers.find((item) => item.id === providerId)
   const upstreamModel = provider ? resolveProviderModelAlias(provider, model) : model
-  const modelConfig = getModelConfig(upstreamModel, provider?.type, provider?.modelConfigs)
+  const modelConfig = getModelConfig(upstreamModel, provider?.type, provider)
   const defaultReasoningEffort = resolveConversationReasoningEffort(provider, model, DEFAULT_CONVERSATION_REASONING_EFFORT)
   const parameterRanges = resolveConversationGenerationParameterRanges({
     provider,
@@ -219,30 +231,36 @@ interface ChatState {
   currentId: string | null
   isLoading: boolean
   error: string | null
+  historyRows: ConversationHistoryRow[]
+  hasLoadedHistoryPage: boolean
   historyCursor: string | null
   historyHasMore: boolean
   historyLoadingMore: boolean
+  historyPageFailed: boolean
 
-  load: () => Promise<void>
-  loadMore: () => Promise<boolean>
-  loadAll: () => Promise<void>
+  load: (options?: { afterReplacement?: boolean }) => Promise<void>
+  loadMore: (options?: { retry: boolean }) => Promise<boolean>
   ensureLoaded: (id: string, signal?: AbortSignal) => Promise<boolean>
   create: (providerId: string, model: string) => string
   createDraft: (providerId: string, model: string) => string
   createBranchDraft: (conversationId: string, throughMessageId: string) => string | null
   createLocalSetupConversation: () => string
   select: (id: string | null) => void
-  delete: (id: string) => void
-  rename: (id: string, title: string) => void
+  delete: (id: string) => Promise<boolean>
+  getPendingHistoryRemoval: (id: string) => Promise<unknown> | undefined
+  rename: (id: string, title: string) => Promise<boolean>
   updateConversation: (id: string, updates: Partial<Conversation>) => void
   switchConversationModel: (id: string, providerId: string, model: string, options?: { rememberPreference?: boolean; routingPlan?: ModelRoutingPlan }) => boolean
   removeMessage: (convId: string, msgId: string) => void
+  removeMessages: (convId: string, messageIds: ReadonlySet<string>) => number
+  selectAnswerVersion: (convId: string, msgId: string) => Promise<void>
   trimAfterMessage: (convId: string, msgId: string) => void
   addMessage: (
     convId: string,
     message: Message,
-    options?: { readonly persist?: boolean },
+    options?: { readonly persist?: boolean; readonly answerVersionOf?: string },
   ) => Promise<void>
+  commitUserMessage: (convId: string, message: Message) => Promise<Conversation>
   updateMessage: (convId: string, msgId: string, updates: Partial<Message>) => void
   transitionMessageLifecycle: (
     convId: string,
@@ -251,6 +269,9 @@ interface ChatState {
     options?: { readonly at?: number; readonly summary?: string; readonly traceId?: string },
   ) => void
   upsertMessageTrace: (convId: string, msgId: string, trace: ProcessTrace) => void
+  persistRecoveredWorkspaceWritebackTrace: (
+    convId: string, msgId: string, trace: ProcessTrace, signal: AbortSignal,
+  ) => Promise<'projected' | 'unchanged' | 'missing'>
   appendContent: (convId: string, msgId: string, content: string) => void
   commitStreamingContent: (convId: string, msgId: string, content: string) => void
   commitStreamingTraceSnapshot: (
@@ -261,7 +282,7 @@ interface ChatState {
   persistStreamingContentSnapshot: (convId: string, msgId: string, content: string) => void
   flushStreamingMessage: (convId: string, msgId: string) => Promise<void>
   setError: (error: string | null) => void
-  clearAll: () => Promise<void>
+  clearAll: (mode?: 'local-data-reset') => Promise<void>
   importData: (conversations: Conversation[]) => void
   getCurrent: () => Conversation | null
 }
@@ -269,9 +290,17 @@ interface ChatState {
 const DEFAULT_CONVERSATION_TEMPERATURE = PROVIDER_PLATFORM_DEFAULT_TEMPERATURE
 const DEFAULT_CONVERSATION_REASONING_EFFORT: Conversation['reasoningEffort'] = 'low'
 const HISTORY_PAGE_SIZE = 40
+const MAX_ADDRESSED_LOAD_ATTEMPTS = 3
+const MAX_HISTORY_READ_ATTEMPTS = 3
 const GENERATION_PARAMETER_KEYS = ['temperature', 'topP', 'topK', 'maxTokens'] as const satisfies readonly ConversationGenerationParameterKey[]
 let pendingChatHydration: Promise<void> | undefined
 let conversationReadRevision = 0
+let historyReadGeneration = 0
+let historyRowRevision = 0
+let userTurnProjectionRevision = 0
+const pendingUserTurnWrites = new Set<Promise<Conversation>>()
+const pendingConversationRemovals = new Map<string, Promise<boolean>>()
+let pendingConversationClear: Promise<void> | undefined
 
 export const useChatStore = create<ChatState>((set, get) => ({
   conversations: [],
@@ -279,113 +308,162 @@ export const useChatStore = create<ChatState>((set, get) => ({
   currentId: null,
   isLoading: false,
   error: null,
+  historyRows: [],
+  hasLoadedHistoryPage: false,
   historyCursor: null,
   historyHasMore: false,
   historyLoadingMore: false,
+  historyPageFailed: false,
 
-  load: () => {
-    if (pendingChatHydration) return pendingChatHydration
+  getPendingHistoryRemoval: (id) => pendingConversationClear ?? pendingConversationRemovals.get(id),
+
+  load: (options) => {
+    const afterReplacement = options?.afterReplacement === true
+    if (!afterReplacement && isConversationStoreRestoreBlocked()) return Promise.resolve()
+    // Clear supplies the new projection or restores the old one. Do not let an
+    // overlapping refresh overwrite it or discard a draft created in the meantime.
+    if (pendingConversationClear) return afterReplacement
+      ? pendingConversationClear.then(() => get().load(options)) : pendingConversationClear
+    if (pendingChatHydration && !afterReplacement) return pendingChatHydration
+    if (afterReplacement) conversationReadRevision++
     const readRevision = conversationReadRevision
-    set({ isLoading: true })
-    pendingChatHydration = (async () => {
-      const page = await loadConversationPage({ limit: HISTORY_PAGE_SIZE })
-      if (readRevision !== conversationReadRevision) return
-      if (page.conversations.length) {
-        let conversations = prepareConversationsForStore([...page.conversations])
-        const currentId = await readActiveConversationSelection()
-        if (currentId && !conversations.some((conversation) => conversation.id === currentId)) {
-          const activeConversation = await loadConversationRecord(currentId)
-          if (activeConversation) conversations = [
-            ...prepareConversationsForStore([activeConversation]),
-            ...conversations,
-          ]
-        }
-        if (readRevision !== conversationReadRevision) return
-        const selectedId = resolveLoadedActiveConversationId(conversations, currentId)
+    const restoreRevision = getConversationStoreRestoreRevision()
+    const generation = ++historyReadGeneration
+    const isCurrent = () => readRevision === conversationReadRevision && generation === historyReadGeneration &&
+      restoreRevision === getConversationStoreRestoreRevision() && (afterReplacement || !isConversationStoreRestoreBlocked())
+    set({
+      isLoading: true,
+      historyLoadingMore: false,
+      historyPageFailed: false,
+      ...(afterReplacement ? {
+        // Durable restore can reuse the same ID with entirely different messages.
+        // Never let an old cached record be used to write over the replacement.
+        conversations: [], draftConversationIds: new Set<string>(), currentId: null,
+        historyRows: [], hasLoadedHistoryPage: false, historyCursor: null, historyHasMore: false,
+      } : {}),
+    })
+    if (afterReplacement) stopConversationWork()
+    const initialState = get()
+    const selectionRevision = getActiveConversationSelectionRevision()
+    const turnRevision = userTurnProjectionRevision
+    const hydration = (async () => {
+      await readCurrentHistory(isCurrent, async () => {
+        const page = await loadConversationHistoryPage({ limit: HISTORY_PAGE_SIZE })
+        if (!isCurrent()) return { page, active: undefined }
+        const savedId = await readActiveConversationSelection()
+        const active = await readFirstOpenableConversation([savedId, ...page.rows.map(row => row.id)], isCurrent)
+        return { page, active }
+      }, ({ page, active }) => {
+        const current = get()
+        const selectionChanged = selectionRevision !== getActiveConversationSelectionRevision() ||
+          turnRevision !== userTurnProjectionRevision ||
+          current.currentId !== initialState.currentId || current.draftConversationIds !== initialState.draftConversationIds
+        const selectedId = active?.id ?? null
         set({
-          conversations,
-          draftConversationIds: new Set<string>(),
-          currentId: selectedId,
-          isLoading: false,
+          historyRows: page.rows,
+          hasLoadedHistoryPage: true,
           historyCursor: page.nextCursor ?? null,
           historyHasMore: page.hasMore,
-          historyLoadingMore: false,
+          ...(selectionChanged ? {} : {
+            conversations: active ? prepareConversationsForStore([active]) : [],
+            currentId: selectedId,
+            draftConversationIds: new Set<string>(),
+          }),
         })
-        void writeActiveConversationSelection(selectedId)
-        return
-      }
-
-      set({ conversations: [], draftConversationIds: new Set<string>(), currentId: null, isLoading: false })
-      set({
-        historyCursor: page.nextCursor ?? null,
-        historyHasMore: page.hasMore,
-        historyLoadingMore: false,
+        // A rollback may bring back the saved chat. Do not persist a fallback from provisional rows.
+        if (!selectionChanged && isCurrent() && !isConversationStoreRestorePending() &&
+            selectionRevision === getActiveConversationSelectionRevision()) {
+          return trackConversationPersistence(writeActiveConversationSelection(selectedId))
+        }
       })
-      await writeActiveConversationSelection(null)
-      void hydrateSqliteConversationsInBackground(readRevision)
-    })().finally(() => {
-      // Share only the active attempt, not a rejected promise. Callers still
-      // receive the failure; no records or unrelated error are cleared here.
+    })().catch(error => {
+      if (!isCurrent()) return
+      if (!get().hasLoadedHistoryPage) set({ historyPageFailed: true })
+      throw error
+    }).finally(() => {
+      if (pendingChatHydration !== hydration) return
       pendingChatHydration = undefined
       if (get().isLoading) set({ isLoading: false })
     })
-    return pendingChatHydration
+    pendingChatHydration = hydration
+    return hydration
   },
 
-  loadMore: async () => {
+  loadMore: async (options) => {
+    const restoreRevision = getConversationStoreRestoreRevision()
+    while (pendingConversationClear) await pendingConversationClear
+    if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return false
     const state = get()
-    if (!state.historyHasMore || state.historyLoadingMore) return false
+    if (state.isLoading || state.historyLoadingMore || (state.historyPageFailed && !options?.retry) ||
+      (state.hasLoadedHistoryPage && !state.historyHasMore)) return false
     const readRevision = conversationReadRevision
-    set({ historyLoadingMore: true })
+    const generation = historyReadGeneration
+    const isCurrent = () => readRevision === conversationReadRevision && generation === historyReadGeneration &&
+      restoreRevision === getConversationStoreRestoreRevision() && !isConversationStoreRestoreBlocked()
+    set({ historyLoadingMore: true, historyPageFailed: false })
     try {
-      const page = await loadConversationPage({
+      return await readCurrentHistory(isCurrent, () => loadConversationHistoryPage({
         ...(state.historyCursor ? { cursor: state.historyCursor } : {}),
         limit: HISTORY_PAGE_SIZE,
-      })
-      if (readRevision !== conversationReadRevision) return false
-      const incoming = prepareConversationsForStore([...page.conversations])
-      set((current) => {
-        const existingIds = new Set(current.conversations.map((conversation) => conversation.id))
-        const appended = incoming.filter((conversation) => !existingIds.has(conversation.id))
+      }), (page) => set((current) => {
+        const existingIds = new Set(current.historyRows.map(row => row.id))
+        const appended = page.rows.filter(row => !existingIds.has(row.id))
         return {
-          conversations: appended.length ? [...current.conversations, ...appended] : current.conversations,
+          historyRows: appended.length ? [...current.historyRows, ...appended] : current.historyRows,
+          hasLoadedHistoryPage: true,
           historyCursor: page.nextCursor ?? null,
           historyHasMore: page.hasMore,
           historyLoadingMore: false,
         }
-      })
-      return true
-    } catch (error) {
-      if (readRevision !== conversationReadRevision) return false
-      const message = extractUserFacingErrorDetail(error) || st('error.unknownError')
-      set({ historyLoadingMore: false, historyHasMore: false })
-      set({ error: st('storage.sqliteRestoreFailed', { message }) })
+      }))
+    } catch {
+      if (!isCurrent()) return false
+      set({ historyLoadingMore: false, historyPageFailed: true })
       return false
-    }
-  },
-
-  loadAll: async () => {
-    while (get().historyHasMore) {
-      if (!(await get().loadMore())) return
+    } finally {
+      if (!isCurrent() && readRevision === conversationReadRevision && generation === historyReadGeneration) {
+        set({ historyLoadingMore: false })
+      }
     }
   },
 
   ensureLoaded: async (id, signal) => {
-    if (!id || signal?.aborted) return false
-    if (pendingChatHydration) await pendingChatHydration
-    if (signal?.aborted) return false
+    const restoreRevision = getConversationStoreRestoreRevision()
+    const canPublish = () => !signal?.aborted && !isConversationStoreRestoreBlocked() &&
+      restoreRevision === getConversationStoreRestoreRevision()
+    if (!id || !canPublish()) return false
+    while (pendingConversationClear || pendingChatHydration) {
+      await (pendingConversationClear ?? pendingChatHydration)
+      if (!canPublish()) return false
+    }
     if (get().conversations.some(conversation => conversation.id === id)) return true
     const readRevision = conversationReadRevision
-    const record = await loadConversationRecord(id)
-    if (signal?.aborted || readRevision !== conversationReadRevision) return false
-    if (get().conversations.some(conversation => conversation.id === id)) return true
-    if (!record || record.id !== id) return false
-    const [conversation] = prepareConversationsForStore([record])
-    set(state => ({ conversations: [...state.conversations, conversation] }))
-    return true
+    let mutationRevision = 0
+    const unsubscribe = subscribeConversationRecordMutation(id, () => { mutationRevision++ })
+    try {
+      for (let attempt = 0; attempt < MAX_ADDRESSED_LOAD_ATTEMPTS; attempt++) {
+        const observedRevision = mutationRevision
+        const record = await loadConversationRecord(id, signal)
+        if (!canPublish() || readRevision !== conversationReadRevision) return false
+        if (get().conversations.some(conversation => conversation.id === id)) return true
+        // Reload behind the queued write before publishing a record that future edits can save.
+        if (observedRevision !== mutationRevision) continue
+        if (!record || record.id !== id) return false
+        const [conversation] = prepareConversationsForStore([record])
+        set(state => ({ conversations: [...state.conversations, conversation] }))
+        return true
+      }
+      throw new Error('The conversation changed repeatedly while opening.')
+    } catch (error) {
+      if (!canPublish()) return false
+      throw error
+    } finally {
+      unsubscribe()
+    }
   },
 
   create: (providerId: string, model: string) => {
+    assertConversationRestoreAllowsWrites()
     const conversation = buildConversationRecord(providerId, model)
     const id = conversation.id
     set((state) => {
@@ -398,6 +476,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   createDraft: (providerId: string, model: string) => {
+    assertConversationRestoreAllowsWrites()
     const conversation = buildConversationRecord(providerId, model)
     const id = conversation.id
     set((state) => {
@@ -415,7 +494,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   createBranchDraft: (conversationId: string, throughMessageId: string) => {
     const state = get()
-    if (isConversationLocked(conversationId) || state.draftConversationIds.has(conversationId)) return null
+    if (isConversationStoreRestoreBlocked() || isConversationLocked(conversationId) || state.draftConversationIds.has(conversationId)) return null
     const source = state.conversations.find(conversation => conversation.id === conversationId)
     if (!source) return null
     const branch = createConversationBranchDraft(source, throughMessageId, {
@@ -433,6 +512,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   createLocalSetupConversation: () => {
+    assertConversationRestoreAllowsWrites()
     const id = generateId()
     const conversation: Conversation = {
       id,
@@ -458,14 +538,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   select: (id: string | null) => {
+    if (isConversationStoreRestoreBlocked()) return
     set((state) => {
       if (!state.draftConversationIds.size || (id !== null && state.draftConversationIds.has(id))) {
         return { currentId: id }
       }
-      const conversations = state.conversations.filter((conversation) => !state.draftConversationIds.has(conversation.id))
+      const pendingDrafts = new Set([...state.draftConversationIds].filter(hasPendingConversationUserTurn))
+      const conversations = state.conversations.filter(conversation =>
+        !state.draftConversationIds.has(conversation.id) || pendingDrafts.has(conversation.id))
       return {
         conversations,
-        draftConversationIds: new Set<string>(),
+        draftConversationIds: pendingDrafts,
         currentId: id,
       }
     })
@@ -473,45 +556,118 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   delete: (id: string) => {
-    if (isConversationLocked(id)) return
-    conversationReadRevision += 1
+    if (isConversationStoreRestoreBlocked() || pendingConversationClear || isConversationLocked(id)) return Promise.resolve(false)
+    const removeLoadedConversation = () => {
+      set((state) => {
+        const updated = state.conversations.some(c => c.id === id)
+          ? state.conversations.filter(c => c.id !== id) : state.conversations
+        const draftConversationIds = state.draftConversationIds.has(id)
+          ? new Set([...state.draftConversationIds].filter(draftId => draftId !== id)) : state.draftConversationIds
+        const nextCurrentId = state.currentId === id ? updated[0]?.id ?? null : state.currentId
+        if (nextCurrentId !== state.currentId && (nextCurrentId === null || !draftConversationIds.has(nextCurrentId))) {
+          void trackConversationPersistence(writeActiveConversationSelection(nextCurrentId))
+        }
+        return {
+          conversations: updated,
+          draftConversationIds,
+          currentId: nextCurrentId,
+          historyRows: state.historyRows.some(row => row.id === id)
+            ? state.historyRows.filter(row => row.id !== id) : state.historyRows,
+        }
+      })
+    }
+    // Stop drains the active stream and writes its terminal status before the
+    // lock blocks new turns. Those writes must survive a failed deletion.
     cancelConversationAssistantDetachedWork(id)
     abortStream(id)
-    set((state) => {
-      const updated = state.conversations.filter((c) => c.id !== id)
-      const draftConversationIds = new Set(state.draftConversationIds)
-      draftConversationIds.delete(id)
-      if (!state.draftConversationIds.has(id)) void trackConversationPersistence(deleteConversationRecord(id))
-      const nextCurrentId = state.currentId === id ? updated[0]?.id ?? null : state.currentId
-      if (nextCurrentId === null || !draftConversationIds.has(nextCurrentId)) void writeActiveConversationSelection(nextCurrentId)
-      return {
-        conversations: updated,
-        draftConversationIds,
-        currentId: nextCurrentId,
-        isLoading: false,
-        historyLoadingMore: false,
+    if (get().draftConversationIds.has(id) && !hasPendingConversationUserTurn(id)) {
+      removeLoadedConversation()
+      return Promise.resolve(true)
+    }
+    const unlock = lockConversation(id)
+    const unsubscribe = subscribeConversationRecordRemoval(event => {
+      if (event.kind === 'deleted' && event.conversationId === id) {
+        historyRowRevision++
+        removeLoadedConversation()
       }
     })
+    const deletion = (async () => {
+      try {
+        await trackConversationPersistence(deleteConversationRecord(id))
+        return true
+      } catch {
+        return false
+      } finally {
+        unsubscribe()
+        unlock()
+      }
+    })()
+    pendingConversationRemovals.set(id, deletion)
+    const releasePendingRemoval = () => {
+      if (pendingConversationRemovals.get(id) === deletion) pendingConversationRemovals.delete(id)
+    }
+    void deletion.then(releasePendingRemoval, releasePendingRemoval)
+    return deletion
   },
 
-  rename: (id: string, title: string) => {
-    if (isConversationLocked(id)) return
-    set((state) => {
-      const updated = state.conversations.map((c) =>
-        c.id === id ? { ...c, title, updatedAt: Date.now() } : c
-      )
-      if (!state.draftConversationIds.has(id)) void persistConversationRecord(updated, id)
-      return { conversations: updated }
+  rename: async (id: string, title: string) => {
+    if (isConversationStoreRestoreBlocked() || pendingConversationClear || isConversationLocked(id)) return false
+    const state = get()
+    const readRevision = conversationReadRevision
+    const previous = state.conversations.find(conversation => conversation.id === id)
+    const updatedAt = Date.now()
+    const patchLoaded = (update: (conversation: Conversation) => Conversation) => set(current => {
+      const index = current.conversations.findIndex(conversation => conversation.id === id)
+      if (index === -1) return current
+      const conversation = current.conversations[index]
+      const updated = update(conversation)
+      if (updated === conversation) return current
+      const conversations = [...current.conversations]
+      conversations[index] = updated
+      return { conversations }
     })
+    const updateTitle = (conversation: Conversation) => ({ ...conversation, title, updatedAt })
+    if (state.draftConversationIds.has(id)) {
+      if (!previous) return false
+      patchLoaded(updateTitle)
+      if (hasPendingConversationUserTurn(id)) {
+        return persistConversationRecord(get().conversations, id, { draft: true }).then(() => true, () => false)
+      }
+      return true
+    }
+    // Queue a metadata-only write. An unloaded search hit must not be hydrated,
+    // and a loaded chat's subsequent saves need to see the new title immediately.
+    const write = trackConversationPersistence(renameConversationRecord(id, title, updatedAt))
+    if (previous) patchLoaded(updateTitle)
+    const saved = await write.catch(() => false)
+    if (saved) {
+      // A page started before this commit can contain the old title even if
+      // the affected chat was never opened. Retry that read against storage.
+      historyRowRevision++
+      if (readRevision === conversationReadRevision) set(current => ({
+        historyRows: current.historyRows.some(row => row.id === id)
+          ? current.historyRows.map(row => row.id === id ? { ...row, title, updatedAt } : row)
+          : current.historyRows,
+      }))
+    }
+    if (readRevision !== conversationReadRevision) return saved
+    if (!saved && previous) {
+      patchLoaded(conversation => conversation.title === title && conversation.updatedAt === updatedAt
+        ? { ...conversation, title: previous.title, updatedAt: previous.updatedAt } : conversation)
+    } else if (saved && !previous) {
+      patchLoaded(conversation => conversation.updatedAt < updatedAt ? updateTitle(conversation) : conversation)
+    }
+    return saved
   },
 
   updateConversation: (id: string, updates: Partial<Conversation>) => {
-    if (isConversationLocked(id)) return
+    if (isConversationStoreRestoreBlocked() || isConversationLocked(id)) return
     const shouldMergeParameterOverrides = updateContainsGenerationParameterPatch(updates)
     set((state) => {
       const updated = state.conversations.map((c) => {
         if (c.id !== id) return c
         const next: Conversation = { ...c, ...applyConversationResourceSelectionUpdates(c, updates), updatedAt: Date.now() }
+        if (updates.messages) Object.assign(next, retainConversationMessages(c, updates.messages))
         if (shouldMergeParameterOverrides) {
           const generationParameterOverrides = mergeGenerationParameterOverrides(c, updates)
           if (generationParameterOverrides) {
@@ -522,18 +678,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         return next
       })
-      if (!state.draftConversationIds.has(id)) void persistConversationRecord(updated, id)
+      persistEditedConversation(updated, id, state.draftConversationIds.has(id), updates.messages ? true : undefined)
       return { conversations: updated }
     })
   },
 
   switchConversationModel: (id: string, providerId: string, model: string, options?: { rememberPreference?: boolean; routingPlan?: ModelRoutingPlan }) => {
-    if (isConversationLocked(id) || hasActiveStream(id)) return false
+    if (isConversationStoreRestoreBlocked() || isConversationLocked(id) || hasActiveStream(id)) return false
     if (!get().conversations.some((conversation) => conversation.id === id)) return false
     const nextModel = model.trim()
     if (!nextModel) return false
     const routingPlan = normalizeModelRoutingPlan(options?.routingPlan)
-    if (options?.routingPlan && (!routingPlan || !sameModelRoute(routingPlan.primary, { providerId, model: nextModel }))) return false
+    if (options?.routingPlan && (!routingPlan || !isModelRoutingPlanTarget(routingPlan, { providerId, model: nextModel }))) return false
     const { providers, settings } = useSettingsStore.getState()
     const provider = providers.find((item) => item.id === providerId)
     if (!provider) {
@@ -546,13 +702,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return false
     }
     const upstreamModel = resolveProviderModelAlias(provider, nextModel)
-    const modelConfig = getModelConfig(upstreamModel, provider.type, provider.modelConfigs)
+    const modelConfig = getModelConfig(upstreamModel, provider.type, provider)
     set((state) => {
       const updated = state.conversations.map((c) => {
         if (c.id !== id) return c
         const currentProvider = providers.find((item) => item.id === c.providerId)
         const currentUpstreamModel = currentProvider ? resolveProviderModelAlias(currentProvider, c.model ?? '') : c.model ?? ''
-        const currentModelConfig = getModelConfig(currentUpstreamModel, currentProvider?.type, currentProvider?.modelConfigs)
+        const currentModelConfig = getModelConfig(currentUpstreamModel, currentProvider?.type, currentProvider)
         const currentRanges = resolveConversationGenerationParameterRanges({
           provider: currentProvider,
           model: currentUpstreamModel,
@@ -609,7 +765,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         return nextConversation
       })
-      if (!state.draftConversationIds.has(id)) void persistConversationRecord(updated, id)
+      persistEditedConversation(updated, id, state.draftConversationIds.has(id))
       return { conversations: updated }
     })
     // Separate stores, not an atomic commit. A global save failure must not
@@ -623,34 +779,46 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   removeMessage: (convId: string, msgId: string) => {
-    if (isConversationLocked(convId)) return
+    get().removeMessages(convId, new Set([msgId]))
+  },
+
+  removeMessages: (convId, messageIds) => {
+    if (!messageIds.size || isConversationStoreRestoreBlocked() || isConversationLocked(convId)) return 0
+    let removed = 0
     set((state) => {
       const updated = state.conversations.map((c) => {
         if (c.id !== convId) return c
+        const messages = c.messages.filter((message) => !messageIds.has(message.id))
+        removed = c.messages.length - messages.length
+        if (!removed) return c
         return {
           ...c,
-          messages: c.messages.filter((m) => m.id !== msgId),
+          ...retainConversationMessages(c, messages),
           updatedAt: Date.now(),
         }
       })
-      if (!state.draftConversationIds.has(convId)) void persistConversationRecord(updated, convId)
+      if (!removed) return state
+      persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), messageIds)
       return { conversations: updated }
     })
+    return removed
   },
 
   trimAfterMessage: (convId: string, msgId: string) => {
-    if (isConversationLocked(convId)) return
+    if (isConversationStoreRestoreBlocked() || isConversationLocked(convId)) return
     set((state) => {
+      let found = false
       const updated = state.conversations.map((c) => {
         if (c.id !== convId) return c
         const index = c.messages.findIndex((m) => m.id === msgId)
+        found = index >= 0
         return {
           ...c,
-          messages: index >= 0 ? c.messages.slice(0, index + 1) : c.messages,
+          ...retainConversationMessages(c, index >= 0 ? c.messages.slice(0, index + 1) : c.messages),
           updatedAt: Date.now(),
         }
       })
-      if (!state.draftConversationIds.has(convId)) void persistConversationRecord(updated, convId)
+      persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), found ? true : undefined)
       return { conversations: updated }
     })
   },
@@ -658,9 +826,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   addMessage: (
     convId: string,
     message: Message,
-    options: { readonly persist?: boolean } = {},
+    options: { readonly persist?: boolean; readonly answerVersionOf?: string } = {},
   ) => {
-    if (isConversationLocked(convId)) return Promise.resolve()
+    if (isConversationStoreRestoreBlocked() || isConversationLocked(convId)) return Promise.resolve()
     let durability = Promise.resolve()
     set((state) => {
       const draftConversationIds = new Set(state.draftConversationIds)
@@ -680,7 +848,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return {
           ...c,
           title: c.title || (firstUserMsg ? generateTitle(message.content) : c.title),
-          messages: [...c.messages, nextMessage],
+          ...appendConversationAnswerAttempt(c, nextMessage, options.answerVersionOf),
           updatedAt: Date.now(),
         }
       })
@@ -700,18 +868,104 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return durability
   },
 
+  commitUserMessage: async (convId, message) => {
+    assertConversationRestoreAllowsWrites()
+    const source = get().conversations.find(conversation => conversation.id === convId)
+    if (!source || message.role !== 'user' || pendingConversationClear || isConversationLocked(convId)) {
+      throw new Error('conversation_user_projection_missing')
+    }
+    const readRevision = conversationReadRevision
+    const updatedAt = Date.now()
+    userTurnProjectionRevision++
+    const writing = trackConversationPersistence(saveConversationUserTurn(source, message.id, (conversation, before) => {
+      if (conversation.messages.some(item => item.id === message.id)) return conversation
+      let index = conversation.messages.length
+      while (index > 0 && !before.has(conversation.messages[index - 1].id)) index--
+      const messages = [...conversation.messages]
+      messages.splice(index, 0, message)
+      return {
+        ...conversation,
+        messages,
+        title: conversation.title || (index === 0 ? generateTitle(message.content) : ''),
+        updatedAt: Math.max(updatedAt, conversation.updatedAt),
+      }
+    }, sanitizeConversationRecord, project => {
+      if (readRevision !== conversationReadRevision) return
+      let persistSelection = false
+      userTurnProjectionRevision++
+      set(state => {
+        if (!state.conversations.some(conversation => conversation.id === convId)) return state
+        const draftConversationIds = new Set(state.draftConversationIds)
+        persistSelection = draftConversationIds.delete(convId) && state.currentId === convId
+        return {
+          conversations: project ? state.conversations.map(conversation =>
+            conversation.id === convId ? project(conversation) : conversation) : state.conversations,
+          draftConversationIds: draftConversationIds.size === state.draftConversationIds.size
+            ? state.draftConversationIds : draftConversationIds,
+        }
+      })
+      if (persistSelection && get().currentId === convId) void trackConversationPersistence(writeActiveConversationSelection(convId))
+    }))
+    pendingUserTurnWrites.add(writing)
+    try {
+      return await writing
+    } finally {
+      pendingUserTurnWrites.delete(writing)
+      // Switching chats normally discards the old local-only shell. Retain it
+      // while its save can succeed, and discard it if no send did.
+      if (!hasPendingConversationUserTurn(convId)) set(state => {
+        if (state.currentId === convId || !state.draftConversationIds.has(convId)) return state
+        const draftConversationIds = new Set(state.draftConversationIds)
+        draftConversationIds.delete(convId)
+        return { draftConversationIds, conversations: state.conversations.filter(item => item.id !== convId) }
+      })
+    }
+  },
+
+  selectAnswerVersion: async (convId, msgId) => {
+    if (isConversationStoreRestoreBlocked() || isConversationLocked(convId) || hasActiveStream(convId)) return
+    let changed = false
+    let previous: Conversation | undefined
+    let selected: Conversation | undefined
+    set(state => ({ conversations: state.conversations.map(conversation => {
+      if (conversation.id !== convId) return conversation
+      const next = selectConversationAnswerVersion(conversation, msgId)
+      if (next === conversation) return conversation
+      changed = true
+      previous = conversation
+      selected = { ...next, updatedAt: Date.now() }
+      return selected
+    }) }))
+    const draft = get().draftConversationIds.has(convId)
+    if (changed && (!draft || hasPendingConversationUserTurn(convId))) {
+      try { await persistConversationRecord(get().conversations, convId, { draft }) }
+      catch (error) {
+        // Roll back only this unchanged selection; never overwrite a later
+        // user choice, new message or active run after the awaited write.
+        set(state => ({ conversations: state.conversations.map(conversation => conversation === selected ? previous! : conversation) }))
+        throw error
+      }
+    }
+  },
+
   updateMessage: (convId: string, msgId: string, updates: Partial<Message>) => {
+    if (isConversationStoreRestoreBlocked()) return
     const safeUpdates = sanitizeMessageTraceUpdates(updates)
     set((state) => {
       const updated = state.conversations.map((c) => {
         if (c.id !== convId) return c
-        return {
+        const next = {
           ...c,
           messages: c.messages.map((m) =>
             m.id === msgId ? applyMessageUpdateWithLifecycle(m, safeUpdates) : m
           ),
           updatedAt: Date.now(),
         }
+        const previous = c.messages.at(-1)
+        // Keep the selected old answer throughout preparation/cancellation.
+        // Only the exact newest attempt becoming complete adopts its version.
+        return safeUpdates.status === 'done' && previous?.id === msgId && previous.answerVersionOf && previous.status !== 'done'
+          ? selectConversationAnswerVersion(next, msgId) : next
       })
       void persistConversationRecord(updated, convId)
       return { conversations: updated }
@@ -719,6 +973,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   transitionMessageLifecycle: (convId, msgId, stage, options = {}) => {
+    if (isConversationStoreRestoreBlocked()) return
     let shouldDebouncePersist = false
     set((state) => {
       let changed = false
@@ -753,6 +1008,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   upsertMessageTrace: (convId: string, msgId: string, trace: ProcessTrace) => {
+    if (isConversationStoreRestoreBlocked()) return
     set((state) => {
       let shouldDebouncePersist = false
       let changed = false
@@ -796,12 +1052,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })
   },
 
+  async persistRecoveredWorkspaceWritebackTrace(convId, msgId, trace, signal) {
+    return persistConversationWorkspaceWritebackTrace(convId, msgId, sanitizeProcessTraceForStore(trace), signal, (persisted) => {
+      const committed = sanitizeProcessTraceForStore(persisted)
+      set((state) => {
+        const conversation = state.conversations.find(item => item.id === convId)
+        const message = conversation?.messages.find(item => item.id === msgId && item.role === 'assistant')
+        if (!conversation || !message) return state
+        const traces = message.retrievalTrace ?? []
+        const index = traces.findIndex(item => item.id === committed.id)
+        if (index >= 0 && areProcessTracesEquivalent(traces[index], committed)
+          && !traces.slice(index + 1).some(item => item.id === committed.id)) return state
+        const retrievalTrace = index < 0 ? [...traces, committed] : [
+          ...traces.slice(0, index), committed, ...traces.slice(index + 1).filter(item => item.id !== committed.id),
+        ]
+        return { conversations: state.conversations.map(item => item === conversation
+          ? { ...conversation, messages: conversation.messages.map(entry => entry === message ? { ...entry, retrievalTrace } : entry) }
+          : item) }
+      })
+    })
+  },
+
   appendContent: (convId: string, msgId: string, content: string) => {
     get().commitStreamingContent(convId, msgId, content)
   },
 
   commitStreamingContent: (convId: string, msgId: string, content: string) => {
-    if (!content) return
+    if (!content || isConversationStoreRestoreBlocked()) return
     set((state) => {
       const updated = buildStreamingContentSnapshot(state.conversations, convId, msgId, content)
       if (!updated) return state
@@ -811,6 +1088,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   commitStreamingTraceSnapshot: (convId: string, msgId: string, traces: Pick<Message, 'reasoning' | 'toolCalls' | 'retrievalTrace'>) => {
+    if (isConversationStoreRestoreBlocked()) return
     const safeTraces = sanitizeMessageTraceUpdates(traces)
     set((state) => {
       const updated = buildStreamingTraceSnapshot(state.conversations, convId, msgId, safeTraces)
@@ -820,12 +1098,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   persistStreamingContentSnapshot: (convId: string, msgId: string, content: string) => {
+    if (isConversationStoreRestoreBlocked()) return
     const snapshot = buildStreamingContentSnapshot(get().conversations, convId, msgId, content)
     if (!snapshot) return
     void persistStreamingConversationQueued(snapshot, convId)
   },
 
   flushStreamingMessage: async (convId: string, msgId: string) => {
+    assertConversationRestoreAllowsWrites()
     await flushStreamingPersist(get, convId, msgId)
   },
 
@@ -833,55 +1113,76 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ error })
   },
 
-  clearAll: async () => {
-    const previous = get()
-    conversationReadRevision++
-    cancelAllConversationAssistantDetachedWork()
-    abortAllStreams()
-    for (const timer of streamingPersistTimers.values()) clearTimeout(timer)
-    streamingPersistTimers.clear()
-    const empty: Conversation[] = []
-    set({
-      conversations: empty,
-      draftConversationIds: new Set<string>(),
-      currentId: null,
-      isLoading: false,
-      error: null,
-      historyCursor: null,
-      historyHasMore: false,
-      historyLoadingMore: false,
-    })
-    const [records, selection] = await Promise.allSettled([
-      persistConversations(empty, new Set<string>()),
-      writeActiveConversationSelection(null),
-    ])
-    if (records.status === 'rejected') {
-      // A failed transaction retains the database. Restore the visible snapshot
-      // only if the user has not started a new conversation in the meantime.
-      if (get().conversations === empty) {
-        set({
-          conversations: previous.conversations,
-          draftConversationIds: previous.draftConversationIds,
-          currentId: previous.currentId,
-          historyCursor: previous.historyCursor,
-          historyHasMore: previous.historyHasMore,
-          historyLoadingMore: false,
-        })
-        void writeActiveConversationSelection(previous.currentId).catch(() => undefined)
+  clearAll: async (mode) => {
+    assertConversationRestoreAllowsWrites()
+    const restoreRevision = getConversationStoreRestoreRevision()
+    if (pendingConversationClear) throw new Error('conversation_clear_in_progress')
+    let finishClear!: () => void
+    pendingConversationClear = new Promise(resolve => { finishClear = resolve })
+    try {
+      // Snapshot only after pending single-record deletes settle, and prohibit
+      // new ones until rollback can no longer restore a committed deletion.
+      if (pendingConversationRemovals.size) await Promise.all(pendingConversationRemovals.values())
+      // A failed clear must restore only the state after admitted sends settle.
+      if (pendingUserTurnWrites.size) await Promise.allSettled(pendingUserTurnWrites)
+      assertConversationRestoreAllowsWrites(restoreRevision)
+      const previous = get()
+      const selectionRevision = getActiveConversationSelectionRevision()
+      conversationReadRevision++
+      // Old reads may still finish, but must not hold up fresh post-clear hydration.
+      pendingChatHydration = undefined
+      stopConversationWork()
+      const empty: Conversation[] = []
+      const emptyHistory: ConversationHistoryRow[] = []
+      set({
+        conversations: empty,
+        draftConversationIds: new Set<string>(),
+        currentId: null,
+        isLoading: false,
+        error: null,
+        historyRows: emptyHistory,
+        hasLoadedHistoryPage: true,
+        historyCursor: null,
+        historyHasMore: false,
+        historyLoadingMore: false,
+        historyPageFailed: false,
+      })
+      try {
+        await trackConversationPersistence(replaceConversationRecords(empty, mode))
+      } catch (error) {
+        // Restore the durable page independently of a newer local selection/draft.
+        set(current => ({
+          ...(current.conversations === empty ? {
+            conversations: previous.conversations,
+            draftConversationIds: previous.draftConversationIds,
+            currentId: previous.currentId,
+          } : {}),
+          ...(current.historyRows === emptyHistory ? {
+            historyRows: previous.historyRows,
+            hasLoadedHistoryPage: previous.hasLoadedHistoryPage,
+            historyCursor: previous.historyCursor,
+            historyHasMore: previous.historyHasMore,
+            historyLoadingMore: false,
+            historyPageFailed: previous.historyPageFailed,
+          } : {}),
+        }))
+        throw error
       }
-      throw records.reason
-    }
-    if (selection.status === 'rejected') {
-      const detail = extractUserFacingErrorDetail(selection.reason) || st('error.unknownError')
-      get().setError(st('storage.sqliteSyncFailed', { message: clampTraceText(redactSensitiveText(detail), 240) }))
-      throw selection.reason
+      // The selection queue also tracks choices hidden by a newer unsent draft.
+      if (getActiveConversationSelectionRevision() === selectionRevision) {
+        await trackConversationPersistence(writeActiveConversationSelection(null))
+      }
+    } finally {
+      pendingConversationClear = undefined
+      finishClear()
     }
   },
 
   importData: (conversations: Conversation[]) => {
+    assertConversationRestoreAllowsWrites()
     conversationReadRevision++
-    cancelAllConversationAssistantDetachedWork()
-    abortAllStreams()
+    pendingChatHydration = undefined
+    stopConversationWork()
     const cleaned = prepareConversationsForStore(conversations)
     const currentId = cleaned[0]?.id ?? null
     set({
@@ -889,9 +1190,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       draftConversationIds: new Set<string>(),
       currentId,
       error: null,
+      isLoading: false,
+      historyRows: [],
+      hasLoadedHistoryPage: true,
       historyCursor: null,
       historyHasMore: false,
       historyLoadingMore: false,
+      historyPageFailed: false,
     })
     void writeActiveConversationSelection(currentId)
     void persistConversations(cleaned, new Set<string>())
@@ -907,6 +1212,19 @@ type StreamingPersistHandle = ReturnType<typeof setTimeout>
 
 const STREAMING_PERSIST_DELAY_MS = 420
 const streamingPersistTimers = new Map<string, StreamingPersistHandle>()
+
+function assertConversationRestoreAllowsWrites(revision = getConversationStoreRestoreRevision()): void {
+  if (isConversationStoreRestoreBlocked() || revision !== getConversationStoreRestoreRevision()) {
+    throw new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+  }
+}
+
+function stopConversationWork(): void {
+  cancelAllConversationAssistantDetachedWork()
+  abortAllStreams()
+  for (const timer of streamingPersistTimers.values()) clearTimeout(timer)
+  streamingPersistTimers.clear()
+}
 
 function streamingPersistKey(convId: string, msgId: string): string {
   return `${convId}:${msgId}`
@@ -995,8 +1313,10 @@ function scheduleStreamingPersist(getState: () => ChatState, convId: string, msg
   const key = streamingPersistKey(convId, msgId)
   const existing = streamingPersistTimers.get(key)
   if (existing) clearTimeout(existing)
+  const restoreRevision = getConversationStoreRestoreRevision()
   const timer = setTimeout(() => {
     streamingPersistTimers.delete(key)
+    if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return
     void persistStreamingConversationQueued(getState().conversations, convId)
   }, STREAMING_PERSIST_DELAY_MS)
   streamingPersistTimers.set(key, timer)
@@ -1022,11 +1342,23 @@ function persistStreamingConversationQueued(
 function persistConversationRecord(
   conversations: Conversation[],
   convId: string,
+  options?: { draft?: boolean; discardPendingUserTurns?: true | ReadonlySet<string> },
 ): Promise<void> {
   const sourceConversation = conversations.find((item) => item.id === convId)
   if (!sourceConversation) return Promise.resolve()
-  const [conversation] = sanitizeConversationsForPersistence([sourceConversation])
-  return trackConversationPersistence(saveConversationRecord(conversation))
+  return trackConversationPersistence(saveConversationRecord(sourceConversation, { ...options, prepare: sanitizeConversationRecord }))
+}
+
+function sanitizeConversationRecord(conversation: Conversation): Conversation {
+  return sanitizeConversationsForPersistence([conversation])[0]
+}
+
+function persistEditedConversation(
+  conversations: Conversation[], convId: string, draft: boolean, discardPendingUserTurns?: true | ReadonlySet<string>,
+): void {
+  if (!draft || hasPendingConversationUserTurn(convId)) {
+    void persistConversationRecord(conversations, convId, { draft, discardPendingUserTurns })
+  }
 }
 
 function persistConversations(
@@ -1038,7 +1370,7 @@ function persistConversations(
   return trackConversationPersistence(replaceConversationRecords(snapshot))
 }
 
-function trackConversationPersistence(operation: Promise<void>): Promise<void> {
+function trackConversationPersistence<T>(operation: Promise<T>): Promise<T> {
   const reported = operation.catch((error: unknown) => {
     const detail = extractUserFacingErrorDetail(error) || st('error.unknownError')
     const safeDetail = clampTraceText(redactSensitiveText(detail), 240) || st('error.unknownError')
@@ -1053,40 +1385,43 @@ function prepareConversationsForStore(conversations: Conversation[]): Conversati
   return sanitizeConversationGenerationParameterOverridesForStore(sanitizeConversationInternalOutputsForStore(sanitizeConversationAttachmentsForStore(sanitizeConversationTracesForStore(conversations))))
 }
 
-async function hydrateSqliteConversationsInBackground(readRevision: number): Promise<void> {
-  try {
-    const sqliteData = await loadConversationRecords()
-    if (readRevision !== conversationReadRevision) return
-    if (!sqliteData.length) {
-      await writeActiveConversationSelection(null)
-      return
-    }
-    const conversations = prepareConversationsForStore([...sqliteData])
-    const currentId = await readActiveConversationSelection()
-    if (readRevision !== conversationReadRevision) return
-    const selectedId = resolveLoadedActiveConversationId(conversations, currentId)
-    const currentState = useChatStore.getState()
-    if (currentState.conversations.length > 0 || currentState.draftConversationIds.size > 0) return
-    useChatStore.setState({ conversations, draftConversationIds: new Set<string>(), currentId: selectedId })
-    void writeActiveConversationSelection(selectedId)
-  } catch (error) {
-    if (readRevision !== conversationReadRevision) return
-    const message = extractUserFacingErrorDetail(error) || st('error.unknownError')
-    useChatStore.getState().setError(st('storage.sqliteRestoreFailed', { message }))
+async function readCurrentHistory<T>(
+  isCurrent: () => boolean,
+  read: () => Promise<T>,
+  publish: (snapshot: T) => void | Promise<void>,
+): Promise<boolean> {
+  for (let attempt = 0; isCurrent() && attempt < MAX_HISTORY_READ_ATTEMPTS; attempt++) {
+    const revision = historyRowRevision
+    const result = await read()
+    if (!isCurrent()) return false
+    if (revision !== historyRowRevision) continue
+    // Invoke synchronously after checking the revision: returning the snapshot
+    // to an awaiting caller leaves a microtask where a deletion can commit.
+    await publish(result)
+    return true
   }
+  if (isCurrent()) throw new Error('History changed repeatedly while loading. Retry the page.')
+  return false
+}
+
+async function readFirstOpenableConversation(ids: readonly (string | null)[], isCurrent: () => boolean): Promise<Conversation | undefined> {
+  for (const id of new Set(ids)) {
+    if (!isCurrent()) return undefined
+    if (!id) continue
+    try {
+      const record = await loadConversationRecord(id)
+      if (record?.id === id) return record
+    } catch (error) {
+      // A damaged row is still visible in History, where exact opening can
+      // explain the failure. It must not block access to the rest of the app.
+      if (!(error instanceof ConversationRepositoryDataError)) throw error
+    }
+  }
+  return undefined
 }
 
 function sanitizeConversationsForPersistence(conversations: Conversation[]): Conversation[] {
   return sanitizeConversationGenerationParameterOverridesForStore(sanitizeConversationInternalOutputsForStore(sanitizeConversationAttachmentsForStore(sanitizeConversationTracesForStore(conversations))))
-}
-
-function resolveLoadedActiveConversationId(
-  conversations: Conversation[],
-  currentId: string | null,
-): string | null {
-  return conversations.some((conversation) => conversation.id === currentId)
-    ? currentId
-    : conversations[0]?.id ?? null
 }
 
 function sanitizeConversationGenerationParameterOverridesForStore(conversations: Conversation[]): Conversation[] {
@@ -1130,6 +1465,7 @@ function sanitizeMessageTracesForStore(message: Message): Message {
   return {
     ...message,
     usageExecution: message.role === 'assistant' ? normalizeMessageUsageExecution(message.usageExecution) : undefined,
+    usageAccounting: message.role === 'assistant' && message.usageAccounting === 'provider-attempts' ? 'provider-attempts' : undefined,
     reasoning: sanitizeProcessTracesForBoundary(message.reasoning),
     toolCalls: sanitizeProcessTracesForBoundary(message.toolCalls),
     retrievalTrace: sanitizeProcessTracesForBoundary(message.retrievalTrace),
@@ -1140,6 +1476,7 @@ function sanitizeMessageTracesForStore(message: Message): Message {
 function sanitizeMessageTraceUpdates(updates: Partial<Message>): Partial<Message> {
   const safe = { ...updates }
   if ('usageExecution' in safe) safe.usageExecution = normalizeMessageUsageExecution(safe.usageExecution)
+  if ('usageAccounting' in safe) safe.usageAccounting = safe.usageAccounting === 'provider-attempts' ? 'provider-attempts' : undefined
   if ('reasoning' in safe) safe.reasoning = sanitizeProcessTracesForBoundary(safe.reasoning)
   if ('toolCalls' in safe) safe.toolCalls = sanitizeProcessTracesForBoundary(safe.toolCalls)
   if ('retrievalTrace' in safe) safe.retrievalTrace = sanitizeProcessTracesForBoundary(safe.retrievalTrace)
@@ -1171,7 +1508,7 @@ function applyMessageUpdateWithLifecycle(message: Message, updates: Partial<Mess
     merged.responseLifecycle = transitionResponseLifecycle(
       lifecycle,
       terminalStage,
-      updates.completedAt ?? Date.now(),
+      updates.completedAt ?? message.completedAt ?? (lifecycle.stage === terminalStage ? lifecycle.completedAt : undefined) ?? Date.now(),
     )
   } else {
     merged.responseLifecycle = lifecycle

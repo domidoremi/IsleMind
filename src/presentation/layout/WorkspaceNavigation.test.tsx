@@ -59,6 +59,25 @@ it('uses one keyboard stop and skips unavailable choices when navigating or wrap
   expect(select).toHaveBeenCalledTimes(4)
 })
 
+it.each(['tab', 'radio'] as const)('leaves browser shortcuts and IME keystrokes alone in a web %s group', async role => {
+  const select = jest.fn()
+  const focus = jest.fn()
+  const view = await render(<WorkspaceTabs value="a" tabs={tabs} onChange={select} role={role} testID="workspace-keys" />)
+  const group = view.getByTestId('workspace-keys')
+  for (const [key, extra] of [
+    ['ArrowLeft', { altKey: true }], ['Home', { ctrlKey: true }], ['ArrowRight', { metaKey: true }],
+    ['ArrowRight', { shiftKey: true }], ['End', { nativeEvent: { isComposing: true } }],
+    ['ArrowDown', { defaultPrevented: true }],
+  ] as const) {
+    const preventDefault = jest.fn()
+    await fireEvent(group, 'keyDown', { key, ...extra, preventDefault,
+      currentTarget: { querySelectorAll: () => tabs.map(() => ({ focus })) } })
+    expect(preventDefault).not.toHaveBeenCalled()
+  }
+  expect(select).not.toHaveBeenCalled()
+  expect(focus).not.toHaveBeenCalled()
+})
+
 it('keeps radio semantics and blocks both keyboard and touch changes while saving', async () => {
   const change = jest.fn()
   const view = await render(<WorkspaceTabs role="radio" accessibilityLabel="Fallback consent" value="a" tabs={tabs}

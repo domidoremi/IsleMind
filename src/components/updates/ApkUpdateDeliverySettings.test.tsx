@@ -52,7 +52,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   clearAutomaticApkUpdatePromptSession()
   useSettingsStore.setState({ ...initial,
-    updateSettings: (patch) => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, ...patch } }),
+    updateSettings: async (patch) => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, ...patch } }),
     settings: {
     ...initial.settings, autoApkDownloadEnabled: false, apkUpdateBannerEnabled: true, ignoredApkUpdate: undefined,
   } }, true)

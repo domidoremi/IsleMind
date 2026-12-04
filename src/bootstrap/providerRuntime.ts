@@ -1,3 +1,4 @@
+import { Platform } from 'react-native'
 import { chooseCredentialForModel, routingPlanPolicy } from '@/modules/providers'
 import type {
   ProviderRuntimeAudioTranscriptionInput,
@@ -43,6 +44,7 @@ import {
   createProviderProbe,
   createProviderStreamRuntime,
   ProviderHttpError,
+  ProviderOperationFailure,
   ProviderStreamEventBuffer,
   snapshotProviderRuntimeRequest,
   throwIfProviderRetryAborted,
@@ -51,6 +53,7 @@ import {
   type ProviderEmbeddingOptions,
   type ProviderEmbeddingResult,
   type ProviderCredentialSynchronization,
+  type ProviderCredentialSynchronizationOptions,
   type ProviderMediaAdapter,
   type ProviderModelList,
   type ProviderModelDiscoveryAdapter,
@@ -404,15 +407,21 @@ export async function streamProviderChat(
     throw error
   }
   if (signal.aborted) return cancelled()
-  if (!selection) {
+  // A current scope and slot do not authorize a different key than the one admitted.
+  if (!selection || selection.provider.apiKey !== request.provider.apiKey) {
     throw new Error('The admitted model route changed before dispatch. Retry to re-evaluate your preference.')
   }
+  let streamSignal: AbortSignal | undefined
+  const checkCancellation = () => {
+    throwIfProviderRetryAborted(signal)
+    if (streamSignal) throwIfProviderRetryAborted(streamSignal)
+  }
   let active: { operation: ProviderModelOperation; model: string; completed: boolean; evidence?: ProviderModelAvailabilityEvidence } | undefined
-  const settle = async () => {
+  const settle = async (streamSignal?: AbortSignal) => {
     const previous = active
     active = undefined
     if (previous) await providerModelAvailabilityRuntime.settleExecution(previous.operation, previous.model,
-      signal.aborted ? { kind: 'operational', reason: 'cancelled' }
+      signal.aborted || streamSignal?.aborted ? { kind: 'operational', reason: 'cancelled' }
         : previous.evidence ?? (previous.completed ? { kind: 'generation_success' } : { kind: 'operational', reason: 'partial' }))
   }
   const observedRequest: ProviderRuntimeChatRequest = {
@@ -426,15 +435,15 @@ export async function streamProviderChat(
       request.onExecutionFailure?.(code)
     },
     async onExecutionTarget(target) {
-      throwIfProviderRetryAborted(signal)
-      await settle()
-      throwIfProviderRetryAborted(signal)
+      checkCancellation()
+      await settle(streamSignal)
+      checkCancellation()
       const operation = await providerModelAvailabilityRuntime.beginExecution(target, target.attemptId)
       active = { operation, model: target.model, completed: false }
-      throwIfProviderRetryAborted(signal)
+      checkCancellation()
       if (target.scope && (target.scope.scopeId !== operation.scopeId || target.scope.epoch !== operation.epoch)) throw new Error('Provider scope changed before dispatch')
       await request.onExecutionTarget?.(snapshotPlainData({ ...target, scope: { scopeId: operation.scopeId, epoch: operation.epoch } }))
-      throwIfProviderRetryAborted(signal)
+      checkCancellation()
     },
   }
   try {
@@ -452,10 +461,11 @@ export async function streamProviderChat(
       },
       ...(onCitations ? { onCitations } : {}), ...(onTrace ? { onTrace } : {}),
     })
+    streamSignal = handle.controller.signal
     return { ...handle, done: handle.done.catch((error) => {
       if (active) active.evidence ??= { kind: 'operational', reason: 'partial' }
       throw error
-    }).finally(settle) }
+    }).finally(() => settle(handle.controller.signal)) }
   } catch (error) {
     if (active) active.evidence ??= { kind: 'operational', reason: 'partial' }
     await settle()
@@ -474,6 +484,8 @@ export async function generateProviderText(request: ProviderRuntimeChatRequest):
   )
   await handle.done
   if (failure) throw failure
+  if (request.signal) throwIfProviderRetryAborted(request.signal)
+  throwIfProviderRetryAborted(handle.controller.signal)
   return text
 }
 
@@ -488,7 +500,7 @@ export async function testProviderModelRuntime(
 
 export async function synchronizeProviderCredentials(
   provider: AIProvider,
-  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  options: ProviderCredentialSynchronizationOptions = {},
 ): Promise<ProviderOperationResult<AIProvider>> {
   const synchronization = await resolveProviderCredentialSynchronization()
   return synchronization.synchronize(provider, options)
@@ -522,40 +534,58 @@ export async function discoverProviderModels(
   provider: AIProvider,
   timeoutMs: number,
   signal?: AbortSignal,
+  assertCurrentConfiguration?: () => void,
 ): Promise<AIModel[]> {
-  if (provider.apiKeySource) {
-    const result = await discoverProviderModelsDetailed(provider, timeoutMs, signal)
-    if (result.status === 'cancelled') { const error = new Error('Model discovery cancelled'); error.name = 'AbortError'; throw error }
-    if (result.status === 'failure') {
-      // Preserve the legacy operation classifier without putting raw response
-      // bodies into the evidence envelope or persisted diagnostics.
-      if (result.httpStatus !== undefined) throw new ProviderHttpError(result.httpStatus, '', result.retryAfterMs)
-      const error = new Error(result.failureReason === 'network' ? 'Network request failed' : `Model discovery failed: ${result.failureReason ?? 'unknown'}`)
-      if (result.failureReason === 'timeout') error.name = 'AbortError'
-      throw error
-    }
-    return result.models
+  const result = provider.apiKeySource
+    ? await discoverProviderModelsDetailed(provider, timeoutMs, signal, assertCurrentConfiguration)
+    : await (await resolveProviderModelDiscoveryAdapter()).discoverDetailed(provider, { timeoutMs, signal, assertCurrentConfiguration })
+  if (result.status === 'cancelled') { const error = new Error('Model discovery cancelled'); error.name = 'AbortError'; throw error }
+  if (result.status === 'failure') {
+    // Preserve the legacy operation classifier without putting raw response
+    // bodies into the evidence envelope or persisted diagnostics.
+    if (result.httpStatus !== undefined) throw new ProviderHttpError(result.httpStatus, '', result.retryAfterMs)
+    const error = new Error(result.failureReason === 'network' ? 'Network request failed' : `Model discovery failed: ${result.failureReason ?? 'unknown'}`)
+    if (result.failureReason === 'timeout') error.name = 'AbortError'
+    throw error
   }
-  return (await resolveProviderModelDiscoveryAdapter()).discover(provider, {
-    timeoutMs,
-    ...(signal ? { signal } : {}),
-  })
+  // Only a usable response can replace the saved catalog. Compatible endpoints
+  // without any completeness signal still support ordinary discovery.
+  if (result.status === 'unsupported' || result.completeness === 'partial') {
+    const { st } = await import('@/i18n/service')
+    if (result.status === 'unsupported') {
+      throw new ProviderOperationFailure('models_endpoint_unavailable', st('providerOperation.modelsEndpointUnavailable'))
+    }
+    throw new Error(st('providerOperation.incompleteModels'))
+  }
+  return result.models
 }
 
 export async function discoverProviderModelsDetailed(
   provider: AIProvider,
   timeoutMs: number,
   signal?: AbortSignal,
+  assertCurrentConfiguration?: () => void,
 ) {
   const { providerModelAvailabilityRuntime, resolveRuntimeModelIdentity } = await import('./providerModelAvailabilityRuntime')
-  const checkConfiguration = providerModelAvailabilityRuntime.captureConfiguration()
+  const checkScope = providerModelAvailabilityRuntime.captureConfiguration(provider.id)
+  const checkConfiguration = () => {
+    assertCurrentConfiguration?.()
+    checkScope()
+  }
   checkConfiguration()
   const adapter = await resolveProviderModelDiscoveryAdapter()
-  if (!provider.apiKeySource) return adapter.discoverDetailed(provider, { timeoutMs, signal })
+  if (!provider.apiKeySource) return adapter.discoverDetailed(provider, { timeoutMs, signal, assertCurrentConfiguration: checkConfiguration })
   const identity = await resolveRuntimeModelIdentity(provider, provider.models[0] ?? '')
   checkConfiguration()
-  return providerModelAvailabilityRuntime.observeDiscovery(identity,
-    (operation) => { checkConfiguration(); return adapter.discoverDetailed(provider, { timeoutMs, signal, scope: identity, operation }) })
+  return providerModelAvailabilityRuntime.observeDiscovery(identity, async (operation) => {
+    checkConfiguration()
+    const result = await adapter.discoverDetailed(provider, {
+      timeoutMs, signal, scope: identity, operation, assertCurrentConfiguration: checkConfiguration,
+    })
+    // A retired run must not publish even the pages it received before rotation.
+    if (!signal?.aborted) checkConfiguration()
+    return result
+  })
 }
 
 export async function transcribeProviderAudio(request: ProviderRuntimeAudioTranscriptionInput): Promise<string> {
@@ -622,6 +652,7 @@ function resolveProviderMediaAdapter(): Promise<ProviderMediaAdapter> {
       temperature: 0.1,
       maxTokens: 2048,
       generationParameterSources: { temperature: 'internal-policy', maxTokens: 'internal-policy' },
+      signal: input.signal,
       usageContext: { source: 'transcription' },
     }),
   }))
@@ -787,7 +818,7 @@ function resolveProviderModelList(): Promise<ProviderModelList> {
       return issue ? { code: 'models_endpoint_unavailable', message: issue.message } : undefined
     },
     credentialGroupId: findCredentialGroupIdForKey,
-    fetchModels: (provider, timeoutMs, signal) => discoverProviderModels(provider, timeoutMs, signal),
+    fetchModels: discoverProviderModels,
     fetchFailure: providerFetchFailure,
   }))
   return providerModelListPromise
@@ -913,10 +944,9 @@ function resolveProviderModelTest(): Promise<ProviderModelTest> {
           provider.capabilities?.modelList === true,
         )
       },
-      discoverModels: (provider, timeoutMs, signal) => (
-        discoverProviderModels(provider, timeoutMs, signal)
-      ),
-      discoverModelsDetailed: async (provider, timeoutMs, signal) => (await resolveProviderModelDiscoveryAdapter()).discoverDetailed(provider, { timeoutMs, signal }),
+      discoverModels: discoverProviderModels,
+      discoverModelsDetailed: async (provider, timeoutMs, signal, assertCurrentConfiguration) =>
+        (await resolveProviderModelDiscoveryAdapter()).discoverDetailed(provider, { timeoutMs, signal, assertCurrentConfiguration }),
     })
     return createProviderModelTest({
     defaultTimeoutMs: MODEL_TEST_TIMEOUT_MS,
@@ -941,7 +971,7 @@ function resolveProviderModelTest(): Promise<ProviderModelTest> {
       return issue ? { code: 'models_endpoint_unavailable', message: issue.message } : undefined
     },
     reasoningEffortOptions: getReasoningEffortOptions,
-    maxOutputTokens: (provider, model) => getModelConfig(model, provider.type, provider.modelConfigs).maxOutputTokens,
+    maxOutputTokens: (provider, model) => getModelConfig(model, provider.type, provider).maxOutputTokens,
     normalizeModelId,
     usesResponsesApi: (request) => usesOpenAIResponses(request as unknown as ProviderRuntimeChatRequest),
     resolveEndpoint(request, usesResponsesApi) {
@@ -1075,7 +1105,8 @@ function resolveProviderStreamRuntime() {
         buildFallbackCandidates: buildProviderFallbackCandidates,
         fallbackEffects: providerRuntimeFallbackEffects,
       }),
-      hasWebSocketRuntime: () => typeof WebSocket !== 'undefined',
+      // Browser WebSocket cannot send the provider's authentication headers.
+      hasWebSocketRuntime: () => Platform.OS !== 'web' && typeof WebSocket !== 'undefined',
     })
   })
   return providerStreamRuntimePromise
@@ -1288,7 +1319,7 @@ function buildModelOperationDeclarations(
   if (!request.toolDefinitions?.length || provider.capabilities?.nativeTools !== true) return []
   // Bound canonical requests already carry their observed upstream identity.
   const modelId = request.providerStateBinding ? request.model : resolveProviderModelAlias(provider, request.model)
-  const model = getModelConfig(modelId, provider.type, provider.modelConfigs)
+  const model = getModelConfig(modelId, provider.type, provider)
   if (model.supportsTools === false) return []
   const target = resolveProviderNativeToolDeclarationTarget(provider.type, {
     preferredEndpoint: model.preferredEndpoint === 'responses' ? 'responses' : 'chat',

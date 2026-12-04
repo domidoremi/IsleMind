@@ -57,9 +57,6 @@ const conversationTaskCardKeys = [
   'taskCardCount',
   'taskCardCancel',
   'taskCardCancelHint',
-  'taskCardEvidence',
-  'taskCardChecks',
-  'taskCardArtifactReady',
   'taskCardActionPending',
   'taskCardEvidenceNeeded',
   'taskCardRepairEvidence',
@@ -252,18 +249,10 @@ async function run() {
   const messageActionSelectorsSource = read('src/presentation/features/conversations/workflowMessageActionSelectors.ts')
   const messageActionPolicySource = read('src/modules/tasks/application/workflowMessageActionPolicy.ts')
   const legacyMessageAdapterPath = path.join(root, 'src/services/agent/agentMessageAdapter.ts')
-  const workflowTaskEvidenceSource = read('src/components/chat/workflowTaskEvidence.ts')
   assert.ok(taskCardSource.includes('collectVisibleProcessTraces'), 'Agent task card reads visible trace evidence')
   assert.ok(taskCardSource.includes('getActiveTraceTitle'), 'Agent task card surfaces active trace titles')
   assert.ok(taskCardSource.includes('getActiveTraceStageLabel'), 'Agent task card surfaces active trace stage labels')
-  assert.ok(taskCardSource.includes('summarizeWorkflowTaskEvidence'), 'Chat task card summarizes trace evidence into visible chips')
-  assert.ok(workflowTaskEvidenceSource.includes('readTraceNonNegativeNumber'), 'workflow evidence summary reads bounded numeric trace metadata')
-  assert.ok(taskCardSource.includes('evidenceCount'), 'Chat task card reads evidence counts from traces')
-  assert.ok(workflowTaskEvidenceSource.includes('sourceEvidenceCount'), 'Chat task card reads source evidence counts from work artifacts')
-  assert.ok(taskCardSource.includes('acceptanceCheckCount'), 'Chat task card reads acceptance check counts from workflow plans')
-  assert.ok(workflowTaskEvidenceSource.includes('workArtifactOutput'), 'Chat task card detects work artifact readiness')
-  assert.ok(taskCardSource.includes('WorkflowTaskEvidenceChip'), 'Chat task card renders evidence/check/artifact chips')
-  assert.ok(taskCardSource.includes('showEvidenceRow'), 'Chat task card renders its evidence row only when real evidence or an action is available')
+  assert.doesNotMatch(taskCardSource, /WorkflowTaskEvidenceChip|(?:evidence|acceptanceCheck)Count/, 'Chat task card leaves evidence counts out of the active conversation')
   for (const removedPlaceholderKey of ['taskCardTracePending', 'taskCardEvidencePending', 'taskCardChecksPending', 'taskCardArtifactPending']) {
     assert.equal(taskCardSource.includes(removedPlaceholderKey), false, `Chat task card does not restore speculative ${removedPlaceholderKey} copy`)
   }
@@ -297,8 +286,6 @@ async function run() {
     }
     assert.ok(resource.chat.taskCardProgress.includes('{{percent}}'), `${locale} Chat progress copy keeps percent interpolation`)
     assert.ok(resource.chat.taskCardCount.includes('{{count}}'), `${locale} Chat count copy keeps count interpolation`)
-    assert.ok(resource.chat.taskCardEvidence.includes('{{count}}'), `${locale} Chat evidence copy keeps count interpolation`)
-    assert.ok(resource.chat.taskCardChecks.includes('{{count}}'), `${locale} Chat checks copy keeps count interpolation`)
   }
 
   console.log('Conversation task activity runtime tests passed')

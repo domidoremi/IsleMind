@@ -54,6 +54,68 @@ function boundedProbe(source) {
   assert.equal(result.status, 0, result.stderr || result.stdout)
 }
 
+async function verifyXmlParserInterop() {
+  const assert = require('node:assert/strict')
+  const variants = [require('fast-xml-parser'), await import('fast-xml-parser')]
+  for (const { XMLParser, XMLValidator } of variants) {
+    // Match the Atom parser's options in githubReleaseChannel.ts; preserve
+    // namespace names, link attributes, numeric-looking text and raw entities.
+    const xml = '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="urn:fixture"><entry>'
+      + '<title>001</title><link rel="alternate" href="https://example.invalid/tag?v=1&amp;x=2"/>'
+      + '<media:content type="text">A &amp; B</media:content></entry></feed>'
+    const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_',
+      textNodeName: '#text', parseTagValue: false, processEntities: false, trimValues: true })
+    assert.equal(XMLValidator.validate(xml), true)
+    const { feed } = parser.parse(xml)
+    assert.equal(feed['@_xmlns'], 'http://www.w3.org/2005/Atom')
+    assert.equal(feed.entry.title, '001')
+    assert.equal(feed.entry.link['@_href'], 'https://example.invalid/tag?v=1&amp;x=2')
+    assert.deepEqual(feed.entry['media:content'], { '#text': 'A &amp; B', '@_type': 'text' })
+
+    // GHSA-474x-hrwr-fgx4 needs non-default stopNodes; the app currently does
+    // not enable it. Exercise the advisory path as a dependency regression.
+    const stopped = new XMLParser({ stopNodes: ['stop'], processEntities: false })
+    assert.deepEqual(stopped.parse('<stop><literal> &amp; preserved</stop>'),
+      { stop: '<literal> &amp; preserved' })
+    assert.throws(() => stopped.parse('<stop>' + '<a '.repeat(100000)), /Unexpected end/i)
+    // GHSA-7cfw-w2rf-f3jc reaches both the public validator used by the ADB
+    // evidence tool and parse(xml, true), with a stray '=' after whitespace.
+    const invalidAttributes = '<a ' + ' '.repeat(200000) + '=>'
+    assert.notEqual(XMLValidator.validate(invalidAttributes), true)
+    assert.throws(() => new XMLParser().parse(invalidAttributes, true), Error)
+  }
+}
+
+function verifyWindowsCommandParsing() {
+  const assert = require('node:assert/strict')
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  try {
+    // Inspect the actual Windows parser on every test host. _parse never
+    // starts a process; the synthetic command is also absent from PATH.
+    const parse = require('cross-spawn')._parse
+    const args = ['" & never-executed & "', String.raw`x\\" --evil`, String.raw`C:\some\dir\\`,
+      '%ISLEMIND_NEVER_EXPAND%', '!ISLEMIND_NEVER_EXPAND!', '--check']
+    const escaped = ['""" & never-executed & """', String.raw`"x\\\\"" --evil"`, String.raw`"C:\some\dir\\\\"`,
+      '"%%cd:~,%ISLEMIND_NEVER_EXPAND%%cd:~,%"', '"!ISLEMIND_NEVER_EXPAND!"', '"--check"']
+    // Both advisory inputs must keep their quote/backslash boundaries and
+    // the following argument, including batch names Windows normalizes.
+    for (const command of ['islemind-unresolved-review.cmd', 'islemind-unresolved-review.bat',
+      'islemind-unresolved-review.cmd. ']) {
+      const parsed = parse(command, args, { env: { PATH: '' } })
+      assert.deepEqual(parsed.args.slice(0, -1), ['/d', '/e:on', '/v:off', '/s', '/c'])
+      assert.equal(parsed.args.at(-1), `""${command}" ${escaped.join(' ')}"`)
+      assert.equal(parsed.options.windowsVerbatimArguments, true)
+      assert.deepEqual(parsed.original.args, args)
+      for (const newline of ['\n', '\r']) {
+        assert.throws(() => parse(command, [`a${newline}never-executed`], { env: { PATH: '' } }), TypeError)
+      }
+    }
+  } finally {
+    Object.defineProperty(process, 'platform', descriptor)
+  }
+}
+
 async function verifyCompressionAbortCleanup() {
   const http = require('node:http')
   const zlib = require('node:zlib')
@@ -94,11 +156,14 @@ async function verifyCompressionAbortCleanup() {
 async function verifyCurrentSecurityFixes() {
   for (const [name, version] of Object.entries({
     'decode-uri-component': '0.5.1', 'markdown-it': '14.3.3', 'shell-quote': '1.11.0',
-    compression: '1.8.2', 'source-map-js': '1.2.2', 'node-forge': '1.4.2',
+    compression: '1.8.2', 'source-map-js': '1.2.2', 'node-forge': '1.4.4',
+    'fast-xml-parser': '5.12.1', 'cross-spawn': '7.1.0',
   })) {
     assert.equal(JSON.parse(fs.readFileSync(path.join(packageDirectory(name), 'package.json'), 'utf8')).version, version,
       `${name} runs the reviewed compatible security version`)
   }
+  boundedProbe(`(${verifyXmlParserInterop.toString()})().catch(error => { console.error(error); process.exitCode = 1 })`)
+  boundedProbe(`(${verifyWindowsCommandParsing.toString()})()`)
   const quote = require('shell-quote').quote
   for (const terminator of ['\n', '\r', '\u2028', '\u2029']) {
     assert.throws(() => quote(['echo', { comment: 'fixture' }, `a${terminator}never-executed;#`]), TypeError)

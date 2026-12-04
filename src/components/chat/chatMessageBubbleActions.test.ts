@@ -2,12 +2,13 @@ import { waitFor } from '@testing-library/react-native'
 import type { TFunction } from 'i18next'
 import * as Clipboard from 'expo-clipboard'
 import type { Message } from '@/types/chatContracts'
+import { WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
 import { summarizeWorkArtifact } from '@/utils/workArtifact'
 import { formatProcessTraceForCopy } from './tracePresentation'
 import { confirmConversationAction } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
 import type { AssistantRun } from '@/modules/assistant-runtime'
-import { confirmActionForMessage, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact } from './chatMessageBubbleActions'
+import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact } from './chatMessageBubbleActions'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -43,12 +44,129 @@ describe.each([
   })
 })
 
+it('copies only the visible assistant reply and preserves a user-authored code block', async () => {
+  const code = '```xml\n<think>Literal user example.</think>\n```'
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+  expect(await copyChatMessageText({ dialog, t, message: {
+    ...message, responseText: '<tool_call>private <tool_call>nested</tool_call> still private</tool_call>Visible answer.',
+  } })).toBe(true)
+  expect(await copyChatMessageText({ dialog, t, message: { ...message, role: 'user', responseText: code } })).toBe(true)
+  expect(Clipboard.setStringAsync).toHaveBeenNthCalledWith(1, 'Visible answer.')
+  expect(Clipboard.setStringAsync).toHaveBeenNthCalledWith(2, code)
+})
+
+it('does not claim to have copied a hidden-only reply', async () => {
+  expect(await copyChatMessageText({ dialog, t, message: { ...message, responseText: '<think>Private text.</think>' } })).toBe(false)
+  expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+})
+
 it('does not touch the clipboard for absent process traces or work artifacts', async () => {
   const empty: Message = { ...message, content: 'Plain answer', responseText: undefined, retrievalTrace: [] }
   expect(await copyChatMessageProcessTrace({ dialog, message: empty, t })).toBe(false)
   expect(await copyChatMessageWorkArtifact({ dialog, message: empty, t })).toBe(false)
   expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
   expect(dialog.toast).not.toHaveBeenCalled()
+})
+
+const visibleArtifact = [
+  '## Summary', '- Final review copy.',
+  '## Action items', '- Owner: Alex; Next: Review the final draft.',
+  '## Decision log', '- Keep the pilot private.',
+  '## Risks', '- The schedule could slip.',
+  '## Open questions', '- Is the review date confirmed?',
+].join('\n')
+const visibleEvidence = '## Evidence\n- The review notes are saved.'
+const legacyArtifactTrace: NonNullable<Message['toolCalls']>[number] = {
+  id: 'legacy-artifact', type: 'tool', title: 'Audit work artifact', status: 'done',
+  metadata: {
+    source: 'work-artifact', contract: WORK_ARTIFACT_WORKFLOW_CONTRACT,
+    quality: 'complete', followUpPrompt: 'Continue the work: INTERNAL ARTIFACT FIXTURE.',
+  },
+}
+
+describe.each([
+  ['work artifact', continueChatMessageWorkArtifact],
+  ['workflow', continueChatAgentWorkflow],
+] as const)('%s continuation', (_label, continueWork) => {
+  it('drafts the public next step instead of unverified trace text', () => {
+    const onApplyStarter = jest.fn()
+    const assistantReply: Message = {
+      ...message, responseText: `${visibleArtifact}\n${visibleEvidence}`, toolCalls: [legacyArtifactTrace],
+    }
+
+    continueWork({ dialog, message: assistantReply, onApplyStarter, t })
+
+    expect(onApplyStarter).toHaveBeenCalledTimes(1)
+    expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Review the final draft'))
+    expect(onApplyStarter.mock.calls[0]?.[0]).not.toContain('INTERNAL ARTIFACT FIXTURE')
+  })
+
+  it('keeps a generic draft available when the old receipt is the only result', () => {
+    const onApplyStarter = jest.fn()
+    const assistantReply: Message = { ...message, responseText: '', toolCalls: [legacyArtifactTrace] }
+
+    continueWork({ dialog, message: assistantReply, onApplyStarter, t })
+
+    expect(onApplyStarter).toHaveBeenCalledTimes(1)
+    expect(onApplyStarter).toHaveBeenCalledWith('messageBubble.continueWorkArtifactPrompt')
+  })
+})
+
+it('does not create an artifact draft from an unfinished receipt', () => {
+  const onApplyStarter = jest.fn()
+  const assistantReply: Message = { ...message, responseText: '', toolCalls: [{ ...legacyArtifactTrace, status: 'running' }] }
+
+  continueChatMessageWorkArtifact({ dialog, message: assistantReply, onApplyStarter, t })
+
+  expect(onApplyStarter).not.toHaveBeenCalled()
+})
+
+it('keeps the recorded recovery step for a failed workflow', () => {
+  const onApplyStarter = jest.fn()
+  const assistantReply: Message = { ...message, status: 'error', reasoning: [{
+    id: 'failed-workflow', type: 'system', title: 'Agent workflow', status: 'error',
+    metadata: { failureNextStep: 'Retry verifying the review notes.', failedStepNumber: 2, failedPlanStepCount: 3 },
+  }] }
+
+  continueChatAgentWorkflow({ dialog, message: assistantReply, onApplyStarter, t })
+
+  expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Retry verifying the review notes.'))
+  expect(onApplyStarter.mock.calls[0]?.[0]).toContain('Step: 2/3')
+})
+
+it('copies and continues a complete artifact with only its displayed next step', async () => {
+  const assistantReply: Message = { ...message, responseText: `${visibleArtifact}\n${visibleEvidence}`.replace(
+    'final draft', '<islemind_tool_call><think>INTERNAL ARTIFACT FIXTURE</think></islemind_tool_call>final draft',
+  ) }
+  const onApplyStarter = jest.fn()
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+
+  expect(await copyChatMessageWorkArtifact({ dialog, message: assistantReply, t })).toBe(true)
+  continueChatMessageWorkArtifact({ dialog, message: assistantReply, onApplyStarter, t })
+
+  const handoff = jest.mocked(Clipboard.setStringAsync).mock.calls[0]?.[0]
+  expect(handoff).toContain('Review the final draft.')
+  expect(handoff).toContain('The review notes are saved.')
+  expect(handoff).not.toContain('INTERNAL ARTIFACT FIXTURE')
+  expect(onApplyStarter).toHaveBeenCalledWith(expect.stringContaining('Review the final draft'))
+  expect(onApplyStarter.mock.calls[0]?.[0]).not.toContain('INTERNAL ARTIFACT FIXTURE')
+})
+
+it('does not use a hidden evidence section to qualify a work artifact for continuation', () => {
+  const onApplyStarter = jest.fn()
+  const assistantReply: Message = { ...message, responseText: `${visibleArtifact}\n<think>\n${visibleEvidence}\n</think>` }
+
+  continueChatMessageWorkArtifact({ dialog, message: assistantReply, onApplyStarter, t })
+
+  expect(onApplyStarter).not.toHaveBeenCalled()
+  expect(dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.copyWorkArtifactEmpty', tone: 'amber' })
+})
+
+it('does not copy an artifact that exists entirely inside a private block', async () => {
+  const assistantReply: Message = { ...message, responseText: `<think>\n${visibleArtifact}\n${visibleEvidence}\n</think>` }
+
+  expect(await copyChatMessageWorkArtifact({ dialog, message: assistantReply, t })).toBe(false)
+  expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
 })
 
 it.each([true, false])('an unavailable diff can only be declined or dismissed (decline=%s)', async decline => {

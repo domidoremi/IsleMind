@@ -1,10 +1,10 @@
 import { measureInlinePcmWave } from './providerWaveAudio'
 
 /** Conservative per-image upper bounds, not a character estimate of Base64 or a bill.
- * Rules checked against official docs on 2026-09-23:
+ * Rules checked against official docs on 2026-09-23 (Gemini 4: 2026-11-26):
  * https://developers.openai.com/api/docs/guides/images-vision
  * https://platform.claude.com/docs/en/build-with-claude/vision
- * https://ai.google.dev/gemini-api/docs/media-resolution
+ * https://aistudio.google.com/docs/media-resolution?generate-content=true
  * Unknown model/media rules require an adapter-supplied measurement; never guess zero.
  */
 export function providerImageTokenUpperBound(input: {
@@ -38,7 +38,7 @@ export function providerImageTokenUpperBound(input: {
     // cheaper tier from aliases that a provider may update in place.
     return 4784
   }
-  if (input.providerType === 'google' && /^gemini-3(?:\.|-)/.test(model)) {
+  if (input.providerType === 'google' && (/^gemini-3(?:\.|-)/.test(model) || /^gemini-4-(?:carbon|argon|neon|hydrogen)$/.test(model))) {
     const resolution = typeof input.resolution === 'string' ? input.resolution.toLowerCase().replace(/^media_resolution_/, '') : 'unspecified'
     if (resolution === 'low') return 280
     if (resolution === 'medium') return 560
@@ -48,14 +48,17 @@ export function providerImageTokenUpperBound(input: {
   return undefined
 }
 
-/** Google documents 32 input tokens/second of audio (checked 2026-09-29):
- * https://ai.google.dev/gemini-api/docs/audio#technical-details-about-audio
+/** Google documents 32 input tokens/second of audio (checked 2026-11-26):
+ * https://aistudio.google.com/docs/audio#technical-details
+ * The media-resolution guide lists 25/sec for Gemini 4/3; retain the larger
+ * published bound until these references agree.
  * Round duration UP to a whole second and add one second for framing. This is
  * admission estimation, not billing; final provider usage remains authoritative.
  * Deliberately no rule for remote files, compressed audio or compatible aliases.
  */
 export function providerWaveTokenUpperBound(input: { providerType?: string; model?: string; base64: string }): number | undefined {
   if (input.providerType !== 'google' || ![
+    'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon',
     'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash',
     'gemini-3.5-flash-lite', 'gemini-3.1-pro', 'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-3-pro-preview',

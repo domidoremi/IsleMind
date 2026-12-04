@@ -1,5 +1,8 @@
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
+import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
+import { pickBrowserFile } from '@/platform/native/browserFilePicker'
+import { ProviderConfigurationConflictError, ProviderContextCapacityError, reportProviderExecutionTarget, type ProviderRuntimeChatRequest } from '@/modules/providers'
 import { importKnowledgeFile, importKnowledgePlainText } from './knowledgeDocumentImportRuntime'
 import type { Settings } from '@/types/settingsContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -11,6 +14,7 @@ const mockInitialize = jest.fn(async () => [])
 let mockSettings = { embeddingMode: 'local', localEmbeddingModelId: 'reviewed-local' } as Settings
 jest.mock('react-native', () => ({ Platform: { OS: 'web' } }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
+jest.mock('@/platform/native/browserFilePicker', () => ({ pickBrowserFile: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(), getInfoAsync: jest.fn(), deleteAsync: jest.fn(async () => undefined), EncodingType: { UTF8: 'utf8' },
 }))
@@ -29,13 +33,10 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
   knowledgeRepository: { listMemories: () => mockInitialize(), listDocuments: async () => [] },
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: mockSettings }) } }))
-jest.mock('@/modules/providers', () => ({
-  ...jest.requireActual('@/modules/providers/providerConfigurationMutation'),
-  ProviderContextCapacityError: jest.requireActual('@/modules/providers/providerContextCapacity').ProviderContextCapacityError,
-}))
 jest.mock('@/services/runtimeHealthLog', () => ({ logContextOperation: async () => undefined }))
 
 const blobDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Blob')
+const BrowserFile: typeof File = require('node:buffer').File
 beforeAll(() => Object.defineProperty(globalThis, 'Blob', { configurable: true, value: require('node:buffer').Blob }))
 afterAll(() => {
   if (blobDescriptor) Object.defineProperty(globalThis, 'Blob', blobDescriptor)
@@ -80,6 +81,41 @@ it('detaches provider and indexing configuration before the file picker resolves
     provider: expect.objectContaining({ apiKey: 'synthetic-old-key', baseUrl: 'https://old.invalid/v1' }),
     localEmbeddingModelId: 'reviewed-local',
   }))
+})
+
+it('imports a browser Markdown file with an empty MIME type through the gesture-bound picker', async () => {
+  const text = '# Notes\n\nSaved locally.'
+  const file = new BrowserFile([text], 'notes.md')
+  const document = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', { value: {}, configurable: true })
+  const createObjectURL = jest.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://127.0.0.1:8097/untyped')
+  try {
+    jest.mocked(pickBrowserFile).mockResolvedValueOnce(file)
+    await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal }))
+      .resolves.toMatchObject({ ok: true })
+    expect(pickBrowserFile).toHaveBeenCalledWith(expect.arrayContaining(['.md']), expect.any(AbortSignal))
+    expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled()
+    expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ title: 'notes.md', text, mimeType: 'application/octet-stream' }), expect.anything())
+  } finally {
+    createObjectURL.mockRestore()
+    if (document) Object.defineProperty(globalThis, 'document', document)
+    else Reflect.deleteProperty(globalThis, 'document')
+  }
+})
+
+it('does not load credentials or read a browser file over the limit', async () => {
+  const file = new BrowserFile(['small test payload'], 'oversized.txt', { type: 'text/plain' })
+  Object.defineProperty(file, 'size', { value: MAX_IMPORT_TEXT_FILE_BYTES + 1 })
+  const read = jest.spyOn(file, 'text')
+  const resolveProvider = jest.fn()
+  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: file.name, uri: 'blob:http://127.0.0.1:8097/oversized', mimeType: file.type, lastModified: file.lastModified, file,
+  }] })
+  await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal, resolveProvider }))
+    .resolves.toEqual({ ok: false, message: 'chat.fileTooLarge20' })
+  expect(read).not.toHaveBeenCalled()
+  expect(resolveProvider).not.toHaveBeenCalled()
+  expect(mockImport).not.toHaveBeenCalled()
 })
 
 it('retains the originally admitted signal when a plain-text caller replaces its options while admission waits', async () => {
@@ -172,7 +208,7 @@ it('imports the selected browser text locally, using actual File bytes rather th
   }] } as never)
   const signal = new AbortController().signal
   await expect(importKnowledgeFile(undefined, undefined, { signal })).resolves.toEqual({ ok: true, message: 'contextImport.importedFile' })
-  expect(mockImport).toHaveBeenCalledWith({ title: 'qa.txt', mimeType: 'text/plain', size: file.size, text, sourceUri: 'qa.txt' }, { signal })
+  expect(mockImport).toHaveBeenCalledWith({ title: 'qa.txt', mimeType: 'text/plain', size: file.size, text, sourceUri: 'qa.txt' }, { signal: expect.any(AbortSignal) })
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
@@ -195,8 +231,10 @@ it.each(['file', 'text'] as const)('keeps the cancelled %s application import pe
     await new Promise(resolve => setTimeout(resolve, 0))
   }
   expect(mockImport).toHaveBeenCalledTimes(1)
-  expect(mockImport.mock.calls[0][1]).toEqual({ signal: controller.signal })
+  const { signal } = mockImport.mock.calls[0][1] as { signal: AbortSignal }
+  expect(signal.aborted).toBe(false)
   controller.abort()
+  expect(signal.aborted).toBe(true)
   for (let step = 0; step < 10; step++) await Promise.resolve()
   expect(settled).toBe(false)
   finish({ documentId: 'owned-document', title: 'qa.txt', chunkCount: 1 })
@@ -330,43 +368,116 @@ it('extracts a browser PDF from its actual binary File bytes without a native bl
     ok: true, message: 'contextImport.pdfImported',
   })
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  const { signal: operationSignal } = mockImport.mock.calls[0][1] as { signal: AbortSignal }
+  expect(generateProviderText.mock.calls[0][0].signal).toBe(operationSignal)
   expect(generateProviderText).toHaveBeenCalledWith(expect.objectContaining({
-    signal, model: 'owned-model',
+    model: 'owned-model',
     attachments: [expect.objectContaining({
       name: 'owned.pdf', size: file.size, base64: Buffer.from(bytes).toString('base64'),
     })],
   }))
   expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({
     title: 'owned.pdf', text: 'Owned extracted PDF body', size: file.size, sourceUri: 'owned.pdf',
-  }), { signal })
+  }), { signal: expect.any(AbortSignal) })
 })
 
-it('waits for an admitted browser PDF read to settle before completing cancellation and never dispatches afterward', async () => {
-  const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
-  generateProviderText.mockReset()
+function deferPdfRead() {
   const file = new Blob(['Owned pending PDF bytes'], { type: 'application/pdf' })
   let finish!: (value: ArrayBuffer) => void
-  const read = jest.fn(() => new Promise<ArrayBuffer>(resolve => { finish = resolve }))
+  let entered!: () => void
+  const reading = new Promise<void>(resolve => { entered = resolve })
+  const read = jest.fn(() => new Promise<ArrayBuffer>(resolve => { finish = resolve; entered() }))
   Object.defineProperty(file, 'arrayBuffer', { value: read })
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
     name: 'owned-pending.pdf', uri: 'blob:http://127.0.0.1:8097/owned-pending-pdf', mimeType: 'application/pdf', file,
   }] } as never)
+  return { read, reading, finish: () => finish(new Uint8Array([37, 80, 68, 70]).buffer) }
+}
+
+const reviewedPdfProvider: AIProvider = {
+  id: 'reviewed', name: 'Reviewed connection', enabled: true, type: 'openai-compatible',
+  apiKey: 'synthetic-reviewed-key', baseUrl: 'https://reviewed.invalid', models: ['reviewed-model'],
+  credentialGroups: [{ id: 'preferred', label: 'Preferred', enabled: true, apiKey: 'synthetic-reviewed-key' }],
+}
+
+it('waits for an admitted browser PDF read to settle before completing cancellation and never dispatches afterward', async () => {
+  const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
+  generateProviderText.mockReset()
+  const { read, reading, finish } = deferPdfRead()
+  const resolveProvider = jest.fn(async () => ({ provider: reviewedPdfProvider, model: 'reviewed-model' }))
   jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Legacy Web read is unavailable'))
   const controller = new AbortController()
   let settled = false
-  const pending = importKnowledgeFile({ id: 'owned', apiKey: 'owned-inert-key' } as AIProvider,
-    'owned-model', { signal: controller.signal }).finally(() => { settled = true })
+  const pending = importKnowledgeFile(undefined, undefined, { signal: controller.signal, resolveProvider }).finally(() => { settled = true })
   pending.catch(() => undefined)
-  for (let step = 0; step < 20; step++) await Promise.resolve()
+  await reading
   expect(read).toHaveBeenCalledTimes(1)
   controller.abort()
   for (let step = 0; step < 5; step++) await Promise.resolve()
   expect(settled).toBe(false)
-  finish(new Uint8Array([37, 80, 68, 70]).buffer)
+  finish()
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(resolveProvider).toHaveBeenCalledTimes(1)
   expect(generateProviderText).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+})
+
+it.each(['endpoint', 'credential', 'alternate connection', 'model', 'configuration conflict'] as const)(
+  'stops before PDF extraction when the %s changes during the read and waits for an explicit new import', async change => {
+    const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
+    generateProviderText.mockReset().mockResolvedValue('Synthetic extracted text')
+    const { reading, finish } = deferPdfRead()
+    const rotated = { ...reviewedPdfProvider, credentialGroups: [{ ...reviewedPdfProvider.credentialGroups![0], apiKey: 'synthetic-rotated-key' }] }
+    const resolveProvider = jest.fn(async (): Promise<{ provider: AIProvider; model: string }> => ({ provider: reviewedPdfProvider, model: 'reviewed-model' }))
+    const pending = importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal, resolveProvider })
+    await reading
+    if (change === 'configuration conflict') resolveProvider.mockRejectedValueOnce(new ProviderConfigurationConflictError())
+    else resolveProvider.mockResolvedValue({
+      provider: change === 'endpoint' ? { ...reviewedPdfProvider, baseUrl: 'https://changed.invalid' }
+        : change === 'credential' ? rotated : change === 'alternate connection' ? { ...reviewedPdfProvider, id: 'alternate' } : reviewedPdfProvider,
+      model: change === 'model' ? 'changed-model' : 'reviewed-model',
+    })
+    finish()
+    await expect(pending).resolves.toEqual({ ok: false, message: 'settingsWorkspace.conflict' })
+    expect(generateProviderText).not.toHaveBeenCalled()
+    expect(mockImport).not.toHaveBeenCalled()
+
+    selectOwnedPdf()
+    const retry = jest.fn(async () => ({ provider: rotated, model: 'explicit-retry-model' }))
+    await expect(importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal, resolveProvider: retry }))
+      .resolves.toMatchObject({ ok: true })
+    expect(generateProviderText).toHaveBeenCalledTimes(1)
+    expect(generateProviderText).toHaveBeenCalledWith(expect.objectContaining({ provider: rotated, model: 'explicit-retry-model', allowFallback: false }))
+    expect(mockImport).toHaveBeenCalledTimes(1)
+  },
+)
+
+it.each([false, true])('revalidates the selected PDF connection at the wire boundary (late change: %s)', async changed => {
+  const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
+  const wire = jest.fn()
+  const resolveProvider = jest.fn(async (): Promise<{ provider: AIProvider; model: string }> => ({ provider: reviewedPdfProvider, model: 'reviewed-model' }))
+  generateProviderText.mockReset().mockImplementationOnce(async (request: ProviderRuntimeChatRequest) => {
+    expect(request.allowFallback).toBe(false)
+    if (changed) resolveProvider.mockResolvedValue({ provider: { ...reviewedPdfProvider, enabled: false }, model: 'reviewed-model' })
+    else resolveProvider.mockResolvedValue({ provider: { ...reviewedPdfProvider,
+      credentialGroups: [{ ...reviewedPdfProvider.credentialGroups![0], lastUsedAt: 42, failureCount: 0 }],
+    }, model: 'reviewed-model' })
+    await reportProviderExecutionTarget({ providerId: 'reviewed', model: 'reviewed-model', credentialSource: { kind: 'group', groupId: 'preferred' },
+      protocolAdapterId: 'openai-compatible-chat', endpointVariant: 'fixture' }, request.signal!, request.onExecutionTarget)
+    wire()
+    return 'Synthetic extracted text'
+  })
+  const { reading, finish } = deferPdfRead()
+  const pending = importKnowledgeFile(undefined, undefined, { signal: new AbortController().signal, resolveProvider })
+  await reading
+  finish()
+  await expect(pending).resolves.toEqual(changed
+    ? { ok: false, message: 'settingsWorkspace.conflict' }
+    : { ok: true, message: 'contextImport.pdfImported' })
+  expect(resolveProvider).toHaveBeenCalledTimes(3)
+  expect(wire).toHaveBeenCalledTimes(changed ? 0 : 1)
+  expect(mockImport).toHaveBeenCalledTimes(changed ? 0 : 1)
 })
 
 it('bounds the actual browser PDF read result even if an adapter reports a smaller File size', async () => {
@@ -417,7 +528,6 @@ function selectOwnedPdf() {
 
 it('explains unmeasured PDF extraction refusal without indexing and permits an explicit later import', async () => {
   const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
-  const { ProviderContextCapacityError } = jest.requireActual('@/modules/providers/providerContextCapacity')
   generateProviderText.mockReset().mockRejectedValueOnce(new ProviderContextCapacityError('media_estimate_unavailable'))
   const provider = { id: 'owned', apiKey: 'owned-inert-key' } as AIProvider
   const options = { signal: new AbortController().signal }
@@ -440,7 +550,6 @@ it('explains unmeasured PDF extraction refusal without indexing and permits an e
 it.each(['context_capacity', 'invalid_capacity', 'request_too_large', 'untyped_media_error'] as const)(
   'does not misclassify %s extraction failure as the unmeasured-PDF refusal', async code => {
     const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
-    const { ProviderContextCapacityError } = jest.requireActual('@/modules/providers/providerContextCapacity')
     const error = code === 'untyped_media_error'
       ? new Error('media_estimate_unavailable')
       : new ProviderContextCapacityError(code)
@@ -454,7 +563,6 @@ it.each(['context_capacity', 'invalid_capacity', 'request_too_large', 'untyped_m
 
 it('does not report a later indexing failure as a PDF refusal or claim nothing was written', async () => {
   const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
-  const { ProviderContextCapacityError } = jest.requireActual('@/modules/providers/providerContextCapacity')
   const error = new ProviderContextCapacityError('media_estimate_unavailable')
   generateProviderText.mockReset().mockResolvedValueOnce('Owned extracted body')
   mockImport.mockRejectedValueOnce(error)
@@ -466,7 +574,6 @@ it('does not report a later indexing failure as a PDF refusal or claim nothing w
 
 it('settles a cancelled PDF extraction as cancellation rather than late local-refusal feedback', async () => {
   const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
-  const { ProviderContextCapacityError } = jest.requireActual('@/modules/providers/providerContextCapacity')
   let reject!: (error: Error) => void
   generateProviderText.mockReset().mockImplementationOnce(() => new Promise((_resolve, rejectPromise) => { reject = rejectPromise }))
   selectOwnedPdf()

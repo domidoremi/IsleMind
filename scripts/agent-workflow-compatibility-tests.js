@@ -436,7 +436,9 @@ async function assertConversationChatWorkflowRuntimeTargetPolicy() {
   assert.doesNotMatch(replyStartSource, /@\/services\/agent\/agentChatRuntime/, 'typed Chat cannot restore the deleted runtime facade')
 
   assert.match(replyStartSource, /@\/bootstrap\/conversationChatWorkflowResolutionRuntime/, 'the explicit structured Chat workflow uses the single Tasks compatibility binding')
-  assert.match(replyStartSource, /resolveChatWorkflowReply: resolveConversationChatWorkflowAssistantMessage/, 'the Chat workflow contract receives the compatibility Tasks resolver only through the Chat-neutral bootstrap seam')
+  assert.match(replyStartSource, /resolveChatWorkflowReply\(input\)\s*\{/, 'the Chat workflow contract receives the bootstrap resolver')
+  assert.match(replyStartSource, /return resolveConversationChatWorkflowAssistantMessage\(input\)/, 'ordinary input reaches the Chat-neutral bootstrap resolver')
+  assert.match(replyStartSource, /return resolveConversationChatWorkflowAssistantMessage\(\{ \.\.\.input,/, 'captured attachments use the same Chat-neutral bootstrap resolver')
   assert.doesNotMatch(replyStartSource, /@\/services\/agent\/agentChatRuntime/, 'the explicit structured Chat workflow cannot restore the deleted runtime facade')
   assert.equal(fs.existsSync(path.join(root, 'src/bootstrap/conversationAgentReplyStart.ts')), false, 'the Agent-named reply-start bootstrap stays deleted')
 
@@ -2873,8 +2875,11 @@ function assertConversationChatWorkflowMessageProjection() {
   assert.equal(patch.status, 'error', 'Chat workflow message projection retains terminal error status')
   assert.equal(patch.errorCode, 'disabled_provider', 'Chat workflow message projection maps provider failure for the UI')
   assert.equal(patch.retrievalTrace.length, 1, 'Chat workflow message projection classifies knowledge traces as retrieval')
-  assert.deepEqual(patch.usage, { inputTokens: 0, outputTokens: 4, totalTokens: 4, source: 'estimated' })
-  assert.equal(patch.tokenCount, 4, 'Chat workflow message projection retains deterministic token estimation')
+  assert.equal(patch.usage, undefined, 'Workflow failure guidance has no model usage')
+  assert.equal(patch.tokenCount, undefined, 'Workflow failure guidance is not model output')
+  const completed = buildConversationChatWorkflowAssistantMessagePatch({ handled: true, content: 'projected reply', status: 'done', traces: [] })
+  assert.deepEqual(completed.usage, { inputTokens: 0, outputTokens: 4, totalTokens: 4, source: 'estimated' })
+  assert.equal(completed.tokenCount, 4, 'Completed workflow output retains deterministic token estimation')
   assert.equal(patch.durationMs >= 0, true, 'Chat workflow message projection records non-negative duration')
 
   const cancelled = buildConversationChatWorkflowAssistantMessagePatch({ handled: true, content: '', status: 'cancelled', traces: [] })

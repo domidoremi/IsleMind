@@ -6,7 +6,7 @@ import type {
 /** Commands injected by bootstrap; presentation cannot construct or own execution. */
 export interface AgentTaskPort {
   definitions: Pick<AgentDefinitionRepository, 'list'>
-  listRuns(conversationId?: string): Promise<readonly AssistantRunSummary[]>
+  listRuns(conversationId?: string, before?: { createdAt: number; id: string }): Promise<readonly AssistantRunSummary[]>
   get(id: string): Promise<AssistantRun | undefined>
   budget(id: string): Promise<RunBudgetSnapshot | undefined>
   sources(id: string): Promise<readonly Extract<StreamEvent, { type: 'citation' }>[]>

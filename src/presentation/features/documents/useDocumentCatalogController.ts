@@ -3,7 +3,7 @@ import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import type { FlatList } from 'react-native'
 import type { DocumentRepository } from '@/modules/documents'
-import { buildDocumentCatalogRows, selectDocumentSummaries, type DocumentCatalogRow } from './documentLibraryPresentation'
+import { buildDocumentCatalogRows, createDocumentSummarySelector, type DocumentCatalogRow } from './documentLibraryPresentation'
 import { useDocumentLibraryViewState } from './useDocumentLibraryViewState'
 
 export function useDocumentCatalogController(repository: DocumentRepository) {
@@ -18,7 +18,8 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
   const [attempt, setAttempt] = useState(0)
   const retainingRows = hasSnapshot && documents.length > 0
   const language = i18n?.language ?? 'zh-CN'
-  const visible = useMemo(() => selectDocumentSummaries(documents, query, sort, language), [documents, query, sort, language])
+  const selectSummaries = useMemo(() => createDocumentSummarySelector(documents, sort, language), [documents, sort, language])
+  const visible = useMemo(() => selectSummaries(query), [selectSummaries, query])
   const rows = useMemo(() => buildDocumentCatalogRows(visible, sort, language, Date.now()), [visible, sort, language])
 
   useEffect(() => { restoreOffset.current = getScrollOffset() }, [repository, getScrollOffset])

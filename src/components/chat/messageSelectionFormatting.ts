@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 
 import { containsSensitiveText, redactSensitiveText } from '@/core'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import type { Message } from '@/types/chatContracts'
 import { safeHttpUrl } from '@/utils/sourceUrlSafety'
 
@@ -18,12 +19,9 @@ export function toggleSelectedMessageIds(current: ReadonlySet<string>, messageId
 }
 
 export function buildSelectedMessagesExportFileName(conversationTitle: string | undefined, conversationId: string): string {
-  const safeTitle = (conversationTitle || conversationId).replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || conversationId
+  const filenamePart = (value: string) => value.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '')
+  const safeTitle = filenamePart(conversationTitle ?? '') || filenamePart(conversationId) || 'conversation'
   return `${safeTitle}-messages.md`
-}
-
-function messageFinalText(message: Message): string {
-  return (message.responseText ?? message.content ?? '').trim()
 }
 
 function messageRoleLabel(message: Message, t: TFunction): string {
@@ -39,7 +37,7 @@ function limitMessageTextForDraft(text: string, limit: number): string {
 
 export function buildQuotedMessageDraft(message: Message, t: TFunction): string {
   const role = messageRoleLabel(message, t)
-  const text = limitMessageTextForDraft(messageFinalText(message) || t('messageBubble.emptyResponse'), MESSAGE_QUOTE_DRAFT_LIMIT)
+  const text = limitMessageTextForDraft(readVisibleChatMessageText(message, t).trim() || t('messageBubble.emptyResponse'), MESSAGE_QUOTE_DRAFT_LIMIT)
   const quoted = text.split(/\r\n|\r|\n/).map((line) => `> ${line}`).join('\n')
   return `${t('messageBubble.quoteDraftHeader', { role })}\n${quoted}\n\n`
 }
@@ -79,7 +77,7 @@ export function formatSelectedMessagesForExport(
   return messages.map((message, index) => {
     const role = messageRoleLabel(message, t)
     const timestamp = new Date(message.timestamp).toLocaleString()
-    const body = messageFinalText(message) || t('messageBubble.emptyResponse')
+    const body = readVisibleChatMessageText(message, t).trim() || t('messageBubble.emptyResponse')
     return `## ${index + 1}. ${role} · ${timestamp}\n\n${body}${includeSources ? formatMessageSources(message, t) : ''}`
   }).join('\n\n---\n\n')
 }

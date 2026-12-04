@@ -13,6 +13,7 @@ const COMPOSER_INLINE_MIN_WIDTH = 420
 export const COMPOSER_CONTROL_ROW_GAP = 8
 
 interface FloatingComposerGeometryInput {
+  compactEditing?: boolean
   viewportWidth: number
   viewportHeight: number
   horizontalPadding: number
@@ -76,7 +77,8 @@ export function resolveFloatingComposerWidth({
 }: FloatingComposerWidthInput): number {
   const columnWidth = Math.min(viewportWidth, Math.max(0, readingColumnMaxWidth))
   const fullWidth = Math.max(0, columnWidth - Math.max(8, horizontalPadding) * 2)
-  if (sizeMode !== 'compact' || activityState !== 'idle') return fullWidth
+  // Narrow canvases need the full row for model, reasoning, tools and send.
+  if (viewportWidth < 430 || sizeMode !== 'compact' || activityState !== 'idle') return fullWidth
   const idleTarget = viewportWidth < 430
     ? viewportWidth - 84
     : viewportWidth * 0.58
@@ -94,6 +96,9 @@ export function resolveFloatingComposerGeometry(
     input.measuredContentHeight > 0
     ? input.measuredContentHeight
     : COMPOSER_INPUT_MIN_HEIGHT
+  // Android can retain the old content-size measurement after system text scaling.
+  // A complete current-font row must fit even before native layout reports wrapping.
+  const minimumBodyHeight = Math.max(COMPOSER_INPUT_MIN_HEIGHT, input.lineHeight + input.verticalPadding)
   const compactBodyCap = input.lineHeight * 3 + input.verticalPadding
   const reviewBodyCap = input.lineHeight * 7 + input.verticalPadding
   const reviewFooterHeight = input.visualLineCount >= 4 ? 36 : 0
@@ -112,34 +117,40 @@ export function resolveFloatingComposerGeometry(
   const messageAreaCap =
     availableViewportHeight - input.minimumMessageAreaHeight - 16 - controlRowHeight
   const largeHeightCap = Math.max(
-    largeChromeHeight + COMPOSER_INPUT_MIN_HEIGHT,
+    largeChromeHeight + minimumBodyHeight,
     Math.min(ratioCap, messageAreaCap),
   )
 
-  let messageInputHeight = COMPOSER_INPUT_MIN_HEIGHT
-  let bodyViewportHeight = COMPOSER_INPUT_MIN_HEIGHT
+  let messageInputHeight = minimumBodyHeight
+  let bodyViewportHeight = minimumBodyHeight
   let bodyScrollEnabled = false
-  if (input.sizeMode === 'compact') {
+  if (input.compactEditing) {
+    // Retain the editor state and selection while limiting the visible body to
+    // one readable row; the IME owns most of the landscape screen.
+    bodyViewportHeight = minimumBodyHeight
+    messageInputHeight = bodyViewportHeight
+    bodyScrollEnabled = contentHeight > bodyViewportHeight
+  } else if (input.sizeMode === 'compact') {
     bodyViewportHeight = clamp(
       contentHeight,
-      COMPOSER_INPUT_MIN_HEIGHT,
+      minimumBodyHeight,
       compactBodyCap,
     )
     messageInputHeight = bodyViewportHeight
   } else if (input.sizeMode === 'review') {
     bodyViewportHeight = clamp(
       contentHeight,
-      COMPOSER_INPUT_MIN_HEIGHT,
+      minimumBodyHeight,
       reviewBodyCap,
     )
     bodyScrollEnabled = contentHeight > bodyViewportHeight
     messageInputHeight = bodyViewportHeight + reviewFooterHeight
   } else {
     const naturalHeight =
-      largeChromeHeight + Math.max(COMPOSER_INPUT_MIN_HEIGHT, contentHeight)
+      largeChromeHeight + Math.max(minimumBodyHeight, contentHeight)
     messageInputHeight = Math.min(naturalHeight, largeHeightCap)
     bodyViewportHeight = Math.max(
-      COMPOSER_INPUT_MIN_HEIGHT,
+      minimumBodyHeight,
       messageInputHeight - largeChromeHeight,
     )
     bodyScrollEnabled = contentHeight > bodyViewportHeight
@@ -151,10 +162,10 @@ export function resolveFloatingComposerGeometry(
     messageInputHeight,
     bodyViewportHeight,
     bodyScrollEnabled,
-    toolbarVisible: input.sizeMode === 'large',
+    toolbarVisible: !input.compactEditing && input.sizeMode === 'large',
     toolbarBottomPadding: COMPOSER_TOOLBAR_BOTTOM_PADDING,
     reviewExpandVisible:
-      input.sizeMode === 'review' && input.visualLineCount >= 4,
+      !input.compactEditing && input.sizeMode === 'review' && input.visualLineCount >= 4,
     largeHeightCap,
     sideControlSize: COMPOSER_SIDE_CONTROL_SIZE,
     sideControlTop: (messageInputHeight - COMPOSER_SIDE_CONTROL_SIZE) / 2,

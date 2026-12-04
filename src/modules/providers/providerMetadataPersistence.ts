@@ -2,6 +2,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import { isProviderWireProtocol } from './providerConfigPolicy'
 import { isProviderPresetId } from './providerRegistry'
 import { parseProviderModelParameterConfiguration } from './providerModelParameterOverrides'
+import { parseProviderModelDeploymentConfiguration, parseProviderModelDeploymentObservations } from '@/types/modelDeployment'
 import { parseProviderCredentialSelection } from './providerCredentials'
 import { parseProviderEnabledModels } from './providerModelSelection'
 
@@ -18,7 +19,7 @@ export interface ProviderMetadataPersistenceRecordPort {
 }
 
 export interface ProviderMetadataPersistencePort {
-  load(): Promise<readonly AIProvider[] | null>
+  load(options?: { persistMigration?: boolean }): Promise<readonly AIProvider[] | null>
   save(providers: readonly AIProvider[]): Promise<void>
 }
 
@@ -26,18 +27,22 @@ export function createProviderMetadataPersistence(
   records: ProviderMetadataPersistenceRecordPort,
 ): ProviderMetadataPersistencePort {
   return Object.freeze({
-    async load() {
+    async load({ persistMigration = true } = {}) {
       const record = await records.read()
       if (record === null) return null
       if (!Array.isArray(record)) {
         throw new ProviderMetadataPersistenceValidationError()
       }
-      const migrated = record.map(migrateProviderMetadata)
-      if (migrated.some((provider) => provider === null)) {
-        throw new ProviderMetadataPersistenceValidationError()
+      const providers: AIProvider[] = []
+      let identityMigrated = false
+      for (const item of record) {
+        const result = migrateProviderMetadata(item)
+        if (!result) throw new ProviderMetadataPersistenceValidationError()
+        providers.push(result.provider)
+        identityMigrated ||= result.identityMigrated
       }
-      const providers = migrated as AIProvider[]
-      if (providers.some((provider, index) => provider !== record[index])) {
+      // Optional runtime observations are normalized on read and can wait for a regular save.
+      if (persistMigration && identityMigrated) {
         await records.write(providers)
       }
       return providers
@@ -45,6 +50,8 @@ export function createProviderMetadataPersistence(
     save(providers: readonly AIProvider[]) {
       for (const provider of providers) {
         parseProviderModelParameterConfiguration(provider.modelParameterOverrides)
+        parseProviderModelDeploymentConfiguration(provider.modelDeploymentOverrides)
+        parseProviderModelDeploymentObservations(provider.modelDeploymentObservations)
         parseProviderCredentialSelection(provider.credentialSelection)
         parseProviderEnabledModels(provider.enabledModels)
       }
@@ -57,15 +64,19 @@ const legacyCustomPrefix = ['custom', 'openai'].join('-')
 const legacyAnthropicPrefix = ['custom', 'anthropic'].join('-')
 const legacyCompatibleSuffix = 'compatible'
 
-function migrateProviderMetadata(value: unknown): AIProvider | null {
+function migrateProviderMetadata(value: unknown): { provider: AIProvider; identityMigrated: boolean } | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const provider = value as Record<string, unknown>
   if (typeof provider.id !== 'string') return null
   try {
     parseProviderModelParameterConfiguration(provider.modelParameterOverrides)
+    parseProviderModelDeploymentConfiguration(provider.modelDeploymentOverrides)
     parseProviderCredentialSelection(provider.credentialSelection)
     parseProviderEnabledModels(provider.enabledModels)
   } catch { return null }
+  let observations
+  try { observations = parseProviderModelDeploymentObservations(provider.modelDeploymentObservations) }
+  catch { /* Discard damaged optional runtime observations, not the connection record. */ }
 
   const presetId = migrateLegacyPresetId(provider.presetId)
   const detectedPresetId = migrateLegacyPresetId(provider.detectedPresetId)
@@ -73,16 +84,19 @@ function migrateProviderMetadata(value: unknown): AIProvider | null {
   if (provider.detectedPresetId !== undefined && detectedPresetId === undefined) return null
   if (provider.wireProtocol !== undefined && !isProviderWireProtocol(provider.wireProtocol)) return null
 
-  const changed = presetId !== provider.presetId || detectedPresetId !== provider.detectedPresetId
-  if (!changed) return provider as unknown as AIProvider
+  const presetChanged = presetId !== provider.presetId || detectedPresetId !== provider.detectedPresetId
+  const observationsChanged = observations ? (provider.modelDeploymentObservations as { schema: string }).schema !== observations.schema
+    : provider.modelDeploymentObservations !== undefined
+  if (!presetChanged && !observationsChanged) return { provider: provider as unknown as AIProvider, identityMigrated: false }
   const next = {
     ...provider,
+    modelDeploymentObservations: observations,
     ...(presetId !== undefined ? { presetId } : {}),
     ...(detectedPresetId !== undefined ? { detectedPresetId } : {}),
-    wireProtocol: inferLegacyWireProtocol(provider.presetId, provider.detectedPresetId),
+    ...(presetChanged ? { wireProtocol: inferLegacyWireProtocol(provider.presetId, provider.detectedPresetId) } : {}),
   }
   if (!isProviderMetadata(next)) return null
-  return next as unknown as AIProvider
+  return { provider: next as unknown as AIProvider, identityMigrated: presetChanged }
 }
 
 function migrateLegacyPresetId(value: unknown): unknown {

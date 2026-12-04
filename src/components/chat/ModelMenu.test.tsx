@@ -168,7 +168,7 @@ it('fences duplicate selections as soon as a successful dismissal is requested',
 it.each(['nativeBack', 'outside', 'closeButton'] as const)('dismisses through %s using the same close fence', async route => {
   const screen = await render(<ModelMenu {...baseProps} />)
   if (route === 'nativeBack') await fireEvent(screen.getByTestId('model-menu-modal'), 'requestClose')
-  if (route === 'outside') await fireEvent.press(screen.getByTestId('model-menu-dismiss'))
+  if (route === 'outside') await fireEvent.press(screen.getByTestId('model-menu-dismiss', { includeHiddenElements: true }))
   if (route === 'closeButton') await fireEvent.press(screen.getByLabelText('dialog.closeLayer'))
   await fireEvent.press(screen.getByLabelText('dialog.closeLayer'))
   expect(baseProps.onClose).toHaveBeenCalledTimes(1)

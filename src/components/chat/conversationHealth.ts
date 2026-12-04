@@ -2,7 +2,8 @@ import type { TFunction } from 'i18next'
 
 import { resolveProviderModelAliasAccess, type ProviderModelAccessInput } from '@/bootstrap/providerModelAccess'
 import { composeUserFacingError, isUserFacingErrorCode, userFacingErrorCodeKey } from '@/core'
-import { isProviderHttpCopyOnlyCode } from '@/modules/providers'
+import { isModelRoutingPlanTarget, normalizeModelRoutingPlan, sameModelRoute, type ModelRouteTarget } from '@/core/modelRoutingPlan'
+import { chooseCredentialForModel, isProviderHttpCopyOnlyCode } from '@/modules/providers'
 import { hasConversationModelPreference } from '@/modules/conversations'
 import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 import { getModelConfig } from '@/types/modelCatalog'
@@ -33,34 +34,66 @@ export async function resolveConversationHealth(
     code: 'provider_missing', title: t('chat.noAvailableModels'),
     description: t('chat.configureProviderBeforeChat'), inheritedExpired: false,
   }
-  const provider = providers.find((item) => item.id === conversation.providerId)
+  const plan = normalizeModelRoutingPlan(conversation.routingPlan)
+  if (plan?.mode === 'group' && plan.group && isModelRoutingPlanTarget(plan, conversation)) {
+    // Configuration readiness does not allocate a member, advance key rotation,
+    // or grant the confirmation required when the request is actually sent.
+    const members = [conversation, ...plan.group.members.filter(member => !sameModelRoute(member, conversation))]
+    let preferredIssue: ConversationHealth | undefined
+    for (const member of members) {
+      const result = await resolveTargetHealth(member, providers, hydrateProviderKey, t, settings, plan.group.model)
+      if (result.code === null) return result
+      preferredIssue ??= result
+    }
+    return preferredIssue ?? null
+  }
+  return resolveTargetHealth(conversation, providers, hydrateProviderKey, t, settings)
+}
+
+async function resolveTargetHealth(
+  target: ModelRouteTarget,
+  providers: AIProvider[],
+  hydrateProviderKey: (id: string) => Promise<AIProvider | null>,
+  t: TFunction,
+  settings?: ProviderModelAccessInput['settings'],
+  groupModel?: string,
+): Promise<ConversationHealth> {
+  const provider = providers.find((item) => item.id === target.providerId)
   const inheritedExpired = false
   if (!provider) {
     return {
       code: 'provider_missing',
       title: inheritedExpired ? t('chat.providerInheritedMissing') : t('chat.providerMissing'),
-      description: t('chat.providerMissingDescription', { providerId: conversation.providerId }),
+      description: t('chat.providerMissingDescription', { providerId: target.providerId }),
       inheritedExpired,
-      providerId: conversation.providerId,
+      providerId: target.providerId,
     }
   }
   const providerDisplayName = resolveProviderDisplayName(provider, t('providerSettings.customProvider'))
   if (!provider.enabled) {
     return health('disabled_provider', inheritedExpired, provider.id, providerDisplayName, t('chat.providerDisabledDescription'), t)
   }
-  const upstreamModel = resolveProviderModelAlias(provider, conversation.model)
-  const access = resolveProviderModelAliasAccess({ provider, model: conversation.model, settings })
-  if (!access.allowed) {
-    return health('model_unavailable', inheritedExpired, provider.id, providerDisplayName, t('chat.modelNotInProvider', { model: conversation.model, provider: providerDisplayName }), t)
+  const upstreamModel = resolveProviderModelAlias(provider, target.model)
+  const access = resolveProviderModelAliasAccess({ provider, model: target.model, settings })
+  if (!access.allowed || groupModel !== undefined && upstreamModel !== groupModel) {
+    return health('model_unavailable', inheritedExpired, provider.id, providerDisplayName, t('chat.modelNotInProvider', { model: target.model, provider: providerDisplayName }), t)
   }
-  if (!providerHasSpecificPolicyModel(provider, conversation.model, settings)) {
-    return health('model_unavailable', inheritedExpired, provider.id, providerDisplayName, t('chat.modelNotInProvider', { model: conversation.model, provider: providerDisplayName }), t)
+  if (!providerHasSpecificPolicyModel(provider, target.model, settings)) {
+    return health('model_unavailable', inheritedExpired, provider.id, providerDisplayName, t('chat.modelNotInProvider', { model: target.model, provider: providerDisplayName }), t)
   }
   const keyedProvider = await hydrateProviderKey(provider.id)
-  if (!keyedProvider?.apiKey.trim()) {
+  if (!keyedProvider) {
     return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t)
   }
-  const issue = getProviderConfigIssue(keyedProvider, keyedProvider.apiKey)
+  let apiKey = keyedProvider.apiKey
+  if (groupModel !== undefined) {
+    try { apiKey = chooseCredentialForModel(keyedProvider, target.model).apiKey }
+    catch { return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t) }
+  }
+  if (!apiKey.trim()) {
+    return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t)
+  }
+  const issue = getProviderConfigIssue(keyedProvider, apiKey)
   if (issue) {
     return health(issue.code, inheritedExpired, provider.id, providerDisplayName, t(issue.messageKey ?? issue.message, { defaultValue: issue.message }), t)
   }
@@ -69,9 +102,9 @@ export async function resolveConversationHealth(
     const code = provider.lastTestCode && provider.lastTestCode !== 'ok' ? provider.lastTestCode : 'unknown'
     return health(code, inheritedExpired, provider.id, providerDisplayName, describeProviderTestFailure(code, provider.lastTestMessage, t), t)
   }
-  const config = getModelConfig(upstreamModel, provider.type, provider.modelConfigs)
+  const config = getModelConfig(upstreamModel, provider.type, provider)
   if (config.deprecated) {
-    return health('model_unavailable', inheritedExpired, provider.id, providerDisplayName, t('chat.modelDeprecated', { model: getProviderDisplayModel(provider, conversation.model) }), t)
+    return health('model_unavailable', inheritedExpired, provider.id, providerDisplayName, t('chat.modelDeprecated', { model: getProviderDisplayModel(provider, target.model) }), t)
   }
   return { code: null, title: '', description: '', inheritedExpired, providerId: provider.id }
 }

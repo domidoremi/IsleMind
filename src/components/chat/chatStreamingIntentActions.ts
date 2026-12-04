@@ -1,34 +1,49 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef, type SetStateAction } from 'react'
+import { Platform } from 'react-native'
 
 import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/tasks'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import { assertConversationUnlocked, isConversationLocked } from '@/services/conversationLock'
+import { deferConversationComposerDraft, holdQueuedConversationComposerDraft, subscribeConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
+import type { ConversationMessageInput } from '@/presentation/features/conversations/conversationMessageController'
 
-import type { StreamingInputIntent } from './StreamingIntentSheet'
+import type { ComposerSendResult } from './composerDraftState'
+import type { StreamingInputIntent, StreamingInputProcessing } from './StreamingIntentSheet'
 
-const STREAMING_INTERRUPT_REPLAY_DELAY_MS = 30
+const handledIntents = new WeakSet<IntentDraft>()
+const dispatchedMessages = new WeakSet<PendingStreamingMessage>()
+const admittingQueuedMessages = new Set<string>()
+let resetEpoch = 0
+subscribeConversationComposerDraftReset(() => { resetEpoch += 1 })
 
 export interface PendingStreamingMessage {
+  conversationId: string
+  isCurrent?: () => boolean
+  draftSubmissionId?: string
   intent: Exclude<StreamingInputIntent, 'interrupt'>
   content: string
   attachments: Attachment[]
   requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
+  releaseDraft?: (committed?: boolean) => void
 }
 
 export interface IntentDraft {
+  conversationId: string
+  isCurrent?: () => boolean
+  draftSubmissionId?: string
   content: string
   attachments: Attachment[]
   requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
+  processing?: StreamingInputProcessing
+  settle: (result: StreamingIntentResult) => void
 }
+
+type StreamingIntentResult = ComposerSendResult | { error: unknown }
 
 type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
 
-type SendStreamingMessage = (input: {
-  conversation: Conversation
-  content: string
-  attachments: Attachment[]
-  requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
-}) => Promise<unknown>
+type ReportReplyStartFailure = (conversationId: string) => void
+type SendStreamingMessage = (input: ConversationMessageInput) => Promise<void>
 
 type ScrollToLatestMessage = (
   animated?: boolean,
@@ -37,36 +52,27 @@ type ScrollToLatestMessage = (
 ) => void
 
 export interface ChatStreamingSubmitActions {
-  submit: (content: string, attachments: Attachment[]) => Promise<void>
-  submitWhileStreaming: (content: string, attachments: Attachment[]) => void
+  submit: (content: string, attachments: Attachment[], draftSubmissionId?: string) => Promise<ComposerSendResult>
+  submitWhileStreaming: ChatStreamingSubmitActions['submit']
   cancelStreamingIntent: () => boolean
   applyStreamingIntent: (intent: StreamingInputIntent) => boolean
 }
 
-export function createStreamingIntentDraft({
-  content,
-  attachments,
-  requestedOutput,
-}: {
-  content: string
-  attachments: Attachment[]
-  requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
-}): IntentDraft {
-  return { content, attachments, requestedOutput }
+export function createStreamingIntentDraft(draft: Omit<IntentDraft, 'isCurrent' | 'processing'>): IntentDraft {
+  return { ...draft, attachments: [...draft.attachments] }
 }
 
 export function cancelStreamingIntentDraft({
   draft,
-  onApplyStarter,
   setIntentDraft,
 }: {
   draft: IntentDraft | null
-  onApplyStarter: ApplyStarterDraft
   setIntentDraft: (draft: IntentDraft | null) => void
 }): boolean {
-  if (!draft) return false
-  onApplyStarter(draft.content, draft.attachments, true)
+  if (!draft || draft.processing || draft.isCurrent?.() === false || handledIntents.has(draft)) return false
+  handledIntents.add(draft)
   setIntentDraft(null)
+  draft.settle(false)
   return true
 }
 
@@ -74,6 +80,10 @@ export async function sendActiveChatMessage({
   attachments,
   content,
   conversation,
+  draftSubmissionId,
+  fromQueue = false,
+  onCommitted,
+  onReplyStartFailure,
   requestedOutput,
   scrollToLatestMessage,
   sendMessage,
@@ -81,15 +91,55 @@ export async function sendActiveChatMessage({
   attachments: Attachment[]
   content: string
   conversation: Conversation
+  draftSubmissionId?: string
+  fromQueue?: boolean
+  onCommitted?: () => void
+  onReplyStartFailure?: ReportReplyStartFailure
   requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
-  scrollToLatestMessage: ScrollToLatestMessage
+  scrollToLatestMessage?: ScrollToLatestMessage
   sendMessage: SendStreamingMessage
-}): Promise<void> {
-  // A resolved send acknowledges acceptance to Composer and clears its draft.
+}): Promise<ComposerSendResult> {
   // A lock acquired after render must reject so the optimistic draft is restored.
-  assertConversationUnlocked(conversation.id)
-  scrollToLatestMessage(false, 0, { force: true, replacePending: true })
-  await sendMessage({ conversation, content, attachments, requestedOutput })
+  const conversationId = conversation.id
+  assertConversationUnlocked(conversationId)
+  // Capturing a queued attachment must finish before a newer turn in this chat can commit.
+  if (admittingQueuedMessages.has(conversationId)) throw new Error('streaming_draft_already_pending')
+  if (fromQueue) admittingQueuedMessages.add(conversationId)
+  const epoch = resetEpoch
+  let committed = false
+  try {
+    scrollToLatestMessage?.(false, 0, { force: true, replacePending: true })
+    await sendMessage({
+      conversation, content, attachments, requestedOutput, ...(draftSubmissionId ? { draftSubmissionId } : {}),
+      onUserMessageCommitted(messageId) {
+        if (committed || (draftSubmissionId && messageId !== draftSubmissionId)) return
+        committed = true
+        onCommitted?.()
+      },
+    })
+  } catch (error) {
+    if (!committed) throw error
+    if (epoch === resetEpoch) {
+      // Feedback cannot turn a committed message back into an unsent draft.
+      try { onReplyStartFailure?.(conversationId) } catch { /* The user turn is already saved. */ }
+    }
+  } finally {
+    if (fromQueue) admittingQueuedMessages.delete(conversationId)
+  }
+  if (!committed) return false
+}
+
+export function cancelPendingStreamingMessage({ pending, onApplyStarter, setPendingStreamingMessage }: {
+  pending: PendingStreamingMessage | null
+  onApplyStarter: ApplyStarterDraft
+  setPendingStreamingMessage: (message: PendingStreamingMessage | null) => void
+}): boolean {
+  if (!pending || pending.isCurrent?.() === false || dispatchedMessages.has(pending)) return false
+  dispatchedMessages.add(pending)
+  setPendingStreamingMessage(null)
+  if (pending.releaseDraft) pending.releaseDraft()
+  else onApplyStarter(pending.content, pending.attachments, true)
+  return true
 }
 
 export function usePendingStreamingMessageDispatch({
@@ -97,6 +147,8 @@ export function usePendingStreamingMessageDispatch({
   conversation,
   isStreaming,
   onApplyStarter,
+  onReplyStartFailure,
+  onSendFailure,
   pendingStreamingMessage,
   sendMessage,
   setPendingStreamingMessage,
@@ -105,31 +157,63 @@ export function usePendingStreamingMessageDispatch({
   conversation: Conversation | null | undefined
   isStreaming: boolean
   onApplyStarter: ApplyStarterDraft
+  onReplyStartFailure?: ReportReplyStartFailure
+  onSendFailure?: (saved: boolean) => void
   pendingStreamingMessage: PendingStreamingMessage | null
   sendMessage: SendStreamingMessage
   setPendingStreamingMessage: (message: PendingStreamingMessage | null) => void
 }) {
+  const foreground = useRef({ active, conversationId: conversation?.id })
+  foreground.current = { active, conversationId: conversation?.id }
+  useEffect(() => {
+    foreground.current = { active, conversationId: conversation?.id }
+    return () => { foreground.current.active = false }
+  }, [active, conversation?.id])
   useEffect(() => {
     if (!active) return
-    if (isStreaming || !pendingStreamingMessage || !conversation) return
+    if (isStreaming || !pendingStreamingMessage || !conversation
+      || pendingStreamingMessage.conversationId !== conversation.id
+      || pendingStreamingMessage.isCurrent?.() === false
+      || dispatchedMessages.has(pendingStreamingMessage)) return
     const queued = pendingStreamingMessage
+    const epoch = resetEpoch
+    dispatchedMessages.add(queued)
     setPendingStreamingMessage(null)
-    void sendMessage({
+    const isCurrent = () => epoch === resetEpoch && queued.isCurrent?.() !== false
+    const isVisible = () => foreground.current.active && foreground.current.conversationId === queued.conversationId
+    const restore = async () => {
+      if (queued.releaseDraft) {
+        queued.releaseDraft()
+        if (isCurrent() && isVisible()) onSendFailure?.(true)
+        return
+      }
+      if (!isCurrent()) return
+      const saved = !!queued.draftSubmissionId && await deferConversationComposerDraft(
+        queued.conversationId, queued.draftSubmissionId, queued.content, queued.attachments, isCurrent,
+      )
+      if (!isCurrent()) return
+      if (!saved) onApplyStarter(queued.content, queued.attachments, true)
+      if (isVisible()) onSendFailure?.(saved)
+    }
+    void sendActiveChatMessage({
       conversation,
       content: queued.content,
       attachments: queued.attachments,
+      draftSubmissionId: queued.draftSubmissionId,
+      fromQueue: true,
+      onCommitted: queued.releaseDraft && (() => queued.releaseDraft?.(true)),
+      onReplyStartFailure: id => { if (isCurrent() && isVisible()) onReplyStartFailure?.(id) },
       requestedOutput: queued.requestedOutput,
-    }).catch(() => {
-      onApplyStarter(queued.content, queued.attachments, true)
-    })
-  }, [active, conversation, isStreaming, onApplyStarter, pendingStreamingMessage, sendMessage, setPendingStreamingMessage])
+      sendMessage,
+    }).then(result => { if (result === false) return restore() }, restore)
+  }, [active, conversation, isStreaming, onApplyStarter, onReplyStartFailure, onSendFailure, pendingStreamingMessage, sendMessage, setPendingStreamingMessage])
 }
 
 export function useChatStreamingSubmitActions({
   conversation,
   getLatestConversation,
   intentDraft,
-  onApplyStarter,
+  onReplyStartFailure,
   requestedOutput,
   scrollToLatestMessage,
   sendMessage,
@@ -140,11 +224,11 @@ export function useChatStreamingSubmitActions({
   conversation: Conversation
   getLatestConversation: (conversationId: string) => Conversation | undefined
   intentDraft: IntentDraft | null
-  onApplyStarter: ApplyStarterDraft
+  onReplyStartFailure?: ReportReplyStartFailure
   requestedOutput: ConversationChatWorkflowRuntimeRequestedOutput
   scrollToLatestMessage: ScrollToLatestMessage
   sendMessage: SendStreamingMessage
-  setIntentDraft: (draft: IntentDraft | null) => void
+  setIntentDraft: (draft: SetStateAction<IntentDraft | null>) => void
   setPendingStreamingMessage: (message: PendingStreamingMessage | null) => void
   stopStreaming: (conversationId: string) => boolean | void | Promise<boolean | void>
 }): ChatStreamingSubmitActions {
@@ -152,34 +236,42 @@ export function useChatStreamingSubmitActions({
     scrollToLatestMessage(false, 0, { force: true, replacePending: true })
   }, [scrollToLatestMessage])
 
-  const submit = useCallback(async (content: string, attachments: Attachment[]) => {
+  const submit = useCallback((content: string, attachments: Attachment[], draftSubmissionId?: string) => {
     const latestConversation = getLatestConversation(conversation.id) ?? conversation
-    await sendActiveChatMessage({
+    return sendActiveChatMessage({
       attachments,
       content,
       conversation: latestConversation,
+      draftSubmissionId,
+      onReplyStartFailure,
       requestedOutput,
       scrollToLatestMessage,
       sendMessage,
     })
-  }, [conversation, getLatestConversation, requestedOutput, scrollToLatestMessage, sendMessage])
+  }, [conversation, getLatestConversation, onReplyStartFailure, requestedOutput, scrollToLatestMessage, sendMessage])
 
-  const submitWhileStreaming = useCallback((content: string, attachments: Attachment[]) => {
-    setIntentDraft(createStreamingIntentDraft({ content, attachments, requestedOutput }))
-  }, [requestedOutput, setIntentDraft])
+  const submitWhileStreaming = useCallback(async (content: string, attachments: Attachment[], draftSubmissionId?: string) => {
+    assertConversationUnlocked(conversation.id)
+    return new Promise<ComposerSendResult>((resolve, reject) => {
+      const settle = (result: StreamingIntentResult) => {
+        if (typeof result === 'object') reject(result.error)
+        else resolve(result)
+      }
+      setIntentDraft(createStreamingIntentDraft({ conversationId: conversation.id, content, attachments, requestedOutput, draftSubmissionId, settle }))
+    })
+  }, [conversation.id, requestedOutput, setIntentDraft])
 
   const cancelStreamingIntent = useCallback(() => cancelStreamingIntentDraft({
     draft: intentDraft,
-    onApplyStarter,
     setIntentDraft,
-  }), [intentDraft, onApplyStarter, setIntentDraft])
+  }), [intentDraft, setIntentDraft])
 
   const applyStreamingIntent = useCallback((intent: StreamingInputIntent) => applyStreamingIntentDraft({
     conversation,
     draft: intentDraft,
     getLatestConversation,
     intent,
-    onApplyStarter,
+    onReplyStartFailure,
     scrollToLatestMessage: scrollToSubmitTarget,
     sendMessage,
     setIntentDraft,
@@ -189,7 +281,7 @@ export function useChatStreamingSubmitActions({
     conversation,
     getLatestConversation,
     intentDraft,
-    onApplyStarter,
+    onReplyStartFailure,
     scrollToSubmitTarget,
     sendMessage,
     setIntentDraft,
@@ -210,63 +302,83 @@ export function applyStreamingIntentDraft({
   draft,
   getLatestConversation,
   intent,
-  onApplyStarter,
+  onReplyStartFailure,
   scrollToLatestMessage,
   sendMessage,
   setIntentDraft,
   setPendingStreamingMessage,
   stopStreaming,
-  interruptReplayDelayMs = STREAMING_INTERRUPT_REPLAY_DELAY_MS,
 }: {
   conversation: Conversation
   draft: IntentDraft | null
   getLatestConversation: (conversationId: string) => Conversation | undefined
   intent: StreamingInputIntent
-  onApplyStarter: ApplyStarterDraft
+  onReplyStartFailure?: ReportReplyStartFailure
   scrollToLatestMessage: () => void
   sendMessage: SendStreamingMessage
-  setIntentDraft: (draft: IntentDraft | null) => void
+  setIntentDraft: (draft: SetStateAction<IntentDraft | null>) => void
   setPendingStreamingMessage: (message: PendingStreamingMessage | null) => void
   stopStreaming: (conversationId: string) => boolean | void | Promise<boolean | void>
-  interruptReplayDelayMs?: number
 }): boolean {
-  if (!draft) return false
+  if (!draft || draft.conversationId !== conversation.id || draft.processing || draft.isCurrent?.() === false || handledIntents.has(draft)) return false
   if (isConversationLocked(conversation.id)) return false
+  handledIntents.add(draft)
 
-  setIntentDraft(null)
+  const epoch = resetEpoch
+  const isCurrent = () => epoch === resetEpoch && draft.isCurrent?.() !== false
+  const finish = (result: StreamingIntentResult) => {
+    if (!isCurrent()) return
+    setIntentDraft(null)
+    draft.settle(result)
+  }
+  const markProcessing = (processing: IntentDraft['processing']) => {
+    setIntentDraft(current => current === draft ? { ...draft, processing } : current)
+  }
+
   if (intent === 'interrupt') {
+    markProcessing('interrupt')
     scrollToLatestMessage()
     void (async () => {
-      if (await stopStreaming(conversation.id) === false) {
-        onApplyStarter(draft.content, draft.attachments, true)
-        return
-      }
-      setPendingStreamingMessage(null)
-      setTimeout(() => {
-        const latestConversation = getLatestConversation(conversation.id)
-        if (!latestConversation) {
-          onApplyStarter(draft.content, draft.attachments, true)
-          return
-        }
-        void sendMessage({
-          conversation: latestConversation,
-          content: draft.content,
-          attachments: draft.attachments,
-          requestedOutput: draft.requestedOutput,
-        }).catch(() => {
-          onApplyStarter(draft.content, draft.attachments, true)
-        })
-      }, interruptReplayDelayMs)
-    })().catch(() => onApplyStarter(draft.content, draft.attachments, true))
+      const stopped = await stopStreaming(draft.conversationId)
+      if (!isCurrent() || stopped === false) return false
+      const latestConversation = getLatestConversation(draft.conversationId)
+      if (!latestConversation || latestConversation.id !== draft.conversationId) throw new Error('streaming_conversation_missing')
+      return sendActiveChatMessage({ conversation: latestConversation, content: draft.content,
+        attachments: draft.attachments, draftSubmissionId: draft.draftSubmissionId, requestedOutput: draft.requestedOutput, sendMessage,
+        onReplyStartFailure: id => { if (isCurrent()) onReplyStartFailure?.(id) },
+      })
+    })().then(finish, error => finish({ error }))
     return true
   }
 
-  scrollToLatestMessage()
-  setPendingStreamingMessage({
-    intent,
-    content: draft.content,
-    attachments: draft.attachments,
-    requestedOutput: draft.requestedOutput,
+  const enqueue = (releaseDraft?: PendingStreamingMessage['releaseDraft']) => setPendingStreamingMessage({
+    conversationId: draft.conversationId, intent, content: draft.content, attachments: draft.attachments,
+    requestedOutput: draft.requestedOutput, draftSubmissionId: draft.draftSubmissionId, releaseDraft,
   })
+  const id = draft.draftSubmissionId
+  if ((Platform.OS === 'android' || Platform.OS === 'web') && id
+    && (draft.content.trim() || draft.attachments.some(item => item.savedDocumentId !== undefined))) {
+    markProcessing('queue')
+    void holdQueuedConversationComposerDraft(draft.conversationId, id, draft.content, draft.attachments, isCurrent).then(release => {
+      if (!isCurrent()) { release?.(); return }
+      if (!release) {
+        finish({ error: new Error('composer_queue_not_saved') })
+        return
+      }
+      try { enqueue(release) } catch {
+        // The old primary moved to recovery; let that copy restore after this editor clears.
+        finish('queued')
+        release()
+        return
+      }
+      finish('queued')
+      scrollToLatestMessage()
+    })
+    return true
+  }
+
+  try { enqueue() } catch { handledIntents.delete(draft); return false }
+  finish('queued')
+  scrollToLatestMessage()
   return true
 }

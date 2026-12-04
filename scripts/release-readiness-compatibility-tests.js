@@ -1106,6 +1106,11 @@ function assertSourceIntegration() {
     'Android release config routes non-layout Reanimated updates through the supported synchronous UI-props path',
   )
   assert.equal(
+    packageConfig.reanimated?.staticFeatureFlags?.FORCE_REACT_RENDER_FOR_SETTLED_ANIMATIONS,
+    false,
+    'Keep native animation props registered across delayed React work during Android rotation',
+  )
+  assert.equal(
     packageConfig.reanimated?.staticFeatureFlags?.DISABLE_COMMIT_PAUSING_MECHANISM,
     undefined,
     'Android release config does not expand the compatibility slice to Reanimated commit-pausing behavior',
@@ -1839,8 +1844,13 @@ function assertSourceIntegration() {
   const bootFallbackSource = rootLayoutSource.slice(bootFallbackDeclaration.start, bootFallbackDeclaration.end)
   const useBootstrapSource = fs.readFileSync(path.join(root, 'src/hooks/useBootstrap.ts'), 'utf8')
   assert.match(bootFallbackSource, /<SafeAreaView\b/, 'cold-start fallback owns a static native safe-area surface')
-  assert.match(bootFallbackSource, /<ActivityIndicator\b/, 'cold-start fallback uses the native activity indicator')
-  assert.doesNotMatch(bootFallbackSource, /IsleScreen|IsleBackground|HighFrameSpinner|Moti|Reanimated/, 'cold-start fallback does not mount a design-system worklet surface')
+  assert.match(bootFallbackSource, /<AppLoadingIndicator color=\{colors\.primary\}/, 'cold-start fallback uses the application loading indicator with the current theme color')
+  const loadingIndicatorSource = fs.readFileSync(path.join(root, 'src/components/ui/AppLoadingIndicator.tsx'), 'utf8')
+  const loadingGraphicsSource = fs.readFileSync(path.join(root, 'src/components/ui/HighFrameSpinner.tsx'), 'utf8')
+  assert.match(loadingIndicatorSource, /accessibilityRole="progressbar"[^]*accessibilityLabel=\{accessibilityLabel \?\? t\('common\.loading'\)\}[^]*accessibilityState=\{\{[^]*busy: animating/, 'the shared loading indicator owns a localized accessible busy state')
+  assert.match(loadingIndicatorSource, /<HighFrameSpinner[^]*active=\{animating\}/, 'loading activity is forwarded to the theme graphics owner')
+  assert.match(loadingGraphicsSource, /const motion = useThemeMotion\('accent'\)[^]*const animated = active && motion\.intensity === 'full'/, 'loading graphics animate only for an active full-motion preference')
+  assert.doesNotMatch(bootFallbackSource, /IsleScreen|IsleBackground|HighFrameSpinner|Moti|Reanimated/, 'cold-start fallback delegates loading graphics without directly composing animated or full-screen theme surfaces')
   assert.match(rootLayoutSource, /<BootFallback status=\{boot\.status\} failure=\{boot\.failure\} onRetry=\{boot\.retry\}/, 'RootLayout projects the explicit bootstrap state and retry authority')
   assert.match(bootFallbackSource, /status === 'blocked' && failure[\s\S]*accessibilityRole="alert"[\s\S]*failure\.message[\s\S]*failure\.reference[\s\S]*common\.retry/, 'blocked bootstrap state is visible, accessible, diagnosable, and retryable')
   assert.doesNotMatch(bootFallbackSource, /router\.|skip|continue/i, 'blocked bootstrap recovery cannot bypass the fail-closed startup gate')
@@ -1869,12 +1879,13 @@ function assertSourceIntegration() {
   assert.match(mainPagerSource, /const MAIN_PAGER_PATH_BY_PAGE:[\s\S]*history: '\/conversations'[\s\S]*home: '\/'[\s\S]*settings: '\/settings'/, 'the pager owns one canonical mapping for all compatible top-level aliases')
   assert.match(mainPagerSource, /const resolvedInitialPage = routePage \?\? initialPage[\s\S]*const \[page, setPage\] = useState<MainPagerPage>\(resolvedInitialPage\)/, 'the current route selects the cold-start alias while one local pager owns in-app top-level state')
   assert.doesNotMatch(mainPagerSource, /const page = routePage \?\? initialPage|lastResolvedPage/, 'route aliases do not keep remounting top-level page trees after startup')
-  assert.match(mainPagerSource, /if \(!mountedPages\.has\(item\.id\) && item\.id !== page\) return null[\s\S]*?<PagerPage[\s\S]*?key=\{item\.id\}[\s\S]*?active=\{active\}[\s\S]*?direction=\{direction\}[\s\S]*?\{item\.node\}[\s\S]*?<\/PagerPage>/, 'the pager retains visited page state without paying every page render cost up front')
+  assert.match(mainPagerSource, /if \(!mountedPages\.has\(item\.id\) && item\.id !== page\) return null[\s\S]*?<PagerPage[\s\S]*?key=\{item\.id\}[\s\S]*?active=\{focused && active\}[\s\S]*?direction=\{direction\}[\s\S]*?\{item\.node\}[\s\S]*?<\/PagerPage>/, 'the pager retains visited page state and activates only the focused route')
   assert.doesNotMatch(mainPagerSource, /ANDROID_HOME_CHILD_DIAGNOSTIC_DELAY_MS|homeBoundaryDiagnostic|pagerHomeBoundary|\[islemind:pager-home-boundary\]/, 'resolved pager crash-bisect delays and markers remain deleted')
   const switchToSource = mainPagerSource.match(/function switchTo\(next: MainPagerPage\) \{[\s\S]*?\n  \}/)?.[0] ?? ''
-  assert.match(switchToSource, /blurActivePagerFocus\(\)[\s\S]*if \(next === 'home' && pathname !== MAIN_PAGER_PATH_BY_PAGE\.home\) \{\s*(?:\/\/[^\n]*\n\s*)*router\.replace\(MAIN_PAGER_PATH_BY_PAGE\.home\)\s*return\s*\}\s*setMountedPages\(/, 'returning from a compatibility alias replaces the route before mounting a disposable composer')
+  assert.match(switchToSource, /blurActivePagerFocus\(\)[\s\S]*if \(next === 'home' && pathname !== MAIN_PAGER_PATH_BY_PAGE\.home\) \{\s*(?:\/\/[^\n]*\n\s*)*recordMainPagerNavigationIntent\(MAIN_PAGER_PATH_BY_PAGE\.home\)\s*router\.dismissTo\(MAIN_PAGER_PATH_BY_PAGE\.home\)\s*return\s*\}\s*setMountedPages\(/, 'returning from a compatibility alias resumes the retained root and records its Home intent before mounting a disposable composer')
   assert.match(switchToSource, /setMountedPages\([\s\S]*setPreviousPage\(page\)[\s\S]*setTransitionDirection\([\s\S]*setPage\(next\)/, 'root-shell navigation records semantic direction while retaining visited page state')
-  assert.doesNotMatch(switchToSource, /router\.(?:push|dismissTo)/, 'ordinary top-level switches do not allocate duplicate native route screens')
+  assert.doesNotMatch(switchToSource, /router\.push/, 'top-level switches do not push duplicate native route screens')
+  assert.equal((switchToSource.match(/router\.dismissTo\(/g) ?? []).length, 1, 'only returning from an alias dismisses to the retained root route')
   assert.doesNotMatch(mainPagerSource, /transitionRequest|readinessToken|handlePagerPageReady|requestPagerPageChild|withTiming|withSpring|GestureDetector|Animated\.View/, 'pager navigation avoids feature-owned animation primitives')
   assert.match(
     mainPagerSource,
@@ -1887,7 +1898,7 @@ function assertSourceIntegration() {
   assert.match(settingsScreenSource, /<SettingsNavigationContent shellNavigation=\{shellNavigation\} onHome=\{onHome\}/, 'the retained Settings page delegates shell and return intent to its navigation owner')
   assert.ok(['common.backToChat', "t('settings.title')", '<SettingsSearch>', '<IsleSearchField value={query} onChangeText={setQuery}', "onNavigate={onHome ?? (() => router.replace('/'))}"].every((marker) => settingsNavigationSource.includes(marker)), 'Settings navigation owns Back to Chat, title, and editable search around retained destination content')
   assert.match(settingsNavigationSource, /const \{ query, setQuery, failure, retry \} = useSettingsSearch\(\)/, 'settings search keeps its independent persistence, failure, and retry boundary')
-  assert.ok(['<ChatAiConfigurationSheet', '<ChatPersistentHeader'].every((marker) => floatingChromeSource.includes(marker)) && ['chat.newConversation', 'settings.title', 'onModelPress'].every((marker) => persistentHeaderSource.includes(marker)) && /conversation\.title/.test(floatingChromeSource), 'Chat owns persistent history, AI configuration, new-chat, and Settings actions')
+  assert.ok(['<ChatAiConfigurationSheet', '<ChatPersistentHeader', "t('appNavigation.destinations.history')", 'onModelPress={onOpenModelPicker}', 'onNewConversation={onNewConversation}', 'onSettings={onSettings}', 'title={modelTitle}'].every((marker) => floatingChromeSource.includes(marker)) && ['chat.newConversation', 'settings.title', 'onModelPress'].every((marker) => persistentHeaderSource.includes(marker)), 'Chat owns persistent history, model identity and configuration, new-chat, and Settings actions')
   assert.ok(
     ['useState(false)', 'collapseLocked', 'restoreChrome'].every((marker) => floatingChromeStateSource.includes(marker)) &&
       !floatingChromeStateSource.includes('setTimeout('),
@@ -1910,7 +1921,7 @@ function assertSourceIntegration() {
   assert.doesNotMatch(chatWorkspaceSource, /onSurfaceCommit|renderableSurface|lastReportedSurface|ChatSetupDiagnosticStage|setupDiagnosticStage|onSetupLayerCommit/, 'ChatWorkspace no longer carries crash-bisect surface or stage contracts')
   const chatSetupWorkspaceSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatSetupWorkspace.tsx'), 'utf8')
   assert.match(chatSetupWorkspaceSource, /<ChatPersistentHeader/, 'Chat setup shares the same persistent navigation and AI configuration entry as active Chat')
-  assert.match(chatSetupWorkspaceSource, /showSetupEmptyState \? \([\s\S]*<ScrollView[\s\S]*keyboardShouldPersistTaps="handled"[\s\S]*<ChatSetupEmptyState/, 'Chat setup renders its keyboard-aware Chat readiness content without staged gates')
+  assert.match(chatSetupWorkspaceSource, /showSetupEmptyState \? \([\s\S]*<ScrollView[\s\S]*keyboardShouldPersistTaps="handled"[\s\S]*<ChatEntryTasks[\s\S]*ready=\{setupState\.hasAvailableModel\}/, 'Chat setup renders keyboard-aware entry tasks using current model readiness')
   assert.ok(['<ChatAiConfigurationSheet', 'scope="essential"', 'visible={showOptions}'].every((marker) => chatSetupWorkspaceSource.includes(marker)), 'Chat setup exposes one stable provider/model/reasoning configuration sheet')
   assert.doesNotMatch(chatSetupWorkspaceSource, /setup-configuration-|setup-step-|<FloatingControlOrb/, 'Chat setup does not restore the three-step card or floating navigation orb')
   assert.match(chatSetupWorkspaceSource, /<FloatingComposer[\s\S]*streaming=\{false\}/, 'Chat setup mounts the production composer directly')

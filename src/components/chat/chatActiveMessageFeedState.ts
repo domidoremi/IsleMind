@@ -57,6 +57,7 @@ export function useChatActiveMessageFeedState({
   const {
     handleListContentSizeChange,
     handleListLayout,
+    handleListLoad,
     handleListMomentumScrollBegin,
     handleListMomentumScrollEnd,
     handleListScroll,
@@ -92,6 +93,7 @@ export function useChatActiveMessageFeedState({
     editUserMessage,
     handleListContentSizeChange,
     handleListLayout,
+    handleListLoad,
     handleListMomentumScrollBegin,
     handleListMomentumScrollEnd,
     handleListScroll,

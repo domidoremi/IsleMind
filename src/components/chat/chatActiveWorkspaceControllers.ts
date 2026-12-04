@@ -1,5 +1,7 @@
-import { useState } from 'react'
-import { useWindowDimensions } from 'react-native'
+import { useMemo, useState } from 'react'
+import { useChatMessageFocus } from './chatMessageFocus'
+import { selectConversationDisplayMessages } from '@/modules/conversations'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { useTranslation } from 'react-i18next'
 
 import { useChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
@@ -11,6 +13,9 @@ import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
 
 export function useChatActiveWorkspaceControllers({
   conversation: activeConversation,
+  active = true,
+  focusMessageId,
+  onDismissMessageFocus,
   providerHealth,
   composerPanel,
   showOptions,
@@ -34,7 +39,9 @@ export function useChatActiveWorkspaceControllers({
   modelAccessSettings,
 }: ChatActiveWorkspaceProps) {
   const { t } = useTranslation()
-  const { width: activeWindowWidth } = useWindowDimensions()
+  const messageFocus = useChatMessageFocus(activeConversation, focusMessageId, onDismissMessageFocus)
+  const displayMessages = useMemo(() => selectConversationDisplayMessages(activeConversation), [activeConversation.messages, activeConversation.answerVersionSelections])
+  const { width: activeWindowWidth, height: activeWindowHeight, fontScale: activeFontScale } = useWorkspaceViewport()
   const {
     conversationTasks,
     activeConversationTasks,
@@ -67,7 +74,10 @@ export function useChatActiveWorkspaceControllers({
 
   const layoutState = useChatActiveWorkspaceLayoutState({
     activeWindowWidth,
+    activeWindowHeight,
+    activeFontScale,
     chromeHeight,
+    chromeCollapsed,
     composerPanel,
     providerHealth,
     setChromeCollapsed,
@@ -80,6 +90,8 @@ export function useChatActiveWorkspaceControllers({
   })
 
   const messageListController = useChatMessageListScrollController({
+    active,
+    focusTarget: messageFocus.scrollTarget,
     activeActionMessageId,
     autoStickToBottom,
     chromeCollapsed,
@@ -90,7 +102,7 @@ export function useChatActiveWorkspaceControllers({
     listRef,
     messageListBottomPadding,
     messageListTopInset: layoutState.messageListTopInset,
-    messages: activeConversation.messages,
+    messages: displayMessages,
     onCloseOverlays: layoutState.closeOptionsFromBackground,
     pagerGesturePersistentlyLocked: workspaceOverlayLocked,
     setActiveActionMessageId,
@@ -98,6 +110,7 @@ export function useChatActiveWorkspaceControllers({
   })
 
   return {
+    messageFocus,
     activeActionMessageId,
     activeActions,
     activeConversationTasks,

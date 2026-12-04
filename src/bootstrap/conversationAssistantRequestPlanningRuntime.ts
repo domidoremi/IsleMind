@@ -1,4 +1,5 @@
 import { resolveGenerationParameterSources, type ProcessTrace } from '@/core'
+import { projectConversationTextAttachments } from '@/modules/conversations'
 import {
   createAssistantConversationRequestPlanningRuntime,
   planUnifiedConversationCapabilities,
@@ -43,7 +44,7 @@ import type { TavernContextPack } from '@/modules/workspaces'
 import type { RetrievedConversationKnowledgeContext } from '@/bootstrap/knowledgeContextRuntime'
 import { resolveProviderModelParametersForDispatch } from './providerModelParameterRuntime'
 
-export const conversationAssistantRequestPlanningRuntime =
+const requestPlanningRuntime =
   createAssistantConversationRequestPlanningRuntime<
     RetrievedConversationKnowledgeContext,
     RetrievalSource[],
@@ -175,4 +176,15 @@ function recordConversationTrace(
     assistantMessageId,
     safeTrace,
   )
+}
+export const conversationAssistantRequestPlanningRuntime = {
+  ...requestPlanningRuntime,
+  plan(input: Parameters<typeof requestPlanningRuntime.plan>[0]) {
+    const sourceMessages = projectConversationTextAttachments(input.sourceMessages.map(message => ({ ...message, content: message.content ?? '' })))
+    return requestPlanningRuntime.plan({ ...input,
+      sourceMessages,
+      lastUserMessage: input.lastUserMessage ? { ...input.lastUserMessage,
+        content: sourceMessages.findLast(message => message.role === 'user')?.content ?? input.lastUserMessage.content } : input.lastUserMessage,
+    })
+  },
 }

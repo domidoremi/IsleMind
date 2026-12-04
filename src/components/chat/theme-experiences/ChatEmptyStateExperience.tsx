@@ -13,6 +13,7 @@ export interface ChatEmptyStateExperienceProps {
   colors: ChatThemeColors
   title: string
   context: 'setup' | 'conversation'
+  compact?: boolean
   intro: ReactNode
   boundary: ReactNode
   starter: ReactNode
@@ -40,36 +41,36 @@ function MinimalEmptyStateExperience({ intro, boundary, starter, action, context
   )
 }
 
-function MonetEmptyStateExperience({ colors, intro, boundary, starter, action }: ChatEmptyStateExperienceProps) {
+function MonetEmptyStateExperience({ colors, intro, boundary, starter, action, compact }: ChatEmptyStateExperienceProps) {
   return (
-    <View testID="chat-empty-experience-monet" style={styles.monetRoot}>
+    <View testID="chat-empty-experience-monet" style={[styles.monetRoot, compact && styles.compactRoot]}>
       {intro}
       {starter}
-      <View accessible={false} pointerEvents="none" importantForAccessibility="no-hide-descendants" style={styles.monetBrushRow}>
+      {!compact ? <View accessible={false} pointerEvents="none" importantForAccessibility="no-hide-descendants" style={styles.monetBrushRow}>
         <View style={[styles.monetBrushLong, { backgroundColor: colors.primary }]} />
         <View style={[styles.monetBrushShort, { backgroundColor: colors.tertiary }]} />
         <View style={[styles.monetBrushMid, { backgroundColor: colors.material.strokeStrong }]} />
-      </View>
+      </View> : null}
       {boundary}
       {action}
     </View>
   )
 }
 
-function MaterialEmptyStateExperience({ intro, boundary, starter, action }: ChatEmptyStateExperienceProps) {
+function MaterialEmptyStateExperience({ intro, boundary, starter, action, compact }: ChatEmptyStateExperienceProps) {
   return (
-    <IsleMotionFrame role="section" testID="chat-empty-experience-material" style={styles.materialRoot}>
+    <IsleMotionFrame role="section" testID="chat-empty-experience-material" style={[styles.materialRoot, compact && styles.compactRoot]}>
       {intro}
-      <View style={styles.materialActionRow}>{action}</View>
+      {action ? <View style={styles.materialActionRow}>{action}</View> : null}
       {boundary}
       {starter}
     </IsleMotionFrame>
   )
 }
 
-function LiquidGlassEmptyStateExperience({ colors, intro, boundary, starter, action }: ChatEmptyStateExperienceProps) {
+function LiquidGlassEmptyStateExperience({ colors, intro, boundary, starter, action, compact }: ChatEmptyStateExperienceProps) {
   return (
-    <View testID="chat-empty-experience-liquid-glass" style={styles.glassRoot}>
+    <View testID="chat-empty-experience-liquid-glass" style={[styles.glassRoot, compact && styles.compactRoot]}>
       {intro}
       {starter}
       {boundary}
@@ -83,6 +84,7 @@ function LiquidGlassEmptyStateExperience({ colors, intro, boundary, starter, act
 }
 
 const styles = {
+  compactRoot: { gap: 8, paddingVertical: 0 } as const,
   minimalRoot: { width: '100%', alignItems: 'center' as const, gap: 8 } as const,
   monetRoot: { width: '100%', maxWidth: 820, alignSelf: 'center' as const, gap: 12 } as const,
   monetBrushRow: { height: 5, flexDirection: 'row' as const, alignItems: 'center' as const, gap: 6, paddingHorizontal: 8, opacity: 0.72 } as const,

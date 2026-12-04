@@ -66,10 +66,11 @@ export function selectPortableDataPayload(
   selection?: PortableBackupSelection,
 ): PortableDataExportPayload {
   const normalized = normalizePortableBackupSelection(selection)
-  if (normalized.mode === 'full') return payload
+  const portableProviders = payload.providers.map(provider => ({ ...provider, modelDeploymentObservations: undefined }))
+  if (normalized.mode === 'full') return { ...payload, providers: portableProviders }
   const has = (category: PortableBackupCategory) => normalized.categories.includes(category)
   const providers = has('providers') && has('models')
-    ? payload.providers
+    ? portableProviders
     : has('providers')
       ? payload.providers.map(projectProviderMetadataOnly)
       : has('models')
@@ -142,14 +143,27 @@ export function planPortableBackupRestore(input: {
   const selection = normalizePortableBackupSelection(envelope.selection)
   const payload = envelope.payload
   const conflictMode = input.conflictMode ?? 'merge'
-  const counts = countPayloadCategories(payload)
+  const selective = selection.mode === 'selective'
+  const restoreProviders = selection.categories.includes('providers')
+  const restoreModels = selection.categories.includes('models')
+  const counts = countPayloadCategories(payload, selective)
   const conflicts: PortableBackupRestorePlan['conflicts'] = []
   const actions: PortableBackupRestorePlan['actions'] = []
   const existing = input.existing ?? {}
 
   for (const provider of payload.providers) {
-    addAction('providers', provider.id, existing.providerIds, conflictMode, conflicts, actions)
-    if (selection.categories.includes('models')) {
+    if (restoreProviders) {
+      addAction('providers', provider.id, existing.providerIds, selective ? 'skip' : conflictMode, conflicts, actions)
+    }
+    if (!restoreModels) continue
+    if (selective) {
+      // The settings are applied per connection, including an empty selection.
+      if (restoreProviders || existing.providerIds?.includes(provider.id)) {
+        addAction('models', provider.id, existing.providerIds, 'replace', conflicts, actions)
+      } else {
+        actions.push({ category: 'models', id: provider.id, action: 'skip' })
+      }
+    } else {
       for (const model of provider.modelConfigs ?? []) addAction('models', model.id, existing.modelIds, conflictMode, conflicts, actions)
     }
   }
@@ -168,14 +182,16 @@ export function planPortableBackupRestore(input: {
   if (selection.categories.includes('workspaces')) {
     for (const id of Object.keys(payload.tavernSnapshots ?? {})) addAction('workspaces', id, existing.workspaceIds, conflictMode, conflicts, actions)
   }
-  for (const skill of payload.skills ?? []) addAction('skills', skill.id, existing.skillIds, conflictMode, conflicts, actions)
-  for (const server of payload.mcpServers ?? []) addAction('mcp', server.id, existing.mcpServerIds, conflictMode, conflicts, actions)
+  // These categories keep unrelated records but replace matching records in full.
+  const recordConflictMode = conflictMode === 'merge' ? 'replace' : conflictMode
+  for (const skill of payload.skills ?? []) addAction('skills', skill.id, existing.skillIds, recordConflictMode, conflicts, actions)
+  for (const server of payload.mcpServers ?? []) addAction('mcp', server.id, existing.mcpServerIds, recordConflictMode, conflicts, actions)
   if (selection.categories.includes('usage') && payload.usage) {
     actions.push({ category: 'usage', action: 'replace' })
   }
   if (selection.categories.includes('documents')) {
     for (const document of payload.savedDocuments ?? []) {
-      addAction('documents', document.id, existing.documentIds, conflictMode === 'merge' ? 'replace' : conflictMode, conflicts, actions)
+      addAction('documents', document.id, existing.documentIds, recordConflictMode, conflicts, actions)
     }
   }
 
@@ -184,7 +200,8 @@ export function planPortableBackupRestore(input: {
     const providerIds = new Set(payload.conversations.map((conversation) => conversation.providerId).filter(Boolean))
     if (providerIds.size) missingDependencies.push('conversations→providers (provider metadata is not selected)')
   }
-  if (selection.categories.includes('models') && !selection.categories.includes('providers')) {
+  if (restoreModels && !restoreProviders &&
+    payload.providers.some(provider => !existing.providerIds?.includes(provider.id))) {
     missingDependencies.push('models→providers (model ownership shells are included for review; provider restore is required for execution)')
   }
 
@@ -203,11 +220,11 @@ export function planPortableBackupRestore(input: {
   }
 }
 
-function countPayloadCategories(payload: PortableDataExportPayload): Record<PortableBackupCategory, number> {
+function countPayloadCategories(payload: PortableDataExportPayload, selective: boolean): Record<PortableBackupCategory, number> {
   return {
     settings: (payload.settings ? 1 : 0) + (payload.agentDefinitions?.length ?? 0),
     providers: payload.providers.length,
-    models: payload.providers.reduce((count, provider) => count + (provider.modelConfigs?.length ?? 0), 0),
+    models: selective ? payload.providers.length : payload.providers.reduce((count, provider) => count + (provider.modelConfigs?.length ?? 0), 0),
     conversations: payload.conversations.length,
     documents: payload.savedDocuments?.length ?? 0,
     workspaces: Object.keys(payload.tavernSnapshots ?? {}).length,
@@ -253,6 +270,8 @@ function projectProviderModelsOnly(provider: AIProvider): AIProvider {
     modelAliases: provider.modelAliases ? [...provider.modelAliases] : undefined,
     modelAvailability: provider.modelAvailability ? [...provider.modelAvailability] : undefined,
     modelConfigs: provider.modelConfigs ? [...provider.modelConfigs] : undefined,
+    modelParameterOverrides: provider.modelParameterOverrides,
+    modelDeploymentOverrides: provider.modelDeploymentOverrides,
     enabled: provider.enabled,
   }
 }
@@ -267,6 +286,9 @@ function projectProviderMetadataOnly(provider: AIProvider): AIProvider {
     modelAliases: undefined,
     modelAvailability: undefined,
     modelConfigs: undefined,
+    modelParameterOverrides: undefined,
+    modelDeploymentOverrides: undefined,
+    modelDeploymentObservations: undefined,
     credentialGroups: provider.credentialGroups?.map((group) => ({
       ...group,
       apiKey: '',

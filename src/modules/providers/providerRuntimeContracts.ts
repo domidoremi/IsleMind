@@ -108,6 +108,8 @@ export interface ProviderRuntimeChatRequest {
   modelParameterBaseline?: ProviderModelParameterBaseline
   /** Harness requests must retain a finite output reservation after fallback/default resolution. */
   requireOutputTokenBound?: boolean
+  /** Host-only fence for the sampled stateless Chat HTTP body. A changed body cannot be dispatched. */
+  expectedFirstDispatchBodyDigest?: string
   attachments?: Attachment[]
   contextPrompt?: string
   retrievalSources?: RetrievalSource[]
@@ -136,6 +138,8 @@ export interface ProviderRuntimeChatRequest {
   failoverPolicy?: Partial<ProviderFailoverPolicy>
   confirmFallback?: (candidate: ProviderFailoverRoute, signal: AbortSignal) => Promise<boolean>
   onExecutionTarget?: ProviderExecutionTargetObserver
+  /** Host-only notice of transport submission, once per attempt. Does not acknowledge upstream receipt. */
+  onRequestDispatched?: () => void
   /** Safe attempt classification before retry/fallback; never a provider payload. */
   onExecutionFailure?: (code: ProviderOperationCode) => void
   /** Ephemeral pre-dispatch admission fence; never copied into Conversation or messages. */
@@ -143,6 +147,11 @@ export interface ProviderRuntimeChatRequest {
   /** Live revocation ports survive data snapshots; neither can grant new authority. */
   readCurrentAccessSettings?: () => ProviderModelAccessSettings | undefined
   isSelectionPolicyCurrent?: () => boolean
+  /** Host-only guard for requests without a Chat constraint. Validate the captured connection before reading matching bounds. */
+  readCurrentDeploymentLimits?: (providerId: string, model: string, credentialGroupId?: string, upstreamProviderId?: string) => {
+    contextWindow?: number
+    maxOutputTokens?: number
+  } | undefined
   providerToolDeclarations?: readonly unknown[]
   structuredOutput?: ProviderStructuredOutputRequest
 }

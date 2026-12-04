@@ -16,6 +16,7 @@ import {
 } from '@/core'
 import {
   createAssistantConversationDurableExecutionRuntime,
+  AssistantToolRemoteCompactRequiredError,
   type AssistantContextPlanReceipt,
   type AssistantConversationWorkspaceWritebackHandoff,
   type AssistantRun,
@@ -42,6 +43,8 @@ import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 import { projectConversationAssistantFailure } from '@/bootstrap/conversationAssistantMessageProjection'
 import { conversationAssistantProviderDispatchRuntime } from '@/bootstrap/conversationAssistantProviderDispatchRuntime'
 import { applicationAssistantRuntime as assistantRuntime, assistantRunPersistence as runPersistence } from './applicationAssistantRuntime'
+import { assistantRunBudgetStore } from './assistantRunGovernance'
+import { prepareConversationContextSummary } from './conversationContextSummaryRuntime'
 import { st } from '@/i18n/service'
 import type { Attachment, Message } from '@/types/chatContracts'
 import type { RetrievalSource } from '@/types/contextContracts'
@@ -105,6 +108,7 @@ export type ConversationAssistantDurableDispatchInput = ProviderDispatchShape & 
   readonly approvedToolContextIds: readonly string[]
   readonly contextReceipt?: AssistantContextPlanReceipt
   readonly modelOperationSession?: AssistantModelOperationSession
+  readonly applicationSummaryBaseContext?: string
 }
 
 export type ConversationAssistantDurableDispatchOutcome =
@@ -142,6 +146,7 @@ export function createConversationAssistantDurableExecutionRuntime(
   ): Promise<ConversationAssistantDurableDispatchOutcome> {
     let preparedDispatch: ProviderPreparedDispatch
     let canonicalRequest: ChatRequest
+    let applicationSummary: Awaited<ReturnType<typeof prepareConversationContextSummary>>
     try {
       if (input.requestController.signal.aborted) return { kind: 'terminal', outcome: { kind: 'cancelled' } }
       input = snapshotRichDispatchInput(input)
@@ -163,14 +168,24 @@ export function createConversationAssistantDurableExecutionRuntime(
         preparedDispatch,
         canonicalRequest,
       )
+      if (!input.modelOperationSession && !input.workspaceWritebackHandoff && !input.approvedToolContextIds.length) {
+        applicationSummary = await prepareConversationContextSummary({
+          request: preparedDispatch.request, receipt: input.contextReceipt,
+          baseContextPrompt: input.applicationSummaryBaseContext, sourceMessages: input.sourceMessages,
+        })
+      }
     } catch (error) {
+      if (input.requestController.signal.aborted) return { kind: 'terminal', outcome: { kind: 'cancelled' } }
       dependencies.projectStartFailure(input)
       return { kind: 'terminal', outcome: { kind: 'failed', error } }
     }
 
     let contextOutcome: Awaited<ReturnType<typeof dependencies.createContextSnapshot>>
     try {
-      contextOutcome = await dependencies.createContextSnapshot(input)
+      // In a deferred run this snapshot describes source context only. The exact
+      // main message/prompt selection is captured with its receipt below.
+      contextOutcome = await dependencies.createContextSnapshot(applicationSummary
+        ? { ...input, contextPrompt: input.applicationSummaryBaseContext ?? '' } : input)
     } catch (error) {
       if (input.requestController.signal.aborted) return { kind: 'terminal', outcome: { kind: 'cancelled' } }
       dependencies.projectStartFailure(input)
@@ -195,8 +210,10 @@ export function createConversationAssistantDurableExecutionRuntime(
       providerId: input.provider.id,
       // Keep original request identity until the wire observer records its actual producer.
       model: canonicalRequest.model,
-      request: canonicalRequest,
-      contextReceipt: input.contextReceipt,
+      ...(applicationSummary ? { deferFirstRequestCapture: true } : {
+        request: canonicalRequest,
+        contextReceipt: input.contextReceipt,
+      }),
       context: contextOutcome.value.snapshot,
       workspaceWritebackHandoff: input.workspaceWritebackHandoff,
       cancellationSignal: input.requestController.signal,
@@ -208,11 +225,12 @@ export function createConversationAssistantDurableExecutionRuntime(
           useChatStore.getState().updateMessage(input.conversationId, input.assistantMessageId, attribution)
         }
       },
-      async execute({ run, signal, started, checkpointStreamEvent, continueProviderTurns, recordProviderExecutionTarget }) {
+      async execute({ run, signal, started, checkpointFirstProviderDispatch, checkpointStreamEvent, continueProviderTurns, recordProviderExecutionTarget }) {
         // A Harness pause aborts transport work, not the external user's cancel
         // authority. Feeding this signal back to input.requestController would
         // turn every pause (including budget/background pauses) into cancellation.
         const workController = new AbortController()
+        let summaryHoldId: string | undefined
         let executionTarget: ProviderExecutionTarget | undefined
         let continuationBinding: ProviderRichContinuationBinding | undefined
         let continuationsOpen = true
@@ -326,14 +344,33 @@ export function createConversationAssistantDurableExecutionRuntime(
         }) : undefined
 
         try {
+          if (applicationSummary) {
+            if (!checkpointFirstProviderDispatch || !recordProviderExecutionTarget) {
+              throw new Error('The summary run cannot checkpoint and admit its main provider request.')
+            }
+            const selected = await applicationSummary(run, workController.signal, id => { summaryHoldId = id })
+            if (workController.signal.aborted) throw workController.signal.reason ?? new DOMException('Stopped', 'AbortError')
+            if (selected.payload) {
+              const request = Object.freeze({ ...preparedDispatch.request, ...selected.payload })
+              preparedDispatch = Object.freeze({ request })
+              canonicalRequest = freezeChatRequest(createCanonicalRichRequest(input, request))
+            }
+            await checkpointFirstProviderDispatch({ request: canonicalRequest, contextReceipt: selected.receipt,
+              ...(selected.summaryRecovery ? { summaryRecovery: selected.summaryRecovery } : {}) })
+          }
           const previousTargetObserver = preparedDispatch.request.onExecutionTarget
           const attributedDispatch = { ...preparedDispatch, request: {
             ...preparedDispatch.request,
+            ...(applicationSummary ? { usageContext: { source: 'chat' as const, runId: run.id } } : {}),
             signal: workController.signal,
             onExecutionTarget: async (target: Parameters<NonNullable<typeof recordProviderExecutionTarget>>[0]) => {
               const captured = snapshotPlainData(target)
               await previousTargetObserver?.(captured)
-              try { await recordProviderExecutionTarget?.(captured); executionTarget = captured }
+              try {
+                await recordProviderExecutionTarget?.(captured, summaryHoldId)
+                summaryHoldId = undefined
+                executionTarget = captured
+              }
               catch (error) { checkpointFailure = error; throw error }
               if (preparedDispatch.request.executionConstraint) {
                 continuationBinding = await captureProviderRichContinuationBinding(
@@ -367,6 +404,11 @@ export function createConversationAssistantDurableExecutionRuntime(
                         && continueProviderTurns
                         && (firstCalls.length || result.text.includes('<islemind_tool_call'))
                       ) {
+                        // Canonical tool turns cannot reconstruct native compaction state yet.
+                        // Stop before tool execution or confirmation instead of sending a weaker request.
+                        if (preparedDispatch.request.settings.remoteCompactMode === 'required') {
+                          throw new AssistantToolRemoteCompactRequiredError(st('chatRunner.error.remoteCompactToolContinuationUnsupported'))
+                        }
                         if (preparedDispatch.request.executionConstraint && !continuationBinding) {
                           throw new Error('The admitted Rich turn has no actual producing-route binding.')
                         }
@@ -505,6 +547,7 @@ export function createConversationAssistantDurableExecutionRuntime(
           continuationsOpen = false
           unsubscribeOperations?.()
           signal.removeEventListener('abort', abortRequest)
+          if (summaryHoldId !== undefined) await assistantRunBudgetStore.releaseMainHold(run.id, summaryHoldId)
         }
       },
     })

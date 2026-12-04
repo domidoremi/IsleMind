@@ -1,5 +1,8 @@
-import { useMemo, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { View } from 'react-native'
+import type { ChatMessageFocus } from './chatMessageFocus'
+import { ChatMessageFocusNotice } from './ChatMessageFocusNotice'
+import { conversationAnswerGroups, selectConversationDisplayMessages } from '@/modules/conversations'
 import { FlashList, type FlashListRef } from '@shopify/flash-list'
 
 import type { useIsleDialog } from '@/components/ui/isle'
@@ -23,6 +26,7 @@ type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEm
 
 export interface ChatActiveMessageVirtualListProps {
   conversation: Conversation
+  messageFocus?: ChatMessageFocus
   provider: AIProvider | undefined
   multimodalPolicy: ChatMultimodalPolicy
   memoryStatus: ChatBoundaryMemoryStatus
@@ -52,6 +56,7 @@ export interface ChatActiveMessageVirtualListProps {
 
 export function ChatActiveMessageVirtualList({
   conversation,
+  messageFocus,
   provider,
   multimodalPolicy,
   memoryStatus,
@@ -79,10 +84,21 @@ export function ChatActiveMessageVirtualList({
   feedState,
 }: ChatActiveMessageVirtualListProps) {
   const scrollIndicatorStyle = useAppScrollIndicatorStyle()
+  const messages = useMemo(() => selectConversationDisplayMessages(conversation), [conversation.messages, conversation.answerVersionSelections])
+  const scrollTarget = messageFocus?.scrollTarget
+  // Seed the recycler once per conversation, using displayed rows rather than
+  // raw answer versions. The controller handles exact alignment after layout.
+  const { current: initialScrollIndex } = useRef(scrollTarget
+    ? scrollTarget.index ?? undefined
+    : messages.length ? messages.length - 1 : undefined)
+  const groupsBySelectedId = useMemo(() => new Map(conversationAnswerGroups(conversation)
+    .filter(group => group.messages.length > 1).map(group => [group.selected.id, group])), [conversation.messages, conversation.answerVersionSelections])
+  const answerBusy = conversation.messages.some(message => message.status === 'streaming' || message.status === 'sending')
   const {
     editUserMessage,
     handleListContentSizeChange,
     handleListLayout,
+    handleListLoad,
     handleListMomentumScrollBegin,
     handleListMomentumScrollEnd,
     handleListScroll,
@@ -118,23 +134,26 @@ export function ChatActiveMessageVirtualList({
   }), [messageListLayout.horizontalPadding, messageListLayout.readingColumnMaxWidth])
   const messageListRenderExtraData = useMemo(() => ({
     feed: messageListExtraData,
+    focus: messageFocus?.target?.message.id,
     providerId: provider?.id ?? null,
     modelId: conversation.model,
-  }), [conversation.model, messageListExtraData, provider?.id])
+  }), [conversation.model, messageListExtraData, provider?.id, messageFocus?.target?.message.id])
 
   return (
     <FlashList indicatorStyle={scrollIndicatorStyle}
       ref={listRef}
       style={{ flex: 1 }}
-      data={conversation.messages}
+      data={messages}
+      initialScrollIndex={initialScrollIndex !== undefined && initialScrollIndex < messages.length ? initialScrollIndex : undefined}
       extraData={messageListRenderExtraData}
-      keyExtractor={(item) => item.id}
+      keyExtractor={(item) => groupsBySelectedId.get(item.id)?.rootId ?? item.id}
       accessibilityRole="list"
       accessibilityLabel={messageListAccessibilityLabel}
       accessibilityValue={{ text: messageListAccessibility.value }}
       accessibilityState={messageListAccessibility.state}
       keyboardShouldPersistTaps="handled"
       onLayout={handleListLayout}
+      onLoad={handleListLoad}
       onContentSizeChange={handleListContentSizeChange}
       onTouchStart={handleListTouchStart}
       onTouchEnd={handleListTouchEnd}
@@ -149,7 +168,15 @@ export function ChatActiveMessageVirtualList({
       maintainVisibleContentPosition={messageListMaintainVisibleContentPosition}
       scrollEventThrottle={16}
       drawDistance={messageListDrawDistance}
-      getItemType={getMessageItemType}
+      // Far message jumps can briefly measure many rows. Retain a small reuse
+      // pool so those offscreen message trees do not join every theme update.
+      maxItemsInRecyclePool={24}
+      // Theme remeasurement may briefly shift the visible range before reading
+      // restoration. Keep the linked preview out of ordinary-row recycling so
+      // its selection and expanded controls survive that correction.
+      getItemType={(item) => messageFocus?.target?.rowId === item.id
+        ? `linked:${groupsBySelectedId.get(item.id)?.rootId ?? item.id}`
+        : getMessageItemType(item)}
       contentContainerStyle={{
         minWidth: 0,
         paddingLeft: messageListLayout.horizontalPadding,
@@ -157,23 +184,32 @@ export function ChatActiveMessageVirtualList({
         paddingTop: conversation.messages.length ? 0 : emptyConversationTopPadding,
         paddingBottom: messageListBottomPadding,
       }}
-      ListHeaderComponent={<View style={readingColumnStyle}>{conversation.messages.length ? renderConversationHeaderSpacer(conversationHeaderTopPadding) : null}</View>}
+      ListHeaderComponent={<View style={readingColumnStyle}>
+        {conversation.messages.length ? renderConversationHeaderSpacer(conversationHeaderTopPadding) : null}
+        {messageFocus?.missing ? <ChatMessageFocusNotice missing onDismiss={messageFocus.dismiss} /> : null}
+      </View>}
       ListFooterComponent={<View style={readingColumnStyle}><ChatReplyFallbackNotice conversation={conversation} /></View>}
       renderItem={({ item: message, index }) => (
         <View testID={`chat-reading-row-${message.id}`} style={readingColumnStyle}>
         <ChatActiveMessageItem
           conversationId={conversation.id}
           message={message}
+          answerGroup={groupsBySelectedId.get(message.id)}
+          answerBusy={answerBusy}
+          linkedMessage={messageFocus?.target?.rowId === message.id ? messageFocus.target.message : undefined}
+          onDismissLink={messageFocus?.dismiss}
           index={index}
           motion={messageListMotion}
           viewportHeight={viewportHeight}
           provider={provider}
           modelId={conversation.model ?? ''}
           regenerableAssistantId={regenerableAssistantId}
-          actionSheetActive={activeActionMessageId === message.id}
+          activeActionMessageId={activeActionMessageId === message.id ||
+            groupsBySelectedId.get(message.id)?.messages.some(item => item.id === activeActionMessageId)
+            ? activeActionMessageId : null}
           onActionMessageChange={setActiveActionMessageId}
           multiSelectActive={multiSelectActive}
-          selected={selectedMessageIds.has(message.id)}
+          selectedMessageIds={selectedMessageIds}
           onToggleSelected={toggleSelectedMessage}
           onLayoutChangeRequest={requestMessageLayoutScroll}
           dialog={dialog}

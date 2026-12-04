@@ -1,4 +1,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { router } from 'expo-router'
+import i18next from 'i18next'
+import { useState } from 'react'
 
 import { projectContextCapacity } from '@/modules/assistant-runtime'
 import { ASSISTANT_CONTEXT_PLAN_RECEIPT_SCHEMA } from '@/modules/assistant-runtime'
@@ -9,9 +12,12 @@ import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { getModelConfig } from '@/types/modelCatalog'
 import type { AIProvider } from '@/types/providerContracts'
-import type { Conversation } from '@/types/chatContracts'
+import type { Attachment, Conversation } from '@/types/chatContracts'
 import type { AssistantContextPlanReceiptSource } from '@/modules/assistant-runtime'
 const mockReadSourceBody = jest.fn()
+const mockGetDocument = jest.fn()
+let mockTranslation: typeof i18next.t | undefined
+jest.mock('@/bootstrap/documentLibrary', () => ({ documentLibrary: { get: (...args: unknown[]) => mockGetDocument(...args) } }))
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
 jest.mock('@/bootstrap/knowledgeRepository', () => ({ knowledgeRepository: { readLocalSource: (...args: unknown[]) => mockReadSourceBody(...args) } }))
 jest.mock('@/components/ui/AppModal', () => ({
@@ -22,8 +28,9 @@ jest.mock('@/components/ui/AppModal', () => ({
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: Record<string, unknown>) => key.startsWith('toolDeclarations.') && options
-      ? `${key}:${JSON.stringify(options)}` : options?.count === undefined ? key : `${key}:${options.count}`,
+    t: (key: string, options?: Record<string, unknown>) => mockTranslation ? mockTranslation(key, options)
+      : key.startsWith('toolDeclarations.') && options ? `${key}:${JSON.stringify(options)}`
+      : options?.count === undefined ? key : `${key}:${options.count}`,
     i18n: { language: 'en' },
   }),
 }))
@@ -145,6 +152,10 @@ describe('ContextCapacitySheet', () => {
     mockReadSourceBody.mockReset()
   })
 
+  afterEach(() => {
+    mockTranslation = undefined
+  })
+
   it('renders nothing while it is closed and does not read storage', async () => {
     const screen = await render(
       <ContextCapacitySheet visible={false} conversationId="conversation-1" onClose={jest.fn()} />,
@@ -165,6 +176,27 @@ describe('ContextCapacitySheet', () => {
     expect(screen.getByTestId('chat-context-capacity-segment-tool_outputs')).toBeTruthy()
     expect(screen.getByText('chat.contextCapacity.noticeUnmeasured')).toBeTruthy()
     expect(loadContextCapacity).toHaveBeenCalledWith('conversation-1')
+  })
+
+  it.each([
+    ['en', 'application-model-summary', 'Model summary', 6, '6 messages kept', require('@/i18n/resources/en.json')],
+    ['ja', 'application-model-summary', 'モデル要約', 6, '6 件を保持', require('@/i18n/resources/ja.json')],
+    ['zh-CN', 'application-model-summary', '模型摘要', 6, '保留 6 条消息', require('@/i18n/resources/zh-CN.json')],
+    ['zh-CN', 'structured-v2', '本地压缩', 6, '保留 6 条消息', require('@/i18n/resources/zh-CN.json')],
+    ['en', 'single-message-truncation', 'Message shortened', 1, '1 message kept', require('@/i18n/resources/en.json')],
+    ['en', 'legacy-strategy', 'History compression', 1, '1 message kept', require('@/i18n/resources/en.json')],
+  ] as const)('renders the applied compression and its retained count (%s, %s)', async (language, strategy, title, count, kept, resource) => {
+    const i18n = i18next.createInstance()
+    await i18n.init({ lng: language, resources: { [language]: { translation: resource } }, interpolation: { escapeValue: false } })
+    mockTranslation = i18n.t
+    const baseline = view()
+    const recorded = { ...baseline, compression: { triggered: true, strategy,
+      sourceMessageCount: 3, keptMessageCount: count, savedTokens: 452 } }
+    const screen = await render(<ContextCapacityContent state={{ kind: 'ready', view: recorded }} />)
+
+    expect(screen.getByText(title)).toBeTruthy()
+    expect(screen.getByText(new RegExp(kept))).toBeTruthy()
+    expect(screen.queryByText(new RegExp(`${strategy}|${count}/3`))).toBeNull()
   })
 
   it('shows captured declaration characters separately from token estimates and withholds them in draft previews', async () => {
@@ -323,6 +355,7 @@ it('updates a requested draft preview for model and draft changes while retainin
     await waitFor(() => screen.getByTestId('chat-context-draft-report'))
     const firstDraftBudget = screen.getByRole('progressbar').props.accessibilityValue
     expect(screen.queryByTestId('chat-context-reported-input')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'chat.contextCapacity.openReportedRequest' })).toBeNull()
     await act(() => useChatStore.setState({ conversations: [{ ...conversation, model: 'large' }] }))
     await screen.rerender(renderSheet('Longer draft. '.repeat(100)))
     await fireEvent.press(screen.getByLabelText('chat.contextCapacity.refreshDraft'))
@@ -337,4 +370,123 @@ it('updates a requested draft preview for model and draft changes while retainin
     useChatStore.setState(initialChat, true)
     useSettingsStore.setState(initialSettings, true)
   }
+})
+
+it('opens only the exact recorded attempt and closes the chat sheet first', async () => {
+  const push = jest.mocked(router.push)
+  push.mockClear()
+  const onClose = jest.fn()
+  const recorded = view()
+  loadContextCapacity.mockReset().mockResolvedValueOnce({ kind: 'ready', view: recorded }).mockResolvedValueOnce({
+    kind: 'ready', view: recorded, reportedInput: { attemptId: 'attempt%2F', tokens: 0, recordedAt: 2 },
+  })
+  const screen = await render(<ContextCapacitySheet visible conversationId="chat%2F" onClose={onClose} />)
+  await screen.findByTestId('chat-context-recorded-report')
+  expect(screen.queryByRole('button', { name: 'chat.contextCapacity.openReportedRequest' })).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'chat.contextCapacity.refreshRecorded' }))
+  expect(push).not.toHaveBeenCalled()
+  await fireEvent.press(await screen.findByRole('button', { name: 'chat.contextCapacity.openReportedRequest' }))
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(push).toHaveBeenCalledTimes(1)
+  expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(push.mock.invocationCallOrder[0])
+  expect(push).toHaveBeenCalledWith({ pathname: '/request/[id]', params: { id: 'attempt%252F', kind: 'attempt', conversationId: 'chat%252F' } })
+})
+
+describe('explicit saved-document context review', () => {
+  const selected: Attachment = { id: 'attachment', type: 'text', uri: '', name: 'Old title', size: 0, mimeType: 'text/plain', savedDocumentId: 'doc' }
+  const saved = { schema: 'islemind.saved-document.v2', id: 'doc', revision: 'r1', title: 'Committed title',
+    body: 'Private committed body'.repeat(80), createdAt: 1, updatedAt: 2 }
+  const originalChat = useChatStore.getState()
+  const originalSettings = useSettingsStore.getState()
+  function Harness({ conversationId = 'review-chat', initialAttachments = [selected] }: { conversationId?: string; initialAttachments?: Attachment[] }) {
+    const [attachments, setAttachments] = useState(initialAttachments)
+    usePublishChatContextDraft({ ready: true, text: 'Keep this question', attachmentCount: attachments.length, textAttachments: attachments,
+      removeTextAttachment: target => { setAttachments(items => items.filter(item => item !== target)); return true } })
+    return <ContextCapacitySheet visible conversationId={conversationId} onClose={jest.fn()} />
+  }
+  beforeEach(() => {
+    mockTranslation = undefined
+    mockGetDocument.mockReset().mockResolvedValue(saved)
+    mockReadSourceBody.mockClear()
+    loadContextCapacity.mockReset().mockResolvedValue({ kind: 'ready', view: view() })
+    useChatStore.setState({ conversations: [{ id: 'review-chat', title: 'Chat', providerId: 'provider', model: 'small', messages: [],
+      systemPrompt: '', temperature: 1, maxTokens: 100, createdAt: 1, updatedAt: 1 }] })
+    useSettingsStore.setState({ providers: [{ id: 'provider', name: 'Local', type: 'openai-compatible', presetId: 'custom-endpoint',
+      wireProtocol: 'openai-compatible', apiKey: '', enabled: true, models: ['small'],
+      modelConfigs: [{ ...getModelConfig('small', 'openai-compatible'), id: 'small', source: 'remote', contextWindow: 32768 }] }] })
+  })
+  afterEach(() => { useChatStore.setState(originalChat, true); useSettingsStore.setState(originalSettings, true) })
+
+  it('reads only after choosing draft preview, shows saved size and removes only the selected draft attachment', async () => {
+    const screen = await render(<ChatContextDraftProvider><Harness /></ChatContextDraftProvider>)
+    expect(mockGetDocument).not.toHaveBeenCalled()
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    await waitFor(() => screen.getByTestId('chat-context-draft-report'))
+    expect(screen.getByText('Committed title')).toBeTruthy()
+    expect(screen.getByText('chat.contextCapacity.draftDocumentEstimate:' + saved.body.length)).toBeTruthy()
+    expect(screen.queryByText(saved.body)).toBeNull()
+    const withDocument = screen.getByRole('progressbar').props.accessibilityValue.now
+    expect(mockGetDocument).toHaveBeenCalledTimes(1)
+    expect(mockReadSourceBody).not.toHaveBeenCalled()
+    await fireEvent.press(screen.getByLabelText('chat.removeAttachment'))
+    await waitFor(() => expect(screen.queryByTestId('chat-context-draft-documents')).toBeNull())
+    await waitFor(() => expect(screen.getByRole('progressbar').props.accessibilityValue.now).toBeLessThan(withDocument))
+    expect(mockGetDocument).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('chat.contextCapacity.draftIdentity:18')).toBeTruthy()
+    await fireEvent.press(screen.getByTestId('chat-context-tab-recorded'))
+    expect(screen.getByTestId('chat-context-recorded-report')).toBeTruthy()
+    expect(loadContextCapacity).toHaveBeenCalledTimes(1)
+  })
+
+  it('withholds a misleading estimate on a missing document and lets the user remove it without clearing the draft', async () => {
+    mockGetDocument.mockResolvedValue(undefined)
+    const screen = await render(<ChatContextDraftProvider><Harness /></ChatContextDraftProvider>)
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    await waitFor(() => screen.getByText('chat.contextCapacity.draftDocumentsFailed'))
+    expect(screen.queryByTestId('chat-context-draft-report')).toBeNull()
+    await fireEvent.press(screen.getByLabelText('chat.removeAttachment'))
+    await waitFor(() => screen.getByTestId('chat-context-draft-report'))
+    expect(screen.getByText('chat.contextCapacity.draftIdentity:18')).toBeTruthy()
+  })
+
+  it.each([
+    ['committed', 'Committed title'],
+    ['cached', 'Old title'],
+  ] as const)('distinguishes duplicate %s titles when removing a document', async (source, title) => {
+    const missing = source !== 'committed'
+    const other: Attachment = { ...selected, id: 'other-attachment', savedDocumentId: 'other-doc', name: missing ? selected.name : 'Other old title' }
+    mockGetDocument.mockImplementation(async (id: string) => id === saved.id ? saved
+      : missing ? undefined : { ...saved, id, body: 'A different committed body' })
+    const i18n = i18next.createInstance()
+    await i18n.init({ lng: 'en', resources: { en: { translation: require('@/i18n/resources/en.json') } }, interpolation: { escapeValue: false } })
+    mockTranslation = i18n.t
+    const screen = await render(<ChatContextDraftProvider><Harness initialAttachments={[selected, other]} /></ChatContextDraftProvider>)
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    await waitFor(() => missing ? screen.getByText(i18n.t('chat.contextCapacity.draftDocumentsFailed')) : screen.getByTestId('chat-context-draft-report'))
+
+    expect(screen.getByRole('button', { name: `Remove attachment ${title} · doc` })).toBeTruthy()
+    await fireEvent.press(screen.getByRole('button', { name: `Remove attachment ${title} · other-doc` }))
+
+    await waitFor(() => screen.getByTestId('chat-context-draft-report'))
+    expect(screen.queryByTestId('chat-context-draft-document-other-attachment')).toBeNull()
+    expect(screen.getByTestId('chat-context-draft-document-attachment')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove attachment Committed title' })).toBeTruthy()
+    expect(screen.getByText(i18n.t('chat.contextCapacity.draftIdentity', { model: 'small', count: 18 }))).toBeTruthy()
+    expect(mockGetDocument.mock.calls.map(([id]) => id)).toEqual(['doc', 'other-doc', 'doc'])
+  })
+
+  it('cancels a pending read when returning to the recorded request and ignores its late document', async () => {
+    let settle!: (value: typeof saved) => void
+    mockGetDocument.mockImplementation(() => new Promise(resolve => { settle = resolve }))
+    const screen = await render(<ChatContextDraftProvider><Harness /></ChatContextDraftProvider>)
+    await fireEvent.press(screen.getByTestId('chat-context-tab-draft'))
+    await waitFor(() => expect(mockGetDocument).toHaveBeenCalledTimes(1))
+    const signal = mockGetDocument.mock.calls[0][1].signal
+    await fireEvent.press(screen.getByTestId('chat-context-tab-recorded'))
+    expect(signal.aborted).toBe(true)
+    await act(() => settle(saved))
+    expect(screen.getByTestId('chat-context-recorded-report')).toBeTruthy()
+    expect(screen.queryByTestId('chat-context-draft-documents')).toBeNull()
+    expect(screen.queryByText('Committed title')).toBeNull()
+  })
 })

@@ -63,9 +63,9 @@ it.each([
       const shadow = StyleSheet.flatten(node.props.style)?.boxShadow
       return !!shadow && shadow !== 'none'
     })
-    expect(shells).toHaveLength(9)
-    // Provider reading content stays opaque; only its header is a glass shell.
-    expect(screen.getAllByTestId('glass-material', { includeHiddenElements: true })).toHaveLength(9)
+    expect(shells).toHaveLength(8)
+    // The shared provider header has no glass shell; reading content stays opaque.
+    expect(screen.getAllByTestId('glass-material', { includeHiddenElements: true })).toHaveLength(8)
     expect(screen.getByText('Provider content').parent).toHaveStyle({ backgroundColor: colors.ui.semantic.surface.raised })
     for (const shell of shells) {
       const style = StyleSheet.flatten(shell.props.style)

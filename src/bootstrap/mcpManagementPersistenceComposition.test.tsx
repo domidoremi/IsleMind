@@ -75,6 +75,12 @@ const savedServer: McpServerConfig = {
   tools: [{ name: 'saved-tool', permission: 'read-only', serverId: 'saved-mcp', enabled: true }],
   resources: [], prompts: [], approvedToolNames: ['saved-tool'],
 }
+// A legacy remote manifest cannot establish read-only effects. Catalog reads
+// admit its tool with the safe permission floor; the next explicit save persists it.
+const normalizedSavedServer: McpServerConfig = {
+  ...savedServer,
+  tools: savedServer.tools.map(tool => ({ ...tool, permission: 'read-write' })),
+}
 
 beforeEach(async () => {
   jest.clearAllMocks()
@@ -156,12 +162,15 @@ it('composes nonempty MCP creation and fresh screen reload through the real cata
   const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
   const screen = await managementScreen()
   await waitFor(() => expect(screen.getByRole('button', { name: savedServer.name })).toBeTruthy())
+  expect((await listMcpServers()).find(server => server.id === savedServer.id)).toEqual(normalizedSavedServer)
+  expect(records.get(mcpKey)).toBe(JSON.stringify([savedServer]))
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled()
   await creationEditor(screen)
   await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
   await waitFor(() => expect(screen.queryByLabelText('mcp.url')).toBeNull())
   const saved = JSON.parse(records.get(mcpKey)!) as McpServerConfig[]
   expect(saved).toHaveLength(2)
-  expect(saved.find(server => server.id === savedServer.id)).toEqual(savedServer)
+  expect(saved.find(server => server.id === savedServer.id)).toEqual(normalizedSavedServer)
   expect(saved.find(server => server.id !== savedServer.id)).toMatchObject({
     name: 'New MCP', url: 'https://new-fixture.invalid/mcp', status: 'disconnected',
     tools: [], approvedToolNames: [],
@@ -216,7 +225,7 @@ it.each(['read', 'parse'])('keeps an actual MCP %s failure visible and retries t
   await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
   await waitFor(() => expect(screen.queryByLabelText('mcp.url')).toBeNull())
   expect(storedServers()).toHaveLength(2)
-  expect(storedServers().find(server => server.id === savedServer.id)).toEqual(savedServer)
+  expect(storedServers().find(server => server.id === savedServer.id)).toEqual(normalizedSavedServer)
   await screen.unmount()
 })
 
@@ -374,8 +383,8 @@ it('persists only the chosen cached MCP tool approval and reads it back without 
   }]))
   const screen = await managementScreen()
   await serverDetails(screen)
-  await fireEvent.press(screen.getByRole('button', { name: 'mcp.toolsTitle. mcp.toolsCollapsedDetail' }))
-  await fireEvent.press(screen.getByRole('switch', { name: 'saved-tool. mcp.noDescription' }))
+  expect(screen.getByRole('button', { name: 'mcp.toolsTitle. mcp.toolsCollapsedDetail' }).props.accessibilityState.expanded).toBe(true)
+  await fireEvent.press(screen.getByRole('switch', { name: /^saved-tool\./ }))
   await waitFor(() => expect(storedServers()[0].approvedToolNames).toEqual(['saved-tool']))
   expect(storedServers()[0].tools.find(tool => tool.name === 'unapproved-tool')?.enabled).toBe(true)
   expect((await listMcpServers()).find(server => server.id === savedServer.id)?.approvedToolNames).toEqual(['saved-tool'])

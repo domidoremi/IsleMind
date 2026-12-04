@@ -2,6 +2,22 @@ import type { ProviderContentPart } from './providerContentParts'
 import { toGoogleContentParts } from './providerContentParts'
 import { mergeProviderToolDeclarations } from './providerToolDeclarations'
 import { selectProviderAttachmentMessage } from './providerAttachments'
+import { normalizeModelId } from '@/utils/modelId'
+
+/** REST single-hop caps, without a long-decode continuation-token loop.
+ * Reviewed 2026-11-26: https://aistudio.google.com/docs/long-decode?generate-content=true
+ * With no transport supplied, use the larger streaming bound for admission.
+ */
+export function getGoogleGenerateContentOutputLimit(request: {
+  provider: { type: string }
+  model: string
+  stream?: boolean
+}): number | undefined {
+  if (request.provider.type !== 'google') return undefined
+  const model = normalizeModelId(request.model)
+  if (!/^gemini-4-(?:carbon|argon|neon|hydrogen)$/.test(model)) return undefined
+  return request.stream === false && /^gemini-4-(?:carbon|argon)$/.test(model) ? 32768 : 65536
+}
 
 export interface GoogleRequestMessage {
   role: 'user' | 'assistant' | 'tool'

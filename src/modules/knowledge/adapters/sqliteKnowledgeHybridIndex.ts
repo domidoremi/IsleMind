@@ -8,6 +8,7 @@ import {
 } from '@/platform/storage'
 import * as v from 'valibot'
 import type {
+  KnowledgeChunkHitReference,
   KnowledgeChunkRecord,
   KnowledgeDocumentIndexPort,
   KnowledgeDocumentRepository,
@@ -51,9 +52,11 @@ const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1_000
 const VECTOR_SCAN_PAGE_SIZE = 128
 const MAX_QUERY_LENGTH = 16_384
 const MAX_EMBEDDING_DIMENSION = 8_192
+const retrievalRevisionSchema = v.pipe(v.string(), v.nonEmpty())
 
 const vectorRowSchema = v.object({
   id: v.string(),
+  retrievalRevision: retrievalRevisionSchema,
   documentId: v.string(),
   title: v.string(),
   content: v.string(),
@@ -75,6 +78,7 @@ const cacheRowSchema = v.object({
 
 const cachedHitSchema = v.object({
   id: v.string(),
+  retrievalRevision: retrievalRevisionSchema,
   documentId: v.string(),
   title: v.string(),
   content: v.string(),
@@ -104,8 +108,7 @@ const providerEmbeddingResultSchema = v.object({
   model: v.string(),
 })
 
-interface PersistedVectorRow {
-  id: string
+interface PersistedVectorRow extends KnowledgeChunkHitReference {
   documentId: string
   title: string
   content: string
@@ -119,8 +122,7 @@ interface PersistedVectorRow {
   model?: string
 }
 
-interface HybridCandidate {
-  id: string
+interface HybridCandidate extends KnowledgeChunkHitReference {
   documentId: string
   title: string
   content: string
@@ -167,6 +169,8 @@ export interface KnowledgeHybridSearchHit {
   vectorScore?: number
   retrievalMode: 'fts' | 'vector' | 'hybrid'
 }
+
+type RevisionedHybridSearchHit = KnowledgeHybridSearchHit & KnowledgeChunkHitReference
 
 export interface KnowledgeProviderEmbeddingState {
   configured: boolean
@@ -797,9 +801,9 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         if (cacheKey && cacheTtlMs > 0 && !input.onEmbeddingResolved) {
           const cached = await readCache(cacheKey, query, input.signal)
           if (cached) {
-            await dependencies.repository.markFtsHits(cached.map((hit) => hit.id), { signal: input.signal })
+            await dependencies.repository.markFtsHits(cached.map(toHitReference), { signal: input.signal })
             throwIfAborted(input.signal)
-            return cached
+            return cached.map(toPublicSearchHit)
           }
         }
 
@@ -808,21 +812,23 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
           searchVector(input, query, limit),
         ])
         throwIfAborted(input.signal)
+        // FTS and vector pages can see different revisions of the same ID.
+        // A surviving candidate must only carry evidence for its own revision.
         const fused = fuseHybridKnowledgeCandidates(
-          ftsRows.map(ftsHitToCandidate),
-          vectorRows,
+          ftsRows.map(ftsHitToCandidate).map(toFusionCandidate),
+          vectorRows.map(toFusionCandidate),
           'hybrid',
-        )
+        ).map(({ chunkId, ...candidate }) => ({ ...candidate, id: chunkId }))
         // Pages are not one long transaction: discard sources changed/deleted
         // while scanning before they become fresh context or cached evidence.
         const current = await filterCurrentSources(await database(input.signal), fused, input.signal)
         const results = rerankKnowledgeSources(query, current, limit).map(normalizeHybridHit)
-        await dependencies.repository.markFtsHits(results.map((hit) => hit.id), { signal: input.signal })
+        await dependencies.repository.markFtsHits(results.map(toHitReference), { signal: input.signal })
         throwIfAborted(input.signal)
         if (cacheKey && cacheTtlMs > 0) {
           await writeCache(cacheKey, query, results, input.signal)
         }
-        return results
+        return results.map(toPublicSearchHit)
       } catch (error) {
         throwCancellationIfAborted(input.signal)
         throw error
@@ -918,7 +924,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     for (;;) {
       throwIfAborted(input.signal)
       const rawRows = await value.getAll<Record<string, unknown>>(
-        `SELECT c.id, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.createdAt,
+        `SELECT c.id, c.retrievalRevision, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.createdAt,
                 d.sourceUri, d.rawPath, e.embeddingJson, e.source, e.model
          FROM knowledge_chunks AS c
          LEFT JOIN knowledge_documents AS d ON d.id = c.documentId
@@ -946,6 +952,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         if (!decision.candidate) continue
         candidates.push({
           id: row.id,
+          retrievalRevision: row.retrievalRevision,
           documentId: row.documentId,
           title: row.title,
           content: row.content,
@@ -1013,7 +1020,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     key: string,
     query: string,
     signal?: AbortSignal,
-  ): Promise<KnowledgeHybridSearchHit[] | undefined> {
+  ): Promise<RevisionedHybridSearchHit[] | undefined> {
     const value = await database(signal)
     const raw = await value.getFirst<Record<string, unknown>>(
       'SELECT query, resultJson, expiresAt FROM rag_query_cache WHERE key = ?',
@@ -1030,7 +1037,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
       await run(value, 'DELETE FROM rag_query_cache WHERE key = ?', [key], signal)
       return undefined
     }
-    let hits: KnowledgeHybridSearchHit[]
+    let hits: RevisionedHybridSearchHit[]
     try {
       const parsedJson: unknown = JSON.parse(parsedRow.output.resultJson)
       const parsedHits = v.safeParse(v.array(cachedHitSchema), parsedJson)
@@ -1050,7 +1057,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
   async function writeCache(
     key: string,
     query: string,
-    results: readonly KnowledgeHybridSearchHit[],
+    results: readonly RevisionedHybridSearchHit[],
     signal?: AbortSignal,
   ): Promise<void> {
     if (!results.length) return
@@ -1076,30 +1083,30 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     sources: readonly Source[],
     signal?: AbortSignal,
   ): Promise<Source[]> {
-    const retained: Source[] = []
+    // Competing revisions of an ID must be checked against the same row.
+    const ids = Array.from(new Set(sources.map(({ id }) => id)))
+    const currentById = new Map<unknown, Record<string, unknown>>()
     // Bound SQL parameters and avoid a native bridge round-trip for every hit.
-    for (let offset = 0; offset < sources.length; offset += 128) {
-      const batch = sources.slice(offset, offset + 128)
+    for (let offset = 0; offset < ids.length; offset += 128) {
+      const batch = ids.slice(offset, offset + 128)
       const rows = await executor.getAll<Record<string, unknown>>(
-        `SELECT c.id, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.createdAt, d.sourceUri, d.rawPath
+        `SELECT c.id, c.retrievalRevision, c.documentId, c.title, c.content, c.ordinal, c.chunkIndex, c.createdAt, d.sourceUri, d.rawPath
          FROM knowledge_chunks AS c JOIN knowledge_documents AS d ON d.id = c.documentId
-         WHERE c.id IN (${batch.map(() => '?').join(', ')})`,
-        batch.map((source) => source.id),
+         WHERE c.id IN (${batch.map(() => '?').join(', ')})`, batch,
       )
       throwIfAborted(signal)
-      const currentById = new Map(rows.map((row) => [row.id, row]))
-      for (const source of batch) {
-        const current = currentById.get(source.id)
-        if (!current || current.documentId !== source.documentId || current.title !== source.title
-          || current.content !== source.content || current.ordinal !== source.ordinal
-          || (current.chunkIndex ?? undefined) !== source.chunkIndex
-          || (source.createdAt !== undefined && current.createdAt !== source.createdAt)
-          || (current.sourceUri ?? undefined) !== source.sourceUri
-          || (current.rawPath ?? undefined) !== source.rawPath) continue
-        retained.push(source)
-      }
+      for (const row of rows) currentById.set(row.id, row)
     }
-    return retained
+    return sources.filter(source => {
+      const current = currentById.get(source.id)
+      return current !== undefined && current.retrievalRevision === source.retrievalRevision
+        && current.documentId === source.documentId && current.title === source.title
+        && current.content === source.content && current.ordinal === source.ordinal
+        && (current.chunkIndex ?? undefined) === source.chunkIndex
+        && (source.createdAt === undefined || current.createdAt === source.createdAt)
+        && (current.sourceUri ?? undefined) === source.sourceUri
+        && (current.rawPath ?? undefined) === source.rawPath
+    })
   }
 }
 
@@ -1109,6 +1116,7 @@ function normalizeVectorRow(raw: Record<string, unknown>): PersistedVectorRow {
   const row = parsed.output
   return {
     id: normalizeVectorScanId(row.id),
+    retrievalRevision: row.retrievalRevision,
     documentId: normalizeIdentifier(row.documentId, 'persisted document id'),
     title: normalizeText(row.title, 'persisted chunk title'),
     content: normalizeContent(row.content),
@@ -1128,6 +1136,7 @@ function normalizeVectorRow(raw: Record<string, unknown>): PersistedVectorRow {
 function ftsHitToCandidate(hit: KnowledgeFtsSearchHit): HybridCandidate {
   return {
     id: normalizeIdentifier(hit.id, 'FTS hit id'),
+    retrievalRevision: hit.retrievalRevision,
     documentId: normalizeIdentifier(hit.documentId, 'FTS document id'),
     title: normalizeText(hit.title, 'FTS title'),
     content: normalizeContent(hit.content),
@@ -1143,15 +1152,26 @@ function ftsHitToCandidate(hit: KnowledgeFtsSearchHit): HybridCandidate {
   }
 }
 
-function normalizeHybridHit(input: HybridCandidate & { score: number; similarityScore: number }): KnowledgeHybridSearchHit
-function normalizeHybridHit(input: v.InferOutput<typeof cachedHitSchema>): KnowledgeHybridSearchHit
-function normalizeHybridHit(input: HybridCandidate & { score: number; similarityScore: number }): KnowledgeHybridSearchHit {
+function toFusionCandidate(candidate: HybridCandidate): HybridCandidate & { chunkId: string } {
+  return { ...candidate, chunkId: candidate.id, id: JSON.stringify([candidate.id, candidate.retrievalRevision]) }
+}
+
+function toHitReference({ id, retrievalRevision }: KnowledgeChunkHitReference): KnowledgeChunkHitReference {
+  return { id, retrievalRevision }
+}
+
+function toPublicSearchHit({ retrievalRevision: _revision, ...hit }: RevisionedHybridSearchHit): KnowledgeHybridSearchHit {
+  return hit
+}
+
+function normalizeHybridHit(input: HybridCandidate & { score: number; similarityScore: number }): RevisionedHybridSearchHit {
   const retrievalMode = input.retrievalMode
   if (retrievalMode !== 'fts' && retrievalMode !== 'vector' && retrievalMode !== 'hybrid') {
     throw new KnowledgeHybridIndexDataError('A hybrid result has no valid retrieval mode.')
   }
   return {
     id: normalizeIdentifier(input.id, 'hybrid result id'),
+    retrievalRevision: input.retrievalRevision,
     documentId: normalizeIdentifier(input.documentId, 'hybrid result document id'),
     title: normalizeText(input.title, 'hybrid result title'),
     content: normalizeContent(input.content),

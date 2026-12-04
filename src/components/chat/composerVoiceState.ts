@@ -14,7 +14,7 @@ export type ComposerVoiceState =
   | { phase: 'cancelling'; durationMillis: number }
   | { phase: 'transcribing'; durationMillis: number }
   | { phase: 'success' }
-  | { phase: 'error'; kind: ComposerVoiceFailureKind; canAskAgain: boolean }
+  | { phase: 'error'; kind: ComposerVoiceFailureKind; canAskAgain: boolean; settingsStatus?: 'opening' | 'failed' }
 
 export type ComposerVoiceEvent =
   | { type: 'request-permission' }
@@ -25,6 +25,8 @@ export type ComposerVoiceEvent =
   | { type: 'cancel' }
   | { type: 'succeed' }
   | { type: 'fail'; kind: ComposerVoiceFailureKind; canAskAgain?: boolean }
+  | { type: 'settings-opening' }
+  | { type: 'settings-failed' }
   | { type: 'reset' }
 
 export const INITIAL_COMPOSER_VOICE_STATE: ComposerVoiceState = { phase: 'idle' }
@@ -54,6 +56,11 @@ export function reduceComposerVoiceState(state: ComposerVoiceState, event: Compo
       return state.phase === 'transcribing' ? { phase: 'success' } : state
     case 'fail':
       return { phase: 'error', kind: event.kind, canAskAgain: event.canAskAgain ?? true }
+    case 'settings-opening':
+    case 'settings-failed':
+      return state.phase === 'error' && state.kind === 'permission' && !state.canAskAgain
+        ? { ...state, settingsStatus: event.type === 'settings-opening' ? 'opening' : 'failed' }
+        : state
     case 'reset':
       return INITIAL_COMPOSER_VOICE_STATE
   }

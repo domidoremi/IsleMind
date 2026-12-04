@@ -46,10 +46,11 @@ export function snapshotKnowledgeMutationOptions<T extends GuardedKnowledgeMutat
   }
 }
 
+// Retrieval updates lastHitAt without changing the reviewed memory.
 const memoryScalarFields = [
   'schema', 'id', 'content', 'status', 'subject', 'key', 'value', 'sensitivity',
   'validFrom', 'validUntil', 'supersedesId', 'conflictWithId', 'conversationId',
-  'sourceKind', 'sourceDetail', 'confidence', 'lastHitAt', 'lastConfirmedAt',
+  'sourceKind', 'sourceDetail', 'confidence', 'lastConfirmedAt',
   'createdAt', 'updatedAt',
 ] as const
 

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { StyleSheet, View, useWindowDimensions } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -33,6 +34,8 @@ import {
   resolveProductMobileLayout,
 } from '@/presentation/layout/productMobileLayout'
 import type { Attachment } from '@/types/chatContracts'
+import { useChatContextDraftPresence, useReadChatContextDraft } from './chatContextDraft'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 
 import { ChatEmptyStateExperience } from './theme-experiences/ChatEmptyStateExperience'
 
@@ -215,11 +218,14 @@ function ChatEmptyStateIntro({
   statusLabel?: string
 }) {
   const { colors } = useAppTheme()
+  const { width, fontScale } = useWorkspaceViewport()
+  const narrowIntro = width / Math.max(1, fontScale) < 430
   const accessibilityLabel = [title, statusLabel, description].filter(Boolean).join('. ')
 
   if (colors.ui.experience.layout === 'editorial') {
     return (
       <View
+        testID="chat-empty-intro"
         accessible
         accessibilityLabel={accessibilityLabel}
         accessibilityRole="summary"
@@ -230,12 +236,10 @@ function ChatEmptyStateIntro({
           gap: compactLandscape ? 0 : 8,
         }}
       >
-        <View style={{ minHeight: compactLandscape ? 0 : 88, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <View style={{ minHeight: compactLandscape ? 0 : 88, flexDirection: narrowIntro ? 'column-reverse' : 'row', alignItems: narrowIntro ? 'stretch' : 'center', gap: 8 }}>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text
-              numberOfLines={compactLandscape ? 1 : 2}
-              adjustsFontSizeToFit
-              minimumFontScale={0.82}
+              testID="chat-empty-title"
               style={{
                 color: colors.text,
                 ...colors.design?.semantic.typography.headline,
@@ -252,7 +256,7 @@ function ChatEmptyStateIntro({
             ) : null}
           </View>
           {showDecoration ? (
-            <View>
+            <View testID="chat-empty-decoration" accessible={false} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
               <MonetCompanionMark />
             </View>
           ) : null}
@@ -270,6 +274,7 @@ function ChatEmptyStateIntro({
 
   return (
     <View
+      testID="chat-empty-intro"
       accessible
       accessibilityLabel={accessibilityLabel}
       accessibilityRole="summary"
@@ -282,7 +287,7 @@ function ChatEmptyStateIntro({
       }}
     >
       {showDecoration ? (
-        <View accessible={false} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+        <View testID="chat-empty-decoration" accessible={false} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
           style={colors.ui.monet ? undefined : { width: 68, height: 68, marginBottom: 8, borderRadius: colors.ui.radius.controlLarge, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.ui.icon.accentBackground }}>
           {colors.ui.monet ? (
             <MonetCompanionMark />
@@ -300,9 +305,7 @@ function ChatEmptyStateIntro({
         </View>
       ) : null}
       <Text
-        numberOfLines={compactLandscape ? 1 : undefined}
-        adjustsFontSizeToFit={compactLandscape}
-        minimumFontScale={0.82}
+        testID="chat-empty-title"
         style={{
           color: colors.text,
           ...colors.design?.semantic.typography.headline,
@@ -504,10 +507,12 @@ function ChatStarterAction({
   starter,
   maxWidth,
   onPress,
+  disabled = false,
 }: {
   starter: ChatStarterDefinition
   maxWidth: number
   onPress: () => void
+  disabled?: boolean
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
@@ -520,9 +525,13 @@ function ChatStarterAction({
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityHint={description}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={onPress}
       hitSlop={QUICK_START_ACTION_HIT_SLOP}
       style={{
+        alignSelf: 'center',
+        opacity: disabled ? 0.5 : 1,
         width: '100%',
         maxWidth,
         minHeight: CHAT_EMPTY_STATE_MIN_TOUCH_TARGET,
@@ -729,8 +738,19 @@ export function ChatConversationEmptyState({
 }) {
   const { t } = useTranslation()
   const { colors, canonicalThemeId } = useAppTheme()
-  const { width } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const starterLayout = resolveProductMobileLayout(width).starter
+  const availableHeight = resolveChatConversationEmptyStateMinHeight(minHeight)
+  const readableHeight = availableHeight / Math.max(1, fontScale)
+  const compact = readableHeight < 240
+  const showIntro = readableHeight >= 128
+  const draftPresence = useChatContextDraftPresence()
+  const readDraft = useReadChatContextDraft()
+  const starterPending = useRef(false)
+  const [preparingStarter, setPreparingStarter] = useState(false)
+  useEffect(() => {
+    if (draftPresence !== 'empty') { starterPending.current = false; setPreparingStarter(false) }
+  }, [draftPresence])
   const primaryStarter = resolveChatEmptyStateProjection({
     multimodalPolicy,
     memoryStatus,
@@ -739,11 +759,14 @@ export function ChatConversationEmptyState({
     canOpenTools: true,
   }).primaryStarter
 
+  // The input can leave less than one complete touch target while the IME is open.
+  if (availableHeight < CHAT_EMPTY_STATE_MIN_TOUCH_TARGET) return null
+
   return (
     <View
       style={{
         width: '100%',
-        minHeight: resolveChatConversationEmptyStateMinHeight(minHeight),
+        minHeight: availableHeight,
         paddingHorizontal: 20,
         alignItems: colors.ui.experience.layout === 'editorial' ? 'stretch' : 'center',
         justifyContent: 'center',
@@ -755,17 +778,27 @@ export function ChatConversationEmptyState({
         colors={colors}
         title={title}
         context="conversation"
-        intro={<ChatEmptyStateIntro
+        compact={compact}
+        intro={showIntro ? <ChatEmptyStateIntro
           title={title}
           description={CHAT_SHOW_ENTRY_DESCRIPTION ? description : undefined}
           maxWidth={starterLayout.emptyContentMaxWidth}
-        />}
+          compactLandscape={compact}
+          showDecoration={!compact}
+        /> : null}
         boundary={/* Capability details belong to the task/attachment surfaces, not an empty-chat readiness score. */ null}
         starter={primaryStarter ? (
           <ChatStarterAction
             starter={primaryStarter}
             maxWidth={starterLayout.emptyContentMaxWidth}
-            onPress={() => onApplyStarter(t(primaryStarter.promptKey), [], true)}
+            disabled={draftPresence !== 'empty' || preparingStarter}
+            onPress={() => {
+              const draft = readDraft?.()
+              if (starterPending.current || !draft?.ready || draft.text.trim() || draft.attachmentCount > 0) return
+              starterPending.current = true
+              setPreparingStarter(true)
+              onApplyStarter(t(primaryStarter.promptKey), [], true)
+            }}
           />
         ) : null}
       />

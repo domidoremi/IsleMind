@@ -8,7 +8,7 @@ import { resolveSettingsChildReturnAction } from '@/presentation/app-shell/route
 import { createLazyComponent } from '@/utils/lazyLoad'
 import { SettingsEditBoundary, useSettingsLeave } from '@/components/settings/SettingsEditBoundary'
 import { PageFeedbackBoundary, PageFeedbackRegion } from '@/components/ui/PageFeedback'
-import { parseUsageRoute } from '@/presentation/features/settings/usageNavigation'
+import { encodeUsageRouteSnapshot, parseUsageRoute } from '@/presentation/features/settings/usageNavigation'
 
 const UsageStatisticsScreen = createLazyComponent(
   () => import('@/components/settings/UsageStatisticsScreen').then((module) => ({ default: module.UsageStatisticsScreen })),
@@ -47,7 +47,7 @@ function UsageStatisticsRouteContent() {
     <ThemeDetailFrame kind="usage" title={t('usage.title')} onBack={goBack} backLabel={t('common.back')}>
       <PageFeedbackRegion />
       <UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} initialOffset={initial.offset}
-        onNavigationStateChange={snapshot => router.setParams(snapshot)} />
+        onNavigationStateChange={snapshot => router.setParams({ ...encodeUsageRouteSnapshot(snapshot), model: undefined })} />
     </ThemeDetailFrame>
   )
 }

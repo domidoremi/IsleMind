@@ -39,10 +39,18 @@ function validPositive(value: number): boolean {
   return Number.isFinite(value) && value > 0
 }
 
+export function resolveComposerInputLineHeight(lineHeight: number, fontScale: number, pixelRatio?: number): number {
+  const scaled = lineHeight * Math.max(0.85, fontScale)
+  // Android's CustomLineHeightSpan rounds upward in physical pixels.
+  return pixelRatio && validPositive(pixelRatio) ? Math.ceil(scaled * pixelRatio) / pixelRatio : scaled
+}
+
 function resolveVisualLines(height: number, lineHeight: number, verticalPadding: number): number {
   const safeLineHeight = validPositive(lineHeight) ? lineHeight : 1
   const normalizedHeight = Math.max(safeLineHeight, height - Math.max(0, verticalPadding))
-  return Math.max(1, Math.ceil(normalizedHeight / safeLineHeight))
+  // Native layout values cross the bridge as floats; don't invent another row
+  // for the subpixel error of an otherwise complete physical-pixel line.
+  return Math.max(1, Math.ceil((normalizedHeight - 0.001) / safeLineHeight))
 }
 
 export function resolveComposerSizeState(input: ResolveComposerSizeStateInput): ComposerSizeState {

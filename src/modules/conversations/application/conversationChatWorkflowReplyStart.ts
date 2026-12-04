@@ -1,3 +1,5 @@
+import { selectConversationRequestMessages } from '../domain/conversationAnswerVersions'
+import { buildConversationTerminalUsage, getMessageResponseText } from './conversationTerminalUsage'
 import { snapshotPlainData, type Clock } from '@/core'
 import type {
   AssistantChatWorkflowAssembledContext,
@@ -76,6 +78,8 @@ export interface ConversationChatWorkflowReplyStartDependencies {
   clock: Clock
   createMessageId(): string
   createAbortController(): AbortController
+  /** Captures the authority to start this reply across the Stop barrier. */
+  captureStartGuard?(): () => void
   stopConversation(conversationId: string): void | Promise<void>
   addMessage(conversationId: string, message: Message): void
   projectLifecycleStage?(input: {
@@ -156,15 +160,40 @@ export function createConversationChatWorkflowReplyStarter(
     content: string,
     options: ConversationChatWorkflowReplyStartOptions = {},
   ): Promise<void> => {
+    const assertCanStart = dependencies.captureStartGuard?.()
+    assertCanStart?.()
+    const source = conversation
+    const requestMessages = selectConversationRequestMessages(source)
+    const requestMessage = requestMessages.findLast(message => message.role === 'user')
+    const conversationMessageIds = requestMessages.map(message => message.id)
+    const requestMessageId = requestMessage?.id
+    const isCurrentRequest = () => {
+      const current = dependencies.getConversation(source.id)
+      if (!current) return false
+      if (current === source) return true
+      const selected = selectConversationRequestMessages(current)
+      const retained = new Set(selected)
+      // Stopping a previous reply can add a cancelled row to the selection.
+      // It cannot remove or replace any history already bound to this request.
+      if (selected.findLast(message => message.role === 'user') !== requestMessage
+        || requestMessages.some(message => !retained.has(message))) {
+        throw new Error(dependencies.sendFailedFallback())
+      }
+      return true
+    }
+    if (!isCurrentRequest()) return
     conversation = snapshotPlainData(conversation)
     options = snapshotPlainData(options)
     const settings = snapshotPlainData(dependencies.readSettings())
     await dependencies.stopConversation(conversation.id)
+    assertCanStart?.()
+    if (!isCurrentRequest()) return
 
     const startedAt = dependencies.clock.now()
     const assistantMessage: Message = {
       id: dependencies.createMessageId(),
       role: 'assistant',
+      usageAccounting: 'provider-attempts',
       content: '',
       responseText: '',
       timestamp: startedAt,
@@ -197,9 +226,6 @@ export function createConversationChatWorkflowReplyStarter(
     let releaseTaskCancellation = (): void => undefined
 
     try {
-      const requestMessage = [...conversation.messages]
-        .reverse()
-        .find((message) => message.role === 'user')
       const runtime = dependencies.createChatWorkflowRuntime()
       dependencies.projectLifecycleStage?.({
         conversationId: conversation.id,
@@ -210,10 +236,8 @@ export function createConversationChatWorkflowReplyStarter(
         runtime,
         controller: requestController,
         conversationId: conversation.id,
-        conversationMessageIds: conversation.messages.map(
-          (message) => message.id,
-        ),
-        ...(requestMessage ? { requestMessageId: requestMessage.id } : {}),
+        conversationMessageIds,
+        ...(requestMessageId ? { requestMessageId } : {}),
         requestText: content,
         responseMessageId: assistantMessage.id,
         executor: {
@@ -410,6 +434,8 @@ function projectChatWorkflowReplyPatch(
   patch: NonNullable<ConversationChatWorkflowRuntimeResolution['patch']>,
 ): void {
   const durationMs = patch.durationMs ?? 0
+  const currentUsage = dependencies.getMessage(conversationId, messageId)?.usage
+  const usage = currentUsage?.source === 'provider' ? currentUsage : patch.usage
   dependencies.updateMessage(conversationId, messageId, {
     content: patch.content,
     responseText: patch.responseText,
@@ -421,9 +447,10 @@ function projectChatWorkflowReplyPatch(
     reasoning: patch.reasoning,
     retrievalTrace: patch.retrievalTrace,
     toolCalls: patch.toolCalls,
-    usage: patch.usage,
-    estimatedTokens: patch.usage.source === 'estimated',
-    tokenCount: patch.tokenCount,
+    usage,
+    usageAccounting: 'provider-attempts',
+    estimatedTokens: usage ? usage.source === 'estimated' : undefined,
+    tokenCount: usage?.outputTokens ?? patch.tokenCount,
   })
 }
 
@@ -443,25 +470,27 @@ function finishWithError(
   dependencies.commitStreamingTraces(conversationId, messageId)
   const current = dependencies.getMessage(conversationId, messageId)
   const conversation = dependencies.getConversation(conversationId)
-  const inputMessages =
-    conversation?.messages.filter(
-      (message) => message.id !== messageId && message.status !== 'error',
-    ) ?? []
+  const inputMessages = conversation ? selectConversationRequestMessages(conversation, messageId)
+    .filter(message => message.status !== 'error') : []
   const completedAt = dependencies.clock.now()
-  const outputText = content || current?.content || ''
+  const responseText = getMessageResponseText(current)
+  const outputText = responseText || content || ''
   dependencies.updateMessage(conversationId, messageId, {
     status: 'error',
     content: outputText,
     responseText: outputText,
     errorCode,
+    errorHasPartialResponse: Boolean(responseText),
     errorProviderId: undefined,
     completedAt,
     durationMs: current?.startedAt
       ? completedAt - current.startedAt
       : current?.durationMs,
-    usage: dependencies.buildEstimatedUsage(inputMessages, outputText),
-    estimatedTokens: true,
-    tokenCount: dependencies.estimateTextTokens(outputText),
+    ...buildConversationTerminalUsage({
+      outputText: responseText, providerUsage: current?.usage,
+      estimateUsage: () => dependencies.buildEstimatedUsage(inputMessages, responseText),
+      estimateTextTokens: dependencies.estimateTextTokens,
+    }),
   })
   dependencies.clearStreaming(conversationId, messageId)
   dependencies.finishConversationTaskActivity(conversationId, messageId, 'failed', {

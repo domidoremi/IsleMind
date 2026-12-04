@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { Platform, type Text as NativeText, type TextProps } from 'react-native'
 import { ScenePlansScreen } from './ScenePlansScreen'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useChatStore } from '@/store/chatStore'
@@ -6,8 +7,19 @@ import type { ScenePlan } from '@/core'
 import type { Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { ScenePlanCatalog, ScenePlanWorkspacePort } from './scenePlanWorkspacePort'
+import type { ConversationSummaryReader } from '@/modules/conversations'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, type SettingsStorePersistence } from './settingsStorePersistenceCommand'
 
+let mockPreviewHeading: object | undefined
+jest.mock('@/components/ui/AppText', () => {
+  const { useImperativeHandle } = jest.requireActual<typeof import('react')>('react')
+  const { Text } = jest.requireActual<typeof import('react-native')>('react-native')
+  return { ...jest.requireActual('@/components/ui/AppText'), Text: ({ ref, ...props }: TextProps & { ref?: React.Ref<NativeText> }) => {
+    useImperativeHandle(ref, () => mockPreviewHeading as NativeText)
+    return <Text {...props} />
+  } }
+})
+jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() }, useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   const state = jest.requireActual('@/store/settingsStore').useSettingsStore((state: typeof initialSettings) => state.settings)
@@ -54,6 +66,7 @@ jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({ providerModel
 
 const initialSettings = useSettingsStore.getState()
 const initialChat = useChatStore.getState()
+const initialPlatform = Platform.OS
 const provider: AIProvider = { id: 'a', name: 'Connection A', type: 'openai', apiKey: '', enabled: true, models: ['gpt-4o-mini'], manualModels: ['gpt-4o-mini'] }
 const conversation: Conversation = { id: 'c', title: 'Current work', providerId: 'a', model: 'gpt-4o-mini', systemPrompt: 'Original',
   temperature: 0.6, maxTokens: 1024, messages: [], createdAt: 1, updatedAt: 1 }
@@ -63,12 +76,15 @@ const catalog: ScenePlanCatalog = { tools: [], knowledge: [], skills: [], skillV
 let persistence: SettingsStorePersistence
 let save: jest.Mock
 let port: ScenePlanWorkspacePort
+const loadSummaryPage = jest.fn<ReturnType<ConversationSummaryReader['loadSummaryPage']>, Parameters<ConversationSummaryReader['loadSummaryPage']>>()
+const conversations: ConversationSummaryReader = { loadSummaryPage }
 beforeEach(() => {
   save = jest.fn(async () => undefined)
   persistence = { settings: { load: async () => null, save }, providers: { load: async () => [], save: async () => undefined } }
   bindSettingsStorePersistence(persistence)
   useSettingsStore.setState({ ...initialSettings, providers: [provider], settings: { ...initialSettings.settings, scenePlans: [], theme: 'light', themeId: 'minimal' } }, true)
   useChatStore.setState({ ...initialChat, conversations: [conversation], currentId: 'c' }, true)
+  loadSummaryPage.mockReset().mockResolvedValue({ summaries: [], hasMore: false })
   port = { loadCatalog: jest.fn(async () => catalog), capture: jest.fn(async () => plan.configuration),
     preview: jest.fn(async (_id, target) => ({ plan, target, before: conversation, after: { ...conversation, systemPrompt: 'Scene instructions' },
       changes: [{ field: 'systemPrompt' as const, before: 'Original', after: 'Scene instructions', changed: true }], catalog, issues: [], warnings: [], previewedAt: 2 })),
@@ -79,6 +95,8 @@ afterEach(async () => {
   releaseSettingsStorePersistence(persistence)
   useSettingsStore.setState(initialSettings, true)
   useChatStore.setState(initialChat, true)
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: initialPlatform })
+  mockPreviewHeading = undefined
 })
 async function create(view: Awaited<ReturnType<typeof render>>) {
   await fireEvent.press(view.getByTestId('settings-task-edit'))
@@ -92,7 +110,7 @@ function seedPlan() {
 
 test('opens the exact referenced scene for editing without applying it or discarding later input', async () => {
   seedPlan()
-  const view = await render(<ScenePlansScreen planId={plan.id} port={port} onOpenConversation={() => undefined} />)
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   expect(view.getByTestId('scene-name').props.value).toBe('Research')
   await fireEvent.changeText(view.getByTestId('scene-name'), 'Unpublished edits')
   await act(() => useSettingsStore.setState(state => ({ settings: { ...state.settings, theme: 'dark' } })))
@@ -103,14 +121,14 @@ test('opens the exact referenced scene for editing without applying it or discar
 })
 
 test('reports a removed scene reference without opening or applying another scene', async () => {
-  const view = await render(<ScenePlansScreen planId="removed" port={port} onOpenConversation={() => undefined} />)
+  const view = await render(<ScenePlansScreen planId="removed" port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   expect(view.getByText('connectionReferences.missing')).toBeTruthy()
   expect(view.queryByTestId('scene-editor')).toBeNull()
   expect(port.apply).not.toHaveBeenCalled()
 })
 
 test('saves explicit model, empty scopes and policies, then opens the saved template', async () => {
-  const view = await render(<ScenePlansScreen port={port} onOpenConversation={() => undefined} />)
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   await create(view)
   await fireEvent.press(view.getByTestId('scene-editor-sections-resources'))
   await fireEvent.press(view.getByTestId('scene-enabledTools-mode-none'))
@@ -129,7 +147,7 @@ test('saves explicit model, empty scopes and policies, then opens the saved temp
 })
 
 test('failed template writes retain the local editor and retry with the original revision', async () => {
-  const view = await render(<ScenePlansScreen port={port} onOpenConversation={() => undefined} />)
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   await create(view)
   save.mockRejectedValueOnce(Error('disk unavailable'))
   await fireEvent.press(view.getByTestId('scene-save'))
@@ -143,7 +161,7 @@ test('failed template writes retain the local editor and retry with the original
 
 test('a concurrent edit keeps the draft and permits saving a separate plan without overwriting the winner', async () => {
   seedPlan()
-  const view = await render(<ScenePlansScreen port={port} onOpenConversation={() => undefined} />)
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   await fireEvent.press(view.getByTestId('scene-edit-research'))
   await fireEvent.changeText(view.getByTestId('scene-name'), 'Local')
   await act(async () => useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [{ ...plan, name: 'Remote', revision: 2 }] } })))
@@ -160,7 +178,7 @@ test('preview is read-only, application rejects duplicate clicks and opens the a
   let finish!: (value: { conversation: Conversation; persisted: boolean }) => void
   ;(port.apply as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   const open = jest.fn()
-  const view = await render(<ScenePlansScreen port={port} onOpenConversation={open} />)
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={open} />)
   await fireEvent.press(view.getByTestId('scene-saved-research'))
   await fireEvent.press(view.getByTestId('scene-preview'))
   await waitFor(() => expect(view.getByTestId('scene-application-preview')).toBeTruthy())
@@ -175,9 +193,61 @@ test('preview is read-only, application rejects duplicate clicks and opens the a
   expect(open).toHaveBeenCalledWith('c')
 })
 
+test.each([
+  'focused keyboard', 'focused keyboard click', 'pointer', 'unfocused', 'moved focus', 'moved focus then body', 'left route', 'native',
+] as const)('hands off initial preview focus for %s only when the button still owns focus', async activation => {
+  if (activation !== 'native') Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' })
+  seedPlan()
+  const body = {}, other = {}
+  const pageLocation = { href: 'http://localhost/settings/scenes' }
+  const listeners = new Set<(event: { target: object }) => void>()
+  const ownerDocument = { body, activeElement: body, defaultView: { location: pageLocation },
+    addEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.add(listener),
+    removeEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.delete(listener),
+  }
+  const trigger = { ownerDocument, isConnected: true }
+  const heading = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = heading }) }
+  mockPreviewHeading = heading
+  ownerDocument.activeElement = activation === 'unfocused' ? other : trigger
+  const preview = await port.preview(plan.id, { kind: 'conversation', conversationId: 'c' })
+  let finish!: (value: typeof preview) => void
+  ;(port.preview as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('scene-saved-research'))
+  const nativeEvent = activation === 'pointer' ? { type: 'click', detail: 1, pointerType: 'mouse' }
+    : activation === 'focused keyboard click' ? { type: 'click', detail: 0 } : { type: 'keyup' }
+  // RN Web can report the document as currentTarget on keyboard release.
+  await fireEvent(view.getByTestId('scene-preview'), 'press', { nativeEvent, currentTarget: ownerDocument, target: trigger })
+  expect(view.queryByTestId('scene-application-preview')).toBeNull()
+  if (activation === 'moved focus' || activation === 'moved focus then body') {
+    ownerDocument.activeElement = other
+    for (const listener of listeners) listener({ target: other })
+  }
+  if (activation === 'focused keyboard' || activation === 'moved focus then body') ownerDocument.activeElement = body
+  if (activation === 'left route') pageLocation.href = 'http://localhost/settings'
+  const active = ownerDocument.activeElement
+
+  await act(async () => finish(preview))
+
+  const review = view.getByRole('header', { name: 'modelEnvironment.changeCount' })
+  const handoff = activation === 'focused keyboard' || activation === 'focused keyboard click'
+  expect(heading.focus).toHaveBeenCalledTimes(handoff ? 1 : 0)
+  expect(ownerDocument.activeElement).toBe(handoff ? heading : active)
+  expect(review.props.tabIndex).toBe(activation === 'native' ? undefined : -1)
+  expect(listeners.size).toBe(0)
+
+  if (handoff) {
+    const refresh = { ownerDocument }
+    ownerDocument.activeElement = refresh
+    await fireEvent(view.getByTestId('scene-refresh-preview'), 'press', { nativeEvent, target: refresh })
+    expect(heading.focus).toHaveBeenCalledTimes(1)
+    expect(ownerDocument.activeElement).toBe(refresh)
+  }
+})
+
 test('changing the selected target clears the old preview; a changed template disables an existing preview', async () => {
   seedPlan()
-  const view = await render(<ScenePlansScreen port={port} onOpenConversation={() => undefined} />)
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   await fireEvent.press(view.getByTestId('scene-saved-research'))
   await fireEvent.press(view.getByTestId('scene-preview'))
   await waitFor(() => expect(view.getByTestId('scene-apply')).toBeTruthy())
@@ -191,15 +261,66 @@ test('changing the selected target clears the old preview; a changed template di
   expect(port.apply).not.toHaveBeenCalled()
 })
 
+test('chooses and previews an older saved chat from the catalog without hydrating or selecting it', async () => {
+  seedPlan()
+  loadSummaryPage.mockResolvedValueOnce({ summaries: [{ id: 'recent', title: 'Recent', updatedAt: 5 }], hasMore: true, nextCursor: 'older' })
+    .mockRejectedValueOnce(new Error('temporary read failure'))
+    .mockResolvedValueOnce({ summaries: [{ id: 'archived', title: 'Archived reports', updatedAt: 2 }], hasMore: false })
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  expect(loadSummaryPage).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('scene-saved-research'))
+  expect(view.getByText('Current work')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('scene-target-older'))
+  expect(view.getByRole('alert')).toHaveTextContent('scenes.targetReadFailed')
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  expect(loadSummaryPage.mock.calls.map(([request]) => request?.cursor)).toEqual([undefined, 'older', 'older'])
+  await fireEvent.press(view.getByLabelText('scenes.target'))
+  expect(view.getByTestId('scene-target-option-conversation:recent')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('scene-target-option-conversation:archived'))
+  expect(view.getByText('Archived reports')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('scene-preview'))
+  expect(port.preview).toHaveBeenCalledWith(plan.id, { kind: 'conversation', conversationId: 'archived' })
+  expect(useChatStore.getState().conversations.map(chat => chat.id)).toEqual(['c'])
+  expect(useChatStore.getState().currentId).toBe('c')
+})
+
 test('all theme families retain text and policies while editing', async () => {
-  const view = await render(<ScenePlansScreen port={port} onOpenConversation={() => undefined} />)
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   await create(view)
   await fireEvent.press(view.getByTestId('scene-editor-sections-context'))
   await fireEvent.press(view.getByTestId('scene-context-mode-custom'))
   await fireEvent.changeText(view.getByTestId('scene-threshold'), '65')
+  const nameInput = view.getByTestId('scene-name')
+  const thresholdInput = view.getByTestId('scene-threshold')
   for (const themeId of ['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'] as const) {
     await act(async () => useSettingsStore.setState(state => ({ settings: { ...state.settings, themeId, theme: 'dark' } })))
     expect(view.getByTestId('scene-name').props.value).toBe('Writing')
     expect(view.getByTestId('scene-threshold').props.value).toBe('65')
+    expect(view.getByTestId('scene-name')).toBe(nameInput)
+    expect(view.getByTestId('scene-threshold')).toBe(thresholdInput)
   }
+})
+
+test('review prioritizes changed values while unchanged values and resource scope remain inspectable without applying', async () => {
+  seedPlan()
+  ;(port.preview as jest.Mock).mockResolvedValueOnce({ plan, target: { kind: 'conversation', conversationId: 'c' },
+    before: conversation, after: { ...conversation, systemPrompt: 'New instructions' }, catalog,
+    changes: [{ field: 'temperature', before: 0.6, after: 0.6, changed: false },
+      { field: 'systemPrompt', before: 'Original', after: 'New instructions', changed: true }],
+    issues: [{ kind: 'provider-disabled', label: 'Connection A' }], warnings: [], previewedAt: 2 })
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('scene-saved-research'))
+  await fireEvent.press(view.getByTestId('scene-preview'))
+  await waitFor(() => expect(view.getByTestId('scene-change-systemPrompt')).toBeTruthy())
+  expect(view.queryByTestId('scene-change-temperature')).toBeNull()
+  expect(view.queryByTestId('scene-preview-details')).toBeNull()
+  expect(view.getByTestId('scene-preview-issues')).toBeTruthy()
+  expect(view.getByTestId('scene-apply')).toBeDisabled()
+  await fireEvent.press(view.getByTestId('scene-preview-unchanged-toggle'))
+  expect(view.getByTestId('scene-change-temperature')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('scene-preview-details-toggle'))
+  expect(view.getByTestId('scene-preview-details')).toBeTruthy()
+  expect(view.getByTestId('scene-preview-issues')).toBeTruthy()
+  expect(view.getByTestId('scene-apply')).toBeDisabled()
+  expect(port.apply).not.toHaveBeenCalled()
 })

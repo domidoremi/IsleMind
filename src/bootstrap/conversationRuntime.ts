@@ -6,6 +6,7 @@ import {
 import {
   buildAssistantContextPlanReceipt,
   planUnifiedConversationCapabilities,
+  type AssistantSummaryRecoveryBinding,
 } from '@/modules/assistant-runtime'
 import {
   createConversationRunUseCase,
@@ -25,6 +26,7 @@ import {
 import {
   createSameProviderFallbackResolver,
   createProviderGateway,
+  providerExecutionIdentityKey,
   snapshotProviderConfiguration,
   type ProviderRuntimeChatSettings,
   type SameProviderFallbackDescriptor,
@@ -41,12 +43,15 @@ import { assistantExecutionHost } from './assistantExecutionHostRuntime'
 import { buildChatContextRuntime } from './contextContributionRuntime'
 import { planChatContext } from './contextPlanning'
 import { retrieveConversationKnowledgeContext } from './knowledgeContextRuntime'
-import { createProviderRuntimeAdapter } from './providerRuntime'
+import { createProviderRuntimeAdapter, streamProviderChat, toRuntimeChatRequest, type ProviderStreamChat } from './providerRuntime'
+import { attributeConversationUsageRequest } from './conversationUsageRuntime'
+import { isConversationSummaryRecoveryPolicyCurrent } from './conversationContextSummaryRuntime'
 import { createConversationModelOperationSession } from './conversationModelOperationRuntime'
 import { preserveMessageIdentity } from './plainChatMessageIdentity'
 import { buildSystemPrompt } from '@/services/promptEngineering'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { resolveProviderModelParametersForDispatch } from './providerModelParameterRuntime'
+import { resolveExplicitDashScopeOutputReservation } from './providerRequestBinding'
 
 const databaseProvider = createExpoSqliteDatabaseProvider()
 const conversations = createSqliteConversationRepository(databaseProvider)
@@ -64,6 +69,7 @@ export interface ConversationRuntimeOptions {
   provider?: AIProvider
   providerSettings?: ProviderRuntimeChatSettings
   executionConstraint?: ProviderChatExecutionConstraint
+  streamChat?: ProviderStreamChat
   providerFallbackDescriptors?: readonly SameProviderFallbackDescriptor[]
   contextRetriever?: KnowledgeContextRetriever
   requestPreparation?: ConversationRunRequestPreparation
@@ -72,9 +78,15 @@ export interface ConversationRuntimeOptions {
 
 export interface PlainChatRuntimeInput {
   conversation: Conversation
+  responseMessageId: string
   provider: AIProvider
   settings: Settings
   executionConstraint?: ProviderChatExecutionConstraint
+  modelOperationDiscoverySignal?: AbortSignal
+  pausedRun?: {
+    runId: string
+    isSelectionPolicyCurrent?: () => boolean
+  }
 }
 
 /** Read-only reconstruction; looking up a terminal run never resumes its effects. */
@@ -98,7 +110,8 @@ export function createConversationRuntime(
 ): ConversationRunUseCase {
   const assistantRuntime = bindAssistantRuntimeGateway(createProviderGateway(options.provider
       ? [createProviderRuntimeAdapter({ provider: options.provider, ...(options.providerSettings ? { settings: options.providerSettings } : {}),
-          ...(options.executionConstraint ? { executionConstraint: options.executionConstraint } : {}) })]
+          ...(options.executionConstraint ? { executionConstraint: options.executionConstraint } : {}),
+          ...(options.streamChat ? { streamChat: options.streamChat } : {}) })]
       : []))
   const contextSnapshotAssembler = createContextSnapshotAssembler({
     clock: systemClock,
@@ -150,6 +163,20 @@ export function createPlainChatRuntime(
   return createConversationRuntime({
     provider: input.provider,
     providerSettings: input.settings,
+    // Link only an admitted dispatch to the exact response owned by this run.
+    // The provider executor keeps retries/fallbacks inside the same request;
+    // subsequent model calls receive a new request under this response.
+    streamChat: (request, ...callbacks) => streamProviderChat(
+      attributeConversationUsageRequest(input.pausedRun ? {
+        ...request, usageContext: { source: 'chat', ...request.usageContext, runId: input.pausedRun.runId },
+        // Provider state can bypass ordinary selection. A scoped resume must
+        // retain its original route through the actual wire admission.
+        ...(input.executionConstraint ? { executionConstraint: input.executionConstraint, allowFallback: false,
+          failoverPolicy: { mode: 'off' }, isSelectionPolicyCurrent: input.pausedRun.isSelectionPolicyCurrent } : {}),
+      } : request, input.conversation.id, input.responseMessageId,
+        request.usageContext?.source ?? 'chat'),
+      ...callbacks,
+    ),
     // Chat has exactly one route-fallback executor. The generic gateway resolver
     // remains available to other consumers, but must not wrap Chat's executor.
     ...(input.executionConstraint ? { executionConstraint: input.executionConstraint } : {}),
@@ -166,7 +193,7 @@ export function createPlainChatRuntime(
       settings: input.settings,
       executionModel: input.conversation.model ?? undefined,
     }),
-    createModelOperationSession: () => createConversationModelOperationSession(input),
+    createModelOperationSession: () => createConversationModelOperationSession({ ...input, signal: input.modelOperationDiscoverySignal }),
   })
 }
 
@@ -201,7 +228,7 @@ function createPlainChatRequestPreparation(input: {
       const modelConfig = getModelConfig(
         upstreamModel,
         input.provider.type,
-        input.provider.modelConfigs,
+        input.provider,
       )
       const retrievedSources = toRetrievalSources(preparation.assembledContext)
       const contextRuntime = buildChatContextRuntime({
@@ -231,6 +258,15 @@ function createPlainChatRequestPreparation(input: {
       const latestUserMessage = [...planningMessages]
         .reverse()
         .find((message) => message.role === 'user')
+      const reservedOutputTokens = resolveExplicitDashScopeOutputReservation({
+        provider: input.provider,
+        model: upstreamModel,
+        requestedModel: preparation.request.model,
+        reasoningEffort: preparation.request.reasoningEffort,
+        maxTokens: preparation.request.maxTokens,
+        generationParameterSources: preparation.request.generationParameterSources,
+        settings: input.settings,
+      })
 
       // The canonical ConversationRun path does not yet carry the native
       // remote-compact handoff fields. Force the planner to emit the exact
@@ -242,6 +278,7 @@ function createPlainChatRequestPreparation(input: {
         contextSources,
         modelContextWindow: modelConfig.contextWindow,
         maxOutputTokens: preparation.request.maxTokens ?? modelConfig.defaultMaxTokens,
+        ...(reservedOutputTokens === undefined ? {} : { reservedOutputTokens }),
         modelManifest: modelConfig,
         systemPrompt,
         reasoningEffort: preparation.request.reasoningEffort,
@@ -335,6 +372,7 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 
 export async function resumeConversationModelOperation(input: {
   conversation: Conversation
+  responseMessageId: string
   provider: AIProvider
   settings: Settings
   runId: string
@@ -347,7 +385,7 @@ export async function resumeConversationModelOperation(input: {
   if (input.cancellationSignal?.aborted) return false
   // This entry is invoked by the visible confirmation UI, never by a notification.
   assistantExecutionHost.prepareUserResume(asAssistantRunId(input.runId))
-  const runtime = createPlainChatRuntime(input)
+  const runtime = createPlainChatRuntime({ ...input, modelOperationDiscoverySignal: input.cancellationSignal })
   const result = await runtime.resumeModelOperation({
     runId: asAssistantRunId(input.runId),
     approved: input.approved,
@@ -361,17 +399,23 @@ export async function resumeConversationModelOperation(input: {
 
 export async function resumePausedConversationRun(input: {
   conversation: Conversation
+  responseMessageId: string
   provider: AIProvider
   settings: Settings
   runId: string
   expectedJournalSequence: number
+  executionConstraint?: ProviderChatExecutionConstraint
+  summaryRecovery?: AssistantSummaryRecoveryBinding
+  isSelectionPolicyCurrent?: () => boolean
   cancellationSignal?: AbortSignal
   projection: Parameters<ConversationRunUseCase['resumePausedRun']>[0]['projection']
   onSettled?: Parameters<ConversationRunUseCase['resumePausedRun']>[0]['onSettled']
 }): Promise<boolean> {
   if (input.cancellationSignal?.aborted) return false
   assistantExecutionHost.prepareUserResume(asAssistantRunId(input.runId))
-  const runtime = createPlainChatRuntime(input)
+  if (input.summaryRecovery) return resumeSummaryMainRequest(input, input.summaryRecovery)
+  const runtime = createPlainChatRuntime({ ...input, modelOperationDiscoverySignal: input.cancellationSignal,
+    pausedRun: { runId: input.runId, isSelectionPolicyCurrent: input.isSelectionPolicyCurrent } })
   // The Harness reuses its checkpoint request and completed receipts. This is
   // not a new turn, history trim, preference rewrite, or approval of a tool.
   const result = await runtime.resumePausedRun({
@@ -380,6 +424,47 @@ export async function resumePausedConversationRun(input: {
     ...(input.cancellationSignal ? { cancellationSignal: input.cancellationSignal } : {}),
     projection: input.projection,
     ...(input.onSettled ? { onSettled: input.onSettled } : {}),
+  })
+  return result.ok && result.value.status !== 'paused'
+}
+
+async function resumeSummaryMainRequest(
+  input: Parameters<typeof resumePausedConversationRun>[0],
+  expected: AssistantSummaryRecoveryBinding,
+): Promise<boolean> {
+  const constraint = snapshotProviderConfiguration(input.executionConstraint)
+  if (!constraint || !input.isSelectionPolicyCurrent || constraint.fallbackUsed || constraint.routingPlan
+    || constraint.scope.scopeId !== expected.scope.scopeId || constraint.scope.epoch !== expected.scope.epoch
+    || providerExecutionIdentityKey(constraint.identity) !== providerExecutionIdentityKey(expected.identity)) return false
+  const runId = asAssistantRunId(input.runId)
+  const conversationId = input.conversation.id
+  const adapterOptions = {
+    provider: snapshotProviderConfiguration(input.provider), executionConstraint: constraint,
+    settings: snapshotProviderConfiguration({ ...input.settings, upstreamMaxRetries: 0, requestRectificationEnabled: false }),
+  }
+  const result = await applicationAssistantRuntime.resume({
+    runId, expectedJournalSequence: input.expectedJournalSequence, cancellationSignal: input.cancellationSignal,
+    async bindSummaryRecovery({ run, checkpoint, contextReceipt, signal }) {
+      const saved = checkpoint.summaryRecovery
+      if (!saved || signal?.aborted || saved.bodyDigest !== expected.bodyDigest
+        || saved.scope.scopeId !== expected.scope.scopeId || saved.scope.epoch !== expected.scope.epoch
+        || providerExecutionIdentityKey(saved.identity) !== providerExecutionIdentityKey(expected.identity)
+        || run.conversationId !== conversationId || run.responseMessageId !== input.responseMessageId) return
+      const policyCurrent = () => isConversationSummaryRecoveryPolicyCurrent(conversationId, contextReceipt)
+      if (!policyCurrent()) return
+      const { sampleProviderChatFirstDispatchBounds } = await import('./providerRuntimeExecutor')
+      const restored = sampleProviderChatFirstDispatchBounds({ ...toRuntimeChatRequest(adapterOptions, checkpoint.request), signal })
+      if (signal?.aborted || !policyCurrent() || !restored?.maximum || restored.bodyDigest !== saved.bodyDigest) return
+      return createProviderGateway([createProviderRuntimeAdapter({ ...adapterOptions,
+        streamChat: (request, ...callbacks) => streamProviderChat(attributeConversationUsageRequest({
+          ...request, usageContext: { ...request.usageContext, source: 'chat', runId },
+          allowFallback: false, failoverPolicy: { mode: 'off' }, expectedFirstDispatchBodyDigest: saved.bodyDigest,
+          isSelectionPolicyCurrent: () => policyCurrent() && input.isSelectionPolicyCurrent!(),
+        }, conversationId, input.responseMessageId), ...callbacks),
+      })])
+    },
+    onPersisted: ({ run, journalEntry }) => input.projection?.({ conversationId, run, journalEntry }),
+    onSettled: input.onSettled,
   })
   return result.ok && result.value.status !== 'paused'
 }

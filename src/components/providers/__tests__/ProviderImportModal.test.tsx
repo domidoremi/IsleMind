@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
-import { Dimensions, StyleSheet } from 'react-native'
+import { useImperativeHandle } from 'react'
+import { Dimensions, Platform, StyleSheet, type TextInput, type TextInputProps, type View, type ViewProps } from 'react-native'
 import { ProviderFormModal, ProviderImportModal } from '../ProviderSettingsContent'
 import { parseProviderImportText } from '@/bootstrap/providerRegistry'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -14,6 +15,7 @@ const mockClipboard = jest.fn()
 const mockPicker = jest.fn()
 const mockReadFile = jest.fn()
 const mockDeleteCopy = jest.fn()
+let mockOnExpandButtonUnmount: (() => void) | undefined
 jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }))
@@ -31,7 +33,11 @@ jest.mock('@/components/settings/SettingsHelp', () => ({ SettingsHelpButton: () 
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput, View } = require('react-native')
-  const Button = ({ label, ...props }: any) => <Pressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></Pressable>
+  const { useLayoutEffect } = require('react')
+  const Button = ({ label, ...props }: any) => {
+    useLayoutEffect(() => label === 'providerSettings.importShowMore' ? mockOnExpandButtonUnmount : undefined, [label])
+    return <Pressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></Pressable>
+  }
   return { IsleButton: Button, IsleIconButton: Button, IslePressable: Pressable, IsleOverlayPressable: Pressable, IsleProgress: jest.requireActual('@/components/ui/isle/IsleKit').IsleProgress,
     IsleField: ({ label, inputProps }: any) => <TextInput accessibilityLabel={label} {...inputProps} />,
     useIsleDialog: () => ({ confirm: mockConfirm, notice: mockNotice, toast: mockToast }) }
@@ -73,6 +79,110 @@ it('exposes one checked duplicate policy and keeps it locked until the pending i
   } finally {
     await screen.unmount()
     useSettingsStore.setState({ providers: original })
+  }
+})
+
+it.each(['focused trigger', 'focus moved before the update'] as const)('handles Web focus after the final connection batch with %s', async focusCase => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}, outside = {}
+  const ownerDocument = { body, activeElement: body }
+  const trigger = { ownerDocument }
+  const target = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = target }) }
+  mockOnExpandButtonUnmount = () => {
+    if (ownerDocument.activeElement === trigger) ownerDocument.activeElement = focusCase === 'focused trigger' ? body : outside
+  }
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalView = native.View
+  function ConnectionFocusHost({ ref, ...props }: ViewProps & { ref?: React.Ref<View> }) {
+    useImperativeHandle(ref, () => target as unknown as View)
+    return <OriginalView {...props} />
+  }
+  const viewMock = jest.spyOn(native, 'View', 'get').mockReturnValue(function FocusHost(props: ViewProps & { ref?: React.Ref<View> }) {
+    return props.testID === 'provider-import-connection-review' && props.accessibilityLabel === 'Reviewed connection 16'
+      ? <ConnectionFocusHost {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof View)
+  const providers = Array.from({ length: 18 }, (_, index) => ({
+    name: `Reviewed connection ${index}`, baseUrl: `https://review-${index}.invalid/v1`, apiKey: `review-fixture-${index}`,
+  }))
+  const input = JSON.stringify({ providers })
+  const original = useSettingsStore.getState().providers
+  useSettingsStore.setState({ providers: parseProviderImportText(JSON.stringify(providers[0])).providers })
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), input)
+    await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+    const cards = () => screen.getAllByTestId('provider-import-connection-review')
+    const more = () => screen.getByRole('button', { name: 'providerSettings.importShowMore' })
+    expect(cards()).toHaveLength(8)
+    await fireEvent.press(screen.getByRole('radio', { name: 'providerSettings.importKeepBoth', checked: false }))
+    ownerDocument.activeElement = trigger
+    await fireEvent(more(), 'press', { target: trigger, currentTarget: ownerDocument, key: ' ' })
+    expect(cards()).toHaveLength(16)
+    expect(ownerDocument.activeElement).toBe(trigger)
+    await fireEvent(more(), 'press', { target: trigger, currentTarget: ownerDocument, key: ' ' })
+    expect(cards()).toHaveLength(18)
+    expect(screen.queryByRole('button', { name: 'providerSettings.importShowMore' })).toBeNull()
+    expect(screen.getByRole('radio', { name: 'providerSettings.importKeepBoth', checked: true })).toBeEnabled()
+    expect(submit).not.toHaveBeenCalled()
+    expect(cards()[16].props).toMatchObject({ role: 'group', accessibilityLabel: 'Reviewed connection 16', tabIndex: -1 })
+    expect(ownerDocument.activeElement).toBe(focusCase === 'focused trigger' ? target : outside)
+    expect(target.focus).toHaveBeenCalledTimes(focusCase === 'focused trigger' ? 1 : 0)
+  } finally {
+    await screen.unmount()
+    useSettingsStore.setState({ providers: original })
+    mockOnExpandButtonUnmount = undefined
+    viewMock.mockRestore()
+    platform.restore()
+  }
+})
+
+it('moves Web focus into review and back to the preserved import input', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}
+  const ownerDocument = { body, activeElement: body }
+  const reviewButton = { ownerDocument }
+  const editButton = { ownerDocument }
+  const heading = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = heading }) }
+  const inputHost = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = inputHost }) }
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalView = native.View
+  const OriginalInput = native.TextInput
+  function HeadingHost({ ref, ...props }: ViewProps & { ref?: React.Ref<View> }) {
+    useImperativeHandle(ref, () => heading as unknown as View)
+    return <OriginalView {...props} />
+  }
+  function InputHost({ ref, ...props }: TextInputProps & { ref?: React.Ref<TextInput> }) {
+    useImperativeHandle(ref, () => inputHost as unknown as TextInput)
+    return <OriginalInput {...props} />
+  }
+  const viewMock = jest.spyOn(native, 'View', 'get').mockImplementation(() => function FocusHost(props: ViewProps & { ref?: React.Ref<View> }) {
+    return props.testID === 'provider-import-review-heading' ? <HeadingHost {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof View)
+  const inputMock = jest.spyOn(native, 'TextInput', 'get').mockReturnValue(function FocusHost(props: TextInputProps & { ref?: React.Ref<TextInput> }) {
+    return props.accessibilityLabel === 'providerSettings.importContent' ? <InputHost {...props} /> : <OriginalInput {...props} />
+  } as unknown as typeof TextInput)
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    const config = JSON.stringify({ name: 'Reviewed fixture', baseUrl: 'https://review.invalid/v1', apiKey: 'review-fixture' })
+    await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), config)
+    ownerDocument.activeElement = reviewButton
+    await fireEvent(screen.getByRole('button', { name: 'providerSettings.reviewImport' }), 'press', { target: reviewButton, currentTarget: ownerDocument, key: 'Enter' })
+    expect(screen.getByRole('button', { name: 'providerSettings.import' })).toBeEnabled()
+    expect(ownerDocument.activeElement).toBe(heading)
+    expect(heading.focus).toHaveBeenCalledTimes(1)
+    ownerDocument.activeElement = editButton
+    await fireEvent(screen.getByRole('button', { name: 'common.edit' }), 'press', { target: editButton, currentTarget: ownerDocument, key: 'Enter' })
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', config)
+    expect(ownerDocument.activeElement).toBe(inputHost)
+    expect(inputHost.focus).toHaveBeenCalledTimes(1)
+    expect(submit).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+    viewMock.mockRestore()
+    inputMock.mockRestore()
+    platform.restore()
   }
 })
 
@@ -177,6 +287,81 @@ it('pastes into a local review without exposing the manual fields or saving auto
   expect(submit).not.toHaveBeenCalled()
 })
 
+it.each(['paste button', 'document body', 'another control'] as const)('handles Web focus after async clipboard review from %s', async focusOwner => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = deferred<string>()
+  mockClipboard.mockReturnValueOnce(pending.promise)
+  const body = {}, outside = {}
+  const ownerDocument = { body, activeElement: body }
+  const pasteButton = { ownerDocument }
+  const heading = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = heading }) }
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalView = native.View
+  function HeadingHost({ ref, ...props }: ViewProps & { ref?: React.Ref<View> }) {
+    useImperativeHandle(ref, () => heading as unknown as View)
+    return <OriginalView {...props} />
+  }
+  const viewMock = jest.spyOn(native, 'View', 'get').mockReturnValue(function FocusHost(props: ViewProps & { ref?: React.Ref<View> }) {
+    return props.testID === 'provider-import-review-heading' ? <HeadingHost {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof View)
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    ownerDocument.activeElement = pasteButton
+    await fireEvent(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }), 'press', { target: pasteButton, currentTarget: ownerDocument, key: 'Enter' })
+    expect(screen.getByRole('button', { name: 'providerSettings.clipboardChecking' })).toBeDisabled()
+    if (focusOwner !== 'paste button') ownerDocument.activeElement = focusOwner === 'another control' ? outside : body
+    await act(async () => {
+      pending.resolve(JSON.stringify({ name: 'Reviewed clipboard fixture', baseUrl: 'https://clipboard.invalid/v1', apiKey: 'clipboard-fixture' }))
+      await pending.promise
+    })
+    expect(screen.getByTestId('provider-import-review-heading')).toBeTruthy()
+    expect(ownerDocument.activeElement).toBe(focusOwner === 'another control' ? outside : heading)
+    expect(submit).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+    viewMock.mockRestore()
+    platform.restore()
+  }
+})
+
+it('reviews structured key names, status, ownership and preference without displaying credentials', async () => {
+  const input = JSON.stringify({ name: 'Structured review', baseUrl: 'https://example.test/v1', models: ['Model', 'model'], enabledModels: ['model'],
+    credentialGroups: [
+      { id: 'paused', label: 'Paused key', apiKey: 'synthetic-paused', enabled: false, availableModels: ['Model'], modelCatalogKnown: true },
+      { id: 'backup', label: 'Backup key', apiKey: 'synthetic-backup', availableModels: [], modelCatalogKnown: true },
+      { id: 'unknown', label: 'Unknown key', apiKey: 'synthetic-unknown' },
+    ], credentialSelection: { strategy: 'least-recently-used', preferredGroupId: 'backup' } })
+  mockClipboard.mockResolvedValue(input)
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }))
+  expect(screen.getAllByTestId('provider-import-key-review')).toHaveLength(3)
+  for (const label of ['Paused key', 'Backup key', 'Unknown key', 'apiKeyPanel.disabledState', 'apiKeyPanel.preferredCredential', 'providerSettings.importCatalogUnknown']) expect(screen.getByText(label)).toBeTruthy()
+  expect(screen.queryByText(/synthetic-(paused|backup|unknown)/)).toBeNull()
+  expect(submit).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.import' }))
+  expect(submit).toHaveBeenCalledWith(input, true)
+})
+
+it('preserves structured key metadata through a manual paste and removes a deleted preferred key', async () => {
+  const input = JSON.stringify({ name: 'Structured manual', baseUrl: 'https://example.test/v1', models: ['Model'], enabledModels: [],
+    credentialGroups: [
+      { id: 'paused', label: 'Paused', apiKey: 'synthetic-paused', enabled: false, availableModels: ['Model'], modelCatalogKnown: true },
+      { id: 'preferred', label: 'Preferred', apiKey: 'synthetic-preferred', availableModels: [], modelCatalogKnown: true },
+    ], credentialSelection: { strategy: 'least-recently-used', preferredGroupId: 'preferred' } })
+  const submit = jest.fn().mockResolvedValue(undefined)
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.tokens'), input)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.tokens'), 'synthetic-paused')
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.nextModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.saveChooseModel' }))
+  expect(submit).toHaveBeenCalledTimes(1)
+  expect(submit.mock.calls[0][0]).toMatchObject({ enabledModels: [], credentialGroups: [
+    { label: 'Paused', apiKey: 'synthetic-paused', enabled: false, availableModels: ['Model'], modelCatalogKnown: true },
+  ], credentialSelection: { strategy: 'least-recently-used', preferredGroupId: undefined } })
+})
+
 it('shows a failed JSON review without allowing import and preserves the input for correction', async () => {
   const submit = jest.fn()
   const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
@@ -264,6 +449,76 @@ it('cleans a late temporary file without reading it into a discarded session', a
   await act(async () => { pick.resolve({ canceled: false, assets: [{ name: 'fixture.txt', uri: 'file:///fixture.txt' }] }); await pick.promise })
   expect(mockReadFile).not.toHaveBeenCalled()
   expect(mockDeleteCopy).toHaveBeenCalledWith('file:///fixture.txt', { assumeTemporaryCopy: true })
+})
+
+it('appends a completed clipboard read without replacing the active draft editor after manual input', async () => {
+  const read = deferred<string>()
+  const manual = '\n  https://manual-review.invalid/v1\nmanual-fixture  \n'
+  const pasted = JSON.stringify({ name: 'Pasted fixture', baseUrl: 'https://pasted-review.invalid/v1', apiKey: 'pasted-fixture' })
+  const expected = `${manual}\n\n${pasted}`
+  expect(parseProviderImportText(expected).providers.map(provider => provider.baseUrl)).toEqual([
+    'https://manual-review.invalid/v1', 'https://pasted-review.invalid/v1',
+  ])
+  mockClipboard.mockReturnValueOnce(read.promise)
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    const input = screen.getByLabelText('providerSettings.importContent')
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }))
+    expect(mockClipboard).toHaveBeenCalledTimes(1)
+    await fireEvent.changeText(input, manual)
+    await act(async () => { read.resolve(pasted); await read.promise })
+    expect(screen.queryByTestId('provider-import-review')).toBeNull()
+    expect(screen.getByLabelText('providerSettings.importContent')).toBe(input)
+    expect(input).toHaveProp('value', expected)
+    expect(submit).not.toHaveBeenCalled()
+    await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+    expect(screen.getAllByTestId('provider-import-connection-review')).toHaveLength(2)
+    expect(screen.getByText('Pasted fixture')).toBeVisible()
+    expect(submit).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
+})
+
+it.each([
+  { pending: 'clipboard', review: 'button' },
+  { pending: 'file', review: 'button' },
+  { pending: 'file', review: 'clipboard' },
+] as const)('keeps the $review review stable after a pending $pending read completes', async ({ pending, review }) => {
+  const reviewedName = 'Reviewed connection fixture'
+  const lateName = 'Late connection fixture'
+  const reviewed = JSON.stringify({ name: reviewedName, baseUrl: 'https://reviewed.invalid/v1', apiKey: 'reviewed-fixture' })
+  const late = JSON.stringify({ name: lateName, baseUrl: 'https://late.invalid/v1', apiKey: 'late-fixture' })
+  const read = deferred<string>()
+  const uri = 'file:///pending-provider.json'
+  if (pending === 'clipboard') mockClipboard.mockReturnValueOnce(read.promise)
+  else {
+    mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'pending-provider.json', uri }] })
+    mockReadFile.mockReturnValueOnce(read.promise)
+  }
+  const submit = jest.fn(async () => true)
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  await fireEvent.press(screen.getByRole('button', { name: pending === 'clipboard' ? 'settingsUx.pasteConfig' : 'settings.chooseFile' }))
+  expect(pending === 'clipboard' ? mockClipboard : mockReadFile).toHaveBeenCalledTimes(1)
+
+  if (review === 'clipboard') {
+    mockClipboard.mockResolvedValueOnce(reviewed)
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }))
+  } else {
+    await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), reviewed)
+    await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+  }
+  expect(screen.getByText(reviewedName)).toBeTruthy()
+  expect(submit).not.toHaveBeenCalled()
+
+  await act(async () => { read.resolve(late); await read.promise })
+  if (pending === 'file') expect(mockDeleteCopy).toHaveBeenCalledWith(uri, { assumeTemporaryCopy: true })
+  expect(screen.getByText(reviewedName)).toBeTruthy()
+  expect(screen.queryByText(lateName)).toBeNull()
+  expect(mockToast).not.toHaveBeenCalled()
+
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.import' }))
+  expect(submit).toHaveBeenCalledTimes(1)
+  expect(submit).toHaveBeenCalledWith(reviewed, true)
 })
 
 it('passes a browser-selected File to the bounded reader before reviewing its configuration', async () => {

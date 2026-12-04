@@ -16,6 +16,7 @@ jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput } = require('react-native')
   const React = require('react')
   return {
+    useIsleDialog: () => mockDialog,
     IslePressable: Pressable,
     IsleInput: TextInput,
     IsleButton: jest.fn(({ label, ...props }: { label: string }) => React.createElement(Pressable, { accessibilityRole: 'button', ...props }, React.createElement(Text, null, label))),
@@ -23,6 +24,12 @@ jest.mock('@/components/ui/isle', () => {
 })
 
 const configuration = { endpoint: 'https://reports.islemind.org/v1/reports', operator: 'Synthetic operator', privacyPolicyUrl: 'https://reports.islemind.org/privacy' }
+const mockConfirm = jest.fn()
+const mockDialog = { confirm: mockConfirm }
+const mockDispatch = jest.fn()
+let mockRemove: (event: { data: { action: unknown } }) => void
+jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }) }))
+jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 function fixture() {
   let count = 0
   const reporting: ContentReporting = {
@@ -34,7 +41,76 @@ function fixture() {
 }
 beforeEach(() => {
   jest.clearAllMocks()
+  mockConfirm.mockResolvedValue(false)
   jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
+})
+
+it('retries a source read failure without pretending that the reply is missing', async () => {
+  const { reporting, close } = fixture()
+  const retry = jest.fn()
+  const screen = await render(<ContentReportScreen source={null} loadFailed reporting={reporting} onClose={close} onRetry={retry} />)
+  expect(screen.getByText('contentReport.loadFailed')).toBeTruthy()
+  expect(screen.queryByText('contentReport.sourceUnavailable')).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+  expect(retry).toHaveBeenCalledTimes(1)
+  expect(reporting.submit).not.toHaveBeenCalled()
+})
+
+it('confirms leaving edits, preserves cancelled drafts and allows an untouched reply to close', async () => {
+  const { reporting, close } = fixture()
+  const screen = await render(<ContentReportScreen source="Answer" reporting={reporting} onClose={close} />)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByLabelText('contentReport.note'), 'Local draft')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText('contentReport.note').props.value).toBe('Local draft')
+  mockConfirm.mockResolvedValue(true)
+  await act(() => mockRemove({ data: { action: { type: 'POP' } } }))
+  expect(mockDispatch).toHaveBeenCalledWith({ type: 'POP' })
+  expect(screen.getByLabelText('contentReport.note').props.value).toBe('')
+})
+
+it('does not act on duplicate, stale, or unmounted leave confirmations', async () => {
+  const { reporting, close } = fixture()
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockImplementation(() => new Promise<boolean>(resolve => { approve = resolve }))
+  const screen = await render(<ContentReportScreen source="Answer" reporting={reporting} onClose={close} />)
+  await fireEvent.changeText(screen.getByLabelText('contentReport.note'), 'First draft')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await fireEvent.changeText(screen.getByLabelText('contentReport.note'), 'Changed')
+  await fireEvent.changeText(screen.getByLabelText('contentReport.note'), 'First draft')
+  await act(() => approve(true))
+  expect(close).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  const signal = mockConfirm.mock.calls[1][0].signal
+  await screen.unmount()
+  expect(signal.aborted).toBe(true)
+  await act(() => approve(true))
+  expect(close).not.toHaveBeenCalled()
+})
+
+it('discards a pending report only after consent and ignores a late receipt for the abandoned attempt', async () => {
+  const { reporting, close } = fixture()
+  let receive!: () => void
+  jest.mocked(reporting.submit).mockImplementation(() => new Promise<void>(resolve => { receive = resolve }))
+  const screen = await render(<ContentReportScreen source="Answer" reporting={reporting} onClose={close} />)
+  await fireEvent.press(screen.getByRole('button', { name: 'contentReport.review' }))
+  expect(screen.getByText('contentReport.disclosure')).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'contentReport.send' }))
+  const signal = jest.mocked(reporting.submit).mock.calls[0][1]
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(signal.aborted).toBe(false)
+  mockConfirm.mockResolvedValue(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(signal.aborted).toBe(true)
+  expect(close).toHaveBeenCalledTimes(1)
+  await act(() => receive())
+  expect(screen.queryByText('contentReport.received')).toBeNull()
+  expect(screen.getByLabelText('contentReport.excerpt').props.value).toBe('Answer')
 })
 afterEach(() => jest.restoreAllMocks())
 

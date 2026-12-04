@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react-native'
+import { fireEvent, render } from '@testing-library/react-native'
 import { StyleSheet } from 'react-native'
 import type { TestInstance } from 'test-renderer'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
@@ -23,10 +23,6 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
 } }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
 jest.mock('@/hooks/useThemeSelection', () => ({ useThemeSelection: () => mockUpdateSettings }))
-jest.mock('./useAppearanceDraft', () => ({ useAppearanceDraft: () => ({
-  draft: mockSettings(), busy: false, dirty: false, saved: false, error: undefined,
-  choose: mockUpdateSettings, edit: mockUpdateSettings, apply: mockUpdateSettings, discard: mockUpdateSettings,
-}) }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: Object.assign((select: (state: unknown) => unknown) => select({
   providers: [], settings: mockSettings(), clearAll: jest.fn(), setLanguage: jest.fn(),
   getObservabilitySinkApiKey: jest.fn(), setObservabilitySinkApiKey: jest.fn(),
@@ -128,4 +124,43 @@ it.each(cases)('keeps selected $family/$mode/$accent indicators above 3:1 on the
   } finally {
     await screen.unmount()
   }
+})
+
+it('reloads the saved accent in both the selection and the custom editor', async () => {
+  mockFamily = 'minimal'; mockMode = 'light'; mockAccent = '#112233'
+  const screen = await render(<IsleThemeProvider><SystemSettingsPanelContent panel="appearance" /></IsleThemeProvider>)
+  const field = () => screen.getByTestId('settings-theme-accent-input')
+  await fireEvent.changeText(field(), '#778899')
+  await fireEvent.press(screen.getByTestId('settings-theme-accent-apply'))
+  expect(screen.getByRole('radio', { name: /#778899/, checked: true })).toBeTruthy()
+  await fireEvent.changeText(field(), '#7')
+  await fireEvent(field(), 'blur', {})
+  expect(field().props['aria-invalid']).toBe(true)
+
+  await fireEvent.press(screen.getByText('settingsWorkspace.reload'))
+
+  expect(screen.getByRole('radio', { name: /#112233/, checked: true })).toBeTruthy()
+  expect(field().props.value).toBe('#112233')
+  expect(field().props['aria-invalid']).toBeFalsy()
+  expect(screen.queryByText('settingsWorkspace.reload')).toBeNull()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+})
+
+it.each([['#778899', false], ['#7', true]])('can reload the saved accent after typing %s without previewing it', async (text, invalid) => {
+  mockFamily = 'minimal'; mockMode = 'light'; mockAccent = '#112233'
+  const screen = await render(<IsleThemeProvider><SystemSettingsPanelContent panel="appearance" /></IsleThemeProvider>)
+  const field = () => screen.getByTestId('settings-theme-accent-input')
+  expect(screen.queryByText('settingsWorkspace.reload')).toBeNull()
+  await fireEvent.changeText(field(), text)
+  await fireEvent(field(), 'blur', {})
+  expect(Boolean(field().props['aria-invalid'])).toBe(invalid)
+  expect(screen.getByRole('radio', { name: /#112233/, checked: true })).toBeTruthy()
+  expect(screen.getByTestId('settings-appearance-apply')).toBeDisabled()
+
+  await fireEvent.press(screen.getByText('settingsWorkspace.reload'))
+
+  expect(field().props.value).toBe('#112233')
+  expect(field().props['aria-invalid']).toBeFalsy()
+  expect(screen.queryByText('settingsWorkspace.reload')).toBeNull()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
 })

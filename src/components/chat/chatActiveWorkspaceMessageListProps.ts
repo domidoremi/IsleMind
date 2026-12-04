@@ -3,6 +3,7 @@ import type { ChatActiveWorkspaceViewProps } from './chatActiveWorkspaceLayerPro
 
 export function buildChatActiveMessageListProps({
   conversation: activeConversation,
+  active,
   provider,
   activityLabel,
   multimodalPolicy,
@@ -35,14 +36,17 @@ export function buildChatActiveMessageListProps({
     emptyConversationTopPadding,
     messageListLayout,
     messageListTopInset,
+    messageListClipTop,
   },
   messageListController,
+  messageFocus,
   messageSelectionController,
   conversationTasks,
   setActiveActionMessageId,
 }: ChatActiveWorkspaceViewProps): ChatActiveMessageListProps {
   return {
     conversation: activeConversation,
+    active,
     provider,
     multimodalPolicy,
     memoryStatus,
@@ -59,6 +63,7 @@ export function buildChatActiveMessageListProps({
     emptyConversationTopPadding,
     conversationHeaderTopPadding,
     messageListTopInset,
+    messageListClipTop,
     visualTopInset,
     listRef,
     dialog,
@@ -74,6 +79,7 @@ export function buildChatActiveMessageListProps({
     setActiveActionMessageId,
     messageSelectionController,
     messageListController,
+    messageFocus,
     repairAgentEvidenceFromMessage,
     confirmActionFromMessage,
   }

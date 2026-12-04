@@ -1,7 +1,8 @@
 import type { TFunction } from 'i18next'
 
 import type { PackedCompressionMetadata } from '@/modules/assistant-runtime'
-import type { Conversation } from '@/types/chatContracts'
+import type { ConversationAnswerGroup } from '@/modules/conversations'
+import type { Message } from '@/types/chatContracts'
 
 import { collectMessageTraces } from './tracePresentation'
 
@@ -16,13 +17,11 @@ export interface CompressionSummary {
   reasonKey?: string
 }
 
-export function findLatestCompressionSummary(messages: Conversation['messages']): CompressionSummary | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
-    const summary = findCompressionSummaryFromMessage(message)
-    if (summary) return summary
-  }
-  return null
+export function findLatestCompressionSummary(group?: ConversationAnswerGroup<Message>): CompressionSummary | null {
+  const latest = group?.messages.at(-1)
+  const current = latest?.status === 'sending' || latest?.status === 'streaming' ? latest : group?.selected
+  if (current?.role !== 'assistant' || current.status === 'error' || current.status === 'cancelled') return null
+  return findCompressionSummaryFromMessage(current)
 }
 
 export function renderCompressionMessage(summary: CompressionSummary, t: TFunction): string {
@@ -35,8 +34,8 @@ export function renderCompressionMessage(summary: CompressionSummary, t: TFuncti
   return t(summary.messageKey, resolved)
 }
 
-function findCompressionSummaryFromMessage(message: Conversation['messages'][number]): CompressionSummary | null {
-  const traces = collectMessageTraces(message).filter((trace) => trace.type === 'system' && trace.metadata)
+function findCompressionSummaryFromMessage(message: Message): CompressionSummary | null {
+  const traces = collectMessageTraces(message).filter((trace) => trace.type === 'system' && trace.status === 'done' && trace.metadata)
   const compressionTrace = traces.find((trace) => trace.metadata?.compressionTriggered === true)
   const compactTrace = traces.find((trace) => typeof trace.metadata?.compactMode === 'string' && trace.metadata.compactMode !== 'off')
   const metadata = (compressionTrace?.metadata ?? compactTrace?.metadata) as Record<string, unknown> | undefined

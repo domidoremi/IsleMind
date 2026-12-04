@@ -17,9 +17,15 @@ export function projectReplyFallback(snapshot: ReplyPreferenceSnapshot | undefin
   const message = conversation.messages.find((item) => item.id === snapshot.responseMessageId)
   // A candidate approval or historical metadata is not evidence that a route produced output.
   if (!message?.generationProtocol || !message.providerId || !message.model) return undefined
+  if (conversation.routingPlan?.mode === 'group') {
+    const group = conversation.routingPlan.group
+    if (!group || message.model !== group.model || !group.members.some(member => member.providerId === message.providerId)) return undefined
+    return { kind: 'group' as const, preferred: { providerId: snapshot.providerId, model: snapshot.model },
+      actual: { providerId: message.providerId, model: message.model }, streaming: message.status === 'streaming' }
+  }
   const provider = providers.find((item) => item.id === snapshot.providerId)
   const upstream = provider ? resolveProviderModelAlias(provider, snapshot.model) : snapshot.model
   if (message.providerId === snapshot.providerId && message.model === upstream) return undefined
-  return { preferred: { providerId: snapshot.providerId, model: snapshot.model },
+  return { kind: 'fallback' as const, preferred: { providerId: snapshot.providerId, model: snapshot.model },
     actual: { providerId: message.providerId, model: message.model }, streaming: message.status === 'streaming' }
 }

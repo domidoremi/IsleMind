@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { View } from 'react-native'
+import { Platform, View, type GestureResponderEvent } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, IsleField } from '@/components/ui/isle'
@@ -74,7 +74,19 @@ export function SavedSettingsField({ session, settingKey, value, onCommit, norma
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const entry = session.entries[settingKey]
-  return <View style={{ gap: 8 }}>
+  const fieldRef = useRef<View>(null)
+  const web = Platform.OS === 'web'
+  function retainFieldFocus(event: GestureResponderEvent) {
+    if (!web) return
+    const button = event.currentTarget as unknown as HTMLElement | null
+    // Save disables the focused button; Reload removes it. Move focus before
+    // either change, without taking it from another control or on settlement.
+    if (button && button.ownerDocument?.activeElement === button) {
+      (fieldRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+    }
+  }
+  return <View ref={web ? fieldRef : undefined} role={web ? 'group' : undefined} aria-label={web ? props.label : undefined}
+    tabIndex={web ? -1 : undefined} style={{ gap: 8 }}>
     {referenceOptions ? <View style={props.style}>
       <SettingsReferenceField label={props.label} labelAccessory={<SettingsFieldReceipt session={session} settingKey={settingKey} />} value={entry?.draft ?? value} options={referenceOptions}
         disabled={session.busy} onChange={draft => session.edit(settingKey, draft, value)} />
@@ -82,10 +94,11 @@ export function SavedSettingsField({ session, settingKey, value, onCommit, norma
     </View> : <IsleField {...props} labelAccessory={<SettingsFieldReceipt session={session} settingKey={settingKey} />} inputProps={{ ...inputProps, value: entry?.draft ?? value, editable: !session.busy, onChangeText: draft => session.edit(settingKey, draft, value) }} />}
     {entry?.error ? <Text accessibilityRole="alert" style={{ fontSize: 14, lineHeight: 21, color: colors.ui.tone.danger.foreground }}>{t(`settingsWorkspace.${entry.error}`)}</Text> : null}
     {entry ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-      <IsleButton label={t('settingsWorkspace.save')} feedbackPhase={session.savingKey === settingKey ? 'pending' : 'idle'}
+      <IsleButton label={t('settingsWorkspace.save')} multiline feedbackPhase={session.savingKey === settingKey ? 'pending' : 'idle'}
         icon={foreground => <AppIcon name="check" size={16} color={foreground} />} busy={session.savingKey === settingKey}
-        disabled={session.busy} onPress={() => void session.save(settingKey, onCommit, normalize)} />
-      <IsleButton label={t('settingsWorkspace.reload')} disabled={session.busy} onPress={() => session.discard(settingKey)} />
+        disabled={session.busy} onPress={event => { retainFieldFocus(event); void session.save(settingKey, onCommit, normalize) }} />
+      <IsleButton label={t('settingsWorkspace.reload')} multiline disabled={session.busy}
+        onPress={event => { retainFieldFocus(event); session.discard(settingKey) }} />
     </View> : null}
   </View>
 }

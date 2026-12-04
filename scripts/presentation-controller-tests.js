@@ -71,6 +71,7 @@ async function testStartAndCancellation(controllerModule) {
   const input = createInput({
     createRuntime(runtimeInput) {
       assert.equal(runtimeInput.conversation.id, 'conversation-1')
+      assert.equal(runtimeInput.responseMessageId, 'assistant-1', 'usage attribution receives the exact response identity')
       assert.equal(runtimeInput.provider.id, 'provider-1')
       assert.equal(runtimeInput.settings.mcpEnabled, false)
       return runtime

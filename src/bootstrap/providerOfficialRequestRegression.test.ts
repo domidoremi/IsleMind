@@ -15,6 +15,7 @@ const dashscope: AIProvider = {
 // This is a dated provider contract, not a rule for Qwen models on other hosts.
 describe('official DashScope output caps and default thinking replay', () => {
   it.each([
+    'qwen4-max',
     'qwen3.7-max', 'qwen3.7-max-2026-05-20', 'qwen3.8-max', 'qwen3.8-max-0902',
     'qwen3.5-plus', 'qwen3.6-plus', 'qwen3.7-plus', 'qwen3.5-flash', 'qwen3.8-flash',
     'kimi-k2.5', 'kimi-k2.6', 'kimi-k2.7-code',
@@ -43,6 +44,7 @@ describe('official DashScope output caps and default thinking replay', () => {
 
   it.each([
     'qwen3.8-max', 'qwen3.8-max-0902', 'qwen3.8-flash', 'qwen3.8-omni-flash',
+    'qwen4-max',
     'kimi-k2.7-code', 'kimi/kimi-k2.7-code', 'kimi/kimi-k2.7-code-highspeed',
   ])('preserves every assistant reasoning field separately for default-preserving %s', (model) => {
     const request = {
@@ -74,6 +76,24 @@ describe('official DashScope output caps and default thinking replay', () => {
   })
 
   it.each([
+    ['minimal', 'low'], ['low', 'low'], ['medium', 'high'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'xhigh'],
+  ] as const)('Qwen4 maps %s to %s without legacy thinking controls', (reasoningEffort, expected) => {
+    const request = {
+      provider: dashscope, model: 'qwen4-max', reasoningEffort,
+      messages: [{ role: 'user' as const, content: 'Test' }], maxTokens: 262144,
+      generationParameterSources: { maxTokens: 'explicit' as const }, stream: false,
+    }
+    const body = buildProviderProtocolRequestBody(request)
+    expect(body.reasoning_effort).toBe(expected)
+    expect(body.enable_thinking).toBeUndefined()
+    expect(body.thinking_budget).toBeUndefined()
+    expect(body.max_completion_tokens).toBe(262144)
+    expect(resolveProviderRequestConformance(request, body).reasoning).toMatchObject({
+      requestShape: 'openai-reasoning-effort', effective: expected, providerValue: expected,
+    })
+  })
+
+  it.each([
     { ...dashscope, presetId: 'custom-endpoint' as const, baseUrl: 'https://relay.example.test/v1' },
     { ...dashscope, presetId: 'custom-endpoint' as const, baseUrl: 'https://dashscope.aliyuncs.com.example.test/compatible-mode/v1' },
     { ...dashscope, presetId: 'custom-endpoint' as const, baseUrl: 'https://example.test/dashscope.aliyuncs.com/compatible-mode/v1' },
@@ -85,6 +105,20 @@ describe('official DashScope output caps and default thinking replay', () => {
     }
     expect(getOpenAIChatMaxTokensField(request)).toBe('max_tokens')
     expect((buildProviderProtocolRequestBody(request).messages as Record<string, unknown>[])[0].reasoning_content).toBeUndefined()
+  })
+
+  it.each([8192, 131072, 262144])('Qwen4 disables thinking and bounds an explicit %s-token output', (maxTokens) => {
+    const request = {
+      provider: dashscope, model: 'qwen4-max', reasoningEffort: 'none' as const,
+      messages: [{ role: 'user' as const, content: 'Test' }], maxTokens,
+      generationParameterSources: { maxTokens: 'explicit' as const }, stream: false,
+    }
+    const body = buildProviderProtocolRequestBody(request)
+    expect(body.enable_thinking).toBe(false)
+    expect(body.reasoning_effort).toBeUndefined()
+    expect(body.thinking_budget).toBeUndefined()
+    expect(body.max_completion_tokens).toBe(Math.min(maxTokens, 131072))
+    expect(resolveProviderRequestConformance(request, body).reasoning.enabled).toBe(false)
   })
 })
 

@@ -1,4 +1,4 @@
-import { useWindowDimensions, View, StyleSheet } from 'react-native'
+import { View, StyleSheet } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { AnimatePresence, MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
@@ -8,6 +8,8 @@ import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { resolveProductConversationNavigationCompact } from '@/presentation/layout/productMobileLayout'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 
 import { ConversationNavigationRail } from './ConversationNavigationRail'
 import type { useChatMessageListScrollController } from './chatMessageListScrollState'
@@ -22,6 +24,7 @@ export interface ChatActiveNavigationRailProps {
   messageListController: ChatMessageListController
   messageListTopInset: number
   onMobileNavigationExpandedChange: (expanded: boolean) => void
+  onNavigationHeight: (height: number) => void
   visualTopInset: number
 }
 
@@ -31,6 +34,7 @@ export function ChatActiveNavigationRail({
   messageListController,
   messageListTopInset,
   onMobileNavigationExpandedChange,
+  onNavigationHeight,
   visualTopInset,
 }: ChatActiveNavigationRailProps) {
   const {
@@ -49,8 +53,8 @@ export function ChatActiveNavigationRail({
   } = messageListController
 
   const showAssistantNavigation = assistantNavigationVisible && Boolean(activeAssistantNavigationItem)
-  const { width: windowWidth } = useWindowDimensions()
-  const compactViewport = windowWidth < 720
+  const { width: windowWidth, height: windowHeight, fontScale } = useWorkspaceViewport()
+  const compactViewport = resolveProductConversationNavigationCompact(windowWidth, windowHeight, fontScale)
   const showStandaloneLatest = messageListAwayFromBottom && (
     !compactViewport ||
     !showAssistantNavigation ||
@@ -72,6 +76,7 @@ export function ChatActiveNavigationRail({
             topOffset={Math.max(visualTopInset + 70, messageListTopInset + 8)}
             bottomOffset={messageListBottomPadding + 12}
             onExpandedChange={onMobileNavigationExpandedChange}
+            onHeight={onNavigationHeight}
             onSelect={scrollToAssistantNavigationItem}
             onJumpToLatest={scrollToMessageListBottom}
             onInteractionStart={handleAssistantNavigationInteractionStart}

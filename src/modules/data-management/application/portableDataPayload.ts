@@ -1,3 +1,4 @@
+import { getProviderRemoteModelSources, parseProviderEnabledModels } from '@/modules/providers'
 import { parseAgentDefinitions, type AgentDefinition } from '@/modules/assistant-runtime'
 import { normalizeModelRoutingPlan, isModelRoutingPlanTarget } from '@/core/modelRoutingPlan'
 import {
@@ -28,9 +29,10 @@ import {
   type TavernSnapshot,
 } from '@/modules/workspaces'
 import type { PortableKnowledgeSnapshot } from '@/modules/knowledge'
-import { parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
-import { normalizeConversationContextPolicy, normalizeConversationResourceScope, normalizeConversationScenePlanSource, normalizeMessageUsageExecution, normalizeResponseLifecycle } from '@/modules/conversations'
-import { parseProviderEnabledModels, parseProviderCredentialSelection, parseProviderModelParameterConfiguration } from '@/modules/providers'
+import { matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
+import { assertCapturedTextAttachments, parseDocumentTextSnapshot, hasValidConversationAnswerVersions, normalizeConversationContextPolicy, normalizeConversationResourceScope, normalizeConversationScenePlanSource, normalizeMessageUsageExecution, normalizeResponseLifecycle } from '@/modules/conversations'
+import { parseProviderCredentialSelection, parseProviderModelParameterConfiguration } from '@/modules/providers'
+import { parseProviderModelDeploymentConfiguration } from '@/types/modelDeployment'
 import {
   redactSensitiveText,
   sanitizeTraceMetadata,
@@ -58,6 +60,7 @@ import {
 import {
   clearHistoricalInjectedProviderModels,
   hasRemoteProviderModelEvidence,
+  resolveProviderModelAlias,
 } from '@/utils/providerModels'
 import {
   exportMemoriesAsMem0,
@@ -81,6 +84,7 @@ import {
   normalizePortableBackupSelection,
   planPortableBackupRestore,
   selectPortableDataPayload,
+  type PortableBackupRestoreExistingIds,
 } from './portableBackupPolicy'
 
 const MCP_PORTABLE_TEXT_LIMIT = 240
@@ -97,11 +101,12 @@ export interface PortableDataRecordSourcePort {
   loadSkills(): Promise<SkillDefinition[] | null>
   loadAgentDefinitions?(): Promise<AgentDefinition[]>
   loadMcpServers(): Promise<McpServerConfig[] | null>
-  loadLanguagePreferenceSource(): Promise<PortableDataLanguagePreferenceSource>
+  loadLanguagePreferenceSource(options?: { strict: true }): Promise<PortableDataLanguagePreferenceSource>
 }
 
 export interface PortableDataConversationSourcePort {
   loadAll(): Promise<Conversation[]>
+  loadReplacementSnapshot(): Promise<readonly Conversation[]>
 }
 
 export interface PortableDataKnowledgePort {
@@ -134,15 +139,20 @@ export interface PortableDataApplicationImportPlan {
   readonly selection: Required<PortableBackupSelection>
   readonly preserveSecureState: boolean
   readonly conversations: readonly Conversation[]
+  readonly conversationMergeBase?: readonly Conversation[]
   readonly settings: Settings | null
   readonly languagePreferenceSource?: PortableDataLanguagePreferenceSource
   readonly providerMetadata: readonly AIProvider[]
   readonly credentialProviders: readonly AIProvider[]
   readonly skills: readonly SkillDefinition[]
+  readonly skillMergeBase?: readonly SkillDefinition[] | null
   readonly mcpServers: readonly McpServerConfig[]
+  readonly mcpServerMergeBase?: readonly McpServerConfig[] | null
+  /** Incoming records. Selective restoration merges them when capturing the rollback snapshot. */
   readonly knowledge: Partial<PortableKnowledgeSnapshot>
   readonly usage?: UsagePortableSnapshot
   readonly savedDocuments?: readonly SavedDocument[]
+  readonly reviewedDocumentRevisions?: ReadonlyMap<string, string | null>
   readonly agentDefinitions?: readonly AgentDefinition[]
   readonly tavernEntries: readonly {
     readonly scopeId?: string
@@ -154,12 +164,17 @@ export interface PortableDataApplicationImportPlan {
 
 export interface PortableDataRecoveryPort {
   importApplication(
-    plan: PortableDataApplicationImportPlan,
-    options?: PortableDataImportOptions,
+    request: {
+      selection: Required<PortableBackupSelection>
+      /** Undefined means the confirmed preview no longer covers the restore. */
+      buildPlan(): Promise<PortableDataApplicationImportPlan | undefined>
+    },
+    options?: Pick<PortableDataImportOptions, 'signal' | 'onRestoreAdmitted'>,
   ): Promise<{
     status: 'committed' | 'rolled_back' | 'recovery_required'
     cancellationObserved: boolean
-    reason?: 'protected_storage_required'
+    reason?: 'protected_storage_required' | 'preview_changed' | 'chat_reply_active' | 'cancelled_waiting_for_lock'
+    settingsRefreshPending?: true
   }>
 }
 
@@ -197,8 +212,9 @@ export function createPortableDataPayloadRuntime(
     options: PortableDataExportOptions = {},
   ): Promise<PortableDataExportPayload> {
     const selection = normalizePortableBackupSelection(options.selection)
-    const includeUsage = selection.mode === 'full' || selection.categories.includes('usage')
-    const includeDocuments = selection.mode === 'full' || selection.categories.includes('documents')
+    const has = (category: PortableBackupCategory) => selection.categories.includes(category)
+    const includeSettings = has('settings')
+    const includeWorkspaces = has('workspaces')
     const [
       conversations,
       settings,
@@ -211,35 +227,34 @@ export function createPortableDataPayloadRuntime(
       savedDocuments,
       agentDefinitions,
     ] = await Promise.all([
-      dependencies.conversations.loadAll(),
-      dependencies.records.loadSettings(),
-      dependencies.records.loadProviders(),
-      dependencies.records.loadSkills(),
-      dependencies.records.loadMcpServers(),
-      dependencies.records.loadLanguagePreferenceSource(),
-      dependencies.knowledge.exportSnapshot(),
-      includeUsage ? dependencies.usage.load() : Promise.resolve(undefined),
-      includeDocuments ? dependencies.documents.loadSnapshot() : Promise.resolve(undefined),
-      selection.mode === 'full' || selection.categories.includes('settings')
-        ? dependencies.records.loadAgentDefinitions?.() : Promise.resolve(undefined),
+      has('conversations') || includeWorkspaces ? dependencies.conversations.loadAll() : [],
+      includeSettings ? dependencies.records.loadSettings() : null,
+      has('providers') || has('models') ? dependencies.records.loadProviders() : [],
+      has('skills') ? dependencies.records.loadSkills() : [],
+      has('mcp') ? dependencies.records.loadMcpServers() : [],
+      includeSettings ? dependencies.records.loadLanguagePreferenceSource({ strict: true }) : undefined,
+      has('knowledge') ? dependencies.knowledge.exportSnapshot() : undefined,
+      has('usage') ? dependencies.usage.load({ signal: options.signal }) : undefined,
+      has('documents') ? dependencies.documents.loadSnapshot() : undefined,
+      includeSettings ? dependencies.records.loadAgentDefinitions?.() : undefined,
     ])
-    const conversationIds = conversations.map((conversation) => conversation.id)
-    const allScopeIds = await dependencies.workspaces.listScopeIds()
-    const linkedActiveScopes = await dependencies.workspaces.exportActiveScopeLinks({
-      conversationIds,
-      scopeIds: allScopeIds,
-    })
-    const workspaceEntries = await dependencies.workspaces.exportSnapshots({
-      ...options.tavern,
-      includeEmptyScopeIds: Object.values(linkedActiveScopes),
-    })
-    const exportedScopeIds = workspaceEntries.map((entry) => entry.scopeId)
-    const activeScopes = await dependencies.workspaces.exportActiveScopeLinks({
-      conversationIds,
-      scopeIds: exportedScopeIds,
-    })
+    let workspaceEntries: PortableDataWorkspaceExportEntry[] = []
+    let activeScopes: Record<string, string> = {}
+    if (includeWorkspaces) {
+      const conversationIds = conversations.map((conversation) => conversation.id)
+      const allScopeIds = await dependencies.workspaces.listScopeIds()
+      const linkedActiveScopes = await dependencies.workspaces.exportActiveScopeLinks({ conversationIds, scopeIds: allScopeIds })
+      workspaceEntries = await dependencies.workspaces.exportSnapshots({
+        ...options.tavern,
+        includeEmptyScopeIds: Object.values(linkedActiveScopes),
+      })
+      activeScopes = await dependencies.workspaces.exportActiveScopeLinks({
+        conversationIds,
+        scopeIds: workspaceEntries.map((entry) => entry.scopeId),
+      })
+    }
     const exportedAt = dependencies.now()
-    const normalizedConversations = conversations.map(normalizeConversation)
+    const normalizedConversations = has('conversations') ? conversations.map(normalizeConversation) : []
     const tavernSnapshots = workspaceEntries.length
       ? Object.fromEntries(workspaceEntries.map((entry) => [entry.scopeId, entry.snapshot]))
       : undefined
@@ -270,11 +285,11 @@ export function createPortableDataPayloadRuntime(
       tavernSnapshots,
       tavernSnapshotAudits,
       tavernActiveScopes: Object.keys(activeScopes).length ? activeScopes : undefined,
-      mem0: exportMemoriesAsMem0(
+      mem0: context ? exportMemoriesAsMem0(
         context.memories,
         { app_id: 'islemind' },
         new Date(exportedAt).toISOString(),
-      ),
+      ) : undefined,
       ...(usage ? { usage } : {}),
       ...(savedDocuments ? { savedDocuments } : {}),
       ...(agentDefinitions ? { agentDefinitions: parseAgentDefinitions(agentDefinitions) } : {}),
@@ -376,122 +391,151 @@ export function createPortableDataPayloadRuntime(
             }))
           : []
 
-        const restoreBaseline = options.confirmRestore
-          ? await loadPortableRestoreBaseline(dependencies)
-          : undefined
+        const createPreview = (sources: PortableRestoreSources) => planPortableBackupRestore({
+          backup,
+          existing: portableRestoreExistingIds(sources, !selective),
+          conflictMode: selective ? 'merge' : 'replace',
+        })
+        let reviewedConflicts: Set<string> | undefined
+        let reviewedConversations: Map<string, string> | undefined
+        let reviewedSkills: ReadonlyMap<string, string> | undefined
+        let reviewedMcpServers: ReadonlyMap<string, string> | undefined
+        let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
         if (options.confirmRestore) {
-          const preview = planPortableBackupRestore({
-            backup,
-            existing: {
-              providerIds: restoreBaseline?.providers.map((provider) => provider.id),
-              modelIds: restoreBaseline?.providers.flatMap(providerModelIds),
-              conversationIds: restoreBaseline?.conversations.map((conversation) => conversation.id),
-              documentIds: importedDocuments ? (await dependencies.documents.loadSnapshot()).map((document) => document.id) : undefined,
-              workspaceIds: restoreBaseline?.workspaceIds,
-              skillIds: restoreBaseline?.skills.map((skill) => skill.id),
-              mcpServerIds: restoreBaseline?.mcpServers.map((server) => server.id),
-            },
-            conflictMode: selection.mode === 'full' ? 'replace' : 'merge',
-          })
+          const sources = await loadPortableRestoreSources(dependencies, selection, importedDocuments !== undefined)
+          const preview = createPreview(sources)
+          if (selective) {
+            reviewedConflicts = new Set(preview.conflicts.map(restoreConflictKey))
+            const collidingConversationIds = new Set(preview.conflicts
+              .filter(conflict => conflict.category === 'conversations').map(conflict => conflict.id))
+            reviewedConversations = new Map(sources.conversations
+              ?.filter(conversation => collidingConversationIds.has(conversation.id))
+              .map(conversation => [conversation.id, JSON.stringify(conversation)]))
+            if (has('skills')) reviewedSkills = snapshotMatchingRecords(sources.skills, importedSkills)
+            if (has('mcp')) reviewedMcpServers = snapshotMatchingRecords(sources.mcpServers, importedMcpServers)
+            if (sources.documents && importedDocuments) {
+              const revisions = new Map(sources.documents.map(({ id, revision }) => [id, revision]))
+              reviewedDocumentRevisions = new Map(importedDocuments.map(({ id }) => [id, revisions.get(id) ?? null]))
+            }
+          }
+          throwIfPortableImportCancelled(options.signal)
           const confirmed = await options.confirmRestore(preview)
           throwIfPortableImportCancelled(options.signal)
           if (!confirmed) return cancelledImportResult()
         }
 
-        const [currentSettings, currentProviders, currentSkills, currentMcpServers, currentLanguageSource] = selective
-          ? await Promise.all([
-              has('settings') ? dependencies.records.loadSettings() : Promise.resolve(null),
-              has('providers') || has('models')
-                ? Promise.resolve(restoreBaseline?.providers ?? await dependencies.records.loadProviders())
-                : Promise.resolve(null),
-              has('skills')
-                ? Promise.resolve(restoreBaseline?.skills ?? await dependencies.records.loadSkills())
-                : Promise.resolve(null),
-              has('mcp')
-                ? Promise.resolve(restoreBaseline?.mcpServers ?? await dependencies.records.loadMcpServers())
-                : Promise.resolve(null),
-              has('settings') ? dependencies.records.loadLanguagePreferenceSource() : Promise.resolve('system' as const),
-            ])
-          : [null, null, null, null, 'system' as const]
-
-        const normalizedProviders = selective
-          ? mergeProvidersForSelectiveRestore(currentProviders ?? [], importedProviders, selection)
-          : importedProviders
-        const normalizedConversations = selective && has('conversations')
-          ? mergeById(restoreBaseline?.conversations ?? await dependencies.conversations.loadAll(), importedConversations)
-              .map(normalizeConversation)
-          : importedConversations
-        const settings = selective && has('settings') && importedSettings
-          ? { ...(currentSettings ?? {}), ...importedSettings } as Settings
-          : importedSettings
-        const skills = selective && has('skills')
-          ? mergeById(currentSkills ?? [], importedSkills)
-          : importedSkills
-        const mcpServers = selective && has('mcp')
-          ? mergeById(currentMcpServers ?? [], importedMcpServers)
-          : importedMcpServers
-        const knowledge = selective && has('knowledge')
-          ? mergeKnowledgeSnapshots(
-              await dependencies.knowledge.exportSnapshot(),
-              payload.context ?? {},
-            )
-          : payload.context ?? {}
-
-        let tavernEntries: PortableDataApplicationImportPlan['tavernEntries'][number][] =
-          importedTavernEntries
-        let tavernActiveScopeLinks = isRecord(payload.tavernActiveScopes)
-          ? payload.tavernActiveScopes as Record<string, string>
-          : {}
-        if (selective && has('workspaces')) {
-          const scopeIds = restoreBaseline?.workspaceIds ?? await dependencies.workspaces.listScopeIds()
-          const currentConversationIds = normalizedConversations.map((conversation) => conversation.id)
-          const currentLinks = await dependencies.workspaces.exportActiveScopeLinks({
-            conversationIds: currentConversationIds,
-            scopeIds,
-          })
-          const currentEntries = await dependencies.workspaces.exportSnapshots({
-            includeHiddenMemory: true,
-            includePendingWritebacks: true,
-            includeEmptyScopeIds: Object.values(currentLinks),
-          })
-          tavernEntries = mergeWorkspaceEntries(currentEntries, importedTavernEntries)
-          tavernActiveScopeLinks = { ...currentLinks, ...tavernActiveScopeLinks }
-        }
+        let conversationCount = importedConversations.length
         const recovery = await dependencies.recovery.importApplication({
-          portableSource: json,
           selection,
-          preserveSecureState: selective,
-          conversations: normalizedConversations,
-          settings,
-          languagePreferenceSource: isLanguagePreferenceSource(payload.languagePreferenceSource)
-            ? payload.languagePreferenceSource
-            : selective && has('settings')
-              ? currentLanguageSource
-              : undefined,
-          providerMetadata: normalizedProviders,
-          credentialProviders: payload.providers,
-          skills,
-          mcpServers,
-          knowledge,
-          usage: importedUsage,
-          savedDocuments: importedDocuments,
-          agentDefinitions: importedAgents,
-          tavernEntries,
-          tavernActiveScopeLinks,
-          conversationIds: normalizedConversations.map((conversation) => conversation.id),
-        }, options.signal ? { signal: options.signal } : undefined)
+          // Review only describes the incoming changes. Merge against live data
+          // under the recovery lock, after a preceding clear or import settles.
+          async buildPlan() {
+            const current = selective
+              ? await loadPortableRestoreSources(dependencies, selection, !!reviewedConflicts && importedDocuments !== undefined)
+              : undefined
+            if (current && reviewedConflicts) {
+              const conflicts = reviewedConflicts
+              const chats = reviewedConversations
+              const liveConflicts = new Set(createPreview(current).conflicts.map(restoreConflictKey))
+              // A missing model owner also changes the reviewed action to skip or create.
+              if ([...liveConflicts].some(key => !conflicts.has(key)) ||
+                [...conflicts].some(key => key.startsWith('models:') && !liveConflicts.has(key)) ||
+                current.conversations?.some(conversation => chats?.has(conversation.id) &&
+                  chats.get(conversation.id) !== JSON.stringify(conversation)) ||
+                (reviewedSkills && !matchesRecordSnapshot(reviewedSkills, snapshotMatchingRecords(current.skills, importedSkills))) ||
+                (reviewedMcpServers && !matchesRecordSnapshot(reviewedMcpServers, snapshotMatchingRecords(current.mcpServers, importedMcpServers))) ||
+                (reviewedDocumentRevisions && !matchesSavedDocumentRevisions(current.documents ?? [], reviewedDocumentRevisions))) return undefined
+            }
+            throwIfPortableImportCancelled(options.signal)
+            const [currentSettings, currentLanguageSource] = selective && has('settings')
+              ? await Promise.all([dependencies.records.loadSettings(), dependencies.records.loadLanguagePreferenceSource()])
+              : [null, 'system'] as const
+            const conversations = current?.conversations
+              ? mergeById(current.conversations, importedConversations)
+              : importedConversations
+            conversationCount = conversations.length
+            // A workspaces-only backup leaves local chats untouched, but its
+            // links still need those chats as valid owners.
+            const linkOwners = selective && has('workspaces') && !has('conversations')
+              ? await dependencies.conversations.loadAll()
+              : conversations
+            const conversationIds = linkOwners.map((conversation) => conversation.id)
+            const knowledge = payload.context ?? {}
+
+            let tavernEntries: PortableDataApplicationImportPlan['tavernEntries'] = importedTavernEntries
+            let tavernActiveScopeLinks = isRecord(payload.tavernActiveScopes)
+              ? payload.tavernActiveScopes as Record<string, string>
+              : {}
+            if (selective && has('workspaces')) {
+              const scopeIds = current?.workspaceIds ?? []
+              const currentLinks = await dependencies.workspaces.exportActiveScopeLinks({ conversationIds, scopeIds })
+              const currentEntries = await dependencies.workspaces.exportSnapshots({
+                includeHiddenMemory: true,
+                includePendingWritebacks: true,
+                includeEmptyScopeIds: Object.values(currentLinks),
+              })
+              tavernEntries = mergeWorkspaceEntries(currentEntries, importedTavernEntries)
+              tavernActiveScopeLinks = { ...currentLinks, ...tavernActiveScopeLinks }
+            }
+
+            return {
+              portableSource: json,
+              selection,
+              preserveSecureState: selective,
+              conversations,
+              conversationMergeBase: current?.conversations,
+              settings: selective && has('settings') && importedSettings
+                ? mergeSelectiveSettings(currentSettings, importedSettings)
+                : importedSettings,
+              languagePreferenceSource: isLanguagePreferenceSource(payload.languagePreferenceSource)
+                ? payload.languagePreferenceSource
+                : selective && has('settings') ? currentLanguageSource : undefined,
+              providerMetadata: selective
+                ? mergeProvidersForSelectiveRestore(current?.providers ?? [], importedProviders, selection)
+                : importedProviders,
+              credentialProviders: payload.providers,
+              skills: selective && has('skills') ? mergeById(current?.skills ?? [], importedSkills) : importedSkills,
+              skillMergeBase: current?.skills,
+              mcpServers: selective && has('mcp') ? mergeById(current?.mcpServers ?? [], importedMcpServers) : importedMcpServers,
+              mcpServerMergeBase: current?.mcpServers,
+              knowledge,
+              usage: importedUsage,
+              savedDocuments: importedDocuments,
+              reviewedDocumentRevisions,
+              agentDefinitions: importedAgents,
+              tavernEntries,
+              tavernActiveScopeLinks,
+              conversationIds,
+            }
+          },
+        }, options.signal || options.onRestoreAdmitted
+          ? { signal: options.signal, onRestoreAdmitted: options.onRestoreAdmitted }
+          : undefined)
         if (recovery.status !== 'committed') {
-          await dependencies.reportFailure({
-            operation: 'import',
-            detail: `portableDataPayload:recovery:${recovery.status}`,
-            error: new Error('The portable import recovery transaction did not commit.'),
-          })
+          if (recovery.status === 'rolled_back' && recovery.reason === 'cancelled_waiting_for_lock') {
+            return cancelledImportResult()
+          }
+          if (recovery.reason === 'preview_changed' || recovery.reason === 'chat_reply_active') {
+            return { ok: false, kind: 'invalid', reason: recovery.reason }
+          }
+          try {
+            await dependencies.reportFailure({
+              operation: 'import',
+              detail: `portableDataPayload:recovery:${recovery.status}`,
+              error: new Error('The portable import recovery transaction did not commit.'),
+            })
+          } catch {
+            // Diagnostics must not mask an already known durable outcome.
+          }
+          if (recovery.status === 'recovery_required') {
+            return { ok: false, kind: 'invalid', reason: 'recovery_required' }
+          }
           return {
             ok: false,
             kind: 'invalid',
             reason: recovery.cancellationObserved
               ? 'operation_cancelled'
-              : recovery.status === 'rolled_back' && recovery.reason === 'protected_storage_required'
+              : recovery.reason === 'protected_storage_required'
                 ? 'protected_storage_required'
                 : 'persistence_failed',
           }
@@ -499,7 +543,8 @@ export function createPortableDataPayloadRuntime(
         return {
           ok: true,
           kind: 'islemind',
-          conversations: normalizedConversations.length,
+          conversations: conversationCount,
+          ...(recovery.settingsRefreshPending ? { settingsRefreshPending: true as const } : {}),
         }
       } catch (error) {
         await dependencies.reportFailure({
@@ -552,31 +597,58 @@ export function createPortableDataPayloadRuntime(
   return Object.freeze({ exportPayload, exportJson, importJson })
 }
 
-interface PortableRestoreBaseline {
-  providers: AIProvider[]
-  conversations: Conversation[]
-  workspaceIds: string[]
-  skills: SkillDefinition[]
-  mcpServers: McpServerConfig[]
+async function loadPortableRestoreSources(
+  dependencies: PortableDataPayloadRuntimeDependencies,
+  selection: Required<PortableBackupSelection>,
+  hasDocuments: boolean,
+) {
+  const has = (category: PortableBackupCategory) => selection.categories.includes(category)
+  const [providers, conversations, workspaceIds, skills, mcpServers, documents] = await Promise.all([
+    has('providers') || has('models') ? dependencies.records.loadProviders() : undefined,
+    has('conversations')
+      ? selection.mode === 'selective'
+        ? dependencies.conversations.loadReplacementSnapshot()
+        : dependencies.conversations.loadAll()
+      : undefined,
+    has('workspaces') ? dependencies.workspaces.listScopeIds() : undefined,
+    has('skills') ? dependencies.records.loadSkills() : undefined,
+    has('mcp') ? dependencies.records.loadMcpServers() : undefined,
+    has('documents') && hasDocuments ? dependencies.documents.loadSnapshot() : undefined,
+  ])
+  return { providers, conversations, workspaceIds, skills, mcpServers, documents }
 }
 
-async function loadPortableRestoreBaseline(
-  dependencies: PortableDataPayloadRuntimeDependencies,
-): Promise<PortableRestoreBaseline> {
-  const [providers, conversations, workspaceIds, skills, mcpServers] = await Promise.all([
-    dependencies.records.loadProviders(),
-    dependencies.conversations.loadAll(),
-    dependencies.workspaces.listScopeIds(),
-    dependencies.records.loadSkills(),
-    dependencies.records.loadMcpServers(),
-  ])
+type PortableRestoreSources = Awaited<ReturnType<typeof loadPortableRestoreSources>>
+
+function portableRestoreExistingIds(
+  { providers, conversations, workspaceIds, skills, mcpServers, documents }: PortableRestoreSources,
+  includeCatalogModelIds: boolean,
+): PortableBackupRestoreExistingIds {
   return {
-    providers: providers ?? [],
-    conversations,
+    providerIds: providers?.map((provider) => provider.id),
+    modelIds: includeCatalogModelIds ? providers?.flatMap(providerModelIds) : undefined,
+    conversationIds: conversations?.map((conversation) => conversation.id),
     workspaceIds,
-    skills: skills ?? [],
-    mcpServers: mcpServers ?? [],
+    skillIds: skills?.map((skill) => skill.id),
+    mcpServerIds: mcpServers?.map((server) => server.id),
+    documentIds: documents?.map((document) => document.id),
   }
+}
+
+function restoreConflictKey({ category, id }: { category: PortableBackupCategory; id: string }): string {
+  return `${category}:${id}`
+}
+
+function snapshotMatchingRecords<T extends { id: string }>(
+  current: readonly T[] | null | undefined,
+  incoming: readonly T[],
+): ReadonlyMap<string, string> {
+  const incomingIds = new Set(incoming.map(record => record.id))
+  return new Map(current?.filter(record => incomingIds.has(record.id)).map(record => [record.id, JSON.stringify(record)]))
+}
+
+function matchesRecordSnapshot(reviewed: ReadonlyMap<string, string>, current: ReadonlyMap<string, string>): boolean {
+  return reviewed.size === current.size && [...reviewed].every(([id, record]) => current.get(id) === record)
 }
 
 function providerModelIds(provider: AIProvider): string[] {
@@ -585,6 +657,13 @@ function providerModelIds(provider: AIProvider): string[] {
     ...(provider.manualModels ?? []),
     ...(provider.modelConfigs ?? []).map((model) => model.id),
   ]))
+}
+
+function mergeSelectiveSettings(current: Settings | null, imported: Settings): Settings {
+  // These destinations can receive local credentials retained by selective restore.
+  return { ...current, ...imported,
+    proxyMode: current?.proxyMode, proxyBaseUrl: current?.proxyBaseUrl,
+    customSearchEndpoint: current?.customSearchEndpoint, observabilitySinkEndpointUrl: current?.observabilitySinkEndpointUrl }
 }
 
 function mergeProvidersForSelectiveRestore(
@@ -600,67 +679,62 @@ function mergeProvidersForSelectiveRestore(
   const byId = new Map(current.map((provider) => [provider.id, provider]))
   for (const imported of importedProviders) {
     const existing = byId.get(imported.id)
-    if (restoreProviders && restoreModels) {
-      byId.set(imported.id, imported)
-      continue
-    }
-    if (restoreProviders) {
-      byId.set(imported.id, preserveProviderModels(imported, existing))
-      continue
-    }
-    if (existing) byId.set(imported.id, replaceProviderModels(existing, imported))
+    if (!existing && !restoreProviders) continue
+    // Secure storage is unchanged. Only the current connection can bind its
+    // keys to an endpoint, group, and observed model catalog.
+    const connection = existing ?? createDisconnectedProvider(imported)
+    const restored = restoreModels ? restoreProviderModelConfiguration(connection, imported) : connection
+    const history = uniqueStrings([
+      ...(stringArray(existing?.invalidatedCatalogModels) ?? []),
+      ...(stringArray(imported.invalidatedCatalogModels) ?? []),
+      ...(restoreModels ? unboundCatalogModelIds(imported) : []),
+    ])
+    byId.set(imported.id, { ...restored, invalidatedCatalogModels: history.length ? history : undefined,
+      modelDeploymentObservations: undefined })
   }
   return [...byId.values()]
 }
 
-function preserveProviderModels(imported: AIProvider, existing?: AIProvider): AIProvider {
-  const existingGroups = new Map(
-    (existing?.credentialGroups ?? []).map((group) => [group.id, group]),
-  )
+function createDisconnectedProvider(imported: AIProvider): AIProvider {
   return {
     ...imported,
-    models: [...(existing?.models ?? [])],
-    manualModels: existing?.manualModels ? [...existing.manualModels] : undefined,
-    enabledModels: parseProviderEnabledModels(existing?.enabledModels),
-    modelAliases: existing?.modelAliases ? [...existing.modelAliases] : undefined,
-    modelAvailability: existing?.modelAvailability
-      ? [...existing.modelAvailability]
-      : undefined,
-    modelConfigs: existing?.modelConfigs ? [...existing.modelConfigs] : undefined,
-    modelParameterOverrides: parseProviderModelParameterConfiguration(existing?.modelParameterOverrides),
-    credentialGroups: imported.credentialGroups?.map((group) => ({
-      ...group,
-      availableModels: existingGroups.get(group.id)?.availableModels
-        ? [...existingGroups.get(group.id)!.availableModels!]
-        : [],
-    })),
+    enabled: false,
+    models: [], manualModels: [], enabledModels: undefined, modelAliases: [], modelConfigs: [],
+    modelAvailability: undefined, modelCatalogKnown: false,
+    modelParameterOverrides: undefined, modelDeploymentOverrides: undefined,
+    lastModelSyncAt: undefined, lastModelSyncStatus: 'idle', lastModelSyncMessage: undefined, lastModelSyncCode: undefined,
+    lastTestedAt: undefined, lastTestStatus: 'idle', lastTestModel: undefined, lastTestMessage: undefined,
+    lastTestCode: undefined, lastModelTestCapabilityChecks: undefined,
+    credentialGroups: imported.credentialGroups?.map(({ id, label, enabled }) => ({ id, label, enabled, apiKey: '', availableModels: [] })),
   }
 }
 
-function replaceProviderModels(existing: AIProvider, imported: AIProvider): AIProvider {
+function restoreProviderModelConfiguration(existing: AIProvider, imported: AIProvider): AIProvider {
+  const tested = existing.lastTestModel
+  const testTargetChanged = tested && resolveProviderModelAlias(existing, tested) !== resolveProviderModelAlias(imported, tested)
   return {
     ...existing,
-    models: [...imported.models],
-    manualModels: imported.manualModels ? [...imported.manualModels] : undefined,
-    enabledModels: parseProviderEnabledModels(imported.enabledModels),
-    modelAliases: imported.modelAliases ? [...imported.modelAliases] : undefined,
-    modelAvailability: imported.modelAvailability
-      ? [...imported.modelAvailability]
-      : undefined,
-    modelConfigs: imported.modelConfigs ? [...imported.modelConfigs] : undefined,
-    modelParameterOverrides: parseProviderModelParameterConfiguration(imported.modelParameterOverrides),
+    manualModels: imported.manualModels,
+    enabledModels: imported.enabledModels,
+    modelAliases: imported.modelAliases,
+    modelParameterOverrides: imported.modelParameterOverrides,
+    modelDeploymentOverrides: imported.modelDeploymentOverrides,
+    ...(testTargetChanged ? {
+      lastTestedAt: undefined, lastTestStatus: 'idle' as const, lastTestModel: undefined, lastTestMessage: undefined,
+      lastTestCode: undefined, lastModelTestCapabilityChecks: undefined,
+    } : {}),
   }
 }
 
-function mergeKnowledgeSnapshots(
-  current: PortableKnowledgeSnapshot,
-  imported: Partial<PortableKnowledgeSnapshot>,
-): PortableKnowledgeSnapshot {
-  return {
-    memories: mergeById(current.memories, imported.memories ?? []),
-    documents: mergeById(current.documents, imported.documents ?? []),
-    chunks: mergeById(current.chunks, imported.chunks ?? []),
-  }
+function unboundCatalogModelIds(provider: AIProvider): string[] {
+  const explicit = new Set(provider.manualModels)
+  return [
+    ...provider.models.filter(model => !explicit.has(model)),
+    ...(provider.credentialGroups ?? []).flatMap(group => [
+      ...(group.availableModels ?? []), ...(stringArray(group.invalidatedCatalogModels) ?? []),
+    ]),
+    ...(provider.lastTestStatus === 'ok' && typeof provider.lastTestModel === 'string' ? [provider.lastTestModel] : []),
+  ]
 }
 
 function mergeWorkspaceEntries(
@@ -735,7 +809,7 @@ function isLanguagePreferenceSource(
 }
 
 function isConversationLike(value: unknown): value is Conversation {
-  if (!isRecord(value)) return false
+  if (!isRecord(value) || !hasValidConversationAnswerVersions(value)) return false
   if (value.routingPlan !== undefined && (!normalizeModelRoutingPlan(value.routingPlan)
     || !isModelRoutingPlanTarget(normalizeModelRoutingPlan(value.routingPlan)!, { providerId: String(value.providerId ?? ''), model: String(value.model ?? '') }))) return false
   if (value.contextPolicyOverride !== undefined && !normalizeConversationContextPolicy(value.contextPolicyOverride)) return false
@@ -783,6 +857,7 @@ function isProviderLike(value: unknown): value is AIProvider {
 }
 
 function normalizeConversation(conversation: Conversation): Conversation {
+  if (!hasValidConversationAnswerVersions(conversation)) throw new Error('Invalid answer version references.')
   const contextPolicyOverride = normalizeConversationContextPolicy(conversation.contextPolicyOverride)
   if (conversation.contextPolicyOverride !== undefined && !contextPolicyOverride) throw new Error('Invalid conversation context policy.')
   const scenePlanSource = normalizeConversationScenePlanSource(conversation.scenePlanSource)
@@ -883,10 +958,12 @@ function sanitizeAttachmentsForPortableData(
   attachments: Conversation['messages'][number]['attachments'],
 ): Conversation['messages'][number]['attachments'] {
   if (!attachments?.length) return undefined
+  assertCapturedTextAttachments(attachments)
   return attachments.map((attachment) => ({
     ...attachment,
     uri: safeHttpUrl(attachment.uri) ?? '',
     base64: undefined,
+    ...(attachment.textSnapshot ? { textSnapshot: parseDocumentTextSnapshot(attachment.textSnapshot) } : {}),
   }))
 }
 
@@ -1101,6 +1178,8 @@ function normalizeMessageStatus(status: MessageStatus | undefined): MessageStatu
 }
 
 function normalizeProvider(provider: AIProvider): AIProvider {
+  // Runtime evidence must not influence a portable catalog, even on older imports.
+  provider = { ...provider, modelDeploymentObservations: undefined }
   const models = normalizeProviderModels(provider)
   const manualModels = normalizeProviderManualModels(provider, models)
   const modelAliases = normalizeProviderModelAliases(provider)
@@ -1136,6 +1215,7 @@ function normalizeProvider(provider: AIProvider): AIProvider {
       provider.usageQueryConfiguration,
     ),
     modelParameterOverrides: parseProviderModelParameterConfiguration(provider.modelParameterOverrides),
+    modelDeploymentOverrides: parseProviderModelDeploymentConfiguration(provider.modelDeploymentOverrides),
     credentialSelection: parseProviderCredentialSelection(provider.credentialSelection),
     enabledModels: parseProviderEnabledModels(provider.enabledModels),
     modelConfigs: buildProviderModelConfigsForStorage(
@@ -1161,7 +1241,7 @@ function normalizeProvider(provider: AIProvider): AIProvider {
 function normalizeProviderModels(provider: AIProvider): string[] {
   const models = normalizeProviderModelsForStorage(provider)
   const existing = models.filter((model) =>
-    !getModelConfig(model, provider.type, provider.modelConfigs).deprecated)
+    !getModelConfig(model, provider.type, provider).deprecated)
   return uniqueStrings(existing)
 }
 
@@ -1171,12 +1251,12 @@ function normalizeProviderManualModels(
 ): string[] {
   const source = Array.isArray(provider.manualModels)
     ? provider.manualModels
-    : hasRemoteProviderModelEvidence(provider)
+    : hasRemoteProviderModelEvidence(provider) || getProviderRemoteModelSources(provider).some(source => source.confirmed || source.models.length)
       ? []
       : normalizedModels
   const cleaned = clearHistoricalInjectedProviderModels({ ...provider, models: source })
   return uniqueStrings(cleaned.filter((model) =>
-    !getModelConfig(model, provider.type, provider.modelConfigs).deprecated))
+    !getModelConfig(model, provider.type, provider).deprecated))
 }
 
 function normalizeProviderModelAliases(provider: AIProvider) {

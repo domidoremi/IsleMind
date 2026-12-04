@@ -2,9 +2,10 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { ApiKeyPanel } from '../ApiKeyPanel'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
-import { DEFAULT_PROVIDER_PRESET_ID } from '@/modules/providers'
+import { DEFAULT_PROVIDER_PRESET_ID, ProviderConfigurationConflictError } from '@/modules/providers'
 import { getProviderPreset } from '@/bootstrap/providerRegistry'
 import { getModelConfig } from '@/types/modelCatalog'
+import { enqueueAppToast, EMPTY_APP_TOAST_QUEUE } from '@/components/ui/appFeedbackState'
 
 const mockSync = jest.fn()
 const mockToast = jest.fn()
@@ -59,6 +60,235 @@ beforeEach(() => {
 
 afterEach(() => useSettingsStore.setState(initialState, true))
 
+it('distinguishes an empty catalog, an empty selection and a catalog with no allowed models', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture, enabledModels: [] }] })
+  const screen = await render(<Panel />)
+  expect(screen.getByTestId('provider-model-empty').props.children).toBe('providerSettings.noEnabledModels')
+  expect(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' })).toBeTruthy()
+  await act(async () => useSettingsStore.setState({ providers: [{ ...fixture, models: [], manualModels: [] }] }))
+  expect(screen.getByTestId('provider-model-empty').props.children).toBe('providerSettings.addModelHint')
+  await act(async () => useSettingsStore.setState({ providers: [fixture], settings: { ...initialState.settings, modelBlocklist: ['*'] } }))
+  expect(screen.getByTestId('provider-model-empty').props.children).toBe('providerSettings.noAvailableModels')
+  expect(mockSync).not.toHaveBeenCalled()
+})
+
+it('selects and searches the tail of a 1200-model catalog while mounting at most one page', async () => {
+  const models = Array.from({ length: 1200 }, (_, i) => `catalog-${String(i).padStart(4, '0')}`)
+  useSettingsStore.setState({ providers: [{ ...fixture, models, manualModels: models, enabledModels: [] }] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  expect(screen.getAllByRole('checkbox')).toHaveLength(24)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), 'catalog-11')
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectMatchingModels' }))
+  expect(screen.getAllByRole('checkbox')).toHaveLength(24)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), 'catalog-1199')
+  expect(screen.getByTestId('provider-select-model-catalog-1199').props.accessibilityState.checked).toBe(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(useSettingsStore.getState().providers[0].enabledModels).toHaveLength(100)
+  expect(useSettingsStore.getState().providers[0].enabledModels).toContain(models[1199])
+  expect(screen.getAllByTestId(/^provider-use-model-/)).toHaveLength(1)
+})
+
+it('opens selection without rescanning detailed model configs for every search label', async () => {
+  const models = Array.from({ length: 1200 }, (_, index) => `catalog-${index}`)
+  let configReads = 0
+  const provider: AIProvider = {
+    ...fixture, models, manualModels: models, enabledModels: [models[0]],
+    modelConfigs: models.map((model, index) => Object.defineProperty({
+      ...getModelConfig(model), name: `Catalog title ${index}`,
+      upstreamProvider: { id: index < 600 ? 'a' : 'b', name: index < 600 ? 'Supplier A' : 'Supplier B' },
+    }, 'id', { get: () => { configReads++; return model } })),
+  }
+  useSettingsStore.setState({ providers: [provider] })
+  const screen = await render(<Panel />)
+  configReads = 0
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  // Allow a few linear passes; label lookups must not repeatedly scan the whole catalog.
+  expect(configReads).toBeLessThan(models.length * 10)
+  await fireEvent.press(screen.getByTestId('provider-model-source-filter'))
+  await fireEvent.press(screen.getByRole('button', { name: 'Supplier B' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), '  SUPPLIER B / Catalog title 1199  ')
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+  expect(screen.getByTestId('provider-select-model-catalog-1199')).toHaveProp('accessibilityState', expect.objectContaining({ checked: false }))
+})
+
+it('keeps search clearable when cancelling selection returns to a smaller model list', async () => {
+  const models = ['saved-model', ...Array.from({ length: 5 }, (_, index) => `catalog-${index}`)]
+  useSettingsStore.setState({ providers: [{ ...fixture, models, manualModels: models, enabledModels: ['saved-model'] }] })
+  const screen = await render(<Panel />)
+  const searchLabel = 'providerSettings.searchModels'
+  expect(screen.queryByLabelText(searchLabel)).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  await fireEvent.changeText(screen.getByLabelText(searchLabel), 'catalog-4')
+  await fireEvent.press(screen.getByTestId('provider-select-model-catalog-4'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+
+  expect(screen.getByText('providerSettings.noMatchingModels')).toBeTruthy()
+  expect(screen.getByLabelText(searchLabel)).toHaveProp('value', 'catalog-4')
+  await fireEvent.press(screen.getByLabelText('common.clearSearch'))
+  expect(screen.getByTestId('provider-use-model-saved-model')).toBeTruthy()
+  expect(screen.queryByTestId('provider-use-model-catalog-4')).toBeNull()
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(['saved-model'])
+  expect(mockSync).not.toHaveBeenCalled()
+})
+
+it('keeps case-distinct models independently selectable through save and reopen', async () => {
+  const models = ['Model', 'model']
+  useSettingsStore.setState({ providers: [{ ...fixture, models, manualModels: models, enabledModels: ['Model'] }] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  expect(screen.getByTestId('provider-select-model-Model').props.accessibilityState.checked).toBe(true)
+  expect(screen.getByTestId('provider-select-model-model').props.accessibilityState.checked).toBe(false)
+  await fireEvent.press(screen.getByTestId('provider-select-model-model'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(models)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  await fireEvent.press(screen.getByTestId('provider-select-model-Model'))
+  expect(screen.getByTestId('provider-select-model-model').props.accessibilityState.checked).toBe(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(['model'])
+})
+
+it('shows unavailable models when the selected owner is disabled and another catalog is available', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture, manualModels: [], enabledModels: ['saved-model'], credentialGroups: [
+    { id: 'owner', label: 'Owner', enabled: false, availableModels: ['saved-model'], lastModelSyncStatus: 'ok' },
+    { id: 'other', label: 'Other', enabled: true, availableModels: ['other-model'], lastModelSyncStatus: 'ok' },
+  ] }] })
+  const screen = await render(<Panel />)
+  expect(screen.getByTestId('provider-model-empty').props.children).toBe('providerSettings.noAvailableModels')
+  expect(screen.queryByTestId('provider-use-model-saved-model')).toBeNull()
+})
+
+it('replaces a failed discovery notification with its successful retry without leaving stale queued feedback', async () => {
+  mockSync.mockResolvedValueOnce({ synced: false }).mockResolvedValueOnce({ synced: true })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.fetchAndTestNeedsCheck' })))
+  const failed = mockToast.mock.calls.at(-1)![0]
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.retryFetchModels' }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.fetchAndTestDone' })))
+  const success = mockToast.mock.calls.at(-1)![0]
+  expect(success.replaceKey).toBe(`provider-model-discovery:${fixture.id}`)
+  expect(failed.replaceKey).toBe(success.replaceKey)
+  const queue = enqueueAppToast(enqueueAppToast(EMPTY_APP_TOAST_QUEUE, { ...failed, id: 1, occurrences: 1 }), { ...success, id: 2, occurrences: 1 })
+  expect(queue.active?.title).toBe('apiKeyPanel.fetchAndTestDone')
+  expect(queue.pending).toEqual([])
+})
+
+it.each([false, true])('keeps catalog refresh usable after closing review (partial: %s)', async partial => {
+  const groups = [...fixture.credentialGroups!, { id: 'other', label: 'Other key', enabled: true }]
+  useSettingsStore.setState({ providers: [{ ...fixture, credentialGroups: groups }] })
+  const hydrate = jest.fn(async () => ({ ...useSettingsStore.getState().providers[0],
+    credentialGroups: groups.map(group => ({ ...group, apiKey: `synthetic-${group.id}` })),
+  }))
+  useSettingsStore.setState({ hydrateProviderKey: hydrate })
+  mockSync.mockImplementationOnce(async () => {
+    await useSettingsStore.getState().updateProvider(fixture.id, {
+      lastModelSyncStatus: 'ok',
+      credentialGroups: [
+        { ...groups[0], availableModels: ['new-model'], lastModelSyncStatus: 'ok' },
+        { ...groups[1], lastModelSyncStatus: partial ? 'bad' : 'ok' },
+      ],
+    })
+    return { synced: true }
+  })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await screen.findByText(/^settingsSubsystem\.connectionReady · /)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+  await screen.findByTestId('provider-select-model-new-model')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+
+  const refresh = screen.getByRole('button', { name: partial ? 'apiKeyPanel.retryFetchModels' : 'apiKeyPanel.fetchModelsAndTest' })
+  expect(screen.getByText(/^settingsSubsystem\.savedNotVerified · /)).toBeTruthy()
+  expect(hydrate.mock.calls).toEqual([[fixture.id]])
+  mockSync.mockResolvedValueOnce({ synced: true })
+  await fireEvent.press(refresh)
+  await screen.findByTestId('provider-select-model-new-model')
+  expect(mockSync).toHaveBeenCalledTimes(2)
+  expect(hydrate.mock.calls).toEqual([[fixture.id]])
+})
+
+it('keeps the configure action for a connection with verified disabled keys', async () => {
+  const groups = fixture.credentialGroups!.map(group => ({ ...group, enabled: false }))
+  useSettingsStore.setState({ providers: [{ ...fixture, credentialGroups: groups }] })
+  const hydrate = jest.fn(async () => ({ ...useSettingsStore.getState().providers[0],
+    credentialGroups: groups.map(group => ({ ...group, apiKey: 'synthetic-disabled' })),
+  }))
+  useSettingsStore.setState({ hydrateProviderKey: hydrate })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await screen.findByText(/^settingsSubsystem\.connectionKeysDisabled · /)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+
+  expect(screen.getByRole('button', { name: 'apiKeyPanel.configureConnection' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' })).toBeNull()
+  expect(mockSync).not.toHaveBeenCalled()
+  expect(hydrate.mock.calls).toEqual([[fixture.id]])
+})
+
+it('distinguishes discarded stale discovery from a connection failure and permits retry', async () => {
+  mockSync.mockRejectedValueOnce(new ProviderConfigurationConflictError())
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+  await waitFor(() => expect(screen.getByText('apiKeyPanel.modelFetchConflict')).toBeTruthy())
+  expect(screen.queryByText('apiKeyPanel.modelFetchFailed')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.configureConnection' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'apiKeyPanel.retryFetchModels' })).toBeTruthy()
+})
+
+it('keeps model choices local until Save, restores on Cancel and persists an empty selection', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture, models: ['first', 'second'], manualModels: ['first', 'second'], enabledModels: ['first'] }] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  await fireEvent.press(screen.getByTestId('provider-select-model-second'))
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(['first'])
+  expect(screen.getByTestId('provider-select-model-second').props.accessibilityState.checked).toBe(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+  expect(screen.queryByTestId('provider-use-model-second')).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  expect(screen.getByTestId('provider-select-model-second').props.accessibilityState.checked).toBe(false)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.clearMatchingModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual([])
+  expect(screen.queryAllByTestId(/^provider-use-model-/)).toHaveLength(0)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  expect(screen.getByTestId('provider-select-model-first').props.accessibilityState.checked).toBe(false)
+  expect(mockSync).not.toHaveBeenCalled()
+})
+
+it('preserves choices outside search results and keeps a failed save editable for retry', async () => {
+  const models = ['keep', ...Array.from({ length: 30 }, (_, i) => `result-${i}`)]
+  useSettingsStore.setState({ providers: [{ ...fixture, models, manualModels: models, enabledModels: ['keep'] }] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), 'result-')
+  expect(screen.getAllByRole('checkbox')).toHaveLength(24)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectMatchingModels' }))
+  await fireEvent.press(screen.getByLabelText('providerSettings.nextModelPage'))
+  expect(screen.getByTestId('provider-select-model-result-29').props.accessibilityState.checked).toBe(true)
+  const persist = jest.fn().mockRejectedValueOnce(new Error('storage failure')).mockResolvedValue(undefined)
+  useSettingsStore.setState({ flushProviderPersistence: persist })
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(screen.getByTestId('provider-select-model-result-29')).toBeTruthy()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(persist).toHaveBeenCalledTimes(2)
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(models)
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+})
+
+it('rejects a concurrent model selection change instead of overwriting it', async () => {
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.clearMatchingModels' }))
+  await act(async () => useSettingsStore.setState({ providers: [{ ...fixture, enabledModels: ['external-choice'] }] }))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(useSettingsStore.getState().providers[0].enabledModels).toEqual(['external-choice'])
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+})
+
 it('shows a thrown discovery failure inline, unlocks retry and keeps existing models without automatic activation', async () => {
   let reject!: (error: Error) => void
   mockSync.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
@@ -80,6 +310,7 @@ it('shows a thrown discovery failure inline, unlocks retry and keeps existing mo
   mockSync.mockImplementationOnce(async () => {
     await useSettingsStore.getState().updateProvider(fixture.id, {
       lastModelSyncStatus: 'ok',
+      enabledModels: ['saved-model'],
       credentialGroups: [{ ...fixture.credentialGroups![0], lastModelSyncStatus: 'ok', availableModels: ['fetched-model'] }],
     })
     return { ready: false, synced: true, missingToken: false, failures: [] }
@@ -90,8 +321,11 @@ it('shows a thrown discovery failure inline, unlocks retry and keeps existing mo
   for (const call of mockSync.mock.calls) {
     expect(call[2]).toMatchObject({ enable: false, testModels: false, signal: expect.any(AbortSignal) })
   }
+  expect(screen.getByTestId('provider-select-model-saved-model').props.accessibilityState.checked).toBe(true)
+  expect(screen.getByTestId('provider-select-model-fetched-model').props.accessibilityState.checked).toBe(false)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
   expect(screen.getByTestId('provider-use-model-saved-model')).toBeTruthy()
-  expect(screen.getByTestId('provider-use-model-fetched-model')).toBeTruthy()
+  expect(screen.queryByTestId('provider-use-model-fetched-model')).toBeNull()
   expect(useSettingsStore.getState().providers[0].enabled).toBe(false)
   expect(useSettingsStore.getState().settings.defaultProvider).toBeNull()
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.fetchAndTestDone' }))

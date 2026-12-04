@@ -1,15 +1,20 @@
 import {
   createLocalEmbeddingModelCatalogPolicy,
+  createLocalModelArtifactInstaller,
   createLocalModelStateRepository,
   LOCAL_MODEL_CATALOG_SCHEMA,
   LOCAL_MODEL_STATE_STORAGE_KEY,
   type LocalEmbeddingModelCatalogPolicy,
+  type LocalModelArtifactInstallOptions,
+  type LocalModelArtifactDescriptor,
   type LocalModelStateRecord,
   type LocalModelStateRepository,
   type LocalModelStateRecoveryRepository,
 } from '@/modules/knowledge'
 import { createAsyncStorageLocalModelStateStoragePort } from '@/platform/localModels/asyncStorageLocalModelState'
+import { Platform } from 'react-native'
 import {
+  clearLocalEmbeddingModelData,
   deleteDownloadedLocalEmbeddingModel,
   downloadLocalEmbeddingModel,
   listLocalEmbeddingModelViews,
@@ -23,6 +28,7 @@ const literalPrototypeModelIds = [
 ] as const
 const mockInstall = jest.fn()
 const mockDelete = jest.fn()
+const mockDeleteAsync = jest.fn()
 const mockRelease = jest.fn()
 const mockVerifyFiles = jest.fn()
 let mockRepository: LocalModelStateRecoveryRepository
@@ -47,9 +53,14 @@ jest.mock('./localModelCatalog', () => ({
   localRagModelCapabilities: [],
 }))
 jest.mock('./localModelArtifactInstaller', () => ({
-  LOCAL_MODEL_ROOT_DIRECTORY: 'owned-models:///',
+  ...jest.requireActual('./localModelArtifactInstaller'),
   installLocalModelArtifacts: (...args: unknown[]) => mockInstall(...args),
   deleteInstalledLocalModelArtifacts: (...args: unknown[]) => mockDelete(...args),
+}))
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///owned-documents/',
+  cacheDirectory: 'file:///owned-cache/',
+  deleteAsync: (...args: unknown[]) => mockDeleteAsync(...args),
 }))
 jest.mock('./localModelFileIntegrity', () => ({
   verifyLocalModelFiles: (...args: unknown[]) => mockVerifyFiles(...args),
@@ -107,6 +118,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockInstall.mockReset().mockResolvedValue({ bytes: installed.bytes, sha256: installed.sha256 })
   mockDelete.mockReset().mockResolvedValue(undefined)
+  mockDeleteAsync.mockReset()
   mockRelease.mockReset().mockResolvedValue(undefined)
 })
 
@@ -123,6 +135,195 @@ function literalCatalog(modelId: string) {
   if (!model) throw new Error('The owned catalog fixture requires its standard model')
   return { schema: LOCAL_MODEL_CATALOG_SCHEMA, models: [{ ...model, id: modelId, name: `Owned ${modelId}` }] }
 }
+
+function deferredEffect() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+it('drains a download paused inside directory creation before removing its managed files and index', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const entered = deferredEffect()
+  const release = deferredEffect()
+  const root = 'file:///owned-documents/islemind-models/'
+  const external = 'file:///owned-documents/imported-model/model.onnx'
+  const entries = new Set([`${root}retired-model.bak-1/model.onnx`, external])
+  const remove = async (uri: string) => {
+    for (const entry of entries) if (entry.startsWith(uri)) entries.delete(entry)
+  }
+  const hash = installed.sha256!['model.onnx']
+  const [model] = literalCatalog(standardId).models
+  const f = owner(undefined, {
+    schema: LOCAL_MODEL_CATALOG_SCHEMA,
+    models: [{ ...model, sizeBytes: 100, files: [{ path: 'model.onnx', bytes: 100, sha256: hash }] }],
+  })
+  const installer = createLocalModelArtifactInstaller({
+    async ensureDirectory(uri) {
+      if (uri === root) {
+        entered.resolve()
+        await release.promise
+      }
+      entries.add(uri)
+    },
+    async listDirectory() { return [] },
+    delete: remove,
+    async move(from, to) {
+      for (const entry of [...entries]) if (entry.startsWith(from)) {
+        entries.delete(entry)
+        entries.add(to + entry.slice(from.length))
+      }
+    },
+    async download(_source, target) { entries.add(target); return { status: 200 } },
+    async getInfo(uri) { return { exists: entries.has(uri), size: 100 } },
+    async sha256File() { return hash },
+  })
+  mockInstall.mockImplementation((descriptor: LocalModelArtifactDescriptor, options: LocalModelArtifactInstallOptions) =>
+    installer.install(descriptor, { ...options, rootDirectory: root }))
+  mockDeleteAsync.mockImplementation(remove)
+
+  try {
+    const download = downloadLocalEmbeddingModel(standardId)
+    const downloadOutcome = download.catch(error => error)
+    await entered.promise
+    const clear = clearLocalEmbeddingModelData()
+    // Give the old reset a chance to delete the directory before the admitted mkdir completes.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    release.resolve()
+    await clear
+    const result = await downloadOutcome
+
+    expect([...entries]).toEqual([external])
+    expect(f.records.has(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(false)
+    expect(result).toMatchObject({ name: 'AbortError' })
+    f.assertUnrelatedData()
+  } finally {
+    release.resolve()
+    platform.restore()
+  }
+})
+
+it('blocks new model writes and waits for an admitted index write before deleting artifacts', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const f = owner()
+  const entered = deferredEffect()
+  const release = deferredEffect()
+  f.adapter.setItem.mockImplementationOnce(async (key, value) => {
+    entered.resolve()
+    await release.promise
+    f.records.set(key, value)
+  })
+  const download = downloadLocalEmbeddingModel(standardId).catch(error => error)
+  try {
+    await entered.promise
+    const clear = clearLocalEmbeddingModelData()
+    const lateDownload = downloadLocalEmbeddingModel(standardId).catch(error => error)
+    const lateDelete = deleteDownloadedLocalEmbeddingModel(standardId).catch(error => error)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const removedWhileWriting = mockDeleteAsync.mock.calls.length
+    release.resolve()
+    await clear
+
+    expect(removedWhileWriting).toBe(0)
+    expect(await download).toMatchObject({ name: 'AbortError' })
+    expect(await lateDownload).toMatchObject({ message: expect.stringContaining('being cleared') })
+    expect(await lateDelete).toMatchObject({ message: expect.stringContaining('being cleared') })
+    expect(mockInstall).toHaveBeenCalledTimes(1)
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(f.records.has(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(false)
+
+    await expect(downloadLocalEmbeddingModel(standardId)).resolves.toMatchObject({ modelId: standardId })
+    await expect(f.fresh().loadState()).resolves.toMatchObject({ records: { [standardId]: installed } })
+    f.assertUnrelatedData()
+  } finally {
+    release.resolve()
+    platform.restore()
+  }
+})
+
+it('does not let an admitted single-model uninstall write an empty index back after bulk clear', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const f = owner(JSON.stringify({ records: { [standardId]: installed }, failed: {} }))
+  const entered = deferredEffect()
+  const release = deferredEffect()
+  mockDelete.mockImplementationOnce(async () => {
+    entered.resolve()
+    await release.promise
+  })
+  const uninstall = deleteDownloadedLocalEmbeddingModel(standardId)
+  try {
+    await entered.promise
+    const clear = clearLocalEmbeddingModelData()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    release.resolve()
+    await Promise.all([uninstall, clear])
+
+    expect(f.adapter.setItem.mock.invocationCallOrder[0]).toBeLessThan(f.adapter.removeItem.mock.invocationCallOrder[0])
+    expect(f.records.has(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(false)
+    f.assertUnrelatedData()
+  } finally {
+    release.resolve()
+    platform.restore()
+  }
+})
+
+it('retries a partial managed directory deletion without reading or discarding the damaged index', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  try {
+    const raw = '{damaged local-model index'
+    const f = owner(raw)
+    const root = 'file:///owned-documents/islemind-models/'
+    const installedFile = `${root}${standardId}/model.onnx`
+    const stagedFile = `${root}${standardId}.tmp-1/model.onnx`
+    const retiredFile = `${root}retired-model/model.onnx`
+    const retiredBackup = `${root}retired-model.bak-2/model.onnx`
+    const importedFile = 'file:///owned-documents/islemind-models-imported/model.onnx'
+    const bundledFile = `asset:///islemind-models/${standardId}/model.onnx`
+    const files = new Set([installedFile, stagedFile, retiredFile, retiredBackup, importedFile, bundledFile])
+    const failure = new Error('Owned directory deletion interrupted')
+    mockDeleteAsync.mockImplementationOnce(async () => {
+      files.delete(installedFile)
+      throw failure
+    }).mockImplementation(async (uri: string) => {
+      for (const file of files) if (file.startsWith(uri)) files.delete(file)
+    })
+
+    await expect(clearLocalEmbeddingModelData()).rejects.toBe(failure)
+    expect([...files]).toEqual([stagedFile, retiredFile, retiredBackup, importedFile, bundledFile])
+    expect(f.records.get(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(raw)
+    expect(f.adapter.removeItem).not.toHaveBeenCalled()
+
+    await clearLocalEmbeddingModelData()
+    await clearLocalEmbeddingModelData() // An already-absent directory is also safe to clear.
+    expect([...files]).toEqual([importedFile, bundledFile])
+    expect(f.records.has(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(false)
+    expect(mockDeleteAsync.mock.calls).toEqual(Array.from({ length: 3 }, () => [root, { idempotent: true }]))
+    expect(mockRelease.mock.invocationCallOrder[0]).toBeLessThan(mockDeleteAsync.mock.invocationCallOrder[0])
+    expect(mockDeleteAsync.mock.invocationCallOrder[1]).toBeLessThan(f.adapter.removeItem.mock.invocationCallOrder[0])
+    expect(f.adapter.getItem).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
+    f.assertUnrelatedData()
+  } finally {
+    platform.restore()
+  }
+})
+
+it('clears damaged model state on Web without attempting native file deletion', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  try {
+    const f = owner('{damaged browser local-model index')
+    mockDeleteAsync.mockRejectedValue(new Error('Native deleteAsync is unavailable on Web'))
+
+    await clearLocalEmbeddingModelData()
+
+    expect(f.records.has(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(false)
+    expect(f.adapter.getItem).not.toHaveBeenCalled()
+    expect(mockDeleteAsync).not.toHaveBeenCalled()
+    f.assertUnrelatedData()
+  } finally {
+    platform.restore()
+  }
+})
 
 it('composes an opaque reviewed reset through the actual adapter while preserving unrelated owned records and artifact ports', async () => {
   const raw = '{"schema":"future-model-state","private":"owned-composition-token"}'

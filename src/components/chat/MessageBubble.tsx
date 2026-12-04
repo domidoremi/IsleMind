@@ -1,13 +1,15 @@
 import type { ReactNode, RefObject } from 'react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Platform, Pressable, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native'
+import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
+import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { Modal } from '@/components/ui/AppModal'
 import { Text } from '@/components/ui/AppText'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { MotiView } from 'moti'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { router } from 'expo-router'
 import * as Haptics from 'expo-haptics'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 import { Easing } from 'react-native-reanimated'
@@ -40,17 +42,12 @@ import { getWorkflowContinuationActionFromMessage, getWorkflowEvidenceRepairActi
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
 import { getPausedConversationResponseAction } from '@/presentation/features/conversations/pausedConversationResponseAction'
 import { clampTraceText, redactSensitiveText, relocalizeUserFacingError } from '@/core'
-import { sanitizeInternalChatOutputText } from '@/services/chatInternalOutputGuard'
-import { isMessageResponseActive, safeResponseLifecycleTraceSummary } from '@/modules/conversations'
-import { summarizeWorkArtifact } from '@/utils/workArtifact'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
+import { isMessageResponseActive, normalizeMessageUsageExecution, safeResponseLifecycleTraceSummary } from '@/modules/conversations'
+import { summarizeWorkArtifact, validateWorkArtifactQuality } from '@/utils/workArtifact'
 import { resolveChatAssistantDisplayName } from './chatIdentityPresentation'
 import { createProcessTraceSignature } from './messageTraceSignature'
 import { resolveThemeComponentExpression, resolveThemeExpression } from '@/theme/themeExpression'
-import { createLazyComponent } from '@/utils/lazyLoad'
-
-const MessageUsageReceipt = createLazyComponent(
-  () => import('./MessageUsageReceipt').then(module => ({ default: module.MessageUsageReceipt })),
-)
 
 const STREAMING_LAYOUT_TEXT_STEP = 160
 const STREAMING_RENDER_TEXT_STEP = 32
@@ -94,7 +91,7 @@ export interface MessageBubbleProps {
   onRetry?: (message: Message) => void
   onResumePaused?: (message: Message) => Promise<void>
   onRegenerate?: () => void
-  onSpeak?: (message: Message) => void
+  onSpeak?: (text: string) => void
   onDelete?: (message: Message) => void
   onQuote?: (message: Message) => void
   onBranch?: (message: Message) => void
@@ -172,15 +169,10 @@ function MessageBubbleComponent({
     () => mergeMessageWithStreamingTraceSnapshot(message, liveStreamingTraceSnapshot),
     [liveStreamingTraceSnapshot, message]
   )
-  // A failed reply persists the sentence that was rendered when it failed, so the bubble
-  // would keep speaking the language selected back then. Its copy is rebuilt from the
-  // persisted error code on every render instead.
-  const persistedDisplayText = message.responseText ?? message.content
-  const rawDisplayText = liveStreamingText ?? (!isUser && message.status === 'error' && !message.errorHasPartialResponse
-    ? relocalizeUserFacingError(persistedDisplayText, message.errorCode, t)
-    : persistedDisplayText)
-  const displayText = sanitizeInternalChatOutputText(rawDisplayText)
+  const displayText = readVisibleChatMessageText(message, t, liveStreamingText)
+  const speakDisplayedText = !isUser && onSpeak && displayText.trim() ? () => onSpeak(displayText) : undefined
   const renderedDisplayText = useThrottledStreamingText(displayText, isStreamingContent)
+  const replyStarted = Boolean(renderedDisplayText.trim())
   const displayFormulaLayout = useMemo(
     () => containsDisplayFormulaBlock(renderedDisplayText),
     [renderedDisplayText]
@@ -193,7 +185,10 @@ function MessageBubbleComponent({
     () => collectVisibleProcessTraces(displayMessage),
     [displayMessage.reasoning, displayMessage.retrievalTrace, displayMessage.toolCalls]
   )
-  const activityRows = useMemo(() => collectMessageActivityRows(displayMessage, processTraces), [displayMessage, processTraces])
+  const activityRows = useMemo(
+    () => collectMessageActivityRows(displayMessage, processTraces, replyStarted),
+    [displayMessage, processTraces, replyStarted]
+  )
   const activityNotice = waitingProcessLayerLabel(processTraces, t)
   const processLayerVisible = !isUser && (activityRows.length > 0 || Boolean(activityNotice))
   const processHasDetails = processLayerVisible
@@ -220,6 +215,16 @@ function MessageBubbleComponent({
   const evidenceRepairAction = useMemo(() => actionMessage ? getWorkflowEvidenceRepairActionFromMessage(actionMessage) : undefined, [actionMessage])
   const workflowRecoveryAction = useMemo(() => actionMessage ? getWorkflowRecoveryActionFromMessage(actionMessage) : undefined, [actionMessage])
   const workflowContinuationAction = useMemo(() => actionMessage ? getWorkflowContinuationActionFromMessage(actionMessage) : undefined, [actionMessage])
+  const workArtifact = useMemo(() => {
+    if (isUser || isStreamingContent || !displayText.trim() || (!onCopyWorkArtifact && !onContinueWorkArtifact)) return undefined
+    return summarizeWorkArtifact(displayText)
+  }, [displayText, isStreamingContent, isUser, onCopyWorkArtifact, onContinueWorkArtifact])
+  const copyWorkArtifact = onCopyWorkArtifact && workArtifact?.hasWorkArtifact && workArtifact.handoffText.trim()
+    ? artifactFeedback.copy : undefined
+  const continueWorkArtifact = actionMessage && onContinueWorkArtifact && (
+    workflowContinuationAction?.reason === 'work-artifact-follow-up' || (workArtifact && validateWorkArtifactQuality(workArtifact).ok)
+  ) ? () => onContinueWorkArtifact(actionMessage) : undefined
+  const hasDefaultWorkArtifactActions = !!workArtifact?.hasWorkArtifact && !!(copyWorkArtifact || continueWorkArtifact)
   const canConfirmAction = !!pendingWorkflowAction?.confirmable && !!pendingWorkflowAction.resumeToolRequest && !!onConfirmAction
   const canContinueAgentWorkflow = (pendingWorkflowAction?.reason === 'step_limit_reached' || (pendingWorkflowAction?.reason === 'permission_required' && hasSafeAgentActionPrompt(pendingWorkflowAction.suggestedUserPrompt)) || !!workflowContinuationAction) && !!onContinueAgentWorkflow
   const canRepairAgentEvidence = !!evidenceRepairAction && !!onRepairAgentEvidence
@@ -234,14 +239,17 @@ function MessageBubbleComponent({
   const canEditMessage = isUser && !!displayText.trim() && !!onEdit && message.status !== 'sending' && message.status !== 'streaming'
   const canStartMessageMultiSelect = !!onStartMultiSelect && message.status !== 'sending' && message.status !== 'streaming'
   const canReportMessage = message.role === 'assistant' && !isStreamingContent && !!displayText.trim() && !!onReport
-  const canOpenActions = !isStreamingContent && (canReportMessage || canBranchMessage || canShowActionBar({
+  const usageReference = useMemo(() => !isUser && !isStreamingContent && message.usageExecution
+    ? normalizeMessageUsageExecution(message.usageExecution) : undefined, [isUser, isStreamingContent, message.usageExecution])
+  const usageExecutionId = usageReference?.requestIds.length ? usageReference.responseExecutionId : undefined
+  const canOpenActions = !isStreamingContent && (canReportMessage || canBranchMessage || !!usageExecutionId || canShowActionBar({
     message,
     displayText,
     isLastAssistant,
     onCopy,
     canCopyProcessTrace,
-    onCopyWorkArtifact,
-    onContinueWorkArtifact,
+    canCopyWorkArtifact: !!copyWorkArtifact,
+    canContinueWorkArtifact: !!continueWorkArtifact,
     canConfirmAction,
     canContinueAgentWorkflow,
     canPrepareAndroidUndo,
@@ -254,20 +262,15 @@ function MessageBubbleComponent({
     canStartMessageMultiSelect,
     onRetry,
     onRegenerate,
-    onSpeak,
+    onSpeak: speakDisplayedText,
     onConfigure,
   })) && !multiSelectActive
-  const hasDefaultWorkArtifactActions = useMemo(() => {
-    if (isUser || isStreamingContent || !displayText.trim()) return false
-    if (!onCopyWorkArtifact && !onContinueWorkArtifact) return false
-    return summarizeWorkArtifact(displayText).hasWorkArtifact
-  }, [displayText, isStreamingContent, isUser, onCopyWorkArtifact, onContinueWorkArtifact])
   const messageTimestamp = useMemo(
     () => formatMessageTimestamp(message.timestamp, i18n.resolvedLanguage ?? i18n.language),
     [i18n.language, i18n.resolvedLanguage, message.timestamp],
   )
   const showCompletedQuickActions = !isUser && message.status === 'done' && !multiSelectActive && Boolean(displayText.trim()) && Boolean(
-    onCopy || onSpeak || (isLastAssistant && onRegenerate),
+    onCopy || speakDisplayedText || (isLastAssistant && onRegenerate),
   )
   const showInlineRetry = !isUser && (message.status === 'error' || message.status === 'cancelled') && !multiSelectActive && Boolean(onRetry)
   const showInlineResume = !multiSelectActive && !!onResumePaused && !!getPausedConversationResponseAction(message)
@@ -385,14 +388,14 @@ function MessageBubbleComponent({
                 key={`${conversationId}:${message.id}`}
                 rows={activityRows}
                 active={isStreamingContent}
-                replyStarted={Boolean(renderedDisplayText.trim())}
+                replyStarted={replyStarted}
                 notice={activityNotice}
                 maxHeight={processMaxHeight}
                 motion={motion}
                 onLayoutChangeRequest={onLayoutChangeRequest}
               />
             ) : null}
-            <GestureDetector gesture={bubbleGesture}>
+            <GestureDetector gesture={bubbleGesture} touchAction="auto">
               <View>
                 <MessageBody
                   conversationId={conversationId}
@@ -411,9 +414,9 @@ function MessageBubbleComponent({
             {hasDefaultWorkArtifactActions ? (
               <WorkArtifactQuickActions
                 hapticsEnabled={hapticsEnabled}
-                onCopy={onCopyWorkArtifact ? artifactFeedback.copy : undefined}
+                onCopy={copyWorkArtifact}
                 copyPhase={artifactFeedback.phase}
-                onContinue={onContinueWorkArtifact ? () => onContinueWorkArtifact(message) : undefined}
+                onContinue={continueWorkArtifact}
               />
             ) : null}
           </MessageBubbleThemeSurface>
@@ -429,9 +432,9 @@ function MessageBubbleComponent({
             canCopyProcessTrace={canCopyProcessTrace}
             onCopyProcessTrace={onCopyProcessTrace ? traceFeedback.copy : undefined}
             copyTracePhase={traceFeedback.phase}
-            onCopyWorkArtifact={onCopyWorkArtifact ? artifactFeedback.copy : undefined}
+            onCopyWorkArtifact={copyWorkArtifact}
             copyArtifactPhase={artifactFeedback.phase}
-            onContinueWorkArtifact={onContinueWorkArtifact ? () => onContinueWorkArtifact(message) : undefined}
+            onContinueWorkArtifact={continueWorkArtifact}
             canContinueAgentWorkflow={canContinueAgentWorkflow}
             onContinueAgentWorkflow={onContinueAgentWorkflow ? () => onContinueAgentWorkflow(message) : undefined}
             canConfirmAction={canConfirmAction}
@@ -444,7 +447,7 @@ function MessageBubbleComponent({
             reviewWorkflowSettingsLabel={reviewWorkflowSettingsLabel}
             canSaveWorkflowSkill={canSaveWorkflowSkill}
             onSaveWorkflowSkill={onSaveWorkflowSkill ? () => onSaveWorkflowSkill(message) : undefined}
-            onSpeak={onSpeak ? () => onSpeak(message) : undefined}
+            onSpeak={speakDisplayedText}
             onConfigure={onConfigure ? () => onConfigure(message) : undefined}
             onRetry={onRetry ? () => onRetry(message) : undefined}
             onRegenerate={onRegenerate}
@@ -453,6 +456,10 @@ function MessageBubbleComponent({
             onBranch={canBranchMessage && onBranch ? () => onBranch(message) : undefined}
             onCreateDocument={!isUser && message.status !== 'sending' && message.status !== 'streaming' && displayText.trim() && onCreateDocument ? () => onCreateDocument(message) : undefined}
             onReport={canReportMessage && onReport ? () => onReport(message) : undefined}
+            onOpenUsage={usageExecutionId ? () => router.push({ pathname: '/request/[id]', params: {
+              id: encodeURIComponent(usageExecutionId), kind: 'response', returnTo: 'chat',
+              conversationId: encodeURIComponent(conversationId), messageId: encodeURIComponent(message.id),
+            } }) : undefined}
             reportingAvailable={reportingAvailable}
             onEdit={canEditMessage && onEdit ? () => onEdit(message) : undefined}
             onStartMultiSelect={canStartMessageMultiSelect && onStartMultiSelect ? () => onStartMultiSelect(message) : undefined}
@@ -468,14 +475,13 @@ function MessageBubbleComponent({
             {messageTimestamp}
           </Text>
         ) : null}
-        {!isUser && message.usageExecution ? <MessageUsageReceipt conversationId={conversationId} message={message} /> : null}
         {showCompletedQuickActions || canOpenActions ? (
           <MessageCompletedQuickActions
             motion={motion}
             isUser={isUser}
             onCopy={showCompletedQuickActions && onCopy ? copyWithFeedback : undefined}
             copyPhase={copyFeedback.phase}
-            onSpeak={showCompletedQuickActions && onSpeak ? () => onSpeak(message) : undefined}
+            onSpeak={showCompletedQuickActions ? speakDisplayedText : undefined}
             onRegenerate={showCompletedQuickActions && isLastAssistant ? onRegenerate : undefined}
             onActions={canOpenActions ? () => setActionBarOpen(true) : undefined}
             actionsOpen={actionBarOpen}
@@ -864,7 +870,8 @@ function MessageBody({
           {t('messageBubble.attachmentCount', { count: message.attachments.length })}
         </Text>
       ) : null}
-      <RenderGuard label={t('messageBubble.messageContent')} fallbackText={displayText || message.content} compact>
+      {message.attachments?.some(item => item.textSnapshot) ? <MessageTextAttachments attachments={message.attachments} /> : null}
+      <RenderGuard label={t('messageBubble.messageContent')} fallbackText={displayText} compact>
         {displayText ? (
           <MessageBodyReveal active={isStreamingContent}>
             <MessageContent content={displayText} isUser={isUser} isStreaming={isStreamingContent} onLayoutChangeRequest={onLayoutChangeRequest} selectionEnabled={false} />
@@ -1086,6 +1093,7 @@ function MessageActionSheet({
   onBranch,
   onCreateDocument,
   onReport,
+  onOpenUsage,
   reportingAvailable,
   onEdit,
   onStartMultiSelect,
@@ -1123,6 +1131,7 @@ function MessageActionSheet({
   onBranch?: () => void
   onCreateDocument?: () => void
   onReport?: () => void
+  onOpenUsage?: () => void
   reportingAvailable: boolean
   onEdit?: () => void
   onStartMultiSelect?: () => void
@@ -1132,6 +1141,8 @@ function MessageActionSheet({
   const motion = useMotionPreference()
   const insets = useSafeAreaInsets()
   const { width, height } = useWindowDimensions()
+  const isWeb = Platform.OS === 'web'
+  const actionsLabel = t('messageBubble.actions')
   const actionChrome = resolveMessageActionChrome(colors, isLiquidGlass)
   const menuExpression = resolveThemeComponentExpression(canonicalThemeId, 'menu')
   const themeExpression = resolveThemeExpression(canonicalThemeId)
@@ -1173,13 +1184,13 @@ function MessageActionSheet({
     : menuExpression.motion === 'fluid'
       ? { type: 'spring' as const, damping: 19, stiffness: 190, mass: 0.9 }
       : { type: 'timing' as const, duration: themeExpression.motion.duration.panel }
-  const webGlassStyle = menuExpression.surface === 'lens' && Platform.OS === 'web'
+  const webGlassStyle = menuExpression.surface === 'lens' && isWeb
     ? ({ backdropFilter: 'blur(18px) saturate(1.12)', WebkitBackdropFilter: 'blur(18px) saturate(1.12)' } as unknown as ViewStyle)
     : undefined
   const [showMore, setShowMore] = useState(false)
   const firstActionRef = useRef<View>(null)
   function focusFirstAction() {
-    if (Platform.OS === 'web') firstActionRef.current?.focus()
+    if (isWeb) firstActionRef.current?.focus()
   }
   useEffect(() => { focusFirstAction() }, [showMore])
   const actionLockedRef = useRef(false)
@@ -1215,10 +1226,11 @@ function MessageActionSheet({
     !isUser && hasText ? action('speak', t('messageBubble.speak'), 'voice', onSpeak) : null,
   ].filter((item): item is MessageActionSheetAction => item !== null)
   const secondaryActions = [
+    action('request-detail', t('usage.receiptDetails'), 'chart', onOpenUsage),
     action('report', t(reportingAvailable ? 'contentReport.title' : 'contentReport.unavailableAction'), 'shield', onReport),
     canCopyProcessTrace ? action('copy-trace', t(copyTracePhase === 'success' ? 'common.copied' : 'messageBubble.copyProcessTrace'), copyTracePhase === 'success' ? 'check' : 'trace', onCopyProcessTrace, { disabled: copyTracePhase === 'pending' }) : null,
-    hasText && !isUser ? action('copy-artifact', t(copyArtifactPhase === 'success' ? 'common.copied' : 'messageBubble.copyWorkArtifact'), copyArtifactPhase === 'success' ? 'check' : 'list-check', onCopyWorkArtifact, { disabled: copyArtifactPhase === 'pending' }) : null,
-    hasText && !isUser ? action('continue-artifact', t('messageBubble.continueWorkArtifact'), 'spark', onContinueWorkArtifact) : null,
+    action('copy-artifact', t(copyArtifactPhase === 'success' ? 'common.copied' : 'messageBubble.copyWorkArtifact'), copyArtifactPhase === 'success' ? 'check' : 'list-check', onCopyWorkArtifact, { disabled: copyArtifactPhase === 'pending' }),
+    action('continue-artifact', t('messageBubble.continueWorkArtifact'), 'spark', onContinueWorkArtifact),
     !isUser && canOpenWorkflowSettings ? action('workflow-settings', reviewWorkflowSettingsLabel, 'settings-sliders', onConfigure) : null,
     !isUser && canSaveWorkflowSkill ? action('save-workflow', t('messageBubble.saveAgentWorkflow'), 'workflow', onSaveWorkflowSkill) : null,
     action('multi-select', t('messageBubble.multiSelect'), 'list-check', onStartMultiSelect),
@@ -1226,6 +1238,7 @@ function MessageActionSheet({
     action('delete', t('common.delete'), 'delete', onDelete, { danger: true }),
   ].filter((item): item is MessageActionSheetAction => item !== null)
   const prioritizedActions = [...workflowActions, ...commonActions]
+  if (!prioritizedActions.length) prioritizedActions.push(...secondaryActions.splice(0, MESSAGE_ACTION_PRIMARY_LIMIT))
   const primaryActions = prioritizedActions.slice(0, MESSAGE_ACTION_PRIMARY_LIMIT)
   const overflowActions = [...prioritizedActions.slice(MESSAGE_ACTION_PRIMARY_LIMIT), ...secondaryActions]
   const visibleActions = showMore ? overflowActions : primaryActions
@@ -1249,22 +1262,20 @@ function MessageActionSheet({
       visible
       animationType="none"
       statusBarTranslucent
+      accessibilityLabel={isWeb ? actionsLabel : undefined}
       onRequestClose={onClose}
       onShow={focusFirstAction}
     >
       <View style={{ flex: 1, justifyContent: 'flex-end', paddingHorizontal: width < 380 ? 10 : 16, paddingBottom: Math.max(insets.bottom, 10) }}>
-        <Pressable
-          accessible={false}
-          accessibilityRole="none"
-          tabIndex={-1}
+        <AppBackdrop
           onPress={onClose}
           style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.backdrop }}
         />
         <MotiView
           testID="message-action-sheet"
-          accessibilityRole="menu"
-          accessibilityLabel={t('messageBubble.actions')}
-          accessibilityViewIsModal
+          accessibilityRole={isWeb ? undefined : 'menu'}
+          accessibilityLabel={isWeb ? undefined : actionsLabel}
+          accessibilityViewIsModal={isWeb ? undefined : true}
           from={menuFrom}
           animate={{ opacity: 1, translateY: 0, scale: 1 }}
           transition={menuTransition}
@@ -1303,7 +1314,7 @@ function MessageActionSheet({
             ) : null}
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={{ color: colors.text, fontSize: menuExpression.density === 'compact' ? 14 : 15, lineHeight: 20, fontWeight: menuExpression.motion === 'material' ? '700' : '900', letterSpacing: menuExpression.motion === 'precision' ? 0.3 : 0 }}>
-                {showMore ? t('messageBubble.moreActions') : t('messageBubble.actions')}
+                {showMore ? t('messageBubble.moreActions') : actionsLabel}
               </Text>
               <Text numberOfLines={1} style={{ color: colors.textTertiary, fontSize: 11, lineHeight: 15, marginTop: 1 }}>
                 {isUser ? t('messageBubble.userMessage') : t('messageBubble.assistantMessage')}
@@ -1331,7 +1342,7 @@ function MessageActionSheet({
               <MessageActionSheetRow
                 action={{
                   id: 'more',
-                  label: t('messageBubble.moreActionsCount', { count: overflowActions.length }),
+                  label: t('messageBubble.moreActions'),
                   icon: 'more',
                   onPress: () => setShowMore(true),
                 }}
@@ -1392,7 +1403,7 @@ function MessageActionSheetRow({ action, onPress, controlRef }: {
       ref={controlRef}
       haptic
       testID={`message-action-menu-item-${canonicalThemeId}-${action.id}`}
-      accessibilityRole="menuitem"
+      accessibilityRole={Platform.OS === 'web' ? 'button' : 'menuitem'}
       accessibilityLabel={action.label}
       disabled={action.disabled}
       accessibilityState={{ busy: action.disabled }}
@@ -1540,8 +1551,8 @@ function canShowActionBar({
   isLastAssistant,
   onCopy,
   canCopyProcessTrace,
-  onCopyWorkArtifact,
-  onContinueWorkArtifact,
+  canCopyWorkArtifact,
+  canContinueWorkArtifact,
   canConfirmAction,
   canContinueAgentWorkflow,
   canPrepareAndroidUndo,
@@ -1562,8 +1573,8 @@ function canShowActionBar({
   isLastAssistant: boolean
   onCopy?: (message: Message) => void
   canCopyProcessTrace: boolean
-  onCopyWorkArtifact?: (message: Message) => void
-  onContinueWorkArtifact?: (message: Message) => void
+  canCopyWorkArtifact: boolean
+  canContinueWorkArtifact: boolean
   canConfirmAction: boolean
   canContinueAgentWorkflow: boolean
   canPrepareAndroidUndo: boolean
@@ -1576,13 +1587,13 @@ function canShowActionBar({
   canStartMessageMultiSelect: boolean
   onRetry?: (message: Message) => void
   onRegenerate?: () => void
-  onSpeak?: (message: Message) => void
+  onSpeak?: () => void
   onConfigure?: (message: Message) => void
 }): boolean {
   if (message.status === 'sending') return false
   const hasText = displayText.length > 0
   if (message.role === 'user') return (hasText && !!onCopy) || canDeleteMessage || canQuoteMessage || canEditMessage || canStartMessageMultiSelect
-  const hasCommonActions = (hasText && (!!onCopy || !!onSpeak || !!onCopyWorkArtifact || !!onContinueWorkArtifact)) || canCopyProcessTrace || canQuoteMessage
+  const hasCommonActions = (hasText && (!!onCopy || !!onSpeak)) || canCopyProcessTrace || canCopyWorkArtifact || canContinueWorkArtifact || canQuoteMessage
   const hasRegenerate = isLastAssistant && message.status !== 'streaming' && !!onRegenerate
   const hasRecoveryActions = (message.status === 'error' && !!onConfigure) || ((message.status === 'error' || message.status === 'cancelled') && !!onRetry)
   return hasCommonActions || hasRegenerate || canConfirmAction || canContinueAgentWorkflow || canPrepareAndroidUndo || canRepairAgentEvidence || canOpenWorkflowSettings || canSaveWorkflowSkill || hasRecoveryActions || canDeleteMessage || canStartMessageMultiSelect
@@ -1696,6 +1707,7 @@ const areMessagesEqual = (
   if (prevProps.multiSelectActive !== nextProps.multiSelectActive) return false
   if (prevProps.selected !== nextProps.selected) return false
   if (Boolean(prevProps.onBranch) !== Boolean(nextProps.onBranch)) return false
+  if (Boolean(prevProps.onRetry) !== Boolean(nextProps.onRetry)) return false
   if (Boolean(prevProps.onCreateDocument) !== Boolean(nextProps.onCreateDocument)) return false
   if (Boolean(prevProps.onReport) !== Boolean(nextProps.onReport)) return false
   if (prevProps.reportingAvailable !== nextProps.reportingAvailable) return false
@@ -1720,3 +1732,4 @@ function responseLifecycleSignature(lifecycle: MessageResponseLifecycle | undefi
  * 其他消息不会重新渲染，滚动性能提升约 2 倍
  */
 export const MessageBubble = memo(MessageBubbleComponent, areMessagesEqual)
+import { MessageTextAttachments } from './MessageTextAttachments'

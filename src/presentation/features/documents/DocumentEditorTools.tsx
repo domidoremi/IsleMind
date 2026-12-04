@@ -1,4 +1,5 @@
-import { StyleSheet, View, useWindowDimensions } from 'react-native'
+import type { KeyboardEvent } from 'react'
+import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -11,7 +12,7 @@ import type { ActionFeedbackPhase } from '@/hooks/useActionFeedback'
 
 export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onCopy, copyDisabled = false }: {
   preview: boolean
-  onPreviewChange: (preview: boolean) => void
+  onPreviewChange: (preview: boolean, focusBody?: boolean) => void
   copyPhase: ActionFeedbackPhase
   onCopy: () => void
   copyDisabled?: boolean
@@ -20,12 +21,31 @@ export function DocumentEditorToolbar({ preview, onPreviewChange, copyPhase, onC
   const { t } = useTranslation()
   const { width, fontScale } = useWindowDimensions()
   const stacked = width / fontScale < 300
+  const web = Platform.OS === 'web'
+  const keyboard = web ? {
+    onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
+      const [editTab, previewTab] = event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')
+      if (event.target !== editTab && event.target !== previewTab) return
+      const focusedPreview = event.target === previewTab
+      const next = event.key === 'Home' ? false : event.key === 'End' ? true
+        : event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? !focusedPreview
+          : event.key === 'Enter' || event.key === ' ' ? focusedPreview : undefined
+      if (next === undefined) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (next !== preview) onPreviewChange(next, false)
+      const nextTab = next ? previewTab : editTab
+      nextTab?.focus()
+    },
+  } : {}
   return <View testID="document-editor-toolbar" style={[styles.toolbar, stacked && styles.stackedToolbar]}>
-    <View accessibilityRole="tablist" style={[styles.tabs, stacked && styles.stackedTabs]}>
+    <View {...keyboard} testID="document-mode-tabs" accessibilityRole="tablist" style={[styles.tabs, stacked && styles.stackedTabs]}>
       {[false, true].map(isPreview => <WorkspaceChoice key={String(isPreview)}
         testID={isPreview ? 'document-mode-preview' : 'document-mode-edit'}
         accessibilityLabel={t(isPreview ? 'documents.preview' : 'documents.edit')}
         label={t(isPreview ? 'documents.preview' : 'documents.writeMode')} selected={preview === isPreview}
+        tabIndex={web ? (preview === isPreview ? 0 : -1) : undefined}
         onPress={() => onPreviewChange(isPreview)} style={styles.tab} />)}
     </View>
     <IsleButton compact label={t('documents.copyText')} testID="document-copy"
@@ -69,7 +89,7 @@ export function DocumentContextToggle({ open, label, onPress, testID }: {
 const styles = StyleSheet.create({
   toolbar: { minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 },
   stackedToolbar: { flexDirection: 'column', alignItems: 'stretch' },
-  tabs: { minWidth: 0, flexGrow: 1, flexBasis: 120, flexDirection: 'row', gap: 4 },
+  tabs: { minWidth: 0, flexGrow: 1, flexBasis: 220, flexDirection: 'row', gap: 4 },
   stackedTabs: { width: '100%', flexBasis: 'auto', flexGrow: 0 },
   tab: { flex: 1, minWidth: 0 },
   copy: { alignSelf: 'flex-end' },

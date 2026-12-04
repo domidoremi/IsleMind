@@ -1,5 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from 'react'
-import { act, fireEvent, render } from '@testing-library/react-native'
+import { act, fireEvent, render, within } from '@testing-library/react-native'
 import { StyleSheet, Text, TextInput } from 'react-native'
 import { AppStatusSurface } from '../AppStatusSurface'
 import { PageFeedbackBoundary, PageFeedbackIndicator, PageFeedbackRegion } from '../PageFeedback'
@@ -138,7 +138,7 @@ it.each(appearances)('follows $family $mode interaction in queued page feedback 
   await screen.unmount()
 })
 
-it.each(appearances)('follows $family $mode interaction in the success indicator and disables it after dismissal', async ({ family, mode }) => {
+it.each(appearances)('follows $family $mode interaction in the success indicator and removes its action after dismissal', async ({ family, mode }) => {
   mockFamily = family; mockMode = mode
   const dismiss = jest.fn()
   const tree = () => <Frame><IsleDialogProvider><PageFeedbackBoundary><Capture /><PageFeedbackIndicator /></PageFeedbackBoundary></IsleDialogProvider></Frame>
@@ -150,9 +150,9 @@ it.each(appearances)('follows $family $mode interaction in the success indicator
   await fireEvent.press(indicator())
   expect(dismiss).toHaveBeenCalledTimes(1)
   expect(screen.queryByRole('button', { name: 'Saved receipt' })).toBeNull()
-  const idle = screen.getByTestId('page-feedback-indicator').props.children[0]
-  expect(idle.props.disabled).toBe(true)
-  expect(idle.props.accessible).toBe(false)
+  const idle = within(screen.getByTestId('page-feedback-indicator'))
+  expect(idle.queryAllByRole('button', { includeHiddenElements: true })).toHaveLength(0)
+  expect(idle.queryByLabelText('Saved receipt', { includeHiddenElements: true })).toBeNull()
   await screen.unmount()
 })
 

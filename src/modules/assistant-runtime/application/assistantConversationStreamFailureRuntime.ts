@@ -1,3 +1,5 @@
+import { AssistantToolRemoteCompactRequiredError } from '../contracts'
+
 export interface AssistantConversationStreamFailureMessageLike {
   readonly content?: string
   readonly startedAt?: number
@@ -47,6 +49,7 @@ export interface AssistantConversationStreamFailureRuntimeDependencies<
     readonly content: string
     readonly errorCode: TErrorCode
     readonly providerId?: string
+    readonly discardPartialResponse?: boolean
   }): void
 }
 
@@ -124,6 +127,7 @@ export function createAssistantConversationStreamFailureRuntime<
       input.assistantMessageId,
     )
     const errorCode = failureCode(input.error, message)
+    const discardPartialResponse = input.error instanceof AssistantToolRemoteCompactRequiredError
     dependencies.recordTrace({
       conversationId: input.conversationId,
       assistantMessageId: input.assistantMessageId,
@@ -138,10 +142,10 @@ export function createAssistantConversationStreamFailureRuntime<
     dependencies.projectTerminalFailure({
       conversationId: input.conversationId,
       assistantMessageId: input.assistantMessageId,
-      content: current?.content?.trim()
-        || dependencies.toUserFacingError(message, errorCode),
+      content: (!discardPartialResponse && current?.content?.trim()) || dependencies.toUserFacingError(message, errorCode),
       errorCode,
       providerId: input.providerId,
+      ...(discardPartialResponse ? { discardPartialResponse: true } : {}),
     })
     return {
       kind: 'projected_failure',

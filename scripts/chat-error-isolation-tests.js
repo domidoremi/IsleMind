@@ -13,10 +13,8 @@ function run() {
   assert.ok(chatStoreSource.includes('error: string | null'), 'Chat state exposes one recoverable error value')
   assert.ok(chatStoreSource.includes('setError: (error: string | null) => void'), 'Chat state exposes one error setter')
   assert.equal(/modeErrors|setErrorForMode|getErrorForMode|type ModeErrors/.test(chatStoreSource), false, 'mode-scoped error storage stays deleted')
-  assert.ok(
-    /clearAll:\s*\(\)\s*=>\s*\{[\s\S]*error:\s*null/.test(chatStoreSource),
-    'clearAll resets the Chat error',
-  )
+  const clearAllSource = chatStoreSource.match(/\n  clearAll:\s*async\s*\(\)\s*=>\s*\{[\s\S]*?\n  \},/)?.[0] ?? ''
+  assert.match(clearAllSource, /error:\s*null/, 'clearAll resets the Chat error')
   assert.ok(
     /importData:\s*\(conversations:\s*Conversation\[\]\)\s*=>\s*\{[\s\S]*error:\s*null/.test(chatStoreSource),
     'importData resets the Chat error',
@@ -45,9 +43,10 @@ function run() {
   assert.equal(fs.existsSync(webContextBootstrapPath), false, 'the fixed pre-search bootstrap binding stays deleted')
   assert.equal(/resolveWebContext|productMode/.test(contextAcquisitionSource), false, 'context acquisition cannot restore hidden web I/O or historical mode authority')
 
-  assert.equal((conversationControlSource.match(/startAssistantReplyAfterHistoryProjection\(conversationId\)/g) ?? []).length, 2, 'retry and regenerate both start through the mode-free ordinary reply seam')
-  assert.equal(/startAssistantReplyAfterHistoryProjection\(\s*conversationId\s*,/.test(conversationControlSource), false, 'retry and regenerate cannot restore a mode-bearing reply-start argument')
-  assert.equal((conversationControlSource.match(/reportReplyStartFailure\((?:'retry'|'regenerate'), error\)/g) ?? []).length, 2, 'retry and regenerate report through one error callback')
+  assert.match(conversationControlSource, /(?:return|await) restart\(conversationId, assistantMessageId, 'retry'\)/, 'retry uses the shared restart path')
+  assert.match(conversationControlSource, /await restart\(conversationId, latest\.id, 'regenerate'\)/, 'regenerate uses the shared restart path')
+  assert.match(conversationControlSource, /await dependencies\.startAssistantReplyAfterHistoryProjection\(conversationId, messageId\)/, 'restart passes conversation and answer version identity without product mode')
+  assert.match(conversationControlSource, /\.catch\(error => \{\s*dependencies\.reportReplyStartFailure\(kind, error\)\s*throw error/, 'shared restart reports the original error with the requested action')
   assert.ok(conversationControlCommandSource.includes("setError(describeUserFacingError(error, st, { headlineKey: fallbackKey }))"), 'retry and regenerate failures write the single Chat error in the selected language')
   assert.equal(conversationControlSource.includes('previousUser.productMode ??'), false, 'historical user mode cannot select retry or regenerate execution')
   assert.ok(conversationReplyDispatchSource.includes('reportError(message: string): void'), 'ordinary and structured startup share one mode-free error contract')

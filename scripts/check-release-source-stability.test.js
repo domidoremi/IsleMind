@@ -109,3 +109,62 @@ test('paired compiler configuration and offline guide sources invalidate build r
     fs.rmSync(temp, { recursive: true, force: true })
   }
 })
+
+test('entrypoints, active dependency patches and native install scripts invalidate build receipts', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'islemind-configured-inputs-'))
+  const root = path.join(temp, 'IsleMind')
+  const nativeScripts = ['scripts/patch-onnxruntime-16kb.js', 'scripts/patch-reanimated-mounting-guard.js']
+  const patches = ['patches/glob@13.0.7.patch', 'patches/example@2.0.0.patch']
+  const inputs = ['package.json', 'index.ts', 'index.web.ts', ...nativeScripts, ...patches]
+  const excluded = [
+    'patches/glob@13.0.6.patch',
+    'patches/example@1.0.0.patch',
+    'dist/index.js',
+    'dist-apk/release.apk',
+    'android/app/build/generated/index.js',
+    'node_modules/example/index.js',
+    '.tmp-source-validation/app/index.ts',
+    'test-evidence/qa/release-source-stability.json',
+  ]
+  const manifest = {
+    main: './index',
+    scripts: { postinstall: nativeScripts.map(name => `node ${name}`).join(' && ') },
+    patchedDependencies: { 'glob@13.0.7': patches[0], 'example@2.0.0': patches[1] },
+  }
+  const write = (name, content) => {
+    const target = path.resolve(root, name)
+    assert.ok(target.startsWith(temp + path.sep))
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content)
+  }
+  try {
+    for (const name of [...inputs, ...excluded]) write(name, 'original')
+    write('package.json', JSON.stringify(manifest))
+    const initial = snapshotReleaseInputs(root)
+    assert.deepEqual(initial.map(item => item.path).sort(), [...inputs].sort())
+    for (const name of inputs.filter(name => name !== 'package.json')) {
+      write(name, 'modified')
+      const changed = snapshotReleaseInputs(root)
+      assert.notEqual(changed.find(item => item.path === name).sha256, initial.find(item => item.path === name).sha256)
+      const result = await observe([initial, changed])
+      assert.equal(result.ok, false, `${name} must invalidate a build receipt`)
+      assert.deepEqual(result.changed.map(item => item.path), [name])
+      write(name, 'original')
+    }
+    for (const name of excluded) write(name, 'changed generated output or inactive patch')
+    assert.equal((await observe([initial, snapshotReleaseInputs(root)])).ok, true)
+
+    // A version change must follow this fixture's manifest instead of a host pin
+    // or an unbounded scan of old patches and generated output directories.
+    write('package.json', JSON.stringify({ ...manifest, patchedDependencies: { 'example@1.0.0': excluded[1] } }))
+    const changed = await observe([initial, snapshotReleaseInputs(root)])
+    assert.equal(changed.ok, false)
+    assert.deepEqual(changed.changed.map(item => item.path), ['package.json'])
+    assert.deepEqual(changed.added.map(item => item.path), [excluded[1]])
+    assert.deepEqual(changed.removed.map(item => item.path).sort(), [...patches].sort())
+  } finally {
+    assert.equal(path.dirname(temp), path.resolve(os.tmpdir()))
+    assert.ok(path.basename(temp).startsWith('islemind-configured-inputs-'))
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+})

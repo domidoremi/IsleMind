@@ -6,13 +6,14 @@ import {
   createConversationMessageController,
   type ConversationMessageInput,
 } from './conversationMessageController'
-import { dispatchConversationMessageRuntime } from './conversationMessageRuntimeBinding'
+import { captureConversationMessageAttachments, dispatchConversationMessageRuntime } from './conversationMessageRuntimeBinding'
 
 function createMessageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
 const controller = createConversationMessageController({
+  prepareAttachments: captureConversationMessageAttachments,
   buildEstimatedUsage,
   createMessageId,
   dispatchLegacyMessage: dispatchConversationMessageRuntime,
@@ -23,11 +24,14 @@ const controller = createConversationMessageController({
     setError(error) {
       useChatStore.getState().setError(error)
     },
-    addMessage(conversationId, message) {
-      return useChatStore.getState().addMessage(conversationId, message)
+    commitUserMessage(conversationId, message) {
+      return useChatStore.getState().commitUserMessage(conversationId, message)
     },
     getConversation(conversationId) {
       return useChatStore.getState().conversations.find((conversation) => conversation.id === conversationId)
+    },
+    getPendingHistoryRemoval(conversationId) {
+      return useChatStore.getState().getPendingHistoryRemoval(conversationId)
     },
   },
 })

@@ -31,11 +31,12 @@ export interface ProviderStructuredOutputRequestPolicy {
 
 const DEFAULT_STRUCTURED_OUTPUT_TOOL_NAME = 'islemind_structured_output'
 
-/** Official Claude 5 contracts verified against structured-outputs on 2026-09-22.
+/** Official Claude 5 contracts verified against structured-outputs on 2026-11-26.
  * Do not assume Anthropic-compatible proxies implement native JSON output.
  */
 export function usesAnthropicNativeJsonOutput(provider: AIProvider, model: string): boolean {
   return provider.type === 'anthropic' && !provider.wireProtocol && [
+    'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5',
     'claude-opus-5', 'claude-sonnet-5', 'claude-fable-5', 'claude-fable-5-1',
     'claude-mythos-5', 'claude-mythos-5-1',
   ].includes(model.toLowerCase())
@@ -50,7 +51,7 @@ export function providerOpenAIResponsesTextFormatAllowed(
   model: string,
 ): boolean {
   if (provider.type !== 'openai-compatible') return true
-  const modelConfig = getModelConfig(model, provider.type, provider.modelConfigs)
+  const modelConfig = getModelConfig(model, provider.type, provider)
   return modelConfig.supportedParameters?.some((item) => item.toLowerCase() === 'text.format') === true
 }
 

@@ -163,14 +163,18 @@ export function projectContextCapacity(
   }
 }
 
-/** Preview only the recorded planner budget. A future request still computes its own budget. */
+/** Compare the threshold to the recorded pre-compaction history, not the packed request. */
 export function previewContextCompactionThreshold(view: ContextCapacityView, threshold: number): {
   thresholdTokens: number; estimatedMessageTokens: number; reached: boolean
 } | undefined {
   const budget = view.contextPolicy?.requestBudgetTokens ?? view.requestBudgetTokens
   if (view.status !== 'measured' || budget <= 0 || !Number.isFinite(threshold) || threshold < 0.1 || threshold > 2) return undefined
-  const thresholdTokens = Math.floor(budget * threshold)
-  return { thresholdTokens, estimatedMessageTokens: view.estimatedMessageTokens, reached: view.estimatedMessageTokens >= thresholdTokens }
+  const estimatedMessageTokens = view.contextPolicy?.estimatedPreCompactionTokens
+    ?? (view.compression.triggered ? undefined : view.estimatedMessageTokens)
+  if (estimatedMessageTokens === undefined) return undefined
+  const floor = Math.floor(budget * threshold)
+  const thresholdTokens = floor / budget < threshold ? floor + 1 : floor
+  return { thresholdTokens, estimatedMessageTokens, reached: estimatedMessageTokens / budget >= threshold }
 }
 
 interface MutableSegment {

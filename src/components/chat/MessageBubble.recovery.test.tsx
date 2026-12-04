@@ -1,20 +1,57 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
-import type { Message } from '@/types/chatContracts'
+import * as Clipboard from 'expo-clipboard'
+import { router, Stack, useLocalSearchParams } from 'expo-router'
+import { renderRouter } from 'expo-router/testing-library'
+import { useState } from 'react'
+import { Platform, Text, TextInput, type ModalProps } from 'react-native'
+import { createResponseLifecycle, transitionResponseLifecycle, type ContentReporting } from '@/modules/conversations'
+import type { UsageDetailReference, UsageExecutionDetail, UsageRecord, UsageRecordPageRequest, UsageStatisticsSnapshot } from '@/modules/diagnostics'
+import { projectUsageRequests } from '@/modules/diagnostics/application/usageRequests'
+import { summarizeUsageRecords } from '@/modules/diagnostics/application/usageSummary'
+import type { DocumentRepository } from '@/modules/documents'
+import { getWorkflowContinuationActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
+import { useDocumentEditorController } from '@/presentation/features/documents/useDocumentEditorController'
+import { speakText } from '@/services/speech'
+import { useChatStreamingStore } from '@/store/chatStreamingStore'
+import type { Conversation, Message } from '@/types/chatContracts'
+import { ChatActiveMessageItem } from './ChatActiveMessageItem'
+import { ContextCapacitySheet } from './ContextCapacitySheet'
 import { MessageBubble } from './MessageBubble'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
+import ReportRoute from '../../../app/report'
+import RequestDetailRoute from '../../../app/request/[id]'
+import ContextSettingsRoute from '../../../app/settings/context'
+import ProviderSettingsRoute from '../../../app/settings/providers'
+import UsageStatisticsRoute from '../../../app/settings/usage'
+import { ProviderLocalUsage } from '@/components/providers/ProviderLocalUsage'
 
 let mockFamily: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
+const mockUnrenderableReply = 'Synthetic reply with a rendering error.'
+const mockChatState = { draftConversationIds: new Set(), conversations: [] as Pick<Conversation, 'id' | 'title' | 'messages'>[] }
+let mockReportConfiguration: ContentReporting['configuration'] = null
+const mockReporting: ContentReporting = {
+  get configuration() { return mockReportConfiguration },
+  prepare: jest.fn(() => { throw new Error('Unexpected report preparation') }),
+  submit: jest.fn(async () => { throw new Error('Unexpected report submission') }),
+}
+const mockUsageDetail = jest.fn<Promise<UsageExecutionDetail | undefined>, [UsageDetailReference]>()
+const mockUsageStatistics = jest.fn<Promise<UsageStatisticsSnapshot>, [UsageRecordPageRequest]>()
 
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({
   t: (key: string, values?: { reason?: string }) => key === 'messageBubble.pausedResponseReason' ? `Paused: ${values?.reason}` : key,
   i18n: { language: 'en' },
 }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockFamily), canonicalThemeId: mockFamily }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
-jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ settings: { hapticsEnabled: false } }) }))
+jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ settings: { hapticsEnabled: false }, providers: [] }) }))
+jest.mock('@/store/chatStore', () => ({ useChatStore: Object.assign(
+  (select: (state: typeof mockChatState) => unknown) => select(mockChatState),
+  { getState: () => mockChatState },
+) }))
 jest.mock('@/store/chatStreamingStore', () => ({
-  useChatStreamingStore: (select: any) => select({ streamingText: new Map(), streamingTraces: new Map() }),
+  useChatStreamingStore: require('zustand').create(() => ({ streamingText: new Map(), streamingTraces: new Map() })),
   mergeMessageWithStreamingTraceSnapshot: (message: Message) => message,
 }))
 jest.mock('react-native-gesture-handler', () => {
@@ -22,20 +59,47 @@ jest.mock('react-native-gesture-handler', () => {
   return { Gesture: { Tap: gesture, LongPress: gesture, Exclusive: jest.fn() }, GestureDetector: ({ children }: any) => children }
 })
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
+jest.mock('@/components/ui/AppModal', () => {
+  const { Platform, View } = require('react-native')
+  const { Modal } = jest.requireActual('@/components/ui/AppModal')
+  return { Modal: (props: ModalProps) => Platform.OS === 'web'
+    ? <View accessible role="dialog" accessibilityLabel={props.accessibilityLabel} onRequestClose={props.onRequestClose}>{props.children}</View>
+    : <Modal {...props} /> }
+})
 jest.mock('react-native-safe-area-context', () => ({
   ...jest.requireActual('react-native-safe-area-context'),
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }))
 jest.mock('./MessageContent', () => {
   const { Text } = require('react-native')
-  return { MessageContent: ({ content }: any) => <Text>{content}</Text> }
+  return { MessageContent: ({ content }: { content: string }) => {
+    if (content === mockUnrenderableReply) throw new Error('Synthetic message rendering failure')
+    return <Text>{content}</Text>
+  } }
 })
 jest.mock('./MessageSources', () => ({ MessageSources: () => null }))
 jest.mock('./theme-surfaces/ChatThemeSurfaces', () => ({ MessageBubbleThemeSurface: ({ children }: any) => children }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
-jest.mock('@/components/ui/ProviderBrandIcon', () => ({ ProviderBrandIcon: () => null }))
-jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable, ISLE_MIN_TOUCH_TARGET: 44 }))
-jest.mock('@/components/ui/RenderGuard', () => ({ RenderGuard: ({ children }: any) => children }))
+jest.mock('@/components/ui/ProviderBrandIcon', () => ({ ProviderBrandIcon: () => null, resolveProviderBrand: () => undefined }))
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({
+  ThemeDetailFrame: ({ children, onBack, backLabel }: { children: React.ReactNode; onBack: () => void; backLabel: string }) => {
+    const { Pressable } = require('react-native')
+    return <><Pressable accessibilityRole="button" accessibilityLabel={backLabel} onPress={onBack} />{children}</>
+  },
+}))
+jest.mock('@/components/ui/isle', () => {
+  const { Pressable, TextInput, View } = require('react-native')
+  return {
+    IslePressable: Pressable,
+    IsleInput: TextInput,
+    IslePanel: ({ children }: any) => <View>{children}</View>,
+    IsleButton: ({ label, onPress, testID, disabled }: any) =>
+      <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} testID={testID} disabled={disabled} />,
+    useIsleDialog: () => ({ confirm: async () => false }),
+    ISLE_MIN_TOUCH_TARGET: 44,
+  }
+})
+jest.mock('@/services/runtimeHealthLog', () => ({ logRenderError: jest.fn().mockResolvedValue(undefined) }))
 jest.mock('@/presentation/features/conversations/workflowMessageActionSelectors', () => ({
   getWorkflowPendingActionFromMessage: jest.fn(), getWorkflowEvidenceRepairActionFromMessage: jest.fn(),
   getWorkflowRecoveryActionFromMessage: jest.fn(), getWorkflowContinuationActionFromMessage: jest.fn(),
@@ -43,16 +107,417 @@ jest.mock('@/presentation/features/conversations/workflowMessageActionSelectors'
 jest.mock('@/presentation/features/conversations/workflowSkillSuggestionSelector', () => ({ getWorkflowSkillSuggestionFromMessage: jest.fn() }))
 jest.mock('@/modules/conversations', () => ({
   ...jest.requireActual('@/modules/conversations/application/responseLifecycle'),
+  ...jest.requireActual('@/modules/conversations/application/messageUsageExecution'),
+  ...jest.requireActual('@/modules/conversations/application/contentReport'),
   safeResponseLifecycleTraceSummary: () => undefined,
 }))
 jest.mock('./tracePresentation', () => ({
   ...jest.requireActual('./tracePresentation'),
   collectVisibleProcessTraces: () => [],
 }))
+jest.mock('@/services/speech', () => ({ speakText: jest.fn() }))
+jest.mock('@/bootstrap/contentReporting', () => ({ get contentReporting() { return mockReporting } }))
+jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
+  loadRecord: jest.fn(async () => { throw new Error('Unexpected report storage read') }),
+} }))
+jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
+  loadUsageExecutionDetail: (reference: UsageDetailReference) => mockUsageDetail(reference),
+  loadUsageStatistics: (request: UsageRecordPageRequest) => mockUsageStatistics(request),
+  listUsagePricingEntries: jest.fn(async () => []),
+  loadUsageConversationTitles: jest.fn(async () => new Map()),
+}))
+jest.mock('@/bootstrap/contextCapacityRuntime', () => ({ loadContextCapacity: jest.fn(async () => ({ kind: 'missing' })) }))
+jest.mock('@/bootstrap/contextCapacityDraftRuntime', () => ({}))
+jest.mock('@/presentation/features/settings/ModelEnvironmentNavigation', () => ({ ModelEnvironmentNavigation: () => null }))
+jest.mock('@/presentation/features/conversations/conversationStorePersistenceCommand', () => ({ subscribeConversationRecordRemoval: () => () => {} }))
+jest.mock('@/components/settings/SettingsHelp', () => ({ SettingsHelpButton: () => null }))
+jest.mock('@/components/settings/SettingsPageShell', () => ({ SettingsPageShell: ({ children }: { children: React.ReactNode }) => children }))
+jest.mock('@/components/settings/ConversationContextWorkspace', () => ({
+  ConversationContextWorkspace: ({ conversationId }: { conversationId: string }) => {
+    const { Text } = require('react-native')
+    return <Text testID="conversation-context-identity">{conversationId}</Text>
+  },
+}))
+jest.mock('@/components/providers/ProviderSettingsContent', () => ({
+  ProviderSettingsContent: ({ autoOpenProviderId, autoOpenProviderTab }: { autoOpenProviderId?: string; autoOpenProviderTab?: string }) => {
+    const { Text } = require('react-native')
+    return <Text testID="provider-open-intent">{JSON.stringify({ id: autoOpenProviderId, tab: autoOpenProviderTab })}</Text>
+  },
+}))
+jest.mock('@shopify/flash-list', () => ({ FlashList: ({ data, renderItem, keyExtractor }: {
+  data: unknown[]; renderItem: (info: { item: unknown; index: number }) => React.ReactNode; keyExtractor: (item: unknown) => string
+}) => {
+  const { View } = require('react-native')
+  return <View>{data.map((item, index) => <View key={keyExtractor(item)}>{renderItem({ item, index })}</View>)}</View>
+} }))
+jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({}))
+jest.mock('@/presentation/features/conversations/conversationMessageActionCommand', () => ({}))
+jest.mock('./chatMessageBubbleActions', () => ({}))
 
 const message: Message = { id: 'cancelled-answer', role: 'assistant', status: 'cancelled', content: '', timestamp: 1 }
 const props = { conversationId: 'chat', message, index: 0, motion: 'none' as const, viewportHeight: 800 }
-beforeEach(() => { mockFamily = 'minimal'; mockMode = 'light' })
+beforeEach(() => {
+  mockFamily = 'minimal'; mockMode = 'light'; mockChatState.conversations = []
+  mockReportConfiguration = null
+  jest.mocked(mockReporting.prepare).mockClear()
+  jest.mocked(mockReporting.submit).mockClear()
+  mockUsageDetail.mockReset()
+  mockUsageStatistics.mockReset()
+})
+
+it('does not copy hidden assistant text after a rendering error', async () => {
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  jest.mocked(Clipboard.setStringAsync).mockClear().mockResolvedValue(true)
+  try {
+    const answer: Message = { ...message, status: 'streaming', content: mockUnrenderableReply }
+    const view = await render(<MessageBubble {...props} message={answer} />)
+    await fireEvent.press(view.getByTestId('render-guard-copy'))
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(mockUnrenderableReply)
+
+    const hidden = '<think>Private fixture.</think>'
+    await view.rerender(<MessageBubble {...props} message={{ ...answer, content: hidden }} />)
+    expect(view.getByRole('button', { name: 'renderGuard.retryRender' })).toBeTruthy()
+    expect(view.queryByTestId('render-guard-copy')).toBeNull()
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+  } finally {
+    error.mockRestore()
+    warn.mockRestore()
+  }
+})
+
+it('keeps recorded activity open but drops the generation row when live text becomes visible', async () => {
+  jest.useFakeTimers()
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    jest.setSystemTime(10)
+    const sending = createResponseLifecycle(1, 'sending')
+    const waiting = transitionResponseLifecycle(sending, 'waiting', 2)
+    const answer: Message = { ...message, status: 'streaming', responseLifecycle: transitionResponseLifecycle(waiting, 'generating', 3) }
+    const key = `${props.conversationId}:${answer.id}`
+    const hidden = '<think>Private fixture.</think>'
+    const visible = 'Visible synthetic reply.'
+    useChatStreamingStore.setState({ streamingText: new Map([[key, hidden]]) })
+    view = await render(<MessageBubble {...props} message={answer} />)
+    const activityToggle = 'message-activity-toggle'
+    const generationRow = 'message-activity-row-lifecycle:generating:3:'
+    await fireEvent.press(view.getByTestId(activityToggle))
+    expect(view.getByTestId(generationRow)).toBeTruthy()
+    expect(view.queryByText('Private fixture.')).toBeNull()
+
+    await act(() => { useChatStreamingStore.setState({ streamingText: new Map([[key, hidden + visible]]) }) })
+    expect(view.queryByText(visible)).toBeNull()
+    expect(view.getByTestId(generationRow)).toBeTruthy()
+    await act(() => { jest.advanceTimersByTime(20) })
+
+    expect(view.getByText(visible)).toBeTruthy()
+    expect(view.queryByTestId(generationRow)).toBeNull()
+    expect(view.getByTestId(activityToggle).props.accessibilityState.expanded).toBe(true)
+    expect(view.getByTestId('message-activity-row-lifecycle:waiting:2:')).toBeTruthy()
+    expect(view.queryByTestId('message-activity-row-request')).toBeNull()
+  } finally {
+    await view?.unmount()
+    useChatStreamingStore.setState({ streamingText: new Map() })
+    jest.useRealTimers()
+  }
+})
+
+function ActiveMessageFixture({ answer, conversationId = props.conversationId }: { answer: Message; conversationId?: string }) {
+  const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)
+  const noop = () => undefined
+  return <ChatActiveMessageItem {...props} conversationId={conversationId} message={answer} provider={undefined} modelId="synthetic"
+    activeActionMessageId={activeActionMessageId} onActionMessageChange={setActiveActionMessageId}
+    multiSelectActive={false} selectedMessageIds={new Set()} onToggleSelected={noop} onLayoutChangeRequest={noop}
+    dialog={{ confirm: async () => false, notice: noop, toast: noop, banner: () => '', dismissBanner: noop,
+      hasPendingDialogs: () => false, subscribeDialogs: () => noop }}
+    onApplyStarter={noop} refreshSkills={async () => {}} removeMessage={noop} openAgentWorkflowSettings={noop}
+    repairAgentEvidenceFromMessage={noop} confirmActionFromMessage={noop} quoteMessage={noop} editUserMessage={noop}
+    startMessageMultiSelect={noop} />
+}
+
+it.each(['quick action', 'menu action'] as const)('reads only the displayed reply from the %s', async action => {
+  jest.mocked(speakText).mockClear()
+  const visible = 'Visible synthetic reply.'
+  const hidden = 'synthetic-private-reasoning'
+  const answer: Message = { ...message, status: 'done', content: 'Stored fallback.', responseText: `<think>${hidden}</think>${visible}` }
+  const view = await render(<ActiveMessageFixture answer={answer} />)
+  expect(view.getByText(visible)).toBeTruthy()
+  expect(view.queryByText(hidden, { exact: false })).toBeNull()
+  expect(speakText).not.toHaveBeenCalled()
+  if (action === 'menu action') {
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+    if (!view.queryByRole('menuitem', { name: 'messageBubble.speak' })) {
+      await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.moreActions' }))
+    }
+  }
+  await fireEvent.press(view.getByRole(action === 'menu action' ? 'menuitem' : 'button', { name: 'messageBubble.speak' }))
+  expect(speakText).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(speakText).mock.calls[0]?.[0]).toBe(visible)
+})
+
+it('does not offer read-aloud for a reply with no visible text', async () => {
+  jest.mocked(speakText).mockClear()
+  const answer: Message = { ...message, status: 'done', content: '<think>hidden-only</think> \n ' }
+  const view = await render(<ActiveMessageFixture answer={answer} />)
+  expect(view.queryByRole('button', { name: 'messageBubble.speak' })).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.speak' })).toBeNull()
+  const more = view.queryByRole('menuitem', { name: 'messageBubble.moreActions' })
+  if (more) {
+    await fireEvent.press(more)
+    expect(view.queryByRole('menuitem', { name: 'messageBubble.speak' })).toBeNull()
+  }
+  expect(speakText).not.toHaveBeenCalled()
+})
+
+it('opens the recorded response details from message actions without showing usage in the answer', async () => {
+  const push = jest.spyOn(router, 'push').mockImplementation(() => undefined)
+  try {
+    const answer: Message = { ...message, content: 'The saved answer.', status: 'done', usageExecution: {
+      schema: 'islemind.message-usage-reference.v1', responseExecutionId: 'response-exact', requestIds: ['request-exact'],
+    } }
+    const view = await render(<MessageBubble {...props} message={answer} />)
+    expect(view.queryByText('usage.receiptDetails')).toBeNull()
+    expect(push).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+    await fireEvent.press(view.getByRole('menuitem', { name: 'usage.receiptDetails' }))
+    expect(push).toHaveBeenCalledWith({ pathname: '/request/[id]', params: {
+      id: 'response-exact', kind: 'response', conversationId: 'chat', messageId: answer.id, returnTo: 'chat',
+    } })
+    await view.rerender(<MessageBubble {...props} message={{ ...answer, usageExecution: { ...answer.usageExecution!, requestIds: ['same', 'same'] } }} />)
+    expect(view.queryByRole('button', { name: 'messageBubble.actions' })).toBeNull()
+    expect(push).toHaveBeenCalledTimes(1)
+  } finally { push.mockRestore() }
+})
+
+it.each(['message menu', 'direct link', 'original message'] as const)('preserves response and message IDs with literal escapes via %s', async entry => {
+  const conversationId = 'chat%2Fpart', messageId = 'answer%2Fpart', receipt = 'receipt%2Fpart'
+  const answer: Message = { ...message, id: messageId, status: 'done', content: 'The recorded answer.', usageExecution: {
+    schema: 'islemind.message-usage-reference.v1', responseExecutionId: receipt, requestIds: ['requested'],
+  } }
+  mockUsageDetail.mockImplementation(async reference => {
+    if (reference.kind !== 'response' || ![receipt, 'receipt/part'].includes(reference.id)) return undefined
+    const selected = reference.id === receipt
+    const attempts: UsageRecord[] = [{
+      schema: 'islemind.usage-record.v1', id: 'attempt-1', attemptIdentity: 'attempt-1', occurredAt: 100, completedAt: 200,
+      providerId: 'synthetic-connection', providerName: 'Synthetic connection', upstreamModel: 'Synthetic upstream',
+      requestedModel: selected ? 'Selected receipt model' : 'Other receipt model',
+      operationSource: 'chat', dataSource: 'live-provider', measurementSource: 'unavailable', status: 'success',
+      durationMs: 100, attempt: 0, attemptReason: 'initial', tokens: {}, costProvenance: 'unavailable',
+      conversationId: selected ? conversationId : 'chat/part', execution: { schema: 'islemind.request-execution.v1',
+        logicalRequestId: 'requested', responseExecutionId: reference.id, requestStartedAt: 100, messageId: selected ? messageId : 'answer/part' },
+    }]
+    return { reference, attempts, requests: projectUsageRequests(attempts), summary: summarizeUsageRecords(attempts), truncated: false }
+  })
+  const fromMenu = entry === 'message menu'
+  const resolveSegment = (id: string) => encodeURIComponent(encodeURIComponent(id))
+  const query = new URLSearchParams({ kind: 'response', conversationId: encodeURIComponent(conversationId), messageId: encodeURIComponent(messageId), returnTo: 'chat' })
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'chat/[id]': () => {
+      const { id, messageId } = useLocalSearchParams<{ id: string; messageId: string }>()
+      return <>
+        <Text testID="usage-return-chat">{JSON.stringify({ id, messageId })}</Text>
+        {fromMenu ? <ActiveMessageFixture answer={answer} conversationId={id} /> : null}
+      </>
+    },
+    'request/[id]': RequestDetailRoute,
+  }, { initialUrl: fromMenu ? `/chat/${resolveSegment(conversationId)}?messageId=${resolveSegment(messageId)}` : `/request/${resolveSegment(receipt)}?${query}` })
+  if (fromMenu) {
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+    if (!view.queryByRole('menuitem', { name: 'usage.receiptDetails' })) {
+      await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.moreActions' }))
+    }
+    await fireEvent.press(view.getByRole('menuitem', { name: 'usage.receiptDetails' }))
+  } else {
+    expect(router.canGoBack()).toBe(false)
+  }
+  const details = await view.findByTestId('usage-execution-detail')
+  expect(details).toHaveTextContent(/Selected receipt model/)
+  expect(mockUsageDetail.mock.calls).toEqual([[{ kind: 'response', id: receipt }]])
+  const action = entry === 'original message' ? 'usage.openOriginalMessage' : 'common.back'
+  await fireEvent.press(view.getByRole('button', { name: action }))
+  expect(await view.findByTestId('usage-return-chat')).toHaveTextContent(JSON.stringify({ id: conversationId, messageId }))
+})
+
+it.each([
+  'usage list', 'connection recent usage', 'detail direct link', 'detail to conversation usage', 'detail to context settings',
+  'detail to connection', 'detail to connection usage', 'detail direct link back to connection usage',
+] as const)('preserves migrated receipt and filter identities via %s', async entry => {
+  const providerId = 'connection%2Fpart', modelId = 'model%2Fpart', conversationId = 'chat%2Fpart'
+  const oldId = `legacy-message:${conversationId}:answer`
+  const legacyRow: UsageRecord = {
+    schema: 'islemind.usage-record.v1', id: oldId, occurredAt: 100, completedAt: 200,
+    providerId, providerName: 'Synthetic legacy connection', requestedModel: modelId, upstreamModel: modelId,
+    operationSource: 'chat', dataSource: 'legacy-message', measurementSource: 'unavailable', status: 'success',
+    durationMs: 100, attempt: 0, attemptReason: 'initial', tokens: {}, costProvenance: 'unavailable', conversationId,
+  }
+  const wrongId = 'legacy-message:chat/part:answer'
+  const wrongRow: UsageRecord = { ...legacyRow, id: wrongId, providerId: 'connection/part', requestedModel: 'Other record model', conversationId: 'chat/part' }
+  mockUsageDetail.mockImplementation(async reference => {
+    const row = [legacyRow, wrongRow].find(value => reference.kind === 'attempt' && value.id === reference.id)
+    if (!row) return undefined
+    return { reference, attempts: [row], requests: projectUsageRequests([row]), summary: summarizeUsageRecords([row]), truncated: false }
+  })
+  const rows = [legacyRow, wrongRow]
+  mockUsageStatistics.mockResolvedValue({ summary: summarizeUsageRecords(rows), trends: [], providers: [], models: [], conversations: [],
+    records: { records: rows, hasMore: false, total: 101 }, requests: { requests: projectUsageRequests(rows), hasMore: false, total: 101 } })
+  const filters = new URLSearchParams({ providerId: encodeURIComponent(providerId), modelId: encodeURIComponent(modelId),
+    conversationId: encodeURIComponent(conversationId), range: 'all', endAt: '2000', offset: '100', view: 'requests' })
+  const recent = entry === 'connection recent usage'
+  const directLink = entry !== 'usage list' && !recent
+  const returnTo = entry === 'detail direct link back to connection usage' ? 'provider' : 'usage'
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'settings/context': ContextSettingsRoute,
+    'settings/usage': UsageStatisticsRoute,
+    'settings/providers': recent ? () => <ProviderLocalUsage providerId={providerId} active /> : ProviderSettingsRoute,
+    'request/[id]': RequestDetailRoute,
+  }, { initialUrl: directLink ? `/request/${encodeURIComponent(encodeURIComponent(oldId))}?kind=attempt&returnTo=${returnTo}&${filters}`
+    : recent ? '/settings/providers' : `/settings/usage?${filters}` })
+  if (!directLink) {
+    const row = await view.findByTestId(recent ? `provider-recent-request-${oldId}` : `usage-request-attempt:${oldId}`)
+    await fireEvent.press(row)
+  }
+  const page = await view.findByTestId('usage-execution-detail')
+  expect(page).toHaveTextContent(/model%2Fpart/)
+  expect(page).not.toHaveTextContent(/Other record model/)
+  expect(mockUsageDetail.mock.calls).toEqual([[{ kind: 'attempt', id: oldId }]])
+  if (recent) return
+  const action = entry === 'detail to conversation usage' ? 'usage.conversationUsage' : entry === 'detail to context settings' ? 'usage.contextSettings'
+    : entry === 'detail to connection' ? 'usage.openConnection' : entry === 'detail to connection usage' ? 'usage.connectionUsage' : undefined
+  if (action) {
+    await fireEvent.press(view.getByTestId(`usage-request-details-attempt-${oldId}`))
+    await fireEvent.press(view.getByRole('button', { name: action }))
+    if (entry === 'detail to context settings') {
+      expect(await view.findByTestId('conversation-context-identity')).toHaveTextContent(/^chat%2Fpart$/)
+    } else if (entry === 'detail to connection') {
+      expect(await view.findByTestId('provider-open-intent')).toHaveTextContent(JSON.stringify({ id: providerId, tab: 'connection' }))
+    } else {
+      await view.findByTestId(`usage-request-attempt:${oldId}`)
+      expect(mockUsageStatistics).toHaveBeenLastCalledWith(expect.objectContaining({
+        filter: expect.objectContaining(entry === 'detail to conversation usage' ? { conversationIds: [conversationId] } : { providerIds: [providerId] }),
+      }))
+    }
+    return
+  }
+  await fireEvent.press(view.getByRole('button', { name: 'common.back' }))
+  if (returnTo === 'provider') {
+    expect(await view.findByTestId('provider-open-intent')).toHaveTextContent(JSON.stringify({ id: providerId, tab: 'usage' }))
+    return
+  }
+  await view.findByTestId(`usage-request-attempt:${oldId}`)
+  expect(mockUsageStatistics).toHaveBeenLastCalledWith({
+    filter: { providerIds: [providerId], models: [modelId], conversationIds: [conversationId], endAt: 2000, includeEstimated: false }, limit: 100, offset: 100,
+  })
+})
+
+it('preserves the connection ID when opening full usage from the local usage panel', async () => {
+  const providerId = 'connection%2Fpart'
+  mockUsageStatistics.mockResolvedValue({ summary: summarizeUsageRecords([]), trends: [], providers: [], models: [], conversations: [],
+    records: { records: [], hasMore: false, total: 0 }, requests: { requests: [], hasMore: false, total: 0 } })
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'settings/providers': () => <ProviderLocalUsage providerId={providerId} active />,
+    'settings/usage': UsageStatisticsRoute,
+  }, { initialUrl: '/settings/providers' })
+  await view.findByText('usage.emptyTitle')
+  await fireEvent.press(view.getByRole('button', { name: 'usage.viewConnectionUsage' }))
+  await view.findByTestId('usage-filters-toggle')
+  expect(mockUsageStatistics).toHaveBeenLastCalledWith(expect.objectContaining({
+    filter: expect.objectContaining({ providerIds: [providerId] }), limit: 100, offset: 0,
+  }))
+})
+
+it.each(['scoped usage', 'chat context capacity'] as const)('passes the original conversation ID to context settings from %s', async entry => {
+  const conversationId = 'chat%2Fpart'
+  const fromUsage = entry === 'scoped usage'
+  const onClose = jest.fn()
+  mockUsageStatistics.mockResolvedValue({ summary: summarizeUsageRecords([]), trends: [], providers: [], models: [], conversations: [],
+    records: { records: [], hasMore: false, total: 0 }, requests: { requests: [], hasMore: false, total: 0 } })
+  const query = new URLSearchParams({ conversationId: encodeURIComponent(conversationId), view: 'requests' })
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'chat/[id]': () => <ContextCapacitySheet visible conversationId={conversationId} onClose={onClose} />,
+    'settings/context': ContextSettingsRoute,
+    'settings/usage': UsageStatisticsRoute,
+  }, { initialUrl: fromUsage ? `/settings/usage?${query}` : '/chat/fixture' })
+  await fireEvent.press(await view.findByRole('button', { name: 'usage.contextSettings' }))
+  expect(await view.findByTestId('conversation-context-identity')).toHaveTextContent(/^chat%2Fpart$/)
+  expect(onClose).toHaveBeenCalledTimes(fromUsage ? 0 : 1)
+})
+
+it('creates the draft from the exact chat answer when both source IDs contain literal percent escapes', async () => {
+  const conversationId = 'chat%2Fpart'
+  const answer: Message = { ...message, id: 'answer%2Fpart', status: 'done', content: 'The selected answer.' }
+  mockChatState.conversations = [
+    { id: conversationId, title: 'Selected conversation', messages: [answer] },
+    { id: 'chat/part', title: 'Other conversation', messages: [{ ...answer, id: 'answer/part', content: 'A different answer.' }] },
+  ]
+  const repository: DocumentRepository = {
+    get: async () => { throw new Error('Unexpected document lookup') },
+    create: async () => { throw new Error('Unexpected create') },
+    save: async () => { throw new Error('Unexpected save') },
+    remove: async () => { throw new Error('Unexpected delete') },
+    list: async () => [], loadSnapshot: async () => [], replaceSnapshot: async () => {}, clear: async () => {},
+  }
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'chat/[id]': () => <ActiveMessageFixture answer={answer} conversationId={conversationId} />,
+    'documents/edit': () => {
+      const { draft } = useDocumentEditorController(repository)
+      return draft ? <>
+        <TextInput testID="imported-answer-body" value={draft.body} />
+        <Text testID="imported-answer-origin">{draft.origin?.conversationId}:{draft.origin?.messageId}</Text>
+      </> : null
+    },
+  }, { initialUrl: '/chat/fixture' })
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+  if (!view.queryByRole('menuitem', { name: 'documents.createFromAnswer' })) {
+    await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.moreActions' }))
+  }
+  await fireEvent.press(view.getByRole('menuitem', { name: 'documents.createFromAnswer' }))
+  expect(await view.findByTestId('imported-answer-body')).toHaveProp('value', answer.content)
+  expect(view.getByTestId('imported-answer-origin')).toHaveTextContent(`${conversationId}:${answer.id}`)
+})
+
+it.each(['message menu', 'direct link'] as const)('keeps the exact answer when opening a report from the %s and closing it', async entry => {
+  mockReportConfiguration = { endpoint: 'https://fixture.invalid/report', operator: 'Synthetic recipient', privacyPolicyUrl: 'https://fixture.invalid/privacy' }
+  const conversationId = 'chat%2Fpart'
+  const answer: Message = { ...message, id: 'answer%2Fpart', status: 'done', content: 'Fallback answer',
+    responseText: '<think>Hidden synthetic text</think>The selected report excerpt.' }
+  mockChatState.conversations = [
+    { id: conversationId, title: 'Selected conversation', messages: [answer] },
+    { id: 'chat/part', title: 'Other conversation', messages: [{ ...answer, id: 'answer/part', responseText: 'A different report excerpt.' }] },
+  ]
+  const fromMenu = entry === 'message menu'
+  const query = new URLSearchParams(Object.entries({ conversationId, messageId: answer.id }).map(([name, value]) => [name, encodeURIComponent(value)]))
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'chat/[id]': () => {
+      const { id, messageId } = useLocalSearchParams<{ id: string; messageId: string }>()
+      return <>
+        <Text testID="report-return-chat">{JSON.stringify({ id, messageId })}</Text>
+        {fromMenu ? <ActiveMessageFixture answer={answer} conversationId={id} /> : null}
+      </>
+    },
+    report: ReportRoute,
+  }, { initialUrl: fromMenu ? `/chat/${encodeURIComponent(encodeURIComponent(conversationId))}` : `/report?${query}` })
+  if (fromMenu) {
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+    if (!view.queryByRole('menuitem', { name: 'contentReport.title' })) {
+      await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.moreActions' }))
+    }
+    await fireEvent.press(view.getByRole('menuitem', { name: 'contentReport.title' }))
+  } else {
+    expect(router.canGoBack()).toBe(false)
+  }
+  expect(await view.findByLabelText('contentReport.excerpt')).toHaveProp('value', 'The selected report excerpt.')
+  await fireEvent.press(view.getByRole('button', { name: 'common.close' }))
+  expect(await view.findByTestId('report-return-chat')).toHaveTextContent(JSON.stringify({ id: conversationId, messageId: fromMenu ? undefined : answer.id }))
+  expect(mockReporting.prepare).not.toHaveBeenCalled()
+  expect(mockReporting.submit).not.toHaveBeenCalled()
+})
 
 it('locks a pending copy and retains its eventual receipt through every appearance', async () => {
   let complete!: (value: boolean) => void
@@ -86,6 +551,29 @@ it.each([
   await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.quote' }))
   expect(onQuote).toHaveBeenCalledWith(answer)
   expect(view.queryByTestId('message-action-sheet')).toBeNull()
+})
+
+it('exposes web message actions as buttons in a named modal', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  try {
+    const onQuote = jest.fn()
+    const onDelete = jest.fn()
+    const answer = { ...message, status: 'done' as const, content: 'Saved synthetic reply.' }
+    const view = await render(<MessageBubble {...props} message={answer} onQuote={onQuote} onDelete={onDelete} />)
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+    const dialog = view.getByRole('dialog', { name: 'messageBubble.actions' })
+    expect(view.queryByRole('menu')).toBeNull()
+    expect(view.getByRole('button', { name: 'messageBubble.quote' })).toBeTruthy()
+
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.moreActions' }))
+    expect(view.getByRole('button', { name: 'common.delete' })).toBeTruthy()
+    await fireEvent(dialog, 'requestClose')
+    expect(view.queryByRole('dialog')).toBeNull()
+    expect(onQuote).not.toHaveBeenCalled()
+    expect(onDelete).not.toHaveBeenCalled()
+  } finally {
+    platform.restore()
+  }
 })
 
 it('does not expose message action buttons during streaming or multi-selection', async () => {
@@ -158,6 +646,64 @@ it('updates the work-artifact copy control only after its verified result', asyn
   expect(onCopyWorkArtifact).toHaveBeenCalledWith(answer)
   expect(view.getByRole('button', { name: 'common.copied' })).toBeTruthy()
   expect(view.queryByText('messageBubble.copyWorkArtifactCopied')).toBeNull()
+})
+
+it('omits work-artifact commands from the ordinary reply menu', async () => {
+  const answer: Message = { ...message, status: 'done', content: 'A plain reply.' }
+  const view = await render(<MessageBubble {...props} message={answer} onCopy={jest.fn()}
+    onCopyWorkArtifact={jest.fn()} onContinueWorkArtifact={jest.fn()} />)
+
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+
+  expect(view.getByRole('menuitem', { name: 'common.copy' })).toBeTruthy()
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.copyWorkArtifact' })).toBeNull()
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.continueWorkArtifact' })).toBeNull()
+  const more = view.queryByRole('menuitem', { name: 'messageBubble.moreActions' })
+  if (more) await fireEvent.press(more)
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.copyWorkArtifact' })).toBeNull()
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.continueWorkArtifact' })).toBeNull()
+})
+
+it('keeps copy available for an incomplete artifact without promising continuation', async () => {
+  const answer: Message = { ...message, status: 'done', content: '## Summary\n- Ready.\n## Action items\n- Owner: Alex; Next: Review the draft.' }
+  const view = await render(<MessageBubble {...props} message={answer} onCopy={jest.fn()}
+    onCopyWorkArtifact={jest.fn()} onContinueWorkArtifact={jest.fn()} />)
+
+  expect(view.getByRole('button', { name: 'messageBubble.copyWorkArtifact' })).toBeTruthy()
+  expect(view.queryByRole('button', { name: 'messageBubble.continueWorkArtifact' })).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.continueWorkArtifact' })).toBeNull()
+  await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.moreActions' }))
+  expect(view.getByRole('menuitem', { name: 'messageBubble.copyWorkArtifact' })).toBeTruthy()
+  expect(view.queryByRole('menuitem', { name: 'messageBubble.continueWorkArtifact' })).toBeNull()
+})
+
+it('opens the draft for a complete artifact from its quick action', async () => {
+  const onContinueWorkArtifact = jest.fn()
+  const answer: Message = { ...message, status: 'done', content: [
+    '## Summary\n- Review draft.', '## Action items\n- Owner: Alex; Next: Review the draft.',
+    '## Decisions\n- Keep the pilot private.', '## Risks\n- Schedule could slip.',
+    '## Open questions\n- Confirm the date.', '## Evidence\n- Saved review notes.',
+  ].join('\n') }
+  const view = await render(<MessageBubble {...props} message={answer} onContinueWorkArtifact={onContinueWorkArtifact} />)
+
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.continueWorkArtifact' }))
+
+  expect(onContinueWorkArtifact).toHaveBeenCalledTimes(1)
+  expect(onContinueWorkArtifact).toHaveBeenCalledWith(answer)
+})
+
+it('keeps the workflow continuation for a completed artifact receipt without a visible artifact', async () => {
+  jest.mocked(getWorkflowContinuationActionFromMessage).mockReturnValueOnce({ reason: 'work-artifact-follow-up' })
+  const onContinueAgentWorkflow = jest.fn()
+  const answer: Message = { ...message, status: 'done', content: 'A plain reply.' }
+  const view = await render(<MessageBubble {...props} message={answer} onCopy={jest.fn()}
+    onCopyWorkArtifact={jest.fn()} onContinueAgentWorkflow={onContinueAgentWorkflow} />)
+
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+  await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.continueAgentWorkflow' }))
+
+  expect(onContinueAgentWorkflow).toHaveBeenCalledWith(answer)
 })
 
 it.each(['', 'Partial reply'])('offers an explicit retry after cancellation with content %j', async content => {

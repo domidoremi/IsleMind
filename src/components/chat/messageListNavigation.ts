@@ -1,4 +1,5 @@
 import type { Message } from '@/types/chatContracts'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 
 export interface AssistantNavigationItem {
   messageId: string
@@ -100,6 +101,11 @@ export function getMessageItemType(message: Message) {
   return `${message.role}:static`
 }
 
+/** Browsing an existing complete version is not an incoming message. */
+export function messageObservationKey(message: Message): string {
+  return message.status === 'done' ? message.answerVersionOf ?? message.id : message.id
+}
+
 export function buildAssistantNavigationItems(messages: Message[]): AssistantNavigationItem[] {
   // Keep one bounded intermediate array instead of map + filter. This helper
   // runs whenever a streamed message snapshot changes, so avoiding a second
@@ -120,7 +126,7 @@ export function buildAssistantNavigationItems(messages: Message[]): AssistantNav
 }
 
 function countMessageParagraphs(message: Message): number {
-  const text = (message.responseText ?? message.content).trim()
+  const text = readVisibleChatMessageText(message).trim()
   if (!text) return 0
   return text
     .split(/\n{2,}/)

@@ -1,7 +1,7 @@
 import { act, render } from '@testing-library/react-native'
 import { useEffect, useState } from 'react'
-import * as ReactNative from 'react-native'
 import { AccessibilityInfo, Animated, StyleSheet, View } from 'react-native'
+import * as ReactNative from 'react-native'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { getColors } from '@/theme/colors'

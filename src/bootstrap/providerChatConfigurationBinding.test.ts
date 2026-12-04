@@ -19,6 +19,7 @@ jest.mock('@/modules/providers', () => ({
   ...jest.requireActual('@/modules/providers/providerChatResolution'),
   ...jest.requireActual('@/modules/providers/providerConversationAdmissionRuntime'),
   ...jest.requireActual('@/modules/providers/providerConfigurationMutation'),
+  providerRetryAfterRemainingMs: jest.requireActual('@/modules/providers/providerRetryPolicy').providerRetryAfterRemainingMs,
   indexProviderHealthRecords: () => ({}),
   resolveProviderEndpointVariant: () => 'native',
   requiredFallbackCapabilities: () => ['text'],

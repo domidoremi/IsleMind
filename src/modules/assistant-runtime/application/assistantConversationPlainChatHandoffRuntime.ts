@@ -51,6 +51,7 @@ export interface AssistantConversationPlainChatHandoffRuntimeDependencies<
     readonly hasAttachments: boolean
     readonly settings: TSettings
   }): boolean
+  shouldContinue?(input: AssistantConversationPlainChatHandoffInput<TConversation, TProvider, TSettings>): boolean
   getPersistedConversation(conversationId: string): TConversation | undefined
   isReplyCancelled(input: {
     readonly conversationId: string
@@ -162,6 +163,11 @@ export function createAssistantConversationPlainChatHandoffRuntime<
 
     if (isCancelled(input)) return { kind: 'cancelled' }
 
+    if (dependencies.shouldContinue?.(input)) {
+      if (abortIfRetired(input)) return { kind: 'cancelled' }
+      return { kind: 'continue', reason: 'ineligible' }
+    }
+
     // Provider admission and the reply-start persistence barrier already
     // produced the exact normalized conversation, including the assistant
     // placeholder. Handoff only starts the native Plain capability now.
@@ -180,8 +186,12 @@ export function createAssistantConversationPlainChatHandoffRuntime<
         controller: input.requestController,
         ...(input.executionConstraint ? { executionConstraint: input.executionConstraint } : {}),
       })
+      // Stop or another reply can replace the session while its runtime starts.
+      if (abortIfRetired(input)) {
+        void handle?.done.catch(() => undefined)
+        return { kind: 'cancelled' }
+      }
       if (!handle) {
-        if (isCancelled(input)) return { kind: 'cancelled' }
         return { kind: 'continue', reason: 'runtime_not_started' }
       }
 
@@ -201,6 +211,7 @@ export function createAssistantConversationPlainChatHandoffRuntime<
       void handle.done.then(settle, settle)
       return { kind: 'started', conversation: targetConversation, handle }
     } catch (error) {
+      if (abortIfRetired(input)) return { kind: 'cancelled' }
       dependencies.projectFailure({
         conversationId: input.conversationId,
         assistantMessageId: input.assistantMessageId,
@@ -212,6 +223,13 @@ export function createAssistantConversationPlainChatHandoffRuntime<
       })
       return { kind: 'failed', error }
     }
+  }
+
+  function abortIfRetired(input: AssistantConversationPlainChatHandoffInput<TConversation, TProvider, TSettings>): boolean {
+    const active = dependencies.getActiveStream(input.conversationId)
+    if (!isCancelled(input) && (!active || active.messageId === input.assistantMessageId)) return false
+    input.requestController.abort()
+    return true
   }
 
   function isCancelled(

@@ -1,5 +1,6 @@
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { MessageCitation } from '@/types/contextContracts'
+import { SAVED_DOCUMENT_IDENTITY_LIMIT } from '@/core'
 
 export const SAVED_DOCUMENT_SCHEMA = 'islemind.saved-document.v2' as const
 export const DOCUMENT_TITLE_LIMIT = 240
@@ -59,6 +60,11 @@ export interface SavedDocument extends DocumentDraft {
 }
 
 export type DocumentSummary = Pick<SavedDocument, 'id' | 'title' | 'createdAt' | 'updatedAt'>
+
+export function normalizeDocumentTitleForSearch(value: string, language: string): string {
+  return value.normalize('NFKC').toLocaleLowerCase(language)
+}
+
 export interface DocumentRepository {
   list(options?: { signal?: AbortSignal }): Promise<DocumentSummary[]>
   get(id: string, options?: { signal?: AbortSignal }): Promise<SavedDocument | undefined>
@@ -79,14 +85,26 @@ export class DocumentConflictError extends Error {
   }
 }
 
+export function matchesSavedDocumentRevisions(
+  documents: readonly Pick<SavedDocument, 'id' | 'revision'>[],
+  expected: ReadonlyMap<string, string | null>,
+): boolean {
+  const revisions = new Map(documents.map(({ id, revision }) => [id, revision]))
+  for (const [id, revision] of expected) {
+    if ((revisions.get(id) ?? null) !== revision) return false
+  }
+  return true
+}
+
 export function documentDraftFromMessage(conversation: Pick<Conversation, 'id' | 'title'>, message: Message): DocumentDraft {
   if (message.role !== 'assistant' || message.status === 'sending' || message.status === 'streaming') {
     throw new TypeError('Only a terminal assistant answer can become a document.')
   }
   const body = message.responseText ?? message.content
   if (!body.trim()) throw new TypeError('The answer has no text to retain.')
+  const title = conversation.title.trim() || body.trimStart().split(/[\r\n]/, 1)[0].trimEnd()
   return parseDocumentDraft({
-    title: (conversation.title || body.split(/\r?\n/, 1)[0]).slice(0, DOCUMENT_TITLE_LIMIT),
+    title: title.slice(0, DOCUMENT_TITLE_LIMIT).replace(/[\uD800-\uDBFF]$/, ''),
     body,
     origin: {
       conversationId: conversation.id,
@@ -160,7 +178,8 @@ export function parseSavedDocument(value: unknown): SavedDocument {
 
 export function parseSavedDocuments(value: unknown): SavedDocument[] {
   if (!Array.isArray(value) || value.length > SAVED_DOCUMENT_COUNT_LIMIT) throw new TypeError('Invalid document snapshot.')
-  const documents = value.map(parseSavedDocument).sort((a, b) => a.id.localeCompare(b.id))
+  // Snapshot equality needs the same order for distinct IDs even when they collate equally.
+  const documents = value.map(parseSavedDocument).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   if (new Set(documents.map((document) => document.id)).size !== documents.length) {
     throw new TypeError('Duplicate saved document identity.')
   }
@@ -210,7 +229,7 @@ function text(value: unknown, limit: number): string {
 }
 
 function identity(value: unknown): string {
-  const id = text(value, 512)
+  const id = text(value, SAVED_DOCUMENT_IDENTITY_LIMIT)
   if (!id.trim()) throw new TypeError('Invalid document identity.')
   return id
 }

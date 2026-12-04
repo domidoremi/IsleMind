@@ -65,6 +65,13 @@ export function createProviderGateway(
     describe(providerId: string): ProviderDescriptor | undefined {
       return adaptersById.get(providerId)?.descriptor
     },
+
+    rejectsBoundRequestCapabilities(request: ChatRequest): boolean {
+      const binding = request.providerStateBinding
+      if (!binding || binding.providerId !== request.providerId || binding.model !== request.model) return false
+      const registered = adaptersById.get(binding.providerId)
+      return !!registered && unsupportedCapabilities(request, registered.descriptor.capabilities).length > 0
+    },
   }
 }
 

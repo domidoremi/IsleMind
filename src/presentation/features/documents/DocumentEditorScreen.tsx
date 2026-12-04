@@ -3,7 +3,7 @@ import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
-import Markdown from 'react-native-markdown-display'
+import { DocumentMarkdownPreview } from './DocumentMarkdownPreview'
 import { IsleButton } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { ActionFeedback } from '@/components/ui/ActionFeedback'
@@ -13,9 +13,11 @@ import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
 import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
+import { useReadingChrome } from '@/presentation/layout/useReadingChrome'
 import { DocumentEditorToolbar, DocumentSaveStatus } from './DocumentEditorTools'
 import { DocumentWorkspaceContext } from './DocumentWorkspaceContext'
 import { useDocumentEditorController } from './useDocumentEditorController'
+import { useRouteRecovery } from '@/presentation/app-shell/useRouteRecovery'
 
 export default function DocumentEditorScreen({ repository, revision }: { repository: DocumentRepository; revision: DocumentRevisionPort }) {
   const { t } = useTranslation()
@@ -24,9 +26,13 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
   const layout = useWorkspaceLayout()
   const typography = colors.design!.semantic.typography
   const editor = useDocumentEditorController(repository)
-  const { draft, saved, loading, error, busy, preview } = editor
+  const openLibrary = useRouteRecovery('documents')
+  const { draft, saved, loading, error, busy, operation, preview } = editor
+  const saving = operation === 'save' || operation === 'saveCopy'
+  const contextWide = layout.wide && editor.view.panel !== null
   const routeKey = JSON.stringify([editor.id, editor.conversationId, editor.messageId])
   const keyboardViewport = useKeyboardScrollViewport(routeKey)
+  const readingChrome = useReadingChrome(routeKey + ':' + preview)
   const [titleHeight, setTitleHeight] = useState(typography.headline.lineHeight)
   const readingHeight = Math.max(240, Math.min(760, height * (layout.wide ? 0.64 : 0.52)))
   const editorHeight = keyboardViewport.keyboardVisible && keyboardViewport.visibleHeight > 0
@@ -34,15 +40,17 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
     : readingHeight
 
   return <ThemeDetailFrame kind="documents" title={t('documents.title')}
+    headerMaxWidth={contextWide ? layout.maxWidth : 840}
+    scrolled={readingChrome.scrolled} readingProgress={preview ? readingChrome.progress : 0}
     backLabel={t(editor.conversationId && editor.messageId ? 'common.backToChat' : 'documents.title')} onBack={editor.returnFromEditor}
-    actions={<View style={styles.headerActions}>
-      <DocumentSaveStatus status={busy ? 'saving' : editor.saveStatus} />
-      <IsleButton testID="document-save-action" label={t('common.save')} compact tone="primary" busy={busy}
-        feedbackPhase={busy ? 'pending' : 'idle'} icon={foreground => <AppIcon name="check" size={16} color={foreground} />}
-        disabled={loading || !editor.canSave} onPress={() => void editor.save()} />
-    </View>}>
+    actions={draft ? <View style={styles.headerActions}>
+      <DocumentSaveStatus status={saving ? 'saving' : editor.saveStatus} />
+      <IsleButton testID="document-save-action" label={t('common.save')} compact tone="primary"
+        feedbackPhase={operation === 'save' ? 'pending' : 'idle'} icon={foreground => <AppIcon name="check" size={16} color={foreground} />}
+        disabled={loading || busy || !editor.canSave} onPress={() => void editor.save()} />
+    </View> : undefined}>
     <View style={{ flex: 1, minHeight: 0 }}>
-      {!loading && draft ? <View style={[styles.commandBar, { paddingHorizontal: layout.gutter }]}>
+      {!loading && draft ? <View style={[styles.commandBar, { paddingHorizontal: layout.gutter, maxWidth: contextWide ? layout.maxWidth : 840 }]}>
         <DocumentEditorToolbar preview={preview} onPreviewChange={editor.changePreview}
           copyPhase={editor.copyFeedback.phase} copyDisabled={!draft.body.length} onCopy={() => void editor.copyText()} />
       </View> : null}
@@ -51,43 +59,39 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
       <ScrollView ref={keyboardViewport.scrollRef} testID="document-reading-scroll"
         style={{ flex: 1, marginBottom: keyboardViewport.bottomInset }} contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
-        onLayout={keyboardViewport.onScrollLayout} onScroll={keyboardViewport.onScroll}
+        onLayout={keyboardViewport.onScrollLayout} onScroll={event => { keyboardViewport.onScroll(event); readingChrome.onScroll(event) }}
         onScrollBeginDrag={keyboardViewport.onScrollBeginDrag} scrollEventThrottle={16}
-        contentContainerStyle={[styles.canvas, { paddingHorizontal: layout.gutter, maxWidth: layout.maxWidth }]}>
+        contentContainerStyle={[styles.canvas, { paddingHorizontal: layout.gutter, maxWidth: contextWide ? layout.maxWidth : 840 }]}>
         {loading ? <Text style={{ color: colors.textSecondary }}>{t('common.loading')}</Text> : null}
-        {error ? <View style={{ gap: 12 }}>
+        {error ? <WorkspaceSurface role="support" style={{ gap: 12 }}>
           <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${error}`)}</Text>
-          {draft && saved ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            <IsleButton label={t('documents.reload')} disabled={busy} onPress={() => void editor.reload()} />
-            <IsleButton label={t('documents.saveCopy')} disabled={busy} onPress={() => void editor.save(true)} />
+          {!draft ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {error === 'loadFailed' ? <IsleButton label={t('common.retry')} onPress={editor.retryRead} /> : null}
+            <IsleButton label={t('documents.openLibrary')} onPress={openLibrary} />
           </View> : null}
-        </View> : null}
+          {draft && saved ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <IsleButton label={t('documents.reload')} busy={operation === 'reload'} disabled={busy} onPress={() => void editor.reload()} />
+            <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'} disabled={busy} onPress={() => void editor.save(true)} />
+          </View> : null}
+        </WorkspaceSurface> : null}
         <ActionFeedback phase={editor.copyFeedback.phase} errorLabel={t('chat.clipboardUnavailable')} testID="document-copy-feedback" />
-        {!loading && draft ? <View testID="document-workspace" style={{ minWidth: 0, flexDirection: layout.wide ? 'row' : 'column', gap: layout.gap }}>
-          <View testID="document-writing-column" style={{ flex: layout.wide ? 1 : undefined, minWidth: 0 }}>
-            <WorkspaceSurface role="reading" testID="document-writing-frame" focused={editor.writingFocused} style={{ gap: 22 }}>
+        {!loading && draft ? <View testID="document-workspace" style={{ minWidth: 0, flexDirection: contextWide ? 'row' : 'column', gap: layout.gap }}>
+          <View testID="document-writing-column" style={{ flex: contextWide ? 1 : undefined, minWidth: 0 }}>
+            <WorkspaceSurface role="reading" testID="document-writing-frame" focused={editor.writingFocused} style={{ gap: 12, padding: 10 }}>
               <View testID="document-editor-identity" style={{ minWidth: 0 }}>
                 <TextInput testID="document-title" accessibilityLabel={t('documents.documentTitle')}
-                  value={draft.title} editable={!busy} multiline maxLength={DOCUMENT_TITLE_LIMIT}
+                  value={!saved && draft.title === t('documents.untitled') ? '' : draft.title} editable={!busy} multiline maxLength={DOCUMENT_TITLE_LIMIT}
                   placeholder={t('documents.untitled')} placeholderTextColor={colors.textTertiary}
                   onFocus={keyboardViewport.onInputFocus} onBlur={keyboardViewport.onInputBlur} onLayout={keyboardViewport.onInputLayout}
                   onContentSizeChange={event => setTitleHeight(Math.max(typography.headline.lineHeight, event.nativeEvent.contentSize.height))}
-                  onChangeText={title => editor.setDraft({ ...draft, title })}
+                  onChangeText={title => editor.editDraft({ title: !saved && !title ? t('documents.untitled') : title })}
                   style={[typography.headline, styles.heading, { height: titleHeight, color: colors.text }]} />
               </View>
-              {preview ? <View testID="document-preview" style={{ minWidth: 0, gap: 12 }}>
-                <Markdown onLinkPress={() => false} rules={{
-                  image: node => <Text key={node.key} style={{ color: colors.textSecondary }}>{t('documents.imageNotLoaded')}</Text>,
-                }} style={{ body: { ...typography.body, color: colors.text }, code_inline: { color: colors.text, backgroundColor: colors.ui.semantic.surface.muted }, fence: { color: colors.text, backgroundColor: colors.ui.semantic.surface.muted } }}>
-                  {draft.body.slice(0, 100_000)}
-                </Markdown>
-                {draft.body.length > 100_000 ? <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{t('documents.previewLimit')}</Text> : null}
-                <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{t('documents.previewNotice')}</Text>
-              </View> : null}
+              {preview ? <DocumentMarkdownPreview body={draft.body} /> : null}
               <View style={preview ? styles.hidden : undefined} accessibilityElementsHidden={preview} importantForAccessibility={preview ? 'no-hide-descendants' : 'auto'}>
                 <TextInput ref={editor.bodyInput} testID="document-body" accessibilityLabel={t('documents.body')}
                   value={draft.body} multiline scrollEnabled editable={!busy} maxLength={DOCUMENT_BODY_LIMIT}
-                  autoCapitalize="sentences" autoCorrect={false} placeholder={t('taskWorkspace.startWriting')} placeholderTextColor={colors.textTertiary}
+                  autoCapitalize="sentences" autoCorrect={false} placeholder={t('documents.writePlaceholder')} placeholderTextColor={colors.textTertiary}
                   onFocus={() => { editor.setWritingFocused(true); keyboardViewport.onInputFocus() }}
                   onBlur={() => { editor.setWritingFocused(false); keyboardViewport.onInputBlur() }}
                   onLayout={keyboardViewport.onInputLayout}
@@ -97,14 +101,14 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
                       ? (editor.bodyInput.current as TextInput & { scrollTop?: number } | null)?.scrollTop ?? 0
                       : event.nativeEvent.contentOffset.y
                   }}
-                  onChangeText={body => editor.setDraft({ ...draft, body })}
+                  onChangeText={body => editor.editDraft({ body })}
                   style={[typography.body, styles.body, { height: editorHeight, color: colors.text }]} />
               </View>
             </WorkspaceSurface>
           </View>
-          <View testID="document-context-column" style={{ minWidth: 0, flexBasis: layout.wide ? layout.sidebarWidth : 'auto', flexShrink: 0 }}>
+          <View testID="document-context-column" style={{ minWidth: 0, flexBasis: contextWide ? layout.sidebarWidth : 'auto', flexShrink: 0 }}>
             <DocumentWorkspaceContext draft={draft} saved={saved} busy={busy} view={editor.view} dispatch={editor.dispatchView}
-              revision={revision} routeKey={routeKey} wide={layout.wide}
+              revision={revision} routeKey={routeKey} wide={contextWide}
               onInputFocus={keyboardViewport.onInputFocus} onInputBlur={keyboardViewport.onInputBlur} onInputLayout={keyboardViewport.onInputLayout}
               onAccept={editor.acceptRevision} onDelete={() => void editor.remove()} onRemoveReview={() => void editor.removeReview()} />
           </View>
@@ -117,9 +121,9 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
 
 const styles = StyleSheet.create({
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
-  commandBar: { paddingTop: 8, paddingBottom: 10, width: '100%', maxWidth: 1280, alignSelf: 'center' },
+  commandBar: { paddingTop: 4, paddingBottom: 8, width: '100%', alignSelf: 'center' },
   canvas: { paddingTop: 4, paddingBottom: 48, gap: 12, width: '100%', alignSelf: 'center' },
-  heading: { minWidth: 0, padding: 0, textAlignVertical: 'top' },
+  heading: { minWidth: 0, minHeight: 44, padding: 0, textAlignVertical: 'top' },
   body: { minWidth: 0, padding: 0, textAlignVertical: 'top' },
   hidden: { display: 'none' },
 })

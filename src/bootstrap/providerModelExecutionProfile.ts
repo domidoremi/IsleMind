@@ -8,6 +8,7 @@ import {
 import { resolveProviderCapabilityManifest } from './providerConformance'
 import { usesOpenAIResponses } from './providerRequestPolicies'
 import { getModelConfig } from '@/types/modelCatalog'
+import { modelFieldIsDeploymentDeclared } from '@/types/modelDeployment'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { providerModelCapabilityCanBeSent } from './providerCapabilityMatrix'
 
@@ -24,18 +25,21 @@ export function resolveProviderModelExecutionProfile(input: ProfileRequest) {
   const requestedModel = input.requestedModel ?? input.model
   const model = resolveProviderModelAlias(provider, requestedModel)
   const request = { ...input, model, requestedModel }
-  const modelConfig = getModelConfig(model, provider.type, provider.modelConfigs)
+  const modelConfig = getModelConfig(model, provider.type, provider)
   const adapter = providerProtocolAdapterPolicy.resolve(request as ProviderRuntimeChatRequest)
   const raw = resolveProviderCapabilityManifest({ ...request, protocolAdapterId: adapter.id })
   const capabilities: ProviderFallbackModelProjection['capabilities'] = raw.modalities.input.text ? ['text'] : []
-  if (raw.modalities.input.image && canSend(provider, 'vision', provider.capabilities?.vision === true)) capabilities.push('image')
-  if (raw.modalities.input.file && canSend(provider, 'files', provider.capabilities?.files === true)) capabilities.push('file')
+  if (raw.modalities.input.image && canSend(provider, 'vision', provider.capabilities?.vision === true
+    || modelConfig.supportsVision && modelFieldIsDeploymentDeclared(modelConfig, 'supportsVision'))) capabilities.push('image')
+  if (raw.modalities.input.file && canSend(provider, 'files', provider.capabilities?.files === true
+    || modelConfig.supportsFiles && modelFieldIsDeploymentDeclared(modelConfig, 'supportsFiles'))) capabilities.push('file')
   if (raw.modalities.input.audio && canSend(provider, 'audio', provider.capabilities?.audioInput === true)) capabilities.push('audio')
   if (raw.modalities.input.video) capabilities.push('video')
   if (raw.reasoning.supported && canSend(provider, 'reasoning',
     providerCompatibilityReasoningExplicitlyDeclaredForModel(provider, modelConfig))) capabilities.push('reasoning')
   if (raw.transport.streaming && canSend(provider, 'streaming', provider.capabilities?.streaming === true)) capabilities.push('streaming')
-  if (raw.tools.supported && canSend(provider, 'tools', provider.capabilities?.nativeTools === true)) capabilities.push('tools')
+  if (raw.tools.supported && canSend(provider, 'tools', provider.capabilities?.nativeTools === true
+    || modelConfig.supportsTools === true && modelFieldIsDeploymentDeclared(modelConfig, 'supportsTools'))) capabilities.push('tools')
   if (raw.structuredOutput.appRequestControl) capabilities.push('structured_output')
   if (providerModelCapabilityCanBeSent(provider, model, 'nativeSearch')) capabilities.push('native_search')
   const manifest = {

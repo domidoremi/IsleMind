@@ -1,19 +1,31 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
+import { BackHandler, Platform } from 'react-native'
+import { router } from 'expo-router'
 import { RoutingPlansContent } from './RoutingPlansScreen'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { AIProvider } from '@/types/providerContracts'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, type SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
+import { MAX_MODEL_ROUTING_GROUP_MEMBERS, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
-jest.mock('expo-router', () => ({ router: { canGoBack: () => false, replace: jest.fn() } }))
+let mockRouteFocused = true
+const mockConfirm = jest.fn(async () => false)
+jest.mock('expo-router', () => ({
+  router: { canGoBack: () => false, replace: jest.fn(), push: jest.fn(), dismissTo: jest.fn() },
+  useNavigationContainerRef: () => ({ getRootState: () => undefined }),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockRouteFocused ? effect() : undefined, [effect, mockRouteFocused]),
+}))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: jest.requireActual('@/theme/colors').getColors('light', 'minimal') }) }))
-jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: { children: React.ReactNode }) => children }))
-jest.mock('@/components/settings/SettingsEditBoundary', () => ({ useSettingsDraft: () => undefined, SettingsEditBoundary: ({ children }: { children: React.ReactNode }) => children }))
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, title, onBack }: any) => {
+  const { View, Pressable, Text } = jest.requireActual('react-native')
+  return <View><Text accessibilityRole="header">{title}</Text><Pressable accessibilityRole="button" accessibilityLabel="common.back" onPress={onBack} />{children}</View>
+} }))
+jest.mock('@/hooks/useAppUpdateBlocker', () => ({ useAppUpdateBlocker: () => undefined }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/components/ui/PageFeedback', () => ({ PageFeedbackBoundary: ({ children }: any) => children }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable: MockPressable, Text, TextInput } = jest.requireActual('react-native')
-  return { IslePressable: MockPressable, IsleButton: ({ label, accessibilityLabel, onPress, disabled, testID }: { label: string; accessibilityLabel?: string; onPress: () => void; disabled?: boolean; testID?: string }) =>
+  return { useIsleDialog: () => ({ confirm: mockConfirm }), IslePressable: MockPressable, IsleButton: ({ label, accessibilityLabel, onPress, disabled, testID }: { label: string; accessibilityLabel?: string; onPress: () => void; disabled?: boolean; testID?: string }) =>
     <MockPressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} testID={testID}><Text>{label}</Text></MockPressable>,
     IsleInput: ({ inputStyle, ...props }: any) => <TextInput {...props} style={inputStyle} /> }
 })
@@ -24,9 +36,13 @@ jest.mock('@/presentation/layout/WorkspaceSurface', () => ({ WorkspaceSurface: (
 jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({ providerModelAvailabilityRuntime: {}, withProviderModelAvailabilityChanges: async (_ids: string[], mutate: () => Promise<unknown>) => mutate() }))
 const initial = useSettingsStore.getState()
 const providers: AIProvider[] = ['a', 'b'].map(id => ({ id, name: id, type: 'openai', enabled: true, apiKey: '', models: ['gpt-4o-mini'], manualModels: ['gpt-4o-mini'] }))
+const backEvent = { type: 'hardwareBackPress', timeStamp: 1 }
 let save: jest.Mock
 let persistence: SettingsStorePersistence
 beforeEach(() => {
+  mockRouteFocused = true
+  jest.clearAllMocks()
+  mockConfirm.mockReset().mockResolvedValue(false)
   save = jest.fn(async () => undefined)
   persistence = { settings: { load: async () => null, save }, providers: { load: async () => [], save: async () => undefined } }
   bindSettingsStorePersistence(persistence)
@@ -36,6 +52,7 @@ afterEach(async () => {
   await flushPersistedSettings().catch(() => undefined)
   releaseSettingsStorePersistence(persistence)
   useSettingsStore.setState(initial, true)
+  jest.restoreAllMocks()
 })
 async function fill(view: Awaited<ReturnType<typeof render>>) {
   await fireEvent.press(view.getByTestId('routing-add'))
@@ -46,6 +63,67 @@ async function fill(view: Awaited<ReturnType<typeof render>>) {
   await fireEvent.press(view.getByTestId('routing-target-b-gpt-4o-mini'))
 }
 
+it('gives Android back ownership only to the visible routing page and restores the same unsaved draft on return', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+  jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_name, callback) => {
+    listeners.add(callback)
+    return { remove: () => listeners.delete(callback) }
+  })
+  mockRouteFocused = false
+  const view = await render(<RoutingPlansContent />)
+  expect(listeners.size).toBe(0)
+  mockRouteFocused = true
+  await view.rerender(<RoutingPlansContent />)
+  expect(listeners.size).toBe(1)
+  await fill(view)
+  const input = view.getByTestId('routing-name')
+  mockRouteFocused = false
+  await view.rerender(<RoutingPlansContent />)
+  expect(listeners.size).toBe(0)
+  expect(view.queryByText('routing.unsaved')).toBeNull()
+  mockRouteFocused = true
+  await view.rerender(<RoutingPlansContent />)
+  expect(view.getByTestId('routing-name')).toBe(input)
+  expect(input.props.value).toBe('Research')
+  expect(listeners.size).toBe(1)
+  await act(() => { expect([...listeners][0](backEvent)).toBe(true) })
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ cancelLabel: 'settingsWorkspace.keepEditing', confirmLabel: 'settingsWorkspace.discard' }))
+  expect(router.replace).not.toHaveBeenCalled()
+  expect(view.getByTestId('routing-name')).toBe(input)
+  expect(save).not.toHaveBeenCalled()
+  await view.unmount()
+  expect(listeners.size).toBe(0)
+})
+
+it('keeps the active save locked against Android back and releases ownership when a later screen covers it', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  let complete!: () => void
+  save.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+  jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_name, callback) => {
+    listeners.add(callback)
+    return { remove: () => listeners.delete(callback) }
+  })
+  const view = await render(<RoutingPlansContent />)
+  await fill(view)
+  await fireEvent.press(view.getByTestId('routing-save'))
+  await act(() => { expect([...listeners][0](backEvent)).toBe(true) })
+  expect(view.getByTestId('routing-editor')).toBeTruthy()
+  expect(view.queryByText('routing.unsaved')).toBeNull()
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(router.replace).not.toHaveBeenCalled()
+  await act(async () => complete())
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  mockRouteFocused = false
+  await view.rerender(<RoutingPlansContent />)
+  expect(listeners.size).toBe(0)
+  mockRouteFocused = true
+  await view.rerender(<RoutingPlansContent />)
+  await act(() => { expect([...listeners][0](backEvent)).toBe(true) })
+  expect(router.replace).toHaveBeenCalledWith('/settings/providers')
+})
+
 it('opens an exact referenced template once and retains a changed draft after unrelated settings updates', async () => {
   await useSettingsStore.getState().saveRoutingPlan({ schema: 'islemind.model-routing-plan.v1', id: 'reference-target',
     name: 'Exact route', mode: 'fixed', primary: { providerId: 'a', model: 'gpt-4o-mini' }, crossProvider: 'ask' })
@@ -54,6 +132,39 @@ it('opens an exact referenced template once and retains a changed draft after un
   await fireEvent.changeText(view.getByTestId('routing-name'), 'Unsaved changes')
   await act(() => useSettingsStore.setState(state => ({ settings: { ...state.settings, theme: 'dark' } })))
   expect(view.getByTestId('routing-name').props.value).toBe('Unsaved changes')
+})
+
+it('keeps a stable page heading and asks visibly before back discards the current draft', async () => {
+  const view = await render(<RoutingPlansContent />)
+  await fill(view)
+  const input = view.getByTestId('routing-name')
+  const name = 'Editorial research and writing across primary and backup model connections'
+  await fireEvent.changeText(input, name)
+  expect(view.getByRole('header').props.children).toBe('routing.title')
+  await fireEvent.press(view.getByLabelText('common.back'))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(view.getByTestId('routing-name')).toBe(input)
+  expect(input.props.value).toBe(name)
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(view.getByLabelText('common.back'))
+  expect(view.queryByTestId('routing-editor')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+  expect(router.replace).not.toHaveBeenCalled()
+})
+
+it('rejects a previous discard approval after the plan changes and ignores duplicate back presses', async () => {
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+  const view = await render(<RoutingPlansContent />)
+  await fill(view)
+  await fireEvent.press(view.getByLabelText('common.back'))
+  await fireEvent.press(view.getByLabelText('common.back'))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Newer draft')
+  await act(async () => { approve(true); await Promise.resolve() })
+  expect(view.getByTestId('routing-name').props.value).toBe('Newer draft')
+  expect(save).not.toHaveBeenCalled()
+  expect(router.replace).not.toHaveBeenCalled()
 })
 
 it('reports a deleted reference without creating an unrelated new template', async () => {
@@ -100,8 +211,7 @@ it('blocks duplicate targets, preserves unsaved edits on cancel and retries dele
   expect(save).not.toHaveBeenCalled()
   expect(view.getByText('routing.duplicateTarget')).toBeTruthy()
   await fireEvent.press(view.getByLabelText('common.cancel'))
-  expect(view.getByText('routing.unsaved')).toBeTruthy()
-  await fireEvent.press(view.getByText('routing.keepEditing'))
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ cancelLabel: 'settingsWorkspace.keepEditing' }))
   expect(view.getByTestId('routing-name').props.value).toBe('Research')
   await fireEvent.press(view.getByText('routing.fixed'))
   await fireEvent.press(view.getByTestId('routing-save'))
@@ -113,3 +223,165 @@ it('blocks duplicate targets, preserves unsaved edits on cancel and retries dele
   await waitFor(() => expect(view.queryByText('routing.saveFailed')).toBeNull())
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([])
 })
+
+it('collects same-model members, edits strategy and order, and retains a failed group save for retry', async () => {
+  const view = await render(<RoutingPlansContent />)
+  await fill(view)
+  await fireEvent.press(view.getByText('routing.group'))
+  expect(view.getByTestId('routing-group-member-a').props.accessibilityState.checked).toBe(true)
+  expect(view.getByTestId('routing-group-member-b').props.accessibilityState.checked).toBe(true)
+  await fireEvent.press(view.getByTestId('routing-group-member-a'))
+  expect(view.getByTestId('routing-group-member-a').props.accessibilityState.checked).toBe(false)
+  await fireEvent.press(view.getByTestId('routing-group-all'))
+  await fireEvent.press(view.getByText('routing.strategyName.health-first'))
+  save.mockRejectedValueOnce(Error('disk unavailable'))
+  await fireEvent.press(view.getByTestId('routing-save'))
+  await waitFor(() => expect(view.getByText('routing.saveFailed')).toBeTruthy())
+  expect(view.getByTestId('routing-group-member-a').props.accessibilityState.checked).toBe(true)
+  await fireEvent.press(view.getByTestId('routing-save'))
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  const plan = useSettingsStore.getState().settings.modelRoutingPlans![0]
+  expect(plan).toMatchObject({ mode: 'group', primary: { providerId: 'b' }, group: { model: 'gpt-4o-mini', strategy: 'health-first',
+    members: [{ providerId: 'b' }, { providerId: 'a' }] } })
+  await fireEvent.press(view.getByLabelText('routing.editPlan'))
+  await fireEvent.press(view.getByTestId('routing-group-first-a'))
+  await fireEvent.press(view.getByTestId('routing-save'))
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.modelRoutingPlans![0].primary.providerId).toBe('a')
+})
+
+it('preserves the reviewed members when changing the primary connection for the same upstream model', async () => {
+  await act(() => useSettingsStore.setState({ providers: [
+    ...providers,
+    { ...providers[0], id: 'c', name: 'C' },
+    { ...providers[0], id: 'd', name: 'D', modelAliases: [{ alias: 'local-alias', model: 'gpt-4o-mini' }], enabledModels: ['local-alias'] },
+  ] }))
+  const view = await render(<RoutingPlansContent />)
+  await fill(view)
+  await fireEvent.press(view.getByText('routing.group'))
+  await fireEvent.press(view.getByTestId('routing-group-member-c'))
+  expect(view.getByTestId('routing-group-member-c').props.accessibilityState.checked).toBe(false)
+
+  await fireEvent.press(view.getByTestId('routing-choose-primary'))
+  await fireEvent.press(view.getByTestId('routing-target-d-local-alias'))
+
+  expect(view.getByTestId('routing-group-member-c').props.accessibilityState.checked).toBe(false)
+  await fireEvent.press(view.getByTestId('routing-save'))
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  const [plan] = useSettingsStore.getState().settings.modelRoutingPlans!
+  expect(plan.primary).toEqual({ providerId: 'd', model: 'local-alias' })
+  expect(plan.group?.members).toEqual([plan.primary, { providerId: 'a', model: 'gpt-4o-mini' }, { providerId: 'b', model: 'gpt-4o-mini' }])
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelRoutingPlans: [plan] }))
+})
+
+it('keeps a saved and previewed member unavailable while its only catalog owner is paused', async () => {
+  const model = 'gpt-4o-mini', alias = 'reviewed-alias'
+  const owner = { id: 'owner', label: 'Model owner', enabled: false, availableModels: [model] }
+  const a = { ...providers[0], modelAliases: [{ alias, model }], enabledModels: [alias], credentialGroups: [owner] }
+  const primary = { providerId: 'a', model: alias }
+  const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'reviewed-group', name: 'Reviewed group',
+    mode: 'group', primary, crossProvider: 'ask', group: { model, strategy: 'priority', members: [primary, { providerId: 'b', model }] } }
+  await act(() => useSettingsStore.setState(state => ({ providers: [a, providers[1]],
+    settings: { ...state.settings, modelRoutingPlans: [plan] } })))
+  const view = await render(<RoutingPlansContent />)
+  const member = (id: string) => within(view.getByTestId(`routing-flow-member-${id}`))
+  expect(member('a').getByText('routing.memberUnavailable')).toBeTruthy()
+  expect(member('b').queryByText('routing.memberUnavailable')).toBeNull()
+
+  await fireEvent.press(view.getByLabelText('routing.editPlan'))
+  expect(member('a').getByText('routing.memberUnavailable')).toBeTruthy()
+  expect(view.getByTestId('routing-group-member-a')).toHaveProp('accessibilityState', { checked: true, disabled: false })
+  expect(view.getByTestId('routing-save')).toBeEnabled()
+  await act(() => useSettingsStore.setState({ providers: [{ ...a, credentialGroups: [{ ...owner, enabled: true }] }, providers[1]] }))
+  expect(member('a').queryByText('routing.memberUnavailable')).toBeNull()
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([plan])
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('blocks promoting an unavailable member while allowing an eligible replacement model', async () => {
+  const model = 'gpt-4o-mini', alias = 'paused-alias', replacement = 'gpt-4.1-mini'
+  const owner = { id: 'owner', label: 'Model owner', enabled: false, availableModels: [model] }
+  const a = { ...providers[0], modelAliases: [{ alias, model }], enabledModels: [alias], credentialGroups: [owner] }
+  const c = { ...providers[1], id: 'c', name: 'Replacement', manualModels: [replacement], models: [replacement] }
+  const primary = { providerId: 'b', model }
+  const previous = { providerId: 'a', model: alias }
+  const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'reviewed-group', name: 'Reviewed group',
+    mode: 'group', primary, crossProvider: 'ask', group: { model, strategy: 'priority', members: [primary, previous] } }
+  await act(() => useSettingsStore.setState(state => ({ providers: [a, providers[1], c],
+    settings: { ...state.settings, modelRoutingPlans: [plan] } })))
+  const view = await render(<RoutingPlansContent planId={plan.id} />)
+  expect(view.getByTestId('routing-group-first-a')).toBeDisabled()
+  expect(view.getByTestId('routing-group-member-a')).toBeEnabled()
+  await fireEvent.press(view.getByTestId('routing-choose-primary'))
+  const paused = () => view.getByTestId(`routing-target-a-${alias}`)
+  expect(paused()).toBeDisabled()
+  expect(within(paused()).getByText('routing.memberUnavailable')).toBeTruthy()
+
+  await act(() => useSettingsStore.setState({ providers: [{ ...a, credentialGroups: [{ ...owner, enabled: true }] }, providers[1], c] }))
+  expect(paused()).toBeEnabled()
+  expect(view.getByTestId('routing-group-first-a')).toBeEnabled()
+  const candidate = view.getByTestId(`routing-target-c-${replacement}`)
+  expect(candidate).toBeEnabled()
+  await fireEvent.press(candidate)
+  expect(view.queryByTestId('routing-group-member-a')).toBeNull()
+  expect(view.queryByTestId('routing-group-member-b')).toBeNull()
+  await fireEvent.press(view.getByTestId('routing-save'))
+  const target = { providerId: 'c', model: replacement }
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([{ ...plan, primary: target,
+    group: { ...plan.group, model: replacement, members: [target] } }])
+})
+
+it('allows explicit member selection when the new group has more matches than it can hold', async () => {
+  const model = 'gpt-4o-mini'
+  const matches = Array.from({ length: MAX_MODEL_ROUTING_GROUP_MEMBERS + 1 }, (_, index) => ({
+    ...providers[0], id: `connection-${index}`, name: `Connection ${index}`,
+  }))
+  await act(() => useSettingsStore.setState({ providers: matches }))
+  const view = await render(<RoutingPlansContent />)
+  await fireEvent.press(view.getByTestId('routing-add'))
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Reviewed subset')
+  await fireEvent.press(view.getByText('routing.group'))
+  await fireEvent.press(view.getByTestId('routing-choose-primary'))
+  await fireEvent.press(view.getByTestId(`routing-target-connection-0-${model}`))
+
+  expect(view.getByTestId('routing-group-member-connection-0').props.accessibilityState.checked).toBe(true)
+  expect(view.getByTestId('routing-group-member-connection-1').props.accessibilityState.checked).toBe(false)
+  expect(view.getByTestId('routing-group-all')).toBeDisabled()
+  expect(view.getByText('routing.memberLimit')).toBeTruthy()
+  await fireEvent.press(view.getByTestId('routing-group-member-connection-1'))
+  await fireEvent.press(view.getByTestId('routing-save'))
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.modelRoutingPlans![0].group?.members)
+    .toEqual([{ providerId: 'connection-0', model }, { providerId: 'connection-1', model }])
+})
+
+it('requires room for a new primary in a full group without blocking changes to existing members', async () => {
+  const model = 'gpt-4o-mini'
+  const members = Array.from({ length: MAX_MODEL_ROUTING_GROUP_MEMBERS }, (_, index) => ({ providerId: `member-${index}`, model }))
+  const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'full-group', name: 'Full group', mode: 'group',
+    primary: members[0], crossProvider: 'ask', group: { model, strategy: 'priority', members } }
+  await act(() => useSettingsStore.setState(state => ({
+    providers: [...members.map(member => ({ ...providers[0], id: member.providerId, name: member.providerId })),
+      { ...providers[0], id: 'extra', name: 'Additional connection' }],
+    settings: { ...state.settings, modelRoutingPlans: [plan] },
+  })))
+  const view = await render(<RoutingPlansContent planId={plan.id} />)
+  await fireEvent.press(view.getByTestId('routing-choose-primary'))
+  expect(view.getByTestId(`routing-target-member-1-${model}`)).not.toBeDisabled()
+  await fireEvent.changeText(view.getByTestId('routing-search'), 'Additional connection')
+  const extra = view.getByTestId(`routing-target-extra-${model}`)
+  expect(extra).toBeDisabled()
+  expect(within(extra).getByText('routing.memberLimit')).toBeTruthy()
+
+  await fireEvent.press(view.getByLabelText('common.close'))
+  await fireEvent.press(view.getByTestId('routing-group-member-member-0'))
+  await fireEvent.press(view.getByTestId('routing-choose-primary'))
+  await fireEvent.changeText(view.getByTestId('routing-search'), 'Additional connection')
+  await fireEvent.press(view.getByTestId(`routing-target-extra-${model}`))
+  await fireEvent.press(view.getByTestId('routing-save'))
+
+  await waitFor(() => expect(view.queryByTestId('routing-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.modelRoutingPlans![0].group?.members)
+    .toEqual([{ providerId: 'extra', model }, ...members.slice(1)])
+}, 10_000)

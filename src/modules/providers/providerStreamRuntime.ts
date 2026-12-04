@@ -47,9 +47,20 @@ export interface ProviderStreamRuntime<Request, Chunk, Completion, ErrorValue, C
   ): Promise<ProviderStreamHandle>
 }
 
+export function bindProviderRuntimeCancellation(signal: AbortSignal | undefined, controller: AbortController): () => void {
+  if (!signal || signal === controller.signal) return () => undefined
+  const abort = () => controller.abort(signal.reason)
+  if (signal.aborted) {
+    abort()
+    return () => undefined
+  }
+  signal.addEventListener('abort', abort, { once: true })
+  return () => signal.removeEventListener('abort', abort)
+}
+
 /** Owns stream preparation, blocked outcomes, execution, and cancellation handles. */
 export function createProviderStreamRuntime<
-  Request,
+  Request extends { signal?: AbortSignal },
   Route,
   Pipeline,
   Chunk,
@@ -72,44 +83,35 @@ export function createProviderStreamRuntime<
   return {
     async start(request, callbacks) {
       const controller = new AbortController()
-      let pipeline: Pipeline
+      const release = bindProviderRuntimeCancellation(request.signal, controller)
+      let done: Promise<void> | undefined
       try {
-        pipeline = await dependencies.prepare({
-          request,
-          controller,
-          resolveRoute: dependencies.resolveRoute,
-          onTrace: callbacks.onTrace,
-          hasWebSocketRuntime: dependencies.hasWebSocketRuntime(),
-        })
-      } catch (error) {
-        if (!controller.signal.aborted) throw error
-        return {
-          controller,
-          done: Promise.resolve(),
+        let pipeline: Pipeline
+        try {
+          pipeline = await dependencies.prepare({
+            // The stream owns the caller link through terminal settlement.
+            request: { ...request, signal: controller.signal },
+            controller,
+            resolveRoute: dependencies.resolveRoute,
+            onTrace: callbacks.onTrace,
+            hasWebSocketRuntime: dependencies.hasWebSocketRuntime(),
+          })
+        } catch (error) {
+          if (!controller.signal.aborted) throw error
+          return { controller, done: Promise.resolve() }
         }
-      }
-      if (controller.signal.aborted) {
-        return {
-          controller,
-          done: Promise.resolve(),
-        }
-      }
-      dependencies.emitOutcome(pipeline, callbacks.onTrace)
-      const blockedError = dependencies.blockedError(pipeline)
-      if (blockedError !== undefined) {
-        return {
-          controller,
-          done: Promise.resolve().then(() => callbacks.onError(blockedError)),
-        }
-      }
-      return {
-        controller,
-        done: dependencies.execute({
+        if (controller.signal.aborted) return { controller, done: Promise.resolve() }
+        dependencies.emitOutcome(pipeline, callbacks.onTrace)
+        const blockedError = dependencies.blockedError(pipeline)
+        done = (blockedError === undefined ? dependencies.execute({
           pipeline,
           controller,
           resolveRoute: dependencies.resolveRoute,
           callbacks,
-        }),
+        }) : Promise.resolve().then(() => callbacks.onError(blockedError))).finally(release)
+        return { controller, done }
+      } finally {
+        if (!done) release()
       }
     },
   }

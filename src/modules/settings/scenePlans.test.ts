@@ -83,6 +83,61 @@ test('failed deletion keeps the prior collection and can be retried', async () =
   expect(collection).toEqual([])
 })
 
+test('does not restore the last plan if settings are cleared during a deletion', async () => {
+  let collection = [plan]
+  let resetRevision = 0
+  const persist = jest.fn(async () => {
+    collection = []
+    resetRevision++
+    throw Error('settings were cleared')
+  })
+  const management = createScenePlanManagement({
+    read: () => collection,
+    publish: value => { collection = value },
+    persist,
+    getResetRevision: () => resetRevision,
+  })
+  await expect(management.remove(plan.id, 1)).rejects.toThrow('scene_plan_save_failed')
+  expect(collection).toEqual([])
+  expect(persist).toHaveBeenCalledTimes(1)
+})
+
+test('rejects a queued creation from before settings were cleared, while accepting a new request', async () => {
+  let collection: ScenePlan[] = []
+  let resetRevision = 0
+  let signalWriteStarted!: () => void
+  const writeStarted = new Promise<void>(resolve => { signalWriteStarted = resolve })
+  let rejectFirstWrite!: (error: Error) => void
+  const firstWrite = new Promise<void>((_resolve, reject) => { rejectFirstWrite = reject })
+  const persist = jest.fn().mockImplementationOnce(() => {
+    signalWriteStarted()
+    return firstWrite
+  }).mockResolvedValue(undefined)
+  const management = createScenePlanManagement({
+    read: () => collection,
+    publish: value => { collection = value },
+    persist,
+    getResetRevision: () => resetRevision,
+  })
+
+  const first = management.save(plan, null)
+  await writeStarted
+  const queued = management.save({ ...plan, id: 'queued-before-clear' }, null)
+  collection = []
+  resetRevision++
+  rejectFirstWrite(Error('settings were cleared'))
+
+  await expect(first).rejects.toThrow('scene_plan_save_failed')
+  await expect(queued).rejects.toThrow('scene_plan_conflict')
+  expect(collection).toEqual([])
+  expect(persist).toHaveBeenCalledTimes(1)
+
+  const afterClear = { ...plan, id: 'created-after-clear' }
+  await expect(management.save(afterClear, null)).resolves.toEqual(afterClear)
+  expect(collection).toEqual([afterClear])
+  expect(persist).toHaveBeenCalledTimes(2)
+})
+
 test('legacy settings omit templates; current snapshots round-trip and export an explicit collection', async () => {
   let record: unknown = { theme: 'light' }
   const persistence = createSettingsPersistence({ read: async () => record, write: async value => { record = JSON.parse(JSON.stringify(value)) } })

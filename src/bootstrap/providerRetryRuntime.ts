@@ -62,9 +62,9 @@ export function assertProviderCircuitClosed(req: ProviderRuntimeRetryRequestLike
   }
 }
 
-export function recordProviderCircuitSuccess(key: string, signal?: AbortSignal): void {
+export function recordProviderCircuitSuccess(key: string, signal?: AbortSignal, attemptStartedAtMs?: number): void {
   if (signal?.aborted) return
-  recordTargetProviderCircuitSuccess(key)
+  recordTargetProviderCircuitSuccess(key, attemptStartedAtMs)
 }
 
 export function recordProviderCircuitFailure(

@@ -1,4 +1,5 @@
 import type { ProviderRouteContext } from '@/modules/providers'
+import { resolveProxyPolicy } from './providerProxyPolicy'
 import { resolveProviderRoute } from './providerRouteBinding'
 import type { ProviderFailoverInput } from '@/modules/providers'
 import { optimizeRequestBody as optimizeProviderRequestBody } from './providerRequestPolicies'
@@ -15,6 +16,9 @@ import {
   createProviderRequestCompatibilityPolicy,
   createProviderRequestSerializationPolicy,
   createProviderRequestShapePolicy,
+  dashScopeAdditionalOutputReservation,
+  getProviderApiEndpoint,
+  isDashScopeChatContract,
   providerRequestCompatibilityCapabilityCanBeSent,
   providerOpenAIResponsesTextFormatAllowed,
   resolveProviderRequestCompatibilityEvidence,
@@ -220,3 +224,39 @@ export const providerRequestSerializer = createProviderRequestSerializationPolic
     return resolveProviderRoute(input)
   },
 })
+
+/** Bound the combined output before packing, without constructing the actual messages twice. */
+export function resolveExplicitDashScopeOutputReservation(input: Pick<ProviderRuntimeChatRequest,
+  'provider' | 'model' | 'requestedModel' | 'reasoningEffort' | 'maxTokens' | 'generationParameterSources' | 'settings'>): number | undefined {
+  if (input.generationParameterSources?.maxTokens !== 'explicit'
+      || !isDashScopeChatContract(input.provider)
+      || !usesOfficialDashScopeChatEndpoint(input.provider, input.settings)) return undefined
+  const request = resolveRequestModel({ ...input, messages: [] })
+  if (getOpenAIChatMaxTokensField(request) !== 'max_completion_tokens' || resolveProviderProtocolAdapter(request).bodyTarget !== 'openai-chat') return undefined
+
+  const { body, decision } = providerRequestSerializer.serialize(request)
+  const cap = body.max_completion_tokens
+  if (decision.blocked || Object.hasOwn(body, 'max_tokens') || Object.hasOwn(body, 'max_output_tokens')
+      || typeof cap !== 'number' || !Number.isSafeInteger(cap) || cap <= 0) return undefined
+  const tolerance = dashScopeAdditionalOutputReservation(request.provider, request.model, body)
+  if (tolerance === undefined) return undefined
+  const reservation = cap + tolerance
+  return Number.isSafeInteger(reservation) ? reservation : undefined
+}
+
+function usesOfficialDashScopeChatEndpoint(
+  provider: ProviderRuntimeChatRequest['provider'],
+  settings: ProviderRuntimeChatRequest['settings'],
+): boolean {
+  try {
+    const url = getProviderApiEndpoint(provider)
+    const endpoint = new URL(url)
+    if (endpoint.href !== `${endpoint.origin}/compatible-mode/v1/chat/completions`
+        || !['https://dashscope.aliyuncs.com', 'https://dashscope-intl.aliyuncs.com', 'https://dashscope-us.aliyuncs.com'].includes(endpoint.origin)) return false
+    // An application proxy can rewrite a saved official endpoint's host or path.
+    const { effectiveUrl } = resolveProxyPolicy({ provider, url, settings })
+    return new URL(effectiveUrl).href === endpoint.href
+  } catch {
+    return false
+  }
+}

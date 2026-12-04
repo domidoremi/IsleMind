@@ -1,10 +1,11 @@
 import { setExecutionTimeout, clearExecutionTimeout } from '@/core/executionTimers'
 import type { AIProvider, ChatErrorCode, ProviderOperationCode, ProviderType } from '@/types/providerContracts'
 import { st } from '@/i18n/service'
+import { captureProviderModelDeploymentFeedbackScope, observeProviderModelDeploymentFailure } from './providerModelDeploymentFeedback'
 import type { MessageUsage } from '@/types/chatContracts'
 import type { MessageCitation } from '@/types/contextContracts'
-import { snapshotPlainData, type ProcessTrace } from '@/core'
-import { classifyProviderHealthCheckError, fallbackProvidersForRequest, parseProviderRetryAfterMs, providerForRuntimeFallback, requiredFallbackCapabilities, retryAfterMsFromFailure, routeForRuntimeFallback, snapshotProviderRuntimeRequest, updateCredentialGroupHealth, type ProviderFallbackCandidateBuilder } from '@/modules/providers'
+import { sha256Hex, snapshotPlainData, type ProcessTrace } from '@/core'
+import { captureProviderEndpointRetryGeneration, classifyProviderHealthCheckError, fallbackProvidersForRequest, hasProviderCircuitState, parseProviderRetryAfterMs, ProviderCircuitOpenError, providerForRuntimeFallback, providerRetryAfterRemainingMs, requiredFallbackCapabilities, routeForRuntimeFallback, snapshotProviderRuntimeRequest, trackProviderRetryAfter, updateCredentialGroupHealth, type ProviderFallbackCandidateBuilder } from '@/modules/providers'
 import type { ProviderFailureClassification } from '@/modules/providers'
 import type {
   ProviderRuntimeChatRequest,
@@ -15,6 +16,7 @@ import type {
   ProviderRuntimeTraceCallback,
 } from '@/modules/providers'
 import { providerFailoverRouteIdentityKey, resolveLocalProviderRoute } from '@/modules/providers'
+import { createProviderReportedModelFilter, reportedModelDeploymentLimits } from '@/modules/providers'
 import {
   createProviderTextToolCallStreamFilter,
   createProviderCitationCollector,
@@ -23,6 +25,7 @@ import {
   extractCitationsFromText,
   filterProviderStructuredOutputToolCalls,
   indexProviderHealthRecords,
+  readProviderResponseTextWithAbort,
   mergeProviderToolCallParts,
   mergeAnthropicReplayContentBlocks,
   mergeOpenAIResponseReplayItems,
@@ -51,9 +54,10 @@ import {
   withProviderTextToolCallFallback,
 } from '@/bootstrap/providerResponsePolicies'
 import { createProviderTrace } from '@/bootstrap/providerTracePolicy'
-import { recordProviderRuntimeFailure, recordProviderRuntimeSuccess } from '@/bootstrap/providerRuntimeHealth'
+import { bindProviderRuntimeHealthEndpoint, recordProviderRuntimeFailure, recordProviderRuntimeRetryAfter, recordProviderRuntimeSuccess,
+  snapshotProviderRuntimeRequestWithHealthEndpoint } from '@/bootstrap/providerRuntimeHealth'
 import { createRuntimeFallbackTrace, createStreamModeTrace, describeRequestRectification, logProviderCompatibility, logProviderConformance, logProviderRouteDecision, runtimeLogOptions } from '@/bootstrap/providerRuntimeDiagnostics'
-import type { ProviderRuntimeFallbackEffects, ProviderRuntimeFallbackPlan } from '@/bootstrap/providerRuntimeFallbackEffects'
+import type { ProviderHttpRetryAfter, ProviderRuntimeFallbackEffects, ProviderRuntimeFallbackPlan } from '@/bootstrap/providerRuntimeFallbackEffects'
 import { assertProviderCircuitClosed, createProviderRetryAbortError, delayProviderRetry, isProviderRetryCancellation, logProviderRetryAttempt, providerCircuitKey, providerRetryDelayMs, recordProviderCircuitFailure, recordProviderCircuitSuccess, resolveProviderMaxRetries, resolveProviderRequestTimeoutMs, throwIfProviderRetryAborted } from '@/bootstrap/providerRetryRuntime'
 import { isPerplexityProvider } from '@/modules/providers'
 import { getWireProviderType, isAnthropicWireRequest } from '@/modules/providers'
@@ -73,31 +77,39 @@ function releaseAttemptText(target: ProviderExecutionTarget | undefined) {
 }
 function assertAttemptDispatchCurrent(target: ProviderExecutionTarget, signal: AbortSignal): void {
   throwIfProviderRetryAborted(signal)
-  try { attemptDispatchChecks.get(target)?.() }
+  try {
+    attemptDispatchChecks.get(target)?.()
+    const retryAfterMs = providerRetryAfterRemainingMs(providerRetryAfterRoute(target))
+    if (retryAfterMs > 0) throw new ProviderCircuitOpenError(retryAfterMs)
+  }
   catch (error) {
     if (signal.aborted) throwProviderRuntimeCancellation(signal, error)
     throw new ProviderExecutionTargetObserverError(error)
   }
+}
+function providerRetryAfterRoute(target: ProviderExecutionTarget) {
+  return { provider: { id: target.providerId, apiKeySource: target.credentialSource }, model: target.model }
 }
 import { clampMaxTokens } from '@/bootstrap/providerRequestPolicies'
 import { providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/providers'
 import { resolveProviderContextManagement } from '@/modules/providers'
 import { classifyHttpStatus } from '@/modules/providers'
 import { formatProviderHttpError } from '@/bootstrap/providerResponsePolicies'
-import { prepareHttpJsonRequest, prepareProviderRuntimePipeline, type ProviderRuntimePipelineReady, type ProviderRuntimeRouteResolver } from '@/bootstrap/providerRuntimePipeline'
+import { prepareHttpJsonRequest, prepareProviderRuntimePipeline, prepareStatelessProviderChatHttpSample, type ProviderRuntimePipelineReady, type ProviderRuntimeRouteResolver } from '@/bootstrap/providerRuntimePipeline'
 import { deriveSessionAffinityKey, invalidateSessionAffinityBinding, readSessionAffinityBinding, rotateSessionAffinityBinding, sessionAffinityFailureShouldInvalidate, type SessionAffinityBinding } from '@/modules/providers'
 import { acquireProviderSessionLease } from '@/bootstrap/providerSessionLeasePool'
 import type { ResponsesWebSocketTransport } from '@/modules/providers'
 import { emitRuntimeEvent } from '@/services/runtimeEvents'
 import { appendRuntimeLog } from '@/platform/native/runtimeLog'
-import { recordProviderUsageAttempt } from '@/bootstrap/usageStatisticsRuntime'
+import { recordProviderUsageAttempt, type ProviderUsageAttemptInput } from '@/bootstrap/usageStatisticsRuntime'
 import { ProviderExecutionTargetObserverError, providerExecutionIdentityKey, reportProviderExecutionTarget, resolveProviderEndpointVariant } from '@/modules/providers'
-import { resolveProviderProtocolAdapter } from '@/bootstrap/providerRequestBinding'
+import { providerRequestSerializer, resolveProviderProtocolAdapter } from '@/bootstrap/providerRequestBinding'
+import { providerTransport } from './providerTransport'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { resolveProviderModelAliasAccess } from './providerModelAccess'
 import { checkFinalProviderRequestCapacity } from './providerRuntimePipeline'
 import { isProviderContextOverflow, prepareFinalProviderRequestCapacity, providerCapacityCompressionAllowed } from './providerContextCapacity'
-import { ProviderContextCapacityError } from '@/modules/providers'
+import { FINAL_CONTEXT_WINDOW_RATIO, ProviderContextCapacityError } from '@/modules/providers'
 import { assistantRunBudgetStore } from './assistantRunGovernance'
 import type { ProviderExecutionTarget } from '@/modules/providers'
 import { providerRequestHasRouteBoundContinuation, type ProviderFailoverRoute } from '@/modules/providers'
@@ -108,6 +120,9 @@ export type { ProviderRuntimeFallbackEffects } from '@/bootstrap/providerRuntime
 const CHAT_REQUEST_TIMEOUT_MS = 60000
 const TERMINAL_READER_CLOSE_GRACE_MS = 50
 const CHAT_USAGE_TRAILER_GRACE_MS = 250
+const BUDGET_SETTLEMENT_FAILED = 'budget_settlement_failed'
+// Upper endpoint accepted by the final capacity gate and produced by calibration.
+const MAX_INPUT_CALIBRATION_FACTOR = 8
 
 type ProviderUsageAttemptReason = 'initial' | 'retry' | 'rectification' | 'fallback'
 
@@ -123,6 +138,12 @@ interface SuccessfulProviderUsageAttempt {
 }
 
 const successfulProviderUsageAttempts = new WeakMap<Response, SuccessfulProviderUsageAttempt>()
+const terminalProviderRetryAfter = new WeakMap<Response, ProviderHttpRetryAfter>()
+
+function notifyProviderRequestDispatched(req: ProviderRuntimeChatRequest): void {
+  // Feedback cannot change the outcome of an already-submitted attempt.
+  try { req.onRequestDispatched?.() } catch {}
+}
 
 export interface ProviderRuntimeTransport {
   assembleRoute(input: ProviderRouteAssemblyInput): ProviderRouteAssembly
@@ -185,6 +206,7 @@ export interface FetchChatStreamWithRetryInput {
 export interface RuntimeFallbackPlanInput {
   req: ProviderRuntimeChatRequest
   status?: number
+  retryAfterMs?: number
   error?: unknown
   responseText?: string
   emptyResponse?: boolean
@@ -200,12 +222,14 @@ export type RuntimeFallbackPlan = ProviderRuntimeFallbackPlan
 interface RuntimeFallbackExecutionInput {
   req: ProviderRuntimeChatRequest
   status: number
+  classification?: ProviderFailureClassification
   responseText: string
   emptyResponse?: boolean
   credentialGroupId?: string
   resolveRoute: ProviderRuntimeRouteResolver
   onChunk: ProviderRuntimeChunkCallback
   onDone: ProviderRuntimeDoneCallback
+  onError: ProviderRuntimeErrorCallback
   onCitations?: ProviderRuntimeCitationCallback
   onTrace?: ProviderRuntimeTraceCallback
   transport: ProviderRuntimeTransport
@@ -236,6 +260,54 @@ interface RuntimeSessionAffinityFailureInput {
   status?: number
   responseText?: string
   classification: ProviderFailureClassification
+}
+
+/** Sample the final first-wire body only. No admission, recovery, or dispatch occurs. */
+export function sampleProviderFirstDispatchBounds(input: Parameters<typeof checkFinalProviderRequestCapacity>[0]) {
+  const capacity = checkFinalProviderRequestCapacity(input)
+  const inputEstimate = capacity.rawInputTokens * MAX_INPUT_CALIBRATION_FACTOR
+  const outputReservation = capacity.reservedOutputTokens
+  return {
+    current: { inputEstimate: capacity.estimatedInputTokens, outputReservation },
+    // A request that would require capacity recovery at maximum calibration is not a proven fallback.
+    maximum: inputEstimate + outputReservation <= capacity.limit ? { inputEstimate, outputReservation } : undefined,
+  }
+}
+
+function prepareProviderChatFirstDispatchSample(request: ProviderRuntimeChatRequest) {
+  try {
+    const prepared = prepareStatelessProviderChatHttpSample(request, {
+      resolveRoute: providerRequestSerializer.serialize,
+      assembleProviderRoute: providerTransport.assembleRoute,
+    })
+    const identity = request.executionConstraint?.identity
+    if (!prepared || !identity || resolveProviderEndpointVariant(prepared.provider) !== identity.endpointVariant
+      || resolveProviderProtocolAdapter({ ...request, provider: prepared.provider, model: prepared.model }).id !== identity.protocolAdapterId) return
+    return prepared
+  } catch {
+    // An optional preflight cannot repair the request or replace actual admission.
+    return undefined
+  }
+}
+
+export function sampleProviderChatFirstDispatchBounds(request: ProviderRuntimeChatRequest) {
+  try {
+    const prepared = prepareProviderChatFirstDispatchSample(request)
+    if (prepared) return { ...sampleProviderFirstDispatchBounds(prepared), bodyDigest: sha256Hex(prepared.body) }
+  } catch {
+    return undefined
+  }
+}
+
+function assertExpectedChatDispatchBody(req: ProviderRuntimeChatRequest, body?: string) {
+  const expected = req.expectedFirstDispatchBodyDigest
+  if (expected === undefined) return
+  if (body === undefined || !prepareProviderChatFirstDispatchSample(req)) {
+    throw new ProviderExecutionTargetObserverError(new Error('provider_first_dispatch_body_unavailable'))
+  }
+  if (sha256Hex(body) !== expected) {
+    throw new ProviderExecutionTargetObserverError(new Error('provider_first_dispatch_body_changed'))
+  }
 }
 
 export function executeProviderRuntimeChat(input: ProviderRuntimeChatExecutionInput): Promise<void> {
@@ -285,33 +357,44 @@ function executeResponsesWebSocketChat(input: ProviderRuntimeChatExecutionInput,
     credentialGroupId,
   } = input.pipeline
   return runStreamTask(async () => {
+    if (runtimeReq.expectedFirstDispatchBodyDigest !== undefined) {
+      throwIfProviderRuntimeAborted(input.controller.signal)
+      assertExpectedChatDispatchBody(runtimeReq)
+    }
     const lease = await acquireWebSocketLease(input)
     if (!lease) return
     let leaseReleased = false
     const releaseLease = () => { if (!leaseReleased) { leaseReleased = true; lease.release() } }
     const signal = input.controller.signal
+    const streamParseOptions = { protocol: 'openai-responses' as const,
+      allowReportedModel: createProviderReportedModelFilter(runtimeReq.provider) }
     let emittedText = false
     const usageStartedAt = Date.now()
     let firstTokenAt: number | undefined
     let usageRecorded = false
     let targetReported = false
     let wireStarted = false
+    let requestSent = false
+    let preSendCheckFailed = false
     let executionTarget: ProviderExecutionTarget | undefined
-    let usageWrite: Promise<void> = Promise.resolve()
+    let usageWrite: Promise<void> | undefined
+    let observedUsage: MessageUsage | undefined
+    let reportedExecution: Parameters<ProviderRuntimeDoneCallback>[0]['reportedExecution']
     let completedResult: Parameters<ProviderRuntimeDoneCallback>[0] | undefined
     let reportedError: Error | undefined
     let wireBody = rawBody
+    const settleWebSocketReceipt = () => {
+      if (!executionTarget || usageWrite) return
+      usageWrite = settleHarnessProviderUsage(runtimeReq, executionTarget, observedUsage, 0, true, false)
+      void usageWrite.catch(() => undefined)
+    }
     const recordWebSocketUsage = (
-      status: 'success' | 'failed' | 'cancelled',
-      usage?: MessageUsage,
+      status: 'success' | 'partial' | 'failed' | 'cancelled',
       errorCode?: string,
     ) => {
       if (usageRecorded) return
       usageRecorded = true
-      if (executionTarget) {
-        usageWrite = settleHarnessProviderUsage(runtimeReq, executionTarget, usage, 0, true, false)
-        void usageWrite.catch(() => undefined)
-      }
+      settleWebSocketReceipt()
       void recordProviderUsageAttempt({
         provider: runtimeReq.provider,
         credentialGroupId,
@@ -326,20 +409,22 @@ function executeResponsesWebSocketChat(input: ProviderRuntimeChatExecutionInput,
         attempt: capacityRecovery ? 1 : 0,
         attemptReason: capacityRecovery ? 'rectification' : 'initial',
         ...(executionTarget ? { attemptIdentity: executionTarget.attemptId } : {}),
-        ...(completedResult?.reportedExecution ? { reportedExecution: completedResult.reportedExecution } : {}),
+        ...(reportedExecution ? { reportedExecution } : {}),
         ...(runtimeReq.usageContext?.execution ? { execution: runtimeReq.usageContext.execution } : {}),
         ...(runtimeReq.usageContext?.correlationId ? { correlationId: runtimeReq.usageContext.correlationId } : {}),
         ...(runtimeReq.conversationId ? { conversationId: runtimeReq.conversationId } : {}),
         ...(runtimeReq.usageContext?.runId ? { runId: runtimeReq.usageContext.runId } : {}),
-        ...(usage ? { usage } : {}),
+        ...(observedUsage ? { usage: observedUsage } : {}),
       })
     }
     try {
       const { stream: _stream, background: _background, ...socketBody } = rawBody
       wireBody = prepareFinalProviderRequestCapacity({ req: runtimeReq, body: { type: 'response.create', ...socketBody }, signal, onTrace: input.onTrace }).body
-      executionTarget = await reportRuntimeExecutionTarget(runtimeReq, signal, credentialGroupId, wireBody)
+      const target = await reportRuntimeExecutionTarget(runtimeReq, signal, credentialGroupId, wireBody)
+      executionTarget = target
       targetReported = true
-      assertAttemptDispatchCurrent(executionTarget, signal)
+      assertAttemptDispatchCurrent(target, signal)
+      bindProviderRuntimeHealthEndpoint(runtimeReq, captureProviderEndpointRetryGeneration(runtimeReq.provider.id))
       wireStarted = true
       await input.responsesWebSocketTransport.run({
         req: runtimeReq,
@@ -347,9 +432,23 @@ function executeResponsesWebSocketChat(input: ProviderRuntimeChatExecutionInput,
         headers,
         body: wireBody,
         signal,
-        parseEvent: parseProviderStreamEvent,
+        parseEvent: (value, type) => {
+          const parsed = parseProviderStreamEvent(value, type, streamParseOptions)
+          observedUsage = parsed.usage ?? observedUsage
+          reportedExecution = parsed.reportedExecution ?? reportedExecution
+          return parsed
+        },
         wireProviderType: getWireProviderType(runtimeReq.provider),
         extractCitations: extractCitationsFromText,
+        beforeDispatch: () => {
+          try { assertAttemptDispatchCurrent(target, signal) }
+          catch (error) { preSendCheckFailed = true; throw error }
+        },
+        onDispatched: () => {
+          if (requestSent) return
+          requestSent = true
+          notifyProviderRequestDispatched(runtimeReq)
+        },
         onChunk: (chunk) => {
           if (signal.aborted) return
           emittedText = emittedText || !!chunk
@@ -358,8 +457,10 @@ function executeResponsesWebSocketChat(input: ProviderRuntimeChatExecutionInput,
         },
         onDone: (result) => {
           if (signal.aborted) return
+          observedUsage = result.usage ?? observedUsage
+          reportedExecution = result.reportedExecution ?? reportedExecution
           if (!hasDeliverableProviderOutput(result)) {
-            recordWebSocketUsage('failed', result.usage, 'empty_response')
+            recordWebSocketUsage('failed', 'empty_response')
             throw emptyProviderResponseError(credentialGroupId)
           }
           void appendRuntimeLog('upstream.response', {
@@ -373,12 +474,11 @@ function executeResponsesWebSocketChat(input: ProviderRuntimeChatExecutionInput,
             textLength: result.text.length,
             responseId: result.responseId,
           }, runtimeLogOptions(runtimeReq))
-          recordWebSocketUsage('success', result.usage)
           completedResult = withCredentialGroup(result, credentialGroupId)
         },
         onError: (error) => {
           if (!signal.aborted) {
-            recordWebSocketUsage('failed', undefined, error.name || 'websocket_error')
+            recordWebSocketUsage('failed', error.name || 'websocket_error')
             reportedError = error
           }
         },
@@ -389,31 +489,44 @@ function executeResponsesWebSocketChat(input: ProviderRuntimeChatExecutionInput,
           if (!signal.aborted) input.onTrace?.(trace)
         },
       })
-      await usageWrite
+      if (completedResult) settleWebSocketReceipt()
+      try {
+        await usageWrite
+      } catch (error) {
+        if (requestSent && completedResult) recordWebSocketUsage('failed', BUDGET_SETTLEMENT_FAILED)
+        throw error
+      }
       throwIfProviderRuntimeAborted(signal)
       if (reportedError && isProviderContextOverflow(undefined, reportedError.message)) throw reportedError
       if (reportedError) input.onError(reportedError)
       else if (completedResult) {
-        await recordProviderRuntimeSuccess({ req: runtimeReq, credentialGroupId })
+        await recordProviderRuntimeSuccess({ req: runtimeReq, credentialGroupId, attemptStartedAtMs: usageStartedAt })
         throwIfProviderRuntimeAborted(signal)
+        recordWebSocketUsage('success')
         input.onDone(completedResult)
       }
     } catch (error) {
-      if (executionTarget && !wireStarted) {
+      if (executionTarget && (!wireStarted || preSendCheckFailed)) {
         await settleHarnessProviderUsage(runtimeReq, executionTarget, undefined, 0, true, false)
         throw error
       }
       if (error instanceof ProviderExecutionTargetObserverError) throw error
+      const lifecycleError = error instanceof ProviderStreamLifecycleError ? error : undefined
+      observedUsage = lifecycleError?.partialResult?.usage ?? observedUsage
+      reportedExecution = lifecycleError?.partialResult?.reportedExecution ?? reportedExecution
       if (signal.aborted) {
-        recordWebSocketUsage('cancelled', undefined, 'cancelled')
+        recordWebSocketUsage('cancelled', 'cancelled')
         await usageWrite
         throwProviderRuntimeCancellation(signal, error)
       }
       if (!targetReported) throw error
-      recordWebSocketUsage('failed', undefined, error instanceof Error ? error.name : 'websocket_error')
+      const incomplete = lifecycleError?.streamOutcome.status === 'incomplete'
+      recordWebSocketUsage(incomplete ? 'partial' : 'failed',
+        lifecycleError?.streamOutcome.reason ?? (error instanceof Error ? error.name : 'websocket_error'))
       await usageWrite
-      if (error instanceof ProviderExecutionTargetObserverError || error instanceof ProviderContextCapacityError) throw error
-      if (isProviderContextOverflow(undefined, error instanceof Error ? error.message : '')) {
+      if (incomplete) throw error
+      if (error instanceof ProviderContextCapacityError ? error.code === 'context_capacity'
+        : isProviderContextOverflow(undefined, error instanceof Error ? error.message : '')) {
         // Never restart a turn after visible output or completed tool delivery.
         if (emittedText || completedResult) throw new ProviderContextCapacityError('context_capacity')
         const recovered = prepareFinalProviderRequestCapacity({ req: runtimeReq, body: wireBody,
@@ -427,11 +540,16 @@ function executeResponsesWebSocketChat(input: ProviderRuntimeChatExecutionInput,
           rawBody: httpBody, preparedHttpRequest: prepared } }, true)
         return
       }
-      if ((effectiveReq.settings?.transportMode ?? 'auto') === 'websocket' || emittedText) {
+      if (error instanceof ProviderContextCapacityError) throw error
+      // A semantic terminal or interruption after sending response.create is
+      // not a handshake failure. Replaying it could repeat upstream tool work.
+      if (requestSent || lifecycleError || (effectiveReq.settings?.transportMode ?? 'auto') === 'websocket' || emittedText) {
         void recordProviderRuntimeFailure({
           req: runtimeReq,
           credentialGroupId,
           error,
+          ...(lifecycleError ? { status: lifecycleError.status, errorCode: lifecycleError.code,
+            networkError: lifecycleError.streamOutcome.status === 'interrupted' } : {}),
           streamStarted: emittedText,
           emptyResponse: isEmptyProviderResponseError(error),
         })
@@ -570,13 +688,8 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
     throw error
   }
   try {
-  if (input.controller.signal.aborted) {
-    await recordSuccessfulProviderUsageAttempt(response, input, undefined, 'cancelled', 'cancelled')
-  }
-  throwIfProviderRuntimeAborted(input.controller.signal)
-
   if (!response.ok) {
-    const errorText = await input.transport.readResponseText(response)
+    const { responseText: errorText, recorded: classification } = await readPrimaryProviderHttpFailure(response, input)
     throwIfProviderRuntimeAborted(input.controller.signal)
     const compactFallbackAttempted = await tryRemoteCompactLocalFallback({
       ...input,
@@ -586,14 +699,16 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
     })
     throwIfProviderRuntimeAborted(input.controller.signal)
     if (compactFallbackAttempted) return
-    const recovered = await tryRuntimeFallback({
+    const fallbackHandled = await tryRuntimeFallback({
       req: input.req,
       status: response.status,
+      classification,
       responseText: errorText,
       credentialGroupId: input.credentialGroupId,
       resolveRoute: input.resolveRoute,
       onChunk: input.onChunk,
       onDone: input.onDone,
+      onError: input.onError,
       onCitations: input.onCitations,
       onTrace: input.onTrace,
       transport: input.transport,
@@ -602,7 +717,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
       fallbackEffects: input.fallbackEffects,
     })
     throwIfProviderRuntimeAborted(input.controller.signal)
-    if (recovered) return
+    if (fallbackHandled) return
     input.req.provider = updateCredentialGroupHealth(input.req.provider, input.credentialGroupId, false)
     void appendRuntimeLog('upstream.error', {
       conversationId: input.req.conversationId,
@@ -622,8 +737,13 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
     return
   }
 
+  if (input.controller.signal.aborted) {
+    await recordSuccessfulProviderUsageAttempt(response, input, undefined, 'cancelled', 'cancelled')
+  }
+  throwIfProviderRuntimeAborted(input.controller.signal)
+
   if (!input.stream) {
-    const result = await parseProviderNonStreamingResponse(response, input.req).catch(async (error) => {
+    const result = await parseProviderNonStreamingResponse(response, input.req, input.controller.signal).catch(async (error) => {
       await recordSuccessfulProviderUsageAttempt(response, input, undefined, 'failed', error instanceof Error ? error.name : 'parse_failed')
       throw error
     })
@@ -633,7 +753,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
     if (!hasDeliverableProviderOutput(result)) {
       await recordSuccessfulProviderUsageAttempt(response, input, result.usage, 'failed', 'empty_response')
       throwIfProviderRuntimeAborted(input.controller.signal)
-      const recovered = await tryRuntimeFallback({
+      const fallbackHandled = await tryRuntimeFallback({
         req: input.req,
         status: response.status,
         responseText: '',
@@ -642,6 +762,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
         resolveRoute: input.resolveRoute,
         onChunk: input.onChunk,
         onDone: input.onDone,
+        onError: input.onError,
         onCitations: input.onCitations,
         onTrace: input.onTrace,
         transport: input.transport,
@@ -649,7 +770,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
         controller: input.controller,
         fallbackEffects: input.fallbackEffects,
       })
-      if (!recovered) input.onError(emptyProviderResponseError(input.credentialGroupId))
+      if (!fallbackHandled) input.onError(emptyProviderResponseError(input.credentialGroupId))
       return
     }
     if (result.text) {
@@ -669,6 +790,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
       req: input.req,
       credentialGroupId: input.credentialGroupId,
       latencyMs: Date.now() - startedAt,
+      attemptStartedAtMs: successfulProviderUsageAttempts.get(response)?.startedAt,
     })
     await recordSuccessfulProviderUsageAttempt(response, input, result.usage)
     throwIfProviderRuntimeAborted(input.controller.signal)
@@ -690,19 +812,21 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
   if (!reader) {
     input.onTrace?.(createStreamModeTrace('fallback', st('providerTrace.streamFallbackNoReader')))
     throwIfProviderRuntimeAborted(input.controller.signal)
-    const raw = await input.transport.readResponseText(response)
+    const raw = await readRuntimeProviderResponseText(response, input)
     throwIfProviderRuntimeAborted(input.controller.signal)
     let result: ReturnType<typeof parseProviderBufferedStreamResponse>
     try {
       result = parseProviderBufferedStreamResponse(raw, input.req, getWireProviderType(input.req.provider))
       observedUsage = result.usage
-    markProviderReportedExecution(response, result.reportedExecution)
+      markProviderReportedExecution(response, result.reportedExecution)
     } catch (error) {
-      const partial = error instanceof ProviderStreamLifecycleError ? error.partialResult : undefined
+      const lifecycleError = error instanceof ProviderStreamLifecycleError ? error : undefined
+      const partial = lifecycleError?.partialResult
       observedUsage = partial?.usage
+      markProviderReportedExecution(response, partial?.reportedExecution)
       await recordSuccessfulProviderUsageAttempt(response, input, observedUsage,
-        error instanceof ProviderStreamLifecycleError && error.streamOutcome.status === 'incomplete' ? 'partial' : 'failed',
-        error instanceof Error ? error.name : 'parse_failed')
+        lifecycleError?.streamOutcome.status === 'incomplete' ? 'partial' : 'failed',
+        lifecycleError?.streamOutcome.reason ?? (error instanceof Error ? error.name : 'parse_failed'))
       if (partial?.text) {
         input.onChunk(partial.text)
         throwIfProviderRuntimeAborted(input.controller.signal)
@@ -725,6 +849,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
         req: input.req,
         credentialGroupId: input.credentialGroupId,
         latencyMs: Date.now() - startedAt,
+        attemptStartedAtMs: successfulProviderUsageAttempts.get(response)?.startedAt,
       })
       await recordSuccessfulProviderUsageAttempt(response, input, result.usage)
       throwIfProviderRuntimeAborted(input.controller.signal)
@@ -756,7 +881,6 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
   let buffer = ''
   let providerTraces: ProcessTrace[] = []
   let providerToolCalls: ProviderToolCall[] = []
-  let providerUsage: MessageUsage | undefined
   let providerReasoningContent = ''
   let providerResponseItems: Record<string, unknown>[] = []
   let providerContentBlocks: Record<string, unknown>[] = []
@@ -768,7 +892,8 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
   const wireProviderType = getWireProviderType(input.req.provider)
   const adapterProtocol = resolveProviderProtocolAdapter(input.req).protocol
   const streamProtocol: ProviderStreamProtocol = adapterProtocol === 'anthropic-compatible' ? 'anthropic' : adapterProtocol
-  const streamParseOptions = { includeReasoning: providerReasoningResponseCanBeParsed(input.req), preserveReplayIndexes: true, protocol: streamProtocol }
+  const streamParseOptions = { includeReasoning: providerReasoningResponseCanBeParsed(input.req), preserveReplayIndexes: true,
+    protocol: streamProtocol, allowReportedModel: createProviderReportedModelFilter(input.req.provider) }
   const providerCitationSource = resolveStreamProviderCitationSource(input.req.provider, wireProviderType)
   const citationCollector = providerCitationSource ? createProviderCitationCollector(providerCitationSource) : undefined
   let completionDelivered = false
@@ -795,11 +920,19 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
     releaseReader()
   }
 
+  function observeStreamReceipt(parsed: ReturnType<typeof parseProviderStreamChunk>): void {
+    markProviderReportedExecution(response, parsed.reportedExecution)
+    if (parsed.usage) {
+      observedUsage = { ...observedUsage, ...Object.fromEntries(Object.entries(parsed.usage).filter(([, value]) => value !== undefined)) } as MessageUsage
+    }
+  }
+
   async function completeStream(): Promise<void> {
     if (completionStarted) return
     completionStarted = true
 
     const finalParsed = parseProviderStreamChunk(buffer, wireProviderType, streamParseOptions)
+    observeStreamReceipt(finalParsed)
     citationCollector?.addSse(buffer)
     buffer = ''
     if (finalParsed.text) {
@@ -824,20 +957,18 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
     providerContentBlocks = mergeAnthropicReplayContentBlocks([...providerContentBlocks, ...(finalParsed.providerContentBlocks ?? [])])
     googleContentParts.push(...(finalParsed.googleContentParts ?? []))
     providerResponseId = finalParsed.responseId ?? providerResponseId
-    markProviderReportedExecution(response, finalParsed.reportedExecution)
     providerStreamOutcome = mergeProviderStreamOutcome(providerStreamOutcome, finalParsed.streamOutcome)
     protocolTerminal = protocolTerminal || finalParsed.terminal === true
     for (const trace of finalParsed.traces) {
       input.onTrace?.(trace)
       throwIfProviderRuntimeAborted(input.controller.signal)
     }
-    if (finalParsed.usage) providerUsage = { ...providerUsage, ...Object.fromEntries(Object.entries(finalParsed.usage).filter(([, value]) => value !== undefined)) } as MessageUsage
     const structuredOutputText = providerStructuredOutputToolCallText(providerToolCalls, input.req.structuredOutput)
     const finalText = structuredOutputText ?? fullText
     const finalResult = withProviderTextToolCallFallback({
       text: finalText,
       traces: providerTraces,
-      usage: providerUsage,
+      usage: observedUsage,
       responseId: providerResponseId,
       reportedExecution: successfulProviderUsageAttempts.get(response)?.reportedExecution,
       providerToolCalls: finalizeProviderToolCalls(filterProviderStructuredOutputToolCalls(providerToolCalls, input.req.structuredOutput)),
@@ -857,9 +988,9 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
     ])
     const citations = finalResult.citations ?? []
     if (!hasDeliverableProviderOutput(finalResult)) {
-      await recordSuccessfulProviderUsageAttempt(response, input, providerUsage, 'failed', 'empty_response')
+      await recordSuccessfulProviderUsageAttempt(response, input, observedUsage, 'failed', 'empty_response')
       throwIfProviderRuntimeAborted(input.controller.signal)
-      const recovered = await tryRuntimeFallback({
+      const fallbackHandled = await tryRuntimeFallback({
         req: input.req,
         status: response.status,
         responseText: '',
@@ -868,6 +999,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
         resolveRoute: input.resolveRoute,
         onChunk: input.onChunk,
         onDone: input.onDone,
+        onError: input.onError,
         onCitations: input.onCitations,
         onTrace: input.onTrace,
         transport: input.transport,
@@ -876,7 +1008,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
         fallbackEffects: input.fallbackEffects,
       })
       completionDelivered = true
-      if (!recovered) input.onError(emptyProviderResponseError(input.credentialGroupId))
+      if (!fallbackHandled) input.onError(emptyProviderResponseError(input.credentialGroupId))
       return
     }
     if (citations.length) {
@@ -887,8 +1019,9 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
       req: input.req,
       credentialGroupId: input.credentialGroupId,
       latencyMs: Date.now() - startedAt,
+      attemptStartedAtMs: successfulProviderUsageAttempts.get(response)?.startedAt,
     })
-    await recordSuccessfulProviderUsageAttempt(response, input, providerUsage)
+    await recordSuccessfulProviderUsageAttempt(response, input, observedUsage)
     throwIfProviderRuntimeAborted(input.controller.signal)
     void appendRuntimeLog('upstream.response', {
       conversationId: input.req.conversationId,
@@ -897,7 +1030,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
       requestedModel: input.req.requestedModel,
       upstreamModel: input.req.model,
       transport: 'http_sse',
-      usage: providerUsage,
+      usage: observedUsage,
       textLength: fullText.length,
     }, runtimeLogOptions(input.req))
     completionDelivered = true
@@ -952,7 +1085,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
       throw new ProviderStreamLifecycleError({
         status: 'interrupted', protocol: streamProtocol, reason: 'transport_read_failed',
         message: error instanceof Error ? error.message : 'The response transport closed unexpectedly.',
-      }, withProviderTextToolCallFallback({ text: fullText, traces: providerTraces, usage: providerUsage }, fullText))
+      }, withProviderTextToolCallFallback({ text: fullText, traces: providerTraces, usage: observedUsage }, fullText))
     })
     if (!awaitingChatUsage) return read
     // A finish_reason permits completion, but allow a bounded window for usage.
@@ -980,6 +1113,7 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
         for (const event of events) {
           throwIfProviderRuntimeAborted(input.controller.signal)
           const parsed = parseProviderStreamChunk(event, wireProviderType, streamParseOptions)
+          observeStreamReceipt(parsed)
           if (parsed.text) {
             streamStarted = true
             fullText += parsed.text
@@ -997,7 +1131,6 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
           providerContentBlocks = mergeAnthropicReplayContentBlocks([...providerContentBlocks, ...(parsed.providerContentBlocks ?? [])])
           googleContentParts.push(...(parsed.googleContentParts ?? []))
           providerResponseId = parsed.responseId ?? providerResponseId
-    markProviderReportedExecution(response, parsed.reportedExecution)
           providerStreamOutcome = mergeProviderStreamOutcome(providerStreamOutcome, parsed.streamOutcome)
           protocolTerminal = protocolTerminal || parsed.terminal === true
           for (const trace of parsed.traces) {
@@ -1005,16 +1138,15 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
             throwIfProviderRuntimeAborted(input.controller.signal)
           }
           if (parsed.usage) {
-            providerUsage = { ...providerUsage, ...Object.fromEntries(Object.entries(parsed.usage).filter(([, value]) => value !== undefined)) } as MessageUsage
             const attempt = successfulProviderUsageAttempts.get(response)
-            if (attempt) await settleHarnessProviderUsage(input.req, attempt.target, providerUsage, ++attempt.usageSequence, false)
+            if (attempt) await settleHarnessProviderUsage(input.req, attempt.target, observedUsage, ++attempt.usageSequence, false)
             throwIfProviderRuntimeAborted(input.controller.signal)
           }
           citationCollector?.addSse(event)
           if (parsed.malformedData) {
             throw new ProviderStreamLifecycleError({
               status: 'interrupted', protocol: streamProtocol, reason: 'malformed_sse_data',
-            }, { text: fullText, usage: providerUsage, traces: providerTraces, responseId: providerResponseId })
+            }, { text: fullText, usage: observedUsage, traces: providerTraces, responseId: providerResponseId })
           }
           if (parsed.terminal) {
             // Bytes after the protocol terminal cannot extend this response.
@@ -1053,13 +1185,13 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
   } catch (error) {
     if (error instanceof ProviderExecutionTargetObserverError) throw error
     if (input.controller.signal.aborted) {
-      await recordSuccessfulProviderUsageAttempt(response, input, providerUsage, 'cancelled', 'cancelled')
+      await recordSuccessfulProviderUsageAttempt(response, input, observedUsage, 'cancelled', 'cancelled')
       throwProviderRuntimeCancellation(input.controller.signal, error)
     }
     await recordSuccessfulProviderUsageAttempt(
       response,
       input,
-      providerUsage,
+      observedUsage,
       error instanceof ProviderStreamLifecycleError && error.streamOutcome.status === 'incomplete' ? 'partial' : 'failed',
       error instanceof ProviderStreamLifecycleError ? error.streamOutcome.reason : error instanceof Error ? error.name : 'stream_failed',
     )
@@ -1187,8 +1319,8 @@ function shouldUseRemoteCompactLocalFallback(req: ProviderRuntimeChatRequest, st
 /**
  * A retry may select a different model or provider than the original request.
  * Native compaction is route- and identity-bound, so the original eligibility
- * bit must not leak into that request.  If the selected route is not natively
- * eligible, use the already prepared bounded local fallback when available.
+ * bit must not leak into that request. Only optional native compaction can
+ * fall back to the prepared bounded local transcript on a new route.
  */
 function normalizeRemoteCompactRoute(
   req: ProviderRuntimeChatRequest,
@@ -1202,6 +1334,7 @@ function normalizeRemoteCompactRoute(
     usesOpenAIResponses: usesOpenAIResponses(req),
   }).nativeSupported
   if (nativeEligible && !routeChanged) return req
+  if (req.settings?.remoteCompactMode === 'required') throw new ProviderContextCapacityError('context_capacity')
   const admittedFallback = providerCapacityCompressionAllowed(req) ? localFallback : undefined
   // Route changes may use the prepared local transcript, but disabling that
   // transcript is not permission to detach its opaque continuation identity.
@@ -1228,12 +1361,16 @@ function resolveStreamProviderCitationSource(provider: AIProvider, providerType:
 }
 
 export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryInput): Promise<Response> {
+  const callerRequest = input.req
   input = { ...input, req: snapshotProviderRuntimeRequest(input.req), headers: snapshotPlainData(input.headers) }
+  const checkDeploymentFeedbackScope = captureProviderModelDeploymentFeedbackScope()
   throwIfProviderRetryAborted(input.controller.signal)
   const timeoutMs = resolveProviderRequestTimeoutMs(input.req, CHAT_REQUEST_TIMEOUT_MS)
   const maxRetries = resolveProviderMaxRetries(input.req)
-  const circuitKey = providerCircuitKey(input.req)
-  assertProviderCircuitClosed(input.req, circuitKey)
+  const connectionCircuitKey = providerCircuitKey(input.req)
+  const rateLimitCircuitKey = providerCircuitKey(input.req, 'rate_limit')
+  assertProviderCircuitClosed(input.req, connectionCircuitKey)
+  assertProviderCircuitClosed(input.req, rateLimitCircuitKey)
   let body = input.body
   let url = input.url
   let headers = input.headers
@@ -1244,6 +1381,7 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
   let retryCount = 0
   let wireAttempt = 0
   let nextAttemptReason: ProviderUsageAttemptReason = input.initialAttemptReason ?? 'initial'
+  let retryAfterObservation: ReturnType<typeof trackProviderRetryAfter> | undefined
 
   while (true) {
     const attempt = wireAttempt
@@ -1259,23 +1397,38 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
         ? retryCount
         : 0
     let attemptObserved = false
+    let receivedStatusCode: number | undefined
+    let observedRetryAfter: (ProviderHttpRetryAfter & { status: 429 | 503 }) | undefined
+    let inlineRetryAfterWrite: Promise<unknown> | undefined
     const prepared = prepareCapacityRecoveryHttpRequest({ ...input, url, headers, body })
     body = prepared.body
     url = prepared.url
     headers = prepared.headers
     // An attribution/durability failure is not a provider failure and cannot be retried.
-    const target = await reportRuntimeExecutionTarget(input.req, input.controller.signal, input.credentialGroupId, body)
+    // The same fence also rejects altered retry bodies and non-initial fallback paths.
+    const target = await reportRuntimeExecutionTarget(input.req, input.controller.signal, input.credentialGroupId, body,
+      input.initialAttemptReason === undefined || input.initialAttemptReason === 'initial')
     let wireStarted = false
     try {
       assertAttemptDispatchCurrent(target, input.controller.signal)
       throwIfProviderRetryAborted(input.controller.signal)
+      retryAfterObservation = trackProviderRetryAfter(providerRetryAfterRoute(target))
+      bindProviderRuntimeHealthEndpoint(input.req, retryAfterObservation.endpointIsCurrent)
+      // The caller records terminal response health after this function returns the headers.
+      bindProviderRuntimeHealthEndpoint(callerRequest, retryAfterObservation.endpointIsCurrent)
       wireStarted = true
-      const response = await input.transport.requestStream(url, {
+      const pendingResponse = input.transport.requestStream(url, {
         method: 'POST',
         headers,
         body,
         signal: input.controller.signal,
       }, timeoutMs)
+      notifyProviderRequestDispatched(input.req)
+      const response = await pendingResponse
+      receivedStatusCode = response.status
+      const receivedAtMs = Date.now()
+      const retryAfterMs = response.ok ? undefined : parseProviderRetryAfterMs(response.headers.get('retry-after'), receivedAtMs)
+      observedRetryAfter = publishProviderRetryAfter(response.status, receivedAtMs, retryAfterMs, retryAfterObservation)
       throwIfProviderRetryAborted(input.controller.signal)
 
       if (response.ok) {
@@ -1287,7 +1440,12 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
           reason: attemptReason,
           retryCount: retryCountAtAttempt,
         })
-        recordProviderCircuitSuccess(circuitKey, input.controller.signal)
+        if (retryAfterObservation.endpointIsCurrent()) recordProviderCircuitSuccess(connectionCircuitKey, input.controller.signal)
+        if (hasProviderCircuitState(rateLimitCircuitKey)) {
+          await writeCurrentCredentialRateLimit(() => {
+            if (retryAfterObservation?.endpointIsCurrent()) recordProviderCircuitSuccess(rateLimitCircuitKey, input.controller.signal, attemptStartedAt)
+          })
+        }
         if (openAICompatibleMinimalRectification) {
           void appendRuntimeLog('request.rectification', {
             conversationId: input.req.conversationId,
@@ -1304,8 +1462,19 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
         return response
       }
 
+      const retryClassification = classifyProviderHealthCheckError({ status: response.status })
+      // A long rate-limit or maintenance delay belongs to the cooldown/fallback path.
+      const shouldRetryResponse = retryClassification.retryable && retryCount < maxRetries
+        && (observedRetryAfter === undefined || observedRetryAfter.delayMs <= MAX_INLINE_RETRY_AFTER_MS)
+      if (observedRetryAfter && observedRetryAfter.delayMs > 0) {
+        if (shouldRetryResponse) {
+          // Inline retry discards the body, which makes this the only failure write.
+          inlineRetryAfterWrite = recordRetryAfter(observedRetryAfter)
+        } else {
+          await recordProviderRuntimeRetryAfter({ ...observedRetryAfter, req: input.req, credentialGroupId: input.credentialGroupId })
+        }
+      }
       await observeFailedProviderUsageAttempt(input, {
-
         target,
         startedAt: attemptStartedAt,
         attempt,
@@ -1316,8 +1485,17 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
       attemptObserved = true
 
       const capacityErrorText = [400, 409, 413, 422].includes(response.status)
-        ? await input.transport.readResponseText(response) : undefined
+        ? await readRuntimeProviderResponseText(response, input) : undefined
       throwIfProviderRetryAborted(input.controller.signal)
+      if (capacityErrorText !== undefined) {
+        await observeProviderModelDeploymentFailure(input.req, response.status, capacityErrorText, checkDeploymentFeedbackScope)
+        throwIfProviderRetryAborted(input.controller.signal)
+        // A numeric cap rejection does not establish that the parameter is unsupported or safe to remove.
+        if (reportedModelDeploymentLimits(response.status, capacityErrorText)?.maxOutputTokens !== undefined) {
+          input.req.onExecutionFailure?.('max_tokens_exceeded')
+          throw new ProviderContextCapacityError('max_tokens_exceeded')
+        }
+      }
       if (capacityErrorText !== undefined && isProviderContextOverflow(response.status, capacityErrorText)) {
         const recovered = prepareCapacityRecoveryHttpRequest({ ...input, url, headers, body }, 'server_overflow')
         body = recovered.body
@@ -1329,9 +1507,25 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
       }
       input.req.onExecutionFailure?.(classifyHttpStatus(response.status, '', input.req.model, input.req.provider))
 
-      const canRetryStatus = classifyProviderHealthCheckError({ status: response.status }).retryable
+      const failureCircuitKey = retryClassification.kind === 'rate_limit' ? rateLimitCircuitKey : connectionCircuitKey
+      if (observedRetryAfter) {
+        // A rate-limit or maintenance response is not a request to rectify the payload.
+        // Hand a terminal response to the same body/health path for every HTTP protocol.
+        if (!shouldRetryResponse) {
+          await recordCircuitFailure(failureCircuitKey)
+          terminalProviderRetryAfter.set(response, observedRetryAfter)
+          return response
+        }
+        void response.body?.cancel?.().catch(() => undefined)
+        await inlineRetryAfterWrite
+        throwIfProviderRetryAborted(input.controller.signal)
+        logProviderRetryAttempt(input.req, retryCount + 1, maxRetries, { status: response.status })
+        retryCount += 1
+        await delayProviderRetry(providerRetryDelayWithHint(retryCount - 1, observedRetryAfter.receivedAtMs + observedRetryAfter.delayMs - Date.now()), input.controller.signal)
+        continue
+      }
       if (isAnthropicWireRequest(input.req)) {
-        const errorText = capacityErrorText ?? await input.transport.readResponseText(response)
+        const errorText = capacityErrorText ?? await readRuntimeProviderResponseText(response, input)
         throwIfProviderRetryAborted(input.controller.signal)
         const rectified = rectifyAnthropicRequestBody({ req: input.req, body, errorText, rectified: rectifiedRequest })
         if (rectified) {
@@ -1348,18 +1542,18 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
           nextAttemptReason = 'rectification'
           continue
         }
-        if (canRetryStatus && retryCount < maxRetries) {
+        if (shouldRetryResponse) {
           logProviderRetryAttempt(input.req, retryCount + 1, maxRetries, { status: response.status })
           retryCount += 1
-          await delayProviderRetry(providerRetryDelayForResponse(response, retryCount - 1), input.controller.signal)
+          await delayProviderRetry(providerRetryDelayWithHint(retryCount - 1, retryAfterMs ?? 0), input.controller.signal)
           continue
         }
-        if (canRetryStatus) recordProviderCircuitFailure(input.req, circuitKey, input.controller.signal)
+        if (retryClassification.retryable) await recordCircuitFailure(failureCircuitKey)
         return new Response(errorText, { status: response.status, statusText: response.statusText, headers: response.headers })
       }
 
       if (input.req.provider.type === 'xiaomi-mimo' && input.req.provider.wireProtocol !== 'anthropic-compatible' && response.status === 400) {
-        const errorText = capacityErrorText ?? await input.transport.readResponseText(response)
+        const errorText = capacityErrorText ?? await readRuntimeProviderResponseText(response, input)
         throwIfProviderRetryAborted(input.controller.signal)
         const rectified = rectifyXiaomiMimoThinkingRequestBody({
           req: input.req,
@@ -1389,14 +1583,14 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
           nextAttemptReason = 'rectification'
           continue
         }
-        if (!canRetryStatus || retryCount >= maxRetries) {
-          if (canRetryStatus) recordProviderCircuitFailure(input.req, circuitKey, input.controller.signal)
+        if (!shouldRetryResponse) {
+          if (retryClassification.retryable) await recordCircuitFailure(failureCircuitKey)
           return new Response(errorText, { status: response.status, statusText: response.statusText, headers: response.headers })
         }
       }
 
       if (input.req.provider.type === 'openai-compatible' && input.req.provider.wireProtocol !== 'anthropic-compatible' && (response.status === 400 || response.status === 422)) {
-        const errorText = capacityErrorText ?? await input.transport.readResponseText(response)
+        const errorText = capacityErrorText ?? await readRuntimeProviderResponseText(response, input)
         throwIfProviderRetryAborted(input.controller.signal)
         const rectified = rectifyOpenAICompatibleRequestBody({
           req: input.req,
@@ -1446,23 +1640,23 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
             status: response.status,
             attempt: retryCount,
           }, runtimeLogOptions(input.req))
-          if (canRetryStatus) recordProviderCircuitFailure(input.req, circuitKey, input.controller.signal)
+          if (retryClassification.retryable) await recordCircuitFailure(failureCircuitKey)
           return new Response(errorText, { status: response.status, statusText: response.statusText, headers: response.headers })
         }
-        if (!canRetryStatus || retryCount >= maxRetries) {
-          if (canRetryStatus) recordProviderCircuitFailure(input.req, circuitKey, input.controller.signal)
+        if (!shouldRetryResponse) {
+          if (retryClassification.retryable) await recordCircuitFailure(failureCircuitKey)
           return new Response(errorText, { status: response.status, statusText: response.statusText, headers: response.headers })
         }
       }
 
-      if (!canRetryStatus || retryCount >= maxRetries) {
-        if (canRetryStatus) recordProviderCircuitFailure(input.req, circuitKey, input.controller.signal)
+      if (!shouldRetryResponse) {
+        if (retryClassification.retryable) await recordCircuitFailure(failureCircuitKey)
         return capacityErrorText === undefined ? response
           : new Response(capacityErrorText, { status: response.status, statusText: response.statusText, headers: response.headers })
       }
       logProviderRetryAttempt(input.req, retryCount + 1, maxRetries, { status: response.status })
       retryCount += 1
-      await delayProviderRetry(providerRetryDelayForResponse(response, retryCount - 1), input.controller.signal)
+      await delayProviderRetry(providerRetryDelayWithHint(retryCount - 1, retryAfterMs ?? 0), input.controller.signal)
     } catch (error) {
       if (!wireStarted) {
         await settleHarnessProviderUsage(input.req, target, undefined, 0, true)
@@ -1470,15 +1664,22 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
       }
       if (error instanceof ProviderExecutionTargetObserverError || error instanceof ProviderContextCapacityError) throw error
       if (isProviderRetryCancellation(input.controller.signal)) {
-        if (!attemptObserved) {
-          await observeFailedProviderUsageAttempt(input, {
-            target,
-            startedAt: attemptStartedAt,
-            attempt,
-            reason: attemptReason,
-            retryCount: retryCountAtAttempt,
-            cancelled: true,
-          })
+        // Honor received deadlines even if the separate budget receipt cannot be written.
+        const retryAfterWrite = observedRetryAfter && (inlineRetryAfterWrite ?? recordRetryAfter(observedRetryAfter))
+        try {
+          if (!attemptObserved) {
+            await observeFailedProviderUsageAttempt(input, {
+              target,
+              startedAt: attemptStartedAt,
+              attempt,
+              reason: attemptReason,
+              retryCount: retryCountAtAttempt,
+              statusCode: receivedStatusCode,
+              cancellationSignal: input.controller.signal,
+            })
+          }
+        } finally {
+          await retryAfterWrite
         }
         throwProviderRuntimeCancellation(input.controller.signal, error)
       }
@@ -1494,12 +1695,41 @@ export async function fetchChatStreamWithRetry(input: FetchChatStreamWithRetryIn
       }
       const retryClassification = classifyProviderHealthCheckError(providerHealthCheckErrorInput(error))
       if (!retryClassification.retryable || retryCount >= maxRetries) {
-        if (retryClassification.retryable) recordProviderCircuitFailure(input.req, circuitKey, input.controller.signal)
+        if (retryClassification.retryable) {
+          const failureCircuitKey = retryClassification.kind === 'rate_limit' ? rateLimitCircuitKey : connectionCircuitKey
+          await recordCircuitFailure(failureCircuitKey)
+        }
         throw error
       }
       logProviderRetryAttempt(input.req, retryCount + 1, maxRetries, { error: error instanceof Error ? error.message : 'request_failed' })
       retryCount += 1
       await delayProviderRetry(providerRetryDelayMs(retryCount - 1), input.controller.signal)
+    } finally {
+      retryAfterObservation?.release()
+      retryAfterObservation = undefined
+    }
+  }
+
+  function recordRetryAfter(hint: ProviderHttpRetryAfter & { status: 429 | 503 }) {
+    return recordProviderRuntimeFailure({ req: input.req, credentialGroupId: input.credentialGroupId,
+      status: hint.status, nowMs: hint.receivedAtMs, retryAfterMs: hint.delayMs }).catch(() => undefined)
+  }
+
+  async function recordCircuitFailure(key: string) {
+    const write = () => {
+      if (retryAfterObservation?.endpointIsCurrent()) recordProviderCircuitFailure(input.req, key, input.controller.signal)
+    }
+    if (key === rateLimitCircuitKey) await writeCurrentCredentialRateLimit(write)
+    else write()
+  }
+
+  async function writeCurrentCredentialRateLimit(write: () => void) {
+    if (!input.req.provider.apiKeySource || input.controller.signal.aborted) { write(); return }
+    try {
+      const { runIfProviderCredentialCurrent } = await import('./secureCredentialStorage')
+      await runIfProviderCredentialCurrent(input.req.provider, write)
+    } catch {
+      // Credential-state reads are best effort after a wire result is available.
     }
   }
 }
@@ -1532,13 +1762,62 @@ function providerHealthCheckErrorInput(error: unknown): {
   }
 }
 
-/** Honor a bounded provider Retry-After hint without allowing an unbounded stall. */
-function providerRetryDelayForResponse(response: Response, attempt: number): number {
-  const retryAfterMs = parseProviderRetryAfterMs(response.headers.get('retry-after'))
+const MAX_INLINE_RETRY_AFTER_MS = 30_000
+
+function providerRetryDelayWithHint(attempt: number, retryAfterMs: number): number {
   return Math.max(
     providerRetryDelayMs(attempt),
-    Math.min(30_000, retryAfterMs ?? 0),
+    Math.min(MAX_INLINE_RETRY_AFTER_MS, retryAfterMs),
   )
+}
+
+function publishProviderRetryAfter(
+  status: number, receivedAtMs: number, delayMs: number | undefined,
+  tracker: ReturnType<typeof trackProviderRetryAfter>,
+): (ProviderHttpRetryAfter & { status: 429 | 503 }) | undefined {
+  if ((status !== 429 && status !== 503) || delayMs === undefined) return undefined
+  if (delayMs > 0) tracker.observe(status, receivedAtMs, delayMs)
+  return { status, receivedAtMs, delayMs }
+}
+
+function readPrimaryProviderHttpFailure(
+  response: Response,
+  input: Pick<HttpSseExecutionInput, 'req' | 'controller' | 'credentialGroupId' | 'transport'>,
+) {
+  return readProviderHttpFailure(response, input, terminalProviderRetryAfter.get(response), (retryAfter, responseText) =>
+    recordProviderRuntimeFailure({
+      req: input.req, credentialGroupId: input.credentialGroupId, status: response.status, responseText,
+      nowMs: retryAfter.receivedAtMs, retryAfterMs: retryAfter.delayMs,
+    }))
+}
+
+function readRuntimeProviderResponseText(
+  response: Response,
+  input: Pick<HttpSseExecutionInput, 'controller' | 'transport'>,
+): Promise<string> {
+  return readProviderResponseTextWithAbort(() => input.transport.readResponseText(response), input.controller.signal)
+}
+
+async function readProviderHttpFailure<Value>(
+  response: Response,
+  input: Pick<HttpSseExecutionInput, 'controller' | 'transport'>,
+  retryAfter: ProviderHttpRetryAfter | undefined,
+  persist: (retryAfter: ProviderHttpRetryAfter, responseText: string) => Promise<Value>,
+): Promise<{ responseText: string; recorded?: Value }> {
+  const { signal } = input.controller
+  if (!retryAfter) return { responseText: await readRuntimeProviderResponseText(response, input) }
+  let write: Promise<Value> | undefined
+  const record = (responseText = '') => write ??= Promise.resolve().then(() => persist(retryAfter, responseText))
+  try {
+    const responseText = await readRuntimeProviderResponseText(response, input)
+    throwIfProviderRetryAborted(signal)
+    return { responseText, recorded: await record(responseText) }
+  } catch (error) {
+    // The headers are still valid evidence if we never receive the body.
+    await record().catch(() => undefined)
+    throwIfProviderRetryAborted(signal)
+    throw error
+  }
 }
 
 async function observeFailedProviderUsageAttempt(
@@ -1548,45 +1827,48 @@ async function observeFailedProviderUsageAttempt(
     startedAt: number
     attempt: number
     reason: ProviderUsageAttemptReason
-    retryCount: number
+    retryCount?: number
     statusCode?: number
     errorCode?: string
-    cancelled?: boolean
+    cancellationSignal?: AbortSignal
   },
+  attribution?: Pick<ProviderUsageAttemptInput, 'originalProviderId' | 'originalModel' | 'failoverCount'>,
 ): Promise<void> {
-  await settleHarnessProviderUsage(input.req, attempt.target, undefined, 0, true)
-  const status = attempt.cancelled
-    ? 'cancelled'
-    : attempt.statusCode === 429
-      ? 'limited'
-      : 'failed'
-  void recordProviderUsageAttempt({
-    provider: input.req.provider,
-    credentialGroupId: input.credentialGroupId,
-    requestedModel: input.req.requestedModel,
-    upstreamModel: input.req.model,
-    operationSource: providerUsageOperationSource(input.req),
-    status,
-    ...(attempt.statusCode === undefined ? {} : { statusCode: attempt.statusCode }),
-    errorCode: attempt.cancelled
-      ? 'cancelled'
-      : attempt.errorCode ?? (attempt.statusCode === undefined ? 'network_error' : `http_${attempt.statusCode}`),
-    isStreaming: input.stream,
-    startedAt: attempt.startedAt,
-    attempt: attempt.attempt,
-    attemptReason: attempt.reason,
-    retryCount: attempt.retryCount,
-    attemptIdentity: attempt.target.attemptId,
-    ...(input.req.usageContext?.execution ? { execution: input.req.usageContext.execution } : {}),
-    ...(input.req.usageContext?.correlationId ? { correlationId: input.req.usageContext.correlationId } : {}),
-    ...(input.req.conversationId ? { conversationId: input.req.conversationId } : {}),
-    ...(input.req.usageContext?.runId ? { runId: input.req.usageContext.runId } : {}),
-  })
+  let budgetSettled = false
+  try {
+    await settleHarnessProviderUsage(input.req, attempt.target, undefined, 0, true)
+    budgetSettled = true
+  } finally {
+    // A failed budget write does not erase the attempt or its HTTP status.
+    const cancelled = budgetSettled && attempt.cancellationSignal?.aborted
+    void recordProviderUsageAttempt({
+      provider: input.req.provider,
+      ...attribution,
+      credentialGroupId: input.credentialGroupId,
+      requestedModel: input.req.requestedModel,
+      upstreamModel: input.req.model,
+      operationSource: providerUsageOperationSource(input.req),
+      status: cancelled ? 'cancelled' : budgetSettled && attempt.statusCode === 429 ? 'limited' : 'failed',
+      ...(attempt.statusCode === undefined ? {} : { statusCode: attempt.statusCode }),
+      errorCode: !budgetSettled ? BUDGET_SETTLEMENT_FAILED : cancelled ? 'cancelled'
+        : attempt.errorCode ?? (attempt.statusCode === undefined ? 'network_error' : `http_${attempt.statusCode}`),
+      isStreaming: input.stream,
+      startedAt: attempt.startedAt,
+      attempt: attempt.attempt,
+      attemptReason: attempt.reason,
+      retryCount: attempt.retryCount,
+      attemptIdentity: attempt.target.attemptId,
+      ...(input.req.usageContext?.execution ? { execution: input.req.usageContext.execution } : {}),
+      ...(input.req.usageContext?.correlationId ? { correlationId: input.req.usageContext.correlationId } : {}),
+      ...(input.req.conversationId ? { conversationId: input.req.conversationId } : {}),
+      ...(input.req.usageContext?.runId ? { runId: input.req.usageContext.runId } : {}),
+    })
+  }
 }
 
 async function recordSuccessfulProviderUsageAttempt(
   response: Response,
-  input: Pick<HttpSseExecutionInput, 'req' | 'credentialGroupId' | 'stream'>,
+  input: Pick<HttpSseExecutionInput, 'req' | 'credentialGroupId' | 'stream' | 'controller'>,
   usage: MessageUsage | undefined,
   status: 'success' | 'partial' | 'failed' | 'cancelled' = 'success',
   errorCode?: string,
@@ -1594,31 +1876,44 @@ async function recordSuccessfulProviderUsageAttempt(
   const attempt = successfulProviderUsageAttempts.get(response)
   if (!attempt) return
   successfulProviderUsageAttempts.delete(response)
-  await settleHarnessProviderUsage(input.req, attempt.target, usage, ++attempt.usageSequence, true)
-  void recordProviderUsageAttempt({
-    provider: input.req.provider,
-    credentialGroupId: input.credentialGroupId,
-    requestedModel: input.req.requestedModel,
-    upstreamModel: input.req.model,
-    operationSource: providerUsageOperationSource(input.req),
-    status,
-    statusCode: response.status,
-    ...(errorCode ? { errorCode } : {}),
-    isStreaming: input.stream,
-    startedAt: attempt.startedAt,
-    completedAt: Date.now(),
-    ...(attempt.firstTokenAt === undefined ? {} : { firstTokenAt: attempt.firstTokenAt }),
-    attempt: attempt.attempt,
-    attemptReason: attempt.reason,
-    retryCount: attempt.retryCount,
-    attemptIdentity: attempt.target.attemptId,
-    ...(attempt.reportedExecution ? { reportedExecution: attempt.reportedExecution } : {}),
-    ...(input.req.usageContext?.execution ? { execution: input.req.usageContext.execution } : {}),
-    ...(input.req.usageContext?.correlationId ? { correlationId: input.req.usageContext.correlationId } : {}),
-    ...(input.req.conversationId ? { conversationId: input.req.conversationId } : {}),
-    ...(input.req.usageContext?.runId ? { runId: input.req.usageContext.runId } : {}),
-    ...(usage ? { usage } : {}),
-  })
+  let budgetSettled = false
+  try {
+    await settleHarnessProviderUsage(input.req, attempt.target, usage, ++attempt.usageSequence, true)
+    budgetSettled = true
+  } finally {
+    // The wire measurement is still valid when the separate budget write fails.
+    if (!budgetSettled) {
+      status = 'failed'
+      errorCode = BUDGET_SETTLEMENT_FAILED
+    } else if (input.controller.signal.aborted) {
+      status = 'cancelled'
+      errorCode = 'cancelled'
+    }
+    void recordProviderUsageAttempt({
+      provider: input.req.provider,
+      credentialGroupId: input.credentialGroupId,
+      requestedModel: input.req.requestedModel,
+      upstreamModel: input.req.model,
+      operationSource: providerUsageOperationSource(input.req),
+      status,
+      statusCode: response.status,
+      ...(errorCode ? { errorCode } : {}),
+      isStreaming: input.stream,
+      startedAt: attempt.startedAt,
+      completedAt: Date.now(),
+      ...(attempt.firstTokenAt === undefined ? {} : { firstTokenAt: attempt.firstTokenAt }),
+      attempt: attempt.attempt,
+      attemptReason: attempt.reason,
+      retryCount: attempt.retryCount,
+      attemptIdentity: attempt.target.attemptId,
+      ...(attempt.reportedExecution ? { reportedExecution: attempt.reportedExecution } : {}),
+      ...(input.req.usageContext?.execution ? { execution: input.req.usageContext.execution } : {}),
+      ...(input.req.usageContext?.correlationId ? { correlationId: input.req.usageContext.correlationId } : {}),
+      ...(input.req.conversationId ? { conversationId: input.req.conversationId } : {}),
+      ...(input.req.usageContext?.runId ? { runId: input.req.usageContext.runId } : {}),
+      ...(usage ? { usage } : {}),
+    })
+  }
 }
 
 async function settleHarnessProviderUsage(req: ProviderRuntimeChatRequest, target: ProviderExecutionTarget,
@@ -1910,7 +2205,7 @@ export function rectifyXiaomiMimoWebSearchRequestBody(input: {
 }
 
 export async function resolveRuntimeFallbackPlan(input: RuntimeFallbackPlanInput): Promise<RuntimeFallbackPlan> {
-  input = { ...input, req: snapshotProviderRuntimeRequest(input.req),
+  input = { ...input, req: snapshotProviderRuntimeRequestWithHealthEndpoint(input.req),
     classification: snapshotPlainData(input.classification), confirmedRoute: snapshotPlainData(input.confirmedRoute) }
   const signal = input.req.signal ?? new AbortController().signal
   throwIfProviderRetryAborted(signal)
@@ -1926,7 +2221,7 @@ export async function resolveRuntimeFallbackPlan(input: RuntimeFallbackPlanInput
       responseText: input.responseText,
       emptyResponse: input.emptyResponse,
       streamStarted: input.streamStarted,
-      retryAfterMs: retryAfterMsFromFailure(input.status),
+      retryAfterMs: input.retryAfterMs,
       nowMs,
     }))
   } catch (error) {
@@ -2009,7 +2304,7 @@ export async function resolveRuntimeFallbackPlan(input: RuntimeFallbackPlanInput
 }
 
 async function tryRuntimeFallback(input: RuntimeFallbackExecutionInput): Promise<boolean> {
-  input = { ...input, req: snapshotProviderRuntimeRequest(input.req) }
+  input = { ...input, req: snapshotProviderRuntimeRequestWithHealthEndpoint(input.req) }
   throwIfProviderRetryAborted(input.controller.signal)
   if (input.status && input.status >= 400) {
     input.req.onExecutionFailure?.(classifyHttpStatus(input.status, input.responseText, input.req.model, input.req.provider))
@@ -2019,6 +2314,7 @@ async function tryRuntimeFallback(input: RuntimeFallbackExecutionInput): Promise
   let plan = await resolveRuntimeFallbackPlan({
     req: input.req,
     status: input.status,
+    classification: input.classification,
     responseText: input.responseText,
     emptyResponse: input.emptyResponse,
     credentialGroupId: input.credentialGroupId,
@@ -2069,6 +2365,7 @@ async function tryRuntimeFallback(input: RuntimeFallbackExecutionInput): Promise
   // payload, proxy), not a shortcut serializer. This remains the same single
   // non-streaming fallback dispatch, before any stream commitment.
   const selectedPipeline = await prepareProviderRuntimePipeline({ req: selectedReq, controller: input.controller,
+    fallbackCredentialSource: selectedProvider.apiKeySource,
     resolveRoute: input.resolveRoute, onTrace: input.onTrace, hasWebSocketRuntime: false,
     assembleProviderRoute: input.transport.assembleRoute,
   })
@@ -2085,20 +2382,27 @@ async function tryRuntimeFallback(input: RuntimeFallbackExecutionInput): Promise
     return false
   }
   selectedReq = selectedPipeline.runtimeReq
+  const admittedRoute = { ...selectedRoute, credentialSource: selectedReq.provider.apiKeySource,
+    credentialGroupId: selectedPipeline.credentialGroupId }
   let selectedPreparedRequest = selectedPipeline.preparedHttpRequest
   throwIfProviderRetryAborted(input.controller.signal)
   let selectedAttemptStartedAt: number
   let selectedResponse: Response
   let selectedTarget: ProviderExecutionTarget
   let selectedAttempt = 0
+  const checkDeploymentFeedbackScope = captureProviderModelDeploymentFeedbackScope()
   while (true) {
   selectedAttemptStartedAt = Date.now()
-  selectedTarget = await reportRuntimeExecutionTarget(selectedReq, input.controller.signal, selectedRoute.credentialGroupId, selectedPreparedRequest.body)
+  selectedTarget = await reportRuntimeExecutionTarget(selectedReq, input.controller.signal, admittedRoute.credentialGroupId, selectedPreparedRequest.body)
   let selectedWireStarted = false
+  let retryAfterObservation: ReturnType<typeof trackProviderRetryAfter> | undefined
+  let selectedRetryAfter: ProviderHttpRetryAfter | undefined
   try {
     assertAttemptDispatchCurrent(selectedTarget, input.controller.signal)
+    retryAfterObservation = trackProviderRetryAfter(providerRetryAfterRoute(selectedTarget))
+    bindProviderRuntimeHealthEndpoint(selectedReq, retryAfterObservation.endpointIsCurrent)
     selectedWireStarted = true
-    selectedResponse = await input.transport.request(
+    const pendingResponse = input.transport.request(
       selectedPreparedRequest.url,
       {
         method: 'POST',
@@ -2108,97 +2412,69 @@ async function tryRuntimeFallback(input: RuntimeFallbackExecutionInput): Promise
       },
       CHAT_REQUEST_TIMEOUT_MS,
     )
+    notifyProviderRequestDispatched(selectedReq)
+    selectedResponse = await pendingResponse
+    const receivedAtMs = Date.now()
+    if (selectedResponse.status === 429 || selectedResponse.status === 503) {
+      const hint = publishProviderRetryAfter(selectedResponse.status, receivedAtMs,
+        parseProviderRetryAfterMs(selectedResponse.headers.get('retry-after'), receivedAtMs), retryAfterObservation)
+      selectedRetryAfter = hint
+      if (hint && hint.delayMs > 0) {
+        await recordProviderRuntimeRetryAfter({ ...hint, req: selectedReq, credentialGroupId: admittedRoute.credentialGroupId })
+      }
+    }
   } catch (error) {
-    await settleHarnessProviderUsage(selectedReq, selectedTarget, undefined, 0, true)
-    if (!selectedWireStarted) throw error
-    void recordProviderUsageAttempt({
-      provider: selectedReq.provider,
-      ...fallbackUsageAttribution,
-      attemptIdentity: selectedTarget.attemptId,
-      credentialGroupId: selectedRoute.credentialGroupId,
-      requestedModel: selectedReq.requestedModel,
-      upstreamModel: selectedReq.model,
-      operationSource: providerUsageOperationSource(selectedReq),
-      status: input.controller.signal.aborted ? 'cancelled' : 'failed',
-      errorCode: input.controller.signal.aborted
-        ? 'cancelled'
-        : error instanceof Error ? error.name : 'request_failed',
-      isStreaming: false,
+    if (!selectedWireStarted) {
+      await settleHarnessProviderUsage(selectedReq, selectedTarget, undefined, 0, true)
+      throw error
+    }
+    await observeFailedProviderUsageAttempt({ req: selectedReq, credentialGroupId: admittedRoute.credentialGroupId, stream: false }, {
+      target: selectedTarget,
       startedAt: selectedAttemptStartedAt,
       attempt: selectedAttempt,
-      attemptReason: selectedAttempt === 0 ? 'fallback' : 'rectification',
-      ...(selectedReq.usageContext?.execution ? { execution: selectedReq.usageContext.execution } : {}),
-      ...(selectedReq.usageContext?.correlationId ? { correlationId: selectedReq.usageContext.correlationId } : {}),
-      ...(selectedReq.conversationId ? { conversationId: selectedReq.conversationId } : {}),
-      ...(selectedReq.usageContext?.runId ? { runId: selectedReq.usageContext.runId } : {}),
-    })
+      reason: selectedAttempt === 0 ? 'fallback' : 'rectification',
+      errorCode: error instanceof Error ? error.name : 'request_failed',
+      cancellationSignal: input.controller.signal,
+    }, fallbackUsageAttribution)
     if (input.controller.signal.aborted) {
       throwProviderRuntimeCancellation(input.controller.signal, error)
     }
     throw error
+  } finally {
+    retryAfterObservation?.release()
   }
-  if (input.controller.signal.aborted) {
-    await settleHarnessProviderUsage(selectedReq, selectedTarget, undefined, 0, true)
-    void recordProviderUsageAttempt({
-      provider: selectedReq.provider,
-      ...fallbackUsageAttribution,
-      attemptIdentity: selectedTarget.attemptId,
-      credentialGroupId: selectedRoute.credentialGroupId,
-      requestedModel: selectedReq.requestedModel,
-      upstreamModel: selectedReq.model,
-      operationSource: providerUsageOperationSource(selectedReq),
-      status: 'cancelled',
-      statusCode: selectedResponse.status,
-      errorCode: 'cancelled',
-      isStreaming: false,
+  const persistSelectedRetryAfter = (hint: ProviderHttpRetryAfter, responseText: string) => input.fallbackEffects.recordRouteFailure(
+    admittedRoute, selectedResponse.status, responseText, input.controller.signal, false, selectedReq, hint,
+  )
+  const cancelledAfterHeaders = input.controller.signal.aborted
+  if (cancelledAfterHeaders || !selectedResponse.ok) {
+    if (cancelledAfterHeaders && selectedRetryAfter) await persistSelectedRetryAfter(selectedRetryAfter, '')
+    await observeFailedProviderUsageAttempt({ req: selectedReq, credentialGroupId: admittedRoute.credentialGroupId, stream: false }, {
+      target: selectedTarget,
       startedAt: selectedAttemptStartedAt,
       attempt: selectedAttempt,
-      attemptReason: selectedAttempt === 0 ? 'fallback' : 'rectification',
-      ...(selectedReq.usageContext?.execution ? { execution: selectedReq.usageContext.execution } : {}),
-      ...(selectedReq.usageContext?.correlationId ? { correlationId: selectedReq.usageContext.correlationId } : {}),
-      ...(selectedReq.conversationId ? { conversationId: selectedReq.conversationId } : {}),
-      ...(selectedReq.usageContext?.runId ? { runId: selectedReq.usageContext.runId } : {}),
-    })
-    throwIfProviderRetryAborted(input.controller.signal)
-  }
-  if (!selectedResponse.ok) {
-    await settleHarnessProviderUsage(selectedReq, selectedTarget, undefined, 0, true)
-    void recordProviderUsageAttempt({
-      provider: selectedReq.provider,
-      ...fallbackUsageAttribution,
-      attemptIdentity: selectedTarget.attemptId,
-      credentialGroupId: selectedRoute.credentialGroupId,
-      requestedModel: selectedReq.requestedModel,
-      upstreamModel: selectedReq.model,
-      operationSource: providerUsageOperationSource(selectedReq),
-      status: selectedResponse.status === 429 ? 'limited' : 'failed',
+      reason: selectedAttempt === 0 ? 'fallback' : 'rectification',
       statusCode: selectedResponse.status,
-      errorCode: `http_${selectedResponse.status}`,
-      isStreaming: false,
-      startedAt: selectedAttemptStartedAt,
-      attempt: selectedAttempt,
-      attemptReason: selectedAttempt === 0 ? 'fallback' : 'rectification',
-      ...(selectedReq.usageContext?.execution ? { execution: selectedReq.usageContext.execution } : {}),
-      ...(selectedReq.usageContext?.correlationId ? { correlationId: selectedReq.usageContext.correlationId } : {}),
-      ...(selectedReq.conversationId ? { conversationId: selectedReq.conversationId } : {}),
-      ...(selectedReq.usageContext?.runId ? { runId: selectedReq.usageContext.runId } : {}),
-    })
-    const selectedResponseText = await input.transport.readResponseText(selectedResponse)
+      cancellationSignal: cancelledAfterHeaders ? input.controller.signal : undefined,
+    }, fallbackUsageAttribution)
+    if (cancelledAfterHeaders) throwIfProviderRetryAborted(input.controller.signal)
+    const { responseText: selectedResponseText } = await readProviderHttpFailure(
+      selectedResponse, input, selectedRetryAfter, persistSelectedRetryAfter,
+    )
     throwIfProviderRetryAborted(input.controller.signal)
-    if (isProviderContextOverflow(selectedResponse.status, selectedResponseText)) {
+    await observeProviderModelDeploymentFailure(selectedReq, selectedResponse.status, selectedResponseText, checkDeploymentFeedbackScope)
+    throwIfProviderRetryAborted(input.controller.signal)
+    const hasOutputLimit = reportedModelDeploymentLimits(selectedResponse.status, selectedResponseText)?.maxOutputTokens !== undefined
+    if (!hasOutputLimit && isProviderContextOverflow(selectedResponse.status, selectedResponseText)) {
       selectedPreparedRequest = prepareCapacityRecoveryHttpRequest({ req: selectedReq, ...selectedPreparedRequest,
         controller: input.controller, onTrace: input.onTrace }, 'server_overflow')
       selectedAttempt += 1
       continue
     }
-    selectedReq.onExecutionFailure?.(classifyHttpStatus(selectedResponse.status, selectedResponseText, selectedReq.model, selectedReq.provider))
-    await input.fallbackEffects.recordRouteFailure(
-      selectedRoute,
-      selectedResponse.status,
-      selectedResponseText,
-      input.controller.signal,
-      false,
-      selectedReq,
+    selectedReq.onExecutionFailure?.(hasOutputLimit ? 'max_tokens_exceeded'
+      : classifyHttpStatus(selectedResponse.status, selectedResponseText, selectedReq.model, selectedReq.provider))
+    if (!selectedRetryAfter) await input.fallbackEffects.recordRouteFailure(
+      admittedRoute, selectedResponse.status, selectedResponseText, input.controller.signal, false, selectedReq,
     )
     throwIfProviderRetryAborted(input.controller.signal)
     recordRuntimeSessionAffinityInvalidation({
@@ -2209,56 +2485,111 @@ async function tryRuntimeFallback(input: RuntimeFallbackExecutionInput): Promise
       classification: plan.classification,
     })
     input.onTrace?.(createRuntimeFallbackTrace(input.req, plan, 'error', `upstream_${selectedResponse.status}`))
+    if (hasOutputLimit) {
+      // Finish with the backup's actionable error without attaching the original credential.
+      throwIfProviderRetryAborted(input.controller.signal)
+      input.onError(Object.assign(new ProviderContextCapacityError('max_tokens_exceeded'), {
+        credentialGroupId: admittedRoute.credentialGroupId,
+      }))
+      return true
+    }
     return false
   }
   break
   }
 
-  const selectedResult = await parseProviderNonStreamingResponse(selectedResponse, selectedReq).catch(async (error) => {
-    await settleHarnessProviderUsage(selectedReq, selectedTarget, undefined, 0, true)
-    void recordProviderUsageAttempt({
-      provider: selectedReq.provider,
-      ...fallbackUsageAttribution,
-      attemptIdentity: selectedTarget.attemptId,
-      credentialGroupId: selectedRoute.credentialGroupId,
-      requestedModel: selectedReq.requestedModel,
-      upstreamModel: selectedReq.model,
-      operationSource: providerUsageOperationSource(selectedReq),
-      status: input.controller.signal.aborted ? 'cancelled' : 'failed',
-      statusCode: selectedResponse.status,
-      errorCode: input.controller.signal.aborted
-        ? 'cancelled'
-        : error instanceof Error ? error.name : 'parse_failed',
-      isStreaming: false,
+  const selectedResult = await parseProviderNonStreamingResponse(selectedResponse, selectedReq, input.controller.signal).catch(async (error) => {
+    await observeFailedProviderUsageAttempt({ req: selectedReq, credentialGroupId: admittedRoute.credentialGroupId, stream: false }, {
+      target: selectedTarget,
       startedAt: selectedAttemptStartedAt,
       attempt: selectedAttempt,
-      attemptReason: selectedAttempt === 0 ? 'fallback' : 'rectification',
-      ...(selectedReq.usageContext?.execution ? { execution: selectedReq.usageContext.execution } : {}),
-      ...(selectedReq.usageContext?.correlationId ? { correlationId: selectedReq.usageContext.correlationId } : {}),
-      ...(selectedReq.conversationId ? { conversationId: selectedReq.conversationId } : {}),
-      ...(selectedReq.usageContext?.runId ? { runId: selectedReq.usageContext.runId } : {}),
-    })
+      reason: selectedAttempt === 0 ? 'fallback' : 'rectification',
+      statusCode: selectedResponse.status,
+      errorCode: error instanceof Error ? error.name : 'parse_failed',
+      cancellationSignal: input.controller.signal,
+    }, fallbackUsageAttribution)
     if (input.controller.signal.aborted) {
       throwProviderRuntimeCancellation(input.controller.signal, error)
     }
     throw error
   })
-  await settleHarnessProviderUsage(selectedReq, selectedTarget, selectedResult.usage, 0, true)
-  throwIfProviderRuntimeAborted(input.controller.signal)
-  if (!hasDeliverableProviderOutput(selectedResult)) {
+  const deliverable = hasDeliverableProviderOutput(selectedResult)
+  let budgetSettled = false
+  let firstTokenAt: number | undefined
+  try {
+    await settleHarnessProviderUsage(selectedReq, selectedTarget, selectedResult.usage, 0, true)
+    budgetSettled = true
+    throwIfProviderRuntimeAborted(input.controller.signal)
+    if (!deliverable) {
+      selectedReq.onExecutionFailure?.('unknown')
+      await input.fallbackEffects.recordRouteFailure(
+        admittedRoute,
+        selectedResponse.status,
+        '',
+        input.controller.signal,
+        true,
+        selectedReq,
+      )
+      input.onTrace?.(createRuntimeFallbackTrace(input.req, plan, 'error', 'empty_response'))
+      return false
+    }
+    input.onTrace?.(createRuntimeFallbackTrace(input.req, plan, 'done'))
+    throwIfProviderRetryAborted(input.controller.signal)
+    input.onTrace?.(createStreamModeTrace('fallback', st('providerTrace.streamFallbackCompleted')))
+    throwIfProviderRetryAborted(input.controller.signal)
+    if (selectedResult.text) {
+      firstTokenAt = Date.now()
+      input.onChunk(selectedResult.text)
+    }
+    throwIfProviderRetryAborted(input.controller.signal)
+    if (selectedResult.citations?.length) input.onCitations?.(selectedResult.citations)
+    throwIfProviderRetryAborted(input.controller.signal)
+    for (const trace of selectedResult.traces ?? []) {
+      input.onTrace?.(trace)
+      throwIfProviderRetryAborted(input.controller.signal)
+    }
+    await input.fallbackEffects.recordRouteSuccess(admittedRoute, input.controller.signal, selectedReq, selectedAttemptStartedAt)
+    throwIfProviderRetryAborted(input.controller.signal)
+    recordRuntimeSessionAffinityRotation({
+      req: input.req,
+      originalCredentialGroupId: input.credentialGroupId,
+      selectedCredentialGroupId: admittedRoute.credentialGroupId,
+      selectedProviderId: admittedRoute.providerId,
+      status: input.status,
+      responseText: input.responseText,
+      classification: plan.classification,
+    })
+    throwIfProviderRetryAborted(input.controller.signal)
+    void appendRuntimeLog('upstream.response', {
+      conversationId: input.req.conversationId,
+      providerId: selectedReq.provider.id,
+      model: selectedReq.model,
+      requestedModel: selectedReq.requestedModel,
+      upstreamModel: selectedReq.model,
+      transport: 'http_sse',
+      fallback: true,
+      usage: selectedResult.usage,
+      textLength: selectedResult.text.length,
+    }, runtimeLogOptions(input.req))
+    throwIfProviderRetryAborted(input.controller.signal)
+  } finally {
+    // Stops and local write errors still keep the measured upstream usage and model.
+    const cancelled = budgetSettled && input.controller.signal.aborted
+    const errorCode = !budgetSettled ? BUDGET_SETTLEMENT_FAILED : cancelled ? 'cancelled' : deliverable ? undefined : 'empty_response'
     void recordProviderUsageAttempt({
       provider: selectedReq.provider,
       ...fallbackUsageAttribution,
       attemptIdentity: selectedTarget.attemptId,
-      credentialGroupId: selectedRoute.credentialGroupId,
+      credentialGroupId: admittedRoute.credentialGroupId,
       requestedModel: selectedReq.requestedModel,
       upstreamModel: selectedReq.model,
       operationSource: providerUsageOperationSource(selectedReq),
-      status: 'failed',
+      status: cancelled ? 'cancelled' : errorCode ? 'failed' : 'success',
       statusCode: selectedResponse.status,
-      errorCode: 'empty_response',
+      ...(errorCode ? { errorCode } : {}),
       isStreaming: false,
       startedAt: selectedAttemptStartedAt,
+      ...(firstTokenAt === undefined ? {} : { firstTokenAt }),
       attempt: selectedAttempt,
       attemptReason: selectedAttempt === 0 ? 'fallback' : 'rectification',
       ...(selectedReq.usageContext?.execution ? { execution: selectedReq.usageContext.execution } : {}),
@@ -2268,81 +2599,14 @@ async function tryRuntimeFallback(input: RuntimeFallbackExecutionInput): Promise
       ...(selectedResult.usage ? { usage: selectedResult.usage } : {}),
       ...(selectedResult.reportedExecution ? { reportedExecution: selectedResult.reportedExecution } : {}),
     })
-    selectedReq.onExecutionFailure?.('unknown')
-    await input.fallbackEffects.recordRouteFailure(
-      selectedRoute,
-      selectedResponse.status,
-      '',
-      input.controller.signal,
-      true,
-      selectedReq,
-    )
-    input.onTrace?.(createRuntimeFallbackTrace(input.req, plan, 'error', 'empty_response'))
-    return false
   }
-  void recordProviderUsageAttempt({
-    provider: selectedReq.provider,
-    ...fallbackUsageAttribution,
-      attemptIdentity: selectedTarget.attemptId,
-    credentialGroupId: selectedRoute.credentialGroupId,
-    requestedModel: selectedReq.requestedModel,
-    upstreamModel: selectedReq.model,
-    operationSource: providerUsageOperationSource(selectedReq),
-    status: 'success',
-    statusCode: selectedResponse.status,
-    isStreaming: false,
-    startedAt: selectedAttemptStartedAt,
-    attempt: selectedAttempt,
-    attemptReason: selectedAttempt === 0 ? 'fallback' : 'rectification',
-    ...(selectedReq.usageContext?.execution ? { execution: selectedReq.usageContext.execution } : {}),
-      ...(selectedReq.usageContext?.correlationId ? { correlationId: selectedReq.usageContext.correlationId } : {}),
-    ...(selectedReq.conversationId ? { conversationId: selectedReq.conversationId } : {}),
-    ...(selectedReq.usageContext?.runId ? { runId: selectedReq.usageContext.runId } : {}),
-    ...(selectedResult.usage ? { usage: selectedResult.usage } : {}),
-      ...(selectedResult.reportedExecution ? { reportedExecution: selectedResult.reportedExecution } : {}),
-  })
-  throwIfProviderRetryAborted(input.controller.signal)
-  input.onTrace?.(createRuntimeFallbackTrace(input.req, plan, 'done'))
-  throwIfProviderRetryAborted(input.controller.signal)
-  input.onTrace?.(createStreamModeTrace('fallback', st('providerTrace.streamFallbackCompleted')))
-  throwIfProviderRetryAborted(input.controller.signal)
-  if (selectedResult.text) input.onChunk(selectedResult.text)
-  throwIfProviderRetryAborted(input.controller.signal)
-  if (selectedResult.citations?.length) input.onCitations?.(selectedResult.citations)
-  throwIfProviderRetryAborted(input.controller.signal)
-  for (const trace of selectedResult.traces ?? []) {
-    input.onTrace?.(trace)
-    throwIfProviderRetryAborted(input.controller.signal)
-  }
-  await input.fallbackEffects.recordRouteSuccess(selectedRoute, input.controller.signal, selectedReq)
-  throwIfProviderRetryAborted(input.controller.signal)
-  recordRuntimeSessionAffinityRotation({
-    req: input.req,
-    originalCredentialGroupId: input.credentialGroupId,
-    selectedCredentialGroupId: selectedRoute.credentialGroupId,
-    selectedProviderId: selectedRoute.providerId,
-    status: input.status,
-    responseText: input.responseText,
-    classification: plan.classification,
-  })
-  throwIfProviderRetryAborted(input.controller.signal)
-  void appendRuntimeLog('upstream.response', {
-    conversationId: input.req.conversationId,
-    providerId: selectedReq.provider.id,
-    model: selectedReq.model,
-    requestedModel: selectedReq.requestedModel,
-    upstreamModel: selectedReq.model,
-    transport: 'http_sse',
-    fallback: true,
-    usage: selectedResult.usage,
-    textLength: selectedResult.text.length,
-  }, runtimeLogOptions(input.req))
-  throwIfProviderRetryAborted(input.controller.signal)
-  input.onDone(withCredentialGroup(selectedResult, selectedRoute.credentialGroupId))
+  input.onDone(withCredentialGroup(selectedResult, admittedRoute.credentialGroupId))
   return true
 }
 
-async function reportRuntimeExecutionTarget(req: ProviderRuntimeChatRequest, signal: AbortSignal, credentialGroupId: string | undefined, body: Record<string, unknown> | string): Promise<ProviderExecutionTarget> {
+async function reportRuntimeExecutionTarget(req: ProviderRuntimeChatRequest, signal: AbortSignal, credentialGroupId: string | undefined,
+  body: Record<string, unknown> | string, directChatHttp = false): Promise<ProviderExecutionTarget> {
+  assertExpectedChatDispatchBody(req, directChatHttp && typeof body === 'string' ? body : undefined)
   req = snapshotProviderRuntimeRequest(req)
   const capacity = checkFinalProviderRequestCapacity({ provider: req.provider, model: req.model, body })
   const releaseText = executionResources.reserveText(capacity.managedTextBytes * 3 + capacity.reservedOutputTokens * 8)
@@ -2353,6 +2617,7 @@ async function reportRuntimeExecutionTarget(req: ProviderRuntimeChatRequest, sig
   let checkConfiguration: (() => void) | undefined
   let checkAdmission: (() => void) | undefined
   let checkObservedAdmission: (() => void) | undefined
+  let readDeploymentLimits = req.readCurrentDeploymentLimits
   let observedTarget: ProviderExecutionTarget | undefined
   try {
   const target = await reportProviderExecutionTarget({
@@ -2368,7 +2633,7 @@ async function reportRuntimeExecutionTarget(req: ProviderRuntimeChatRequest, sig
       rawInputTokens: capacity.rawInputTokens, calibrationKey: capacity.calibrationKey, managedTextBytes: capacity.managedTextBytes }
     let revalidateAdmission: (() => Promise<void>) | undefined
     if (req.executionConstraint) {
-      const [{ providerModelAvailabilityRuntime }, { providerChatResolutionRuntime }] = await Promise.all([
+      const [{ providerModelAvailabilityRuntime }, { providerChatResolutionRuntime, readCurrentProviderDeploymentLimits }] = await Promise.all([
         import('./providerModelAvailabilityRuntime'), import('./providerChatResolutionRuntime'),
       ])
       throwIfProviderRetryAborted(signal)
@@ -2400,6 +2665,7 @@ async function reportRuntimeExecutionTarget(req: ProviderRuntimeChatRequest, sig
       }
       await revalidateAdmission()
       target.scope = current.scope
+      readDeploymentLimits = readCurrentProviderDeploymentLimits
     }
     checkAdmission?.()
     checkConfiguration?.()
@@ -2430,8 +2696,23 @@ async function reportRuntimeExecutionTarget(req: ProviderRuntimeChatRequest, sig
     throwIfProviderRetryAborted(signal)
   }
   checkBeforeWire()
+  const upstreamProviderId = req.provider.modelConfigs?.find(model => model.id === target.model)?.upstreamProvider?.id
+  const groupId = target.credentialSource.kind === 'group' ? target.credentialSource.groupId : undefined
   attemptTextReservations.set(target, releaseText)
-  attemptDispatchChecks.set(target, checkBeforeWire)
+  attemptDispatchChecks.set(target, () => {
+    checkBeforeWire()
+    const observed = readDeploymentLimits?.(target.providerId, target.model, groupId, upstreamProviderId)
+    // A parameter limit applies to the cap on the wire, not to extra thinking or transport tolerance.
+    if (observed?.maxOutputTokens !== undefined && capacity.wireOutputTokens !== undefined
+      && capacity.wireOutputTokens > observed.maxOutputTokens) {
+      throw new ProviderContextCapacityError('max_tokens_exceeded')
+    }
+    // Keep the assembled body and its existing reservation. A newly learned bound can only stop it.
+    const window = observed?.contextWindow
+    if (window !== undefined && capacity.estimatedInputTokens + capacity.reservedOutputTokens > Math.floor(window * FINAL_CONTEXT_WINDOW_RATIO)) {
+      throw new ProviderContextCapacityError('context_capacity')
+    }
+  })
   return target
   } catch (error) {
     try {
@@ -2647,18 +2928,21 @@ async function retryWithoutStreaming(
       transport,
       initialAttemptReason: 'fallback',
     })
-    throwIfProviderRetryAborted(controller.signal)
     if (!response.ok) {
-      const errorText = await transport.readResponseText(response)
+      const { responseText: errorText, recorded: classification } = await readPrimaryProviderHttpFailure(
+        response, { req: fallbackReq, transport, controller, credentialGroupId },
+      )
       throwIfProviderRetryAborted(controller.signal)
-      const recovered = await tryRuntimeFallback({
+      const fallbackHandled = await tryRuntimeFallback({
         req: fallbackReq,
         status: response.status,
+        classification,
         responseText: errorText,
         credentialGroupId,
         resolveRoute,
         onChunk,
         onDone,
+        onError,
         onCitations,
         onTrace,
         transport,
@@ -2666,7 +2950,7 @@ async function retryWithoutStreaming(
         controller,
         fallbackEffects,
       })
-      if (recovered) return
+      if (fallbackHandled) return
       throwIfProviderRetryAborted(controller.signal)
       const errorCode = classifyHttpStatus(response.status, errorText, fallbackReq.model, fallbackReq.provider)
       onError(providerRuntimeError(
@@ -2676,11 +2960,13 @@ async function retryWithoutStreaming(
       ))
       return
     }
-    const result = await parseProviderNonStreamingResponse(response, fallbackReq).catch(async (error) => {
+    throwIfProviderRetryAborted(controller.signal)
+    const result = await parseProviderNonStreamingResponse(response, fallbackReq, controller.signal).catch(async (error) => {
       await recordSuccessfulProviderUsageAttempt(response!, {
         req: fallbackReq,
         credentialGroupId,
         stream: false,
+        controller,
       }, undefined, 'failed', error instanceof Error ? error.name : 'parse_failed')
       throw error
     })
@@ -2692,8 +2978,9 @@ async function retryWithoutStreaming(
         req: fallbackReq,
         credentialGroupId,
         stream: false,
+        controller,
       }, result.usage, 'failed', 'empty_response')
-      const recovered = await tryRuntimeFallback({
+      const fallbackHandled = await tryRuntimeFallback({
         req: fallbackReq,
         status: response.status,
         responseText: '',
@@ -2702,6 +2989,7 @@ async function retryWithoutStreaming(
         resolveRoute,
         onChunk,
         onDone,
+        onError,
         onCitations,
         onTrace,
         transport,
@@ -2709,12 +2997,15 @@ async function retryWithoutStreaming(
         controller,
         fallbackEffects,
       })
-      if (!recovered) onError(emptyProviderResponseError(credentialGroupId))
+      if (!fallbackHandled) onError(emptyProviderResponseError(credentialGroupId))
       return
     }
     onTrace?.(createStreamModeTrace('fallback', st('providerTrace.streamFallbackCompleted')))
     throwIfProviderRetryAborted(controller.signal)
-    if (result.text) onChunk(result.text)
+    if (result.text) {
+      markProviderUsageFirstToken(response)
+      onChunk(result.text)
+    }
     throwIfProviderRetryAborted(controller.signal)
     if (result.citations?.length) onCitations?.(result.citations)
     throwIfProviderRetryAborted(controller.signal)
@@ -2727,11 +3018,13 @@ async function retryWithoutStreaming(
       req,
       credentialGroupId,
       latencyMs: Date.now() - startedAt,
+      attemptStartedAtMs: successfulProviderUsageAttempts.get(response)?.startedAt,
     })
     await recordSuccessfulProviderUsageAttempt(response, {
       req: fallbackReq,
       credentialGroupId,
       stream: false,
+      controller,
     }, result.usage)
     void appendRuntimeLog('upstream.response', {
       conversationId: req.conversationId,
@@ -2747,10 +3040,11 @@ async function retryWithoutStreaming(
     throwIfProviderRetryAborted(controller.signal)
     onDone(withCredentialGroup(result, credentialGroupId))
   } catch (error) {
+    if (error instanceof ProviderExecutionTargetObserverError) throw error
     if (isProviderRetryCancellation(controller.signal)) {
       throwProviderRuntimeCancellation(controller.signal, error)
     }
-    void recordProviderRuntimeFailure({
+    if (!response || !terminalProviderRetryAfter.has(response)) void recordProviderRuntimeFailure({
       req,
       credentialGroupId,
       error,
@@ -2760,7 +3054,7 @@ async function retryWithoutStreaming(
     runtimeError.credentialGroupId = runtimeError.credentialGroupId ?? credentialGroupId
     onError(runtimeError)
   } finally {
-    if (response) await recordSuccessfulProviderUsageAttempt(response, { req: responseRequest, credentialGroupId, stream: false }, observedUsage,
+    if (response) await recordSuccessfulProviderUsageAttempt(response, { req: responseRequest, credentialGroupId, stream: false, controller }, observedUsage,
       controller.signal.aborted ? 'cancelled' : 'failed', 'consumer_stopped')
   }
 }

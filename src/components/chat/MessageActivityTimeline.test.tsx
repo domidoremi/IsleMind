@@ -71,7 +71,7 @@ it.each(['reduced', 'none'] as const)('stops status shimmer and dot cycling with
     expect(shimmer).not.toHaveBeenCalled()
     expect(clear).toHaveBeenCalledWith(cycleTimer)
     expect(interval).not.toHaveBeenCalled()
-    expect(view.getByText('正在使用 exec_command 运行命令...')).toBeTruthy()
+    expect(view.getByText('正在运行命令...')).toBeTruthy()
   } finally {
     await view?.unmount()
     interval.mockRestore()
@@ -80,10 +80,11 @@ it.each(['reduced', 'none'] as const)('stops status shimmer and dot cycling with
   }
 })
 
-it('shows actual work before the answer, then collapses once the reply starts', async () => {
+it('shows live progress without opening history, and keeps a deliberate expansion across the reply', async () => {
   const view = await render(<MessageActivityTimeline {...props} active replyStarted={false} />)
-  expect(view.getByTestId('message-activity-row-command')).toBeTruthy()
-  expect(view.getByTestId('message-activity-toggle').props.accessibilityState.expanded).toBe(true)
+  expect(view.getByText('正在运行命令...')).toBeTruthy()
+  expect(view.queryByTestId('message-activity-row-command')).toBeNull()
+  expect(view.getByTestId('message-activity-toggle').props.accessibilityState.expanded).toBe(false)
   await view.rerender(<MessageActivityTimeline {...props} active replyStarted />)
   expect(view.queryByTestId('message-activity-row-command')).toBeNull()
   await fireEvent.press(view.getByTestId('message-activity-toggle'))
@@ -112,7 +113,6 @@ it('keeps history unmounted by default and expands only each row’s own content
   await fireEvent.press(view.getByTestId('message-activity-toggle'))
   expect(view.getByText('回复准备完成')).toBeTruthy()
   expect(view.getByText('思考已完成')).toBeTruthy()
-  expect(view.queryByText('运行过程')).toBeNull()
   expect(view.queryByText('Compared three sources.')).toBeNull()
   await fireEvent.press(view.getByRole('button', { name: '思考已完成' }))
   const thinking = within(view.getByTestId('message-activity-details-think'))
@@ -207,14 +207,14 @@ it('keeps a real waiting or uncertain operation visible without opening unrelate
 })
 
 
-it('summarizes successful completion, and never counts failed or cancelled work as completed', async () => {
+it('keeps completed history quiet while showing failures and cancelled work', async () => {
   const done = rows.map(row => ({ ...row, state: 'done' as const }))
   const view = await render(<MessageActivityTimeline {...props} rows={done} />)
-  expect(view.getByText('已完成 3 项')).toBeTruthy()
-  expect(view.queryByText(/运行过程/)).toBeNull()
+  expect(view.getByText('运行过程')).toBeTruthy()
+  expect(view.queryByText(/已完成 \d+ 项/)).toBeNull()
   await view.rerender(<MessageActivityTimeline {...props} rows={[...done.slice(0, 2), { ...done[2], state: 'error' }]} />)
-  expect(view.getByText('1 项失败')).toBeTruthy()
-  expect(view.queryByText('已完成 3 项')).toBeNull()
+  expect(view.getByTestId('message-activity-row-command')).toBeTruthy()
+  expect(view.queryByTestId('message-activity-row-prepare')).toBeNull()
   await view.rerender(<MessageActivityTimeline {...props} rows={[...done.slice(0, 2), { ...done[2], state: 'cancelled' }]} />)
   expect(view.getByTestId('message-activity-toggle').props.accessibilityLabel).toContain('已取消')
 })
@@ -228,5 +228,5 @@ it('does not announce completion while the live reply is between recorded stages
   expect(view.getByTestId('message-activity-toggle').props.accessibilityLabel).toContain(mockT('messageBubble.activity.generating.active'))
   expect(view.queryByTestId('message-activity-row-command')).toBeNull()
   await view.rerender(<MessageActivityTimeline {...props} rows={done} replyStarted />)
-  expect(view.getByText('已完成 3 项')).toBeTruthy()
+  expect(view.getByText('运行过程')).toBeTruthy()
 })

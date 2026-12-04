@@ -3,6 +3,7 @@ import { McpSettingsContent } from './McpSettingsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { SettingsSectionContext, type SettingsTaskNavigation } from './SettingsSection'
 import { McpCatalogConflictError } from '@/modules/integrations/mcpCatalogPolicy'
+import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
 const mockUpsert = jest.fn()
 const mockRemove = jest.fn()
 let mockServers: any[] = []
@@ -29,7 +30,7 @@ jest.mock('./SettingsSection', () => ({ ...jest.requireActual('./SettingsSection
 jest.mock('@/components/ui/isle', () => {
   const { Pressable: MockPressable, Text, TextInput } = require('react-native')
   return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: MockPressable, IsleChip: Text,
-    IsleToggle: ({ title, active, onPress }: any) => <MockPressable accessibilityRole="switch" accessibilityLabel={title} accessibilityState={{ checked: active }} onPress={onPress}><Text>{title}</Text></MockPressable>, IsleListItem: ({ trailing }: any) => trailing ?? null,
+    IsleToggle: ({ title, active, onPress, disabled }: any) => <MockPressable disabled={disabled} accessibilityRole="switch" accessibilityLabel={title} accessibilityState={{ checked: active, disabled }} onPress={onPress}><Text>{title}</Text></MockPressable>, IsleListItem: ({ trailing }: any) => trailing ?? null,
     IsleButton: ({ label, ...props }: any) => {
       mockButtonPresses[label] = props.onPress
       return <MockPressable testID={`mcp-button-${label}`} {...props} accessibilityLabel={label}><Text>{label}</Text></MockPressable>
@@ -38,7 +39,72 @@ jest.mock('@/components/ui/isle', () => {
     useIsleDialog: () => ({ toast: mockToast, confirm: mockConfirm, notice: mockNotice }),
   }
 })
-beforeEach(() => { mockServers = []; mockPresets = []; mockTarget = 'mcp-add'; mockEnabled = true; mockButtonPresses = {}; jest.clearAllMocks(); mockList.mockReset().mockImplementation(async () => mockServers); mockConfirm.mockReset().mockResolvedValue(false) })
+
+it('filters by public host, keeps the query on return, and keeps a clean configuration return in the same connection', async () => {
+  mockTarget = undefined
+  mockServers = [{ ...remoteServer(), url: 'https://example.invalid/private-path?key=synthetic-private' }]
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByTestId('mcp-search'), 'synthetic-private')
+  expect(screen.queryByLabelText('Example MCP')).toBeNull()
+  await fireEvent.changeText(screen.getByTestId('mcp-search'), 'example.invalid')
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  expect(screen.queryByText(mockServers[0].url)).toBeNull()
+  await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  expect(screen.getByTestId('mcp-server-detail-remote')).toBeTruthy()
+  await fireEvent.press(screen.getByLabelText('common.back'))
+  expect(screen.getByTestId('mcp-search').props.value).toBe('example.invalid')
+  expect(mockUpsert).not.toHaveBeenCalled()
+  expect(mockRefreshManifest).not.toHaveBeenCalled()
+})
+
+it('exposes busy tool approvals as disabled and keeps their captured state until persistence completes', async () => {
+  mockTarget = undefined
+  const tool = { name: 'selected', enabled: false }
+  const original = { ...remoteServer(), tools: [tool], approvedToolNames: [] }
+  mockServers = [original]
+  const write = deferred<any>()
+  mockUpsert.mockReturnValueOnce(write.promise)
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  await fireEvent.press(screen.getByRole('switch', { name: 'selected' }))
+  expect(screen.getByRole('switch', { name: 'selected' })).toBeDisabled()
+  expect(screen.getByRole('switch', { name: 'selected' }).props.accessibilityState.checked).toBe(false)
+  await fireEvent.press(screen.getByRole('switch', { name: 'selected' }))
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  await act(() => { mockServers = [{ ...original, tools: [{ ...tool, enabled: true }], approvedToolNames: ['selected'] }]; write.resolve(mockServers[0]) })
+  expect(screen.getByRole('switch', { name: 'selected' })).toBeEnabled()
+  expect(screen.getByRole('switch', { name: 'selected' }).props.accessibilityState.checked).toBe(true)
+})
+beforeEach(() => { mockServers = []; mockPresets = []; mockTarget = 'mcp-add'; mockEnabled = true; mockButtonPresses = {}; jest.clearAllMocks(); mockToast.mockReset(); mockList.mockReset().mockImplementation(async () => mockServers); mockConfirm.mockReset().mockResolvedValue(false) })
+
+it('replaces a corrected URL warning with the current save failure and then its successful retry', async () => {
+  let feedback = EMPTY_APP_TOAST_QUEUE
+  let id = 0
+  mockToast.mockImplementation((options: AppFeedbackOptions) => {
+    feedback = enqueueAppToast(feedback, { ...options, id: ++id, occurrences: 1 })
+  })
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  expect(feedback.active?.title).toBe('mcp.urlRequired')
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://example.invalid/mcp')
+  mockUpsert.mockRejectedValueOnce(new Error('write failed'))
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  expect(feedback.active?.title).toBe('settingsWorkspace.saveFailed')
+  expect(feedback.pending).toEqual([])
+  expect(screen.getByLabelText('mcp.url').props.value).toBe('https://example.invalid/mcp')
+  await fireEvent.changeText(screen.getByLabelText('mcp.url'), '')
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  expect(feedback.active?.title).toBe('mcp.urlRequired')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://example.invalid/mcp')
+  mockUpsert.mockImplementationOnce(async value => value)
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  expect(feedback.active?.title).toBe('mcp.added')
+  expect(feedback.pending).toEqual([])
+})
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -162,7 +228,7 @@ it('approves only the chosen tool, not other enabled but unapproved cached tools
   mockUpsert.mockImplementation(async value => { mockServers = [value]; return value })
   const screen = await render(<McpSettingsContent />)
   await fireEvent.press(screen.getByLabelText('Tools MCP'))
-  await fireEvent.press(screen.getByLabelText('mcp.toolsTitle. mcp.toolsCollapsedDetail'))
+  expect(screen.getByLabelText('mcp.toolsTitle. mcp.toolsCollapsedDetail').props.accessibilityState.expanded).toBe(true)
   expect(screen.getByRole('switch', { name: 'chosen' }).props.accessibilityState.checked).toBe(false)
   await fireEvent.press(screen.getByRole('switch', { name: 'chosen' }))
   expect(mockUpsert.mock.calls.at(-1)).toEqual([expect.objectContaining({ approvedToolNames: ['chosen'] }), { expectedServer: expect.objectContaining({ approvedToolNames: [] }), signal: expect.any(AbortSignal) }])

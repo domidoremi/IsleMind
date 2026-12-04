@@ -1,13 +1,22 @@
 import { Text } from 'react-native'
+import * as Clipboard from 'expo-clipboard'
 import { Stack } from 'expo-router'
 import { fireEvent, renderRouter, waitFor } from 'expo-router/testing-library'
+import { createInstance } from 'i18next'
+import { copyConversationLinkToClipboard } from '@/components/chat/chatMessageSelectionActions'
+import { redirectSystemPath } from '../../../app/+native-intent'
 import ScenePlansRoute from '../../../app/settings/scenes'
 import ConversationDeepLinkScreen from '../../../app/chat/[id]'
 import { resolveConversationReturnAction, resolveRouteReturnIntent } from './routeReturnPolicy'
 
 const mockSceneMounted = jest.fn()
 const mockSceneUnmounted = jest.fn()
+const mockSelectConversation = () => undefined
+const mockEnsureConversationLoaded = async () => false
+const mockConversationIds = ['owned-chat', 'legacy/import?part=2#note%2F', '..', 'legacy/import?part=2#note/']
+let mockAppliedConversationId = 'owned-chat'
 
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn(async () => true) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/bootstrap/scenePlanRuntime', () => ({ scenePlanRuntime: {} }))
 jest.mock('@/components/settings/SettingsPageShell', () => ({ SettingsPageShell: ({ children }: any) => children }))
@@ -24,15 +33,15 @@ jest.mock('@/presentation/features/settings/ScenePlansScreen', () => ({ ScenePla
   return <>
     <Native.Text testID="selected-scene">{props.planId ?? 'Scene list'}</Native.Text>
     <Native.TextInput testID="retained-scene-input" value={text} onChangeText={setText} />
-    <Native.Pressable testID="open-applied-conversation" onPress={() => props.onOpenConversation('owned-chat')}>
+    <Native.Pressable testID="open-applied-conversation" onPress={() => props.onOpenConversation(mockAppliedConversationId)}>
       <Native.Text>Open applied conversation</Native.Text>
     </Native.Pressable>
   </>
 } }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: (selector: (state: any) => unknown) => selector({
-  conversations: [{ id: 'owned-chat', title: 'Applied scene', providerId: 'provider', model: 'model',
-    systemPrompt: '', temperature: 0.6, maxTokens: 1000, messages: [], createdAt: 1, updatedAt: 1 }],
-  select: () => undefined, ensureLoaded: async () => true,
+  conversations: mockConversationIds.map(id => ({ id, title: 'Applied scene', providerId: 'provider', model: 'model',
+    systemPrompt: '', temperature: 0.6, maxTokens: 1000, messages: [], createdAt: 1, updatedAt: 1 })),
+  select: mockSelectConversation, ensureLoaded: mockEnsureConversationLoaded,
 }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: { ui: { family: 'minimal' } } }) }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
@@ -49,12 +58,13 @@ jest.mock('@/components/chat/ChatWorkspace', () => ({ ChatWorkspace: ({ conversa
 const routes = {
   _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
   index: () => <Text>Home</Text>,
+  '+not-found': () => <Text>Unknown route</Text>,
   conversations: () => <Text>History</Text>,
   'settings/scenes': ScenePlansRoute,
   'chat/[id]': ConversationDeepLinkScreen,
 }
 
-beforeEach(() => { mockSceneMounted.mockClear(); mockSceneUnmounted.mockClear() })
+beforeEach(() => { mockSceneMounted.mockClear(); mockSceneUnmounted.mockClear(); mockAppliedConversationId = 'owned-chat' })
 afterEach(() => { jest.useRealTimers() })
 
 it('returns to the same scene and retains its local state after opening the applied conversation', async () => {
@@ -76,6 +86,55 @@ it('returns a direct conversation link with a scene origin to the scene list', a
   await fireEvent.press(view.getByTestId('return-from-conversation'))
   await waitFor(() => expect(view.getByTestId('selected-scene')).toHaveTextContent('Scene list'))
   expect(view.queryByText('History')).toBeNull()
+})
+
+it('keeps an imported ID distinct from its decoded spelling across scene navigation and reload', async () => {
+  mockAppliedConversationId = mockConversationIds[1]
+  const view = await renderRouter(routes, { initialUrl: '/settings/scenes?planId=owned-plan' })
+  await fireEvent.press(view.getByTestId('open-applied-conversation'))
+  expect(view.getByTestId('opened-conversation')).toHaveTextContent(mockAppliedConversationId)
+
+  const { store } = jest.requireActual('expo-router/build/global-state/store')
+  const reloadUrl: string = store.linking.getPathFromState(store.navigationRef.getRootState())
+  await fireEvent.press(view.getByTestId('return-from-conversation'))
+  expect(view.getByTestId('selected-scene')).toHaveTextContent('owned-plan')
+  await view.unmount()
+
+  const reloaded = await renderRouter(routes, { initialUrl: reloadUrl })
+  expect(reloaded.getByTestId('opened-conversation')).toHaveTextContent(mockAppliedConversationId)
+  await fireEvent.press(reloaded.getByTestId('return-from-conversation'))
+  await waitFor(() => expect(reloaded.getByTestId('selected-scene')).toHaveTextContent('Scene list'))
+})
+
+it.each([
+  ['native', mockConversationIds[1]], ['web', mockConversationIds[1]], ['web', mockConversationIds[2]],
+] as const)('opens the exact saved conversation from a copied %s link for %s', async (platform, conversationId) => {
+  const t = await createInstance().init({ lng: 'en', resources: { en: { translation: {} } } })
+  const linkingBuild = require.resolve('expo-linking/package.json').replace(/package\.json$/, 'build/')
+  const linking = jest.requireMock<typeof import('expo-linking')>('expo-linking')
+  const actual = jest.requireActual<typeof linking>(`${linkingBuild}createURL${platform === 'web' ? '.web' : ''}.js`)
+  const schemes = require(`${linkingBuild}Schemes.js`)
+  const resolveScheme = jest.spyOn(schemes, 'resolveScheme').mockReturnValue('islemind')
+  const hasCustomScheme = jest.spyOn(schemes, 'hasCustomScheme').mockReturnValue(true)
+  const createURL = jest.spyOn(linking, 'createURL').mockImplementation(actual.createURL)
+  const windowBefore = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (platform === 'web') Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { origin: 'http://localhost' } } })
+  const clipboard = jest.mocked(Clipboard.setStringAsync)
+  try {
+    expect(await copyConversationLinkToClipboard({ conversationId, dialog: { toast: jest.fn(), confirm: jest.fn() }, t })).toBe(true)
+  } finally {
+    if (platform === 'web') {
+      if (windowBefore) Object.defineProperty(globalThis, 'window', windowBefore)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+    createURL.mockRestore()
+    resolveScheme.mockRestore()
+    hasCustomScheme.mockRestore()
+  }
+  const path = clipboard.mock.lastCall![0]
+  const initialUrl = platform === 'web' ? new URL(path).pathname : redirectSystemPath({ path, initial: true })
+  const view = await renderRouter(routes, { initialUrl })
+  expect(view.getByTestId('opened-conversation')).toHaveTextContent(conversationId)
 })
 
 it('recognizes a scene origin from route parameters and retains the safe fallback', () => {

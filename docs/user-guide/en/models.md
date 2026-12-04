@@ -4,7 +4,7 @@ slug: "models"
 title: "Models & answers"
 updatedAt: "2026-11-06"
 reviewedAt: "2026-11-06"
-reviewedSourceHash: "50f062dcd3440f326c50c5f76d376debe4a69c3f431eaa0ce07287d6b3242a63"
+reviewedSourceHash: "40070c76cf2275fc6dd26f8341a066358188aae143df67313c3af9ef95377834"
 ---
 # Models & answers
 
@@ -55,6 +55,13 @@ Fetching a model list and manually querying usage are separate network actions; 
 Expand Connection references on the Connection tab to see conversations, routes, scenes and model preferences that use this connection, including its current-model, primary or backup role. Open a reference to inspect the corresponding configuration. This reads local configuration without testing a model. The report shows its capture time; refresh it for later changes. Unchecked saved conversations and unreadable configurations are marked separately, and local unsent drafts are included.
 
 Before deleting a provider group, all connections or invalid connections, the confirmation includes reference counts and the checked scope. Retry a failed reference read; that attempt does not delete a connection. Deletion updates an affected default connection and removes its model favorites. Routes, scenes, conversation settings and the last model choice keep their original references until you explicitly choose a different model. Existing messages and execution records are retained.
+
+<a id="reference-sync"></a>
+## Automatic model reference sync
+
+After startup, the app loads its local models.dev reference cache and refreshes it while online in the foreground. Successful data is reused for 24 hours; failures retry after at least one hour. Returning to the foreground or regaining connectivity also checks whether a refresh is due. A failed refresh keeps the last good cache; without one, built-in defaults remain available.
+
+References match the exact endpoint and model ID, keeping regions, plans and supplier deployments separate. Reviewed official documentation, explicit connection metadata, manual deployment settings and server limits retain priority. Unrecognized custom relays do not inherit a namesake vendor's reference data. Sync leaves model availability, enabled selections and drafts unchanged, sends no keys or chat content, and never probes model inference. Deployment previews identify models.dev values and their recorded update dates; undeclared capabilities remain unknown.
 
 <a id="routing"></a>
 ## Routing plans

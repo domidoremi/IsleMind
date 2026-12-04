@@ -4,6 +4,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { GlassSurface } from './GlassSurface'
 import { glassShadowStyle } from './glassShadowStyle'
 import { Card as NativeCard } from 'animal-island-ui-rn'
+import { pageSurfaceGeometry } from '@/theme/pageSurfaceGeometry'
 export type IsleMaterial = 'paper' | 'raised' | 'muted' | 'glass' | 'chrome' | 'field' | 'transparent'
 
 interface IslePanelProps extends PropsWithChildren {
@@ -32,6 +33,7 @@ export function IslePanel({
   const resolvedMaterial = material ?? (blur ? 'glass' : 'paper')
   const native = design.family === 'animal-island-ui' && resolvedMaterial !== 'transparent'
   const resolvedRadius = Math.min(radius ?? colors.ui.radius.panel, colors.ui.radius.panel)
+  const geometry = pageSurfaceGeometry(design, 'panel', resolvedRadius)
   const functionalMaterial = isLiquidGlass && resolvedMaterial !== 'transparent'
   const tokenBackground = panelBackground(resolvedMaterial, colors)
   // Minimal paper panels are layout aids, not nested cards. Keep a real
@@ -51,7 +53,7 @@ export function IslePanel({
     styles.panel,
     {
       borderColor,
-      borderRadius: resolvedRadius,
+      ...geometry,
       backgroundColor,
       ...Platform.select<ViewStyle>({
         web: { boxShadow: 'none' },
@@ -68,7 +70,7 @@ export function IslePanel({
     isLiquidGlass ? glassShadowStyle(colors, shouldElevate ? 'surface' : 'none') : null,
   ]
 
-  const nativeStyle = StyleSheet.flatten([{ borderRadius: 20, paddingVertical: 16, paddingHorizontal: 24 }, style, contentStyle])
+  const nativeStyle = StyleSheet.flatten([{ ...geometry, paddingVertical: 16, paddingHorizontal: 24 }, style, contentStyle])
   // The material may change; descendants must not be moved into a new card tree.
   return (
       <GlassSurface
@@ -81,7 +83,7 @@ export function IslePanel({
         style={native ? nativeStyle : [panelStyle, contentStyle, functionalMaterial ? { borderWidth: 0 } : null]}
       >
         {native ? <View key="material" pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
-          <NativeCard style={[StyleSheet.absoluteFill, { borderRadius: nativeStyle.borderRadius,
+          <NativeCard pattern="none" style={[StyleSheet.absoluteFill, geometry, { borderRadius: nativeStyle.borderRadius,
             ...(nativeStyle.backgroundColor !== undefined ? { backgroundColor: nativeStyle.backgroundColor } : null),
             ...(nativeStyle.borderColor !== undefined ? { borderColor: nativeStyle.borderColor } : null),
             ...(nativeStyle.borderWidth !== undefined ? { borderWidth: nativeStyle.borderWidth } : null) }]} />

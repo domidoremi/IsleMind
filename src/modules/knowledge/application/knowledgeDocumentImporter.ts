@@ -115,13 +115,28 @@ function splitText(text: string, targetLength: number): ChunkDraft[] {
   }
   while (index < sentences.length) {
     const sentence = sentences[index]
+    if (sentence.length > MAX_CHUNK_LENGTH) {
+      flush(index - 1)
+      for (let start = 0; start < sentence.length;) {
+        let end = Math.min(start + MAX_CHUNK_LENGTH, sentence.length)
+        // A boundary on the first UTF-16 unit of a pair must move before it.
+        if (sentence.codePointAt(end - 1)! > 0xffff) end -= 1
+        const content = sentence.slice(start, end).trim()
+        if (content) chunks.push({ content, sentenceStart: index, sentenceEnd: index })
+        start = end
+      }
+      current = []
+      index += 1
+      continue
+    }
     if (!current.length) currentStart = index
     const nextLength = current.join('').length + sentence.length
     if (current.length && (nextLength > targetLength || nextLength > MAX_CHUNK_LENGTH)) {
       flush(index - 1)
       current = current.length > OVERLAP_SENTENCES ? current.slice(-OVERLAP_SENTENCES) : []
-      currentStart = Math.max(0, index - current.length)
-      continue
+      // Keep the newest overlap that leaves room for new text.
+      while (current.length && current.join('').length + sentence.length > targetLength) current.shift()
+      currentStart = index - current.length
     }
     current.push(sentence)
     index += 1
@@ -135,16 +150,14 @@ function segmentSentences(text: string): string[] {
     locale?: string,
     options?: Record<string, string>,
   ) => { segment: (input: string) => Iterable<{ segment: string }> } }).Segmenter
+  // Preserve separators in both modes; the segments are rejoined as source text.
   if (Segmenter) {
     try {
-      const result = Array.from(new Segmenter(undefined, { granularity: 'sentence' }).segment(text))
-        .map((item) => item.segment)
-        .filter((item) => item.trim())
+      const result = Array.from(new Segmenter(undefined, { granularity: 'sentence' }).segment(text), item => item.segment)
       if (result.length) return result
     } catch {}
   }
-  // Separators belong to the saved text; dropping them merges headings with body paragraphs.
-  return text.match(/[^。！？!?;\n]+[。！？!?;；]?|\n+/g) ?? [text]
+  return text.match(/[^。！？!?;；\n]+[。！？!?;；]*|[。！？!?;；]+|\n+/g) ?? [text]
 }
 
 function buildChunkMetadata(content: string, title: string): Pick<

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react'
-import { Platform, Pressable, StyleSheet, View, useWindowDimensions, type PressableProps, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from 'react-native'
+import { Platform, Pressable, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type PressableProps, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from 'react-native'
 import { AppFontContext, Text, TextInput } from '@/components/ui/AppText'
 import { resolveAppInputThemeProps } from '@/components/ui/appInputTheme'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
@@ -13,6 +13,7 @@ import { PressableScale } from '@/components/ui/PressableScale'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useThemeMotion } from '@/hooks/useThemeMotion'
+import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
 import { resolveThemeComponentExpression } from '@/theme/themeExpression'
 import type { MotionIntensity } from '@/theme/themeMotion'
 import { resolveMinimumTouchTargetHeight } from './touchTarget'
@@ -122,6 +123,7 @@ function disabledContentStyle(palette: ReturnType<typeof useIslePalette>) {
 }
 
 export function IsleButton({
+  pressableRef,
   children,
   label,
   accessibilityLabel,
@@ -142,6 +144,7 @@ export function IsleButton({
   style,
   textStyle,
 }: {
+  pressableRef?: Parameters<typeof PressableScale>[0]['ref']
   children?: ReactNode
   label?: string
   accessibilityLabel?: string
@@ -252,6 +255,7 @@ export function IsleButton({
   ) : undefined
   return (
     <PressableScale
+      ref={pressableRef}
       haptic
       interactionProfile={buttonExpression?.motion ?? 'default'}
       disabledOpacity={control.disabledOpacity}
@@ -745,7 +749,7 @@ export function IsleCard({
   const motion = useMotionPreference(true)
   const [hovered, setHovered] = useState(false)
   if (palette.themeId === 'animal-island-ui') {
-    return <NativeCard type={type === 'dashed' ? 'dashed' : 'default'} color={color} hoverable={hoverable}
+    return <NativeCard pattern="none" type={type === 'dashed' ? 'dashed' : 'default'} color={color} hoverable={hoverable}
       onPress={disabled ? undefined : onPress} aria-label={accessibilityLabel} style={[style, contentStyle]}>{children}</NativeCard>
   }
   const design = palette.colors.design
@@ -878,6 +882,18 @@ export function IsleSelect({ options, value, placeholder = 'Select', disabled = 
   const accentMotion = useThemeMotion('accent')
   const motion = menuMotion.intensity
   const [open, setOpen] = useState(false)
+  const triggerRef = useRef<View>(null)
+  const pendingFocus = useRef<{ option: HTMLElement; trigger: HTMLElement; url: string } | null>(null)
+  useLayoutEffect(() => {
+    if (open && !disabled) return
+    const pending = pendingFocus.current
+    pendingFocus.current = null
+    if (!pending || disabled || pending.trigger !== (triggerRef.current as unknown as HTMLElement | null)) return
+    const { option, trigger, url } = pending
+    const doc = option.ownerDocument
+    // Restore only the focus lost when the selected row was removed.
+    if (!option.isConnected && trigger.isConnected && doc.URL === url && doc.activeElement === doc.body) trigger.focus()
+  }, [open, disabled])
   useAppUpdateBlocker(open, 'select-menu')
   const selectionSnapshot = JSON.stringify([value, options.map(option => [option.value, option.label, !!option.disabled])])
   const selection = useRef({ snapshot: selectionSnapshot, disabled, onChange })
@@ -889,10 +905,17 @@ export function IsleSelect({ options, value, placeholder = 'Select', disabled = 
   const reviewedSelection = selection.current
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  function select(next: string) {
+  function select(next: string, event?: GestureResponderEvent) {
     if (!mounted.current || selection.current !== reviewedSelection || selection.current.disabled ||
       !options.some(option => option.value === next && !option.disabled)) return
+    const option = open ? focusedWebPressTarget(event) : undefined
+    const trigger = option ? triggerRef.current as unknown as HTMLElement | null : null
+    const doc = option?.ownerDocument
+    const url = doc?.URL
     selection.current.onChange?.(next)
+    if (option && trigger && doc && url !== undefined && doc === trigger.ownerDocument && doc.activeElement === option) {
+      pendingFocus.current = { option, trigger, url }
+    }
     setOpen(false)
   }
   useEffect(() => {
@@ -917,6 +940,7 @@ export function IsleSelect({ options, value, placeholder = 'Select', disabled = 
   return (
     <View style={style} testID={testID}>
       <IsleButton
+        pressableRef={Platform.OS === 'web' ? triggerRef : undefined}
         label={selected?.label ?? placeholder}
         accessibilityLabel={accessibilityLabel ? `${accessibilityLabel} · ${selected?.label ?? placeholder}` : undefined}
         type="default"
@@ -953,7 +977,7 @@ export function IsleSelect({ options, value, placeholder = 'Select', disabled = 
                     disabled={optionDisabled}
                     accessibilityLabel={option.label}
                     accessibilityState={{ selected: optionActive }}
-                    onPress={() => select(option.value)}
+                    onPress={event => select(option.value, event)}
                     interactionProfile={selectExpression?.motion ?? 'default'}
                     style={{ minHeight: ISLE_MIN_TOUCH_TARGET, borderRadius: Math.min(palette.ui.radius.controlSmall, 8), paddingHorizontal: 10, justifyContent: 'center' }}
                   >

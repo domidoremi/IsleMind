@@ -1,5 +1,6 @@
 import type { ReasoningEffort } from '@/core'
 import type { AIModel, AIProvider } from '@/types/providerContracts'
+import { modelReasoningIsExplicitlyDisabled } from '@/types/modelDeployment'
 
 export interface AnthropicThinkingRequest {
   provider: AIProvider
@@ -42,6 +43,7 @@ export function createAnthropicThinkingPolicy(
       }
 
       const config = dependencies.resolveModelConfig(request.model, request.provider)
+      if (modelReasoningIsExplicitlyDisabled(config)) return undefined
       const explicitlyDeclared = dependencies.reasoningExplicitlyDeclaredForModel(
         request.provider,
         config,
@@ -63,9 +65,9 @@ export function createAnthropicThinkingPolicy(
       }
 
       if (request.reasoningEffort === 'none') {
-        // Opus/Sonnet 5 think by default; omitting the field does not turn it off.
-        // Fable/Mythos are always-on and must never receive type: disabled.
-        return supportsAnthropicDefaultThinking(request.model)
+        // Opus/Sonnet 5.5 reject disabled; Sonnet's between_tools mode still thinks
+        // after tools and cannot represent the UI's fully disabled selection.
+        return supportsAnthropicDisabledThinking(request.model)
           ? { thinking: { type: 'disabled' } }
           : undefined
       }
@@ -104,7 +106,12 @@ export function supportsAnthropicAdaptiveThinking(modelId: string): boolean {
 }
 
 export function supportsAnthropicDefaultThinking(modelId: string): boolean {
-  return /claude-(opus|sonnet)-5(?:$|[-.:])/i.test(modelId)
+  return /claude-(?:(?:opus|sonnet)-5|haiku-5-5)(?:$|[-.:])/i.test(modelId)
+}
+
+export function supportsAnthropicDisabledThinking(modelId: string): boolean {
+  return supportsAnthropicDefaultThinking(modelId) &&
+    !/claude-(opus|sonnet)-5-5(?:$|[-.:])/i.test(modelId)
 }
 
 export function usesAnthropicOutputConfigOnlyThinking(modelId: string): boolean {

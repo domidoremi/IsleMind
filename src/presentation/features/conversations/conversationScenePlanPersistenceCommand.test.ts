@@ -14,8 +14,8 @@ let save: jest.Mock
 beforeEach(() => {
   current = original
   save = jest.fn(async (value: Conversation) => { current = value })
-  persistence = { loadRecords: async () => current ? [current] : [], loadRecord: async () => current,
-    loadPage: async () => ({ conversations: [], hasMore: false }),
+  persistence = { loadRecord: async () => current,
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }),
     saveRecord: save, deleteRecord: async id => { if (current?.id === id) current = undefined }, replaceRecords: async values => { current = values[0] },
     readActiveSelection: async () => null, writeActiveSelection: async () => undefined }
   bindConversationStorePersistence(persistence)

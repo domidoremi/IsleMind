@@ -1,10 +1,9 @@
-import { act, fireEvent, render } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import { useSettingsStore } from '@/store/settingsStore'
 import { SettingsNavigationContent } from './SettingsNavigationContent'
-import { SETTINGS_TASK_AREAS, settingsTaskNavigationState } from './settingsTaskNavigationState'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
-import { useWindowDimensions } from 'react-native'
+import { Dimensions, useWindowDimensions } from 'react-native'
 import { createSettingsSearchPersistence, SETTINGS_SEARCH_SCHEMA } from '@/modules/settings'
 import {
   bindSettingsStorePersistence,
@@ -12,7 +11,12 @@ import {
   type SettingsStorePersistence,
 } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 
-const mockTranslate = (key: string) => key
+const mockTranslate = (key: string, values?: { count?: number }) => {
+  if (!/^taskWorkspace\.settings\.resultCount(?:One)?$/.test(key)) return key
+  const en = jest.requireActual('@/i18n/resources/en.json')
+  const value = key.split('.').reduce((node, part) => node?.[part], en)
+  return typeof value === 'string' ? value.replace('{{count}}', String(values?.count)) : key
+}
 let mockState: any
 let mockTheme: CanonicalThemeId = 'minimal'
 let searchPersistence: SettingsStorePersistence
@@ -38,7 +42,6 @@ jest.mock('@/components/ui/isle', () => ({
 
 beforeEach(() => {
   mockTheme = 'minimal'
-  settingsTaskNavigationState.select('everyday')
   jest.mocked(useWindowDimensions).mockReturnValue({ width: 390, height: 844, fontScale: 1, scale: 1 })
   mockState = { providers: [], settings: { language: 'en' } }
   savedQuery = null
@@ -64,13 +67,8 @@ it('opens actual settings directly instead of category detours', async () => {
   expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/providers', params: { setup: 'add', returnTo: 'settings' } })
   expect(screen.queryByTestId('settings-quick-start')).toBeNull()
   expect(screen.queryByTestId('settings-category-models')).toBeNull()
-  const destinationsOpened = jest.mocked(router.push).mock.calls.length
-  await fireEvent.press(screen.getByTestId('settings-task-manage'))
-  for (const id of ['governance', 'data']) expect(screen.getByTestId(`settings-entry-${id}`)).toBeTruthy()
-  await fireEvent.press(screen.getByTestId('settings-task-capabilities'))
-  expect(screen.getByTestId('settings-entry-mcp')).toBeTruthy()
-  expect(router.push).toHaveBeenCalledTimes(destinationsOpened)
-  await fireEvent.press(screen.getAllByLabelText('settingsWorkspace.manual')[0])
+  for (const id of ['mcp', 'governance', 'data']) expect(screen.getByTestId(`settings-entry-${id}`)).toBeTruthy()
+  await fireEvent.press(screen.getByTestId('settings-entry-help'))
   expect(router.push).toHaveBeenCalledWith({ pathname: '/help', params: { returnTo: 'settings' } })
 })
 it('updates input immediately but isolates debounced search from store subscribers', async () => {
@@ -97,6 +95,14 @@ it('keeps field-level matches out of category lists', async () => {
   expect(screen.queryByTestId('settings-entry-governance.proxyBaseUrl')).toBeNull()
 })
 
+it('keeps the result count in search, not in the settings groups', async () => {
+  const screen = await render(<SettingsNavigationContent />)
+  expect(screen.queryByText('1 matching destination')).toBeNull()
+  await fireEvent.changeText(screen.getByLabelText('settings.search'), 'settings.systemStatusNotifications')
+  await waitFor(() => expect(screen.getByTestId('settings-result-notifications')).toBeTruthy())
+  expect(screen.getByText('1 matching destination')).toBeTruthy()
+})
+
 it('shows only the default connection and a model explicitly selected for that provider', async () => {
   mockState = { providers: [{ id: 'one', name: 'Local test connection', enabled: true }], settings: {
     language: 'en', defaultProvider: 'one', lastPreferredModel: { providerId: 'other', model: 'unrelated-model' },
@@ -108,7 +114,7 @@ it('shows only the default connection and a model explicitly selected for that p
   expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/providers', params: { returnTo: 'settings' } })
   mockState.settings.lastPreferredModel = { providerId: 'one', model: 'selected-model' }
   await screen.rerender(<SettingsNavigationContent shellNavigation />)
-  expect(screen.getAllByText('selected-model').length).toBeGreaterThan(0)
+  expect(screen.getByText('Local test connection · selected-model')).toBeTruthy()
 })
 
 it('does not label a disabled default connection as active', async () => {
@@ -124,7 +130,7 @@ it('manages existing connections without forcing import when no default is selec
   const screen = await render(<SettingsNavigationContent />)
   expect(screen.queryByText('settingsUx.addConnection')).toBeNull()
   expect(screen.queryByText('settingsUx.design.currentConnection')).toBeNull()
-  expect(screen.getByText('settingsUx.design.manageConnections')).toBeTruthy()
+  expect(screen.getByText('settings.providerManagement')).toBeTruthy()
   await fireEvent.press(screen.getByTestId('settings-entry-providers'))
   expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/providers', params: { returnTo: 'settings' } })
   await screen.rerender(<SettingsNavigationContent category="models" />)
@@ -132,103 +138,61 @@ it('manages existing connections without forcing import when no default is selec
   expect(router.push).toHaveBeenLastCalledWith({ pathname: '/settings/providers', params: { returnTo: 'settings' } })
 })
 
-it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'] as const)('%s exposes one task area without losing any destination or connection setup semantics', async family => {
+it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'] as const)('%s places every destination in one scannable list', async family => {
   mockTheme = family
   const screen = await render(<SettingsNavigationContent />)
-  expect(screen.getAllByTestId(/^settings-entry-/).map(row => row.props.testID)).toEqual([
-    'settings-entry-providers', 'settings-entry-scenes', 'settings-entry-preferences', 'settings-entry-appearance',
-  ])
-  expect(screen.queryByTestId('settings-entry-danger')).toBeNull()
-  const all = new Set<string>()
-  for (const area of SETTINGS_TASK_AREAS) {
-    await fireEvent.press(screen.getByTestId(`settings-task-${area}`))
-    expect(screen.getByTestId(`settings-task-${area}`).props.accessibilityState.selected).toBe(true)
-    screen.getAllByTestId(/^settings-entry-/).forEach(row => all.add(row.props.testID))
+  const entries = screen.getAllByTestId(/^settings-entry-/).map(row => row.props.testID)
+  expect(entries.slice(0, 3)).toEqual(['settings-entry-providers', 'settings-entry-appearance', 'settings-entry-preferences'])
+  expect(entries).toHaveLength(19)
+  expect(new Set(entries).size).toBe(19)
+  expect(entries).toEqual(expect.arrayContaining(['settings-entry-routing', 'settings-entry-scenes', 'settings-entry-danger']))
+  for (const id of ['general', 'assistant', 'connections', 'system']) {
+    expect(screen.getByTestId(`settings-group-${id}`)).toHaveStyle({ width: '100%' })
+    expect(screen.getAllByText(`settingsUx.sections.${id}`)).toHaveLength(1)
   }
-  expect(all.size).toBe(19)
-  expect(all.has('settings-entry-routing')).toBe(true)
-  expect(all.has('settings-entry-scenes')).toBe(true)
   expect(router.push).not.toHaveBeenCalled()
   await fireEvent.press(screen.getByTestId('settings-entry-providers'))
   expect(router.push).toHaveBeenLastCalledWith({ pathname: '/settings/providers', params: { setup: 'add', returnTo: 'settings' } })
-  await fireEvent.press(screen.getByTestId('settings-task-everyday'))
   await fireEvent.press(screen.getByTestId('settings-entry-appearance'))
   expect(router.push).toHaveBeenLastCalledWith({ pathname: '/settings/system/appearance', params: { returnTo: 'settings' } })
 })
 
-it('reflows desktop shortcuts into one column at large font scale without replacing the search input', async () => {
+it('preserves single-column settings and search identity at large desktop font scale', async () => {
   mockTheme = 'material'
+  const dimensions = jest.spyOn(Dimensions, 'get')
+  dimensions.mockReturnValue({ width: 1280, height: 900, fontScale: 1, scale: 1 })
   jest.mocked(useWindowDimensions).mockReturnValue({ width: 1280, height: 900, fontScale: 1, scale: 1 })
   const screen = await render(<SettingsNavigationContent />)
   const search = screen.getByLabelText('settings.search')
-  expect(screen.getByTestId('settings-task-items')).toHaveStyle({ flexDirection: 'row' })
+  const groups = screen.getAllByTestId(/^settings-group-/)
+  dimensions.mockReturnValue({ width: 1280, height: 900, fontScale: 1.6, scale: 1 })
   jest.mocked(useWindowDimensions).mockReturnValue({ width: 1280, height: 900, fontScale: 1.6, scale: 1 })
   await screen.rerender(<SettingsNavigationContent shellNavigation />)
-  expect(screen.getByTestId('settings-task-items')).toHaveStyle({ flexDirection: 'column' })
-  expect(screen.getByTestId('settings-entry-appearance')).toHaveStyle({ flexDirection: 'row', width: '100%' })
+  expect(screen.getAllByTestId(/^settings-group-/)).toEqual(groups)
+  expect(screen.getByTestId('settings-entry-appearance')).toHaveStyle({ flexDirection: 'row' })
   expect(screen.getByLabelText('settings.search')).toBe(search)
 })
 
-it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'] as const)(
-  '%s gives mobile task rows a non-wrapping full-width list',
-  async family => {
-    mockTheme = family
-    const screen = await render(<SettingsNavigationContent />)
-    for (const area of SETTINGS_TASK_AREAS) {
-      await fireEvent.press(screen.getByTestId(`settings-task-${area}`))
-      expect(screen.getByTestId('settings-task-items')).toHaveStyle({
-        width: '100%', flexDirection: 'column', flexWrap: 'nowrap', alignItems: 'stretch',
-      })
-      for (const row of screen.getAllByTestId(/^settings-entry-/).filter(row => row.props.testID !== 'settings-entry-providers')) {
-        expect(row).toHaveStyle({ width: '100%', flexDirection: 'row', flexShrink: 0 })
-      }
-    }
-  },
-)
-
-it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'] as const)(
-  '%s keeps section headings subordinate and removes redundant introduction',
-  async family => {
-    mockTheme = family
-    const screen = await render(<SettingsNavigationContent />)
-    const colors = require('@/theme/colors').getColors('light', family)
-    const type = colors.design.semantic.typography
-    const heading = type.label
-    for (const id of ['everyday', 'capabilities', 'manage', 'support']) {
-      await fireEvent.press(screen.getByTestId(`settings-task-${id}`))
-      expect(screen.getByTestId(`settings-group-heading-${id}`)).toHaveStyle({
-        fontSize: heading.fontSize,
-        color: colors.textSecondary,
-      })
-    }
-    expect(screen.queryByText('livelyUi.settingsIntro')).toBeNull()
-    if (family === 'minimal') expect(screen.queryByText('ISLEMIND')).toBeNull()
-  },
-)
-
-it('retains task selection through search, appearance changes, and a return route without writing settings', async () => {
+it('keeps the list mounted through search and appearance changes without writing settings', async () => {
   jest.useFakeTimers()
   const screen = await render(<SettingsNavigationContent />)
   const search = screen.getByLabelText('settings.search')
-  await fireEvent.press(screen.getByTestId('settings-task-capabilities'))
-  const navigator = screen.getByTestId('settings-task-navigator')
+  const mcp = screen.getByTestId('settings-entry-mcp')
   await fireEvent.changeText(search, 'temperature')
   await act(() => jest.advanceTimersByTime(120))
   expect(screen.getByTestId('settings-result-temperature')).toBeTruthy()
   expect(screen.queryByTestId('settings-entry-mcp')).toBeNull()
   await fireEvent.changeText(search, '')
   await act(() => jest.advanceTimersByTime(120))
-  expect(screen.getByTestId('settings-task-navigator')).toBe(navigator)
-  expect(screen.getByTestId('settings-task-capabilities').props.accessibilityState.selected).toBe(true)
+  expect(screen.getByTestId('settings-entry-mcp')).toBe(mcp)
   for (const family of ['monet', 'material', 'liquid-glass', 'animal-island-ui'] as const) {
     mockTheme = family
     await screen.rerender(<SettingsNavigationContent />)
     expect(screen.getByLabelText('settings.search')).toBe(search)
-    expect(screen.getByTestId('settings-task-capabilities').props.accessibilityState.selected).toBe(true)
+    expect(screen.getByTestId('settings-entry-mcp')).toBe(mcp)
   }
   await screen.unmount()
   const returned = await render(<SettingsNavigationContent />)
-  expect(returned.getByTestId('settings-task-capabilities').props.accessibilityState.selected).toBe(true)
   expect(returned.getByTestId('settings-entry-mcp')).toBeTruthy()
   expect(searchPersistence.settings.save).not.toHaveBeenCalled()
   expect(searchPersistence.providers.save).not.toHaveBeenCalled()

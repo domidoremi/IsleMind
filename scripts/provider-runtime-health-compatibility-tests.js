@@ -42,6 +42,18 @@ function registerTypeScriptSupport() {
   }
 
   Module._load = function loadWithMocks(request, parent, isMain) {
+    if (parent?.filename === path.join(root, 'src', 'bootstrap', 'providerRuntimeHealth.ts')) {
+      if (request === '@/store/settingsStore') {
+        return {
+          useSettingsStore: {
+            getState: () => ({ providers: [], updateProviderCredentialGroupHealth: async () => {} }),
+          },
+        }
+      }
+      if (request === './secureCredentialStorage') {
+        return { runIfProviderCredentialCurrent: async (_provider, work) => work() }
+      }
+    }
     if (request === '@react-native-async-storage/async-storage') {
       return {
         __esModule: true,
@@ -206,7 +218,7 @@ async function run() {
   assert.ok(providerRuntimeHealthSource.includes('retryAfterMsFromFailure'), 'runtime health source applies retry-after cooldown policy')
   assert.ok(providerRuntimeHealthSource.includes('providerHealthActiveStatus'), 'runtime health source resolves active cooldown and circuit states')
   assert.ok(providerRuntimeHealthSource.includes('catch'), 'runtime health telemetry is isolated from provider execution failures')
-  assert.ok(providerRuntimeHealthBindingSource.includes('createProviderRuntimeHealth(providerHealthRepository)'), 'bootstrap binds runtime health orchestration to concrete persistence')
+  assert.match(providerRuntimeHealthBindingSource, /createProviderRuntimeHealth\(providerHealthRepository[,)]/, 'bootstrap binds runtime health orchestration to concrete persistence')
   assert.equal(fs.existsSync(path.join(root, 'src/services/ai/providerRuntimeHealth.ts')), false, 'legacy provider runtime health service is removed')
 
   const providerHealthRepositorySource = readSource('src/modules/providers/providerHealthRepository.ts')

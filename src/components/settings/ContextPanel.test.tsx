@@ -7,6 +7,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import { KnowledgeRepositoryConflictError, type KnowledgeDocumentRecord } from '@/modules/knowledge/contracts'
 import type { LocalEmbeddingDownloadOptions, LocalEmbeddingDownloadProgress, LocalEmbeddingModelView } from '@/bootstrap/localModelRuntime'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
+import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast } from '@/components/ui/appFeedbackState'
 import { CANONICAL_THEME_IDS } from '@/types/settingsContracts'
 import {
   createLocalEmbeddingModelCatalogPolicy,
@@ -34,6 +35,7 @@ let mockMode: 'light' | 'dark' = 'light'
 let mockAnimations: { from?: unknown; transition?: { duration: number } }[] = []
 const mockUpdate = jest.fn(publishModelSettings)
 const mockGetKey = jest.fn(async () => '')
+const mockSetKey = jest.fn(async () => undefined)
 let mockCatalogKeyGetter = mockGetKey
 const mockFlush = jest.fn()
 const mockToast = jest.fn()
@@ -66,6 +68,7 @@ let mockRemove: (event: { data: { action: unknown } }) => void
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: Object.assign((select: any) => select({
   settings: mockSettings, updateSettings: mockUpdate, getPrimaryConfiguredProvider: (...args: unknown[]) => mockPrimaryProvider(...args),
   getTavilyApiKey: mockCatalogKeyGetter, getGoogleSearchApiKey: mockGetKey, getBingSearchApiKey: mockGetKey, getCustomSearchApiKey: mockGetKey,
+  setTavilyApiKey: mockSetKey, setGoogleSearchApiKey: mockSetKey, setBingSearchApiKey: mockSetKey, setCustomSearchApiKey: mockSetKey,
 }), { getState: () => ({ settings: mockSettings }), subscribe: (listener: (state: { settings: Record<string, unknown> }) => void) => {
   mockSettingsListeners.add(listener)
   return () => { mockSettingsListeners.delete(listener); mockSettingsUnsubscribe() }
@@ -128,6 +131,7 @@ jest.mock('./ContextDiagnosticsSection', () => ({
 }))
 jest.mock('./MemoryReviewSection', () => ({ MemoryReviewSection: (props: unknown) => { mockMemoryProps = props; return null } }))
 jest.mock('./theme-experiences/ContextSettingsExperiences', () => ({
+  ContextSettingsLead: ({ toggles }: any) => toggles,
   MinimalContextSettingsLead: ({ toggles }: any) => toggles,
   MaterialContextSettingsLead: ({ toggles }: any) => toggles,
   MonetContextSettingsLead: ({ toggles }: any) => toggles,
@@ -155,7 +159,46 @@ jest.mock('@/components/ui/isle', () => {
   }
 })
 
+async function renderKnowledgeControls(element: React.ReactElement) {
+  const screen = await render(element)
+  const add = screen.queryByLabelText('contextExperience.addKnowledge')
+  if (add && !add.props.accessibilityState.expanded) await fireEvent.press(add)
+  const tools = screen.queryByRole('button', { name: /^contextPanel\.knowledgeTools\./ })
+  if (tools && !tools.props.accessibilityState.expanded) await fireEvent.press(tools)
+  return screen
+}
+
+async function assetButton(screen: Awaited<ReturnType<typeof render>>, label: string) {
+  if (label === 'common.delete' && !screen.queryByLabelText(label)) {
+    await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+  }
+  return screen.getByLabelText(label)
+}
+
 const label = 'contextPanel.localModel.mirrorBaseUrl'
+
+it('exposes search and reading without opening recovery or import, retaining the query through theme changes', async () => {
+  const doc = { id: 'visible-document', title: 'Visible notes', mimeType: 'text/plain', size: 20, chunkCount: 1,
+    status: 'ready' as const, createdAt: 1, updatedAt: 1 }
+  mockDocuments.mockResolvedValue([doc])
+  const open = jest.fn()
+  const screen = await render(<ContextPanel providers={[]} section="knowledge" onOpenKnowledge={open} />)
+  const input = screen.getByLabelText('contextPanel.knowledgeFilter')
+  expect(screen.queryByLabelText('contextPanel.importKnowledgeFile')).toBeNull()
+  expect(screen.queryByTestId('knowledge-status-focus')).toBeNull()
+  await fireEvent.changeText(input, 'Visible')
+  for (const theme of CANONICAL_THEME_IDS) {
+    mockTheme = theme
+    await screen.rerender(<ContextPanel providers={[]} section="knowledge" onOpenKnowledge={open} />)
+    expect(screen.getByLabelText('contextPanel.knowledgeFilter')).toBe(input)
+    expect(input.props.value).toBe('Visible')
+  }
+  await fireEvent.press(screen.getByLabelText('contextExperience.readDocument'))
+  expect(open).toHaveBeenCalledWith(doc.id)
+  expect(mockImportFile).not.toHaveBeenCalled()
+  expect(mockDocumentDelete).not.toHaveBeenCalled()
+})
+
 function Page() {
   return <SettingsEditBoundary><SettingsSectionContext.Provider value={{ target: 'local-model-mirror', register: () => undefined }}><ContextPanel providers={[]} section="context" /></SettingsSectionContext.Provider></SettingsEditBoundary>
 }
@@ -169,6 +212,7 @@ beforeEach(() => {
   mockSettingsListeners.clear()
   mockUpdate.mockReset().mockImplementation(publishModelSettings)
   mockFlush.mockReset().mockResolvedValue(undefined)
+  mockSetKey.mockReset().mockResolvedValue(undefined)
   mockConfirm.mockReset().mockResolvedValue(true)
   mockDocuments.mockReset().mockResolvedValue([])
   mockMemories = []
@@ -1494,7 +1538,7 @@ it('holds the recovery mutex through saved-state readback and prevents retained 
   mockDocuments.mockResolvedValue([document])
   let finish!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   const retained = mockImportPresses['contextPanel.knowledgeRecoveryRebuild']
   await act(async () => { retained(); retained() })
   expect(mockRebuild).toHaveBeenCalledTimes(1)
@@ -1517,7 +1561,7 @@ it('retires recovery during provider admission without starting index work or fe
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   let admit!: () => void
   mockPrimaryProvider.mockImplementationOnce(() => new Promise<undefined>(resolve => { admit = () => resolve(undefined) }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   const retained = mockImportPresses['contextPanel.knowledgeRecoveryRebuild']
   await act(async () => { retained() })
   await screen.unmount()
@@ -1530,7 +1574,7 @@ it('aborts an unmounted recovery signal and suppresses later readback and succes
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   let finish!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   const signal = mockRebuild.mock.calls[0][1]?.signal as AbortSignal
   expect(signal).toBeInstanceOf(AbortSignal)
@@ -1544,7 +1588,7 @@ it('aborts an unmounted recovery signal and suppresses later readback and succes
 it('requires an explicit successful list reload before repeating acknowledged recovery with failed readback', async () => {
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   mockRebuild.mockImplementationOnce(async () => { mockDocuments.mockRejectedValueOnce(new Error('readback unavailable')); return 1 })
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   const retained = mockImportPresses['contextPanel.knowledgeRecoveryRebuild']
   await act(async () => { retained() })
   expect(screen.getAllByRole('alert').some(node => node.props.children === 'settingsSubsystem.operationReadbackFailed')).toBe(true)
@@ -1558,7 +1602,7 @@ it('requires an explicit successful list reload before repeating acknowledged re
 
 it('shows interrupted nonempty documents in the recovery entry without claiming empty text can be rebuilt', async () => {
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'extracting' }])
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   expect(screen.getByLabelText('contextPanel.knowledgeRecoveryRebuild')).toBeTruthy()
   expect(screen.getByText('contextPanel.knowledgeRecoverySourceHint')).toBeTruthy()
 })
@@ -1566,7 +1610,7 @@ it('shows interrupted nonempty documents in the recovery entry without claiming 
 it('retains explicit recovery readback retry when a different successful read supersedes it', async () => {
   const document = { ...reviewedDocument(), status: 'error' as const }
   mockDocuments.mockResolvedValue([document])
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   let readback!: (documents: KnowledgeDocument[]) => void
   mockDocuments.mockImplementationOnce(() => new Promise(resolve => { readback = resolve }))
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
@@ -1586,7 +1630,7 @@ it('retains explicit recovery readback retry when a different successful read su
 it('contains recovery failure, reloads partial saved state, and allows an explicit retry', async () => {
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   mockRebuild.mockRejectedValueOnce(new KnowledgeRepositoryConflictError())
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict')
   expect(mockDocuments).toHaveBeenCalledTimes(2)
@@ -1602,24 +1646,31 @@ it('captures the displayed local model selection before delayed recovery provide
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   let admit!: () => void
   mockPrimaryProvider.mockImplementationOnce(() => new Promise<undefined>(resolve => { admit = () => resolve(undefined) }))
-  await render(<ContextPanel providers={[]} section="knowledge" />)
+  await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   mockSettings.localEmbeddingModelId = 'unreviewed-model'
   await act(async () => { admit() })
   expect(mockRebuild.mock.calls[0][0].localEmbeddingModelId).toBe('reviewed-model')
 })
 
-it('binds file-import provider selection and index options to displayed settings before admission waits', async () => {
-  let admit!: () => void
-  mockPrimaryProvider.mockImplementationOnce(() => new Promise<undefined>(resolve => { admit = () => resolve(undefined) }))
+it('opens file import without waiting for credentials and uses the displayed configuration after selection', async () => {
+  let select!: () => Promise<void>
+  mockImportFile.mockImplementationOnce((_provider, _model, options) => new Promise(resolve => {
+    select = async () => {
+      await options.resolveProvider(options.signal)
+      resolve({ ok: true, message: 'Imported' })
+    }
+  }))
   mockSettings.embeddingMode = 'local'; mockSettings.localEmbeddingModelId = 'reviewed-local'
   const providers = [{ id: 'reviewed-provider', baseUrl: 'https://reviewed.invalid/v1' }] as AIProvider[]
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={providers} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={providers} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
+  expect(mockImportFile).toHaveBeenCalledTimes(1)
+  expect(mockPrimaryProvider).not.toHaveBeenCalled()
   mockSettings.embeddingMode = 'provider'; mockSettings.localEmbeddingModelId = 'changed-local'
   providers[0].baseUrl = 'https://changed.invalid/v1'
-  await act(async () => { admit() })
+  await act(select)
   expect(mockPrimaryProvider.mock.calls[0][0]).toMatchObject({
     settings: { embeddingMode: 'local', localEmbeddingModelId: 'reviewed-local' },
     providers: [{ baseUrl: 'https://reviewed.invalid/v1' }], signal: expect.any(AbortSignal),
@@ -1646,7 +1697,7 @@ it('uses the displayed self-test default and provider catalog for its cancellabl
 it('uses one reviewed settings snapshot for recovery indexing and primary-provider policy admission', async () => {
   mockSettings.defaultProvider = 'reviewed-provider'; mockSettings.embeddingMode = 'local'
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   expect(mockPrimaryProvider.mock.calls[0][0]).toMatchObject({
     settings: { defaultProvider: 'reviewed-provider', embeddingMode: 'local' }, providers: [],
@@ -1661,7 +1712,7 @@ it('cancels recovery without releasing the asset mutex before adapter settlement
   mockDocuments.mockResolvedValue([document])
   let finish!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   const rebuild = mockImportPresses['contextPanel.knowledgeRecoveryRebuild']
   await act(async () => { rebuild() })
   const signal = mockRebuild.mock.calls[0][1].signal
@@ -1689,7 +1740,7 @@ it('cancels recovery before provider admission without starting indexing and ret
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   let admit!: () => void
   mockPrimaryProvider.mockImplementationOnce(() => new Promise<undefined>(resolve => { admit = () => resolve(undefined) }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   const cancel = mockImportPresses['contextPanel.cancelKnowledgeRebuild']
   await act(async () => { cancel(); cancel() })
@@ -1706,7 +1757,7 @@ it('does not let an earlier recovery cancel callback stop a newer rebuild', asyn
   let first!: () => void, second!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { first = resolve }))
     .mockImplementationOnce(() => new Promise<void>(resolve => { second = resolve }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   const earlierCancel = mockImportPresses['contextPanel.cancelKnowledgeRebuild']
   await act(async () => { first() })
@@ -1725,7 +1776,7 @@ it('retires explicit recovery cancellation when acknowledgement has entered save
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   let finish!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   const cancel = mockImportPresses['contextPanel.cancelKnowledgeRebuild']
   const signal = mockRebuild.mock.calls[0][1].signal
@@ -1744,7 +1795,7 @@ it.each(['failed', 'superseded'] as const)('requires explicit reload after %s ca
   mockDocuments.mockResolvedValue([document])
   let finish!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   const rebuild = mockImportPresses['contextPanel.knowledgeRecoveryRebuild']
   await act(async () => { rebuild() })
   await act(async () => { mockImportPresses['contextPanel.cancelKnowledgeRebuild']() })
@@ -1785,7 +1836,7 @@ it('suppresses cancelled recovery feedback and retained cancel callbacks after u
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   let finish!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   const cancel = mockImportPresses['contextPanel.cancelKnowledgeRebuild']
   await act(async () => { cancel() })
@@ -1801,7 +1852,7 @@ it('does not hide a failed derived-index repair behind the recovery cancelled st
   mockRebuild.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
     fail = () => reject(new AggregateError([new Error('cancelled'), new Error('repair failed')], 'Recovery repair failed'))
   }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
   await act(async () => { mockImportPresses['contextPanel.cancelKnowledgeRebuild']() })
   await act(async () => { fail() })
@@ -1814,7 +1865,7 @@ it('keeps settings traversal busy while a cancelled rebuild and its readback are
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   let finish!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Retained unsaved text')
   await act(async () => { mockImportPresses['contextPanel.knowledgeRecoveryRebuild']() })
@@ -1840,7 +1891,7 @@ it('requires reload after cancelled repair failure and failed readback without a
   mockRebuild.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
     fail = () => reject(new AggregateError([new Error('cancelled'), new Error('repair failed')], 'Recovery repair failed'))
   }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   const rebuild = mockImportPresses['contextPanel.knowledgeRecoveryRebuild']
   await act(async () => { rebuild() })
   await act(async () => { mockImportPresses['contextPanel.cancelKnowledgeRebuild']() })
@@ -1861,7 +1912,7 @@ it('retires an outstanding cancelled rebuild readback after unmount without feed
   mockDocuments.mockResolvedValue([{ ...reviewedDocument(), status: 'error' }])
   let finish!: () => void
   mockRebuild.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   const rebuild = mockImportPresses['contextPanel.knowledgeRecoveryRebuild']
   await act(async () => { rebuild() })
   const cancel = mockImportPresses['contextPanel.cancelKnowledgeRebuild']
@@ -1876,6 +1927,53 @@ it('retires an outstanding cancelled rebuild readback after unmount without feed
   expect(mockRebuild).toHaveBeenCalledTimes(1)
   expect(mockNotice).not.toHaveBeenCalled()
   expect(mockToast).not.toHaveBeenCalled()
+})
+
+it('retries the reviewed search configuration after memory committed but persistence failed', async () => {
+  mockSettings.searchProvider = 'custom'
+  mockSettings.customSearchEndpoint = 'https://saved.invalid/search'
+  let durable = { ...mockSettings }
+  let latestSave = Promise.resolve()
+  let writes = 0
+  mockUpdate.mockImplementation(patch => {
+    publishModelSettings(patch)
+    latestSave = ++writes === 1 ? Promise.reject(new Error('disk unavailable')) : Promise.resolve().then(() => { durable = { ...mockSettings } })
+    void latestSave.catch(() => undefined)
+  })
+  mockFlush.mockImplementation(() => latestSave)
+  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="context" /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-search-provider'))
+  const input = screen.getByLabelText('contextPanel.customSearchEndpoint')
+  await fireEvent.changeText(input, 'https://reviewed.invalid/search')
+  await fireEvent.press(screen.getByLabelText('contextPanel.saveSearchConfig'))
+  expect(mockSettings.customSearchEndpoint).toBe('https://reviewed.invalid/search')
+  expect(durable.customSearchEndpoint).toBe('https://saved.invalid/search')
+  expect(input.props.value).toBe('https://reviewed.invalid/search')
+  const failure = mockToast.mock.calls.at(-1)![0]
+  expect(failure).toEqual(expect.objectContaining({ title: 'settingsWorkspace.saveFailed', replaceKey: expect.any(String) }))
+  await fireEvent.press(screen.getByLabelText('contextPanel.saveSearchConfig'))
+  expect(writes).toBe(2)
+  expect(durable.customSearchEndpoint).toBe('https://reviewed.invalid/search')
+  expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsWorkspace.saved', tone: 'mint', replaceKey: failure.replaceKey })
+  expect(screen.getByLabelText('common.saved')).toBeTruthy()
+})
+
+it('does not overwrite a search endpoint changed while key persistence was pending', async () => {
+  mockSettings.searchProvider = 'custom'
+  mockSettings.customSearchEndpoint = 'https://saved.invalid/search'
+  let finish!: () => void
+  mockSetKey.mockImplementationOnce(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined) }))
+  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="context" /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-search-provider'))
+  const input = screen.getByLabelText('contextPanel.customSearchEndpoint')
+  await fireEvent.changeText(input, 'https://reviewed.invalid/search')
+  await fireEvent.press(screen.getByLabelText('contextPanel.saveSearchConfig'))
+  publishModelSettings({ customSearchEndpoint: 'https://external.invalid/search' })
+  await act(() => finish())
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockSettings.customSearchEndpoint).toBe('https://external.invalid/search')
+  expect(input.props.value).toBe('https://reviewed.invalid/search')
+  expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
 })
 
 it('opens search with only relevant credentials and keeps it separate from the RAG editor', async () => {
@@ -1921,7 +2019,7 @@ it.each(['memory', 'knowledge'] as const)('makes the disabled %s master switch e
 
 it('distinguishes catalog read failure from an empty knowledge library and retries locally', async () => {
   mockDocuments.mockRejectedValueOnce(new Error('database unavailable'))
-  const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
+  const screen = await renderKnowledgeControls(<ContextPanel providers={[]} section="knowledge" />)
   expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed')
   expect(screen.queryByText('contextPanel.noKnowledgeFiles')).toBeNull()
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
@@ -1933,7 +2031,7 @@ it('distinguishes catalog read failure from an empty knowledge library and retri
 it.each(['file', 'text'] as const)('contains %s import failures, retains drafts, and allows an explicit retry', async kind => {
   const operation = kind === 'file' ? mockImportFile : mockImportPlainText
   operation.mockRejectedValueOnce(new Error('The document text is invalid.'))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeTitle'), 'Retained title')
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Retained text')
@@ -1955,12 +2053,12 @@ it.each(['ready', 'error'] as const)('lets knowledge filters close and reopen wi
   mockDocuments.mockResolvedValue([{ id: 'qa-document', title: 'QA knowledge', mimeType: 'text/plain', size: 24, chunkCount: status === 'ready' ? 1 : 0, status, error: status === 'error' ? 'QA indexing failed' : undefined, createdAt: 1, updatedAt: 1 }])
   const screen = await render(<ContextPanel providers={[]} section="knowledge" />)
   const disclosure = () => screen.getByRole('button', { name: /^contextPanel.knowledgeTools\./ })
-  if (status === 'ready') await fireEvent.press(disclosure())
+  await fireEvent.press(disclosure())
   expect(disclosure().props.accessibilityState.expanded).toBe(true)
   await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeFilter'), 'QA')
   await fireEvent.press(disclosure())
   expect(disclosure().props.accessibilityState.expanded).toBe(false)
-  expect(screen.queryByLabelText('contextPanel.knowledgeFilter')).toBeNull()
+  expect(screen.getByLabelText('contextPanel.knowledgeFilter').props.value).toBe('QA')
   expect(screen.getByTestId('knowledge-filter-summary')).toBeTruthy()
   expect(screen.getByText('QA knowledge')).toBeTruthy()
   await fireEvent.press(disclosure())
@@ -2014,10 +2112,10 @@ it.each(['confirm', 'reject'] as const)('binds pending-memory %s to the record s
   mockMemories = [reviewed]
   let answer!: (value: boolean) => void
   mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve }))
-  const operation = action === 'confirm' ? mockMemoryUpdate : mockMemoryDelete
+  const operation = action === 'confirm' ? mockMemoryUpdate : mockMemoryClear
   operation.mockImplementation(async (...args: any[]) => {
-    const options = args[action === 'confirm' ? 2 : 1]
-    if (options?.expectedMemory?.content !== mockMemories[0].content && options?.expectedMemory) {
+    const expected = action === 'confirm' ? args[2]?.expectedMemory : args[0]?.expectedMemories?.[0]
+    if (expected?.content !== mockMemories[0].content && expected) {
       throw new Error('record changed during confirmation')
     }
     mockMemories = action === 'confirm'
@@ -2036,9 +2134,10 @@ it.each(['confirm', 'reject'] as const)('binds pending-memory %s to the record s
   expect(mockMemories).toEqual([{ ...reviewed, content: 'Changed while the prompt was open' }])
   expect(operation).toHaveBeenCalledWith(...(action === 'confirm'
     ? [reviewed.id, 'active', expect.objectContaining({ expectedMemory: reviewed, expectedActiveMemory: null })]
-    : [reviewed.id, expect.objectContaining({ expectedMemory: reviewed })]))
+    : [expect.objectContaining({ expectedMemories: [reviewed] })]))
   expect(mockMemoryProps.confirmingMemories).toBe(false)
-  expect(mockToast).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledTimes(1)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsSubsystem.operationFailed', tone: 'danger' }))
 })
 
 it.each(['memory', 'knowledge'] as const)('binds a %s clear to the displayed collection and preserves records arriving during the prompt', async section => {
@@ -2076,8 +2175,8 @@ it('binds individual knowledge deletion to the document whose title was confirme
   mockDocuments.mockResolvedValue([reviewed])
   let answer!: (value: boolean) => void
   mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
-  await fireEvent.press(screen.getByLabelText('common.delete'))
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.press(await assetButton(screen, 'common.delete'))
   expect(mockDocumentDelete).not.toHaveBeenCalled()
   mockDocuments.mockResolvedValue([{ ...reviewed, title: 'External replacement' }])
   await act(async () => { answer(true) })
@@ -2090,13 +2189,13 @@ it.each(['minimal', 'material', 'monet', 'liquid-glass', 'animal-island-ui'])('l
     id: 'reviewed', title: 'Reviewed document', mimeType: 'text/plain', size: 16,
     chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1,
   }])
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   for (const label of ['contextPanel.clearTitle', 'common.delete']) {
     let answer!: (value: boolean) => void
     mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve }))
     const before = mockConfirm.mock.calls.length
-    await fireEvent.press(screen.getByLabelText(label))
-    await fireEvent.press(screen.getByLabelText(label))
+    await fireEvent.press(await assetButton(screen, label))
+    await fireEvent.press(await assetButton(screen, label))
     expect(mockConfirm).toHaveBeenCalledTimes(before + 1)
     expect(screen.getByLabelText(label)).toBeDisabled()
     expect(screen.getByLabelText(label).props.accessibilityState.busy).toBe(true)
@@ -2115,8 +2214,8 @@ it.each(['contextPanel.clearTitle', 'common.delete'])('fails closed and resets b
     chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1,
   }])
   mockConfirm.mockRejectedValueOnce(new Error('dialog unavailable'))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
-  await fireEvent.press(screen.getByLabelText(label))
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.press(await assetButton(screen, label))
   await waitFor(() => expect(mockToast).toHaveBeenCalledWith({ title: 'settingsSubsystem.operationFailed', tone: 'amber' }))
   expect(screen.getByLabelText(label)).not.toBeDisabled()
   expect(screen.getByLabelText(label).props.accessibilityState.busy).toBe(false)
@@ -2131,7 +2230,7 @@ it('keeps the clear confirmation locked until its local persistence settles', as
   }])
   let finish!: () => void
   mockDocumentClear.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByLabelText('contextPanel.clearTitle'))
   await waitFor(() => expect(mockDocumentClear).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByLabelText('contextPanel.clearTitle'))
@@ -2154,10 +2253,13 @@ it('reports a stale memory review as a conflict, reads back current records, and
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
   expect(mockMemoryProps.memories).toEqual([reviewed])
   expect(mockMemoryProps.confirmingMemories).toBe(false)
-  expect(mockToast).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledTimes(1)
+  const failure = mockToast.mock.calls[0][0]
+  expect(failure).toEqual(expect.objectContaining({ title: 'settingsWorkspace.conflict', replaceKey: expect.any(String) }))
   await act(async () => { mockMemoryProps.onConfirmPendingMemories() })
   await waitFor(() => expect(mockMemoryUpdate).toHaveBeenCalledTimes(2))
   expect(screen.queryByRole('alert')).toBeNull()
+  expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'contextPanel.pendingMemoriesConfirmed', replaceKey: failure.replaceKey }))
 })
 
 it('passes both shown logical facts when activating and the exact target when rejecting a memory', async () => {
@@ -2212,7 +2314,7 @@ it.each(['confirm', 'reject'] as const)('ignores a late memory %s approval after
   await screen.unmount()
   await act(async () => { answer(true) })
   expect(mockMemoryUpdate).not.toHaveBeenCalled()
-  expect(mockMemoryDelete).not.toHaveBeenCalled()
+  expect(mockMemoryClear).not.toHaveBeenCalled()
   expect(mockDocuments).toHaveBeenCalledTimes(1)
   expect(mockToast).not.toHaveBeenCalled()
 })
@@ -2237,8 +2339,8 @@ it.each(['approve', 'reject'] as const)('ignores a late knowledge delete prompt 
   let answer!: (value: boolean) => void
   let reject!: (error: Error) => void
   mockConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve, fail) => { answer = resolve; reject = fail }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
-  await fireEvent.press(screen.getByLabelText('common.delete'))
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  await fireEvent.press(await assetButton(screen, 'common.delete'))
   await screen.unmount()
   await act(async () => {
     if (outcome === 'approve') answer(true)
@@ -2296,11 +2398,15 @@ it.each(['confirm', 'reject'] as const)('detaches the memory %s target and activ
   reviewed.sourceMessageIds.push('unseen-source')
   active.content = 'Unreviewed active replacement'
   await act(async () => { answer(true) })
-  const operation = action === 'confirm' ? mockMemoryUpdate : mockMemoryDelete
+  const operation = action === 'confirm' ? mockMemoryUpdate : mockMemoryClear
   await waitFor(() => expect(operation).toHaveBeenCalledTimes(1))
-  const options = operation.mock.calls[0][action === 'confirm' ? 2 : 1]
-  expect(options.expectedMemory).toEqual(shown)
-  if (action === 'confirm') expect(options.expectedActiveMemory).toEqual(shownActive)
+  if (action === 'confirm') {
+    const options = operation.mock.calls[0][2]
+    expect(options.expectedMemory).toEqual(shown)
+    expect(options.expectedActiveMemory).toEqual(shownActive)
+  } else {
+    expect(operation.mock.calls[0][0].expectedMemories).toEqual([shown])
+  }
   await screen.unmount()
 })
 
@@ -2330,7 +2436,7 @@ it.each(['file', 'text'] as const)('suppresses a late %s import result after unm
   const operation = kind === 'file' ? mockImportFile : mockImportPlainText
   let finish!: () => void
   operation.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, message: 'Already persisted' }) }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" focus="import" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" focus="import" /></SettingsEditBoundary>)
   if (kind === 'text') {
     await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
     await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Owned import draft')
@@ -2348,7 +2454,7 @@ it.each(['file', 'text'] as const)('suppresses a late %s import result after unm
 it('retains a newer knowledge text draft when an earlier import completes', async () => {
   let finish!: () => void
   mockImportPlainText.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, message: 'Imported earlier draft' }) }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.knowledgeTitle'), 'Earlier title')
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Earlier text')
@@ -2364,7 +2470,7 @@ it('retains a newer knowledge text draft when an earlier import completes', asyn
 })
 
 it.each(['changed', 'changed-and-restored'])('does not import a retained text callback after its draft is %s', async change => {
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Reviewed text')
   const earlier = mockImportPresses['contextPanel.importPastedText']
@@ -2381,7 +2487,7 @@ it.each(['changed', 'changed-and-restored'])('does not import a retained text ca
 it('preserves a changed-and-restored text draft when its earlier import completes', async () => {
   let finish!: () => void
   mockImportPlainText.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, message: 'Earlier draft imported' }) }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Reviewed text')
   await fireEvent.press(screen.getByLabelText('contextPanel.importPastedText'))
@@ -2395,7 +2501,7 @@ it('preserves a changed-and-restored text draft when its earlier import complete
 
 it.each(['file', 'text'] as const)('does not announce %s import success while saved-state readback is pending or failed', async kind => {
   const operation = kind === 'file' ? mockImportFile : mockImportPlainText
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   if (kind === 'text') {
     await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
@@ -2432,8 +2538,44 @@ it.each(['confirm', 'reject'] as const)('does not announce memory %s success whe
   expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
   await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
-  expect(action === 'confirm' ? mockMemoryUpdate : mockMemoryDelete).toHaveBeenCalledTimes(1)
+  expect(action === 'confirm' ? mockMemoryUpdate : mockMemoryClear).toHaveBeenCalledTimes(1)
   await screen.unmount()
+})
+
+it('replaces an import failure when the next attempt is skipped without claiming a successful import', async () => {
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  mockImportFile.mockRejectedValueOnce(new Error('write unavailable'))
+  await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
+  await waitFor(() => expect(screen.getByLabelText('contextPanel.importKnowledgeFile')).not.toBeDisabled())
+  const failure = mockToast.mock.calls.at(-1)![0]
+  expect(failure.title).toBe('settingsSubsystem.operationFailed')
+  mockImportFile.mockResolvedValueOnce({ ok: false, message: 'No file selected' })
+  await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
+  await waitFor(() => expect(screen.getByLabelText('contextPanel.importKnowledgeFile')).not.toBeDisabled())
+  expect(mockToast).toHaveBeenLastCalledWith({ title: 'settings.importSkipped', message: 'No file selected', tone: 'amber', replaceKey: failure.replaceKey })
+  const feedback = mockToast.mock.calls.reduce((queue, [options], index) =>
+    enqueueAppToast(queue, { ...options, id: index + 1, occurrences: 1 }), EMPTY_APP_TOAST_QUEUE)
+  expect(feedback.active?.title).toBe('settings.importSkipped')
+  expect(feedback.pending).toEqual([])
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.knowledgeUpdated' }))
+})
+
+it('replaces failed-write feedback with readback debt and retires it after catalog-only recovery', async () => {
+  mockMemories = [reviewedMemory()]
+  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="memory" /></SettingsEditBoundary>)
+  mockMemoryUpdate.mockRejectedValueOnce(new Error('write unavailable'))
+  await act(async () => { await mockMemoryProps.onToggleMemory(mockMemories[0]) })
+  const failure = mockToast.mock.calls.at(-1)![0]
+  expect(failure.title).toBe('settingsSubsystem.operationFailed')
+  mockDocuments.mockRejectedValueOnce(new Error('read unavailable'))
+  await act(async () => { await mockMemoryProps.onToggleMemory(mockMemories[0]) })
+  expect(mockMemoryUpdate).toHaveBeenCalledTimes(2)
+  expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsSubsystem.operationReadbackFailed', tone: 'amber', replaceKey: failure.replaceKey })
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saved' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+  await waitFor(() => expect(screen.queryByText('settingsSubsystem.operationReadbackFailed')).toBeNull())
+  expect(mockMemoryUpdate).toHaveBeenCalledTimes(2)
+  expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsWorkspace.saved', tone: 'mint', replaceKey: failure.replaceKey })
 })
 
 it.each(['toggle', 'delete', 'clear-memory', 'clear-knowledge', 'delete-knowledge'] as const)(
@@ -2451,7 +2593,7 @@ it.each(['toggle', 'delete', 'clear-memory', 'clear-knowledge', 'delete-knowledg
         else await mockMemoryProps.onDeleteMemory(mockMemories[0])
       })
     } else {
-      await fireEvent.press(screen.getByLabelText(action === 'delete-knowledge' ? 'common.delete' : 'contextPanel.clearTitle'))
+      await fireEvent.press(await assetButton(screen, action === 'delete-knowledge' ? 'common.delete' : 'contextPanel.clearTitle'))
     }
     await waitFor(() => expect(screen.getByText('settingsSubsystem.operationReadbackFailed')).toBeTruthy())
     expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
@@ -2467,7 +2609,7 @@ it.each(['toggle', 'delete', 'clear-memory', 'clear-knowledge', 'delete-knowledg
 
 it.each(['file', 'text'] as const)('waits for successful %s readback before success and ignores an unmounted readback', async kind => {
   const operation = kind === 'file' ? mockImportFile : mockImportPlainText
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   if (kind === 'text') {
     await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
@@ -2504,7 +2646,8 @@ it('does not classify a partly failed batch as a completed write even when error
   await waitFor(() => expect(screen.getByText('settingsSubsystem.operationFailed')).toBeTruthy())
   expect(screen.getByText('settingsSubsystem.loadFailed')).toBeTruthy()
   expect(screen.queryByText('settingsSubsystem.operationReadbackFailed')).toBeNull()
-  expect(mockToast).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledTimes(1)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsSubsystem.operationFailed', tone: 'danger' }))
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
   await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
   expect(mockMemoryUpdate).toHaveBeenCalledTimes(2)
@@ -2518,7 +2661,7 @@ it.each(CANONICAL_THEME_IDS.flatMap(theme => (['light', 'dark'] as const).map(mo
     mockMode = mode
     const message = 'PDF context cannot be safely estimated. Nothing was added. Export as TXT/Markdown or paste its text to import locally.'
     mockImportFile.mockResolvedValueOnce({ ok: false, message, reason: 'pdf_capacity_unavailable' })
-    const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+    const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
     await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
     await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
     await waitFor(() => expect(mockNotice).toHaveBeenCalledWith({
@@ -2535,7 +2678,7 @@ it.each(CANONICAL_THEME_IDS.flatMap(theme => (['light', 'dark'] as const).map(mo
 it.each(['file', 'text'] as const)('keeps an ordinary skipped %s import as a toast without classifying its message text', async kind => {
   const operation = kind === 'file' ? mockImportFile : mockImportPlainText
   operation.mockResolvedValueOnce({ ok: false, message: 'contextImport.pdfCapacityUnavailable' })
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   if (kind === 'text') {
     await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
@@ -2543,7 +2686,7 @@ it.each(['file', 'text'] as const)('keeps an ordinary skipped %s import as a toa
   }
   await fireEvent.press(screen.getByLabelText(kind === 'file' ? 'contextPanel.importKnowledgeFile' : 'contextPanel.importPastedText'))
   await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
-    title: 'settings.importSkipped', message: 'contextImport.pdfCapacityUnavailable', tone: 'amber',
+    title: 'settings.importSkipped', message: 'contextImport.pdfCapacityUnavailable', tone: 'amber', replaceKey: expect.any(String),
   }))
   await waitFor(() => expect(screen.getByLabelText('contextPanel.importKnowledgeFile')).not.toBeDisabled())
   expect(mockNotice).not.toHaveBeenCalled()
@@ -2554,7 +2697,7 @@ it.each(['file', 'text'] as const)('keeps an ordinary skipped %s import as a toa
 it.each(['cancel', 'unmount'] as const)('does not publish a late typed PDF notice after %s', async retired => {
   let finish!: (result: { ok: boolean; message: string; reason: 'pdf_capacity_unavailable' }) => void
   mockImportFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   await waitFor(() => expect(mockImportFile).toHaveBeenCalledTimes(1))
@@ -2574,7 +2717,7 @@ it.each(['file', 'text'] as const)('cancels the %s import without releasing the 
   const operation = kind === 'file' ? mockImportFile : mockImportPlainText
   let finish!: (result: { ok: boolean; message: string }) => void
   operation.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   if (kind === 'text') {
     await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
@@ -2609,7 +2752,7 @@ it.each(['file', 'text'] as const)('cancels the %s import without releasing the 
 it('keeps an earlier cancel callback from aborting a later import', async () => {
   let finish!: (result: { ok: boolean; message: string }) => void
   mockImportFile.mockImplementation(() => new Promise(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   await waitFor(() => expect(mockImportFile).toHaveBeenCalledTimes(1))
   const earlierCancel = mockImportPresses['contextPanel.cancelKnowledgeImport']
@@ -2630,7 +2773,7 @@ it('keeps an earlier cancel callback from aborting a later import', async () => 
 it('blocks replacement imports after a cancellation readback fails until the list is successfully reloaded', async () => {
   let fail!: (error: Error) => void
   mockImportFile.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   await waitFor(() => expect(mockImportFile).toHaveBeenCalledTimes(1))
@@ -2654,7 +2797,7 @@ it('blocks replacement imports after a cancellation readback fails until the lis
 it('retires a cancel action once its import acknowledgement has entered readback', async () => {
   let finish!: (result: { ok: boolean; message: string }) => void
   mockImportFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   await waitFor(() => expect(mockImportFile).toHaveBeenCalledTimes(1))
@@ -2675,7 +2818,7 @@ it('retires a cancel action once its import acknowledgement has entered readback
 it('cancels before provider resolution without starting the import adapter or discarding its text', async () => {
   let finish!: () => void
   mockPrimaryProvider.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(undefined) }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Owned text')
@@ -2696,7 +2839,7 @@ it('cancels before provider resolution without starting the import adapter or di
 it('waits for a rejected cancelled text adapter before reading back and keeps its unchanged draft', async () => {
   let fail!: (error: Error) => void
   mockImportPlainText.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByRole('button', { name: /^contextPanel.pasteTextKnowledge(?:\.|$)/ }))
   await fireEvent.changeText(screen.getByLabelText('contextPanel.body'), 'Owned text')
@@ -2715,7 +2858,7 @@ it('waits for a rejected cancelled text adapter before reading back and keeps it
 it('suppresses a cancelled import readback and retained cancel callback after unmount', async () => {
   let finish!: (result: { ok: boolean; message: string }) => void
   mockImportFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   await waitFor(() => expect(mockImportFile).toHaveBeenCalledTimes(1))
@@ -2730,7 +2873,7 @@ it('suppresses a cancelled import readback and retained cancel callback after un
 it('retains a retry entry when cancellation readback is superseded by a different successful catalog read', async () => {
   let finishImport!: (result: { ok: boolean; message: string }) => void
   mockImportFile.mockImplementationOnce(() => new Promise(resolve => { finishImport = resolve }))
-  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
+  const screen = await renderKnowledgeControls(<SettingsEditBoundary><ContextPanel providers={[]} section="knowledge" /></SettingsEditBoundary>)
   await waitFor(() => expect(mockDocuments).toHaveBeenCalledTimes(1))
   await fireEvent.press(screen.getByLabelText('contextPanel.importKnowledgeFile'))
   await waitFor(() => expect(mockImportFile).toHaveBeenCalledTimes(1))

@@ -1,9 +1,11 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { UsageRequestDetail } from './UsageRequestDetail'
-import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { KeyboardAvoidingView, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
+import { AppBackdrop } from '@/components/ui/AppBackdrop'
 import { Modal } from '@/components/ui/AppModal'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { FlashList } from '@shopify/flash-list'
@@ -12,6 +14,7 @@ import { MotiView } from 'moti'
 import { AppIcon, type AppIconName } from '@/components/ui/AppIcon'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IslePressable, IsleToggle } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { useAccessibilityFocus } from '@/hooks/useAccessibilityFocus'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { IsleMotionFrame } from '@/components/ui/isle/ThemeMotion'
 import { useThemeMotion } from '@/hooks/useThemeMotion'
@@ -27,15 +30,15 @@ export type { RedactedUsageDetailField, RedactedUsageRequestDetail, UsageRequest
 export type UsageStatisticsTab = 'overview' | 'conversations' | 'requests' | 'providers' | 'models'
 export type UsageExportFormat = 'csv' | 'json'
 
-export interface UsageFilterOption {
-  value: string
+export interface UsageFilterOption<Value = string> {
+  value: Value
   label: string
 }
 
 export interface UsageStatisticsFilters {
   dateRange: string
   provider: string
-  model: string
+  model?: string
   status: string
   requestSource: string
   includeEstimates: boolean
@@ -47,7 +50,7 @@ export interface UsageStatisticsFilters {
 export interface UsageStatisticsFilterOptions {
   dateRanges: UsageFilterOption[]
   providers: UsageFilterOption[]
-  models: UsageFilterOption[]
+  models: UsageFilterOption<string | undefined>[]
   statuses: UsageFilterOption[]
   requestSources: UsageFilterOption[]
 }
@@ -378,6 +381,48 @@ export function UsageStatisticsContent({
   copy: copyOverrides,
 }: UsageStatisticsContentProps) {
   const scrollIndicatorStyle = useAppScrollIndicatorStyle()
+  const requestResults = useRef<View>(null)
+  const focusInitialResults = useRef(activeTab === 'requests')
+  const pendingRequestFocus = useRef<{ row: HTMLElement; testId: string } | undefined>(undefined)
+  const focus = useAccessibilityFocus()
+  useFocusEffect(useCallback(() => {
+    const origin = pendingRequestFocus.current
+    const initialResults = focusInitialResults.current
+    pendingRequestFocus.current = undefined
+    focusInitialResults.current = false
+    if (Platform.OS !== 'web' || (!origin && !initialResults)) return
+    focus.restore(() => {
+      const results = requestResults.current as unknown as HTMLElement | null
+      if (!results?.isConnected || results.ownerDocument.activeElement !== results.ownerDocument.body) return null
+      let control = results
+      if (origin) {
+        // A virtualized row can remount or be recycled for a different request.
+        control = origin.row.isConnected && results.contains(origin.row) && origin.row.getAttribute('data-testid') === origin.testId
+          ? origin.row
+          : Array.from(results.querySelectorAll<HTMLElement>('[data-testid^="usage-request-"]'))
+            .find(row => row.isConnected && row.getAttribute('data-testid') === origin.testId) ?? results
+      }
+      return control as unknown as GestureResponderEvent['currentTarget']
+    }, true)
+    return focus.cancel
+  }, [focus]))
+
+  function changeRequestPage(event: GestureResponderEvent, changePage: () => void) {
+    if (Platform.OS === 'web') {
+      const press = (event?.nativeEvent ?? event) as unknown as PointerEvent | undefined
+      const keyboard = press?.type === 'keyup' || (press?.type === 'click' && press.detail === 0 && !press.pointerType)
+      const results = requestResults.current as unknown as HTMLElement | null
+      const active = results?.ownerDocument.activeElement
+      const control = event?.currentTarget as unknown as HTMLElement | undefined
+      // Hand off before the button disappears. The region survives loading and
+      // leaves the next rows in the normal Tab order without a later focus jump.
+      if (keyboard && results?.isConnected && active && (active === control || active === press.target)) {
+        focus.restore(results as unknown as GestureResponderEvent['currentTarget'])
+      }
+    }
+    changePage()
+  }
+
   const { colors } = useAppTheme()
   const motion = useMotionPreference(true)
   const { t } = useTranslation()
@@ -406,7 +451,7 @@ export function UsageStatisticsContent({
   const mutedSurface = colors.ui.liquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted
   const listHeight = Math.max(340, Math.min(compact ? 470 : 540, height * (compact ? 0.56 : 0.62)))
 
-  const filterDefinitions: Array<{ key: FilterKey; label: string; options: UsageFilterOption[]; icon: AppIconName }> = [
+  const filterDefinitions: Array<{ key: FilterKey; label: string; options: UsageFilterOption<string | undefined>[]; icon: AppIconName }> = [
     { key: 'dateRange', label: copy.dateRange, options: filterOptions.dateRanges, icon: 'history' },
     { key: 'provider', label: copy.provider, options: filterOptions.providers, icon: 'provider-key' },
     { key: 'model', label: copy.model, options: filterOptions.models, icon: 'model' },
@@ -603,7 +648,7 @@ export function UsageStatisticsContent({
               <FilterButton
                 key={definition.key}
                 label={definition.label}
-                value={selected?.label ?? filters[definition.key]}
+                value={selected?.label ?? filters[definition.key] ?? t('usage.allModels')}
                 icon={definition.icon}
                 onPress={() => setFilterSheet(definition.key)}
               />
@@ -614,7 +659,7 @@ export function UsageStatisticsContent({
           <IsleToggle
             title={copy.includeEstimates}
             active={filters.includeEstimates}
-            icon={<AppIcon name="sigma" color={colors.textSecondary} size={16} />}
+            icon={foreground => <AppIcon name="sigma" color={foreground} size={16} />}
             onPress={() => onFiltersChange({ ...filters, includeEstimates: !filters.includeEstimates })}
           />
         </View>
@@ -636,6 +681,9 @@ export function UsageStatisticsContent({
         <View
           style={[styles.listViewport, { height: listHeight, borderColor, borderWidth: subtleBorderWidth }]}
           accessibilityLabel={copy.usageList}
+          ref={Platform.OS === 'web' && activeTab === 'requests' ? requestResults : undefined}
+          role={Platform.OS === 'web' && activeTab === 'requests' ? 'region' : undefined}
+          tabIndex={Platform.OS === 'web' && activeTab === 'requests' ? -1 : undefined}
         >
           {state === 'loading' ? (
             <UsageStateView icon="loader" label={copy.loading} loading />
@@ -658,7 +706,16 @@ export function UsageStatisticsContent({
                   compact={stackedRows}
                   includeEstimates={filters.includeEstimates}
                   accessibilityLabel={copy.rowAccessibility(item)}
-                  onPress={() => onRequestPress(item.id)}
+                  onPress={event => {
+                    if (Platform.OS === 'web') {
+                      const press = (event?.nativeEvent ?? event) as unknown as Event | undefined
+                      const fromKeyboard = press?.type === 'keyup' || (press?.type === 'click' && (press as MouseEvent).detail === 0)
+                      const row = event?.currentTarget as unknown as HTMLElement | undefined
+                      const testId = fromKeyboard ? row?.getAttribute('data-testid') : undefined
+                      pendingRequestFocus.current = row && testId ? { row, testId } : undefined
+                    }
+                    onRequestPress(item.id)
+                  }}
                 />
               )}
             />
@@ -689,8 +746,8 @@ export function UsageStatisticsContent({
         </View>
         {activeTab === 'requests' && (hasMore || onPreviousPage || pageLabel) ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 12 }}>
           {pageLabel ? <Text style={[styles.rowMeta, { color: colors.textSecondary }]}>{pageLabel}</Text> : null}
-          {onPreviousPage ? <IsleButton compact label={t('usage.previousPage')} disabled={refreshing} onPress={onPreviousPage} /> : null}
-          {hasMore && onLoadMore ? <IsleButton compact testID="usage-next-page" label={t('usage.nextPage')} disabled={refreshing} onPress={onLoadMore} /> : null}
+          {onPreviousPage ? <IsleButton compact label={t('usage.previousPage')} disabled={refreshing} onPress={event => changeRequestPage(event, onPreviousPage)} /> : null}
+          {hasMore && onLoadMore ? <IsleButton compact testID="usage-next-page" label={t('usage.nextPage')} disabled={refreshing} onPress={event => changeRequestPage(event, onLoadMore)} /> : null}
         </View> : null}
       </View>
 
@@ -780,7 +837,7 @@ export function UsageStatisticsContent({
             const selected = option.value === filters[activeFilterDefinition.key]
             return (
               <IslePressable
-                key={option.value}
+                key={option.value === undefined ? 'unfiltered' : `id:${option.value}`}
                 accessibilityRole="radio"
                 accessibilityLabel={option.label}
                 accessibilityState={{ selected, checked: selected }}
@@ -961,7 +1018,7 @@ function UsageDisclosure({ label, expanded, onPress, testID }: { label: string; 
   </IslePressable>
 }
 
-function RequestRow({ item, compact, includeEstimates, accessibilityLabel, onPress }: { item: UsageRequestRow; compact: boolean; includeEstimates: boolean; accessibilityLabel: string; onPress: () => void }) {
+function RequestRow({ item, compact, includeEstimates, accessibilityLabel, onPress }: { item: UsageRequestRow; compact: boolean; includeEstimates: boolean; accessibilityLabel: string; onPress: (event: GestureResponderEvent) => void }) {
   const { colors } = useAppTheme()
   const tone = statusTone(item.status, colors)
   return (
@@ -1056,7 +1113,7 @@ function UsageSheet({ visible, title, closeLabel, onClose, children, keyboardAwa
   const rootStyle = [styles.modalRoot, { backgroundColor: colors.backdrop }]
   const content = (
     <View style={styles.modalFrame}>
-      <Pressable accessible={false} accessibilityRole="none" style={StyleSheet.absoluteFill} onPress={onClose} />
+      <AppBackdrop style={StyleSheet.absoluteFill} onPress={onClose} />
       <MotiView
         testID="usage-sheet"
         from={motion.from}

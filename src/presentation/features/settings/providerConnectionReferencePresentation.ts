@@ -1,11 +1,12 @@
 import type { ProviderConnectionReference, ProviderConnectionReferences } from '@/core'
+import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
 export function providerConnectionReferenceDestination(reference: ProviderConnectionReference) {
-  if (reference.kind === 'routing') return { pathname: '/settings/routing' as const, params: { planId: reference.id } }
-  if (reference.kind === 'scene') return { pathname: '/settings/scenes' as const, params: { planId: reference.id } }
-  if (reference.kind === 'conversation') return { pathname: '/chat/[id]' as const, params: { id: reference.id } }
+  if (reference.kind === 'routing') return { pathname: '/settings/routing' as const, params: { planId: encodeURIComponent(reference.id) } }
+  if (reference.kind === 'scene') return { pathname: '/settings/scenes' as const, params: { planId: encodeURIComponent(reference.id) } }
+  if (reference.kind === 'conversation') return { pathname: '/chat/[id]' as const, params: { id: encodeConversationRouteParam(reference.id), returnTo: 'settings' } }
   return undefined
 }
 

@@ -2,7 +2,7 @@ import { isModelRoutingPlanTarget, normalizeModelRoutingPlan, type ModelRoutingP
 import type { AIProvider } from '@/types/providerContracts'
 import { createProviderChatResolutionRuntime } from './providerChatResolution'
 import { createProviderFallbackCandidateBuilder } from './providerFallbackCandidates'
-import { createProviderHealthRecord, indexProviderHealthRecords, type ProviderHealthRecord } from './providerHealth'
+import { createProviderHealthRecord, indexProviderHealthRecords, recordProviderFailure, recordProviderSuccess, type ProviderHealthRecord } from './providerHealth'
 import { isProviderModelEnabled } from './providerModelSelection'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 
@@ -32,7 +32,9 @@ function fixture() {
     accessAllowed: (provider, model, settings) => isProviderModelEnabled(provider, model) && !settings?.modelBlocklist?.includes(model),
     resolveIdentity: (provider, model, credentialSource) => ({ providerId: provider.id, model: resolveProviderModelAlias(provider, model),
       credentialSource, protocolAdapterId: 'openai-chat', endpointVariant: 'native' }),
-    getAvailability: async identity => ({ scope: { scopeId: identity.providerId, epoch: 'epoch' }, availability: unavailable.has(identity.providerId) ? 'unavailable' : 'unknown' }),
+    getAvailability: async identity => ({ scope: { scopeId: identity.providerId, epoch: 'epoch' },
+      availability: unavailable.has(identity.providerId) || (identity.credentialSource.kind === 'group' && unavailable.has(identity.credentialSource.groupId))
+        ? 'unavailable' : 'unknown' }),
     healthAllows: async () => true,
   })
   const request = (routingPlan: ModelRoutingPlan = structuredClone(plan)) => ({ preferred: routingPlan.primary, routingPlan, signal: new AbortController().signal })
@@ -121,6 +123,42 @@ it('skips a cooled-down preferred key while retaining the healthy key on that me
   expect(result.kind === 'ready' && result.selection.constraint.identity).toMatchObject({ providerId: 'a', credentialSource: { groupId: 'a-2' } })
 })
 
+it.each(['initial', 'fallback'] as const)('ignores health from an old upstream model ID now used as an alias during %s routing', async phase => {
+  const f = fixture()
+  f.providers[1].credentialSelection = { strategy: 'balanced', preferredGroupId: 'b-1' }
+  const routingPlan: ModelRoutingPlan = { ...plan, crossProvider: 'ask',
+    group: { ...plan.group!, strategy: 'priority', members: plan.group!.members.slice(0, 2) } }
+  const input = f.request(routingPlan)
+  const coolKey = (model: string) => f.health.push(recordProviderFailure(undefined, {
+    key: { providerId: 'b', model, credentialGroupId: 'b-1' }, trigger: 'rate_limited', nowMs: Date.now(),
+  }))
+  coolKey('alias')
+  const choose = async (confirmFallback: NonNullable<Parameters<typeof f.runtime.resolveFallback>[0]['confirmFallback']>) => {
+    if (phase === 'initial') {
+      const result = await f.runtime.resolvePreferred({ ...input, confirmFallback })
+      return result.kind === 'ready' ? result.selection : undefined
+    }
+    return (await f.runtime.resolveFallback({ ...input, original: { ...input.preferred,
+      credentialSource: { kind: 'group', groupId: 'a-1' } }, trigger: 'rate_limited', confirmFallback })).selection
+  }
+  f.providers[0].enabled = false
+  const confirmFallback = jest.fn(async () => true)
+
+  const selection = await choose(confirmFallback)
+
+  const preferredIdentity = { providerId: 'b', model: 'same-model', credentialSource: { kind: 'group', groupId: 'b-1' } }
+  expect(confirmFallback).toHaveBeenCalledTimes(1)
+  expect(confirmFallback).toHaveBeenCalledWith(expect.objectContaining(preferredIdentity), input.signal)
+  expect(selection).toMatchObject({ model: 'alias', constraint: { identity: preferredIdentity } })
+  coolKey('same-model')
+  confirmFallback.mockClear()
+  const alternate = await choose(confirmFallback)
+  const alternateIdentity = { ...preferredIdentity, credentialSource: { kind: 'group', groupId: 'b-2' } }
+  expect(confirmFallback).toHaveBeenCalledTimes(1)
+  expect(confirmFallback).toHaveBeenCalledWith(expect.objectContaining(alternateIdentity), input.signal)
+  expect(alternate).toMatchObject({ model: 'alias', constraint: { identity: alternateIdentity } })
+})
+
 it('does not turn denied cross-provider restrictions into group authorization', async () => {
   for (const policy of [{ mode: 'off' as const }, { mode: 'same-provider' as const }, { mode: 'approved-providers' as const, approvedProviderIds: [] }, { explicitModelLock: true }]) {
     const f = fixture(); f.providers[0].enabled = false
@@ -152,6 +190,155 @@ it.each(['key', 'alias', 'plan', 'cancel'] as const)('rejects %s changes while a
     return true
   } })
   expect(result.kind).toBe(change === 'cancel' ? 'cancelled' : 'blocked')
+})
+
+it.each(['ask', 'same-provider'] as const)('tries another key on the original connection before spending the %s fallback budget elsewhere', async mode => {
+  const f = fixture()
+  const originalProvider = f.providers[0]
+  originalProvider.credentialGroups!.push({ ...originalProvider.credentialGroups![0], id: 'a-3' })
+  for (const id of ['d', 'e', 'f', 'g', 'h']) f.providers.push({ ...f.providers[2], id })
+  const request = f.request({ ...plan, crossProvider: 'ask', group: { ...plan.group!, strategy: 'priority', members: [
+    ...plan.group!.members, ...['d', 'e', 'f', 'g', 'h'].map(providerId => ({ providerId, model: 'same-model' })),
+  ] } })
+  const first = await f.runtime.resolvePreferred(request)
+  if (first.kind !== 'ready') throw Error('blocked')
+  expect(first.selection.constraint.identity).toMatchObject({ providerId: 'a', credentialSource: { groupId: 'a-1' } })
+  f.unavailable.add('a-2')
+  const confirmFallback = jest.fn(async () => false)
+
+  const result = await f.runtime.resolveFallback({ ...request, original: first.selection.constraint.identity, trigger: 'rate_limited',
+    ...(mode === 'same-provider' ? { policy: { mode } } : {}), confirmFallback })
+
+  expect(result.selection?.constraint.identity).toMatchObject({ providerId: 'a', credentialSource: { groupId: 'a-3' } })
+  expect(confirmFallback).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['priority', false, 'c'],
+  ['priority', true, 'b'],
+  ['health-first', false, 'b'],
+] as const)('applies %s to cross-connection fallback (first backup unavailable: %s)', async (strategy, unavailable, expected) => {
+  const f = fixture()
+  f.providers[0].credentialGroups = f.providers[0].credentialGroups!.slice(0, 1)
+  const [primary, healthier, earlier] = plan.group!.members
+  const request = f.request({ ...plan, crossProvider: 'ask', group: { ...plan.group!, strategy, members: [primary, earlier, healthier] } })
+  const first = await f.runtime.resolvePreferred(request)
+  if (first.kind !== 'ready' || first.selection.provider.id !== primary.providerId) throw Error('Unexpected primary selection')
+  f.health.push({ ...createProviderHealthRecord({ providerId: 'b', model: 'same-model', credentialGroupId: 'b-1' }),
+    status: 'healthy', successes: 10, averageLatencyMs: 50 })
+  if (unavailable) f.unavailable.add('c')
+  else f.unavailable.add('c-1')
+  const groupId = expected === 'c' ? 'c-2' : 'b-1'
+  const confirmFallback = jest.fn(async () => true)
+
+  const result = await f.runtime.resolveFallback({ ...request, original: first.selection.constraint.identity, trigger: 'rate_limited', confirmFallback })
+
+  const identity = { providerId: expected, model: 'same-model', credentialSource: { kind: 'group', groupId } }
+  expect(confirmFallback.mock.calls).toEqual([[expect.objectContaining(identity), request.signal]])
+  expect(result.selection).toMatchObject({ provider: { id: expected }, constraint: { fallbackUsed: true, identity } })
+})
+
+it.each(['allow', 'ask'] as const)('considers a surviving connection behind eight cooled keys with consent set to %s', async crossProvider => {
+  const f = fixture()
+  const provider = f.providers[0]
+  provider.credentialGroups = Array.from({ length: 8 }, (_, index) => ({
+    ...provider.credentialGroups![0], id: `a-${index + 1}`, apiKey: `fixture-a-${index + 1}`,
+  }))
+  const routingPlan: ModelRoutingPlan = { ...plan, crossProvider,
+    group: { ...plan.group!, strategy: 'priority', members: plan.group!.members.slice(0, 2) } }
+  const request = f.request(routingPlan)
+  const coolKey = (credentialGroupId: string) => f.health.push(recordProviderFailure(undefined, {
+    key: { providerId: provider.id, model: routingPlan.group!.model, credentialGroupId }, trigger: 'rate_limited', nowMs: Date.now(),
+  }))
+  for (const key of provider.credentialGroups.slice(1)) coolKey(key.id)
+  const first = await f.runtime.resolvePreferred(request)
+  expect(first).toMatchObject({ kind: 'ready', selection: { constraint: { identity: { providerId: 'a', credentialSource: { groupId: 'a-1' } } } } })
+  if (first.kind !== 'ready') throw Error('blocked')
+  coolKey('a-1')
+
+  const confirmFallback = jest.fn(async () => true)
+  const result = await f.runtime.resolveFallback({ ...request, original: first.selection.constraint.identity, trigger: 'rate_limited', confirmFallback })
+
+  expect(result.selection).toMatchObject({ provider: { id: 'b' }, constraint: { fallbackUsed: true, identity: { model: 'same-model' } } })
+  expect(confirmFallback).toHaveBeenCalledTimes(crossProvider === 'ask' ? 1 : 0)
+  if (crossProvider === 'ask') expect(confirmFallback).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'b', model: 'same-model' }), request.signal)
+
+  const previouslyCooled = f.health[0]
+  f.health[0] = recordProviderSuccess(previouslyCooled, { key: previouslyCooled, nowMs: Date.now() })
+  confirmFallback.mockClear()
+  const recovered = await f.runtime.resolveFallback({ ...request, original: first.selection.constraint.identity, trigger: 'rate_limited', confirmFallback })
+  expect(recovered.selection?.constraint.identity).toMatchObject({ providerId: 'a', credentialSource: { groupId: 'a-2' } })
+  expect(confirmFallback).not.toHaveBeenCalled()
+})
+
+async function priorityGroupFailure() {
+  const f = fixture()
+  const backup = f.providers[1]
+  backup.credentialSelection = { strategy: 'balanced', preferredGroupId: 'b-2' }
+  const request = f.request({ ...plan, crossProvider: 'ask',
+    group: { ...plan.group!, strategy: 'priority', members: plan.group!.members.slice(0, 2) } })
+  const first = await f.runtime.resolvePreferred(request)
+  expect(first).toMatchObject({ kind: 'ready', selection: { provider: { id: 'a' } } })
+  if (first.kind !== 'ready') throw Error('blocked')
+
+  const cool = (providerId: string, credentialGroupId: string) => f.health.push(recordProviderFailure(undefined, {
+    key: { providerId, model: 'same-model', credentialGroupId }, trigger: 'rate_limited', nowMs: Date.now(),
+  }))
+  cool('a', 'a-1')
+  cool('a', 'a-2')
+  return { runtime: f.runtime, backup, cool, input: { ...request, original: first.selection.constraint.identity, trigger: 'rate_limited' as const } }
+}
+
+it.each([
+  ['uses the saved preferred key over a lexically earlier key', false, 'b-2'],
+  ['uses the other key when the saved preferred key is cooling down', true, 'b-1'],
+] as const)('asks for and binds the exact fallback key: %s', async (_description, cooldown, groupId) => {
+  const { runtime, cool, input } = await priorityGroupFailure()
+  if (cooldown) cool('b', 'b-2')
+  const confirmFallback = jest.fn(async () => true)
+
+  const result = await runtime.resolveFallback({ ...input, confirmFallback })
+
+  const identity = { providerId: 'b', model: 'same-model', credentialSource: { kind: 'group', groupId } }
+  expect(confirmFallback).toHaveBeenCalledTimes(1)
+  expect(confirmFallback).toHaveBeenCalledWith(expect.objectContaining(identity), input.signal)
+  expect(result.selection).toMatchObject({
+    provider: { id: 'b', apiKey: `fixture-${groupId}` }, constraint: { fallbackUsed: true, identity },
+  })
+})
+
+it('asks for and binds the least recently used fallback key when no key is preferred', async () => {
+  const { runtime, backup, input } = await priorityGroupFailure()
+  backup.credentialSelection = { strategy: 'least-recently-used' }
+  const [recentlyUsed, leastRecentlyUsed] = backup.credentialGroups!
+  recentlyUsed.lastUsedAt = 2000
+  leastRecentlyUsed.lastUsedAt = 1000
+  leastRecentlyUsed.failureCount = 1
+  const confirmFallback = jest.fn(async () => true)
+
+  const result = await runtime.resolveFallback({ ...input, confirmFallback })
+
+  const identity = { providerId: 'b', model: 'same-model', credentialSource: { kind: 'group', groupId: 'b-2' } }
+  expect(confirmFallback).toHaveBeenCalledTimes(1)
+  expect(confirmFallback).toHaveBeenCalledWith(expect.objectContaining(identity), input.signal)
+  expect(result.selection).toMatchObject({
+    provider: { id: 'b', apiKey: 'fixture-b-2' }, constraint: { fallbackUsed: true, identity },
+  })
+})
+
+it('does not transfer fallback consent when the selected connection changes its preferred key', async () => {
+  const { runtime, backup, input } = await priorityGroupFailure()
+  const confirmFallback = jest.fn(async () => {
+    backup.credentialSelection = { strategy: 'balanced', preferredGroupId: 'b-1' }
+    return true
+  })
+
+  const result = await runtime.resolveFallback({ ...input, confirmFallback })
+
+  expect(confirmFallback).toHaveBeenCalledTimes(1)
+  expect(confirmFallback).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'b', credentialSource: { kind: 'group', groupId: 'b-2' } }), input.signal)
+  expect(result).toMatchObject({ reason: 'candidate_changed' })
+  expect(result.selection).toBeUndefined()
 })
 
 it('limits fallback to group members and preserves stream, continuation and one-fallback fences', async () => {

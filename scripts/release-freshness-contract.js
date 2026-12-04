@@ -9,19 +9,13 @@ const generatedModelBundlePath = 'src/generated/modelBundle.ts'
 const releaseFreshnessToleranceMs = 2000
 const releaseSourceExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.kt'])
 const releaseBuildInputPaths = [
+  'index.ts',
+  'index.web.ts',
   'app.config.js',
   'eas.json',
   'package.json',
   'bun.lock',
   'mise.toml',
-  'patches/expo-clipboard@57.0.2.patch',
-  'patches/expo-sqlite@57.0.3.patch',
-  'patches/query-string@7.1.3.patch',
-  'patches/react-native@0.86.3.patch',
-  'patches/deepmerge@4.3.1.patch',
-  'patches/zod@3.25.76.patch',
-  'patches/glob@13.0.6.patch',
-  'patches/minimatch@10.2.6.patch',
   'babel.config.js',
   'metro.config.js',
   'tsconfig.json',
@@ -35,6 +29,7 @@ const releaseBuildInputPaths = [
   'scripts/model-catalog.js',
   'scripts/prepare-model-bundle.js',
   'scripts/patch-onnxruntime-16kb.js',
+  'scripts/patch-reanimated-mounting-guard.js',
   'scripts/prepare-animal-island-ui.js',
   'scripts/user-guide.js',
   'scripts/release-apk-paths.js',
@@ -127,6 +122,9 @@ function findNewestReleaseInput(root) {
 }
 
 function collectReleaseInputFiles(root) {
+  // Follow this workspace's active patches rather than old versioned files.
+  const manifestPath = path.join(root, 'package.json')
+  const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {}
   const roots = [
     path.join(root, 'app'),
     path.join(root, 'src'),
@@ -140,6 +138,7 @@ function collectReleaseInputFiles(root) {
     path.join(root, 'assets', 'adaptive-foreground.png'),
     path.join(root, 'assets', 'favicon.png'),
     ...releaseBuildInputPaths.map((file) => path.join(root, file)),
+    ...Object.values(manifest.patchedDependencies ?? {}).map((file) => path.join(root, file)),
   ]
   for (const dir of roots) {
     for (const file of listFiles(dir)) {
@@ -169,7 +168,7 @@ function collectReleaseInputFiles(root) {
       if (/\.(?:[jt]sx?|json|svg|png|jpe?g|webp|ttf|otf)$/.test(file) && !/\.test\.[jt]sx?$/.test(file)) files.push(file)
     }
   }
-  return files.sort((left, right) => left.localeCompare(right))
+  return [...new Set(files)].sort((left, right) => left.localeCompare(right))
 }
 
 function listFiles(dir) {

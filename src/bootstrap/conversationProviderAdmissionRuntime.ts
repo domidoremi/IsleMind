@@ -11,11 +11,10 @@ import { requestProviderFallbackConfirmation, requiredFallbackCapabilities } fro
 export const conversationProviderAdmissionRuntime = createProviderConversationAdmissionRuntime<ReturnType<typeof getModelConfig>>({
   resolveExecution(input) {
     const preferred = { providerId: input.conversation.providerId!, model: input.conversation.model! }
-    const provider = input.providers.find((item) => item.id === preferred.providerId)
     const latestUser = [...input.conversation.messages].reverse().find((message) => message.role === 'user')
-    const requiredCapabilities = provider ? requiredFallbackCapabilities({ provider, model: preferred.model,
+    const requiredCapabilities = requiredFallbackCapabilities({
       attachments: latestUser?.attachments, reasoningEffort: input.conversation.reasoningEffort,
-      webSearchMode: input.settings.webSearchEnabled && input.settings.webSearchMode === 'native' ? 'native' : undefined }) : ['text']
+      webSearchMode: input.settings.webSearchEnabled && input.settings.webSearchMode === 'native' ? 'native' : undefined })
     return providerChatResolutionRuntime.resolvePreferred({ preferred, providers: input.providers, signal: input.signal, settings: input.settings, requiredCapabilities,
       routingPlan: input.conversation.routingPlan,
       confirmFallback: (candidate, signal) => requestProviderFallbackConfirmation({ conversationId: input.conversation.id, preferred, candidate, signal }) })

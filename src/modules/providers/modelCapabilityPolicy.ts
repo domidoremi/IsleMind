@@ -1,5 +1,5 @@
 import type { ReasoningEffort } from '@/core'
-import type { AIModel, ModelReasoningMode, ProviderType } from '@/types/providerContracts'
+import type { AIModel, ModelReasoningMode, ProviderType, ModelDeploymentField } from '@/types/providerContracts'
 
 export const MODEL_CAPABILITY_PROFILE_SCHEMA = 'islemind.model-capability-profile.v1' as const
 
@@ -17,6 +17,9 @@ export type ModelCapabilityEvidenceSource =
   | 'built-in-catalog'
   | 'inferred-default'
   | 'missing-evidence'
+  | 'manual-deployment'
+  | 'server-limit'
+  | 'models-dev'
 
 export type ModelInputModality = 'text' | 'image' | 'audio' | 'video' | 'file'
 export type ModelOutputModality = 'text' | 'image' | 'audio'
@@ -148,17 +151,17 @@ export function resolveModelCapabilityProfile(model: AIModel): ModelCapabilityPr
   const baseEvidence = evidenceForModel(model)
   const supportedParameters = normalizedSupportedParameters(model.supportedParameters)
   const hasParameterDeclaration = Array.isArray(model.supportedParameters)
-  const reasoning = resolveReasoningCapability(model, baseEvidence)
-  const vision = documentedBooleanCapability(model, model.supportsVision, 'vision', baseEvidence)
-  const files = documentedBooleanCapability(model, model.supportsFiles, 'file input', baseEvidence)
+  const reasoning = resolveReasoningCapability(model, evidenceForField(model, 'reasoningMode'))
+  const vision = documentedBooleanCapability(model, model.supportsVision, 'vision', evidenceForField(model, 'supportsVision'))
+  const files = documentedBooleanCapability(model, model.supportsFiles, 'file input', evidenceForField(model, 'supportsFiles'))
   const chat = optionalBooleanCapability(model, model.chatCompatible, 'chat generation', baseEvidence, true)
-  const streaming = optionalBooleanCapability(model, model.supportsStreaming, 'streaming', baseEvidence)
-  const tools = optionalBooleanCapability(model, model.supportsTools ?? undefined, 'tool calling', baseEvidence)
+  const streaming = optionalBooleanCapability(model, model.supportsStreaming, 'streaming', evidenceForField(model, 'supportsStreaming'))
+  const tools = optionalBooleanCapability(model, model.supportsTools ?? undefined, 'tool calling', evidenceForField(model, 'supportsTools'))
   const responseFormat = parameterCapability(
     'responseFormat',
     supportedParameters,
     hasParameterDeclaration,
-    baseEvidence,
+    evidenceForField(model, 'supportedParameters'),
   )
 
   const features = emptyCapabilityRecord(FEATURE_CAPABILITIES)
@@ -179,21 +182,21 @@ export function resolveModelCapabilityProfile(model: AIModel): ModelCapabilityPr
       parameter,
       supportedParameters,
       hasParameterDeclaration,
-      baseEvidence,
+      evidenceForField(model, 'supportedParameters'),
     )
   }
   if (reasoning.support === 'supported') {
     if (reasoning.efforts.length) {
       parameters.reasoningEffort = capability(
         'supported',
-        baseEvidence,
+        reasoning.evidence,
         'Model metadata declares supported reasoning effort values.',
       )
     }
     if (reasoningModeUsesBudget(reasoning.mode)) {
       parameters.thinkingBudget = capability(
         'supported',
-        baseEvidence,
+        reasoning.evidence,
         'Model reasoning mode maps to a provider-specific thinking budget.',
       )
     }
@@ -217,8 +220,8 @@ export function resolveModelCapabilityProfile(model: AIModel): ModelCapabilityPr
     provider: model.provider,
     modelSource,
     limits: {
-      contextWindow: capabilityLimit(model.contextWindow, baseEvidence, modelSource),
-      maxOutputTokens: capabilityLimit(model.maxOutputTokens, baseEvidence, modelSource),
+      contextWindow: capabilityLimit(model.contextWindow, evidenceForField(model, 'contextWindow'), model.fieldEvidence?.contextWindow ? 'remote' : modelSource),
+      maxOutputTokens: capabilityLimit(model.maxOutputTokens, evidenceForField(model, 'maxOutputTokens'), model.fieldEvidence?.maxOutputTokens ? 'remote' : modelSource),
       defaultMaxOutputTokens: capabilityLimit(model.defaultMaxTokens, baseEvidence, modelSource),
     },
     inputModalities,
@@ -301,7 +304,7 @@ function documentedBooleanCapability(
   label: string,
   baseEvidence: ModelCapabilityEvidence,
 ): ModelCapabilityStatus {
-  if (model.source === 'inferred' || baseEvidence.confidence === 'inferred' || baseEvidence.confidence === 'unknown') {
+  if (baseEvidence.confidence === 'inferred' || baseEvidence.confidence === 'unknown') {
     return unknownCapability(`The ${label} value comes from an inferred provider default, not model evidence.`)
   }
   return capability(
@@ -379,6 +382,19 @@ function evidenceForModel(model: AIModel): ModelCapabilityEvidence {
     confidence: 'declared',
     reason: 'Capability value is declared by the built-in catalog without source-backed verification metadata.',
   }
+}
+
+function evidenceForField(model: AIModel, field: ModelDeploymentField): ModelCapabilityEvidence {
+  const fieldEvidence = model.fieldEvidence?.[field]
+  if (!fieldEvidence) return evidenceForModel(model)
+  const source = fieldEvidence.source
+  const evidenceSource: ModelCapabilityEvidenceSource = source === 'manual' ? 'manual-deployment'
+    : source === 'observed' ? 'server-limit' : source === 'provider' ? 'remote-model-metadata'
+      : source === 'models.dev' ? 'models-dev' : source === 'unknown' ? 'missing-evidence'
+        : source === 'inferred' ? 'inferred-default' : fieldEvidence.sourceUrl ? 'official-model-doc' : 'built-in-catalog'
+  return { source: evidenceSource, confidence: source === 'unknown' ? 'unknown' : source === 'inferred' ? 'inferred'
+    : source === 'observed' || source === 'catalog' && !!fieldEvidence.verifiedAt ? 'verified' : 'declared',
+  reason: `Field ${field} comes from ${source}.`, sourceUrl: fieldEvidence.sourceUrl, verifiedAt: fieldEvidence.verifiedAt }
 }
 
 function capability(

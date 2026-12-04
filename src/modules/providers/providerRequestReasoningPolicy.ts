@@ -3,6 +3,7 @@ import type { AnthropicRequestReasoningPolicy } from './providerAnthropicRequest
 import type { OpenAIChatReasoningPolicy } from './providerOpenAIChatRequest'
 import type { OpenAIResponsesReasoningPolicy } from './providerOpenAIResponsesRequest'
 import type { ProviderResolvedRequestParameters } from './providerRequestParameterPolicy'
+import { isMiniMaxEffortModel } from './providerOpenAICompatibleThinking'
 
 export interface ProviderRequestReasoningRequest {
   provider: AIProvider
@@ -51,7 +52,9 @@ export function createProviderRequestReasoningPolicy<Request extends ProviderReq
     }
   }
   function anthropicReasoning(request: Request): AnthropicRequestReasoningPolicy {
-    const thinkingConfig = dependencies.normalizeAnthropicThinking(request)
+    const miniMaxEffort = isMiniMaxEffortModel(request.model) ? dependencies.normalizeOpenAIReasoningEffort(request) : undefined
+    const thinkingConfig = dependencies.normalizeAnthropicThinking(request) ??
+      (miniMaxEffort ? { outputConfig: { effort: miniMaxEffort } } : undefined)
     return { thinkingConfig, miniMaxThinking: dependencies.normalizeMiniMaxThinking(request), mimoThinking: dependencies.normalizeXiaomiMimoThinking(request), omitSampling: Boolean(thinkingConfig) || dependencies.isXiaomiMimoThinkingActive(request) || dependencies.modelDisallowsAnthropicSampling(request.model) }
   }
   function openAIResponsesReasoning(request: Request): OpenAIResponsesReasoningPolicy {

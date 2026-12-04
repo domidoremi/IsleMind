@@ -28,10 +28,11 @@ export interface ThemeAccentDraft {
   customAccent?: string
 }
 
-export function SettingsThemeAccentControl({ value, draftRef, onChange, disabled = false, previewOnly = false }: {
+export function SettingsThemeAccentControl({ value, draftRef, onChange, onRawDirtyChange, disabled = false, previewOnly = false }: {
   value?: string
   draftRef: RefObject<ThemeAccentDraft>
   onChange: (accent: string | undefined, event?: GestureResponderEvent) => void
+  onRawDirtyChange?: (dirty: boolean) => void
   disabled?: boolean
   previewOnly?: boolean
 }) {
@@ -64,6 +65,7 @@ export function SettingsThemeAccentControl({ value, draftRef, onChange, disabled
     draftRef.current.text = undefined
     setDraft(customValue ?? ''); setValidated(false)
   }, draft)
+  useEffect(() => { onRawDirtyChange?.(rawDirty) }, [onRawDirtyChange, rawDirty])
   const preview = useMemo(() => getColors(mode, canonicalThemeId, undefined, normalized ?? value), [mode, canonicalThemeId, normalized, value])
   const setText = (text: string) => {
     if (disabled) return

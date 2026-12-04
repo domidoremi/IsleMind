@@ -11,9 +11,6 @@ import {
 import { portableDataPayloadRuntime } from './portableDataPayload'
 import { portableDataResetRuntime } from './portableDataReset'
 import { st } from '@/i18n/service'
-import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
-import { useChatStore } from '@/store/chatStore'
-import { useSettingsStore } from '@/store/settingsStore'
 
 const portableDataPayload: PortableDataPayloadPort = Object.freeze({
   exportJson: (options = {}) => portableDataPayloadRuntime.exportJson(options),
@@ -29,21 +26,6 @@ const portableDataTransfer = createExpoPortableDataTransferPort({
 export const portableDataApplication = createPortableDataApplication({
   payload: portableDataPayload,
   transfer: portableDataTransfer,
-  projections: {
-    async refresh() {
-      await Promise.all([
-        useChatStore.getState().load(),
-        useSettingsStore.getState().load(),
-      ])
-    },
-  },
-  async reportProjectionRefreshFailure(error) {
-    await logStorageOperationFailure({
-      operation: 'import',
-      detail: 'portableDataApplication:projection-refresh',
-      error,
-    })
-  },
 })
 
 let initialized = false

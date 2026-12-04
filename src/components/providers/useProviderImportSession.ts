@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { parseProviderImportText } from '@/bootstrap/providerRegistry'
+import { resolveImportedProviderManualModels } from '@/modules/providers'
 import { useSettingsStore } from '@/store/settingsStore'
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { useSettingsLifetime } from '@/components/settings/SettingsEditBoundary'
@@ -36,7 +37,10 @@ export function useProviderImportSession() {
       await onPrepared(result.providers.length)
       if (signal?.aborted) return null
       if (!current.committed) {
-        const saved = await store.addProviders(result.providers, {
+        const providers = result.sourceType === 'json' ? result.providers.map(provider =>
+          provider.manualModels !== undefined || provider.modelCatalogKnown === true || !provider.models.length ? provider
+            : { ...provider, manualModels: resolveImportedProviderManualModels(provider) }) : result.providers
+        const saved = await store.addProviders(providers, {
           persist: 'deferred', yieldEvery: 4, selectDefaultIfEmpty: false, skipExistingConnections: skipExisting, signal,
           onProgress: progress => { if (!signal?.aborted) onProgress(progress) },
         })

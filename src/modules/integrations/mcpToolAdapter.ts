@@ -111,7 +111,7 @@ export function createMcpToolAdapter(
       `tool:${tool.name}`,
       `permission:${tool.permission}`,
     ],
-    requiresConfirmation: tool.permission === 'destructive',
+    requiresConfirmation: tool.permission !== 'read-only',
   }
   return {
     definition,

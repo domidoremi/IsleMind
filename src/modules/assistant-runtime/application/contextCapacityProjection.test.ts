@@ -1,5 +1,6 @@
 import {
   ASSISTANT_CONTEXT_PLAN_RECEIPT_SCHEMA,
+  isAssistantContextPlanReceipt,
   type AssistantContextPlanReceipt,
   type AssistantContextPlanReceiptSource,
 } from '../contracts'
@@ -123,6 +124,37 @@ describe('context capacity projection', () => {
       thresholdTokens: 32_500, estimatedMessageTokens: 34_000, reached: true,
     })
     expect(view.contextPolicy?.threshold).toBe(0.8)
+  })
+
+  it('uses the original history from a stored receipt and leaves a legacy compressed trigger unmeasured', () => {
+    const policy = {
+      schema: 'islemind.context-policy-receipt.v1',
+      mode: 'auto', threshold: 0.8, source: 'conversation', requestBudgetTokens: 50_000,
+      enabled: true, strategy: 'local-structured-v2', modelSummaryEnabled: false,
+    } as const
+    const legacy = {
+      ...receipt({ budget: { estimatedInputTokens: 15_000 }, compression: { triggered: true } }),
+      contextPolicy: policy,
+    }
+    const stored: unknown = JSON.parse(JSON.stringify({
+      ...legacy, contextPolicy: { ...policy, estimatedPreCompactionTokens: 42_000 },
+    }))
+    expect(isAssistantContextPlanReceipt(legacy)).toBe(true)
+    expect(previewContextCompactionThreshold(project(legacy), 0.8)).toBeUndefined()
+    if (!isAssistantContextPlanReceipt(stored)) throw new Error('Expected a valid stored receipt')
+    expect(previewContextCompactionThreshold(project(stored), 0.8)).toEqual({
+      thresholdTokens: 40_000, estimatedMessageTokens: 42_000, reached: true,
+    })
+  })
+
+  it('does not round a fractional trigger down to an input that the planner would leave intact', () => {
+    const view = project(receipt({ budget: { requestBudgetTokens: 100, estimatedInputTokens: 27 } }))
+    expect(previewContextCompactionThreshold(view, 0.275)).toEqual({
+      thresholdTokens: 28, estimatedMessageTokens: 27, reached: false,
+    })
+    expect(previewContextCompactionThreshold({ ...view, estimatedMessageTokens: 28 }, 0.28)).toEqual({
+      thresholdTokens: 28, estimatedMessageTokens: 28, reached: true,
+    })
   })
 
   it('withholds a trigger estimate when the recorded budget or requested threshold is unusable', () => {

@@ -18,6 +18,10 @@ import {
   type MessageActionDialog,
 } from './chatMessageSelectionActions'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import {
+  getConversationStoreRestoreRevision,
+  isConversationStoreRestoreBlocked,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
 import { buildChatMessageEditPlan } from './chatMessageEditState'
 
@@ -64,10 +68,16 @@ export function useChatMessageSelectionController({
   }, [dialog, onApplyStarter, setActiveActionMessageId, t])
 
   const editUserMessage = useCallback(async (message: Message) => {
-    if (!buildChatMessageEditPlan(conversation, message)) return
+    if (isConversationStoreRestoreBlocked() || !buildChatMessageEditPlan(conversation, message)) return
+    const restoreRevision = getConversationStoreRestoreRevision()
     const request = ++editRequestRef.current
-    if (editTimerRef.current) clearTimeout(editTimerRef.current)
-    if (!await safeStopMessage(conversation.id) || request !== editRequestRef.current) return
+    if (editTimerRef.current !== null) {
+      clearTimeout(editTimerRef.current)
+      editTimerRef.current = null
+      setRewindingMessageIds(new Set())
+    }
+    if (!await safeStopMessage(conversation.id) || request !== editRequestRef.current
+      || isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return
     const latest = useChatStore.getState().conversations.find(item => item.id === conversation.id)
     const currentMessage = latest?.messages.find(item => item.id === message.id)
     if (!latest || !currentMessage) return
@@ -88,7 +98,7 @@ export function useChatMessageSelectionController({
         setSelectedMessageIds(new Set())
         setRewindingMessageIds(new Set(removedMessageIds))
       },
-      onTrimComplete: () => {
+      onTrimSettled: () => {
         editTimerRef.current = null
         setRewindingMessageIds(new Set())
       },
@@ -113,15 +123,15 @@ export function useChatMessageSelectionController({
 
   const deleteSelectedMessages = useCallback(async () => {
     const deletedCount = await deleteSelectedMessagesWithConfirmation({
-      conversation,
+      conversationId: conversation.id,
       selectedMessages,
       dialog,
       t,
-      updateConversation,
+      removeMessages: useChatStore.getState().removeMessages,
     })
     if (deletedCount) clearMessageSelection()
     return deletedCount
-  }, [clearMessageSelection, conversation, dialog, selectedMessages, t, updateConversation])
+  }, [clearMessageSelection, conversation.id, dialog, selectedMessages, t])
 
   useEffect(() => {
     editRequestRef.current += 1

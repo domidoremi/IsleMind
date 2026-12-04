@@ -33,6 +33,21 @@ beforeEach(() => {
   setTheme('minimal')
 })
 
+it('preserves its measured surface while a retained page is hidden and remeasures on return', async () => {
+  const onChange = jest.fn()
+  const view = await render(<ComposerReasoningBar modelKey="p:m" onExpand={onExpand} options={['low', 'high']} value="low" compact onChange={onChange} />)
+  const layout = (height: number) => ({ nativeEvent: { layout: { width: 220, height, x: 0, y: 0 } } })
+  await fireEvent(view.getByTestId('chat-reasoning-compact'), 'layout', layout(48))
+  const visible = view.getByTestId('chat-reasoning-surface').props
+  await fireEvent(view.getByTestId('chat-reasoning-compact'), 'layout', layout(0))
+  expect(view.getByTestId('chat-reasoning-surface').props.height).toBe(visible.height)
+  expect(view.getByTestId('chat-reasoning-surface').props.rx).toBeGreaterThanOrEqual(0)
+  await fireEvent(view.getByTestId('chat-reasoning-compact'), 'layout', layout(64))
+  expect(view.getByTestId('chat-reasoning-surface').props.height).toBeGreaterThan(visible.height)
+  expect(onChange).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
 it('expands the compact control on a tap without changing the current level', async () => {
   const onChange = jest.fn()
   const view = await render(<ComposerReasoningBar modelKey="p:m" onExpand={onExpand} options={['max', 'low', 'high']} value="low" compact onChange={onChange} />)
@@ -154,7 +169,7 @@ it('gives one selection haptic per level crossing and respects the haptics prefe
   }
 })
 
-it('keeps the same control and height as the composer grows and shrinks', async () => {
+it('keeps the same control and touch target while allowing compact labels to wrap', async () => {
   const onChange = jest.fn()
   const view = await render(<ComposerReasoningBar modelKey="p:m" onExpand={onExpand} options={['low', 'high', 'max']} value="high" compact onChange={onChange} />)
   const control = view.getByRole('adjustable')
@@ -165,7 +180,8 @@ it('keeps the same control and height as the composer grows and shrinks', async 
   expect(control.props.accessibilityValue.text).toBe('chat.reasoningEffort.high')
   await view.rerender(<ComposerReasoningBar modelKey="p:m" onExpand={onExpand} options={['low', 'high', 'max']} value="high" compact onChange={onChange} />)
   expect(view.getByRole('adjustable')).toBe(control)
-  expect(StyleSheet.flatten(control.props.style).height).toBe(44)
+  expect(StyleSheet.flatten(control.props.style).minHeight).toBe(44)
+  expect(StyleSheet.flatten(control.props.style).height).toBeUndefined()
   expect(view.queryByTestId('chat-reasoning-track')).toBeNull()
   expect(control.props.accessibilityState.expanded).toBeUndefined()
   expect(onChange).not.toHaveBeenCalled()

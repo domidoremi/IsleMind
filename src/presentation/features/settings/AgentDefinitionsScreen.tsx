@@ -1,10 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
-import { useNavigation } from 'expo-router'
-import { usePreventRemove } from 'expo-router/react-navigation'
 import { useTranslation } from 'react-i18next'
-import { IsleButton, IslePressable, IsleInput, IslePanel, IsleSelect, useIsleDialog } from '@/components/ui/isle'
+import { IsleButton, IslePressable, IsleInput, IsleSelect, useIsleDialog } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useSettingsStore } from '@/store/settingsStore'
 import { AGENT_ACTION_CAPABILITIES, type AgentDefinition } from '@/modules/assistant-runtime'
@@ -14,7 +12,11 @@ import { agentDefinitionFromForm, agentDefinitionToForm, type AgentDefinitionFor
 import { resolveProviderConnectionLabel } from './providerPresentation'
 import type { AIProvider } from '@/types/providerContracts'
 import { SettingsReferenceField, type SettingsReferenceOption } from '@/components/settings/SettingsReferenceField'
-import { useSettingsBrowserLeave } from '@/components/settings/SettingsEditBoundary'
+import { useSettingsDraft } from '@/components/settings/SettingsEditBoundary'
+import { SettingsTaskWorkspace } from '@/components/settings/SettingsTaskWorkspace'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { SettingsCapabilityActions } from '@/components/settings/SettingsCapabilityCard'
+import { SettingsSectionContext } from '@/components/settings/SettingsSection'
 import { getProviderPreferredModel, getProviderSelectableModels } from '@/utils/providerModels'
 import { IsleEmptyState } from '@/components/ui/isle/EmptyState'
 import { FeedbackGlyph } from '@/components/ui/FeedbackGlyph'
@@ -30,13 +32,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const dialog = useIsleDialog()
-  const navigation = useNavigation()
+  const saveFeedbackKey = useId()
+  const { resetScroll } = useContext(SettingsSectionContext)
   const providers = useSettingsStore((state) => state.providers)
   const providerFallbackName = t('providerSettings.customProvider')
   const providerLabels = useMemo(() => new Map(providers.map(provider => [provider.id,
     resolveProviderConnectionLabel(provider, providers, providerFallbackName)] as const)), [providers, providerFallbackName])
   const [items, setItems] = useState<AgentDefinition[]>([])
   const [afterId, setAfterId] = useState('')
+  const [query, setQuery] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [loading, setLoading] = useState(true)
   const [readFailed, setReadFailed] = useState(false)
@@ -49,6 +53,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const [references, setReferences] = useState<Record<'tools' | 'knowledge' | 'skills' | 'agents', SettingsReferenceOption[]>>({ tools: [], knowledge: [], skills: [], agents: [] })
   const [referenceState, setReferenceState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [referenceRefresh, setReferenceRefresh] = useState(0)
+  const referencesLoading = Boolean(loadReferences && advancedOpen && referenceState === 'loading')
   const locked = useRef(false)
   const confirming = useRef(false)
   const draftSnapshot = JSON.stringify([form, expectedRevision, dirty])
@@ -77,14 +82,23 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     return () => { cancelled = true }
   }, [loadReferences, form?.source.id, advancedOpen, referenceRefresh])
 
-  const bodyStyle = { color: colors.textSecondary, fontSize: 14, lineHeight: 20 }
-  const headingStyle = { color: colors.text, fontSize: 16, fontWeight: '700' as const }
+  const bodyStyle = { ...colors.design!.semantic.typography.body, color: colors.textSecondary }
+  const headingStyle = { ...colors.design!.semantic.typography.title, color: colors.text }
   const rowsStyle = { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 8 }
-  async function operation(work: () => Promise<void>, failure: string) {
+  function showSaveFeedback(key: string) {
+    setFeedback(key)
+    dialog.toast({
+      title: t(key === 'invalid' ? 'settingsWorkspace.error' : `agents.${key}`),
+      message: key === 'invalid' ? t('agents.invalid') : undefined,
+      tone: key === 'saved' ? 'mint' : key === 'invalid' ? 'amber' : 'danger',
+      replaceKey: saveFeedbackKey,
+    })
+  }
+  async function operation(work: () => Promise<void>, failure: string, onFailure: (key: string) => void = setFeedback) {
     if (locked.current || confirming.current || lifetime.current?.signal.aborted) return
     locked.current = true; setBusy(true); setFeedback(undefined)
     try { await work() }
-    catch (error) { if (!lifetime.current?.signal.aborted) setFeedback(error instanceof AgentDefinitionConflictError ? 'conflict' : failure) }
+    catch (error) { if (!lifetime.current?.signal.aborted) onFailure(error instanceof AgentDefinitionConflictError ? 'conflict' : failure) }
     finally { locked.current = false; if (!lifetime.current?.signal.aborted) setBusy(false) }
   }
   async function canReplaceDraft() {
@@ -99,21 +113,11 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     } catch { return false }
     finally { confirming.current = false }
   }
-  usePreventRemove(dirty || busy, ({ data }) => {
-    if (locked.current) return
-    void canReplaceDraft().then((confirmed) => {
-      if (confirmed && !locked.current && !lifetime.current?.signal.aborted) navigation.dispatch(data.action)
-    })
-  })
-  useSettingsBrowserLeave(dirty || busy, async (action) => {
-    if (locked.current) return
-    if (await canReplaceDraft() && !locked.current && !lifetime.current?.signal.aborted) {
-      setDirty(false)
-      action()
-    }
-  })
+  const closeDraft = () => { resetScroll?.(true); setForm(undefined); setDirty(false); setFeedback(undefined) }
+  const requestCloseDraft = useSettingsDraft(dirty, busy, closeDraft, draftSnapshot)
   function openDraft(definition: AgentDefinition, revision?: number) {
     if (lifetime.current?.signal.aborted) return
+    if (!form) resetScroll?.(false)
     setAdvancedOpen(false)
     setForm(agentDefinitionToForm(definition)); setExpectedRevision(revision); setDirty(revision === undefined)
   }
@@ -142,8 +146,14 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const feedbackIsError = feedback === 'invalid' || feedback === 'conflict' || feedback?.endsWith('Failed')
   const feedbackNotice = feedback ? <Text accessibilityRole={feedbackIsError ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[bodyStyle, feedbackIsError ? { color: colors.ui.tone.warning.foreground } : undefined]}>{t(`agents.${feedback}`)}</Text> : null
+  const search = query.trim().toLocaleLowerCase()
+  const visibleItems = items.filter(item => [item.name, item.instructions, item.modelBinding.modelId,
+    providerLabels.get(item.modelBinding.providerId) ?? '',
+    providers.find(provider => provider.id === item.modelBinding.providerId)?.name ?? item.modelBinding.providerId]
+    .some(value => value.toLocaleLowerCase().includes(search)))
 
   return <View style={{ gap: 16 }} testID="agent-definitions-screen">
+    {!form ? <>
     <Text style={bodyStyle}>{t('agents.managementOnly')}</Text>
     <View style={rowsStyle}>
       <IsleButton label={t('agents.create')} disabled={busy || !providers.length} onPress={() => { void operation(async () => {
@@ -158,10 +168,12 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       }, 'importFailed') }} />
     </View>
     {!providers.length ? <Text style={bodyStyle}>{t('agents.noProviders')}</Text> : null}
-    {!form ? feedbackNotice : null}
-    {form ? <IslePanel contentStyle={{ padding: 14, gap: 12 }}>
-      <Text style={headingStyle}>{t(expectedRevision === undefined ? 'agents.newDefinition' : 'agents.editDefinition')}</Text>
-      <Text selectable style={bodyStyle}>{form.source.id} · {t('agents.revision', { revision: form.source.revision })}</Text>
+    {feedbackNotice}
+    </> : null}
+    {form ? <SettingsTaskWorkspace value="definition" onTaskChange={() => closeDraft()} tasks={[{
+      id: 'definition', title: t(expectedRevision === undefined ? 'agents.newDefinition' : 'agents.editDefinition'),
+      description: t('agents.saveHint'), icon: 'reasoning', content: <WorkspaceSurface role="reading" style={{ gap: 16 }}>
+      <Text style={bodyStyle}>{t('agents.revision', { revision: form.source.revision })}</Text>
       <Text style={bodyStyle}>{t('agents.saveHint')}</Text>
       {field('name', { maxLength: 120 })}
       {field('instructions', { multiline: true, maxLength: 24_000 })}
@@ -179,8 +191,18 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
         onPress={() => { setForm({ ...form, ...resolveModelBinding(configuredProvider, form.modelId) }); setDirty(true) }} /> : null}
       <Text style={bodyStyle}>{t('agents.capabilityHint')}</Text>
       {form.actionCapability === 'text_only' ? <Text accessibilityLiveRegion="polite" style={bodyStyle}>{t('agents.textOnlyWarning')}</Text> : null}
+      <WorkspaceSurface role="support" style={{ gap: 8 }}>
+        <Text style={headingStyle}>{t('capabilityExperience.declaredScope')}</Text>
+        <Text style={bodyStyle}>{t('capabilityExperience.agentScope', {
+          tools: form.allowedToolIds.split(/[,\n]/).filter(value => value.trim()).length,
+          knowledge: form.knowledgeIds.split(/[,\n]/).filter(value => value.trim()).length,
+          skills: form.skillIds.split(/[,\n]/).filter(value => value.trim()).length,
+        })}</Text>
+        <Text style={bodyStyle}>{t('agents.referencesHint')}</Text>
+      </WorkspaceSurface>
       <IslePressable accessibilityRole="button" accessibilityLabel={t('settingsWorkspace.advanced')} accessibilityState={{ expanded: advancedOpen }} onPress={() => setAdvancedOpen(value => !value)} style={{ minHeight: 48, justifyContent: 'center' }}><Text style={headingStyle}>{t('settingsWorkspace.advanced')} {advancedOpen ? '−' : '+'}</Text></IslePressable>
       {advancedOpen ? <View style={{ gap: 12 }}>
+      <Text selectable style={bodyStyle}>{form.source.id}</Text>
       {field('capabilityRevision')}
       {loadReferences && referenceState !== 'ready' ? <Text accessibilityLiveRegion="polite" style={bodyStyle}>{t(referenceState === 'failed' ? 'settingsSubsystem.loadFailed' : 'common.loading')}</Text> : null}
       {loadReferences && referenceState === 'failed' ? <IsleButton label={t('common.retry')} onPress={() => setReferenceRefresh(value => value + 1)} /> : null}
@@ -188,7 +210,6 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       <SettingsReferenceField label={t('agents.fields.knowledgeIds')} value={form.knowledgeIds} catalogReady={referenceState === 'ready'} options={references.knowledge} onChange={value => update('knowledgeIds', value)} disabled={busy} />
       <SettingsReferenceField label={t('agents.fields.skillIds')} value={form.skillIds} catalogReady={referenceState === 'ready'} options={references.skills} onChange={value => update('skillIds', value)} disabled={busy} />
       <SettingsReferenceField label={t('agents.fields.delegateAgentIds')} value={form.delegateAgentIds} catalogReady={referenceState === 'ready'} options={references.agents.filter(agent => agent.value !== form.source.id)} onChange={value => update('delegateAgentIds', value)} disabled={busy} />
-      <Text style={bodyStyle}>{t('agents.referencesHint')}</Text>
       <Text style={headingStyle}>{t('agents.reviewer')}</Text>
       <IsleSelect accessibilityLabel={t('agents.reviewer')} value={form.reviewerMode} options={(['off', 'read_only'] as const).map((value) => ({ value, label: t(`agents.reviewerModes.${value}`) }))}
         onChange={(value) => { if (!busy) { setForm({ ...form, reviewerMode: value as AgentDefinitionForm['reviewerMode'], maxReviews: value === 'off' ? '0' : form.maxReviews === '0' ? '1' : form.maxReviews }); setDirty(true) } }} />
@@ -201,32 +222,37 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       </View> : null}
       {feedbackNotice}
       <View style={rowsStyle}>
-        <IsleButton label={t('common.save')} tone="primary" busy={busy} disabled={busy || !dirty} onPress={() => { void operation(async () => {
+        <IsleButton label={t('common.save')} tone="primary" busy={busy} disabled={busy || !dirty || referencesLoading} onPress={() => {
+          if (referencesLoading) return
+          void operation(async () => {
           let definition: AgentDefinition
-          try { definition = agentDefinitionFromForm(form) } catch { setAdvancedOpen(true); setFeedback('invalid'); return }
+          try { definition = agentDefinitionFromForm(form) } catch { setAdvancedOpen(true); showSaveFeedback('invalid'); return }
           const saved = await management.save(definition, expectedRevision, lifetime.current?.signal)
-          if (!lifetime.current?.signal.aborted) { openDraft(saved, saved.revision); setFeedback('saved'); setRefresh((value) => value + 1) }
-        }, 'saveFailed') }} />
-        <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => { void operation(async () => {
-          if (await canReplaceDraft() && !lifetime.current?.signal.aborted) { setForm(undefined); setDirty(false) }
-        }, 'saveFailed') }} />
+          if (!lifetime.current?.signal.aborted) { openDraft(saved, saved.revision); showSaveFeedback('saved'); setRefresh((value) => value + 1) }
+        }, 'saveFailed', showSaveFeedback) }} />
+        <IsleButton label={t(dirty ? 'common.cancel' : 'capabilityExperience.backToList')} disabled={busy} onPress={() => { void requestCloseDraft(() => undefined) }} />
       </View>
-    </IslePanel> : null}
+    </WorkspaceSurface>,
+    }]} /> : <>
     <WorkspaceIntro compact icon="reasoning" title={t('agents.savedDefinitions')}
       status={<FeedbackGlyph phase={loading ? 'pending' : 'idle'} label={t('common.loading')} />} />
-    {readFailed ? <Text accessibilityRole="alert" style={bodyStyle}>{t('agents.readFailed')}</Text> : null}
+    <IsleInput testID="agent-definitions-search" accessibilityLabel={t('capabilityExperience.searchAgents')} placeholder={t('capabilityExperience.searchAgents')}
+      value={query} onChangeText={setQuery} autoCorrect={false} />
+    {readFailed ? <><Text accessibilityRole="alert" style={bodyStyle}>{t('agents.readFailed')}</Text>
+      <IsleButton label={t('common.retry')} disabled={busy || loading} onPress={() => setRefresh(value => value + 1)} /></> : null}
     {!loading && !readFailed && !items.length ? <IsleEmptyState title={t('agents.empty')} icon="reasoning" contextual /> : null}
-    {items.map((item) => <IslePanel key={item.id} contentStyle={{ padding: 14, gap: 8 }}>
+    {!loading && !readFailed && items.length > 0 && !visibleItems.length ? <Text style={bodyStyle}>{t('capabilityExperience.noResults')}</Text> : null}
+    {visibleItems.map((item) => <WorkspaceSurface key={item.id} role="task" testID={`agent-definition-${item.id}`} style={{ gap: 12 }}>
       <Text style={headingStyle}>{item.name}</Text>
-      <Text selectable style={bodyStyle}>{item.id} · {t('agents.revision', { revision: item.revision })}</Text>
+      {item.instructions ? <Text numberOfLines={2} style={bodyStyle}>{item.instructions}</Text> : null}
+      <Text style={bodyStyle}>{t('agents.revision', { revision: item.revision })}</Text>
       <Text style={bodyStyle}>{providerLabels.get(item.modelBinding.providerId) ?? `${item.modelBinding.providerId} (${t('agents.unresolved')})`} · {item.modelBinding.modelId} · {t(`agents.capabilities.${item.modelBinding.actionCapability}`)}</Text>
-      <View style={rowsStyle}>
-        <IsleButton compact label={t('common.edit')} accessibilityLabel={t('agents.editNamed', { name: item.name })} disabled={busy} onPress={() => { void operation(async () => {
+      <SettingsCapabilityActions primary={<IsleButton compact label={t('common.edit')} accessibilityLabel={t('agents.editNamed', { name: item.name })} disabled={busy} onPress={() => { void operation(async () => {
           if (!await canReplaceDraft()) return
           const saved = await management.get(item.id)
           if (!saved) throw new AgentDefinitionConflictError()
           openDraft(saved, saved.revision)
-        }, 'readFailed') }} />
+        }, 'readFailed') }} />}>
         <IsleButton compact label={t('agents.export')} disabled={busy} onPress={() => { void operation(async () => {
           const signal = lifetime.current?.signal
           if (!await dialog.confirm({ title: t('agents.export'), message: t('agents.exportWarning'), signal }) || signal?.aborted) return
@@ -238,15 +264,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
           if (!await dialog.confirm({ title: t('agents.deleteTitle'), message: t('agents.deleteMessage', { name: item.name }), tone: 'danger', signal }) || signal?.aborted) return
           await management.remove(item.id, item.revision, signal)
           if (!lifetime.current?.signal.aborted) {
-            if (form?.source.id === item.id) { setForm(undefined); setDirty(false) }
             setFeedback('deleted'); setRefresh((value) => value + 1)
           }
         }, 'deleteFailed') }} />
-      </View>
-    </IslePanel>)}
+      </SettingsCapabilityActions>
+    </WorkspaceSurface>)}
     <View style={rowsStyle}>
       <IsleButton label={t('agents.firstPage')} disabled={loading || busy} onPress={() => { setAfterId(''); setRefresh((value) => value + 1) }} />
       <IsleButton label={t('agents.nextPage')} disabled={loading || busy || items.length < PAGE_SIZE} onPress={() => setAfterId(items[items.length - 1].id)} />
     </View>
+    </>}
   </View>
 }

@@ -32,6 +32,7 @@ export type AssistantConversationDurableExecutionStartedPublication =
 export interface AssistantConversationDurableExecutionCallbackInput<TStarted> {
   readonly run: AssistantRun
   readonly signal: AbortSignal
+  readonly checkpointFirstProviderDispatch?: AssistantActivityExecutionInput['checkpointFirstProviderDispatch']
   readonly checkpointStreamEvent?: (event: StreamEvent) => Promise<void>
   readonly checkpointTextDelta?: (text: string) => Promise<void>
   readonly recordProviderExecutionTarget?: AssistantActivityExecutionInput['recordProviderExecutionTarget']
@@ -49,6 +50,7 @@ export interface AssistantConversationDurableExecutionInput<TStarted> {
   readonly model: string
   readonly request?: ChatRequest
   readonly contextReceipt?: AssistantContextPlanReceipt
+  readonly deferFirstRequestCapture?: boolean
   readonly context: ContextSnapshot
   readonly workspaceWritebackHandoff?: AssistantConversationWorkspaceWritebackHandoff
   readonly cancellationSignal?: AbortSignal
@@ -121,6 +123,7 @@ export function createAssistantConversationDurableExecutionRuntime(
       model: input.model,
       request: input.request,
       contextReceipt: input.contextReceipt,
+      ...(input.deferFirstRequestCapture ? { deferFirstRequestCapture: true } : {}),
       context: input.context,
       ...(input.workspaceWritebackHandoff
         ? { workspaceWritebackHandoff: input.workspaceWritebackHandoff }
@@ -128,7 +131,7 @@ export function createAssistantConversationDurableExecutionRuntime(
       cancellationSignal: input.cancellationSignal,
       onPersisted: input.onPersisted,
       executor: {
-        async execute({ run, signal, checkpointStreamEvent, checkpointTextDelta, continueProviderTurns, recordProviderExecutionTarget }) {
+        async execute({ run, signal, checkpointFirstProviderDispatch, checkpointStreamEvent, checkpointTextDelta, continueProviderTurns, recordProviderExecutionTarget }) {
           const started = (
             value: TStarted,
           ): AssistantConversationDurableExecutionStartedPublication => {
@@ -156,6 +159,7 @@ export function createAssistantConversationDurableExecutionRuntime(
               run,
               signal,
               started,
+              ...(checkpointFirstProviderDispatch ? { checkpointFirstProviderDispatch } : {}),
               checkpointStreamEvent,
               checkpointTextDelta,
               recordProviderExecutionTarget,

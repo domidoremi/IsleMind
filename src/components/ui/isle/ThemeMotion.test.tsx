@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react-native'
 import { useEffect } from 'react'
-import { Text } from 'react-native'
+import { Platform, Text } from 'react-native'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { THEME_MOTION_DURATIONS } from '@/theme/themeTokens'
 import { IsleMotionFrame } from './ThemeMotion'
@@ -70,4 +70,20 @@ it('does not add layout animation to reading or streamed content', async () => {
   expect(screen.getByTestId('reading').props.layout).toBeUndefined()
   await screen.rerender(<IsleMotionFrame role="section" testID="reading"><Text>More streamed text</Text></IsleMotionFrame>)
   expect(screen.getByTestId('reading').props.layout).toBeUndefined()
+})
+
+it('makes a retained Web page inert and restores interaction without remounting its content', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const mounted = jest.fn()
+  function Child() { useEffect(() => { mounted() }, []); return <Text>Retained draft</Text> }
+  const tree = (hidden: boolean) => <IsleMotionFrame role="page" active={!hidden} aria-hidden={hidden} testID="page"><Child /></IsleMotionFrame>
+  try {
+    const screen = await render(tree(false))
+    expect(screen.getByTestId('page').props.inert).toBe(false)
+    await screen.rerender(tree(true))
+    expect(screen.getByTestId('page', { includeHiddenElements: true }).props.inert).toBe(true)
+    await screen.rerender(tree(false))
+    expect(screen.getByTestId('page').props.inert).toBe(false)
+    expect(mounted).toHaveBeenCalledTimes(1)
+  } finally { platform.restore() }
 })

@@ -1,5 +1,6 @@
 /** Host-side attribution only. These identities never enter a provider payload. */
 export const USAGE_EXECUTION_SCHEMA = 'islemind.request-execution.v1' as const
+export const USAGE_LINK_ID_MAX_LENGTH = 256
 
 export interface UsageExecutionReference {
   readonly schema: typeof USAGE_EXECUTION_SCHEMA
@@ -30,6 +31,12 @@ export function isUsageExecutionIdentity(value: unknown): value is string {
     && value.length <= 160 && !/[\u0000-\u001f\u007f]/u.test(value)
 }
 
+/** An exact ID that can be persisted and round-tripped through a usage link. */
+export function isUsageLinkIdentity(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= USAGE_LINK_ID_MAX_LENGTH
+    && value.trim() === value && !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value)
+}
+
 export function isUsageExecutionReference(value: unknown): value is UsageExecutionReference {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const reference = value as Record<string, unknown>
@@ -38,8 +45,10 @@ export function isUsageExecutionReference(value: unknown): value is UsageExecuti
     && (reference.routingPlan === undefined || validRoutingReceipt(reference.routingPlan))
     && isUsageExecutionIdentity(reference.logicalRequestId)
     && typeof reference.requestStartedAt === 'number' && Number.isSafeInteger(reference.requestStartedAt) && reference.requestStartedAt >= 0
-    && ['responseExecutionId', 'parentRequestId', 'messageId'].every(key =>
+    && ['responseExecutionId', 'parentRequestId'].every(key =>
       reference[key] === undefined || isUsageExecutionIdentity(reference[key]))
+    // Keep existing receipts readable even if a historical message ID cannot be used in a route.
+    && (reference.messageId === undefined || isUsageExecutionIdentity(reference.messageId) || isUsageLinkIdentity(reference.messageId))
     && reference.parentRequestId !== reference.logicalRequestId
 }
 

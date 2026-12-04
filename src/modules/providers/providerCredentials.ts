@@ -1,5 +1,5 @@
 import type { ProviderCredentialSelectionPolicy, ProviderCredentialSource } from '@/types/providerContracts'
-import { credentialListsModel, hasCredentialModelCatalog, type CredentialModelCatalog } from './providerModelCatalog'
+import { credentialListsModel, hasCredentialModelCatalog, hasInvalidatedCredentialCatalogModel, type CredentialModelCatalog } from './providerModelCatalog'
 export type { ProviderCredentialSource } from '@/types/providerContracts'
 
 export const PROVIDER_CREDENTIAL_SELECTION_STRATEGIES = ['balanced', 'least-recently-used'] as const
@@ -45,6 +45,7 @@ export interface ProviderCredentialSelectionInput {
   selectionPolicy?: ProviderCredentialSelectionPolicy
   /** Explicit manual model or alias, usable when no key lists the model. */
   allowUnlistedModel?: boolean
+  invalidatedCatalogModels?: readonly string[]
 }
 
 export interface ProviderCredentialSelection {
@@ -67,7 +68,9 @@ export function selectProviderCredential(input: ProviderCredentialSelectionInput
       : compareProviderCredentials(left, right))
   const listed = enabled.filter(item => credentialListsModel(item, input.modelId, input.upstreamModelId))
   const hasListedOwner = input.credentials.some(item => credentialListsModel(item, input.modelId, input.upstreamModelId))
-  const candidates = hasListedOwner ? listed : enabled.filter(item => input.allowUnlistedModel || !hasCredentialModelCatalog(item))
+  const invalidated = !hasListedOwner && !input.allowUnlistedModel
+    && hasInvalidatedCredentialCatalogModel(input.credentials, input.upstreamModelId ?? input.modelId, input.invalidatedCatalogModels)
+  const candidates = hasListedOwner ? listed : invalidated ? [] : enabled.filter(item => input.allowUnlistedModel || !hasCredentialModelCatalog(item))
   const preferred = input.preferredCredentialId
     ? candidates.find((credential) => credential.id === input.preferredCredentialId)
     : undefined
@@ -77,7 +80,7 @@ export function selectProviderCredential(input: ProviderCredentialSelectionInput
   }
   const savedPreference = candidates.find(item => item.id === input.selectionPolicy?.preferredGroupId)
   const selected = targeted ?? preferred ?? savedPreference ?? candidates[0]
-  const apiKey = selected?.apiKey ?? (input.credentials.length ? '' : input.providerApiKey)
+  const apiKey = selected?.apiKey ?? (input.credentials.length || invalidated ? '' : input.providerApiKey)
   const selection = { credentialId: selected?.id, apiKey }
   if (!input.includeSource) return selection
   const source: ProviderCredentialSource = selected?.apiKey?.trim()

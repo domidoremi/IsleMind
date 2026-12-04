@@ -47,8 +47,9 @@ import {
   type AssistantConversationWorkspaceWritebackPolicy,
 } from '../workspaceWritebackContracts'
 import { decodeAssistantRunRouteDetails } from '../application/actualExecutionAttribution'
+import type { AssistantConversationWorkspaceWritebackRecoveryTargets } from '../application/assistantConversationWorkspaceWritebackRecoveryRuntime'
 import { HARNESS_ENGINE_VERSION } from '../application/runBudget'
-import { decodeHarnessState } from '../harnessCheckpoint'
+import { decodeHarnessState, isFirstProviderDispatchCheckpoint, matchesFirstProviderDispatchSnapshot, readSummaryRecoveryBinding } from '../harnessCheckpoint'
 import { projectOperationActivity } from '../application/operationActivity'
 
 const MIGRATION_SCOPE = 'assistant-runtime'
@@ -64,6 +65,19 @@ const WORKSPACE_WRITEBACK_INPUT_MAX_CHARACTERS = 262_144
 const WORKSPACE_WRITEBACK_MAX_SELECTED_CHARACTERS = 64
 const WORKSPACE_WRITEBACK_IDEMPOTENCY_KEY_PATTERN =
   /^islemind\.chat-workspace-writeback\.v1:sha256:[0-9a-f]{64}$/
+const PENDING_WORKSPACE_WRITEBACK_RECEIPT = `kind = 'chat'
+  AND responseMessageId IS NOT NULL AND workspaceWritebackHandoffJson IS NOT NULL
+  AND workspaceWritebackReceiptReconciled = 0 AND status IN ('paused', 'failed')`
+const OWNED_WORKSPACE_WRITEBACK_RECEIPT = `${PENDING_WORKSPACE_WRITEBACK_RECEIPT}
+  AND workspaceWritebackReceiptSupersededBy IS NULL`
+
+interface WorkspaceWritebackReceiptRecoveryStore {
+  listWorkspaceWritebackRecoveryTargets(): Promise<AssistantConversationWorkspaceWritebackRecoveryTargets>
+  markWorkspaceWritebackReceiptReconciled(runId: AssistantRun['id']): Promise<void>
+  prepareWorkspaceWritebackReceiptOwnerUpdate(
+    operationId: string, wasReplaced?: (conversationId: string, messageId: string) => boolean,
+  ): Promise<(transaction: SqliteExecutor) => Promise<void>>
+}
 
 interface AssistantRunRow {
   harnessStateJson?: string | null
@@ -136,7 +150,7 @@ export class AssistantRunPersistenceDataError extends Error {
 
 export function createSqliteAssistantRunPersistence(
   databaseProvider: SqliteDatabaseProvider,
-): AssistantRunPersistence {
+): AssistantRunPersistence & WorkspaceWritebackReceiptRecoveryStore {
   let initialized: Promise<void> | undefined
 
   async function database() {
@@ -305,6 +319,42 @@ export function createSqliteAssistantRunPersistence(
           await transaction.exec('ALTER TABLE assistant_runs ADD COLUMN harnessStateJson TEXT;')
         },
       },
+      {
+        scope: MIGRATION_SCOPE,
+        version: 13,
+        name: 'run-history-pagination',
+        async up(transaction) {
+          await transaction.exec(`
+            CREATE INDEX assistant_runs_history_idx ON assistant_runs (createdAt DESC, id DESC);
+            CREATE INDEX assistant_runs_conversation_history_idx ON assistant_runs (conversationId, createdAt DESC, id DESC);
+          `)
+        },
+      },
+      {
+        scope: MIGRATION_SCOPE,
+        version: 14,
+        name: 'workspace-writeback-receipt-reconciliation',
+        async up(transaction) {
+          await transaction.exec(`
+            ALTER TABLE assistant_runs ADD COLUMN workspaceWritebackReceiptReconciled INTEGER NOT NULL DEFAULT 0;
+            CREATE INDEX assistant_runs_pending_workspace_receipt_idx ON assistant_runs (createdAt, id)
+              WHERE ${PENDING_WORKSPACE_WRITEBACK_RECEIPT};
+          `)
+        },
+      },
+      {
+        scope: MIGRATION_SCOPE,
+        version: 15,
+        name: 'workspace-writeback-receipt-import-ownership',
+        async up(transaction) {
+          await transaction.exec(`
+            ALTER TABLE assistant_runs ADD COLUMN workspaceWritebackReceiptSupersededBy TEXT;
+            DROP INDEX assistant_runs_pending_workspace_receipt_idx;
+            CREATE INDEX assistant_runs_pending_workspace_receipt_idx ON assistant_runs (createdAt, id)
+              WHERE ${OWNED_WORKSPACE_WRITEBACK_RECEIPT};
+          `)
+        },
+      },
     ]).catch((error) => {
       initialized = undefined
       throw error
@@ -361,17 +411,102 @@ export function createSqliteAssistantRunPersistence(
       })
     },
 
+    async listWorkspaceWritebackRecoveryTargets() {
+      // Without statistics SQLite can prefer the general status index and sort
+      // unrelated failures. The sparse index already yields candidates in order.
+      const rows = await (await database()).getAll<Pick<AssistantRunRow,
+        'id' | 'conversationId' | 'responseMessageId' | 'workspaceWritebackHandoffJson' | 'schema'>>(
+        `SELECT id, conversationId, responseMessageId, workspaceWritebackHandoffJson, schema
+         FROM assistant_runs INDEXED BY assistant_runs_pending_workspace_receipt_idx
+         WHERE ${OWNED_WORKSPACE_WRITEBACK_RECEIPT}
+           AND (status = 'paused' OR CASE WHEN json_valid(failureJson)
+             THEN json_extract(failureJson, '$.code') = 'interrupted' ELSE 0 END)
+         ORDER BY createdAt, id`,
+      )
+      const targets = []
+      let invalidTargetCount = 0
+      for (const row of rows) {
+        try {
+          if (![RUN_SCHEMA, STREAM_RUN_SCHEMA, HARNESS_RUN_SCHEMA, HARNESS_STREAM_RUN_SCHEMA].includes(row.schema)) {
+            invalidTargetCount += 1
+            continue
+          }
+          const handoff = parseWorkspaceWritebackHandoff(
+            row.workspaceWritebackHandoffJson, row.id, row.conversationId, row.responseMessageId ?? undefined,
+          )
+          if (!handoff || !Number.isSafeInteger(handoff.repositoryAuthorityRevision)) {
+            invalidTargetCount += 1
+            continue
+          }
+          targets.push(Object.freeze({
+            assistantRunId: handoff.assistantRunId,
+            conversationId: handoff.conversationId,
+            assistantMessageId: handoff.assistantMessageId,
+            workspaceId: handoff.workspaceId,
+            expectedAuthorityRevision: handoff.repositoryAuthorityRevision,
+            idempotencyKey: handoff.idempotencyKey,
+          }))
+        } catch {
+          invalidTargetCount += 1
+        }
+      }
+      return { targets, invalidTargetCount }
+    },
+
+    async markWorkspaceWritebackReceiptReconciled(runId) {
+      await (await database()).run(
+        'UPDATE assistant_runs SET workspaceWritebackReceiptReconciled = 1 WHERE id = ?', [runId],
+      )
+    },
+
+    async prepareWorkspaceWritebackReceiptOwnerUpdate(operationId, wasReplaced) {
+      // Complete migrations before joining the conversation transaction on the same database.
+      await database()
+      return async transaction => {
+        if (!wasReplaced) {
+          await transaction.run(
+            'UPDATE assistant_runs SET workspaceWritebackReceiptSupersededBy = NULL WHERE workspaceWritebackReceiptSupersededBy = ?',
+            [operationId],
+          )
+          return
+        }
+        // Include runs that interrupted-run recovery could turn into candidates on the next startup.
+        const owners = await transaction.getAll<{ id: string; conversationId: string; responseMessageId: string }>(
+          `SELECT id, conversationId, responseMessageId FROM assistant_runs
+           WHERE kind = 'chat' AND responseMessageId IS NOT NULL AND workspaceWritebackHandoffJson IS NOT NULL
+             AND workspaceWritebackReceiptReconciled = 0 AND workspaceWritebackReceiptSupersededBy IS NULL
+             AND status IN ('queued', 'running', 'awaiting-confirmation', 'paused', 'failed')`,
+        )
+        const ids = owners.filter(owner => wasReplaced(owner.conversationId, owner.responseMessageId)).map(owner => owner.id)
+        if (ids.length) await transaction.run(
+          `UPDATE assistant_runs SET workspaceWritebackReceiptSupersededBy = ? WHERE id IN (SELECT value FROM json_each(?))`,
+          [operationId, JSON.stringify(ids)],
+        )
+      }
+    },
+
     async listRuns({ conversationId, limit = 20, before } = {}) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 || conversationId !== undefined && !isNonEmptyString(conversationId)
         || before && (!isNonNegativeInteger(before.createdAt) || !isNonEmptyString(before.id))) throw new Error('Invalid run history query')
-      const rows = await (await database()).getAll<Pick<AssistantRunRow, 'id' | 'conversationId' | 'status' | 'createdAt' | 'providerId' | 'model' | 'schema'> & { ownershipJson: string }>(
+      // Emit only the active predicates so SQLite can seek on the ordered index.
+      const predicates: string[] = []
+      const parameters: (string | number)[] = []
+      if (conversationId !== undefined) {
+        predicates.push('conversationId = ?')
+        parameters.push(conversationId)
+      }
+      if (before) {
+        predicates.push('(createdAt, id) < (?, ?)')
+        parameters.push(before.createdAt, before.id)
+      }
+      const rows = await (await database()).getAll<Pick<AssistantRunRow, 'id' | 'conversationId' | 'status' | 'createdAt' | 'providerId' | 'model' | 'schema'> & { ownershipJson: string; agentName: string | null }>(
         `SELECT id, conversationId, status, createdAt, providerId, model, schema,
+          json_extract(harnessStateJson, '$.agentDefinition.name') AS agentName,
           json_object('rootRunId', json_extract(harnessStateJson, '$.rootRunId'),
             'parentRunId', json_extract(harnessStateJson, '$.parentRunId'), 'taskKind', json_extract(harnessStateJson, '$.taskKind')) AS ownershipJson FROM assistant_runs
-         WHERE (? IS NULL OR conversationId = ?) AND (? IS NULL OR createdAt < ? OR (createdAt = ? AND id < ?))
+         ${predicates.length ? `WHERE ${predicates.join(' AND ')}` : ''}
          ORDER BY createdAt DESC, id DESC LIMIT ?`,
-        [conversationId ?? null, conversationId ?? null, before?.createdAt ?? null, before?.createdAt ?? null,
-          before?.createdAt ?? null, before?.id ?? null, limit])
+        [...parameters, limit])
       return rows.map((row) => {
         if (![RUN_SCHEMA, STREAM_RUN_SCHEMA, HARNESS_RUN_SCHEMA, HARNESS_STREAM_RUN_SCHEMA].includes(row.schema)
           || !isNonEmptyString(row.id) || !isNonEmptyString(row.conversationId) || !isNonEmptyString(row.providerId)
@@ -379,9 +514,13 @@ export function createSqliteAssistantRunPersistence(
           throw new AssistantRunPersistenceDataError('Invalid run history record')
         }
         const ownership = JSON.parse(row.ownershipJson) as Record<string, unknown>
+        if (row.agentName !== null && (typeof row.agentName !== 'string' || !row.agentName.trim() || row.agentName.length > 120)) {
+          throw new AssistantRunPersistenceDataError('Invalid recorded agent name')
+        }
         for (const key of Object.keys(ownership)) if (ownership[key] === null) delete ownership[key]
         return { ...decodeHarnessState(JSON.stringify(ownership)), id: asAssistantRunId(row.id), conversationId: row.conversationId, status: row.status,
           createdAt: row.createdAt, providerId: row.providerId, model: row.model,
+          ...(row.agentName === null ? {} : { agentName: row.agentName }),
           ...(row.schema === HARNESS_RUN_SCHEMA || row.schema === HARNESS_STREAM_RUN_SCHEMA ? { engineVersion: HARNESS_ENGINE_VERSION } : {}) }
       })
     },
@@ -515,6 +654,11 @@ export function createSqliteAssistantRunPersistence(
         throw new AssistantRunPersistenceDataError('Assistant run journal state is not contiguous.')
       }
       assertChatRunKind(run)
+      const firstDispatch = isFirstProviderDispatchCheckpoint(entry)
+      const summaryRecovery = run.lifecycleCheckpoint?.summaryRecovery
+      if (firstDispatch && !matchesFirstProviderDispatchSnapshot(entry, run, requestSnapshot)) {
+        throw new AssistantRunPersistenceDataError('The first provider request checkpoint is invalid.')
+      }
       const normalizedRequestSnapshot = requestSnapshot
         ? parseRequestSnapshotInput(requestSnapshot, entry, run)
         : undefined
@@ -526,6 +670,39 @@ export function createSqliteAssistantRunPersistence(
         )
         if (entry.sequence !== (previous?.sequence ?? 0) + 1) {
           throw new AssistantRunPersistenceDataError('Assistant run journal sequence is not contiguous.')
+        }
+        if (firstDispatch && !await transaction.getFirst(
+          `SELECT 1 FROM assistant_runs AS run
+             JOIN assistant_run_journal AS created ON created.runId = run.id AND created.sequence = 1
+             JOIN assistant_run_journal AS started ON started.runId = run.id AND started.sequence = 2
+           WHERE run.id = ? AND run.journalSequence = ? AND run.status = 'running'
+             AND run.cancellationRequestedAt IS NULL AND run.checkpointJson IS NULL
+             AND json_extract(run.harnessStateJson, '$.lifecycleCheckpoint') IS NULL
+             AND created.type = 'run.created' AND json_extract(created.dataJson, '$.deferFirstRequestCapture') = 1
+             AND started.type = 'run.started'`,
+          [entry.runId, entry.sequence - 1],
+        )) {
+          throw new AssistantRunPersistenceDataError('The run is not waiting for its first provider request checkpoint.')
+        }
+        if (summaryRecovery && !firstDispatch) {
+          if (!['run.paused', 'run.resumed', 'run.cancellation-requested'].includes(entry.type)) {
+            throw new AssistantRunPersistenceDataError('The first summary attempt must consume its recovery binding.')
+          }
+          const saved = await transaction.getFirst<{ binding: string }>(
+            `SELECT json_extract(run.harnessStateJson, '$.lifecycleCheckpoint.summaryRecovery') AS binding
+             FROM assistant_runs AS run
+             JOIN assistant_run_request_snapshots AS snapshot ON snapshot.runId = run.id
+             JOIN assistant_run_journal AS saved ON saved.runId = run.id AND saved.occurredAt = snapshot.capturedAt
+             WHERE run.id = ? AND run.journalSequence = ?
+               AND json_extract(run.harnessStateJson, '$.lifecycleCheckpoint.summaryRecovery') IS NOT NULL
+               AND saved.type = 'run.checkpointed' AND json_extract(saved.dataJson, '$.firstProviderDispatch') = 1
+               AND NOT EXISTS (SELECT 1 FROM assistant_run_journal
+                 WHERE runId = run.id AND type = 'provider.route-selected')`,
+            [entry.runId, entry.sequence - 1],
+          )
+          if (!saved || JSON.stringify(readSummaryRecoveryBinding(parseJson(saved.binding))) !== JSON.stringify(readSummaryRecoveryBinding(summaryRecovery))) {
+            throw new AssistantRunPersistenceDataError('The first summary recovery binding is missing or has changed.')
+          }
         }
         if (!await saveStreamCheckpoint(transaction, entry, run, previousRun)) {
           await saveRun(transaction, run)
@@ -844,7 +1021,7 @@ function parseRequestSnapshotInput(
   entry: RunJournalEntry,
   run: AssistantRun,
 ): AssistantRunCapturedRequestSnapshot {
-  if (entry.type !== 'run.created' || entry.sequence !== 1 || value.runId !== entry.runId ||
+  if ((!(entry.type === 'run.created' && entry.sequence === 1) && !isFirstProviderDispatchCheckpoint(entry)) || value.runId !== entry.runId ||
     value.capturedAt !== entry.occurredAt || value.request.conversationId !== run.conversationId ||
     value.request.providerId !== run.providerId || value.request.model !== run.model) {
     throw new AssistantRunPersistenceDataError('An assistant run request snapshot is invalid.')

@@ -23,6 +23,7 @@ import {
   shouldRenderFencedUserAgentAsText,
 } from './messageContentSpecialFormatPolicy'
 import { MessageContentThemeSurface } from './theme-surfaces/ChatThemeSurfaces'
+import { openSourceExcerptLink } from '@/presentation/features/conversations/sourceExcerptNavigation'
 
 interface MessageContentProps {
   content: string
@@ -293,6 +294,7 @@ function RichMarkdown({
   return (
     <View style={{ width: '100%', minWidth: 0, maxWidth: '100%', overflow: 'hidden' }}>
       <Markdown
+        onLinkPress={openSourceExcerptLink}
         rules={markdownRules}
         style={{
           body: { fontFamily: APP_FONT_FAMILY, ...typography?.body, color: isUser ? userMessage.userForeground : colors.text, includeFontPadding: !isUser },

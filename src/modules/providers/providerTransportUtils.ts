@@ -1,4 +1,5 @@
 import { setExecutionTimeout, clearExecutionTimeout } from '@/core/executionTimers'
+import { throwIfProviderRetryAborted } from './providerRetryPolicy'
 export function providerEndpointHost(url: string): string | undefined {
   try {
     return new URL(url).host
@@ -80,6 +81,21 @@ export async function fetchProviderStreamWithTimeout(
 export const MAX_PROVIDER_RESPONSE_CHARACTERS = 4 * 1024 * 1024
 export class ProviderResponseLimitError extends Error {
   constructor() { super('Provider response exceeds the text parsing limit'); this.name = 'ProviderResponseLimitError' }
+}
+
+export async function readProviderResponseTextWithAbort(read: () => Promise<string>, signal: AbortSignal): Promise<string> {
+  throwIfProviderRetryAborted(signal)
+  let onAbort!: () => void
+  const abortedBody = new Promise<string>(resolve => { onAbort = () => resolve('') })
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    // The transport also receives the abort, but may not finish reading promptly.
+    const responseText = await Promise.race([read(), abortedBody])
+    throwIfProviderRetryAborted(signal)
+    return responseText
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
 }
 
 export async function safeProviderResponseText(response: Pick<Response, 'text'> & Partial<Pick<Response, 'body' | 'headers'>>): Promise<string> {

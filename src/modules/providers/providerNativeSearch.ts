@@ -193,7 +193,7 @@ export function anthropicNativeWebSearchTool(
 
 export function supportsAnthropicDynamicWebSearch(modelId: string): boolean {
   const normalized = modelId.toLowerCase().split('/').at(-1) ?? modelId.toLowerCase()
-  return /^claude-(fable-5|mythos-5|mythos-preview|opus-4-[678]|sonnet-4-6)/.test(normalized)
+  return /^claude-(fable-5|mythos-5|mythos-preview|opus-5|sonnet-5|haiku-5-5|opus-4-[678]|sonnet-4-6)/.test(normalized)
 }
 
 export function googleNativeWebSearchTool(): Record<string, unknown> {
@@ -202,7 +202,7 @@ export function googleNativeWebSearchTool(): Record<string, unknown> {
 
 export function supportsXiaomiMimoNativeWebSearch(modelId: string): boolean {
   const normalized = modelId.toLowerCase().split('/').at(-1) ?? modelId.toLowerCase()
-  return /^mimo-v(?:2\.5(?:-pro)?|2-(?:pro|omni|flash))$/.test(normalized)
+  return /^mimo-v(?:2\.6-(?:pro(?:-ultraspeed)?|flash)|2\.5(?:-pro)?|2-(?:pro|omni|flash))$/.test(normalized)
 }
 
 export function xiaomiMimoNativeWebSearchTool(modelId: string): Record<string, unknown> | undefined {

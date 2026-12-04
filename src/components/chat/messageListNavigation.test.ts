@@ -1,5 +1,6 @@
 import {
   buildAssistantNavigationItems,
+  messageObservationKey,
   sampleAssistantNavigationIndices,
 } from './messageListNavigation'
 
@@ -16,6 +17,12 @@ function message(id: string, role: Message['role'], content = 'one\n\ntwo'): Mes
 }
 
 describe('message list navigation', () => {
+  it('keeps completed versions in the same unread slot while a new attempt has its own arrival', () => {
+    const original = message('answer', 'assistant')
+    const alternative = { ...original, id: 'new-answer', answerVersionOf: original.id }
+    expect(messageObservationKey(alternative)).toBe(messageObservationKey(original))
+    expect(messageObservationKey({ ...alternative, status: 'streaming' })).toBe('new-answer')
+  })
   it('indexes assistant replies without changing their message-list positions', () => {
     const items = buildAssistantNavigationItems([
       message('u-1', 'user', 'question'),
@@ -40,6 +47,19 @@ describe('message list navigation', () => {
         paragraphCount: 1,
       },
     ])
+  })
+
+  it('counts only visible assistant paragraphs without reinterpreting the user message', () => {
+    const internal = '<IsleMind_Tool_Call>Hidden first paragraph.\n\n<think>Hidden second paragraph.</think></islemind_tool_call>'
+    const question = message('u-1', 'user', internal)
+    const reply = { ...message('a-1', 'assistant'), responseText: `${internal}\n\nVisible reply.` }
+    const hiddenOnly = message('a-2', 'assistant', internal)
+
+    expect(buildAssistantNavigationItems([question, reply, hiddenOnly])).toEqual([
+      { messageId: 'a-1', messageIndex: 1, assistantIndex: 1, assistantCount: 2, paragraphCount: 1 },
+      { messageId: 'a-2', messageIndex: 2, assistantIndex: 2, assistantCount: 2, paragraphCount: 0 },
+    ])
+    expect(question.content).toBe(internal)
   })
 
   it('keeps the first, last, and active markers while bounding long tracks', () => {

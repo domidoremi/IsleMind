@@ -1,4 +1,5 @@
 import type { StreamEvent } from '@/core'
+import type { Conversation, Message, ResponseLifecycleStage } from '@/types/chatContracts'
 import type {
   ProviderContinuationAdmission, ProviderRuntimeChatRequest, ProviderExecutionTarget, ProviderRuntimeCompletionResult,
 } from '@/modules/providers'
@@ -19,7 +20,7 @@ interface RichFinalizationContext {
 type RichFixtureFallback = 'model' | 'provider-primary' | 'provider-group'
 
 let deadlineOwners: Array<ReturnType<typeof import('@/modules/assistant-runtime/application/runBudgetDeadline')['createRunBudgetDeadlines']>>
-beforeEach(async () => {
+beforeEach(() => {
   deadlineOwners = []
   // Dispose isolated timers, not the durable debt left by a failed checkpoint.
   jest.doMock('@/modules/assistant-runtime/application/runBudgetDeadline', () => {
@@ -32,12 +33,13 @@ beforeEach(async () => {
       return owner
     } }
   })
-  fixture = await loadProviderAdmissionStoreFixture()
 })
 afterEach(async () => {
   try {
-    expect(fixture.executionResources.retainedTextBytes).toBe(0)
-    await fixture.close()
+    if (fixture) {
+      expect(fixture.executionResources.retainedTextBytes).toBe(0)
+      await fixture.close()
+    }
   } finally {
     for (const owner of deadlineOwners) owner.dispose()
     jest.dontMock('@/modules/assistant-runtime/application/runBudgetDeadline')
@@ -47,20 +49,25 @@ afterEach(async () => {
 async function richFixture(
   credential: 'primary' | 'group' = 'primary',
   options: { fallback?: RichFixtureFallback; vision?: boolean; model?: string; alias?: string;
-    access?: { modelAllowlist?: string[]; modelBlocklist?: string[] } } = {},
+    access?: { modelAllowlist?: string[]; modelBlocklist?: string[] };
+    nativeCompaction?: 'auto' | 'required'; answerWithoutTool?: boolean; applicationSummary?: boolean } = {},
 ) {
-  const execution = await prepareStoreExecution(fixture, credential)
+  fixture = await loadProviderAdmissionStoreFixture({ persistUsage: options.applicationSummary })
+  const execution = await prepareStoreExecution(fixture, credential, options.nativeCompaction
+    ? { type: 'openai', presetId: 'openai', model: 'gpt-5.5', baseUrl: 'https://api.openai.com/v1' }
+    : options.applicationSummary ? { type: 'openai-compatible', model: 'gpt-4o' } : undefined)
   const { getModelConfig } = require('@/types/modelCatalog') as typeof import('@/types/modelCatalog')
-  const upstreamModel = options.model ?? 'gpt-4o'
+  const upstreamModel = options.model ?? (options.nativeCompaction ? 'gpt-5.5' : 'gpt-4o')
   const requestedModel = options.alias ?? upstreamModel
   const capabilities = { chat: true, streaming: true, modelList: true, vision: options.vision === true, files: false, audioInput: false,
-    audioTranscription: false, speech: false, nativeSearch: false, reasoningEffort: false, topP: true, nativeTools: true }
+    audioTranscription: false, speech: false, nativeSearch: false, reasoningEffort: false, topP: true, nativeTools: true,
+    ...(options.nativeCompaction ? { responsesApi: true, remoteCompact: true } : {}) }
   await fixture.useSettingsStore.getState().updateProvider('fixture-provider', {
     capabilities,
     models: options.fallback === 'model' ? [upstreamModel, 'gpt-4o-mini'] : [upstreamModel],
     modelConfigs: (options.fallback === 'model' ? [upstreamModel, 'gpt-4o-mini'] : [upstreamModel])
       .map(model => ({ ...getModelConfig(model === 'manual-fixture' ? 'gpt-4o' : model, 'openai'),
-        id: model, supportsTools: true })),
+        id: model, supportsTools: true, ...(options.applicationSummary ? { contextWindow: 32_768 } : {}) })),
     ...(options.alias ? { modelAliases: [{ alias: options.alias, model: upstreamModel }] } : {}),
     ...(options.model === 'manual-fixture' ? { manualModels: [upstreamModel], models: ['gpt-4o'] } : {}),
   })
@@ -81,6 +88,9 @@ async function richFixture(
   }
   if (options.access) fixture.useSettingsStore.setState({ settings: {
     ...fixture.useSettingsStore.getState().settings, ...options.access,
+  } })
+  if (options.applicationSummary) fixture.useSettingsStore.setState({ settings: {
+    ...fixture.useSettingsStore.getState().settings, modelContextCompressionEnabled: true, remoteCompactMode: 'auto',
   } })
   const catalog = fixture.providers.snapshotProviderConfiguration(fixture.useSettingsStore.getState().providers)
   const selection = await fixture.resolution.resolvePreferred({ preferred: { providerId: 'fixture-provider', model: requestedModel },
@@ -103,11 +113,28 @@ async function richFixture(
   jest.doMock('./applicationAssistantRuntime', () => ({ applicationAssistantRuntime: runtime, assistantRunPersistence: persistence }))
   jest.doMock('./conversationAssistantProviderDispatchRuntime', () => ({ conversationAssistantProviderDispatchRuntime: {} }))
   jest.doMock('./conversationAssistantMessageProjection', () => ({ projectConversationAssistantFailure: jest.fn() }))
-  jest.doMock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ conversations: [],
-    upsertMessageTrace: jest.fn(), transitionMessageLifecycle: jest.fn() }) } }))
-  jest.doMock('@/store/chatStreamingStore', () => ({ useChatStreamingStore: { getState: () => ({
-    activeStreams: new Map(), upsertTrace: jest.fn(), clearStreaming: jest.fn() }) } }))
-  jest.doMock('@/presentation/features/conversations/plainChatProjection', () => ({ projectPendingModelOperation: jest.fn() }))
+  const chatConversations: Conversation[] = []
+  const { transitionResponseLifecycle } = require('@/modules/conversations') as typeof import('@/modules/conversations')
+  const findMessage = (conversationId: string, messageId: string) => chatConversations.find(item => item.id === conversationId)
+    ?.messages.find(item => item.id === messageId)
+  const chatState = { conversations: chatConversations, upsertMessageTrace: jest.fn(), setError: jest.fn(),
+    flushStreamingMessage: jest.fn(async () => undefined),
+    transitionMessageLifecycle(conversationId: string, messageId: string, stage: ResponseLifecycleStage,
+      { at, ...options }: { at?: number; summary?: string; traceId?: string } = {}) {
+      const message = findMessage(conversationId, messageId)
+      if (message) message.responseLifecycle = transitionResponseLifecycle(message.responseLifecycle, stage, at, options)
+    },
+    updateMessage(conversationId: string, messageId: string, patch: Partial<Message>) {
+      const message = findMessage(conversationId, messageId)
+      if (message) Object.assign(message, patch)
+    },
+  }
+  const streamingState = { activeStreams: new Map(), upsertTrace: jest.fn(), clearStreaming: jest.fn(),
+    flushStreamingMessage: jest.fn(async () => undefined), resetContent: jest.fn(), setStreaming: jest.fn(), appendContent: jest.fn() }
+  jest.doMock('@/store/chatStore', () => ({ useChatStore: { getState: () => chatState } }))
+  jest.doMock('@/store/chatStreamingStore', () => ({ useChatStreamingStore: { getState: () => streamingState } }))
+  if (options.applicationSummary) jest.dontMock('@/presentation/features/conversations/plainChatProjection')
+  else jest.doMock('@/presentation/features/conversations/plainChatProjection', () => ({ projectPendingModelOperation: jest.fn() }))
   const { createConversationAssistantDurableExecutionRuntime } = require('./conversationAssistantDurableExecutionRuntime') as
     typeof import('./conversationAssistantDurableExecutionRuntime')
   const { createConversationModelOperationSession } = require('./conversationModelOperationRuntime') as
@@ -138,11 +165,12 @@ async function richFixture(
   const operation = jest.fn(async () => ({ observation: { ok: true, status: 'done', output: 'Bounded fixture evidence',
     blocks: [], diagnostic: { id: 'task', type: 'tool', title: 'Receipt', startedAt: 1, status: 'done' },
     metadata: { taskStatus: 'succeeded' } } }))
-  const settings = { ...fixture.useSettingsStore.getState().settings, upstreamMaxRetries: 0 }
+  const settings = { ...fixture.useSettingsStore.getState().settings, upstreamMaxRetries: 0,
+    ...(options.nativeCompaction ? { remoteCompactMode: options.nativeCompaction, remoteCompactThresholdTokens: 90_000 } : {}) }
   const provider = structuredClone(selection.selection.provider)
   const conversation = { id: 'conversation', title: 'Fixture', providerId: provider.id, model: requestedModel,
     temperature: 0.2, maxTokens: 100, messages: [] }
-  const session = (await createConversationModelOperationSession({
+  const session = options.applicationSummary ? undefined : (await createConversationModelOperationSession({
     provider, settings, conversation, signal: execution.controller.signal,
   } as unknown as Parameters<typeof createConversationModelOperationSession>[0], {
     createCatalog: async () => ({ ok: true, catalog: { snapshot: created.snapshot, taggedPrompt: prompt.prompt,
@@ -201,10 +229,11 @@ async function richFixture(
   const input = { runId, conversationId: 'conversation', assistantMessageId: 'response', requestController: execution.controller,
     runtimeConversation: conversation, provider, upstreamModel, settings, systemPrompt: 'Answer from evidence',
     messages: [{ role: 'user', content: 'Read fixture' }], contextPrompt: '',
-    attachments: [], retrievalSources: [], fallbackProviders: [provider], webSearchMode: 'off', remoteCompactEligible: false,
+    attachments: [], retrievalSources: [], fallbackProviders: [provider], webSearchMode: 'off',
+    remoteCompactEligible: Boolean(options.nativeCompaction),
     remoteCompactFallback: undefined, previousResponseId: undefined, providerToolDeclarations: undefined,
     executionConstraint: selection.selection.constraint, sourceMessages: [{ id: 'user', role: 'user', content: 'Read fixture', timestamp: 1 }],
-    requestMessageId: 'user', requestText: 'Read fixture', approvedToolContextIds: ['read'], modelOperationSession: session,
+    requestMessageId: 'user', requestText: 'Read fixture', approvedToolContextIds: session ? ['read'] : [], modelOperationSession: session,
     buildStreamLifecycle: () => ({
       complete: async (result: ProviderRuntimeCompletionResult, completion: RichFinalizationContext) => {
         finalizations.push(completion)
@@ -215,6 +244,22 @@ async function richFixture(
   } as unknown as ConversationAssistantDurableDispatchInput
   const respond = async (_url: string, requestOptions: RequestInit) => {
     const body = JSON.parse(String(requestOptions.body))
+    if (options.nativeCompaction) {
+      const callsTool = !options.answerWithoutTool && !body.input.some((item: { type?: string }) => item.type === 'function_call_output')
+      const response = { id: 'response-fixture', status: 'completed', output: callsTool
+        ? [{ type: 'function_call', id: 'fc-fixture', call_id: 'first-call', name: body.tools[0].name,
+          arguments: '{"target":"fixture"}' }]
+        : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Evidence-backed fixture answer' }] }],
+      usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 } }
+      if (!body.stream) return Response.json(response)
+      const events = [
+        ...(!callsTool ? [{ type: 'response.output_text.delta', delta: 'Evidence-backed fixture answer' }] : []),
+        { type: 'response.completed', response },
+      ]
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
     const first = !body.messages?.some((message: { role: string }) => message.role === 'tool')
     const name = body.tools?.[0]?.function?.name
     return new Response(JSON.stringify({ choices: [{ finish_reason: first ? 'tool_calls' : 'stop', message: first
@@ -236,7 +281,7 @@ async function richFixture(
   }
   return { bridge, input, contextBarrier, contextInputs, runtime, persistence, runId, targets, providerRequests,
     operation, failure, projected, finalizations, finalize, finish, execution, catalog, confirmFallback, emitProviderEvent,
-    startErrors, persistenceErrors }
+    startErrors, persistenceErrors, chatConversations, chatState }
 }
 
 it('keeps the real canonical operation receipt and producing output across a successful Rich continuation', async () => {
@@ -255,6 +300,349 @@ it('keeps the real canonical operation receipt and producing output across a suc
   expect(finalization.provider.apiKey).toBe(f.input.provider.apiKey)
   expect(finalization.model).toBe('gpt-4o')
   expect(typeof finalization.admit).toBe('function')
+})
+
+async function setupApplicationSummaryRich(source: 'primary' | 'group' = 'primary') {
+  const f = await richFixture(source, { applicationSummary: true })
+  const { planChatContext } = require('./contextPlanning') as typeof import('./contextPlanning')
+  const { buildAssistantContextPlanReceipt } = require('@/modules/assistant-runtime') as typeof import('@/modules/assistant-runtime')
+  const { getModelConfig } = require('@/types/modelCatalog') as typeof import('@/types/modelCatalog')
+  const baseMarker = 'Main-only background from the context planner.'
+  const latest = 'What should we do next?'
+  const archive = [
+    'Archive-only question about the baseline.',
+    `Archive-only long reply. ${'\u5408\u6210\u8bb0\u5f55\u3002'.repeat(8_000)}`,
+    'Archive-only follow-up.',
+  ]
+  const sourceMessages = [...archive, 'First recent reply.', 'First recent follow-up.', 'Second recent reply.',
+    'Second recent follow-up.', 'Third recent reply.', latest].map((content, index) => ({
+    id: `history-${index}`, role: index % 2 ? 'assistant' as const : 'user' as const, content, timestamp: index,
+  }))
+  const { provider, upstreamModel: model, settings, conversationId, systemPrompt } = f.input
+  const modelManifest = getModelConfig(model, provider.type, provider)
+  const plan = planChatContext({ messages: sourceMessages, draft: { text: latest },
+    contextSources: [{ id: 'base', type: 'retrieved_context', text: baseMarker }],
+    modelContextWindow: modelManifest.contextWindow, maxOutputTokens: 100, modelManifest, systemPrompt,
+    provider, providerType: provider.type, model, settings })
+  const contextReceipt = buildAssistantContextPlanReceipt({ providerId: provider.id, model, conversationId,
+    sourceMessageIds: sourceMessages.map(message => message.id), settings, plan, activePrompt: plan.packed })
+  expect(contextReceipt).toMatchObject({ compression: { triggered: true }, contextPolicy: {
+    strategy: 'local-structured-v2', enabled: true, modelSummaryEnabled: true,
+  } })
+  expect(plan.remoteCompactProbe.contextPrompt).toContain(baseMarker)
+  expect(plan.contextPrompt).not.toBe(plan.remoteCompactProbe.contextPrompt)
+  Object.assign(f.input, { messages: plan.messages, sourceMessages, requestMessageId: sourceMessages.at(-1)!.id,
+    requestText: latest, contextPrompt: plan.contextPrompt, contextReceipt,
+    applicationSummaryBaseContext: plan.remoteCompactProbe.contextPrompt })
+  return { f, sourceMessages, archive, baseMarker, provider, model, systemPrompt, plan }
+}
+
+function summaryFixtureCompletion(content: string, prompt_tokens: number, completion_tokens: number) {
+  return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }],
+    usage: { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens } })
+}
+
+it.each(['unchanged', 'original group', 'group key rotated', 'policy changed', 'generation override changed'] as const)(
+  'restores only the prepared summary main request from SQLite (%s)', async configuration => {
+    const group = configuration === 'original group' || configuration === 'group key rotated'
+    const rejected = configuration !== 'unchanged' && configuration !== 'original group'
+    const { f, sourceMessages, provider } = await setupApplicationSummaryRich(group ? 'group' : 'primary')
+    const modules = require('@/modules/assistant-runtime') as typeof import('@/modules/assistant-runtime')
+    const { sha256Hex } = require('@/core') as typeof import('@/core')
+    const response: Message = { id: 'response', role: 'assistant', content: '', timestamp: 1, status: 'streaming' }
+    const conversation = { ...f.input.runtimeConversation, messages: [...sourceMessages, response] } as Conversation
+    f.chatConversations.push(conversation)
+    f.input.runtimeConversation.generationParameterOverrides = { maxTokens: true, temperature: false }
+    fixture.effects.streamWire.mockResolvedValueOnce(summaryFixtureCompletion('Keep the previously reviewed plan.', 31, 7))
+    fixture.effects.streamWire.mockResolvedValueOnce(summaryFixtureCompletion('Continue from the saved context.', 19, 4))
+    let pause: ReturnType<typeof f.runtime.pause> | undefined
+    const unsubscribe = f.runtime.subscribe(({ journalEntry }) => {
+      if (journalEntry.data?.firstProviderDispatch === true) pause = f.runtime.pause(f.runId, 'application_background')
+    })
+    f.contextBarrier.resolve()
+    await f.finish().finally(unsubscribe)
+    expect((await pause)?.ok).toBe(true)
+    expect(fixture.effects.streamWire).toHaveBeenCalledTimes(1)
+
+    const persistence = modules.createSqliteAssistantRunPersistence(fixture.provider)
+    const paused = (await persistence.get(f.runId))!
+    const proof = paused.lifecycleCheckpoint?.summaryRecovery
+    expect(paused.status).toBe('paused')
+    expect(proof).toMatchObject({ identity: f.input.executionConstraint?.identity, scope: f.input.executionConstraint?.scope,
+      bodyDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(await fixture.assistantRunBudgetStore.get(f.runId)).toMatchObject({ attempts: [{ settled: true }] })
+
+    if (configuration === 'policy changed') {
+      fixture.useSettingsStore.setState(state => ({ settings: { ...state.settings, remoteCompactThreshold: 0.6 } }))
+    } else if (configuration === 'generation override changed') {
+      await fixture.useSettingsStore.getState().updateProvider(provider.id, { modelParameterOverrides: {
+        schema: 'islemind.provider-model-parameters.v1', models: { [f.input.upstreamModel]: { temperature: 0.9 } },
+      } })
+    } else if (configuration === 'group key rotated') {
+      await fixture.useSettingsStore.getState().setProviderCredentialGroupKey(provider.id, 'default', 'synthetic-replacement-group-key')
+    }
+    const { assistantRunGovernance } = require('./assistantRunGovernance') as typeof import('./assistantRunGovernance')
+    const restartedRuntime = modules.createAssistantRuntime({ ids: { next: prefix => `${prefix}-restored` }, clock: { now: Date.now },
+      persistence, providerGateway: fixture.providers.createProviderGateway([]), governance: assistantRunGovernance })
+    const settled = deferred<Awaited<ReturnType<typeof restartedRuntime.resume>>>()
+    const resume = restartedRuntime.resume
+    const observeResume = jest.spyOn(restartedRuntime, 'resume').mockImplementation(input => resume({ ...input,
+      async onSettled(result) {
+        try { await input.onSettled?.(result) } finally { settled.resolve(result) }
+      },
+    }))
+    jest.requireMock('./applicationAssistantRuntime').applicationAssistantRuntime = restartedRuntime
+    jest.requireMock('./assistantExecutionHostRuntime').assistantExecutionHost.prepareUserResume = jest.fn()
+    const { recoverChatProjection } = require('@/presentation/features/conversations/plainChatProjection') as
+      typeof import('@/presentation/features/conversations/plainChatProjection')
+    await recoverChatProjection(paused)
+    const { getPausedConversationResponseAction } = require('@/presentation/features/conversations/pausedConversationResponseAction') as
+      typeof import('@/presentation/features/conversations/pausedConversationResponseAction')
+    expect(getPausedConversationResponseAction(response)).toEqual({ runId: f.runId, journalSequence: paused.journalSequence })
+    const { initializeConversationReplyStart } = require('./conversationReplyStart') as typeof import('./conversationReplyStart')
+    const { resumePausedConversationMessage } = require('@/presentation/features/conversations/conversationControlCommand') as
+      typeof import('@/presentation/features/conversations/conversationControlCommand')
+    initializeConversationReplyStart()
+    const resumed = await resumePausedConversationMessage(conversation.id, response)
+    const enteredRuntime = configuration !== 'group key rotated'
+    expect(observeResume).toHaveBeenCalledTimes(enteredRuntime ? 1 : 0)
+    const terminal = enteredRuntime ? await settled.promise : undefined
+    const { loadAssistantRunUsageAttempts } = require('./usageStatisticsRuntime') as typeof import('./usageStatisticsRuntime')
+    const { records } = await loadAssistantRunUsageAttempts(f.runId, provider.id)
+    expect(fixture.effects.fallbackWire).not.toHaveBeenCalled()
+    if (rejected) {
+      expect(resumed).toBe(false)
+      if (enteredRuntime) expect(terminal).toMatchObject({ ok: false })
+      expect(getPausedConversationResponseAction(response)).toEqual({ runId: f.runId, journalSequence: paused.journalSequence })
+      expect(fixture.effects.streamWire).toHaveBeenCalledTimes(1)
+      expect(records.map(row => row.operationSource)).toEqual(['context'])
+      expect(await persistence.get(f.runId)).toEqual(paused)
+      return
+    }
+    expect(resumed).toBe(true)
+    expect(terminal).toMatchObject({ ok: true, value: { status: 'succeeded', result: { outputText: 'Continue from the saved context.' } } })
+    expect(response).toMatchObject({ status: 'done', content: 'Continue from the saved context.', providerId: provider.id,
+      model: f.input.upstreamModel, usageAccounting: 'provider-attempts' })
+    expect(f.chatState.setError).not.toHaveBeenCalled()
+    expect(fixture.effects.streamWire).toHaveBeenCalledTimes(2)
+    const main = String(fixture.effects.streamWire.mock.calls[1][1].body)
+    expect(sha256Hex(main)).toBe(proof!.bodyDigest)
+    expect(main).toContain('Keep the previously reviewed plan.')
+    expect(main).not.toContain('Archive-only')
+    const finalRun = await persistence.get(f.runId)
+    expect(finalRun).toMatchObject({ routeDetails: { credentialSource: proof!.identity.credentialSource, scope: proof!.scope } })
+    expect(finalRun?.lifecycleCheckpoint?.summaryRecovery).toBeUndefined()
+    expect(records).toHaveLength(2)
+    expect(records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ operationSource: 'context', providerId: provider.id, upstreamModel: f.input.upstreamModel,
+        ...(group ? { credentialGroupId: 'default' } : {}), tokens: expect.objectContaining({ inputTokens: 31, outputTokens: 7 }) }),
+      expect.objectContaining({ operationSource: 'chat', providerId: provider.id, upstreamModel: f.input.upstreamModel,
+        ...(group ? { credentialGroupId: 'default' } : {}), tokens: expect.objectContaining({ inputTokens: 19, outputTokens: 4 }) }),
+    ]))
+  },
+)
+
+it.each(['committed', 'rejected', 'policy-revoked', 'policy-revoked-after-admission'] as const)(
+  'gates the summarized Rich main request on the first checkpoint (%s)', async checkpoint => {
+    const { f, sourceMessages, archive, baseMarker, provider, model, systemPrompt } = await setupApplicationSummaryRich()
+    const { loadAssistantRunUsageAttempts } = require('./usageStatisticsRuntime') as typeof import('./usageStatisticsRuntime')
+    const summary = 'The archived decision was to retain the baseline.'
+
+    async function readRun() {
+      return { run: await f.persistence.get(f.runId), snapshot: await f.persistence.getRequestSnapshot(f.runId),
+        journal: await f.persistence.list(f.runId), budget: await fixture.assistantRunBudgetStore.get(f.runId) }
+    }
+    const atWire: Array<Awaited<ReturnType<typeof readRun>>> = []
+    fixture.effects.streamWire.mockImplementationOnce(async () => {
+      atWire.push(await readRun())
+      return summaryFixtureCompletion(summary, 31, 7)
+    }).mockImplementationOnce(async () => {
+      atWire.push(await readRun())
+      return summaryFixtureCompletion('Evidence-backed fixture answer', 19, 4)
+    })
+    if (checkpoint === 'rejected') {
+      await f.persistence.listRecoverable()
+      fixture.native.exec(`CREATE TRIGGER reject_summary_first_dispatch BEFORE INSERT ON assistant_run_journal
+        WHEN NEW.type = 'run.checkpointed' AND json_extract(NEW.dataJson, '$.firstProviderDispatch') = 1
+        BEGIN SELECT RAISE(ABORT, 'First dispatch checkpoint unavailable'); END;`)
+    }
+    const unsubscribe = f.runtime.subscribe(({ journalEntry }) => {
+      if ((checkpoint === 'policy-revoked' && journalEntry.data?.firstProviderDispatch === true)
+        || (checkpoint === 'policy-revoked-after-admission' && journalEntry.type === 'provider.route-selected')) {
+        fixture.useSettingsStore.setState(state => ({ settings: { ...state.settings, modelContextCompressionEnabled: false } }))
+      }
+    })
+    f.contextBarrier.resolve()
+    const outcome = await f.finish().finally(unsubscribe)
+    const calls = fixture.effects.streamWire.mock.calls
+    expect(calls.map(([url]) => url)).toEqual(Array(checkpoint === 'committed' ? 2 : 1)
+      .fill('https://example.invalid/v1/chat/completions'))
+    expect(fixture.effects.fallbackWire).not.toHaveBeenCalled()
+    const [auxWire, mainWire] = calls.map(([, requestOptions]) => JSON.parse(String(requestOptions.body)))
+    expect(auxWire).toMatchObject({ model, stream: false, messages: [{ role: 'system' }, { role: 'user' }] })
+    expect(auxWire).not.toHaveProperty('tools')
+    const summaryInput = JSON.stringify(auxWire.messages)
+    for (const marker of [archive[0], 'Archive-only long reply.', archive[2]]) expect(summaryInput).toContain(marker)
+    for (const marker of [systemPrompt, baseMarker, ...sourceMessages.slice(-6).map(message => message.content)]) {
+      expect(summaryInput).not.toContain(marker)
+    }
+    const [auxStart, mainStart] = atWire
+    expect(auxStart.journal.map(entry => entry.type)).toEqual(['run.created', 'run.started'])
+    expect(auxStart.run?.lifecycleCheckpoint).toBeUndefined()
+    expect(auxStart.snapshot).toBeUndefined()
+    expect(auxStart.budget?.attempts).toMatchObject([{ runId: f.runId, settled: false }])
+    const auxId = auxStart.budget!.attempts[0].attemptId
+    expect(auxStart.budget?.mainRequestHolds).toMatchObject([{ attemptId: auxId }])
+
+    const final = await readRun()
+    const { records, truncated } = await loadAssistantRunUsageAttempts(f.runId, provider.id)
+    expect(truncated).toBe(false)
+    expect(final.budget?.mainRequestHolds ?? []).toEqual([])
+    const auxUsage = { inputTokens: 31, outputTokens: 7, totalTokens: 38 }
+    expect(records).toContainEqual(expect.objectContaining({ attemptIdentity: auxId, operationSource: 'context',
+      runId: f.runId, status: 'success', measurementSource: 'provider', tokens: expect.objectContaining(auxUsage) }))
+    expect(final.budget?.attempts[0]).toMatchObject({ attemptId: auxId, settled: true, complete: true, usage: auxUsage })
+    const routes = final.journal.filter(entry => entry.type === 'provider.route-selected')
+    if (checkpoint === 'rejected') {
+      expect(outcome.dispatched).toMatchObject({ kind: 'terminal', outcome: { kind: 'failed', error: { code: 'persistence_failed' } } })
+      expect(f.persistenceErrors[0]).toMatchObject({ type: 'run.checkpointed' })
+      expect(final.snapshot).toBeUndefined()
+      expect(final.run?.lifecycleCheckpoint).toBeUndefined()
+      expect(final.journal.map(entry => entry.type)).toEqual(['run.created', 'run.started'])
+      expect(final.budget?.attempts).toHaveLength(1)
+      expect(records).toHaveLength(1)
+      expect(f.providerRequests).toEqual([])
+      return
+    }
+
+    if (checkpoint !== 'committed') {
+      expect(final.run?.status).toBe('failed')
+      expect(final.snapshot).toMatchObject({ contextReceipt: { compression: { strategy: 'application-model-summary' } } })
+      expect(records).toHaveLength(1)
+      expect(f.finalize).not.toHaveBeenCalled()
+      expect(final.budget?.attempts).toHaveLength(checkpoint === 'policy-revoked' ? 1 : 2)
+      return
+    }
+
+    expect(outcome.result).toMatchObject({ ok: true, value: { result: { outputText: 'Evidence-backed fixture answer' } } })
+    const firstDispatch = mainStart.journal.find(entry => entry.data?.firstProviderDispatch === true)
+    expect(firstDispatch).toMatchObject({ type: 'run.checkpointed', data: { phase: 'provider', stepIndex: 0, firstProviderDispatch: true } })
+    expect(mainStart.snapshot).toMatchObject({ capturedAt: firstDispatch!.occurredAt, requestHash: expect.any(String),
+      capabilityRevision: expect.any(String), contextReceipt: { failureCodes: [],
+        compression: { triggered: true, strategy: 'application-model-summary', sourceMessageCount: 3, keptMessageCount: 6 },
+        contextPolicy: { strategy: 'application-model-summary' },
+      } })
+    const snapshot = mainStart.snapshot!
+    if (snapshot.request.schema !== 'islemind.chat-request.v1') throw new Error('Expected an exact Rich request snapshot')
+    expect(mainStart.run?.lifecycleCheckpoint).toMatchObject({ phase: 'provider', stepIndex: 0,
+      request: snapshot.request, requestHash: snapshot.requestHash, capabilityRevision: snapshot.capabilityRevision })
+    const recent = sourceMessages.slice(-6).map(({ id, role, content }) => ({ id, role, text: content }))
+    expect(snapshot.request.messages).toEqual(recent)
+    expect(mainWire.messages).toEqual([{ role: 'system', content: snapshot.request.systemPrompt },
+      ...recent.map(({ role, text }) => ({ role, content: text }))])
+    expect(mainWire.messages[0].content).toContain(systemPrompt)
+    expect(mainWire.messages[0].content).toContain(baseMarker)
+    expect(mainWire.messages[0].content).toContain(summary)
+    expect(mainWire.messages[0].content).not.toContain('Archive-only')
+    expect(final.snapshot).toEqual(snapshot)
+    expect(routes).toMatchObject([{ data: { providerId: provider.id, model } }])
+    expect(final.budget?.attempts).toHaveLength(2)
+    const mainId = final.budget!.attempts[1].attemptId
+    expect(mainId).not.toBe(auxId)
+    expect(mainId).toBe(f.targets[0].attemptId)
+    expect(mainStart.budget?.attempts).toMatchObject([{ attemptId: auxId, settled: true }, { attemptId: mainId, settled: false }])
+    expect(mainStart.budget?.mainRequestHolds ?? []).toEqual([])
+    const mainUsage = { inputTokens: 19, outputTokens: 4, totalTokens: 23 }
+    expect(final.budget?.attempts[1]).toMatchObject({ settled: true, complete: true, usage: mainUsage })
+    expect(records).toHaveLength(2)
+    expect(records).toContainEqual(expect.objectContaining({ attemptIdentity: mainId, operationSource: 'chat',
+      runId: f.runId, status: 'success', measurementSource: 'provider', tokens: expect.objectContaining(mainUsage) }))
+  },
+)
+
+it('uses the only remaining request for the local fallback under the real SQLite budget', async () => {
+  const { f, plan, provider } = await setupApplicationSummaryRich()
+  const { loadAssistantRunUsageAttempts } = require('./usageStatisticsRuntime') as typeof import('./usageStatisticsRuntime')
+  let limitRows = 0
+  const unsubscribe = f.runtime.subscribe(({ journalEntry }) => {
+    if (journalEntry.type !== 'run.started') return
+    limitRows = Number(fixture.native.prepare(`UPDATE harness_run_budgets
+      SET snapshotJson = json_set(snapshotJson, '$.limits.modelRequests', 1)
+      WHERE rootRunId = ?`).run(f.runId).changes)
+  })
+  fixture.effects.streamWire.mockResolvedValueOnce(summaryFixtureCompletion('Local fallback answer', 31, 7))
+  f.contextBarrier.resolve()
+  const outcome = await f.finish().finally(unsubscribe)
+  expect(limitRows).toBe(1)
+  expect(outcome.result).toMatchObject({ ok: true, value: { result: { outputText: 'Local fallback answer' } } })
+  expect(fixture.effects.streamWire).toHaveBeenCalledTimes(1)
+  const body = JSON.parse(String(fixture.effects.streamWire.mock.calls[0][1].body))
+  expect(body.messages[0].content).toContain(plan.contextPrompt)
+  expect(await f.persistence.getRequestSnapshot(f.runId)).toMatchObject({ contextReceipt: {
+    compression: { strategy: 'structured-v2' }, contextPolicy: { strategy: 'local-structured-v2' },
+    failureCodes: expect.arrayContaining(['summary_not_admitted']),
+  } })
+  expect(await fixture.assistantRunBudgetStore.get(f.runId)).toMatchObject({ limits: { modelRequests: 1 },
+    attempts: [{ attemptId: f.targets[0].attemptId, settled: true, complete: true }] })
+  expect((await loadAssistantRunUsageAttempts(f.runId, provider.id)).records).toMatchObject([
+    { attemptIdentity: f.targets[0].attemptId, operationSource: 'chat', status: 'success' },
+  ])
+})
+
+it('discards an in-flight summary after Stop and releases the unsent main reservation', async () => {
+  const { f } = await setupApplicationSummaryRich()
+  const enteredWire = deferred<AbortSignal>()
+  const late = deferred<Response>()
+  fixture.effects.streamWire.mockImplementationOnce(async (_url, options) => {
+    enteredWire.resolve(options.signal!)
+    return late.promise
+  })
+  f.contextBarrier.resolve()
+  const pending = f.finish()
+  const wireSignal = await enteredWire.promise
+  f.input.requestController.abort()
+  late.resolve(summaryFixtureCompletion('Late summary text', 31, 7))
+  const outcome = await pending
+  expect(wireSignal.aborted).toBe(true)
+  expect(outcome.dispatched).toMatchObject({ kind: 'terminal', outcome: { kind: 'cancelled' } })
+  expect(fixture.effects.streamWire).toHaveBeenCalledTimes(1)
+  expect(f.providerRequests).toEqual([])
+  expect(await f.persistence.getRequestSnapshot(f.runId)).toBeUndefined()
+  expect(await f.persistence.get(f.runId)).toMatchObject({ status: 'cancelled' })
+  const budget = await fixture.assistantRunBudgetStore.get(f.runId)
+  expect(budget?.attempts).toHaveLength(1)
+  expect(budget?.attempts[0]).toMatchObject({ settled: true })
+  expect(budget?.mainRequestHolds ?? []).toEqual([])
+})
+
+it.each([
+  ['required', false, 1, 0, 'failed'],
+  ['required', true, 1, 0, 'succeeded'],
+  ['auto', false, 2, 1, 'succeeded'],
+] as const)('preserves native compaction mode %s through a Rich turn (direct answer: %s)', async (
+  nativeCompaction, answerWithoutTool, dispatches, operations, status,
+) => {
+  const f = await richFixture('primary', { nativeCompaction, answerWithoutTool })
+  f.contextBarrier.resolve()
+  await f.finish()
+
+  expect(fixture.effects.streamWire.mock.calls.map(([url]) => url)).toEqual(Array(dispatches).fill('https://api.openai.com/v1/responses'))
+  const bodies = fixture.effects.streamWire.mock.calls.map(([, options]) => JSON.parse(String(options.body)))
+  expect(bodies[0].context_management).toEqual([{ type: 'compaction', compact_threshold: 90_000 }])
+  if (nativeCompaction === 'auto') {
+    expect(bodies[1]).not.toHaveProperty('context_management')
+    expect(bodies[1]).not.toHaveProperty('previous_response_id')
+    expect(bodies[1].input).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'function_call_output' })]))
+  }
+  expect(f.operation).toHaveBeenCalledTimes(operations)
+  const saved = await f.persistence.get(f.runId)
+  if (status === 'failed') {
+    const { st } = require('@/i18n/service') as typeof import('@/i18n/service')
+    expect(saved?.failure?.message).toBe(st('chatRunner.error.remoteCompactToolContinuationUnsupported'))
+  }
+  expect(saved).toMatchObject({ status })
+  expect(f.finalize).toHaveBeenCalledTimes(status === 'succeeded' ? 1 : 0)
+  expect((await fixture.assistantRunBudgetStore.get(f.runId))?.attempts).toHaveLength(dispatches)
 })
 
 it('captures Rich dispatch data before context assembly without snapshotting the session, lifecycle or cancellation ports', async () => {
@@ -700,9 +1088,11 @@ it.each(['availability', 'health'] as const)(
         const operation = await fixture.availability.beginExecution(f.targets[0], 'invalidated-producing-model')
         await fixture.availability.settleExecution(operation, f.targets[0].model, { kind: 'model_invalidated' })
       } else {
-        await fixture.health.recordProviderRuntimeRouteFailure({
-          providerId: f.targets[0].providerId, model: f.targets[0].model,
-        }, { status: 429, retryAfterMs: 60_000 })
+        const { providerId, model, credentialSource } = f.targets[0]
+        const route = { providerId, model, credentialSource,
+          ...(credentialSource.kind === 'group' ? { credentialGroupId: credentialSource.groupId } : {}) }
+        await fixture.health.recordProviderRuntimeRouteFailure(route, { status: 429, retryAfterMs: 60_000 })
+        expect(await fixture.health.resolveProviderRuntimeHealthView(route)).toMatchObject({ status: 'cooldown' })
       }
       return { observation: { ok: true, status: 'done', output: 'Evidence retained', blocks: [],
         diagnostic: { id: 'task', type: 'tool', title: 'Receipt', startedAt: 1, status: 'done' },
@@ -718,12 +1108,13 @@ it.each(['availability', 'health'] as const)(
   },
 )
 
-it.each(['route journal', 'terminal usage'] as const)(
+it.each(['route journal', 'terminal receipt', 'budget snapshot'] as const)(
   'keeps a failed real %s receipt visible without starting a new paid continuation',
   async receipt => {
     const f = await richFixture()
     let retainedError: unknown
     let observedAttempts = 0
+    let blockedWrite = false
     f.finalize.mockImplementationOnce(async (result, completion) => {
       const admission = completion.providerContinuation!
       const request = await admission.admit({ provider: admission.provider, model: admission.model,
@@ -732,10 +1123,20 @@ it.each(['route journal', 'terminal usage'] as const)(
         signal: completion.requestController.signal, stream: false })
       fixture.hooks.beforeSql = async (sql, values) => {
         if (receipt === 'route journal' && sql.startsWith('INSERT INTO assistant_run_journal')
-          && values[2] === 'provider.route-selected') throw new Error('Observed route journal unavailable')
-        if (receipt === 'terminal usage' && sql === 'UPDATE harness_run_budgets SET snapshotJson = ? WHERE rootRunId = ?') {
+          && values[2] === 'provider.route-selected') {
+          blockedWrite = true
+          throw new Error('Observed route journal unavailable')
+        }
+        if (receipt === 'terminal receipt' && sql === 'UPDATE harness_attempt_owners SET pendingReceiptJson = ? WHERE attemptId = ?') {
+          blockedWrite = true
+          throw new Error('Terminal usage receipt unavailable')
+        }
+        if (receipt === 'budget snapshot' && sql === 'UPDATE harness_run_budgets SET snapshotJson = ? WHERE rootRunId = ?') {
           const budget = JSON.parse(String(values[0])) as { attempts: Array<{ settled: boolean }> }
-          if (budget.attempts.length === 3 && budget.attempts[2].settled) throw new Error('Terminal usage receipt unavailable')
+          if (budget.attempts.length === 3 && budget.attempts[2].settled) {
+            blockedWrite = true
+            throw new Error('Terminal usage could not merge into the budget snapshot')
+          }
         }
       }
       try {
@@ -743,7 +1144,7 @@ it.each(['route journal', 'terminal usage'] as const)(
           ...request, onExecutionTarget: async target => {
             observedAttempts += 1
             await completion.onExecutionTarget?.(target)
-            if (receipt === 'terminal usage') throw new Error('Observer rejects the same owned attempt')
+            if (receipt !== 'route journal') throw new Error('Observer rejects the same owned attempt')
           },
         }, jest.fn(), jest.fn(), error => { retainedError = error })
         await handle.done
@@ -757,13 +1158,26 @@ it.each(['route journal', 'terminal usage'] as const)(
     })
     f.contextBarrier.resolve()
     await f.finish()
+    expect(blockedWrite).toBe(true)
     expect(observedAttempts).toBe(1)
     expect(fixture.effects.streamWire).toHaveBeenCalledTimes(2)
     expect(fixture.effects.fallbackWire).not.toHaveBeenCalled()
     const budget = (await fixture.assistantRunBudgetStore.get(f.runId))!
     expect(budget.attempts).toHaveLength(3)
-    expect(budget.attempts[2]).toMatchObject({ settled: receipt !== 'terminal usage', complete: false })
-    expect(budget.attempts[2].usage).toBeUndefined()
+    const attempt = budget.attempts[2]
+    const stored = fixture.native.prepare(`SELECT budget.snapshotJson, owner.pendingReceiptJson
+      FROM harness_attempt_owners AS owner JOIN harness_run_budgets AS budget USING (rootRunId)
+      WHERE owner.attemptId = ?`).get(attempt.attemptId)
+    expect(attempt).toMatchObject({ settled: receipt !== 'terminal receipt', complete: false })
+    expect(attempt.usage).toBeUndefined()
+    expect(JSON.parse(stored.snapshotJson).attempts[2].settled).toBe(receipt === 'route journal')
+    if (receipt === 'budget snapshot') {
+      expect(JSON.parse(stored.pendingReceiptJson)).toMatchObject({
+        attemptId: attempt.attemptId, runId: f.runId, settled: true, complete: false,
+      })
+    } else {
+      expect(stored.pendingReceiptJson).toBeNull()
+    }
     if (receipt === 'route journal') expect(budget.activeSince).not.toBeUndefined()
     for (const owner of deadlineOwners) owner.dispose()
     expect(await fixture.assistantRunBudgetStore.get(f.runId)).toEqual(budget)

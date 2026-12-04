@@ -45,14 +45,16 @@ export function ProviderLocalUsage({ providerId, active }: { providerId: string;
         {snapshot.requests.requests.map(request => <IslePressable key={`${request.reference.kind}:${request.reference.id}`}
           accessibilityRole="button" testID={`provider-recent-request-${request.reference.id}`}
           onPress={() => void leave(() => router.push({
-            pathname: '/request/[id]', params: { id: request.reference.id, kind: request.reference.kind, returnTo: 'provider', providerId },
+            pathname: '/request/[id]', params: {
+              id: encodeURIComponent(request.reference.id), kind: request.reference.kind, returnTo: 'provider', providerId: encodeURIComponent(providerId),
+            },
           }))} style={{ minHeight: 44, paddingVertical: 10, gap: 4 }}>
           <Text style={[typography.label, { color: colors.text }]}>{request.requestedModel} · {usageResultLabel(request.status, t)}</Text>
           <Text style={[typography.body, { color: colors.textSecondary }]}>{new Date(request.occurredAt).toLocaleString(i18n.language)} · {usageKnownCost(request.summary, t)}</Text>
         </IslePressable>)}
       </View> : null}
     <IsleButton testID="provider-open-usage" label={t('usage.viewConnectionUsage')} onPress={() => void leave(() => router.push({
-      pathname: '/settings/usage', params: { providerId, view: 'requests', returnTo: 'settings' },
+      pathname: '/settings/usage', params: { providerId: encodeURIComponent(providerId), view: 'requests', returnTo: 'settings' },
     }))} />
   </View>
 }

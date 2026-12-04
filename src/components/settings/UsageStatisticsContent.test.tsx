@@ -1,10 +1,13 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
+import { useImperativeHandle } from 'react'
+import { Platform, type GestureResponderEvent, type View, type ViewProps } from 'react-native'
 import { UsageStatisticsContent, type UsageStatisticsContentProps } from './UsageStatisticsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 
 const mockConfirm = jest.fn()
 let mockRemove: (event: { data: { action: unknown } }) => void
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: jest.fn() }) }))
+let mockFocusRoute: () => void | (() => void)
+jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: jest.fn() }), useFocusEffect: (callback: typeof mockFocusRoute) => { mockFocusRoute = callback } }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
@@ -19,7 +22,7 @@ jest.mock('./SettingsHelp', () => ({ SettingsHelpButton: () => null }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable: MockPressable, Text, View } = require('react-native')
   return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: MockPressable, IsleChip: Text, IsleToggle: View,
-    IsleButton: ({ label, onPress, ...props }: any) => <MockPressable accessibilityRole="button" accessibilityLabel={label} {...props} onPress={() => { onPress?.() }}><Text>{label}</Text></MockPressable>,
+    IsleButton: ({ label, onPress, ...props }: any) => <MockPressable accessibilityRole="button" accessibilityLabel={label} {...props} onPress={(event: GestureResponderEvent) => { onPress?.(event) }}><Text>{label}</Text></MockPressable>,
     useIsleDialog: () => ({ confirm: mockConfirm }),
   }
 })
@@ -27,7 +30,7 @@ jest.mock('@/components/ui/isle', () => {
 function props(): UsageStatisticsContentProps {
   return {
     summary: { requests: '0', inputTokens: '0', outputTokens: '0', averageLatency: '-', errorRate: '-' }, trends: [],
-    filters: { dateRange: '30d', provider: 'all', model: 'all', status: 'all', requestSource: 'all', includeEstimates: false },
+    filters: { dateRange: '30d', provider: 'all', status: 'all', requestSource: 'all', includeEstimates: false },
     filterOptions: { dateRanges: [], providers: [], models: [], statuses: [], requestSources: [] },
     onFiltersChange: jest.fn(), activeTab: 'requests', onTabChange: jest.fn(), requests: [], providers: [], models: [], onRequestPress: jest.fn(), onCloseRequestDetail: jest.fn(),
     pricingOverrides: [], pricingProviderOptions: [{ value: 'p', label: 'Provider' }], pricingModelOptions: [{ providerId: 'p', value: 'm', label: 'Model' }],
@@ -40,6 +43,47 @@ const page = (value: UsageStatisticsContentProps) => <SettingsEditBoundary><Usag
 beforeEach(() => { jest.clearAllMocks(); mockConfirm.mockResolvedValue(false) })
 afterEach(() => jest.restoreAllMocks())
 
+function mockWebResults(hasOtherFocus = false) {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}
+  const ownerDocument = { body, activeElement: hasOtherFocus ? {} : body }
+  const results = {
+    isConnected: true, ownerDocument, focus: jest.fn(), contains: jest.fn((_node: object) => false),
+    querySelectorAll: jest.fn((_selector: string): object[] => []),
+  }
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalView = native.View
+  function UsageListView({ ref, ...props }: ViewProps & { ref?: React.Ref<View> }) {
+    useImperativeHandle(ref, () => results as unknown as View)
+    return <OriginalView {...props} />
+  }
+  jest.spyOn(native, 'View', 'get').mockReturnValue(function ResultHost(props: ViewProps & { ref?: React.Ref<View> }) {
+    return props.accessibilityLabel === 'Usage statistics' ? <UsageListView {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof View)
+  return results
+}
+
+function mockWebRequestRow(results: ReturnType<typeof mockWebResults>, testId: string) {
+  const row = {
+    isConnected: true, ownerDocument: results.ownerDocument, focus: jest.fn(),
+    getAttribute: jest.fn((attribute: string) => attribute === 'data-testid' ? testId : null),
+  }
+  results.contains.mockImplementation(node => node === row)
+  return row
+}
+
+function pressWebRequest(element: Parameters<typeof fireEvent>[0], nativeEvent: { type: string; detail?: number }, currentTarget: ReturnType<typeof mockWebRequestRow>) {
+  // fireEvent.press merges event fields into a stub currentTarget, changing the node identity.
+  return fireEvent(element, 'press', { nativeEvent, currentTarget })
+}
+
+async function enterUsageRoute() {
+  await act(async () => {
+    mockFocusRoute()
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+  })
+}
+
 it('exposes expanded state on filters and secondary statistics without changing requests or firing other actions', async () => {
   const value = props(), screen = await render(page(value))
   expect(screen.getByTestId('usage-filters-toggle').props.accessibilityState.expanded).toBe(false)
@@ -50,6 +94,23 @@ it('exposes expanded state on filters and secondary statistics without changing 
   expect(screen.getByTestId('usage-details-toggle').props.accessibilityState.expanded).toBe(true)
   expect(value.onFiltersChange).not.toHaveBeenCalled()
   expect(value.onRequestPress).not.toHaveBeenCalled()
+})
+
+it('offers distinct controls for the upstream model all and the unfiltered model selection', async () => {
+  const value = props()
+  value.filterOptions.models = [{ value: undefined, label: 'All models' }, { value: 'all', label: 'all' }]
+  const screen = await render(page(value))
+  await fireEvent.press(screen.getByTestId('usage-filters-toggle'))
+  await fireEvent.press(screen.getByLabelText('Model. All models'))
+  expect(screen.getByRole('radio', { name: 'All models', checked: true })).toBeTruthy()
+  await fireEvent.press(screen.getByRole('radio', { name: 'all', checked: false }))
+  expect(value.onFiltersChange).toHaveBeenLastCalledWith({ ...value.filters, model: 'all' })
+
+  await screen.rerender(page({ ...value, filters: { ...value.filters, model: 'all' } }))
+  await fireEvent.press(screen.getByLabelText('Model. all'))
+  expect(screen.getByRole('radio', { name: 'all', checked: true })).toBeTruthy()
+  await fireEvent.press(screen.getByRole('radio', { name: 'All models', checked: false }))
+  expect(value.onFiltersChange).toHaveBeenLastCalledWith({ ...value.filters, model: undefined })
 })
 
 it('fills the request sheet reading plane while preserving the existing field insets and redacted values', async () => {
@@ -96,6 +157,152 @@ it('uses the measured reading column at large font scale and keeps every request
   await screen.rerender(page({ ...value, filters: { ...value.filters, includeEstimates: true } }))
   expect(screen.getByTestId('usage-request-request')).toBe(row)
   expect(screen.getByText('$0.014')).toBeTruthy()
+})
+
+it.each([
+  ['keyboard release', { type: 'keyup' }, true],
+  ['keyboard click', { type: 'click', detail: 0 }, true],
+  ['pointer click', { type: 'click', detail: 1 }, false],
+  ['keyboard release when another control took focus', { type: 'keyup' }, false],
+] as const)('returns from a request opened by %s without taking unrelated focus', async (activation, nativeEvent, restores) => {
+  const results = mockWebResults()
+  const value = props()
+  value.requests = ['request:other', 'request:target'].map(id => ({
+    id, timestampLabel: '11:24', providerLabel: 'Reference connection', modelLabel: id,
+    sourceLabel: 'Chat', status: 'failed', statusLabel: 'Failed', tokensLabel: '—', latencyLabel: '—',
+  }))
+  const target = mockWebRequestRow(results, 'usage-request-request:target')
+  const screen = await render(page(value))
+  await enterUsageRoute()
+  results.focus.mockClear()
+  await pressWebRequest(screen.getByTestId('usage-request-request:target'), nativeEvent, target)
+  expect(value.onRequestPress).toHaveBeenCalledWith('request:target')
+  expect(target.focus).not.toHaveBeenCalled()
+  if (activation.endsWith('took focus')) results.ownerDocument.activeElement = {}
+  await enterUsageRoute()
+  expect(target.focus).toHaveBeenCalledTimes(restores ? 1 : 0)
+  expect(results.focus).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['requests', false, 1],
+  ['requests', true, 0],
+  ['overview', false, 0],
+] as const)('gives first entry to %s a focus destination without overriding another control (%s)', async (activeTab, hasOtherFocus, calls) => {
+  const results = mockWebResults(hasOtherFocus)
+  const screen = await render(page({ ...props(), activeTab }))
+  const region = screen.getByLabelText('Usage statistics')
+  if (activeTab === 'requests') {
+    expect(region.props.role).toBe('region')
+    expect(region.props.tabIndex).toBe(-1)
+  } else {
+    expect(region.props.role).not.toBe('region')
+    expect(region.props.tabIndex).toBeUndefined()
+  }
+  await enterUsageRoute()
+  expect(results.focus).toHaveBeenCalledTimes(calls)
+})
+
+it.each([
+  { action: 'nextPage', event: { type: 'keyup' }, movesFocus: true },
+  { action: 'previousPage', event: { type: 'click', detail: 0 }, movesFocus: true },
+  { action: 'nextPage', event: { type: 'keyup' }, movesFocus: true, moveWhileLoading: true },
+  { action: 'nextPage', event: { type: 'click', detail: 1, pointerType: 'mouse' }, movesFocus: false },
+  { action: 'previousPage', event: { type: 'click', detail: 0, pointerType: 'touch' }, movesFocus: false },
+  { action: 'nextPage', event: { type: 'keyup' }, movesFocus: false, otherControlFocused: true },
+])('hands off $action focus only on keyboard activation of the focused control ($event)', async ({ action, event, movesFocus, moveWhileLoading, otherControlFocused }) => {
+  const results = mockWebResults()
+  const button = {}, otherControl = {}
+  const ownerDocument = results.ownerDocument
+  ownerDocument.activeElement = otherControlFocused ? otherControl : button
+  results.focus.mockImplementation(() => { ownerDocument.activeElement = results })
+  const focusAtActivation = movesFocus ? results : ownerDocument.activeElement
+  const fetchPage = jest.fn(() => expect(ownerDocument.activeElement).toBe(focusAtActivation))
+  const value = { ...props(), hasMore: true, onLoadMore: fetchPage, onPreviousPage: fetchPage }
+  const screen = await render(page(value))
+  await enterUsageRoute()
+  // RN Web's document-level keyup can have a different currentTarget from the button.
+  const currentTarget = event.type === 'keyup' ? ownerDocument : button
+  await fireEvent(screen.getByRole('button', { name: `usage.${action}` }), 'press', { nativeEvent: { ...event, target: button }, currentTarget })
+  expect(fetchPage).toHaveBeenCalledTimes(1)
+  expect(results.focus).toHaveBeenCalledTimes(movesFocus ? 1 : 0)
+
+  await screen.rerender(page({ ...value, state: 'loading', refreshing: true, hasMore: false }))
+  expect(screen.queryByTestId('usage-next-page')).toBeNull()
+  if (moveWhileLoading) ownerDocument.activeElement = otherControl
+  const request = { id: 'new-page', timestampLabel: '11:24', providerLabel: 'Connection', modelLabel: 'Model',
+    sourceLabel: 'Chat', status: 'failed' as const, statusLabel: 'Failed', tokensLabel: '-', latencyLabel: '-' }
+  await screen.rerender(page({ ...value, requests: [request] }))
+  expect(screen.getByTestId('usage-request-new-page')).toBeTruthy()
+  expect(screen.getByLabelText('Usage statistics').props.tabIndex).toBe(-1)
+  expect(ownerDocument.activeElement).toBe(moveWhileLoading ? otherControl : focusAtActivation)
+  expect(results.focus).toHaveBeenCalledTimes(movesFocus ? 1 : 0)
+})
+
+it.each([false, true])('falls back to the results when the opened row disappeared and other focus is %s', async hasOtherFocus => {
+  const results = mockWebResults()
+  const value = props()
+  value.requests = [{ id: 'request:missing', timestampLabel: '11:24', providerLabel: 'Reference connection', modelLabel: 'Fixture model',
+    sourceLabel: 'Chat', status: 'failed', statusLabel: 'Failed', tokensLabel: '-', latencyLabel: '-' }]
+  const target = mockWebRequestRow(results, 'usage-request-request:missing')
+  const screen = await render(page(value))
+  await enterUsageRoute()
+  results.focus.mockClear()
+  await pressWebRequest(screen.getByTestId('usage-request-request:missing'), { type: 'keyup' }, target)
+  expect(value.onRequestPress).toHaveBeenCalledWith('request:missing')
+  await screen.rerender(page({ ...value, requests: [] }))
+  expect(screen.queryByTestId('usage-request-request:missing')).toBeNull()
+  target.isConnected = false
+  if (hasOtherFocus) results.ownerDocument.activeElement = {}
+  await enterUsageRoute()
+  expect(target.focus).not.toHaveBeenCalled()
+  expect(results.focus).toHaveBeenCalledTimes(hasOtherFocus ? 0 : 1)
+})
+
+it('focuses the results rather than a row recycled for a different request', async () => {
+  const results = mockWebResults()
+  const value = props()
+  const request = { id: 'request:target', timestampLabel: '11:24', providerLabel: 'Reference connection', modelLabel: 'Fixture model',
+    sourceLabel: 'Chat', status: 'failed' as const, statusLabel: 'Failed', tokensLabel: '-', latencyLabel: '-' }
+  value.requests = [request]
+  const target = mockWebRequestRow(results, 'usage-request-request:target')
+  const screen = await render(page(value))
+  await enterUsageRoute()
+  results.focus.mockClear()
+  await pressWebRequest(screen.getByTestId('usage-request-request:target'), { type: 'keyup' }, target)
+  await screen.rerender(page({ ...value, requests: [{ ...request, id: 'request:recycled' }] }))
+  expect(screen.getByTestId('usage-request-request:recycled')).toBeTruthy()
+  target.getAttribute.mockReturnValue('usage-request-request:recycled')
+  await enterUsageRoute()
+  expect(target.focus).not.toHaveBeenCalled()
+  expect(results.focus).toHaveBeenCalledTimes(1)
+})
+
+it.each(['unmounted', 'recycled'] as const)('focuses the same request after its original row is %s', async displacement => {
+  const results = mockWebResults()
+  const value = props()
+  const request = { id: 'request:target', timestampLabel: '11:24', providerLabel: 'Reference connection', modelLabel: 'Fixture model',
+    sourceLabel: 'Chat', status: 'failed' as const, statusLabel: 'Failed', tokensLabel: '0', latencyLabel: '1s' }
+  value.requests = [request]
+  const testId = 'usage-request-request:target'
+  const original = mockWebRequestRow(results, testId)
+  const screen = await render(page(value))
+  await enterUsageRoute()
+  results.focus.mockClear()
+  await pressWebRequest(screen.getByTestId(testId), { type: 'keyup' }, original)
+  expect(value.onRequestPress).toHaveBeenCalledWith(request.id)
+
+  const replacement = mockWebRequestRow(results, testId)
+  original.isConnected = displacement === 'recycled'
+  original.getAttribute.mockReturnValue('usage-request-request:other')
+  results.contains.mockImplementation(node => node === replacement || (original.isConnected && node === original))
+  results.querySelectorAll.mockReturnValue(original.isConnected ? [original, replacement] : [replacement])
+  expect(screen.getByTestId(testId)).toBeTruthy()
+
+  await enterUsageRoute()
+  expect(original.focus).not.toHaveBeenCalled()
+  expect(replacement.focus).toHaveBeenCalledTimes(1)
+  expect(results.focus).not.toHaveBeenCalled()
 })
 
 it('labels grouped values and secondary rates instead of leaving a column of unexplained numbers', async () => {

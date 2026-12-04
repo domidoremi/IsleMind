@@ -6,9 +6,10 @@ import type {
 import { classifyProviderFailure } from './providerFailoverPolicy'
 import {
   findProviderHealthRecord,
+  createProviderHealthRecord,
   indexProviderHealthRecords,
   providerHealthActiveStatus,
-  providerHealthKey,
+  providerHealthCooldownUntilMs,
   recordProviderFailure,
   recordProviderSuccess,
   type ProviderHealthRecord,
@@ -54,6 +55,7 @@ export interface ProviderRuntimeHealthSuccessInput {
   credentialGroupId?: string
   nowMs?: number
   latencyMs?: number
+  attemptStartedAtMs?: number
 }
 
 export interface ProviderRuntimeHealthFailureInput extends ProviderFailureClassificationInput {
@@ -66,15 +68,24 @@ export interface ProviderRuntimeHealthFailureInput extends ProviderFailureClassi
   retryAfterMs?: number
 }
 
+export interface ProviderRuntimeRetryAfterInput {
+  req: ProviderRuntimeHealthRequest
+  credentialGroupId?: string
+  status: 429 | 503
+  receivedAtMs: number
+  delayMs: number
+}
+
 export type ProviderRuntimeRouteHealthSuccessInput = Omit<
   ProviderRuntimeHealthSuccessInput,
   'req' | 'credentialGroupId'
->
+> & { req?: ProviderRuntimeHealthRequest }
 
 export type ProviderRuntimeRouteHealthFailureInput = Omit<
   ProviderRuntimeHealthFailureInput,
   'req' | 'credentialGroupId'
 > & {
+  req?: ProviderRuntimeHealthRequest
   trigger?: ProviderFailureClassification['trigger']
 }
 
@@ -83,12 +94,14 @@ export interface ProviderRuntimeHealth {
   resolveProviderRuntimeHealthView(route: ProviderFailoverRoute, nowMs?: number): Promise<ProviderRuntimeHealthView | undefined>
   recordProviderRuntimeSuccess(input: ProviderRuntimeHealthSuccessInput): Promise<void>
   recordProviderRuntimeFailure(input: ProviderRuntimeHealthFailureInput): Promise<ProviderFailureClassification>
+  recordProviderRuntimeRetryAfter(input: ProviderRuntimeRetryAfterInput): Promise<void>
   recordProviderRuntimeRouteSuccess(route: ProviderFailoverRoute, input?: ProviderRuntimeRouteHealthSuccessInput): Promise<void>
   recordProviderRuntimeRouteFailure(route: ProviderFailoverRoute, input: ProviderRuntimeRouteHealthFailureInput): Promise<ProviderFailureClassification>
 }
 
 export function createProviderRuntimeHealth(
-  repository: Pick<ProviderHealthRepository, 'load' | 'merge'>,
+  repository: Pick<ProviderHealthRepository, 'load' | 'updateRecord'>,
+  writeCurrentRoute = async (_req: ProviderRuntimeHealthRequest | undefined, write: () => Promise<void>) => { await write() },
 ): ProviderRuntimeHealth {
   function providerRuntimeHealthRoute(
     req: ProviderRuntimeHealthRequest,
@@ -103,7 +116,7 @@ export function createProviderRuntimeHealth(
   ): Promise<ProviderRuntimeHealthView | undefined> {
     try {
       const snapshot = await repository.load({ nowMs })
-      const record = findProviderHealthRecord(route, indexProviderHealthRecords(snapshot.records))
+      const record = findProviderHealthRecord(route, indexProviderHealthRecords(snapshot.records), nowMs)
       return record ? providerRuntimeHealthView(record, nowMs) : undefined
     } catch {
       return undefined
@@ -126,20 +139,39 @@ export function createProviderRuntimeHealth(
     return classification
   }
 
+  async function recordProviderRuntimeRetryAfter(input: ProviderRuntimeRetryAfterInput): Promise<void> {
+    if (input.delayMs <= 0) return
+    try {
+      await writeCurrentRoute(input.req, async () => {
+        const nowMs = input.receivedAtMs
+        const deadline = nowMs + input.delayMs
+        const route = providerRuntimeHealthRoute(input.req, input.credentialGroupId)
+        const key = input.status === 503 ? connectionRetryAfterKey(route.providerId, route.model) : route
+        const field = input.status === 503 ? 'cooldownUntilMs' : 'credentialRetryAfterUntilMs'
+        await repository.updateRecord(key, existing => {
+          if (deadline <= (existing?.[field] ?? 0)) return
+          return { ...(existing ?? createProviderHealthRecord(key)), [field]: deadline }
+        }, { nowMs })
+      })
+    } catch {
+      // The in-process deadline still protects dispatch when health storage fails.
+    }
+  }
+
   async function recordProviderRuntimeRouteSuccess(
     route: ProviderFailoverRoute,
     input: ProviderRuntimeRouteHealthSuccessInput = {},
   ): Promise<void> {
     try {
-      const nowMs = input.nowMs ?? Date.now()
-      const existing = await loadExactProviderHealthRecord(route, nowMs)
-      await repository.merge([
-        recordProviderSuccess(existing, {
+      await writeCurrentRoute(input.req, async () => {
+        const nowMs = input.nowMs ?? Date.now()
+        await repository.updateRecord(route, existing => recordProviderSuccess(existing, {
           key: route,
           nowMs,
           latencyMs: input.latencyMs,
-        }),
-      ], { nowMs })
+          attemptStartedAtMs: input.attemptStartedAtMs,
+        }), { nowMs })
+      })
     } catch {
       // Health telemetry must not block provider responses.
     }
@@ -159,31 +191,27 @@ export function createProviderRuntimeHealth(
         }
       : classifyRuntimeFailure(input, healthClassification)
     try {
-      const nowMs = input.nowMs ?? Date.now()
-      const existing = await loadExactProviderHealthRecord(route, nowMs)
-      await repository.merge([
-        recordProviderFailure(existing, {
-          key: route,
-          trigger: classification.trigger,
+      await writeCurrentRoute(input.req, async () => {
+        const nowMs = input.nowMs ?? Date.now()
+        const explicitCredentialRetryAfter = input.status === 429 && input.retryAfterMs !== undefined
+        // The HTTP hint owns the cooldown scope; the body can still explain a more specific failure.
+        const key = input.status === 503 && (input.retryAfterMs ?? 0) > 0
+          ? connectionRetryAfterKey(route.providerId, input.req?.model ?? route.model)
+          : route
+        await repository.updateRecord(key, existing => recordProviderFailure(existing, {
+          key,
+          trigger: explicitCredentialRetryAfter ? 'rate_limited' : classification.trigger,
           failureKind: healthClassification.kind,
           nowMs,
           latencyMs: input.latencyMs,
           retryAfterMs: input.retryAfterMs ?? retryAfterMsFromFailure(input.status),
-        }),
-      ], { nowMs })
+          explicitCredentialRetryAfter,
+        }), { nowMs })
+      })
     } catch {
       // Health telemetry must not block provider responses.
     }
     return classification
-  }
-
-  async function loadExactProviderHealthRecord(
-    route: ProviderFailoverRoute,
-    nowMs: number,
-  ): Promise<ProviderHealthRecord | undefined> {
-    const snapshot = await repository.load({ nowMs })
-    const key = providerHealthKey(route)
-    return snapshot.records.find((record) => providerHealthKey(record) === key)
   }
 
   return {
@@ -191,9 +219,14 @@ export function createProviderRuntimeHealth(
     resolveProviderRuntimeHealthView,
     recordProviderRuntimeSuccess,
     recordProviderRuntimeFailure,
+    recordProviderRuntimeRetryAfter,
     recordProviderRuntimeRouteSuccess,
     recordProviderRuntimeRouteFailure,
   }
+}
+
+function connectionRetryAfterKey(providerId: string, model?: string) {
+  return { providerId, model, connectionRetryAfter: true as const }
 }
 
 function providerRuntimeHealthView(record: ProviderHealthRecord, nowMs: number): ProviderRuntimeHealthView {
@@ -203,7 +236,7 @@ function providerRuntimeHealthView(record: ProviderHealthRecord, nowMs: number):
     successes: record.successes,
     failures: record.failures,
     consecutiveFailures: record.consecutiveFailures,
-    cooldownUntilMs: record.cooldownUntilMs,
+    cooldownUntilMs: providerHealthCooldownUntilMs(record),
     circuitOpenUntilMs: record.circuitOpenUntilMs,
     lastSuccessAtMs: record.lastSuccessAtMs,
     lastFailureAtMs: record.lastFailureAtMs,

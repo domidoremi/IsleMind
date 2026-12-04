@@ -22,11 +22,19 @@ function isolatedEnvironment(source = process.env) {
   NODE_ENV: 'test', NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'offline-provider-test-guard.js'))}` }
 }
 
-function sourceIdentity() {
-  const options = { cwd: root, env: isolatedEnvironment(), encoding: 'utf8',
+function sourceIdentity({ root: sourceRoot = root, execute = spawnSync } = {}) {
+  sourceRoot = fs.realpathSync(sourceRoot)
+  const options = { cwd: sourceRoot, env: isolatedEnvironment(), encoding: 'utf8',
     timeout: 10000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }
-  const revision = spawnSync('git', ['rev-parse', 'HEAD'], options)
-  const inventory = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--',
+  const worktree = execute('git', ['rev-parse', '--show-toplevel'], options)
+  if (worktree.status !== 0 || worktree.error || worktree.signal || !worktree.stdout.trim()) {
+    throw new Error('Cannot bind provider regression evidence to the current Git worktree')
+  }
+  if (path.relative(sourceRoot, fs.realpathSync(worktree.stdout.trim())) !== '') {
+    throw new Error('Provider regression source root does not match the Git worktree root')
+  }
+  const revision = execute('git', ['rev-parse', 'HEAD'], options)
+  const inventory = execute('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--',
     'src', 'scripts', 'package.json', 'bun.lock', 'tsconfig.json', 'babel.config.js', 'jest.setup.js'], options)
   if ([revision, inventory].some(result => result.status !== 0 || result.error || result.signal)) {
     throw new Error('Cannot bind provider regression evidence to the current source')
@@ -34,10 +42,11 @@ function sourceIdentity() {
   // Verification receipts change after a run; the advisory scanner fingerprints its ledger separately.
   const excludedInputs = ['scripts/fixtures/provider-maintenance-ledger.json']
   const files = [...new Set(inventory.stdout.split('\0').filter(file => file && !excludedInputs.includes(file)))].sort()
+  if (!files.length) throw new Error('Cannot bind provider regression evidence to an empty source inventory')
   const fingerprints = Object.fromEntries(files.map(file => {
-    if (!fs.existsSync(path.join(root, file))) return [file, null]
-    const source = fs.realpathSync(path.join(root, file))
-    const relative = path.relative(root, source)
+    if (!fs.existsSync(path.join(sourceRoot, file))) return [file, null]
+    const source = fs.realpathSync(path.join(sourceRoot, file))
+    const relative = path.relative(sourceRoot, source)
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       throw new Error('A regression source input escapes the project')
     }

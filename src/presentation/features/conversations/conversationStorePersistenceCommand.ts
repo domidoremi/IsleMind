@@ -1,8 +1,11 @@
 import type {
-  ConversationPage,
-  ConversationPageInput,
+  ConversationHistoryPage,
+  ConversationHistoryPageInput,
+  ConversationSearchPage,
+  ConversationSearchPageInput,
   ConversationStorePersistencePort,
 } from '@/modules/conversations'
+import type { ProcessTrace } from '@/core'
 import type { Conversation } from '@/types/chatContracts'
 import { conversationScenePlanRevision, copyConversationScenePlanPreferences, CONVERSATION_SCENE_PLAN_CONFLICT, CONVERSATION_SCENE_PLAN_MISSING } from '@/modules/conversations'
 
@@ -10,10 +13,71 @@ export const CONVERSATION_STORE_PERSISTENCE_UNINITIALIZED_ERROR =
   'conversation_store_persistence_uninitialized'
 export const CONVERSATION_STORE_PERSISTENCE_ALREADY_BOUND_ERROR =
   'conversation_store_persistence_already_bound'
+export const CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR = 'conversation_restore_write_blocked'
 
 let persistence: ConversationStorePersistencePort | undefined
 let mutationTail: Promise<void> = Promise.resolve()
 let activeSelectionMutationTail: Promise<void> = Promise.resolve()
+let activeSelectionRevision = 0
+let restoreInProgress = false
+let restorePending = false
+let restoreRevision = 0
+const readsForPendingWrites = new Set<AbortController>()
+const pendingRecordDeletions = new Map<string, { count: number; committed: boolean }>()
+type PendingConversationUserTurn = {
+  messageId: string
+  project(conversation: Conversation): Conversation
+  committed: boolean
+  discarded: boolean
+}
+const pendingUserTurns = new Map<string, Set<PendingConversationUserTurn>>()
+
+export function hasPendingConversationUserTurn(conversationId: string): boolean {
+  return !!pendingUserTurns.get(conversationId)?.size
+}
+type ConversationRecordRemoval =
+  | { kind: 'deleted'; conversationId: string }
+  | { kind: 'replaced'; conversationIds: readonly string[] }
+const removalListeners = new Set<(event: ConversationRecordRemoval) => void>()
+const editorInvalidationListeners = new Set<(ids: ReadonlySet<string>) => void>()
+const recordMutationListeners = new Map<string, Set<() => void>>()
+
+/** UI drafts retire only after the canonical delete/replace has committed. */
+export function subscribeConversationRecordRemoval(listener: (event: ConversationRecordRemoval) => void): () => void {
+  removalListeners.add(listener)
+  return () => { removalListeners.delete(listener) }
+}
+
+/** Portable restore replaces editors, but does not remove their saved drafts. */
+export function subscribeConversationEditorInvalidation(listener: (ids: ReadonlySet<string>) => void): () => void {
+  editorInvalidationListeners.add(listener)
+  return () => { editorInvalidationListeners.delete(listener) }
+}
+
+export function notifyConversationEditorInvalidation(ids: ReadonlySet<string>): void {
+  for (const listener of editorInvalidationListeners) {
+    try { listener(ids) } catch { /* A UI observer cannot turn a durable restore into a failure. */ }
+  }
+}
+
+/** Let in-flight readers detect a write queued before they publish a snapshot. */
+export function subscribeConversationRecordMutation(conversationId: string, listener: () => void): () => void {
+  const listeners = recordMutationListeners.get(conversationId) ?? new Set<() => void>()
+  listeners.add(listener)
+  recordMutationListeners.set(conversationId, listeners)
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0 && recordMutationListeners.get(conversationId) === listeners) {
+      recordMutationListeners.delete(conversationId)
+    }
+  }
+}
+
+function notifyRecordRemoval(event: ConversationRecordRemoval): void {
+  for (const listener of removalListeners) {
+    try { listener(event) } catch { /* A UI observer cannot turn a committed delete into a failure. */ }
+  }
+}
 
 export function bindConversationStorePersistence(
   nextPersistence: ConversationStorePersistencePort,
@@ -33,28 +97,197 @@ export function releaseConversationStorePersistence(
   if (persistence === boundPersistence) persistence = undefined
 }
 
-export function loadConversationRecords(): Promise<readonly Conversation[]> {
-  return requirePersistence().loadRecords()
+export function isConversationStorePersistenceBound(): boolean {
+  return persistence !== undefined
 }
 
-export function loadConversationPage(input?: ConversationPageInput): Promise<ConversationPage> {
-  return requirePersistence().loadPage(input)
+export function isConversationStoreRestoreBlocked(): boolean {
+  return restoreInProgress || restorePending
 }
 
-export function loadConversationRecord(conversationId: string): Promise<Conversation | undefined> {
+export function isConversationStoreRestorePending(): boolean {
+  return restorePending
+}
+
+export function getConversationStoreRestoreRevision(): number {
+  return restoreRevision
+}
+
+export function captureConversationRestoreWriteGuard(): () => void {
+  const revision = getConversationStoreRestoreRevision()
+  return () => {
+    if (isConversationStoreRestoreBlocked() || revision !== getConversationStoreRestoreRevision()) {
+      throw new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+    }
+  }
+}
+
+/** Cancel snapshot reads that only serve a write when restore makes that write invalid. */
+export async function readForConversationWrite<Value>(read: (signal: AbortSignal) => Promise<Value>): Promise<Value> {
+  const assertRestoreUnchanged = captureConversationRestoreWriteGuard()
+  assertRestoreUnchanged()
+  const controller = new AbortController()
+  readsForPendingWrites.add(controller)
+  try {
+    return await read(controller.signal)
+  } finally {
+    readsForPendingWrites.delete(controller)
+    assertRestoreUnchanged()
+  }
+}
+
+/** The portable recovery lock is held before draining this queue. Reads remain available for rehydration. */
+export async function withConversationStoreRestore<Value>(work: (controls: {
+  pending: boolean
+  setPending(pending: boolean): void
+}) => Promise<Value>): Promise<Value> {
+  if (restoreInProgress) throw new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+  restoreInProgress = true
+  restoreRevision++
+  try {
+    for (const controller of readsForPendingWrites) controller.abort()
+    await mutationTail
+    await activeSelectionMutationTail
+    return await work({ pending: restorePending, setPending: pending => { restorePending = pending } })
+  } finally {
+    restoreInProgress = false
+  }
+}
+
+export function loadConversationHistoryPage(input?: ConversationHistoryPageInput): Promise<ConversationHistoryPage> {
+  const boundPersistence = requirePersistence()
+  return mutationTail.then(() => boundPersistence.loadHistoryPage(input))
+}
+
+export function loadConversationHistorySearchPage(input: ConversationSearchPageInput): Promise<ConversationSearchPage> {
+  const boundPersistence = requirePersistence()
+  return mutationTail.then(() => {
+    if (!boundPersistence.loadSearchPage) throw new Error('conversation_search_unavailable')
+    return boundPersistence.loadSearchPage(input)
+  })
+}
+
+export function loadConversationRecord(conversationId: string, signal?: AbortSignal): Promise<Conversation | undefined> {
   const boundPersistence = requirePersistence()
   // An addressed read requested after deletion must observe that queued write.
-  return mutationTail.then(() => boundPersistence.loadRecord(conversationId))
+  return mutationTail.then(() => {
+    if (signal?.aborted) return undefined
+    return signal ? boundPersistence.loadRecord(conversationId, signal) : boundPersistence.loadRecord(conversationId)
+  })
 }
 
-export function saveConversationRecord(conversation: Conversation): Promise<void> {
+function projectCommittedUserTurns(
+  conversation: Conversation,
+  turns: readonly PendingConversationUserTurn[],
+): Conversation {
+  return turns.reduce((current, turn) => turn.committed ? turn.project(current) : current, conversation)
+}
+
+export function saveConversationRecord(conversation: Conversation, options: {
+  prepare?: (conversation: Conversation) => Conversation
+  draft?: boolean
+  discardPendingUserTurns?: true | ReadonlySet<string>
+} = {}): Promise<void> {
+  if (isConversationStoreRestoreBlocked()) return Promise.reject(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
   const boundPersistence = requirePersistence()
-  return enqueueConversationMutation(() => boundPersistence.saveRecord(conversation))
+  const deletion = pendingRecordDeletions.get(conversation.id)
+  const earlier = [...pendingUserTurns.get(conversation.id) ?? []]
+  for (const turn of earlier) {
+    if (options.discardPendingUserTurns === true || options.discardPendingUserTurns?.has(turn.messageId)) {
+      turn.discarded = true
+    }
+  }
+  // Capture which sends this snapshot follows. Later transcript edits must not
+  // change what an earlier snapshot writes, even if neither has executed yet.
+  const retained = earlier.filter(turn => !turn.discarded)
+  // Late stream/stop snapshots can still be queued for a visible row. Keep
+  // them if delete fails, but don't upsert after a delete unless a replacement restored the row.
+  return enqueueConversationMutation(async () => {
+    if (deletion?.committed || (options.draft && !earlier.some(turn => turn.committed))) return
+    const projected = projectCommittedUserTurns(conversation, retained)
+    await boundPersistence.saveRecord(options.prepare?.(projected) ?? projected)
+  }, conversation.id)
+}
+
+/** A Composer submission becomes visible only inside its successful save operation. */
+export function saveConversationUserTurn(
+  conversation: Conversation,
+  messageId: string,
+  project: (conversation: Conversation, beforeMessageIds: ReadonlySet<string>) => Conversation,
+  prepare: (conversation: Conversation) => Conversation,
+  onCommitted: (project: ((conversation: Conversation) => Conversation) | undefined) => void,
+): Promise<Conversation> {
+  if (isConversationStoreRestoreBlocked()) return Promise.reject(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
+  const boundPersistence = requirePersistence()
+  const deletion = pendingRecordDeletions.get(conversation.id)
+  const pending = pendingUserTurns.get(conversation.id) ?? new Set<PendingConversationUserTurn>()
+  const earlier = [...pending].filter(turn => !turn.discarded)
+  const beforeMessageIds = new Set([
+    ...conversation.messages.map(message => message.id), ...earlier.map(turn => turn.messageId),
+  ])
+  if (beforeMessageIds.has(messageId) || [...pending].some(turn => turn.messageId === messageId)) {
+    return Promise.reject(new Error('conversation_user_message_already_exists'))
+  }
+  const turn: PendingConversationUserTurn = {
+    messageId,
+    project: current => project(current, beforeMessageIds),
+    committed: false,
+    discarded: false,
+  }
+  pending.add(turn)
+  pendingUserTurns.set(conversation.id, pending)
+  return enqueueConversationMutation(async () => {
+    try {
+      if (deletion?.committed) throw new Error('conversation_user_projection_missing')
+      const projected = turn.project(projectCommittedUserTurns(conversation, earlier))
+      await boundPersistence.saveRecord(prepare(projected))
+      turn.committed = true
+      try { onCommitted(turn.discarded ? undefined : turn.project) } catch { /* An observer cannot reject a committed send. */ }
+      return projected
+    } finally {
+      pending.delete(turn)
+      if (!pending.size) pendingUserTurns.delete(conversation.id)
+    }
+  }, conversation.id)
+}
+
+export function renameConversationRecord(conversationId: string, title: string, updatedAt: number): Promise<boolean> {
+  const boundPersistence = requirePersistence()
+  return enqueueConversationMutation(async () => {
+    if (!boundPersistence.renameRecord) throw new Error('conversation_title_write_unavailable')
+    return boundPersistence.renameRecord(conversationId, title, updatedAt)
+  }, conversationId)
+}
+
+export function persistConversationWorkspaceWritebackTrace(
+  conversationId: string, assistantMessageId: string, trace: ProcessTrace, signal: AbortSignal,
+  onCommitted: (trace: ProcessTrace) => void,
+): Promise<'projected' | 'unchanged' | 'missing'> {
+  const boundPersistence = requirePersistence()
+  return enqueueConversationMutation(async () => {
+    if (signal.aborted) throw new DOMException('Workspace writeback trace recovery was aborted.', 'AbortError')
+    if (!boundPersistence.persistRecoveredWorkspaceWritebackTrace) throw new Error('conversation_trace_write_unavailable')
+    const result = await boundPersistence.persistRecoveredWorkspaceWritebackTrace(conversationId, assistantMessageId, trace, signal)
+    if (result.outcome !== 'missing') onCommitted(result.trace)
+    return result.outcome
+  }, conversationId)
 }
 
 export function deleteConversationRecord(conversationId: string): Promise<void> {
+  if (isConversationStoreRestoreBlocked()) return Promise.reject(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
   const boundPersistence = requirePersistence()
-  return enqueueConversationMutation(() => boundPersistence.deleteRecord(conversationId))
+  const deletion = pendingRecordDeletions.get(conversationId) ?? { count: 0, committed: false }
+  deletion.count++
+  pendingRecordDeletions.set(conversationId, deletion)
+  return enqueueConversationMutation(async () => {
+    try {
+      await boundPersistence.deleteRecord(conversationId)
+      deletion.committed = true
+      notifyRecordRemoval({ kind: 'deleted', conversationId })
+    } finally {
+      if (--deletion.count === 0) pendingRecordDeletions.delete(conversationId)
+    }
+  }, conversationId)
 }
 
 /** Compare after earlier queued saves/deletes, immediately before the canonical save. */
@@ -67,24 +300,47 @@ export function saveConversationScenePlanRecord(
     if (!current) throw new Error(CONVERSATION_SCENE_PLAN_MISSING)
     if (conversationScenePlanRevision(current) !== expectedRevision || !await validate()) throw new Error(CONVERSATION_SCENE_PLAN_CONFLICT)
     await boundPersistence.saveRecord(copyConversationScenePlanPreferences(current, conversation))
-  })
+  }, conversation.id)
 }
 
 export function replaceConversationRecords(
   conversations: readonly Conversation[],
+  mode?: 'local-data-reset',
 ): Promise<void> {
   const boundPersistence = requirePersistence()
-  return enqueueConversationMutation(() => boundPersistence.replaceRecords(conversations))
+  const earlierDeletions = new Map(pendingRecordDeletions)
+  return enqueueConversationMutation(async () => {
+    if (mode === 'local-data-reset') {
+      if (conversations.length || !boundPersistence.resetRecords) throw new Error('conversation_local_data_reset_unavailable')
+      await boundPersistence.resetRecords()
+    } else {
+      await boundPersistence.replaceRecords(conversations)
+    }
+    const conversationIds = conversations.map(item => item.id)
+    // Reset the trackers captured by queued saves, even if the delete has finished.
+    // A later queued delete can mark its tracker committed again.
+    for (const id of conversationIds) {
+      const deletion = earlierDeletions.get(id)
+      if (deletion) deletion.committed = false
+    }
+    notifyRecordRemoval({ kind: 'replaced', conversationIds })
+  })
 }
 
 export function readActiveConversationSelection(): Promise<string | null> {
-  return requirePersistence().readActiveSelection()
+  const boundPersistence = requirePersistence()
+  return activeSelectionMutationTail.then(() => boundPersistence.readActiveSelection())
+}
+
+export function getActiveConversationSelectionRevision(): number {
+  return activeSelectionRevision
 }
 
 export function writeActiveConversationSelection(
   conversationId: string | null,
 ): Promise<void> {
   const boundPersistence = requirePersistence()
+  activeSelectionRevision++
   return enqueueActiveSelectionMutation(() => boundPersistence.writeActiveSelection(conversationId))
 }
 
@@ -93,9 +349,17 @@ function requirePersistence(): ConversationStorePersistencePort {
   return persistence
 }
 
-function enqueueConversationMutation(operation: () => Promise<void>): Promise<void> {
+function enqueueConversationMutation<T>(operation: () => Promise<T>, conversationId?: string): Promise<T> {
+  if (isConversationStoreRestoreBlocked()) return Promise.reject(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
   const result = mutationTail.then(operation, operation)
-  mutationTail = result.catch(() => undefined)
+  mutationTail = result.then(() => undefined, () => undefined)
+  const listenerGroups = conversationId === undefined
+    ? recordMutationListeners.values() : [recordMutationListeners.get(conversationId)]
+  for (const listeners of listenerGroups) {
+    for (const listener of listeners ?? []) {
+      try { listener() } catch { /* An observer cannot block the queued write. */ }
+    }
+  }
   return result
 }
 

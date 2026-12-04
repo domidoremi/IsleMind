@@ -25,12 +25,14 @@ import {
   synchronizeProviderCredentials,
   testProviderModelRuntime,
 } from './providerRuntime'
+import { providerModelAvailabilityRuntime } from './providerModelAvailabilityRuntime'
 
 export type ProviderActivationDeps = ProviderActivationPorts
 export type ProviderModelHealthDeps = ProviderModelHealthPorts
 
 const providerActivation = createProviderActivation({
   translate: st,
+  captureCredentialConfiguration: (id) => providerModelAvailabilityRuntime.captureConfiguration(id),
   synchronizeProviderCredentials,
   testProviderModel: testProviderModelRuntime,
   getAvailableModels: getProviderAvailableModels,

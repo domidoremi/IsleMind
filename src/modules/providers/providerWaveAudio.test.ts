@@ -90,6 +90,18 @@ test('only documented Google models receive a PCM audio estimate', () => {
   }
 })
 
+test.each(['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-neon', 'gemini-4-hydrogen'])(
+  '%s admits PCM audio with a conservative bound and rejects unverified aliases', model => {
+    const base64 = wave(12000).toString('base64')
+    expect(providerWaveTokenUpperBound({ providerType: 'google', model, base64 })).toBe(96)
+    expect(providerWaveTokenUpperBound({ providerType: 'google', model: model + '-custom', base64 })).toBeUndefined()
+    expect(checkProviderContextCapacity({
+      body: { contents: [{ role: 'user', parts: [part(wave(12000))] }], generationConfig: { maxOutputTokens: 32768 } },
+      contextWindow: 1048576, providerType: 'google', model,
+    })).toMatchObject({ mediaEstimated: true, reservedOutputTokens: 32768 })
+  },
+)
+
 test('actual Google wire serialization includes each audio allowance and preserves opaque payloads', () => {
   const one = check([part(wave())])
   const two = check([part(wave()), part(wave())])

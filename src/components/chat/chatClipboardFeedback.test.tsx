@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
-import { Dimensions, Platform, Pressable, StyleSheet } from 'react-native'
+import { Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native'
+import { WorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import * as Clipboard from 'expo-clipboard'
 import { useIsleDialog } from '@/components/ui/isle'
 import { Composer } from './Composer'
@@ -35,6 +36,55 @@ it('keeps the Web model button mounted as editor focus changes the 640px layout'
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow)
     else Reflect.deleteProperty(globalThis, 'window')
   }
+})
+
+it('uses the available page width and retains the input when the canvas rotates', async () => {
+  const onSend = jest.fn()
+  const tree = (width: number, height: number) => <WorkspaceViewport value={{ width, height, scale: 1, fontScale: 1 }}>
+    <Composer leadingAccessory={<View />} middleAccessory={<View />}
+      viewportHeight={height} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0}
+      motion="none" onSend={onSend} />
+  </WorkspaceViewport>
+  const view = await render(tree(390, 844))
+  const input = view.getByLabelText('chat.inputAccessibility')
+  await fireEvent.changeText(input, 'Keep this draft during rotation')
+  await fireEvent(input, 'selectionChange', { nativeEvent: { selection: { start: 5, end: 9 } } })
+  expect(view.getByTestId('composer-input-dock')).toHaveStyle({ flexDirection: 'column' })
+  await view.rerender(tree(844, 390))
+  expect(view.getByTestId('composer-input-dock')).toHaveStyle({ flexDirection: 'row' })
+  // At the start of the expansion the native surface is still 306dp wide.
+  // The controls must leave text space at that width as well as at the target.
+  const controls = StyleSheet.flatten(view.getByTestId('composer-control-row').props.style)
+  for (const actualWidth of [306, 400, 490]) {
+    const controlWidth = Math.min(controls.maxWidth ?? Infinity,
+      typeof controls.width === 'string' ? actualWidth * parseFloat(controls.width) / 100 : controls.width)
+    expect(actualWidth - 64 - 16 - controlWidth).toBeGreaterThanOrEqual(96)
+  }
+  await view.rerender(tree(390, 844))
+  expect(view.getByTestId('composer-input-dock')).toHaveStyle({ flexDirection: 'column' })
+  expect(view.getByLabelText('chat.inputAccessibility')).toBe(input)
+  expect(input.props.value).toBe('Keep this draft during rotation')
+  expect(input.props.selection).toEqual({ start: 5, end: 9 })
+  expect(onSend).not.toHaveBeenCalled()
+})
+
+it('retains the live draft and caret when the keyboard switches to the compact editing layout', async () => {
+  const onSend = jest.fn()
+  const tree = (compactEditing: boolean) => <Composer compactEditing={compactEditing}
+    viewportHeight={393} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={255}
+    motion="none" onSend={onSend} />
+  const view = await render(tree(false))
+  const input = view.getByLabelText('chat.inputAccessibility')
+  const draft = '保留这段草稿和插入位置。\nSecond line.'
+  await fireEvent.changeText(input, draft)
+  await fireEvent(input, 'selectionChange', { nativeEvent: { selection: { start: 4, end: 4 } } })
+  for (const compact of [true, false]) {
+    await view.rerender(tree(compact))
+    expect(view.getByLabelText('chat.inputAccessibility')).toBe(input)
+    expect(input.props.value).toBe(draft)
+    expect(input.props.selection).toEqual({ start: 4, end: 4 })
+  }
+  expect(onSend).not.toHaveBeenCalled()
 })
 
 it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'])('keeps %s reply typography consistent when streaming finishes', async family => {
@@ -91,6 +141,15 @@ jest.mock('@/bootstrap/builtInWorkspaceFileRuntime', () => ({ builtInWritableWor
 
 const toast = jest.fn()
 const cases = ['success', 'false', 'rejection', 'throw'] as const
+
+it.each(['image', 'saved'] as const)('explains the refresh boundary for %s attachments', async kind => {
+  const attachment = kind === 'image'
+    ? { id: 'photo', type: 'image' as const, uri: 'blob:photo', name: 'Photo', mimeType: 'image/png', size: 1 }
+    : { id: 'doc', type: 'text' as const, savedDocumentId: 'doc', uri: '', name: 'Document', mimeType: 'text/plain', size: 0 }
+  const view = await render(<Composer initialAttachments={[attachment]} initialDraftKey={kind} onSend={jest.fn()}
+    viewportHeight={844} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  expect(!!view.queryByTestId('composer-temporary-attachments')).toBe(kind === 'image')
+})
 
 it('reports only draft presence to the entry workspace, not private text or every keystroke', async () => {
   const presence = jest.fn()

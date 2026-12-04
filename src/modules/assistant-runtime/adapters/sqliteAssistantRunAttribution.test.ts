@@ -1,7 +1,9 @@
 import { describe, expect, it } from '@jest/globals'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, type ChatRequest } from '@/core'
+import { createProviderGateway, type ProviderAdapter } from '@/modules/providers'
 import { createSqliteAssistantRunPersistence } from './sqliteAssistantRunStore'
+import type { AssistantRunProjectionEvent, AssistantRunSummary, ContextSnapshot } from '../contracts'
 import { createAssistantRuntime } from '../runtime'
 import { getAssistantRunMessageAttribution } from '../application/actualExecutionAttribution'
 
@@ -24,6 +26,68 @@ function fixture() {
 }
 
 describe('actual attribution persistence (real SQLite)', () => {
+  it.each(['Harness', 'Chat activity'])('signals the first durable producing-route change for %s', async (mode) => {
+    const { native, provider } = fixture()
+    try {
+      const runId = asAssistantRunId('fallback-run')
+      const request: ChatRequest = { schema: CHAT_REQUEST_SCHEMA, conversationId: 'chat', providerId: 'preferred', model: 'alias', messages: [], generationParameterSources: {} }
+      const context: ContextSnapshot = { schema: 'islemind.context-snapshot.v1', id: asContextSnapshotId('context'), createdAt: 1,
+        conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] }
+      const preference = { providerId: request.providerId, model: request.model }
+      const fallback = mode === 'Harness' ? { ...preference, model: 'upstream' } : { ...preference, providerId: 'alternate' }
+      const persistence = createSqliteAssistantRunPersistence(provider)
+      const summaries: (AssistantRunSummary | undefined)[] = []
+      const readSummary = async () => (await persistence.listRuns!({ conversationId: request.conversationId }))[0]
+      const stream: ProviderAdapter['stream'] = async function* (routedRequest, options) {
+        if (routedRequest.providerId === preference.providerId && routedRequest.model === preference.model) throw new Error('Preferred route unavailable before output')
+        await options.onExecutionTarget!({ ...fallback, protocolAdapterId: 'anthropic', endpointVariant: 'direct', credentialSource: { kind: 'primary' }, attemptId: 'fallback-attempt' })
+        summaries.push(await readSummary())
+        yield { type: 'text-delta', text: 'first chunk' }
+        summaries.push(await readSummary())
+        yield { type: 'text-delta', text: 'second chunk' }
+      }
+      const providerGateway = createProviderGateway([...new Set([preference.providerId, fallback.providerId])].map(providerId => ({ providerId, stream })))
+      let now = 1
+      const runtime = createAssistantRuntime({ persistence, providerGateway, clock: { now: () => now++ }, ids: { next: (prefix) => `${prefix}-${now++}` } })
+      const projected: AssistantRunProjectionEvent[] = []
+      const onPersisted = (event: AssistantRunProjectionEvent) => { projected.push(event) }
+      const notices: { event: AssistantRunProjectionEvent; inTransaction: boolean; stored: unknown }[] = []
+      const unsubscribe = runtime.subscribe(event => {
+        const stored = native.query('SELECT providerId, model FROM assistant_runs WHERE id = ?').get(runId)
+        notices.push({ event, inTransaction: native.inTransaction, stored })
+      })
+      try {
+        const providerGatewayOptions = { fallbackRoutes: [fallback] }
+        const outcome = mode === 'Harness'
+          ? await runtime.execute({ runId, request, context, providerGatewayOptions, onPersisted })
+          : await runtime.executeActivity({ runId, request, context, onPersisted, ...preference, kind: 'chat', conversationId: request.conversationId,
+            executor: { async execute(input) {
+              for await (const event of providerGateway.stream(request, { ...providerGatewayOptions, signal: input.signal, onExecutionTarget: input.recordProviderExecutionTarget })) {
+                await input.checkpointStreamEvent!(event)
+              }
+              return { outputText: 'first chunksecond chunk' }
+            } } })
+
+        expect(outcome.ok && outcome.value).toMatchObject({ ...fallback, status: 'succeeded' })
+        expect(summaries).toEqual([
+          expect.objectContaining({ id: runId, status: 'running', ...preference }),
+          expect.objectContaining({ id: runId, status: 'running', ...fallback }),
+        ])
+        const selected = notices.find(({ event }) => event.journalEntry.type === 'provider.route-selected' && event.journalEntry.data?.attemptId === 'fallback-attempt')
+        expect(selected).toMatchObject({ stored: preference, inTransaction: false })
+        const changed = notices.filter(({ event }) => event.routeChanged !== undefined)
+        expect(changed).toEqual([expect.objectContaining({
+          inTransaction: false, stored: fallback,
+          event: expect.objectContaining({ routeChanged: true, run: expect.objectContaining({ ...fallback, status: 'running' }),
+            journalEntry: expect.objectContaining({ type: 'stream.event', data: expect.objectContaining({ text: 'first chunk' }) }) }),
+        })])
+        expect(notices.filter(({ event }) => event.journalEntry.type === 'stream.event').map(({ event }) => event.journalEntry.data?.text))
+          .toEqual(['first chunk', 'second chunk'])
+        expect(projected).toStrictEqual(notices.map(({ event }) => event))
+      } finally { unsubscribe() }
+    } finally { native.close() }
+  })
+
   it('pages the latest state of each operation without loading streams or moving old activities on completion', async () => {
     const { native, provider } = fixture()
     const runId = asAssistantRunId('activity-run')

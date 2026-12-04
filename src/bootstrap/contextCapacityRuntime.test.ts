@@ -43,7 +43,7 @@ it('keeps provider-reported input separate from the local plan estimate', async 
 
 it.each([
   { runId: 'other-run' }, { conversationId: 'other-chat' }, { providerId: 'other-connection' },
-  { upstreamModel: 'other-model' }, { operationSource: 'tool-continuation' }, { status: 'failed' },
+  { upstreamModel: 'other-model' }, { operationSource: 'tool-continuation' }, { status: 'failed' }, { occurredAt: 99 },
   { measurementSource: 'estimated' }, { dataSource: 'legacy-message' }, { tokens: {} },
   { tokens: { inputTokens: NaN } }, { tokens: { inputTokens: -1 } },
 ] as Partial<UsageRecord>[])('leaves missing or mismatched counters unknown: %j', async override => {
@@ -61,6 +61,33 @@ it('accepts an explicit zero, but does not choose one of several matching attemp
   const result = await loadContextCapacity('chat')
   if (result.kind !== 'ready') throw new Error('Expected a plan')
   expect(result.reportedInput).toBeUndefined()
+})
+
+it.each(['rectification', 'retry', 'fallback'] as const)('does not attach a later %s counter to the first request snapshot', async attemptReason => {
+  mockReadUsage.mockResolvedValue({ truncated: false, records: [
+    { ...usage, status: 'failed', tokens: {}, measurementSource: 'unavailable' },
+    { ...usage, id: 'after-first', occurredAt: 201, completedAt: 250, attempt: 1, attemptReason,
+      tokens: { inputTokens: 48 } },
+  ] })
+  const result = await loadContextCapacity('chat')
+  expect(result).toMatchObject({ kind: 'ready', view: { usedTokens: 300 } })
+  expect(result).not.toHaveProperty('reportedInput')
+})
+
+it('does not choose a later initial counter when a resumed run recorded another first attempt', async () => {
+  mockReadUsage.mockResolvedValue({ truncated: false, records: [
+    { ...usage, status: 'failed', tokens: {}, measurementSource: 'unavailable' },
+    { ...usage, id: 'after-resume', occurredAt: 201, completedAt: 250, tokens: { inputTokens: 48 } },
+  ] })
+  expect(await loadContextCapacity('chat')).not.toHaveProperty('reportedInput')
+})
+
+it('keeps the initial Chat counter when the same run separately recorded a model summary', async () => {
+  mockReadUsage.mockResolvedValue({ truncated: false, records: [
+    { ...usage, id: 'summary', operationSource: 'context', occurredAt: 50, completedAt: 100, tokens: { inputTokens: 79 } },
+    usage,
+  ] })
+  expect(await loadContextCapacity('chat')).toMatchObject({ reportedInput: { attemptId: usage.id, tokens: 321 } })
 })
 
 it('keeps the plan visible when optional usage storage fails', async () => {

@@ -1,20 +1,28 @@
 import { documentRevision } from './documentRevision'
-import { fallbackProvidersForRequest } from '@/modules/providers'
+import { fallbackProvidersForRequest, ProviderConfigurationConflictError, ProviderContextCapacityError, ProviderExecutionTargetObserverError } from '@/modules/providers'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
 import type { ProviderRuntimeChatRequest } from '@/modules/providers'
+import type { Conversation } from '@/types/chatContracts'
+import { documentDraftFromMessage } from '@/modules/documents'
 
 const mockState = {
   providers: [] as AIProvider[], settings: {} as Settings,
   hydrateProviderKey: jest.fn(),
 }
+const mockChat = { conversations: [] as Conversation[], ensureLoaded: jest.fn() }
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => mockState } }))
-jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ conversations: [], loadAll: jest.fn() }) } }))
+jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => mockChat } }))
 jest.mock('./knowledgeRepository', () => ({ knowledgeRepository: { readLocalSource: jest.fn() } }))
+jest.mock('./providerModelDeploymentFeedback', () => ({ captureProviderModelDeploymentFeedbackScope: () => () => undefined }))
 jest.mock('./providerRuntime', () => ({ streamProviderChat: jest.fn() }))
 const { streamProviderChat } = jest.requireMock('./providerRuntime')
+const { readLocalSource } = jest.requireMock('./knowledgeRepository').knowledgeRepository
 
 beforeEach(() => {
+  mockChat.conversations = []
+  mockChat.ensureLoaded.mockReset()
+  readLocalSource.mockReset()
   mockState.providers = [{ id: 'local', type: 'openai-compatible', name: 'Local test model', enabled: true,
     apiKey: '', baseUrl: 'http://127.0.0.1:18085/v1', models: ['revision-model'], manualModels: ['revision-model'],
     modelConfigs: [{ id: 'revision-model', name: 'Revision model', provider: 'openai-compatible', contextWindow: 32768, maxTokens: 32768,
@@ -33,12 +41,31 @@ function request() {
   return { draft: { title: 'Report', body: 'Keep this status pending.' }, instruction: 'Make it concise.', sources: [], target: documentRevision.listTargets()[0] }
 }
 
+it('loads only the addressed conversation before rechecking a retained source', async () => {
+  const conversation: Conversation = { id: 'archived', title: 'Archived plan', providerId: 'local', model: 'revision-model',
+    systemPrompt: '', temperature: 0.2, maxTokens: 512, createdAt: 1, updatedAt: 2, knowledgeSources: ['local-source'],
+    messages: [{ id: 'answer', role: 'assistant', status: 'done', timestamp: 2, content: 'Retained answer',
+      citations: [{ id: 'source-citation', type: 'knowledge', documentId: 'local-source', title: 'Local source' }] }] }
+  const draft = documentDraftFromMessage(conversation, conversation.messages[0])
+  const { signal } = new AbortController()
+  mockChat.ensureLoaded.mockImplementation(async () => { mockChat.conversations = [conversation]; return true })
+  readLocalSource.mockResolvedValue({ type: 'knowledge', document: { id: 'local-source', title: 'Local source', status: 'ready', updatedAt: 3 },
+    chunks: [{ id: 'section', documentId: 'local-source', content: 'Current local source' }] })
+
+  await expect(documentRevision.readSource(draft.origin!, 'source-citation', signal)).resolves.toMatchObject({ text: expect.stringContaining('Current local source') })
+  expect(mockChat.ensureLoaded).toHaveBeenCalledTimes(1)
+  expect(mockChat.ensureLoaded).toHaveBeenCalledWith('archived', signal)
+  expect(readLocalSource).toHaveBeenCalledWith({ type: 'knowledge', documentId: 'local-source' }, { signal })
+  expect(streamProviderChat).not.toHaveBeenCalled()
+})
+
 it('uses the existing provider runtime with current access/privacy/session policy and explicit single-target, no-tool/no-search settings', async () => {
-  expect(await documentRevision.propose(request(), new AbortController().signal)).toBe('Proposed body')
-  expect(mockState.hydrateProviderKey).toHaveBeenCalledWith('local')
+  const { signal } = new AbortController()
+  expect(await documentRevision.propose(request(), signal)).toBe('Proposed body')
+  expect(mockState.hydrateProviderKey).toHaveBeenCalledWith('local', { signal, providers: mockState.providers })
   const sent: ProviderRuntimeChatRequest = streamProviderChat.mock.calls[0][0]
   expect(sent).toMatchObject({ model: 'revision-model', stream: false, allowFallback: false, webSearchMode: 'off', remoteCompactEligible: false,
-    settings: { payloadPolicyMode: 'block', sessionConcurrencyLimit: 1, remoteCompactMode: 'off', upstreamMaxRetries: 0 } })
+    settings: { payloadPolicyMode: 'block', sessionConcurrencyLimit: 1, remoteCompactMode: 'off', modelContextCompressionEnabled: false, upstreamMaxRetries: 0 } })
   expect(sent.providerToolDeclarations).toBeUndefined()
   expect(sent.attachments).toBeUndefined()
   expect(sent.conversationId).toBeUndefined()
@@ -71,6 +98,27 @@ it('rechecks target changes during credential hydration without silently rerouti
   expect(streamProviderChat).not.toHaveBeenCalled()
 })
 
+it('reports a credential hydration conflict as a changed target', async () => {
+  mockState.hydrateProviderKey.mockRejectedValueOnce(new ProviderConfigurationConflictError())
+  await expect(documentRevision.propose(request(), new AbortController().signal)).rejects.toMatchObject({ code: 'targetChanged' })
+  expect(streamProviderChat).not.toHaveBeenCalled()
+})
+
+it('does not tell users to shorten their draft for a provider output cap', async () => {
+  const cause = new ProviderContextCapacityError('max_tokens_exceeded')
+  streamProviderChat.mockImplementationOnce(async (_request: unknown, _chunk: unknown, _done: unknown, error: (value: Error) => void) => {
+    error(cause)
+    return { controller: new AbortController(), done: Promise.resolve() }
+  })
+  await expect(documentRevision.propose(request(), new AbortController().signal)).rejects.toMatchObject({ code: 'generationFailed', cause })
+})
+
+it('preserves an unrelated execution target observer failure', async () => {
+  const failure = new ProviderExecutionTargetObserverError(new Error('receipt write failed'))
+  streamProviderChat.mockRejectedValueOnce(failure)
+  await expect(documentRevision.propose(request(), new AbortController().signal)).rejects.toBe(failure)
+})
+
 it('shows the configured proxy and excludes denied/disabled models and credential-bearing destinations', () => {
   mockState.settings.proxyMode = 'custom-base-url'
   mockState.settings.proxyBaseUrl = 'http://127.0.0.1:19000/proxy'
@@ -85,10 +133,12 @@ it('shows the configured proxy and excludes denied/disabled models and credentia
   expect(documentRevision.listTargets()).toEqual([])
 })
 
-it('rejects model context overflow before dispatch without removing the draft', async () => {
-  mockState.providers[0].modelConfigs![0].contextWindow = 512
-  await expect(documentRevision.propose(request(), new AbortController().signal)).rejects.toMatchObject({ code: 'inputTooLong' })
-  expect(streamProviderChat).not.toHaveBeenCalled()
+it('reports the runtime context overflow without changing the draft', async () => {
+  const reviewed = request()
+  Object.freeze(reviewed.draft)
+  streamProviderChat.mockRejectedValueOnce(new ProviderContextCapacityError('context_capacity'))
+  await expect(documentRevision.propose(reviewed, new AbortController().signal)).rejects.toMatchObject({ code: 'inputTooLong' })
+  expect(reviewed.draft.body).toBe('Keep this status pending.')
 })
 
 it('propagates cancellation to the runtime and does not accept a late terminal callback', async () => {

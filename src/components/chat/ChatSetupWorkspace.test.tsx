@@ -1,7 +1,9 @@
 import type { ComponentProps } from 'react'
 import { fireEvent, render } from '@testing-library/react-native'
-import { Keyboard } from 'react-native'
+import { Keyboard, Platform } from 'react-native'
 import { ChatSetupWorkspace } from './ChatSetupWorkspace'
+import { WorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import type { ModelRoutingPlan } from '@/core/modelRoutingPlan'
 
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
@@ -71,6 +73,44 @@ function props(): Props {
 
 afterEach(() => jest.restoreAllMocks())
 
+it('conceals an unusably short entry viewport while keeping the original workspace and draft mounted', async () => {
+  const input = props()
+  const tree = (keyboard = false) => <WorkspaceViewport value={{ width: 320, height: 568, scale: 3, fontScale: 1 }}>
+    <ChatSetupWorkspace {...input} keyboardVisible={keyboard} keyboardLift={keyboard ? 285 : 0} />
+  </WorkspaceViewport>
+  const screen = await render(tree())
+  const entry = screen.getByTestId('entry-task-delegate')
+  const composer = screen.getByTestId('setup-composer-delegate')
+  await screen.rerender(tree(true))
+  const hidden = screen.getByTestId('chat-entry-scroll', { includeHiddenElements: true })
+  expect(hidden.props.importantForAccessibility).toBe('no-hide-descendants')
+  expect(hidden.props.pointerEvents).toBe('none')
+  expect(screen.getByTestId('setup-composer-delegate')).toBe(composer)
+  expect(composer.props.initialDraft).toBe(input.effectiveInitialDraft)
+  await screen.rerender(tree())
+  expect(screen.getByTestId('entry-task-delegate')).toBe(entry)
+  expect(screen.getByTestId('chat-entry-scroll').props.pointerEvents).toBe('auto')
+})
+
+it('removes a visually hidden entry from Web focus while retaining the composer', async () => {
+  const os = Platform.OS
+  Platform.OS = 'web'
+  try {
+    const input = props()
+    const tree = (keyboard = false) => <WorkspaceViewport value={{ width: 320, height: 568, scale: 3, fontScale: 1 }}>
+      <ChatSetupWorkspace {...input} keyboardVisible={keyboard} keyboardLift={keyboard ? 285 : 0} />
+    </WorkspaceViewport>
+    const screen = await render(tree())
+    const composer = screen.getByTestId('setup-composer-delegate')
+    await screen.rerender(tree(true))
+    expect(screen.queryByTestId('entry-task-delegate')).toBeNull()
+    expect(screen.getByTestId('chat-entry-scroll', { includeHiddenElements: true })).toHaveStyle({ display: 'none' })
+    expect(screen.getByTestId('setup-composer-delegate')).toBe(composer)
+    await screen.rerender(tree())
+    expect(screen.getByTestId('entry-task-delegate')).toBeVisible()
+  } finally { Platform.OS = os }
+})
+
 it('clears stale keyboard focus on a setup-content touch without changing the draft or submitting', async () => {
   const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => undefined)
   jest.spyOn(Keyboard, 'isVisible').mockReturnValue(false)
@@ -113,6 +153,28 @@ it.each([
   expect(input.setupState.submitSetup).not.toHaveBeenCalled()
 })
 
+it('passes group edits through to setup without closing the options sheet', async () => {
+  const input = props()
+  const available = { id: 'group-b', name: 'Connection B', enabled: true, type: 'openai' as const,
+    apiKey: '', baseUrl: 'https://unused.invalid/v1', models: ['shared-model'] }
+  const primary = { providerId: 'group-a', model: 'shared-model' }
+  const plan: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'home-group', name: 'Home group',
+    mode: 'group', primary, crossProvider: 'ask', group: { model: 'shared-model', strategy: 'health-first',
+      members: [primary, { providerId: available.id, model: 'shared-model' }] } }
+  const switchModel = jest.mocked(input.setupState.switchSetupProviderModel)
+  switchModel.mockReturnValue(true)
+  const screen = await render(<ChatSetupWorkspace {...input} showOptions />)
+  const sheet = screen.getByTestId('setup-connection-delegate')
+
+  await fireEvent(sheet, 'switchModel', available, 'shared-model', plan, 'routing-preference')
+  expect(switchModel.mock.calls).toEqual([[available, 'shared-model', plan, 'routing-preference']])
+  expect(input.setShowOptions).not.toHaveBeenCalled()
+
+  await fireEvent(sheet, 'switchModel', available, 'shared-model', plan)
+  expect(switchModel).toHaveBeenLastCalledWith(available, 'shared-model', plan, undefined)
+  expect(input.setShowOptions).toHaveBeenCalledWith(false)
+})
+
 it('keeps entry actions blocked during hydration and forwards only composer draft presence', async () => {
   const input = props()
   const screen = await render(<ChatSetupWorkspace {...input} />)
@@ -133,4 +195,14 @@ it('reserves a real scroll viewport above the keyboard and measured composer ins
   expect(screen.getByTestId('entry-task-delegate').props.composing).toBe(true)
   expect(screen.getByTestId('setup-composer-delegate').props.initialDraft).toBe(input.effectiveInitialDraft)
   expect(input.setupState.submitSetup).not.toHaveBeenCalled()
+})
+
+it('keeps the home title below measured theme chrome when text or material grows', async () => {
+  const input = props()
+  const screen = await render(<ChatSetupWorkspace {...input} />)
+  await fireEvent(screen.getByTestId('chat-entry-header'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 116 } } })
+  expect(screen.getByTestId('chat-entry-scroll').props.contentContainerStyle.paddingTop).toBeGreaterThanOrEqual(128)
+  expect(screen.getByTestId('setup-composer-delegate').props.initialDraft).toBe(input.effectiveInitialDraft)
+  await fireEvent(screen.getByTestId('chat-entry-header'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 62 } } })
+  expect(screen.getByTestId('chat-entry-scroll').props.contentContainerStyle.paddingTop).toBe(74)
 })

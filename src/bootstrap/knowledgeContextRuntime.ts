@@ -178,7 +178,7 @@ async function retrieveCapturedConversationKnowledgeContext(
   const modelConfig = getModelConfig(
     provider ? resolveProviderModelAlias(provider, conversation.model ?? '') : conversation.model ?? '',
     provider?.type,
-    provider?.modelConfigs,
+    provider,
   )
 
   try {

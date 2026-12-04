@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
-import { StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent, type GestureResponderEvent, type ViewStyle } from 'react-native'
+import { StyleSheet, View, type AccessibilityActionEvent, type GestureResponderEvent, type ViewStyle } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
@@ -9,6 +9,8 @@ import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { resolveProductConversationNavigationCompact } from '@/presentation/layout/productMobileLayout'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
 
 import {
@@ -19,7 +21,6 @@ import {
 
 const CONVERSATION_NAVIGATION_RAIL_RIGHT = 8
 const CONVERSATION_NAVIGATION_RAIL_WIDTH = 84
-const CONVERSATION_NAVIGATION_MOBILE_BREAKPOINT = 720
 const CONVERSATION_NAVIGATION_MOBILE_GUTTER = 12
 const CONVERSATION_NAVIGATION_MOBILE_MAX_WIDTH = 248
 const CONVERSATION_NAVIGATION_MARKER_LIMIT = 28
@@ -58,6 +59,7 @@ export function ConversationNavigationRail({
   onSelect,
   onJumpToLatest,
   onExpandedChange,
+  onHeight,
   onInteractionStart,
   onInteractionEnd,
 }: {
@@ -72,14 +74,15 @@ export function ConversationNavigationRail({
   onSelect: (item: AssistantNavigationItem, options?: AssistantNavigationScrollOptions) => void
   onJumpToLatest?: () => void
   onExpandedChange?: (expanded: boolean) => void
+  onHeight?: (height: number) => void
   onInteractionStart: () => void
   onInteractionEnd: () => void
 }) {
-  const { width: windowWidth } = useWindowDimensions()
+  const { width: windowWidth, height: windowHeight, fontScale } = useWorkspaceViewport()
   const { canonicalThemeId, design, colors } = useAppTheme()
   const { t } = useTranslation()
   const motion = useMotionPreference(true)
-  const compact = windowWidth < CONVERSATION_NAVIGATION_MOBILE_BREAKPOINT
+  const compact = resolveProductConversationNavigationCompact(windowWidth, windowHeight, fontScale)
   const navigationTokens = design.component.navigation
   // This control lives inside the glass sampling target. Liquid Glass therefore
   // uses the opaque elevated material here instead of nesting another BlurView.
@@ -258,6 +261,7 @@ export function ConversationNavigationRail({
         <MotiView
           pointerEvents="auto"
           testID={`chat-conversation-navigation-${canonicalThemeId}`}
+          onLayout={compact ? event => onHeight?.(Math.ceil(event.nativeEvent.layout.height)) : undefined}
           from={{ opacity: 0, translateY: 2 }}
           animate={{ opacity: 1, translateY: 0 }}
           exit={{ opacity: 0, translateY: 2 }}
@@ -430,6 +434,7 @@ export function ConversationNavigationRail({
       <MotiView
         pointerEvents="auto"
         testID={`chat-conversation-navigation-${canonicalThemeId}`}
+          onLayout={compact ? event => onHeight?.(Math.ceil(event.nativeEvent.layout.height)) : undefined}
         from={{ opacity: 0, translateY: 2 }}
         animate={{ opacity: 1, translateY: 0 }}
         exit={{ opacity: 0, translateY: 2 }}
@@ -501,7 +506,6 @@ function ConversationNavigationPresentation({
         <View style={styles.compactNavigationCenter}>
           <Text
             testID="chat-conversation-navigation-position"
-            numberOfLines={1}
             accessibilityRole="text"
             style={[styles.compactNavigationPosition, { color: activeForeground }]}
           >
@@ -522,9 +526,9 @@ function ConversationNavigationPresentation({
         <View pointerEvents="none" style={[compact ? styles.minimalNavigationBaseline : styles.minimalNavigationSpine, { backgroundColor: border }]} />
         {compact ? previousControl : null}
         <View style={compact ? styles.minimalNavigationCenterCompact : styles.minimalNavigationCenterRail}>
-          <Text testID="chat-conversation-navigation-position" numberOfLines={1} accessibilityRole="text" style={[styles.minimalNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
+          <Text testID="chat-conversation-navigation-position" accessibilityRole="text" style={[styles.minimalNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
           {trackControl}
-          {!compact ? <Text numberOfLines={1} style={[styles.minimalNavigationStatus, { color: foreground }]}>{statusText}</Text> : null}
+          {!compact ? <Text style={[styles.minimalNavigationStatus, { color: foreground }]}>{statusText}</Text> : null}
         </View>
         {compact ? nextControl : null}
         {compact ? latestControl : null}
@@ -540,22 +544,22 @@ function ConversationNavigationPresentation({
         {!compact ? (
           <View style={styles.monetNavigationHeading}>
             <AppIcon name="conversation" color={foreground} size={14} strokeWidth={appIconStroke.regular} />
-            <Text numberOfLines={1} style={[styles.monetNavigationTitle, { color: foreground }]}>{title}</Text>
-            <Text testID="chat-conversation-navigation-position" numberOfLines={1} accessibilityRole="text" style={[styles.monetNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
+            <Text style={[styles.monetNavigationTitle, { color: foreground }]}>{title}</Text>
+            <Text testID="chat-conversation-navigation-position" accessibilityRole="text" style={[styles.monetNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
           </View>
         ) : null}
         <View style={compact ? styles.monetNavigationPathCompact : styles.monetNavigationPathRail}>
           <View style={[styles.monetNavigationActionPetal, { backgroundColor: surface }]}>{previousControl}</View>
           {compact ? (
             <View style={styles.monetNavigationCenterCompact}>
-              <Text testID="chat-conversation-navigation-position" numberOfLines={1} accessibilityRole="text" style={[styles.monetNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
+              <Text testID="chat-conversation-navigation-position" accessibilityRole="text" style={[styles.monetNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
               {trackControl}
             </View>
           ) : trackControl}
           <View style={[styles.monetNavigationActionPetal, styles.monetNavigationActionPetalEnd, { backgroundColor: surface }]}>{nextControl}</View>
           {compact ? latestControl : null}
         </View>
-        {!compact ? <Text numberOfLines={1} style={[styles.monetNavigationStatus, { color: foreground }]}>{statusText}</Text> : null}
+        {!compact ? <Text style={[styles.monetNavigationStatus, { color: foreground }]}>{statusText}</Text> : null}
       </View>
     )
   }
@@ -566,22 +570,22 @@ function ConversationNavigationPresentation({
         {!compact ? (
           <View style={[styles.materialNavigationHeader, { backgroundColor: activeBackground }]}>
             <AppIcon name="conversation" color={activeForeground} size={15} strokeWidth={appIconStroke.strong} />
-            <Text numberOfLines={1} style={[styles.materialNavigationTitle, { color: activeForeground }]}>{title}</Text>
-            <Text testID="chat-conversation-navigation-position" numberOfLines={1} accessibilityRole="text" style={[styles.materialNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
+            <Text style={[styles.materialNavigationTitle, { color: activeForeground }]}>{title}</Text>
+            <Text testID="chat-conversation-navigation-position" accessibilityRole="text" style={[styles.materialNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
           </View>
         ) : null}
         <View style={compact ? styles.materialNavigationBodyCompact : styles.materialNavigationBodyRail}>
           <View style={[styles.materialNavigationAction, { backgroundColor: surface }]}>{previousControl}</View>
           <View style={styles.materialNavigationTrack}>
             {compact ? (
-              <Text testID="chat-conversation-navigation-position" numberOfLines={1} accessibilityRole="text" style={[styles.materialNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
+              <Text testID="chat-conversation-navigation-position" accessibilityRole="text" style={[styles.materialNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
             ) : null}
             {trackControl}
           </View>
           <View style={[styles.materialNavigationAction, { backgroundColor: surface }]}>{nextControl}</View>
           {compact ? <View style={[styles.materialNavigationAction, { backgroundColor: surface }]}>{latestControl}</View> : null}
         </View>
-        {!compact ? <Text numberOfLines={1} style={[styles.materialNavigationStatus, { color: foreground }]}>{statusText}</Text> : null}
+        {!compact ? <Text style={[styles.materialNavigationStatus, { color: foreground }]}>{statusText}</Text> : null}
       </View>
     )
   }
@@ -591,22 +595,22 @@ function ConversationNavigationPresentation({
       {!compact ? (
         <View style={styles.glassNavigationHeading}>
           <View style={[styles.glassNavigationIconLens, { backgroundColor: surface }]}><AppIcon name="conversation" color={foreground} size={14} strokeWidth={appIconStroke.strong} /></View>
-          <Text numberOfLines={1} style={[styles.glassNavigationTitle, { color: foreground }]}>{title}</Text>
-          <Text testID="chat-conversation-navigation-position" numberOfLines={1} accessibilityRole="text" style={[styles.glassNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
+          <Text style={[styles.glassNavigationTitle, { color: foreground }]}>{title}</Text>
+          <Text testID="chat-conversation-navigation-position" accessibilityRole="text" style={[styles.glassNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
         </View>
       ) : null}
       <View style={compact ? styles.glassNavigationBodyCompact : styles.glassNavigationBodyRail}>
         <View style={[styles.glassNavigationActionLens, { borderColor: border }]}>{previousControl}</View>
         {compact ? (
           <View style={styles.glassNavigationTrackCompact}>
-            <Text testID="chat-conversation-navigation-position" numberOfLines={1} accessibilityRole="text" style={[styles.glassNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
+            <Text testID="chat-conversation-navigation-position" accessibilityRole="text" style={[styles.glassNavigationPosition, { color: activeForeground }]}>{positionText}</Text>
             {trackControl}
           </View>
         ) : trackControl}
         <View style={[styles.glassNavigationActionLens, { borderColor: border }]}>{nextControl}</View>
         {compact ? <View style={[styles.glassNavigationActionLens, { borderColor: border }]}>{latestControl}</View> : null}
       </View>
-      {!compact ? <Text numberOfLines={1} style={[styles.glassNavigationStatus, { color: foreground }]}>{statusText}</Text> : null}
+      {!compact ? <Text style={[styles.glassNavigationStatus, { color: foreground }]}>{statusText}</Text> : null}
     </View>
   )
 }
@@ -663,7 +667,7 @@ function NavigationButton({
       <AppIcon name={icon} color={foreground} size={compact ? 15 : 17} strokeWidth={appIconStroke.strong} />
       {badgeText ? (
         <View pointerEvents="none" style={[styles.navigationBadge, { backgroundColor: badgeBackground }]}>
-          <Text numberOfLines={1} style={[styles.navigationBadgeText, { color: badgeForeground }]}>{badgeText}</Text>
+          <Text style={[styles.navigationBadgeText, { color: badgeForeground }]}>{badgeText}</Text>
         </View>
       ) : null}
     </IslePressable>
@@ -820,14 +824,16 @@ const styles = StyleSheet.create({
   },
   compactNavigationCenter: {
     minWidth: 0,
-    flexDirection: 'row',
+    flexShrink: 1,
+    flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
   },
   compactNavigationPosition: {
-    width: 28,
-    flexShrink: 0,
+    minWidth: 28,
+    maxWidth: '100%',
+    flexShrink: 1,
     fontSize: 10,
     lineHeight: 13,
     fontWeight: '800',
@@ -919,13 +925,15 @@ const styles = StyleSheet.create({
   },
   monetNavigationHeading: {
     minHeight: 24,
-    flexDirection: 'row',
+    flexDirection: 'column',
+    paddingVertical: 4,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
   },
   monetNavigationTitle: {
     flexShrink: 1,
+    textAlign: 'center',
     fontSize: 9.5,
     lineHeight: 12,
     fontWeight: '700',
@@ -987,13 +995,15 @@ const styles = StyleSheet.create({
   materialNavigationHeader: {
     minHeight: 34,
     paddingHorizontal: 8,
-    flexDirection: 'row',
+    flexDirection: 'column',
+    paddingVertical: 4,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
   },
   materialNavigationTitle: {
     flexShrink: 1,
+    textAlign: 'center',
     fontSize: 9.5,
     lineHeight: 12,
     fontWeight: '700',
@@ -1050,7 +1060,8 @@ const styles = StyleSheet.create({
   glassNavigationHeading: {
     minHeight: 28,
     paddingHorizontal: 5,
-    flexDirection: 'row',
+    flexDirection: 'column',
+    paddingVertical: 4,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
@@ -1064,6 +1075,7 @@ const styles = StyleSheet.create({
   },
   glassNavigationTitle: {
     flexShrink: 1,
+    textAlign: 'center',
     fontSize: 9.5,
     lineHeight: 12,
     fontWeight: '700',

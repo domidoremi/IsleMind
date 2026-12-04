@@ -27,11 +27,11 @@ import {
   isAssistantRequestHash,
 } from './application/requestIdentity'
 import { ProviderHttpError, ProviderStreamEventBuffer, streamEventCount } from '@/modules/providers'
-import type { ProviderExecutionTarget, ProviderRuntimeError } from '@/modules/providers'
+import type { ProviderExecutionTarget, ProviderGateway, ProviderRuntimeError } from '@/modules/providers'
 import { createAssistantRunRouteDetails } from './application/actualExecutionAttribution'
 import { HARNESS_ENGINE_VERSION } from './application/runBudget'
 import { freezeAgentDefinition, type FrozenAgentDefinition } from './agentDefinition'
-import { createHarnessCheckpoint, type HarnessCheckpoint } from './harnessCheckpoint'
+import { createHarnessCheckpoint, firstProviderDispatchRecovery, matchesSummaryRecoverySnapshot, matchesSummaryRecoveryTarget, type HarnessCheckpoint } from './harnessCheckpoint'
 import { collaborationContinuation, delegationRequest, emptyDelegation, narrowChildDefinition, parseDelegation } from './agentCollaboration'
 import type {
   AssistantActivityContinuationIdentity,
@@ -40,11 +40,13 @@ import type {
   AssistantRunFailure,
   AssistantRunCapturedRequestSnapshot,
   AssistantRunProjection,
+  AssistantActivityExecutionInput,
   AssistantActivityExecutionResult,
   AssistantActivityProviderContinuationResult,
   AssistantRuntime,
   AssistantRuntimeDependencies,
   AssistantRuntimeErrorCode,
+  AssistantSummaryRecoveryBinding,
   RunJournalEntry,
   RunJournalEventType,
   AssistantModelOperationTurnOutcome,
@@ -83,6 +85,7 @@ interface ActiveRun {
   completingTurn?: boolean
   operationDispatched?: boolean
   operationSession?: AssistantModelOperationSession
+  exactSummaryRecovery?: { persistenceFailure?: PersistenceFailure }
   executionTarget?: Pick<AssistantRun, 'providerId' | 'model' | 'routeDetails'>
   controller: AbortController
   now: () => number
@@ -123,7 +126,8 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       }
       return controlRun(runId, async (active) => {
         const checkpoint = active.run.lifecycleCheckpoint
-        if (!checkpoint || checkpoint.steering.length >= 64 || active.run.status === 'awaiting-confirmation'
+        if (!checkpoint || checkpoint.summaryRecovery || active.exactSummaryRecovery
+          || checkpoint.steering.length >= 64 || active.run.status === 'awaiting-confirmation'
           || active.run.status === 'running' && active.completingTurn) {
           return err('run_not_active', 'This run cannot accept steering at this boundary.', { retryable: false })
         }
@@ -327,6 +331,13 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           details: { runId },
         })
       }
+      const deferFirstRequestCapture = input.deferFirstRequestCapture === true
+      if (deferFirstRequestCapture && (input.request || input.contextReceipt || !input.providerId || !input.model)) {
+        return err('activity_failed', 'Deferred request capture requires a concrete route and no provisional request or receipt.', {
+          retryable: false,
+          details: { runId },
+        })
+      }
       if (activeRuns.has(runId)) {
         return err('run_already_exists', 'An assistant run with this ID already exists.', {
           retryable: false,
@@ -391,6 +402,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           conversationId: input.conversationId,
           contextSnapshotId: input.context.id,
           executionKind: input.kind,
+          ...(deferFirstRequestCapture ? { deferFirstRequestCapture: true } : {}),
           ...(input.responseMessageId ? { responseMessageId: input.responseMessageId } : {}),
         }, {}, capturedRequest, contextReceipt)
         activeRuns.set(runId, active)
@@ -412,6 +424,42 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         let checkpointWorker: Promise<void> | undefined
         let checkpointsClosed = false
         let checkpointStreamEventFailure: unknown
+        let firstDispatchWrite: Promise<void> | undefined
+        let firstDispatchCommitted = !deferFirstRequestCapture
+        const assertFirstDispatchOpen = () => {
+          if (checkpointsClosed || activeRuns.get(runId) !== active || active.run.status !== 'running'
+            || active.pauseRequested || active.cancellationRequested || active.controller.signal.aborted) {
+            throw new Error('The activity can no longer dispatch its first provider request.')
+          }
+        }
+        const assertFirstDispatchCommitted = () => {
+          if (!firstDispatchCommitted) throw new Error('The first provider request has not been checkpointed.')
+        }
+        const checkpointFirstProviderDispatch: NonNullable<AssistantActivityExecutionInput['checkpointFirstProviderDispatch']> = (final) => {
+          if (firstDispatchWrite) return Promise.reject(new Error('The first provider request has already been submitted for checkpointing.'))
+          firstDispatchWrite = (async () => {
+            assertFirstDispatchOpen()
+            const request = captureRequest(active.text, final.request)
+            active.text.retainJson('source', final.contextReceipt)
+            const receipt = freezeContextPlanReceipt(final.contextReceipt)
+            if (request.conversationId !== active.run.conversationId || request.providerId !== active.run.providerId
+              || request.model !== active.run.model || receipt.providerId !== request.providerId || receipt.model !== request.model
+              || (receipt.conversationId !== undefined && receipt.conversationId !== request.conversationId)) {
+              throw new Error('The first provider request and receipt do not match the Chat activity.')
+            }
+            const lifecycleCheckpoint = captureCheckpoint(active.text, { request, stepIndex: 0,
+              outputText: '', streamEventCount: 0, phase: 'provider', effectCertainty: 'none', recovery: firstProviderDispatchRecovery(receipt),
+              ...(final.summaryRecovery !== undefined ? { summaryRecovery: final.summaryRecovery } : {}),
+              requiresOperationSession: !!request.toolDefinitions?.length, steering: [] })
+            await record(active, 'run.checkpointed', { phase: 'provider', stepIndex: 0, firstProviderDispatch: true },
+              { lifecycleCheckpoint }, request, receipt, false, assertFirstDispatchOpen)
+            assertFirstDispatchOpen()
+            firstDispatchCommitted = true
+          })()
+          // Also fence an executor that returns without awaiting the checkpoint.
+          void firstDispatchWrite.catch(() => undefined)
+          return firstDispatchWrite
+        }
         const failCheckpoints = (error: unknown) => {
           checkpointStreamEventFailure ??= error
           if (!(error instanceof PersistenceFailure)) {
@@ -456,6 +504,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         }
         const checkpointStreamEvent = (event: StreamEvent): Promise<void> => {
           if (checkpointsClosed) return Promise.reject(new Error('The activity checkpoint stream is closed.'))
+          if (!firstDispatchCommitted) return Promise.reject(new Error('The first provider request has not been checkpointed.'))
           if (checkpointStreamEventFailure || active.controller.signal.aborted) return flushCheckpoints()
           let release = () => undefined as void
           try {
@@ -490,13 +539,16 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
             execution = await input.executor.execute({
               run: active.run,
               signal: active.controller.signal,
+              ...(deferFirstRequestCapture ? { checkpointFirstProviderDispatch } : {}),
               checkpointStreamEvent,
               checkpointTextDelta,
-              async recordProviderExecutionTarget(target) {
+              async recordProviderExecutionTarget(target, contextSummaryAttemptId) {
+                assertFirstDispatchCommitted()
                 await flushCheckpoints()
-                await recordExecutionTarget(active, target)
+                await recordExecutionTarget(active, target, contextSummaryAttemptId)
               },
               async continueProviderTurns(continuation) {
+                assertFirstDispatchCommitted()
                 await flushCheckpoints()
                 const initialEventCount = active.streamEventCount
                 const outcome = await continueActivityProviderTurns(
@@ -515,11 +567,13 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
                 }
               },
             })
+            if (deferFirstRequestCapture && execution?.outcome !== 'failed') assertFirstDispatchCommitted()
           } finally {
             checkpointsClosed = true
             // Executor rejection/cancellation also fences in-flight writes:
             // no checkpoint may land after a terminal failure or cancellation.
             await flushCheckpoints()
+            await firstDispatchWrite
           }
         } catch (error) {
           if ((active.run.status === 'awaiting-confirmation' || active.pauseRequested) && !(error instanceof PersistenceFailure)) return await pausedResult(active)
@@ -703,6 +757,10 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         }
         // An old approval is never a standing grant, including across restarts.
         const expired = input.approved && isModelOperationConfirmationExpired(pending.requestedAt, dependencies.clock.now())
+        const providerGateway = input.providerGateway ?? dependencies.providerGateway
+        if (input.approved && !expired && providerGateway.rejectsBoundRequestCapabilities?.(pending.continuationRequest)) {
+          return err('provider_failed', 'The saved continuation requires a capability this provider does not support.', { retryable: false })
+        }
         await record(active, 'run.confirmation-resolved', {
           approved: input.approved && !expired,
           ...(expired ? { expired: true } : {}),
@@ -769,7 +827,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           input.providerGatewayOptions,
           session,
           pending.stepIndex + 1,
-          input.providerGateway,
+          providerGateway,
         )
       } catch (error) {
         if (active.pauseRequested && !(error instanceof PersistenceFailure)) return await pausedResult(active)
@@ -1142,9 +1200,36 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       }
       const checkpoint = run.lifecycleCheckpoint
       if (run.parentRunId || run.engineVersion !== HARNESS_ENGINE_VERSION || run.status !== 'paused' || !checkpoint
-        || run.pendingModelOperation || checkpoint.recovery !== 'resumable' || checkpoint.phase === 'operation'
+        || run.pendingModelOperation || (checkpoint.recovery !== 'resumable' && !checkpoint.summaryRecovery) || checkpoint.phase === 'operation'
         || checkpoint.phase === 'confirmation' || checkpoint.phase === 'complete') {
         return err('run_not_active', 'This run requires reconciliation or has no safe continuation.', { retryable: false })
+      }
+      if (checkpoint.summaryRecovery) {
+        const summaryRecovery = checkpoint.summaryRecovery
+        if (!input.bindSummaryRecovery || input.expectedJournalSequence === undefined || input.cancellationSignal?.aborted) {
+          return err('run_not_active', 'Continuing the saved summary requires fresh admission.', { retryable: false })
+        }
+        const snapshot = await dependencies.persistence.getRequestSnapshot(run.id)
+        if (!matchesSummaryRecoverySnapshot(run, snapshot) || snapshot?.schema !== ASSISTANT_RUN_REQUEST_SNAPSHOT_SCHEMA
+          || !snapshot.contextReceipt) {
+          return err('run_not_active', 'The first summary request cannot be verified.', { retryable: false })
+        }
+        const signal = input.cancellationSignal ?? new AbortController().signal
+        const gateway = await input.bindSummaryRecovery({ run, checkpoint: { ...checkpoint, summaryRecovery },
+          contextReceipt: snapshot.contextReceipt, signal })
+        if (!gateway || signal.aborted || pendingExternalCancellations.has(run.id)) {
+          return err('run_not_active', 'The saved summary is no longer admitted.', { retryable: false })
+        }
+        active = restoreActive(run, input.onPersisted)
+        active.exactSummaryRecovery = {}
+        active.text.retainRun(run, '')
+        activeRuns.set(run.id, active)
+        active.releaseExecution = startExecution(active)
+        attachExternalCancellation(active, input.cancellationSignal)
+        if (active.cancellationRequested) return cancelledResult(active)
+        // Keep the undispatched baseline unchanged until the actual main attempt is committed.
+        await record(active, 'run.resumed', { stepIndex: 0 }, { status: 'running' })
+        return await resumeExactSummary(active, checkpoint.request, summaryRecovery, gateway)
       }
       const session = await bindAgentSession(run.agentDefinition, input.modelOperationSession)
       if (checkpoint.requiresOperationSession && !session) {
@@ -1182,6 +1267,52 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       activeRuns.delete(input.runId)
       releaseControl(input.runId)
     }
+  }
+
+  async function resumeExactSummary(active: ActiveRun, request: StartAssistantRunInput['request'],
+    binding: AssistantSummaryRecoveryBinding, gateway: ProviderGateway): ReturnType<AssistantRuntime['execute']> {
+    if (active.pauseRequested) return pausedResult(active)
+    if (active.cancellationRequested || active.controller.signal.aborted) return cancelledResult(active)
+    let targetEntered = false
+    let targetCommitted = false
+    active.text.assertAdmission()
+    const stream = gateway.stream(request, { signal: active.controller.signal,
+      onRouteSelected(route) {
+        if (route.providerId !== binding.identity.providerId || route.model !== binding.identity.model) {
+          throw new Error('The summary continuation cannot change routes.')
+        }
+      },
+      async onExecutionTarget(target) {
+        if (targetEntered || !matchesSummaryRecoveryTarget(binding, target)) {
+          throw new Error('The summary continuation cannot change routes or dispatch twice.')
+        }
+        targetEntered = true
+        await recordExecutionTarget(active, target)
+        targetCommitted = true
+      },
+    })
+    for await (const event of interruptibleStream(stream, active.controller.signal, active.text)) {
+      if (active.controller.signal.aborted || isTerminal(active.run)) break
+      // Preparation traces can precede the wire attempt; they cannot attest to one.
+      if (!targetCommitted && event.type === 'trace') continue
+      if (!targetCommitted || event.type === 'tool-call' || event.type === 'provider-continuation-state') {
+        throw new Error('The saved summary returned an unadmitted provider event.')
+      }
+      applyStreamEvent(active, event, maxOutputChars)
+      await record(active, 'stream.event', journalDataForStreamEvent(event), {
+        ...producingRoutePatch(active, event), checkpoint: { outputText: active.outputText, streamEventCount: active.streamEventCount },
+      })
+      if (active.failure) break
+    }
+    if (active.exactSummaryRecovery?.persistenceFailure) throw active.exactSummaryRecovery.persistenceFailure
+    if (active.pauseRequested) return pausedResult(active)
+    if (active.cancellationRequested || active.controller.signal.aborted) return cancelledResult(active)
+    if (!targetCommitted) throw new Error('The saved summary has no recorded provider attempt.')
+    if (active.failure) {
+      const failed = await finishFailed(active, active.failure.code, active.failure.message)
+      return err(active.failure.code, active.failure.message, { retryable: false, details: { runId: failed.id } })
+    }
+    return ok(await finishSucceeded(active))
   }
 
   async function cancelledResult(active: ActiveRun): ReturnType<AssistantRuntime['execute']> {
@@ -1489,15 +1620,29 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     }
   }
 
-  async function recordExecutionTarget(active: ActiveRun, target: ProviderExecutionTarget): Promise<void> {
+  async function recordExecutionTarget(active: ActiveRun, target: ProviderExecutionTarget, contextSummaryAttemptId?: string): Promise<void> {
     if (active.controller.signal.aborted) throw new DOMException('The assistant run was cancelled.', 'AbortError')
     const binding = active.run.agentDefinition?.modelBinding
     if (binding && (target.providerId !== binding.providerId || target.model !== binding.modelId)) {
       throw new Error('The selected route does not match the frozen Agent capability binding.')
     }
-    await dependencies.governance?.beforeAttempt(active.run, target)
+    if (contextSummaryAttemptId !== undefined) {
+      if (!dependencies.governance) throw new Error('The main request has no budget governance.')
+      await dependencies.governance.beforeAttempt(active.run, target, contextSummaryAttemptId)
+    } else {
+      await dependencies.governance?.beforeAttempt(active.run, target)
+    }
     const routeDetails = createAssistantRunRouteDetails(target)
-    await record(active, 'provider.route-selected', { providerId: target.providerId, model: target.model, ...routeDetails })
+    await record(active, 'provider.route-selected', { providerId: target.providerId, model: target.model, ...routeDetails }, run => {
+      if (!run.lifecycleCheckpoint?.summaryRecovery) return {}
+      const { summaryRecovery: _consumed, ...lifecycleCheckpoint } = run.lifecycleCheckpoint
+      return { lifecycleCheckpoint }
+    }, undefined, undefined, false, () => {
+      if (active.controller.signal.aborted || active.run.status !== 'running') throw new DOMException('Stopped', 'AbortError')
+      if (active.exactSummaryRecovery && !active.run.lifecycleCheckpoint?.summaryRecovery) {
+        throw new Error('The first summary request was already attempted.')
+      }
+    })
     if (active.controller.signal.aborted) throw new DOMException('The assistant run was cancelled.', 'AbortError')
     active.executionTarget = { providerId: target.providerId, model: target.model, routeDetails }
   }
@@ -1530,28 +1675,31 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     capturedRequest?: StartAssistantRunInput['request'],
     contextReceipt?: AssistantContextPlanReceipt,
     receiptAfterStop = false,
+    beforeWrite?: () => void,
   ): Promise<AssistantRun> {
     // Control entries use the run slot's emergency margin: pressure must not
     // prevent an already-admitted invocation from durably stopping.
     const stopping = type === 'run.paused' || type === 'run.cancelled' || type === 'run.cancellation-requested' || type === 'run.failed'
     const release = stopping ? () => undefined : active.text.temporary(data)
     return enqueue(active, async () => {
+      beforeWrite?.()
       // An aborted transport/tool may complete late. Terminal state is monotonic.
       if (isTerminal(active.run) && !(receiptAfterStop && type === 'model-operation.selected'
         && active.run.status === 'cancelled' && active.operationDispatched && activeRuns.get(active.run.id) === active)) return active.run
       if (type === 'run.succeeded' && (active.pauseRequested || active.cancellationRequested)) return active.run
+      const previous = active.run
       const entry: RunJournalEntry = {
         schema: 'islemind.assistant-run-journal-entry.v1',
-        runId: active.run.id,
-        sequence: active.run.journalSequence + 1,
+        runId: previous.id,
+        sequence: previous.journalSequence + 1,
         type,
         occurredAt: dependencies.clock.now(),
         ...(Object.keys(data).length ? { data } : {}),
       }
       try {
         const next = deepFreeze({
-          ...active.run,
-          ...(typeof patch === 'function' ? patch(active.run) : patch),
+          ...previous,
+          ...(typeof patch === 'function' ? patch(previous) : patch),
           journalSequence: entry.sequence,
         })
         active.text.retainRun(next, active.outputText, stopping)
@@ -1559,22 +1707,25 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           ? createCapturedRequestSnapshot(next.id, entry.occurredAt, capturedRequest, contextReceipt)
           : undefined
         if (type === 'run.created') await dependencies.governance?.created(next)
-        await dependencies.persistence.appendAndSave(entry, next, requestSnapshot, active.run)
+        await dependencies.persistence.appendAndSave(entry, next, requestSnapshot, previous)
         active.run = next
+        const routeChanged = previous.providerId !== next.providerId || previous.model !== next.model
         if (isTerminal(next)) releaseExternalCancellation(active)
         if (type !== 'stream.event' && type.startsWith('run.')) await dependencies.governance?.lifecycle(next)
-        await projectPersistedRun(active, next, entry)
+        await projectPersistedRun(active, next, entry, routeChanged)
         for (const listener of subscribers) {
-          try { void Promise.resolve(listener({ run: next, journalEntry: entry })).catch(() => undefined) } catch { /* Projection only. */ }
+          try { void Promise.resolve(listener({ run: next, journalEntry: entry, ...(routeChanged ? { routeChanged: true } : {}) })).catch(() => undefined) } catch { /* Projection only. */ }
         }
         return next
       } catch (error) {
         if (dependencies.governance?.admissionPauseReason?.(error)) throw error
         // A failed checkpoint may be observed by a compatibility executor that
         // ignores rejection/abort. Its CPU authority must still end immediately.
+        const failure = new PersistenceFailure()
+        if (active.exactSummaryRecovery) active.exactSummaryRecovery.persistenceFailure = failure
         active.releaseExecution?.()
         active.controller.abort(error)
-        throw new PersistenceFailure()
+        throw failure
       }
     }).finally(release)
   }
@@ -1639,13 +1790,10 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       outputLength: active.outputText.length,
       streamEventCount: active.streamEventCount,
       ...data,
-    }, {
-      ...patch,
-      pendingModelOperation: undefined,
-      ...(active.run.lifecycleCheckpoint ? { lifecycleCheckpoint: {
-        ...active.run.lifecycleCheckpoint,
-        phase: 'complete' as const,
-      } } : {}),
+    }, run => {
+      const { summaryRecovery: _consumed, ...checkpoint } = run.lifecycleCheckpoint ?? {}
+      return { ...patch, pendingModelOperation: undefined,
+        ...(run.lifecycleCheckpoint ? { lifecycleCheckpoint: { ...checkpoint as HarnessCheckpoint, phase: 'complete' as const } } : {}) }
     })
   }
 
@@ -1829,9 +1977,10 @@ async function projectPersistedRun(
   active: ActiveRun,
   run: AssistantRun,
   journalEntry: RunJournalEntry,
+  routeChanged: boolean,
 ): Promise<void> {
   try {
-    await active.onPersisted?.({ run, journalEntry })
+    await active.onPersisted?.({ run, journalEntry, ...(routeChanged ? { routeChanged: true } : {}) })
   } catch {
     // Projection is a disposable view concern; durable execution remains authoritative.
   }

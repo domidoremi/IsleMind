@@ -1,6 +1,7 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { IsleDialogProvider } from '@/components/ui/isle'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
+import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
 import { AgentDefinitionsScreen } from '@/presentation/features/settings/AgentDefinitionsScreen'
 import { useSettingsStore } from '@/store/settingsStore'
 import {
@@ -134,9 +135,18 @@ async function fixture(additional = false) {
   return { ...host, repository, original, files, management }
 }
 function screen(management: ReturnType<typeof createAgentDefinitionManagement>) {
-  return render(<IsleThemeProvider><IsleDialogProvider>
+  return render(<IsleThemeProvider><IsleDialogProvider><SettingsEditBoundary>
     <AgentDefinitionsScreen management={management} loadReferences={loadSettingsReferenceCatalog} />
-  </IsleDialogProvider></IsleThemeProvider>)
+  </SettingsEditBoundary></IsleDialogProvider></IsleThemeProvider>)
+}
+type Screen = Awaited<ReturnType<typeof screen>>
+const page = (view: Screen) => within(view.getByTestId('agent-definitions-screen'))
+async function listActions(view: Screen, id: string) {
+  await waitFor(() => expect(view.getByTestId(`agent-definition-${id}`)).toBeTruthy())
+  const row = within(view.getByTestId(`agent-definition-${id}`))
+  const more = row.getByRole('button', { name: 'capabilityExperience.moreActions' })
+  if (!more.props.accessibilityState.expanded) await fireEvent.press(more)
+  return row
 }
 async function openOriginal(view: Awaited<ReturnType<typeof screen>>) {
   await waitFor(() => expect(view.getByRole('button', { name: 'agents.editNamed:Research' })).toBeTruthy())
@@ -151,7 +161,7 @@ it('saves real Agent reference selections in SQLite and reloads them through fre
   try {
     await openOriginal(view)
     await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Reviewed Research')
-    await fireEvent.press(view.getByRole('button', { name: 'agents.capabilities.text_only' }))
+    await fireEvent.press(view.getByRole('button', { name: 'agents.actionCapability · agents.capabilities.text_only' }))
     await fireEvent.press(view.getByLabelText('agents.capabilities.native_tool_calling'))
     await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.advanced' }))
     await waitFor(() => expect(view.getByText('missing-doc · agents.unresolved')).toBeTruthy())
@@ -163,12 +173,12 @@ it('saves real Agent reference selections in SQLite and reloads them through fre
     await choose(1, 'Project notes')
     await choose(2, 'Research notes')
     await choose(3, 'Delegate')
-    await fireEvent.press(view.getByRole('button', { name: 'agents.reviewerModes.off' }))
+    await fireEvent.press(view.getByRole('button', { name: 'agents.reviewer · agents.reviewerModes.off' }))
     await fireEvent.press(view.getByLabelText('agents.reviewerModes.read_only'))
     await choose(4, 'Reviewer')
     expect(await host.repository.get(host.original.id)).toEqual(host.original)
     await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
-    await waitFor(() => expect(view.getByText('agents.saved')).toBeTruthy())
+    await waitFor(() => expect(page(view).getByText('agents.saved')).toBeTruthy())
     const saved = await host.repository.get(host.original.id)
     expect(saved).toMatchObject({
       name: 'Reviewed Research', revision: 2, knowledgeIds: ['missing-doc', 'doc-1'],
@@ -198,7 +208,7 @@ it('saves real Agent reference selections in SQLite and reloads them through fre
   } finally { await view.unmount(); await host.idle(); host.native.close() }
 })
 
-it('keeps a stale real Agent draft and refuses a confirmed deletion when the stored revision changes', async () => {
+it('keeps a stale real Agent draft until explicit discard and refuses deletion of the stale listed revision', async () => {
   const host = await fixture()
   const view = await screen(host.management)
   try {
@@ -206,17 +216,24 @@ it('keeps a stale real Agent draft and refuses a confirmed deletion when the sto
     await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'My local draft')
     const concurrent = await host.repository.save({ ...host.original, name: 'Concurrent owner' }, host.original.revision)
     await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
-    await waitFor(() => expect(view.getByText('agents.conflict')).toBeTruthy())
+    await waitFor(() => expect(page(view).getByText('agents.conflict')).toBeTruthy())
     expect(view.getByLabelText('agents.fields.name').props.value).toBe('My local draft')
     expect(await host.repository.get(host.original.id)).toEqual(concurrent)
-    await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
+    expect(view.queryByRole('button', { name: 'common.delete' })).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+    await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.keepEditing' }))
+    expect(view.getByLabelText('agents.fields.name').props.value).toBe('My local draft')
+    await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+    await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.discard' }))
+    const row = await listActions(view, host.original.id)
+    await fireEvent.press(row.getByRole('button', { name: 'common.delete' }))
     expect(view.getByText('agents.deleteTitle')).toBeTruthy()
     await fireEvent.press(view.getByText('common.confirm'))
-    await waitFor(() => expect(view.getByText('agents.conflict')).toBeTruthy())
+    await waitFor(() => expect(page(view).getByText('agents.conflict')).toBeTruthy())
     await host.idle()
     expect(await host.repository.get(host.original.id)).toEqual(concurrent)
     expect(view.queryByText('agents.deleted')).toBeNull()
-    expect(view.getByLabelText('agents.fields.name').props.value).toBe('My local draft')
+    expect(view.queryByLabelText('agents.fields.name')).toBeNull()
   } finally { await view.unmount(); await host.idle(); host.native.close() }
 })
 
@@ -227,8 +244,8 @@ it('retires a confirmed Agent deletion that is still waiting in the real platfor
   const release = deferred<void>()
   let blocker: Promise<void> | undefined
   try {
-    await waitFor(() => expect(view.getByText('Research')).toBeTruthy())
-    await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
+    const row = await listActions(view, host.original.id)
+    await fireEvent.press(row.getByRole('button', { name: 'common.delete' }))
     blocker = host.database.transaction(async () => { entered.resolve(); await release.promise })
     await entered.promise
     await fireEvent.press(view.getByText('common.confirm'))
@@ -286,18 +303,25 @@ it('composes real import preview, explicit SQLite save and confirmed export of s
     await waitFor(() => expect(view.getByText('agents.importPreview')).toBeTruthy())
     expect(await host.repository.list()).toEqual([host.original])
     await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
-    await waitFor(() => expect(view.getByText('agents.saved')).toBeTruthy())
+    await waitFor(() => expect(page(view).getByText('agents.saved')).toBeTruthy())
     const imported = await host.repository.get('agent-imported')
     expect(imported).toEqual({ ...host.original, id: 'agent-imported', name: 'Imported Research' })
     await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Unexported draft')
-    await fireEvent.press(view.getAllByRole('button', { name: 'agents.export' })[0])
+    expect(view.queryByRole('button', { name: 'agents.export' })).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+    await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.keepEditing' }))
+    expect(view.getByLabelText('agents.fields.name').props.value).toBe('Unexported draft')
+    await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+    await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.discard' }))
+    const row = await listActions(view, 'agent-imported')
+    await fireEvent.press(row.getByRole('button', { name: 'agents.export' }))
     await fireEvent.press(within(view.getByTestId('dialog-experience-minimal')).getByText('common.cancel'))
     expect(host.files.exportJsonFile).not.toHaveBeenCalled()
-    await fireEvent.press(view.getAllByRole('button', { name: 'agents.export' })[0])
+    await fireEvent.press(row.getByRole('button', { name: 'agents.export' }))
     await fireEvent.press(view.getByText('common.confirm'))
     await waitFor(() => expect(host.files.exportJsonFile).toHaveBeenCalledTimes(1))
     expect(JSON.parse(host.files.exportJsonFile.mock.calls[0][0])).toEqual(imported)
-    expect(view.getByLabelText('agents.fields.name').props.value).toBe('Unexported draft')
+    expect(view.queryByLabelText('agents.fields.name')).toBeNull()
     expect(await host.repository.get('agent-imported')).toEqual(imported)
   } finally { await view.unmount(); await host.idle(); host.native.close() }
 })
@@ -311,12 +335,12 @@ it('composes the real Agent unsaved dialog with single-flight native leave conse
     const [, remove] = mockPreventRemove.mock.calls.at(-1)!
     const action = { type: 'GO_BACK' }
     await act(async () => { remove({ data: { action } }); remove({ data: { action } }) })
-    expect(view.getAllByText('agents.discardTitle')).toHaveLength(1)
-    await fireEvent.press(within(view.getByTestId('dialog-experience-minimal')).getByText('common.cancel'))
+    expect(view.getAllByText('settingsWorkspace.discardTitle')).toHaveLength(1)
+    await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.keepEditing' }))
     expect(mockDispatch).not.toHaveBeenCalled()
     expect(view.getByLabelText('agents.fields.name').props.value).toBe('Unsaved Research')
     await act(async () => { remove({ data: { action } }) })
-    await fireEvent.press(view.getByText('common.confirm'))
+    await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.discard' }))
     await waitFor(() => expect(mockDispatch).toHaveBeenCalledWith(action))
     expect(await host.repository.get(host.original.id)).toEqual(host.original)
   } finally { await view.unmount(); await host.idle(); host.native.close() }
@@ -335,7 +359,7 @@ it.each(themeCases)('saves and reloads %s %s Agent references and settles real d
     await fireEvent.press(view.getByText('Project notes'))
     expect(await host.repository.get('agent-imported')).toBeUndefined()
     await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
-    await waitFor(() => expect(view.getByText('agents.saved')).toBeTruthy())
+    await waitFor(() => expect(page(view).getByText('agents.saved')).toBeTruthy())
     const saved = await host.repository.get('agent-imported')
     expect(saved).toMatchObject({ knowledgeIds: ['doc-1'], modelBinding: { actionCapability: 'text_only' } })
     await view.unmount()
@@ -346,11 +370,13 @@ it.each(themeCases)('saves and reloads %s %s Agent references and settles real d
     await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:agents.newName' }))
     await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.advanced' }))
     await waitFor(() => expect(view.getByText('Project notes')).toBeTruthy())
+    await fireEvent.press(view.getByRole('button', { name: 'capabilityExperience.backToList' }))
+    const row = await listActions(view, 'agent-imported')
     const dialog = () => within(view.getByTestId(family === 'animal-island-ui' ? 'animal-island-dialog-panel' : `dialog-experience-${family}`))
-    await fireEvent.press(view.getAllByRole('button', { name: 'common.delete' })[0])
+    await fireEvent.press(row.getByRole('button', { name: 'common.delete' }))
     await fireEvent.press(dialog().getByText('common.cancel'))
     expect(await reopened.get('agent-imported')).toEqual(saved)
-    await fireEvent.press(view.getAllByRole('button', { name: 'common.delete' })[0])
+    await fireEvent.press(row.getByRole('button', { name: 'common.delete' }))
     await fireEvent.press(dialog().getByText('common.confirm'))
     await waitFor(() => expect(view.getByText('agents.deleted')).toBeTruthy())
     expect(await reopened.get('agent-imported')).toBeUndefined()

@@ -104,7 +104,7 @@ export function getAnthropicCompatibleMessagesEndpoint(provider: AIProvider): st
   try {
     if (!new URL(baseUrl).pathname.replace(/\/+$/, '')) return `${baseUrl}/v1/messages`
   } catch { /* Invalid user endpoint is surfaced by the request. */ }
-  if (isMiniMaxProvider(provider) && /\/anthropic$/i.test(baseUrl)) return `${baseUrl}/v1/messages`
+  if ((isMiniMaxProvider(provider) || provider.type === 'xiaomi-mimo') && /\/anthropic$/i.test(baseUrl)) return `${baseUrl}/v1/messages`
   return `${baseUrl}/messages`
 }
 export function getGoogleGenerateEndpoint(provider: AIProvider, model: string, stream: boolean): string {

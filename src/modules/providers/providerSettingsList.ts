@@ -172,6 +172,7 @@ export function createProviderSettingsList(dependencies: ProviderSettingsListDep
     const values: Array<string | undefined> = [
       provider.name,
       provider.type,
+      providerSettingsEndpointOrigin(provider),
     ]
     if (policyModels) {
       const allowedModelIds = new Set(policyModels.map((model) => model.toLowerCase()))
@@ -183,7 +184,6 @@ export function createProviderSettingsList(dependencies: ProviderSettingsListDep
       }
     } else {
       values.push(
-        provider.baseUrl,
         provider.lastTestModel,
       )
       appendSampledProviderSearchValues(values, provider.models ?? [])

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -90,6 +91,26 @@ interface CompactHealthBannerProps {
   primaryLabel: string
 }
 
+function CompactHealthBannerContent({ health, primaryGlyph, primaryLabel, leading }: Omit<CompactHealthBannerProps, 'primaryAction'> & { leading: ReactNode }) {
+  const { colors, design } = useAppTheme()
+  const tone = health.inheritedExpired || health.code === 'provider_missing' ? colors.ui.tone.danger : colors.ui.tone.warning
+  return (
+    <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+        <View style={{ flexBasis: 140, flexGrow: 1, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {leading}
+          <Text testID="chat-health-title" style={{ flex: 1, color: colors.text, fontSize: design.semantic.typography.label.fontSize, lineHeight: design.semantic.typography.label.lineHeight, fontWeight: '700' }}>{health.title}</Text>
+        </View>
+        <View style={{ minHeight: 32, maxWidth: '100%', flexShrink: 1, paddingHorizontal: 8, paddingVertical: 5, flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: design.semantic.radius.pill, backgroundColor: tone.background }}>
+          <AnimatedNavigationIcon glyph={primaryGlyph} active={false} color={tone.foreground} size={12} />
+          <Text testID="chat-health-action" style={{ flexShrink: 1, color: tone.foreground, fontSize: design.semantic.typography.caption.fontSize, lineHeight: design.semantic.typography.caption.lineHeight, fontWeight: '700' }}>{primaryLabel}</Text>
+        </View>
+      </View>
+      <Text testID="chat-health-description" style={{ color: colors.textSecondary, fontSize: design.semantic.typography.caption.fontSize, lineHeight: design.semantic.typography.caption.lineHeight }}>{health.description}</Text>
+    </View>
+  )
+}
+
 function MinimalCompactHealthBanner({ health, primaryAction, primaryGlyph, primaryLabel }: CompactHealthBannerProps) {
   const { colors, isLiquidGlass } = useAppTheme()
   const tone = health.inheritedExpired || health.code === 'provider_missing' ? colors.ui.tone.danger : colors.ui.tone.warning
@@ -119,15 +140,8 @@ function MinimalCompactHealthBanner({ health, primaryAction, primaryGlyph, prima
           backgroundColor: isLiquidGlass ? colors.ui.semantic.surface.overlay : colors.ui.semantic.surface.base,
         }}
       >
-        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: tone.foreground }} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: colors.text, fontSize: 12, lineHeight: 15, fontWeight: '900', includeFontPadding: false }}>{health.title}</Text>
-          <Text numberOfLines={1} style={{ marginTop: 2, color: colors.textSecondary, fontSize: 9.5, lineHeight: 12, fontWeight: '700', includeFontPadding: false }}>{health.description}</Text>
-        </View>
-        <View style={{ minHeight: 32, maxWidth: 112, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, borderWidth: StyleSheet.hairlineWidth, borderColor: tone.border, backgroundColor: tone.background }}>
-          <AnimatedNavigationIcon glyph={primaryGlyph} active={false} color={tone.foreground} size={12} />
-          <Text numberOfLines={1} style={{ color: tone.foreground, fontSize: 9.5, lineHeight: 12, fontWeight: '900', includeFontPadding: false }}>{primaryLabel}</Text>
-        </View>
+        <CompactHealthBannerContent health={health} primaryGlyph={primaryGlyph} primaryLabel={primaryLabel}
+          leading={<View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: tone.foreground }} />} />
       </IslePressable>
     </View>
   )
@@ -161,15 +175,8 @@ function MonetCompactHealthBanner({ health, primaryAction, primaryGlyph, primary
           backgroundColor: colors.ui.semantic.surface.base,
         }}
       >
-        <View style={{ width: 12, height: 12, borderRadius: 6, borderWidth: 3, borderColor: tone.foreground, backgroundColor: colors.ui.semantic.surface.base }} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13, lineHeight: 16, fontWeight: '900' }}>{health.title}</Text>
-          <Text numberOfLines={1} style={{ marginTop: 2, color: colors.textSecondary, fontSize: 9.5, lineHeight: 12, fontWeight: '700' }}>{health.description}</Text>
-        </View>
-        <View style={{ maxWidth: 106, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-          <AnimatedNavigationIcon glyph={primaryGlyph} active={false} color={tone.foreground} size={12} />
-          <Text numberOfLines={1} style={{ color: tone.foreground, fontSize: 9, lineHeight: 11, fontWeight: '900' }}>{primaryLabel}</Text>
-        </View>
+        <CompactHealthBannerContent health={health} primaryGlyph={primaryGlyph} primaryLabel={primaryLabel}
+          leading={<View style={{ width: 12, height: 12, borderRadius: 6, borderWidth: 3, borderColor: tone.foreground, backgroundColor: colors.ui.semantic.surface.base }} />} />
       </IslePressable>
     </View>
   )
@@ -203,15 +210,8 @@ function MaterialCompactHealthBanner({ health, primaryAction, primaryGlyph, prim
           backgroundColor: colors.ui.semantic.surface.base,
         }}
       >
-        <AppIcon name="warning" color={tone.foreground} size={13} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: colors.text, fontSize: 12, lineHeight: 15, fontWeight: '800' }}>{health.title}</Text>
-          <Text numberOfLines={1} style={{ marginTop: 2, color: colors.textSecondary, fontSize: 9.5, lineHeight: 12, fontWeight: '600' }}>{health.description}</Text>
-        </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-          <AnimatedNavigationIcon glyph={primaryGlyph} active={false} color={tone.foreground} size={11} />
-          <Text numberOfLines={1} style={{ color: tone.foreground, fontSize: 9, lineHeight: 11, fontWeight: '900' }}>{primaryLabel}</Text>
-        </View>
+        <CompactHealthBannerContent health={health} primaryGlyph={primaryGlyph} primaryLabel={primaryLabel}
+          leading={<AppIcon name="warning" color={tone.foreground} size={13} />} />
       </IslePressable>
     </View>
   )
@@ -225,17 +225,10 @@ function CanonicalCompactHealthBanner({ health, primaryAction, primaryGlyph, pri
   return (
     <View testID={`chat-health-experience-${family}`} style={{ alignSelf: 'stretch', paddingHorizontal: glass ? 8 : 0 }}>
       <IslePressable haptic onPress={primaryAction} accessibilityRole="button" accessibilityLabel={health.title} accessibilityHint={health.description} style={{ minHeight: material ? 62 : 58, padding: material ? 12 : 10, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: glass ? design.semantic.radius.extraLarge : material ? design.semantic.radius.extraLarge : design.semantic.radius.large, backgroundColor: glass ? colors.ui.semantic.chrome.background : material ? colors.ui.semantic.surface.muted : colors.ui.semantic.surface.base, borderWidth: glass || material ? 1 : 0, borderBottomWidth: glass || material ? 1 : StyleSheet.hairlineWidth, borderColor: tone.border, ...(glass ? glassShadowStyle(colors) : {}) }}>
-        <View style={{ width: material ? 32 : 11, height: material ? 32 : 11, borderRadius: material ? design.semantic.radius.medium : 6, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}>
-          <AppIcon name="warning" color={tone.foreground} size={material ? 16 : 9} />
-        </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: colors.text, fontSize: design.semantic.typography.label.fontSize, lineHeight: design.semantic.typography.label.lineHeight, fontWeight: '700' }}>{health.title}</Text>
-          <Text numberOfLines={1} style={{ marginTop: 2, color: colors.textSecondary, fontSize: design.semantic.typography.caption.fontSize, lineHeight: design.semantic.typography.caption.lineHeight }}>{health.description}</Text>
-        </View>
-        <View style={{ minHeight: 32, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: design.semantic.radius.pill, backgroundColor: tone.background }}>
-          <AnimatedNavigationIcon glyph={primaryGlyph} active={false} color={tone.foreground} size={12} />
-          <Text numberOfLines={1} style={{ color: tone.foreground, fontSize: design.semantic.typography.caption.fontSize, fontWeight: '700' }}>{primaryLabel}</Text>
-        </View>
+        <CompactHealthBannerContent health={health} primaryGlyph={primaryGlyph} primaryLabel={primaryLabel}
+          leading={<View style={{ width: material ? 32 : 11, height: material ? 32 : 11, borderRadius: material ? design.semantic.radius.medium : 6, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.background }}>
+            <AppIcon name="warning" color={tone.foreground} size={material ? 16 : 9} />
+          </View>} />
       </IslePressable>
     </View>
   )

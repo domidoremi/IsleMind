@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { Platform, StyleSheet, View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
+import { AppIcon } from '@/components/ui/AppIcon'
 import { IsleButton, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
@@ -10,13 +11,14 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { ModelRoutingPlan, ToolDeclarationMode } from '@/core'
 import type { ScenePlanPreview as Preview } from './scenePlanWorkspacePort'
 
-export function ScenePlanPreview({ preview, providers, threshold, declarationMode, stale, busy, onApply, onRefresh }: {
+export function ScenePlanPreview({ preview, providers, threshold, declarationMode, stale, busy, headingRef, onApply, onRefresh }: {
   preview: Preview
   providers: AIProvider[]
   threshold: number
   declarationMode: ToolDeclarationMode
   stale: boolean
   busy: boolean
+  headingRef?(node: Text | null): void
   onApply(): void
   onRefresh(): void
 }) {
@@ -25,6 +27,10 @@ export function ScenePlanPreview({ preview, providers, threshold, declarationMod
   const typography = colors.design!.semantic.typography
   const body = { ...typography.body, color: colors.textSecondary }
   const [expandedPrompt, setExpandedPrompt] = useState(false)
+  const [showUnchanged, setShowUnchanged] = useState(false)
+  const [showDetails, setShowDetails] = useState(false)
+  const changed = preview.changes.filter(change => change.changed)
+  const unchanged = preview.changes.filter(change => !change.changed)
   const modelLabel = (value: { providerId: string | null; model: string | null }) => value.providerId && value.model
     ? `${providers.find(provider => provider.id === value.providerId)?.name ?? value.providerId} · ${value.model}` : t('scenes.unbound')
   function display(field: ScenePlanChangeField, value: unknown): string {
@@ -65,13 +71,14 @@ export function ScenePlanPreview({ preview, providers, threshold, declarationMod
   const changeTitle = (field: ScenePlanChangeField) => t(`scenes.${({ routingPlan: 'routing', contextPolicyOverride: 'contextPolicy', toolDeclarationModeOverride: 'toolDeclarationMode' } as Partial<Record<ScenePlanChangeField, string>>)[field] ?? field}`)
   return <View testID="scene-application-preview" style={styles.root}>
     <WorkspaceSurface role="reading" testID="scene-preview-scope" style={styles.root}>
-      <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('scenes.preview')}</Text>
+      <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}
+        {...(Platform.OS === 'web' ? { ref: headingRef, tabIndex: -1, testID: 'scene-preview-heading' } : {})}>
+        {t('modelEnvironment.changeCount', { count: changed.length })}
+      </Text>
       <Text style={body}>{t(preview.target.kind === 'new' ? 'scenes.newScope' : 'scenes.conversationScope', {
         title: preview.before.title || t('chat.newConversation'), name: preview.plan.name, revision: preview.plan.revision,
       })}</Text>
       <Text style={body}>{t('scenes.scopeHint')}</Text>
-      <Text style={body}>{t('scenes.resourceVersionHint')}</Text>
-      <Text style={body}>{t('scenes.resourcesHint')}</Text>
     </WorkspaceSurface>
     {stale ? <Text testID="scene-preview-stale" accessibilityRole="alert" style={[body, { color: colors.ui.tone.warning.foreground }]}>{t('scenes.previewExpired')}</Text> : null}
     {preview.issues.length ? <View testID="scene-preview-issues" accessibilityRole="alert" style={styles.root}>
@@ -80,7 +87,7 @@ export function ScenePlanPreview({ preview, providers, threshold, declarationMod
     </View> : null}
     {preview.warnings.map((warning, index) => <Text key={index} style={body}>{t(`scenes.warnings.${warning.kind}`, { label: warning.label })}</Text>)}
     <View testID="scene-preview-changes" style={styles.root}>
-      {preview.changes.map(change => <View key={change.field} testID={`scene-change-${change.field}`} style={[styles.change, { borderColor: colors.ui.section.divider }]}>
+      {[...changed, ...(showUnchanged ? unchanged : [])].map(change => <View key={change.field} testID={`scene-change-${change.field}`} style={[styles.change, { borderColor: colors.ui.section.divider }]}>
         <View style={styles.heading}>
           <Text style={[typography.label, { flex: 1, minWidth: 0, color: colors.text }]}>{changeTitle(change.field)}</Text>
           <Text style={[typography.caption, { color: colors.textTertiary }]}>{t(change.changed ? 'scenes.willChange' : 'scenes.unchanged')}</Text>
@@ -96,7 +103,22 @@ export function ScenePlanPreview({ preview, providers, threshold, declarationMod
         </IslePressable> : null}
       </View>)}
     </View>
-    {!preview.changes.some(change => change.changed) ? <Text style={body}>{t('scenes.noChanges')}</Text> : null}
+    {!changed.length ? <Text style={body}>{t('scenes.noChanges')}</Text> : null}
+    {unchanged.length ? <IslePressable testID="scene-preview-unchanged-toggle" accessibilityRole="button"
+      accessibilityLabel={t('modelEnvironment.unchangedCount', { count: unchanged.length })}
+      accessibilityState={{ expanded: showUnchanged }} onPress={() => setShowUnchanged(value => !value)} style={[styles.textAction, styles.disclosure]}>
+      <Text style={[body, { flex: 1 }]}>{t('modelEnvironment.unchangedCount', { count: unchanged.length })}</Text>
+      <AppIcon name={showUnchanged ? 'arrow-up' : 'collapse'} size={18} color={colors.textSecondary} />
+    </IslePressable> : null}
+    <IslePressable testID="scene-preview-details-toggle" accessibilityRole="button" accessibilityLabel={t('modelEnvironment.scopeDetails')}
+      accessibilityState={{ expanded: showDetails }} onPress={() => setShowDetails(value => !value)} style={[styles.textAction, styles.disclosure]}>
+      <Text style={[body, { flex: 1 }]}>{t('modelEnvironment.scopeDetails')}</Text>
+      <AppIcon name={showDetails ? 'arrow-up' : 'collapse'} size={18} color={colors.textSecondary} />
+    </IslePressable>
+    {showDetails ? <View testID="scene-preview-details" style={styles.root}>
+      <Text style={body}>{t('scenes.resourceVersionHint')}</Text>
+      <Text style={body}>{t('scenes.resourcesHint')}</Text>
+    </View> : null}
     <View style={styles.actions}>
       <IsleButton testID="scene-apply" label={t(preview.target.kind === 'new' ? 'scenes.createAndApply' : 'scenes.apply')}
         tone="primary" busy={busy} disabled={busy || stale || !!preview.issues.length} onPress={onApply} />
@@ -111,4 +133,5 @@ const styles = StyleSheet.create({
   heading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   textAction: { minHeight: 44, justifyContent: 'center' },
+  disclosure: { flexDirection: 'row', alignItems: 'center', gap: 12 },
 })

@@ -1,5 +1,7 @@
 import { fireEvent, render, within } from '@testing-library/react-native'
 import { createInstance } from 'i18next'
+import { useImperativeHandle } from 'react'
+import { Platform, type View, type ViewProps } from 'react-native'
 import { ProviderImportReviewCard } from './ProviderImportReviewCard'
 import type { AIProvider, ProviderCredentialGroup } from '@/types/providerContracts'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
@@ -10,6 +12,8 @@ import zh from '@/i18n/resources/zh-CN.json'
 const mockI18n = createInstance()
 let mockTheme: CanonicalThemeId = 'minimal'
 let mockMode = 'light'
+type FocusFixture = { body: object; activeElement: object }
+let mockFocus: { ownerDocument: FocusFixture; trigger: object } | undefined
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => mockI18n.t(key, options) }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockTheme) }) }))
 jest.mock('@/components/ui/AppText', () => ({ Text: require('react-native').Text }))
@@ -20,7 +24,16 @@ jest.mock('@/modules/providers', () => ({
 }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text } = require('react-native')
-  return { IsleButton: ({ label, ...props }: any) => <Pressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></Pressable> }
+  const { useLayoutEffect } = require('react')
+  return { IsleButton: ({ label, ...props }: any) => {
+    useLayoutEffect(() => {
+      const focus = mockFocus
+      return () => {
+        if (focus && focus.ownerDocument.activeElement === focus.trigger) focus.ownerDocument.activeElement = focus.ownerDocument.body
+      }
+    }, [])
+    return <Pressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></Pressable>
+  } }
 })
 
 const languages = ['zh-CN', 'en', 'ja'] as const
@@ -39,7 +52,8 @@ const tr = (key: string, values?: Record<string, unknown>) => {
   return value
 }
 beforeAll(async () => { await mockI18n.init({ lng: 'en', fallbackLng: false, resources: { en: { translation: en }, ja: { translation: ja }, 'zh-CN': { translation: zh } }, interpolation: { escapeValue: false } }) })
-beforeEach(() => { mockTheme = 'minimal'; mockMode = 'light' })
+beforeEach(() => { mockTheme = 'minimal'; mockMode = 'light'; mockFocus = undefined })
+afterEach(() => jest.restoreAllMocks())
 
 it.each(languages.flatMap(language => [undefined, false].map(known => [language, known] as const)))('shows the successful empty legacy catalog in %s with known=%s', async (language, known) => {
   await mockI18n.changeLanguage(language)
@@ -66,6 +80,22 @@ it.each(languages)('keeps an unconfirmed empty catalog distinct from zero models
   const row = within(screen.getByTestId('provider-import-key-review'))
   expect(row.getByText(tr('providerSettings.importCatalogUnknown'))).toBeTruthy()
   expect(row.queryByText(tr('apiKeyPanel.modelCount', { count: 0 }))).toBeNull()
+})
+
+it.each(languages)('counts selected models from key catalogs when the provider-level list is empty in %s', async language => {
+  await mockI18n.changeLanguage(language)
+  const value = provider({ models: [], manualModels: ['manual'], enabledModels: ['Model', 'shared'], credentialGroups: [
+    group({ id: 'primary', availableModels: ['Model', 'shared'], modelCatalogKnown: true }),
+    group({ id: 'backup', availableModels: ['model', 'shared'], modelCatalogKnown: true }),
+  ] })
+  const before = JSON.stringify(value)
+  const screen = await render(tree(value))
+  expect(screen.getByText(tr('apiKeyPanel.modelsSelectedCount', { selected: 2, total: 4 }))).toBeVisible()
+  expect(screen.getByText('manual, Model, shared')).toBeVisible()
+  for (const row of screen.getAllByTestId('provider-import-key-review')) {
+    expect(within(row).getByText(tr('apiKeyPanel.modelCount', { count: 2 }))).toBeVisible()
+  }
+  expect(JSON.stringify(value)).toBe(before)
 })
 
 it.each(languages)('shows each owner, selection, disabled state and preference without copying a manual model into an unknown catalog in %s', async language => {
@@ -125,6 +155,45 @@ it.each(languages)('expands all thirteen reviewed keys without changing their co
   expect(screen.getAllByTestId('provider-import-key-review')).toHaveLength(13)
   expect(screen.queryByRole('button', { name: tr('providerSettings.importShowMoreKeys') })).toBeNull()
   expect(JSON.stringify(value)).toBe(before)
+})
+
+it.each([true, false])('keeps usable Web focus after the last keys are revealed (trigger focused: %s)', async triggerFocused => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  await mockI18n.changeLanguage('en')
+  const body = {}, outside = {}
+  const ownerDocument: FocusFixture = { body, activeElement: body }
+  const trigger = { ownerDocument }
+  mockFocus = { ownerDocument, trigger }
+  const target = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = target }) }
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalView = native.View
+  function KeyRow({ ref, ...props }: ViewProps & { ref?: React.Ref<View> }) {
+    useImperativeHandle(ref, () => target as unknown as View)
+    return <OriginalView {...props} />
+  }
+  jest.spyOn(native, 'View', 'get').mockReturnValue(function FocusHost(props: ViewProps & { ref?: React.Ref<View> }) {
+    return props.testID === 'provider-import-key-review' && props.accessibilityLabel === 'Reviewed owner 11'
+      ? <KeyRow {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof View)
+  const value = provider({ credentialGroups: Array.from({ length: 13 }, (_, index) => group({ id: 'review-' + index, label: 'Reviewed owner ' + index, modelCatalogKnown: true })) })
+  const screen = await render(tree(value))
+  const more = () => screen.getByRole('button', { name: tr('providerSettings.importShowMoreKeys') })
+  ownerDocument.activeElement = trigger
+  await fireEvent(more(), 'press', { target: trigger, currentTarget: ownerDocument, key: ' ' })
+  expect(screen.getAllByTestId('provider-import-key-review')).toHaveLength(11)
+  expect(ownerDocument.activeElement).toBe(trigger)
+
+  if (!triggerFocused) ownerDocument.activeElement = outside
+  const lastEvent = triggerFocused ? { target: trigger, currentTarget: ownerDocument, key: ' ' }
+    : { currentTarget: trigger, nativeEvent: { detail: 1 } }
+  await fireEvent(more(), 'press', lastEvent)
+  expect(screen.getAllByTestId('provider-import-key-review')).toHaveLength(13)
+  expect(screen.queryByRole('button', { name: tr('providerSettings.importShowMoreKeys') })).toBeNull()
+  expect(screen.getAllByTestId('provider-import-key-review')[11].props).toMatchObject({
+    role: 'group', accessibilityLabel: 'Reviewed owner 11', tabIndex: -1,
+  })
+  expect(ownerDocument.activeElement).toBe(triggerFocused ? target : outside)
+  expect(target.focus).toHaveBeenCalledTimes(triggerFocused ? 1 : 0)
 })
 
 it('preserves reviewed identity and catalog values through all five themes and both modes', async () => {

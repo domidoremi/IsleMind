@@ -16,3 +16,12 @@ it('does not mislabel historical A → B → C selection changes or a new turn a
   expect(projectReplyFallback(snapshot, { ...conversation, providerId: 'c', model: 'C' }, [])).toBeUndefined()
   expect(projectReplyFallback(snapshot, { ...conversation, messages: [...conversation.messages, { id: 'next', role: 'user' } as Message] }, [])).toBeUndefined()
 })
+
+it('presents group allocation as the actual member, including the first member, without calling it fallback', () => {
+  const grouped: Conversation = { ...conversation, routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'group', name: 'Group',
+    mode: 'group', primary: { providerId: 'a', model: 'A' }, crossProvider: 'ask',
+    group: { model: 'B', strategy: 'round-robin', members: [{ providerId: 'a', model: 'A' }, { providerId: 'b', model: 'B' }] } } }
+  expect(projectReplyFallback(snapshot, grouped, [])).toMatchObject({ kind: 'group', actual: { providerId: 'b', model: 'B' } })
+  expect(projectReplyFallback(snapshot, { ...grouped, messages: [grouped.messages[0], { ...reply, providerId: 'a' }] }, [])?.kind).toBe('group')
+  expect(projectReplyFallback(snapshot, { ...grouped, messages: [grouped.messages[0], { ...reply, providerId: 'unlisted' }] }, [])).toBeUndefined()
+})

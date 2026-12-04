@@ -42,6 +42,30 @@ it('accepts the explicitly confirmed availableModels catalog for a legacy key', 
   expect(provider.credentialGroups?.[0]).toMatchObject({ availableModels: ['Model'], modelCatalogKnown: true })
 })
 
+it('keeps an explicit empty provider model list distinct from the confirmed legacy key catalog', () => {
+  const provider = parse({ apiKey: 'fixture-legacy-empty-declared', models: [], availableModels: ['Model'], modelCatalogKnown: true })
+  expect(provider.models).toEqual([])
+  expect(provider.credentialGroups?.[0]).toMatchObject({ availableModels: ['Model'], modelCatalogKnown: true })
+})
+
+it('does not promote an unconfirmed or multi-key root availableModels field', () => {
+  const unconfirmed = parse({ apiKey: 'fixture-legacy-unknown', availableModels: ['Model'], modelCatalogKnown: false, lastModelSyncStatus: 'ok' })
+  const multiKey = parse({ apiKey: 'fixture-legacy-first\nfixture-legacy-second', availableModels: ['Model'], modelCatalogKnown: true })
+  for (const provider of [unconfirmed, multiKey]) {
+    expect(provider.models).toEqual([])
+    expect(provider.credentialGroups?.every(group => !hasCredentialModelCatalog(group))).toBe(true)
+  }
+})
+
+it('does not infer provider models from a single structured group, even if the root also claims a catalog', () => {
+  const provider = parse({ apiKey: 'fixture-structured-only', availableModels: ['Root'], modelCatalogKnown: true,
+    credentialGroups: [{ apiKey: 'fixture-structured-only', availableModels: ['Owned'], modelCatalogKnown: true }],
+  })
+  expect(provider.models).toEqual([])
+  expect(provider.manualModels).toBeUndefined()
+  expect(provider.credentialGroups?.[0]).toMatchObject({ availableModels: ['Owned'], modelCatalogKnown: true })
+})
+
 it('keeps a confirmed empty legacy catalog when its models field is absent', () => {
   const provider = parse({ apiKey: 'fixture-legacy-no-models', modelCatalogKnown: true })
   expect(provider.credentialGroups?.[0]).toMatchObject({ availableModels: [], modelCatalogKnown: true })

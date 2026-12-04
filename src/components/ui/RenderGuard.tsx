@@ -73,8 +73,8 @@ class RenderGuardBoundary extends Component<RenderGuardBoundaryProps, RenderGuar
             <AppIcon name="warning" color={colors.ui.tone.danger.foreground} size={15} strokeWidth={appIconStroke.strong} />
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={{ color: colors.text, fontSize: 13, lineHeight: 18, fontWeight: '800' }}>{title}</Text>
-            <Text numberOfLines={this.props.compact ? 2 : 4} style={{ color: colors.textSecondary, fontSize: 11, lineHeight: 16, marginTop: 3 }}>
+            <Text style={[colors.design?.semantic.typography.label, { color: colors.text }]}>{title}</Text>
+            <Text numberOfLines={this.props.compact ? 2 : 4} style={[colors.design?.semantic.typography.body, { color: colors.textSecondary, marginTop: 3 }]}>
               {strings.description}
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 10 }}>

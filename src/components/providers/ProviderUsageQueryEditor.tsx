@@ -252,7 +252,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
         title={t('providerSettings.usageQueryToggle')}
         description={t('providerSettings.usageQueryToggleDetail')}
         active={enabled}
-        icon={<AppIcon name="code" color={enabled ? colors.ui.control.primaryForeground : colors.textSecondary} size={15} />}
+        icon={foreground => <AppIcon name="code" color={foreground} size={15} />}
         onPress={toggleEnabled}
       />
 

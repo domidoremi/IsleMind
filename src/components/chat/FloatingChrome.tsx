@@ -133,7 +133,7 @@ export function FloatingChrome({
           easing: Easing.out(Easing.cubic),
         }}
       >
-        <View style={{ marginTop: FLOATING_CHROME_ANDROID_TOP_GAP, paddingTop: chromeTopPadding, paddingHorizontal: 8, paddingBottom: FLOATING_CHROME_BOTTOM_PADDING }}>
+        <View style={{ backgroundColor: canonicalThemeId === 'minimal' ? colors.design!.semantic.surface.chrome.background : undefined, marginTop: FLOATING_CHROME_ANDROID_TOP_GAP, paddingTop: chromeTopPadding, paddingHorizontal: 8, paddingBottom: FLOATING_CHROME_BOTTOM_PADDING }}>
           <ChatPersistentHeader
             themeId={canonicalThemeId}
             colors={colors}
@@ -144,7 +144,8 @@ export function FloatingChrome({
             modelStatusColor={providerHealth?.code ? providerHealthTone.foreground : colors.textTertiary}
             modelMenuOpen={showOptions}
             leadingGlyph={leadingChromeIsBack ? 'back' : 'conversation'}
-            leadingLabel={leadingChromeIsBack ? t('common.back') : t('conversation.title')}
+            leadingLabel={leadingChromeIsBack ? t('common.back') : t('appNavigation.destinations.history')}
+            navigationOnLeft={!leadingChromeIsBack}
             onLeadingPress={onBack}
             onModelPress={onOpenModelPicker}
             modelAccessibilityLabel={`${t('chat.model')}: ${modelIdentity}. ${providerHealth?.code ? providerHealth.description : t('modelStatus.unknown')}`}

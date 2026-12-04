@@ -1,16 +1,17 @@
-import { estimateTextTokens } from '@/core'
 import { createDocumentRevisionService, DocumentRevisionError, sameDocumentRevisionTarget, type DocumentRevisionTarget } from '@/modules/documents'
-import type { ProviderRuntimeCompletionResult } from '@/modules/providers'
+import { assertProviderSelectionConfiguration, ProviderConfigurationConflictError, ProviderContextCapacityError, ProviderExecutionTargetObserverError,
+  snapshotProviderConfiguration, type ProviderRuntimeCompletionResult } from '@/modules/providers'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
 import { getProviderEffectiveBaseUrl } from '@/types/providerBaseUrls'
-import { getModelConfig } from '@/types/modelCatalog'
+import { readModelDeploymentObservation } from '@/types/modelDeployment'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { safeHttpUrl } from '@/utils/sourceUrlSafety'
 import { getPolicyAllowedProviderModels } from './providerModelAccess'
 import { knowledgeRepository } from './knowledgeRepository'
+import { captureProviderModelDeploymentFeedbackScope } from './providerModelDeploymentFeedback'
 import { streamProviderChat } from './providerRuntime'
 
 function targetsFor(providers: readonly AIProvider[], settings: Settings): DocumentRevisionTarget[] {
@@ -35,21 +36,35 @@ function listTargets() {
 export const documentRevision = createDocumentRevisionService({
   getConversation: (id) => useChatStore.getState().conversations.find((item) => item.id === id),
   ensureConversation: async (id, signal) => {
-    if (!signal.aborted && !useChatStore.getState().conversations.some((item) => item.id === id)) await useChatStore.getState().loadAll()
+    await useChatStore.getState().ensureLoaded(id, signal)
   },
   readLocalSource: (reference, options) => knowledgeRepository.readLocalSource(reference, options),
   listTargets,
   async generate({ target, systemPrompt, userPrompt, signal }) {
-    const provider = await useSettingsStore.getState().hydrateProviderKey(target.providerId)
-    const settings = useSettingsStore.getState().settings
+    const state = useSettingsStore.getState()
+    const expected = snapshotProviderConfiguration(state.providers.find(item => item.id === target.providerId))
+    if (!expected) throw new DocumentRevisionError('targetChanged')
+    const checkConfiguration = captureProviderModelDeploymentFeedbackScope()
+    const readCurrentTarget = () => {
+      const { providers, settings } = useSettingsStore.getState()
+      const current = providers.find(item => item.id === target.providerId)
+      try {
+        checkConfiguration()
+        assertProviderSelectionConfiguration(current, expected)
+      } catch { throw new DocumentRevisionError('targetChanged') }
+      if (!current || !targetsFor([current], settings).some(item => sameDocumentRevisionTarget(item, target))) {
+        throw new DocumentRevisionError('targetChanged')
+      }
+      return { current, settings }
+    }
+    const provider = await state.hydrateProviderKey(target.providerId, { signal, providers: [expected] }).catch(error => {
+      if (signal.aborted) throw cancelled()
+      if (error instanceof ProviderConfigurationConflictError) throw new DocumentRevisionError('targetChanged')
+      throw error
+    })
     if (signal.aborted) throw cancelled()
-    if (!provider || !listTargets().some((item) => sameDocumentRevisionTarget(item, target))
-      || !targetsFor([provider], settings).some((item) => sameDocumentRevisionTarget(item, target))) throw new DocumentRevisionError('targetChanged')
-    const model = getModelConfig(target.upstreamModel, provider.type, provider.modelConfigs)
-    const maxTokens = Math.min(4096, model.maxOutputTokens)
-    // Existing estimator is admission guidance, not a native tokenizer guarantee.
-    // Never silently truncate the user's draft or chosen source text to make it fit.
-    if (estimateTextTokens(systemPrompt) + estimateTextTokens(userPrompt) + maxTokens + 128 > model.contextWindow) throw new DocumentRevisionError('inputTooLong')
+    const { settings } = readCurrentTarget()
+    if (!provider || !targetsFor([provider], settings).some((item) => sameDocumentRevisionTarget(item, target))) throw new DocumentRevisionError('targetChanged')
     const controller = new AbortController()
     const abort = () => controller.abort()
     signal.addEventListener('abort', abort, { once: true })
@@ -60,15 +75,33 @@ export const documentRevision = createDocumentRevisionService({
       const handle = await streamProviderChat({
         provider, model: target.model, systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
-        maxTokens, temperature: 0.2, generationParameterSources: { temperature: 'internal-policy', maxTokens: 'internal-policy' },
+        // The runtime binds the sending key before clamping output and checking the assembled request.
+        maxTokens: 4096, temperature: 0.2, generationParameterSources: { temperature: 'internal-policy', maxTokens: 'internal-policy' },
         stream: false, signal: controller.signal, webSearchMode: 'off', allowFallback: false,
         remoteCompactEligible: false, usageContext: { source: 'other' },
-        settings: { ...settings, remoteCompactMode: 'off', upstreamMaxRetries: 0 },
+        settings: { ...settings, remoteCompactMode: 'off', modelContextCompressionEnabled: false, upstreamMaxRetries: 0 },
+        readCurrentDeploymentLimits(providerId, model, credentialGroupId, upstreamProviderId) {
+          const { current } = readCurrentTarget()
+          if (providerId !== target.providerId || model !== target.upstreamModel) throw new DocumentRevisionError('targetChanged')
+          return readModelDeploymentObservation(current, model, credentialGroupId, upstreamProviderId)
+        },
       }, () => undefined, (result) => { completed = result }, (error) => { failure = error })
       await handle.done
       if (signal.aborted) throw cancelled()
+      if (failure instanceof ProviderContextCapacityError || failure instanceof ProviderExecutionTargetObserverError) throw failure
       if (controller.signal.aborted || failure || !completed || completed.providerToolCalls?.length) throw new DocumentRevisionError('generationFailed')
       return completed.text
+    } catch (error) {
+      if (signal.aborted) throw cancelled()
+      const rejection = error instanceof ProviderExecutionTargetObserverError ? error.cause : error
+      if (rejection instanceof DocumentRevisionError) throw rejection
+      if (rejection instanceof ProviderContextCapacityError) {
+        if (rejection.code === 'context_capacity') throw new DocumentRevisionError('inputTooLong')
+        if (rejection.code === 'max_tokens_exceeded') {
+          throw Object.assign(new DocumentRevisionError('generationFailed'), { cause: rejection })
+        }
+      }
+      throw error
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', abort)

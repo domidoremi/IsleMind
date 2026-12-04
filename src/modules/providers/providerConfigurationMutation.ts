@@ -7,8 +7,8 @@ export interface ProviderConfigurationMutationOptions {
 }
 
 export class ProviderConfigurationConflictError extends Error {
-  constructor() {
-    super('provider_configuration_conflict')
+  constructor(message = 'provider_configuration_conflict') {
+    super(message)
     this.name = 'ProviderConfigurationConflictError'
   }
 }
@@ -52,13 +52,14 @@ export function withoutProviderCredentialHealth(provider: Readonly<AIProvider>):
   })) }
 }
 
-/** Dispatch keeps configuration stable while accepting newer execution-only health. */
+/** Dispatch keeps user configuration stable while accepting newer execution evidence. */
 export function assertProviderSelectionConfiguration(
   current: AIProvider | undefined,
   expected: Readonly<AIProvider> | null | undefined,
 ): void {
-  assertProviderConfiguration(current && withoutProviderCredentialHealth(current),
-    expected == null ? expected : withoutProviderCredentialHealth(expected))
+  const selectionConfiguration = (provider: Readonly<AIProvider>) => ({ ...withoutProviderCredentialHealth(provider), modelDeploymentObservations: undefined })
+  assertProviderConfiguration(current && selectionConfiguration(current),
+    expected == null ? expected : selectionConfiguration(expected))
 }
 
 /** Rebase retained keys at metadata commit, including updates during secure-storage awaits. */

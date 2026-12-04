@@ -1,7 +1,8 @@
-import { useLocalSearchParams } from 'expo-router'
+import { router, useLocalSearchParams } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { createLazyComponent } from '@/utils/lazyLoad'
 import { SettingsPageShell } from '@/components/settings/SettingsPageShell'
+import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 import { useSettingsStore } from '@/store/settingsStore'
 
 // 懒加载知识面板组件
@@ -16,7 +17,10 @@ export default function KnowledgeSettingsScreen() {
   const focus = params.focus === 'import' ? 'import' : undefined
   return (
     <SettingsPageShell title={t('settings.knowledge')} subtitle={t('settings.knowledgeDescription')} focusKey={params.focus}>
-      <ContextPanel providers={providers} section="knowledge" focus={focus} />
+      <ContextPanel providers={providers} section="knowledge" focus={focus}
+        onOpenKnowledge={documentId => router.push({
+          pathname: '/settings/knowledge/[documentId]', params: { documentId: encodeDynamicRouteParam(documentId) },
+        })} />
     </SettingsPageShell>
   )
 }

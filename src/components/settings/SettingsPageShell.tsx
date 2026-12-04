@@ -1,6 +1,8 @@
+import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { BackHandler, Keyboard, Platform, View, useWindowDimensions } from 'react-native'
+import { BackHandler, Keyboard, Platform, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { router, useLocalSearchParams, useNavigation, usePathname } from 'expo-router'
 import { useIsFocused } from 'expo-router/react-navigation'
@@ -32,7 +34,7 @@ function SettingsPageFrame({ title, subtitle, children, scrollable = true }: Pro
   const { t } = useTranslation()
   const pathname = usePathname()
   const params = useLocalSearchParams<{ returnTo?: string | string[]; section?: string; locate?: string }>()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const compact = width / fontScale < 430
   const motion = useMotionPreference(true)
   const motionRef = useRef(motion)
@@ -88,7 +90,7 @@ function SettingsPageFrame({ title, subtitle, children, scrollable = true }: Pro
   targetRef.current = target
   const revealKeyboardInput = useCallback(() => {
     if (Platform.OS === 'web' || !keyboardViewport.current || !ready.current
-      || (targetRef.current && consumed.current !== targetRef.current)) return
+      || (targetRef.current && nodes.current.has(targetRef.current) && consumed.current !== targetRef.current)) return
     if (keyboardFrame.current !== null) cancelAnimationFrame(keyboardFrame.current)
     const request = epoch.current
     keyboardFrame.current = requestAnimationFrame(() => {
@@ -219,7 +221,7 @@ function SettingsPageFrame({ title, subtitle, children, scrollable = true }: Pro
     <AppIcon name="undo" size={18} color={colors.textSecondary} />
   </IslePressable> : undefined
   const content = <View ref={contentRef} collapsable={false} style={{ width: '100%', maxWidth: 860, alignSelf: 'center', flex: scrollable ? undefined : 1 }}>
-    <Experience titleRef={titleRef} title={taskNavigation?.title ?? title} subtitle={taskNavigation ? undefined : subtitle} trailing={<View style={{ flexDirection: 'row', alignItems: 'center' }}><PageFeedbackIndicator action={undoControl} /><SettingsHelpButton compact topic={settingsHelpTopic(pathname, target)} /></View>} rootTitle={t('settings.title')} routeKey={pathname.split('/').filter(Boolean).pop() ?? 'settings'} compact={compact} leading={leading}>
+    <Experience titleRef={titleRef} title={taskNavigation?.title ?? title} subtitle={taskNavigation ? undefined : subtitle} trailing={<View style={{ flexDirection: 'row', alignItems: 'center' }}><PageFeedbackIndicator action={undoControl} /><SettingsHelpButton compact topic={settingsHelpTopic(pathname, target)} /><AppNavigationButton beforeNavigate={leave} /></View>} rootTitle={t('settings.title')} routeKey={pathname.split('/').filter(Boolean).pop() ?? 'settings'} compact={compact} leading={leading}>
       {null}
     </Experience>
     <View style={scrollable ? undefined : { flex: 1 }}>{children}</View>

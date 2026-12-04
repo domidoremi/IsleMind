@@ -6,10 +6,10 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import type { RedactedUsageDetailField, RedactedUsageRequestDetail } from './usageRequestDetailTypes'
 
 const readingIds = new Set(['total', 'latency'])
-const routeIds = new Set(['provider', 'original-provider', 'original-model', 'source', 'measurement'])
+const routeIds = new Set(['provider', 'credential-group', 'original-provider', 'original-model', 'reported-model', 'reported-source', 'upstream', 'routing-plan', 'source', 'measurement'])
 const tokenIds = new Set(['input', 'output', 'cache', 'reasoning'])
-const timingIds = new Set(['first-token', 'cost'])
-const diagnosticIds = new Set(['retries', 'failovers', 'error'])
+const timingIds = new Set(['first-token', 'cost', 'pricing', 'price-version', 'start', 'end'])
+const diagnosticIds = new Set(['retries', 'failovers', 'http', 'error'])
 
 export function UsageRequestDetail({ detail, redactedLabel, statusColor }: {
   detail: RedactedUsageRequestDetail
@@ -33,7 +33,11 @@ export function UsageRequestDetail({ detail, redactedLabel, statusColor }: {
     { id: 'other', label: t('usage.detailOther'), fields: detail.fields.filter(field => !knownIds.has(field.id)) },
   ]
 
-  return <View testID="usage-request-detail" style={[styles.root, { backgroundColor: colors.material.sheet.body }]} onLayout={event => setColumnWidth(event.nativeEvent.layout.width)}>
+  return <View testID="usage-request-detail" style={[styles.root, { backgroundColor: colors.material.sheet.body }]} onLayout={event => {
+    const measuredWidth = event.nativeEvent.layout.width
+    // Covered Web routes report zero; keep their last visible layout for Back.
+    if (measuredWidth > 0) setColumnWidth(measuredWidth)
+  }}>
     <View style={styles.heading}>
       <View style={styles.statusLine}>
         <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
@@ -67,8 +71,8 @@ function DetailField({ field, prominent = false, headline = false }: {
       : field.tone === 'danger' ? colors.ui.tone.danger.foreground : colors.text
   return <View testID={`usage-detail-field-${field.id}`} style={styles.field}>
     <Text style={[typography.caption, { color: colors.textSecondary }]}>{field.label}</Text>
-    <Text selectable testID={`usage-detail-value-${field.id}`}
-      style={[headline ? typography.headline : prominent ? typography.title : typography.body, prominent && styles.reading, { color: valueColor }]}>{field.value}</Text>
+    <Text selectable testID={`usage-detail-value-${field.id}`} textBreakStrategy="simple"
+      style={[headline ? typography.headline : prominent ? typography.title : typography.body, prominent && styles.reading, styles.value, { color: valueColor }]}>{field.value}</Text>
   </View>
 }
 
@@ -82,5 +86,6 @@ const styles = StyleSheet.create({
   cell: { minWidth: 0, flexBasis: '44%', flexGrow: 1 },
   singleCell: { flexBasis: '100%' },
   field: { minWidth: 0, gap: 5 },
+  value: { minWidth: 0, alignSelf: 'flex-start', maxWidth: '100%' },
   reading: { fontSize: 28, lineHeight: 34 },
 })

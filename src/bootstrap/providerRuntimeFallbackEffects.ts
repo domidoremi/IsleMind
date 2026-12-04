@@ -1,7 +1,6 @@
 import {
   buildProviderFallbackDecisionEvent,
   classifyProviderFailure,
-  retryAfterMsFromFailure,
   type ProviderFailoverDecision,
   type ProviderFailoverRoute,
   type ProviderFailureClassification,
@@ -27,6 +26,11 @@ export interface ProviderRuntimeFallbackPlan {
   selection?: ProviderChatSelection
 }
 
+export interface ProviderHttpRetryAfter {
+  receivedAtMs: number
+  delayMs: number
+}
+
 export interface ProviderRuntimeFallbackEffects {
   logDecision(req: ProviderRuntimeChatRequest, plan: ProviderRuntimeFallbackPlan): Promise<void>
   recordRouteFailure(
@@ -36,26 +40,28 @@ export interface ProviderRuntimeFallbackEffects {
     signal: AbortSignal,
     emptyResponse?: boolean,
     req?: ProviderRuntimeChatRequest,
+    retryAfter?: ProviderHttpRetryAfter,
   ): Promise<void>
-  recordRouteSuccess(route: ProviderFailoverRoute, signal: AbortSignal, req?: ProviderRuntimeChatRequest): Promise<void>
+  recordRouteSuccess(route: ProviderFailoverRoute, signal: AbortSignal, req?: ProviderRuntimeChatRequest, attemptStartedAtMs?: number): Promise<void>
 }
 
 export const providerRuntimeFallbackEffects: ProviderRuntimeFallbackEffects = {
-  async recordRouteSuccess(route, signal, req) {
+  async recordRouteSuccess(route, signal, req, attemptStartedAtMs) {
     if (signal.aborted) return
-    await recordProviderRuntimeRouteSuccess(route, { req })
+    await recordProviderRuntimeRouteSuccess(route, { req, attemptStartedAtMs })
   },
 
-  async recordRouteFailure(route, status, responseText, signal, emptyResponse, req) {
-    if (signal.aborted) return
+  async recordRouteFailure(route, status, responseText, signal, emptyResponse, req, retryAfter) {
+    // A stop does not invalidate a Retry-After already received from this route.
+    if (signal.aborted && !retryAfter) return
     const classification = classifyProviderFailure({ status, errorMessage: responseText, emptyResponse })
-    if (signal.aborted) return
     await recordProviderRuntimeRouteFailure(route, {
       req,
       status,
       responseText,
       trigger: classification.trigger,
-      retryAfterMs: retryAfterMsFromFailure(status),
+      nowMs: retryAfter?.receivedAtMs,
+      retryAfterMs: retryAfter?.delayMs,
     })
   },
 

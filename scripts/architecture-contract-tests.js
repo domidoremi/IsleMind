@@ -4,6 +4,10 @@ const os = require('node:os')
 const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { Database } = require('bun:sqlite')
+const { mock } = require('bun:test')
+
+// The host suite uses injected ports. Supply Platform without loading React Native's Flow entry.
+mock.module('react-native', () => ({ Platform: { OS: 'web' } }))
 
 async function main() {
   const core = await import('../src/core/index.ts')
@@ -120,6 +124,7 @@ async function main() {
   await testConversationSkillApplication(conversationModule, conversationSkillCommandModule)
   await testConversationStorePersistencePort(conversationStorePersistenceCommandModule)
   await testConversationPagination(conversationModule)
+  await testConversationReplacementTransaction(conversationModule, runtimeModule)
   await testPortableDataPayloadRuntime(dataManagementModule)
   await testPortableDataResetRuntime(dataManagementModule)
   await testPortableDataApplication(dataManagementModule, portableDataCommandModule)
@@ -145,15 +150,12 @@ async function testConversationStorePersistencePort(commandModule) {
     updatedAt: 20,
   })
   const records = Object.freeze([conversation])
+  const page = Object.freeze({ rows: [{ id: conversation.id, title: conversation.title, updatedAt: 20, preview: '' }], hasMore: false })
   const calls = []
   const persistence = {
-    async loadRecords() {
-      calls.push(['load-records'])
-      return records
-    },
-    async loadPage(input) {
-      calls.push(['load-page', input])
-      return { conversations: [...records], hasMore: false }
+    async loadHistoryPage(input) {
+      calls.push(['load-history-page', input])
+      return page
     },
     async loadRecord(value) {
       calls.push(['load-record', value])
@@ -178,14 +180,14 @@ async function testConversationStorePersistencePort(commandModule) {
   }
 
   assert.throws(
-    () => commandModule.loadConversationRecords(),
+    () => commandModule.loadConversationHistoryPage(),
     new RegExp(commandModule.CONVERSATION_STORE_PERSISTENCE_UNINITIALIZED_ERROR),
     'conversation-store presentation reads fail closed before bootstrap binding',
   )
   commandModule.bindConversationStorePersistence(persistence)
   commandModule.bindConversationStorePersistence(persistence)
-  assert.equal(await commandModule.loadConversationRecords(), records, 'conversation-store binding preserves record-list identity')
-  assert.deepEqual(await commandModule.loadConversationPage({ limit: 2 }), { conversations: [...records], hasMore: false }, 'conversation-store binding exposes bounded pages')
+  const historyInput = { cursor: '20:another-conversation', limit: 2 }
+  assert.equal(await commandModule.loadConversationHistoryPage(historyInput), page, 'conversation-store binding exposes lightweight pages without widening them')
   assert.equal(await commandModule.loadConversationRecord(conversation.id), conversation, 'conversation-store binding loads an addressed record')
   assert.equal(await commandModule.readActiveConversationSelection(), conversation.id, 'conversation-store binding preserves active selection')
   await commandModule.saveConversationRecord(conversation)
@@ -193,8 +195,7 @@ async function testConversationStorePersistencePort(commandModule) {
   await commandModule.replaceConversationRecords(records)
   await commandModule.writeActiveConversationSelection(null)
   assert.deepEqual(calls, [
-    ['load-records'],
-    ['load-page', { limit: 2 }],
+    ['load-history-page', historyInput],
     ['load-record', conversation.id],
     ['read-active-selection'],
     ['save-record', conversation],
@@ -251,6 +252,12 @@ async function testConversationPagination(conversationModule) {
       ['conversation-page-002', 'conversation-page-003'],
       'conversation cursors advance without repeating the previous page',
     )
+    const history = await repository.loadHistoryPage({ cursor: firstPage.nextCursor, limit: 2 })
+    assert.deepEqual(history, {
+      rows: secondPage.conversations.map(({ id, title, updatedAt }) => ({ id, title, updatedAt, preview: '' })),
+      hasMore: secondPage.hasMore,
+      nextCursor: secondPage.nextCursor,
+    }, 'history shares the repository cursor but does not return hydrated conversations')
 
     const boundedPage = await repository.loadPage({ limit: 1000 })
     assert.equal(boundedPage.conversations.length, 100, 'conversation page size is capped at the repository maximum')
@@ -263,6 +270,59 @@ async function testConversationPagination(conversationModule) {
       /persisted conversation record is invalid/i,
       'malformed conversation cursors fail closed',
     )
+  } finally {
+    database.close()
+  }
+}
+
+async function testConversationReplacementTransaction(conversationModule, runtimeModule) {
+  const database = new Database(':memory:')
+  try {
+    const provider = createBunSqliteProvider(database)
+    const conversations = conversationModule.createSqliteConversationRepository(provider)
+    const runs = runtimeModule.createSqliteAssistantRunPersistence(provider)
+    const chat = {
+      id: 'replacement-chat', title: 'Source', providerId: 'fixture', model: 'fixture',
+      systemPrompt: '', temperature: 0, maxTokens: 100, createdAt: 1, updatedAt: 2,
+      messages: [{ id: 'answer', role: 'assistant', content: 'Source answer', timestamp: 2 }],
+    }
+    const runId = 'replacement-run'
+    await conversations.replaceAll([chat])
+    await runs.save({
+      id: runId, kind: 'chat', status: 'paused', conversationId: chat.id, responseMessageId: 'answer',
+      providerId: chat.providerId, model: chat.model, contextSnapshotId: 'fixture-context', createdAt: 2, journalSequence: 0,
+      workspaceWritebackHandoff: {
+        schema: 'islemind.assistant-conversation-workspace-writeback-handoff.v1',
+        assistantRunId: runId, conversationId: chat.id, assistantMessageId: 'answer',
+        workspaceId: 'fixture-workspace', repositoryAuthorityRevision: 1, occurredAt: 3,
+        latestUserInput: 'Fixture input', orderedCharacterIds: [],
+        idempotencyKey: `islemind.chat-workspace-writeback.v1:sha256:${'a'.repeat(64)}`,
+        policy: {
+          schema: 'islemind.assistant-conversation-workspace-writeback-policy.v1', summary: 'commit',
+          characterUpdates: 'review', lorebookUpdates: 'review', relationshipMemoryUpdates: 'review', sceneUpdates: 'review',
+        },
+      },
+    })
+    const receiptOwners = async () => (await runs.listWorkspaceWritebackRecoveryTargets()).targets.map(row => row.assistantRunId)
+    assert.deepEqual(await receiptOwners(), [runId])
+    const source = await conversations.loadReplacementSnapshot()
+    const target = [{ ...source[0], messages: [{ ...source[0].messages[0], content: 'Imported answer' }] }]
+    const updateOwners = await runs.prepareWorkspaceWritebackReceiptOwnerUpdate('fixture-operation', () => true)
+    assert.equal(await conversations.compareAndReplaceSnapshot(target, [target], updateOwners), false,
+      'a stale expected snapshot cannot start the replacement')
+    assert.deepEqual(await conversations.loadReplacementSnapshot(), source, 'a stale guard leaves conversations unchanged')
+    assert.deepEqual(await receiptOwners(), [runId], 'a stale guard leaves receipt ownership unchanged')
+
+    await assert.rejects(conversations.compareAndReplaceSnapshot(target, [source], async transaction => {
+      await updateOwners(transaction)
+      await transaction.run('DELETE FROM conversation_message_records WHERE conversationId = ?', [chat.id])
+    }), conversationModule.ConversationRepositoryDataError, 'replacement is verified before its transaction commits')
+    assert.deepEqual(await conversations.loadReplacementSnapshot(), source, 'failed verification rolls back the replacement')
+    assert.deepEqual(await receiptOwners(), [runId], 'failed verification also rolls back receipt ownership')
+
+    assert.equal(await conversations.compareAndReplaceSnapshot(target, [source], updateOwners), true)
+    assert.deepEqual(await conversations.loadReplacementSnapshot(), target)
+    assert.deepEqual(await receiptOwners(), [], 'a verified replacement also commits its receipt ownership update')
   } finally {
     database.close()
   }
@@ -658,6 +718,7 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
   }
   const workspaceSnapshot = Object.freeze({ schema: 'islemind.tavern.v2' })
   const workspaceAudit = Object.freeze({ included: 1 })
+  const localConversation = { ...conversation, id: 'retained-local-chat' }
   const runtime = dataManagementModule.createPortableDataPayloadRuntime({
     records: {
       async loadSettings() {
@@ -671,6 +732,7 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
     },
     conversations: {
       async loadAll() { return [conversation] },
+      async loadReplacementSnapshot() { return [localConversation] },
     },
     knowledge: {
       async exportSnapshot() { return { memories: [], documents: [], chunks: [] } },
@@ -718,8 +780,10 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
       },
     },
     recovery: {
-      async importApplication(plan, options) {
+      async importApplication(request, options) {
         calls.push({ kind: 'recovery', signal: options?.signal })
+        const plan = await request.buildPlan()
+        assert.deepEqual(plan.selection, request.selection, 'built plan preserves the admitted backup selection')
         recoveryPlans.push(plan)
         return { status: 'committed', cancellationObserved: false }
       },
@@ -771,6 +835,12 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
   )
   assert.equal(recoveryPlans.length, 1, 'pre-cancelled payload import does not construct another recovery plan')
 
+  const chatBackup = await runtime.exportJson({ selection: { mode: 'selective', categories: ['conversations'] } })
+  assert.deepEqual(await runtime.importJson(chatBackup.json), { ok: true, kind: 'islemind', conversations: 2 })
+  assert.deepEqual(recoveryPlans[1].conversationMergeBase, [localConversation], 'selective merge carries the exact replacement baseline into recovery')
+  assert.deepEqual(recoveryPlans[1].conversations.find(chat => chat.id === localConversation.id), localConversation,
+    'selective merge retains existing local chats without applying imported-value normalization')
+
   const mem0Result = await runtime.importJson(JSON.stringify({
     schema: 'islemind.mem0.v1',
     memories: [{ id: 'portable-memory', memory: 'Review this memory' }],
@@ -795,6 +865,10 @@ async function testPortableDataResetRuntime(dataManagementModule) {
       calls.push('prepare')
       return snapshot
     },
+    async beforeClear(input) {
+      assert.equal(input, snapshot, 'the reset prerequisite receives the prepared snapshot')
+      calls.push('prerequisite')
+    },
     participants: [
       {
         id: 'records',
@@ -814,8 +888,8 @@ async function testPortableDataResetRuntime(dataManagementModule) {
     reportFailure(error) { calls.push(error) },
   })
   await runtime.clearAllData()
-  assert.equal(calls[0], 'prepare', 'reset captures its recovery-sensitive snapshot before any cleanup effect')
-  assert.deepEqual(new Set(calls.slice(1)), new Set(['records', 'secure-state']), 'reset invokes every uniquely identified participant')
+  assert.deepEqual(calls.slice(0, 2), ['prepare', 'prerequisite'], 'reset captures its snapshot and completes the prerequisite before cleanup')
+  assert.deepEqual(new Set(calls.slice(2)), new Set(['records', 'secure-state']), 'reset invokes every uniquely identified participant')
 
   assert.throws(
     () => dataManagementModule.createPortableDataResetRuntime({
@@ -945,9 +1019,9 @@ async function testPortableDataApplication(dataManagementModule, commandModule) 
   assert.deepEqual(calls.slice(-4).map((call) => call.kind), ['transfer-select', 'payload-import', 'refresh', 'refresh-failure'], 'projection failure is reported after the committed import')
   assert.equal(calls.at(-1).error, refreshFailure, 'projection failure reporting preserves the exact error identity')
 
-  failRefresh = false
+  const beforeClear = calls.length
   await application.clearAllData()
-  assert.deepEqual(calls.slice(-2).map((call) => call.kind), ['payload-clear', 'refresh'], 'clear data refreshes projections only after durable clearing')
+  assert.deepEqual(calls.slice(beforeClear).map((call) => call.kind), ['payload-clear'], 'clear data leaves projection updates to the reset participants')
 
   let refreshAfterFailedClear = false
   const failedClearApplication = dataManagementModule.createPortableDataApplication({
@@ -1040,13 +1114,14 @@ async function testPortableDataApplication(dataManagementModule, commandModule) 
   assert.match(conversationSkillBootstrapSource, /createConversationSkillApplication\([\s\S]*readApplicationDataRecord<unknown>\('SKILLS'\)[\s\S]*writeApplicationDataRecord\('SKILLS'[\s\S]*bindConversationSkillApplication/, 'bootstrap composes strict skill records and binds the target application')
   assert.match(conversationSkillBootstrapSource, /if \(__DEV__ && metroHotModule\?\.hot\)[\s\S]*initializeConversationSkills\(\)[\s\S]*metroHotModule\.hot\.dispose\([\s\S]*releaseConversationSkillApplication\(conversationSkillApplication\)[\s\S]*initialized = false/, 'conversation skill HMR rebinds before React effects reconnect, then releases and resets initialization on dispose')
   assert.match(conversationSkillCommandSource, /CONVERSATION_SKILL_RUNTIME_UNINITIALIZED_ERROR[\s\S]*bindConversationSkillApplication[\s\S]*releaseConversationSkillApplication[\s\S]*requireApplication/, 'skill presentation consumers cross a fail-closed binding')
-  assert.match(conversationStorePersistenceSource, /export interface ConversationStorePersistencePort[\s\S]*loadRecords\(\)[\s\S]*replaceRecords\(conversations:[\s\S]*readActiveSelection\(\)/, 'Conversations publicly owns SQLite records and active-selection persistence')
-  assert.match(conversationStorePersistenceBootstrapSource, /conversationPersistence\.loadAll\(\)[\s\S]*readApplicationDataRecord<string \| null>\('ACTIVE_CONVERSATION'\)[\s\S]*bindConversationStorePersistence/, 'bootstrap composes Conversations persistence from SQLite plus current active selection')
+  assert.match(conversationStorePersistenceSource, /export interface ConversationStorePersistencePort[\s\S]*loadHistoryPage(?:\(|:)[\s\S]*loadRecord:[\s\S]*replaceRecords\(conversations:[\s\S]*readActiveSelection\(\)/, 'Conversations owns lightweight history, addressed records and active-selection persistence')
+  assert.doesNotMatch(conversationStorePersistenceSource, /\b(?:loadRecords|loadPage)\s*[:(]/, 'Chat cannot request full-record page hydration through its port')
+  assert.match(conversationStorePersistenceBootstrapSource, /conversationPersistence\.loadHistoryPage\([\s\S]*readApplicationDataRecord<string \| null>\('ACTIVE_CONVERSATION'\)[\s\S]*bindConversationStorePersistence/, 'bootstrap composes lightweight history with the current active selection')
   assert.match(conversationStorePersistenceCommandSource, /CONVERSATION_STORE_PERSISTENCE_UNINITIALIZED_ERROR[\s\S]*bindConversationStorePersistence[\s\S]*releaseConversationStorePersistence[\s\S]*requirePersistence/, 'Chat store persistence crosses a fail-closed presentation binding')
   assert.match(chatStoreSource, /@\/presentation\/features\/conversations\/conversationStorePersistenceCommand/, 'Chat store consumes the Conversations persistence command')
   assert.doesNotMatch(chatStoreSource, /@\/services\/storage|@\/bootstrap\/conversationPersistence/, 'Chat store cannot return to legacy storage or concrete bootstrap persistence')
   assert.doesNotMatch(chatStoreSource, /readLegacyConversationCache|writeLegacyConversationCache|asyncStorageWriteQueue/, 'Chat persistence has no legacy cache path')
-  assert.match(chatStoreSource, /loadConversationRecords\(\)[\s\S]*writeActiveConversationSelection\(null\)/, 'Chat hydration persists confirmed-empty selection')
+  assert.doesNotMatch(chatStoreSource, /\b(?:loadConversationRecords|loadConversationPage|hydrateSqliteConversationsInBackground)\b/, 'Chat hydration cannot fall back to full-record browsing')
   assert.equal(fs.existsSync(path.join(root, 'src/services/skills.ts')), false, 'the superseded Skills service stays deleted')
   assert.equal(fs.existsSync(path.join(root, 'src/services/storage.ts')), false, 'the legacy storage alias is deleted')
   for (const [relativePath, source] of bootstrappedRecordConsumerSources) {
@@ -1069,28 +1144,53 @@ async function testPortableDataApplication(dataManagementModule, commandModule) 
 }
 
 async function testAssistantConversationWorkspaceWritebackRecovery(runtimeModule) {
+  const target = (name, expectedAuthorityRevision = 1) => Object.freeze({
+    assistantRunId: `run-${name}`,
+    conversationId: `conversation-run-${name}`,
+    assistantMessageId: `message-${name}`,
+    workspaceId: `workspace-message-${name}`,
+    expectedAuthorityRevision,
+    idempotencyKey: `receipt-message-${name}`,
+  })
+  const targets = [
+    target('applied', 3),
+    target('no-changes', 7),
+    target('already-projected'),
+    target('none'),
+    target('ambiguous'),
+    target('failed'),
+    target('malformed'),
+    target('other-workspace'),
+    target('other-key'),
+    target('other-revision'),
+    target('missing-message'),
+    target('projection-failed'),
+  ]
+  const targetsByMessage = new Map(targets.map((binding) => [binding.assistantMessageId, binding]))
   const lookupInputs = []
   const projections = []
-  const committed = (input, outcomeStatus, authorityRevision, createdAt) => Object.freeze({
+  const acknowledged = []
+  const completedProjections = new Map()
+  const committed = (binding, outcomeStatus, authorityRevision, createdAt, overrides = {}) => Object.freeze({
     status: 'committed',
-    receipt: Object.freeze({
-      ...input,
-      workspaceId: `workspace-${input.assistantMessageId}`,
-      expectedAuthorityRevision: outcomeStatus === 'applied' ? authorityRevision - 1 : authorityRevision,
-      idempotencyKey: `receipt-${input.assistantMessageId}`,
-      outcomeStatus,
-      authorityRevision,
-      createdAt,
-    }),
+    receipt: Object.freeze({ ...binding, outcomeStatus, authorityRevision, createdAt, ...overrides }),
   })
   const runtime = runtimeModule.createAssistantConversationWorkspaceWritebackRecoveryRuntime({
+    async listTargets() {
+      return { targets: Object.freeze([...targets, targets[0]]), invalidTargetCount: 1 }
+    },
     async lookupReceipt(input) {
       lookupInputs.push(input)
+      const binding = targetsByMessage.get(input.assistantMessageId)
       switch (input.assistantMessageId) {
         case 'message-applied':
-          return committed(input, 'applied', 4, 400)
+          return committed(binding, 'applied', 4, 400)
         case 'message-no-changes':
-          return committed(input, 'no_changes', 7, 700)
+          return committed(binding, 'no_changes', 7, 700)
+        case 'message-already-projected':
+        case 'message-missing-message':
+        case 'message-projection-failed':
+          return committed(binding, 'applied', 2, 200)
         case 'message-none':
           return Object.freeze({ status: 'none' })
         case 'message-ambiguous':
@@ -1098,17 +1198,15 @@ async function testAssistantConversationWorkspaceWritebackRecovery(runtimeModule
         case 'message-failed':
           return Object.freeze({ status: 'failed', code: 'invalid_receipt' })
         case 'message-malformed':
-          return Object.freeze({
-            status: 'committed',
-            receipt: Object.freeze({
-              ...committed(input, 'applied', 9, 900).receipt,
-              assistantMessageId: 'different-message',
-            }),
-          })
-        case 'message-projection-failed':
-          return committed(input, 'applied', 11, 1_100)
+          return committed(binding, 'applied', 2, 200, { assistantMessageId: 'different-message' })
+        case 'message-other-workspace':
+          return committed(binding, 'applied', 2, 200, { workspaceId: 'different-workspace' })
+        case 'message-other-key':
+          return committed(binding, 'applied', 2, 200, { idempotencyKey: 'different-key' })
+        case 'message-other-revision':
+          return committed(binding, 'applied', 3, 200, { expectedAuthorityRevision: 2 })
         default:
-          throw new Error('An unexpected recovered run reached receipt lookup.')
+          throw new Error('An unexpected binding reached receipt lookup.')
       }
     },
     async projectWorkspaceWritebackOutcome(projection) {
@@ -1116,52 +1214,40 @@ async function testAssistantConversationWorkspaceWritebackRecovery(runtimeModule
       if (projection.assistantMessageId === 'message-projection-failed') {
         throw new Error('Recovered trace projection failed.')
       }
+      const result = projection.assistantMessageId === 'message-already-projected' ? 'unchanged'
+        : projection.assistantMessageId === 'message-missing-message' ? 'missing' : 'projected'
+      await Promise.resolve()
+      completedProjections.set(projection.assistantRunId, result)
+      return result
+    },
+    async markReconciled(binding) {
+      acknowledged.push([binding, completedProjections.get(binding.assistantRunId)])
     },
   })
-  const interruptedRun = (id, responseMessageId) => Object.freeze({
-    id,
-    kind: 'chat',
-    conversationId: `conversation-${id}`,
-    responseMessageId,
-    providerId: 'provider-recovery',
-    model: 'model-recovery',
-    contextSnapshotId: `context-${id}`,
-    status: 'failed',
-    createdAt: 1,
-    completedAt: 2,
-    journalSequence: 3,
-    failure: Object.freeze({ code: 'interrupted', message: 'Interrupted during restart.' }),
-  })
-  const appliedRun = interruptedRun('run-applied', 'message-applied')
-  const report = await runtime.reconcile(Object.freeze([
-    appliedRun,
-    interruptedRun('run-no-changes', 'message-no-changes'),
-    interruptedRun('run-none', 'message-none'),
-    interruptedRun('run-ambiguous', 'message-ambiguous'),
-    interruptedRun('run-failed', 'message-failed'),
-    interruptedRun('run-malformed', 'message-malformed'),
-    interruptedRun('run-projection-failed', 'message-projection-failed'),
-    interruptedRun('run-without-message'),
-    Object.freeze({
-      ...interruptedRun('run-not-interrupted', 'message-never-read'),
-      failure: Object.freeze({ code: 'provider_failed', message: 'Not a restart recovery.' }),
-    }),
-    appliedRun,
-  ]), { signal: new AbortController().signal })
+  const report = await runtime.reconcile({ signal: new AbortController().signal })
 
   assert.deepEqual(report, {
     status: 'completed',
-    checkedRunCount: 7,
+    checkedRunCount: 12,
     projectedReceiptCount: 2,
     noReceiptCount: 1,
     ambiguousReceiptCount: 1,
-    failedReceiptCount: 3,
+    failedReceiptCount: 7,
     skippedRunCount: 3,
   }, 'receipt-only recovery reports every committed, absent, ambiguous, failed, and skipped identity')
   assert.equal(Object.isFrozen(report), true, 'receipt-only recovery returns a frozen bounded report')
-  assert.equal(lookupInputs.length, 7, 'duplicate and non-recoverable runs perform no receipt I/O')
+  assert.deepEqual(lookupInputs, targets.map(({ assistantRunId, conversationId, assistantMessageId }) => ({
+    assistantRunId, conversationId, assistantMessageId,
+  })), 'duplicate bindings perform no receipt I/O and lookup receives only the exact identity triple')
   assert.equal(lookupInputs.every(Object.isFrozen), true, 'every receipt lookup identity is frozen')
-  assert.equal(projections.length, 3, 'only validated committed receipts reach projection')
+  assert.deepEqual(projections.map((projection) => projection.assistantMessageId), [
+    'message-applied', 'message-no-changes', 'message-already-projected', 'message-missing-message', 'message-projection-failed',
+  ], 'only validated committed receipts matching every binding field reach the projection port')
+  assert.deepEqual(acknowledged, [
+    [targetsByMessage.get('message-applied'), 'projected'],
+    [targetsByMessage.get('message-no-changes'), 'projected'],
+    [targetsByMessage.get('message-already-projected'), 'unchanged'],
+  ], 'only durable or already present projections are acknowledged; missing and failed writes remain retryable')
   assert.deepEqual(projections[0], {
     assistantRunId: 'run-applied',
     conversationId: 'conversation-run-applied',
@@ -1181,41 +1267,53 @@ async function testAssistantConversationWorkspaceWritebackRecovery(runtimeModule
 
   const preCancelled = new AbortController()
   preCancelled.abort(new Error('cancel before receipt recovery'))
+  let cancelledTargetReads = 0
   let cancelledLookupCalls = 0
+  let cancellationAcknowledgements = 0
   const cancelledRuntime = runtimeModule.createAssistantConversationWorkspaceWritebackRecoveryRuntime({
+    async listTargets() {
+      cancelledTargetReads += 1
+      return { targets, invalidTargetCount: 0 }
+    },
     async lookupReceipt(input, options) {
       cancelledLookupCalls += 1
       options.signal.throwIfAborted()
-      return committed(input, 'applied', 2, 200)
+      return committed(targetsByMessage.get(input.assistantMessageId), 'applied', 4, 400)
     },
-    projectWorkspaceWritebackOutcome() {
+    async projectWorkspaceWritebackOutcome() {
       throw new Error('Cancelled receipt recovery must not project.')
     },
+    async markReconciled() {
+      cancellationAcknowledgements += 1
+    },
   })
-  const cancelledReport = await cancelledRuntime.reconcile(
-    [interruptedRun('run-cancelled', 'message-cancelled')],
-    { signal: preCancelled.signal },
-  )
+  const cancelledReport = await cancelledRuntime.reconcile({ signal: preCancelled.signal })
   assert.equal(cancelledReport.status, 'cancelled', 'pre-cancelled recovery terminates without receipt I/O')
+  assert.equal(cancelledTargetReads, 0, 'pre-cancelled recovery reads no bindings')
   assert.equal(cancelledLookupCalls, 0, 'pre-cancelled recovery performs no lookup')
 
   const midReadCancellation = new AbortController()
   let midReadProjections = 0
   const midReadRuntime = runtimeModule.createAssistantConversationWorkspaceWritebackRecoveryRuntime({
+    async listTargets() {
+      return { targets: [targets[0]], invalidTargetCount: 0 }
+    },
     async lookupReceipt(input) {
       midReadCancellation.abort(new Error('cancel during receipt read'))
-      return committed(input, 'applied', 3, 300)
+      return committed(targetsByMessage.get(input.assistantMessageId), 'applied', 4, 400)
     },
-    projectWorkspaceWritebackOutcome() {
+    async projectWorkspaceWritebackOutcome() {
       midReadProjections += 1
+      return 'projected'
+    },
+    async markReconciled() {
+      cancellationAcknowledgements += 1
     },
   })
-  const midReadReport = await midReadRuntime.reconcile(
-    [interruptedRun('run-mid-read', 'message-mid-read')],
-    { signal: midReadCancellation.signal },
-  )
+  const midReadReport = await midReadRuntime.reconcile({ signal: midReadCancellation.signal })
   assert.equal(midReadReport.status, 'cancelled', 'cancellation observed after lookup suppresses recovered projection')
   assert.equal(midReadProjections, 0, 'post-read cancellation projects no committed receipt')
+  assert.equal(cancellationAcknowledgements, 0, 'cancelled receipt recovery acknowledges no binding')
 }
 
 async function testTavernChatWorkspaceWritebackResolver(workspaceModule) {
@@ -2532,6 +2630,7 @@ async function testSqliteBuiltInWorkspaceFilePort(integrationsModule) {
 async function testSqliteKnowledgeAgenticIndex(knowledgeModule) {
   const database = new Database(':memory:')
   let abortOnGraphWrite
+  let onGraphChunkRead
   try {
     database.exec(`
       CREATE TABLE schema_migrations (
@@ -2548,6 +2647,7 @@ async function testSqliteKnowledgeAgenticIndex(knowledgeModule) {
         size INTEGER NOT NULL,
         chunkCount INTEGER NOT NULL,
         status TEXT NOT NULL,
+        error TEXT,
         sourceUri TEXT,
         rawPath TEXT,
         createdAt INTEGER NOT NULL,
@@ -2589,7 +2689,13 @@ async function testSqliteKnowledgeAgenticIndex(knowledgeModule) {
         return database.query(source).get(...parameters) ?? null
       },
       async getAll(source, parameters = []) {
-        return database.query(source).all(...parameters)
+        const rows = database.query(source).all(...parameters)
+        if (onGraphChunkRead && source.includes('FROM knowledge_chunks AS chunk') && source.includes('WHERE chunk.id IN')) {
+          const pause = onGraphChunkRead
+          onGraphChunkRead = undefined
+          await pause(rows)
+        }
+        return rows
       },
     }
     const provider = {
@@ -2610,14 +2716,8 @@ async function testSqliteKnowledgeAgenticIndex(knowledgeModule) {
         }
       },
     }
-    const repository = {
-      async listDocuments() { return [] },
-      async listChunks() { return [] },
-      async saveDocument() {},
-      async deleteDocument() {},
-      async updateDocumentStatus() {},
-    }
     let now = 200
+    const repository = knowledgeModule.createSqliteKnowledgeRepository(provider, { clock: { now: () => now++ } })
     const index = knowledgeModule.createSqliteKnowledgeAgenticIndex(provider, {
       repository,
       clock: { now: () => now++ },
@@ -2746,6 +2846,31 @@ async function testSqliteKnowledgeAgenticIndex(knowledgeModule) {
         { kind: 'raptor-lite', status: 'cancelled' },
       ],
       'target agentic index retains durable cancellation evidence for the atomic document update',
+    )
+
+    const beforeReplacement = await repository.loadSnapshot()
+    const original = beforeReplacement.chunks.find(({ id }) => id === graphHit.chunkId)
+    assert.ok(original)
+    const replacement = { ...original, title: 'Restored topic', content: 'A different topic from the reviewed backup.', lastHitAt: 1 }
+    const target = { ...beforeReplacement, chunks: beforeReplacement.chunks.map(chunk => chunk.id === replacement.id ? replacement : chunk) }
+    let releaseGraphRead
+    const resume = new Promise((resolve) => { releaseGraphRead = resolve })
+    const chunkRowsRead = new Promise((resolve) => {
+      onGraphChunkRead = (rows) => { resolve(rows); return resume }
+    })
+    const inFlight = index.search({ query: 'IsleMind Knowledge', limit: 4, techniques: ['graphrag'] })
+    try {
+      const oldRows = await Promise.race([chunkRowsRead, inFlight.then(() => { throw new Error('Expected to pause a GraphRAG chunk read.') })])
+      assert.equal(oldRows.find(({ id }) => id === original.id)?.content, original.content)
+      await repository.replaceSnapshot(target, { expectedSnapshots: [beforeReplacement] })
+    } finally {
+      releaseGraphRead()
+      await inFlight.catch(() => undefined)
+    }
+    await inFlight
+    assert.deepEqual(
+      (await repository.loadSnapshot()).chunks.find(({ id }) => id === replacement.id), replacement,
+      'a delayed GraphRAG lookup must not record a hit on a replacement chunk with the same ID',
     )
 
     await index.deleteDocument('document-agentic')
@@ -6011,7 +6136,7 @@ async function testConversationMemoryExtractionRuntime(runtimeModule) {
     'plain Chat uses the same detached-work registry and always releases its lease',
   )
   assert.match(chatStoreSource, /cancelConversationAssistantDetachedWork\(id\)[\s\S]*?abortStream\(id\)/, 'conversation deletion cancels detached work before stream teardown')
-  assert.match(chatStoreSource, /clearAll:[\s\S]*?cancelAllConversationAssistantDetachedWork\(\)[\s\S]*?abortAllStreams\(\)[\s\S]*?importData:[\s\S]*?cancelAllConversationAssistantDetachedWork\(\)[\s\S]*?abortAllStreams\(\)/, 'clear and import cancel all detached work before replacing data')
+  assert.match(chatStoreSource, /\n  clearAll: (?:(?!\n  importData:)[\s\S])*?\bstopConversationWork\(\)[\s\S]*?\n  importData: (?:(?!\n  getCurrent:)[\s\S])*?\bstopConversationWork\(\)[\s\S]*?function stopConversationWork\(\)[^}]*?cancelAllConversationAssistantDetachedWork\(\)[^}]*?abortAllStreams\(\)/, 'clear and import stop detached work and active streams before replacing data')
   assert.match(bootstrapHookSource, /mounted = false[\s\S]*?cancelAllConversationAssistantDetachedWork\(\)/, 'app teardown cancels all detached work')
   assert.match(
     finalizationBootstrapSource,
@@ -6259,6 +6384,7 @@ async function testSqliteKnowledgeRepository(knowledgeModule) {
     }],
     fts: [{
       id: 'chunk-existing',
+      retrievalRevision: 'existing-chunk-revision',
       documentId: 'document-existing',
       title: 'Project notes',
       content: 'The project uses a local-first knowledge store.',
@@ -6387,6 +6513,7 @@ async function testSqliteKnowledgeRepository(knowledgeModule) {
   const ftsHits = await repository.searchFts({ query: 'Local-first knowledge', limit: 4 })
   assert.deepEqual(ftsHits, [{
     id: 'chunk-existing',
+    retrievalRevision: 'existing-chunk-revision',
     documentId: 'document-existing',
     title: 'Project notes',
     content: 'The project uses a local-first knowledge store.',
@@ -6407,6 +6534,7 @@ async function testSqliteKnowledgeRepository(knowledgeModule) {
     fts5Enabled: false,
     fts: [{
       id: 'chunk-web',
+      retrievalRevision: 'web-chunk-revision',
       documentId: 'document-web',
       title: 'Browser notes',
       content: 'Local first browser knowledge',
@@ -6428,13 +6556,13 @@ async function testSqliteKnowledgeRepository(knowledgeModule) {
     plainSearchFixture.calls.some((call) => call.kind === 'getAll' && call.source.includes('LOWER(knowledge_fts.content) LIKE ?')),
     'web SQLite uses bounded LIKE search instead of executing unsupported MATCH or bm25 functions',
   )
-  await repository.markFtsHits(['chunk-existing', 'chunk-existing'])
+  await repository.markFtsHits([ftsHits[0], ftsHits[0]])
   const ftsHitUpdates = fixture.calls.filter(
     (call) => call.kind === 'run' && call.source.includes('UPDATE knowledge_chunks SET lastHitAt'),
   )
   assert.deepEqual(
     ftsHitUpdates.map((call) => call.parameters),
-    [[3_000, 'chunk-existing']],
+    [[3_000, 'chunk-existing', 'existing-chunk-revision', 3_000]],
     'target FTS hit attribution is deduplicated and stays inside the repository port',
   )
 
@@ -7228,8 +7356,15 @@ async function testSqliteKnowledgeHybridIndex(knowledgeModule) {
     let embeddingCalls = 0
     let queryOverride
     let beforeEmbedding
+    let beforeMarkFtsHits
     const index = knowledgeModule.createSqliteKnowledgeHybridIndex(storage, {
-      repository,
+      repository: {
+        ...repository,
+        async markFtsHits(...args) {
+          if (beforeMarkFtsHits) await beforeMarkFtsHits(args[0])
+          return repository.markFtsHits(...args)
+        },
+      },
       clock,
       queryEmbedding: {
         async resolve(input) {
@@ -7418,6 +7553,31 @@ async function testSqliteKnowledgeHybridIndex(knowledgeModule) {
       null,
       'clearing all target vectors invalidates cached hybrid results in the same transaction',
     )
+
+    const searchInput = { query: 'island memory migration', limit: 4, embeddingMode: 'local', signal }
+    const replacementHitTimes = {}
+    for (const cache of ['cold', 'warm']) {
+      await repository.saveDocument(document, [chunk], { signal })
+      await index.synchronize(document, [chunk], { signal })
+      await index.clearCache({ signal })
+      if (cache === 'warm') assert.equal((await index.searchHybrid(searchInput))[0].id, chunk.id)
+
+      const before = await repository.loadSnapshot({ signal })
+      const replacement = { ...before.chunks[0], title: 'Restored handbook', content: 'A replacement chapter.', lastHitAt: 1 }
+      const callsBeforeSearch = embeddingCalls
+      beforeMarkFtsHits = async (candidates) => {
+        beforeMarkFtsHits = undefined
+        assert.deepEqual(candidates.map(candidate => typeof candidate === 'string' ? candidate : candidate.id), [chunk.id])
+        await repository.replaceSnapshot({ ...before, chunks: [replacement] }, { expectedSnapshots: [before], signal })
+      }
+      await index.searchHybrid(searchInput)
+      assert.equal(beforeMarkFtsHits, undefined, `${cache} search reached its hit writer after reading old candidates`)
+      assert.equal(embeddingCalls - callsBeforeSearch, cache === 'cold' ? 1 : 0, `verified the ${cache} cache path`)
+      const [stored] = (await repository.loadSnapshot({ signal })).chunks
+      assert.equal(stored.content, replacement.content)
+      replacementHitTimes[cache] = stored.lastHitAt
+    }
+    assert.deepEqual(replacementHitTimes, { cold: 1, warm: 1 }, 'delayed hybrid hits must not be attributed to a replacement chunk')
   } finally {
     database.close()
   }
@@ -8250,11 +8410,11 @@ function testPortableImportRecoveryContract(core, storageModule) {
   assert.match(bootstrapSource, /SECURE_SIDECAR_KEY_PREFIX[\s\S]*createSecureSidecar[\s\S]*readSecureSidecar/, 'provider, search, and observability before-images use secure sidecars')
   assert.match(bootstrapSource, /isUnprotectedWebRuntime\(\)[\s\S]*Credential-bearing portable imports require protected recovery storage/, 'credential-bearing web imports fail closed without protected sidecars')
   assert.match(bootstrapSource, /phase === 'committed'[\s\S]*postCommit[\s\S]*cleanupAndRemove/, 'committed restart performs invalidation and cleanup without rollback')
-  assert.match(bootstrapSource, /clearProviderHealthSnapshot[\s\S]*clearAllCompactStates[\s\S]*clearRuntimeLog[\s\S]*clearCompactUsageRecords/, 'derived health, compact, usage, and log state invalidate only post-commit')
+  assert.match(bootstrapSource, /postCommit: async \(envelope\) => \{[\s\S]*removeProviderHealthRecordsByProviderId\(providerId\)[\s\S]*clearAllCompactStates\(\)[\s\S]*clearRuntimeLog\(\)[\s\S]*clearCompactUsageRecords\(\)/, 'derived health, compact, usage, and log state invalidate only post-commit')
   assert.match(bootstrapSource, /createUsageParticipant[\s\S]*usagePortableSnapshotRepository\.load[\s\S]*usagePortableSnapshotRepository\.replace/, 'Usage restore participates in the same verified rollback transaction')
 
-  assert.match(payloadSource, /dependencies\.recovery\.importApplication\(\{/, 'Data Management constructs one typed recovery plan after payload admission')
-  assert.match(payloadBootstrapSource, /importPortableApplicationDataWithRecovery\(plan/, 'bootstrap binds the target recovery port to whole-import recovery')
+  assert.match(payloadSource, /dependencies\.recovery\.importApplication\(\{[\s\S]*?async buildPlan\(\)/, 'Data Management delegates typed plan construction to the recovery transaction after payload admission')
+  assert.match(payloadBootstrapSource, /importPortableApplicationDataWithRecovery\(buildPlan,/, 'bootstrap forwards the plan builder to whole-import recovery')
   assert.equal(fs.existsSync(path.join(root, 'src/services/storage.ts')), false, 'portable recovery has no legacy storage alias')
   assert.match(conversationContractSource, /loadReplacementSnapshot\(\)/, 'Conversations exposes a strict recovery snapshot read')
   assert.match(knowledgeContractSource, /loadSnapshot\([\s\S]*prepareReplacementSnapshot/, 'Knowledge exposes coherent capture and stable target preparation')

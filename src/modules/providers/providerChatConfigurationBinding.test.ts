@@ -120,6 +120,7 @@ it.each(['success', 'rejection'] as const)('settles an admitted catalog %s and s
   if (mode === 'success') catalog.resolve(f.catalog)
   else catalog.reject(new Error('late key read failure'))
   await expect(pending).resolves.toEqual({ kind: 'cancelled' })
+  expect(f.isOnline).not.toHaveBeenCalled()
   expect(f.getAvailability).not.toHaveBeenCalled()
   expect(f.healthAllows).not.toHaveBeenCalled()
   expect(f.loadHealthRecords).not.toHaveBeenCalled()

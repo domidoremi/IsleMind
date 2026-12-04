@@ -5,6 +5,7 @@ import { Text } from '@/components/ui/AppText'
 import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { DocumentDraft } from '@/modules/documents'
+import { encodeDynamicRouteParam } from '@/presentation/app-shell/routeParams'
 import type { DocumentSourceTab } from './documentEditorViewState'
 
 export function DocumentSourceContext({ draft, tab, busy, onRemoveReview }: {
@@ -43,7 +44,9 @@ export function DocumentSourceContext({ draft, tab, busy, onRemoveReview }: {
     <Text selectable style={body}>{origin.conversationTitle} · {new Date(origin.messageTimestamp).toLocaleString()}</Text>
     <Text selectable style={secondary}>{t(`documents.originStatus_${origin.messageStatus}`)}{origin.model ? ` · ${origin.model}` : ''}</Text>
     <Text selectable style={secondary}>{t(draft.body === origin.originalText ? 'documents.originUnchanged' : 'documents.originEdited')}</Text>
-    <IsleButton label={t('documents.openChat')} onPress={() => router.push({ pathname: '/chat/[id]', params: { id: origin.conversationId } })} />
+    <IsleButton label={t('documents.openChat')} onPress={() => router.push({ pathname: '/chat/[id]', params: {
+      id: encodeDynamicRouteParam(origin.conversationId), messageId: encodeURIComponent(origin.messageId), returnTo: 'documents',
+    } })} />
     <Text selectable style={body}>{origin.originalText}</Text>
     {origin.citations.map((citation, index) => <View key={`${index}:${citation.id}`} style={{ gap: 6 }}>
       <Text selectable style={[typography.label, { color: colors.text }]}>[{index + 1}] {citation.title} · {t(`source.${citation.type}`)}</Text>

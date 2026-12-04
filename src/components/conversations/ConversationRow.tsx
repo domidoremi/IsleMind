@@ -1,15 +1,14 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { StyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native'
-import { TextInput } from '@/components/ui/AppText'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Platform, StyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native'
+import { Text, TextInput } from '@/components/ui/AppText'
 import type { TFunction } from 'i18next'
 import { router } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { MotiView } from 'moti'
 import { useNavigationTrigger } from '@/components/navigation/AnimatedNavigationTrigger'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
-import type { Conversation } from '@/types/chatContracts'
-import { getModelName } from '@/types/modelCatalog'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { useChatStore } from '@/store/chatStore'
 import { IslePressable } from '@/components/ui/isle'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
@@ -17,10 +16,9 @@ import { motionTokens } from '@/theme/animation'
 import { useIsleDialog } from '@/components/ui/isle'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
 import { HistoryRowContent, HistoryRowFrame, type HistoryVisualTokens } from '@/components/main/history/HistoryPresentation'
+import type { ConversationRowData } from './conversationRowData'
+import { useConversationRowPress } from './useConversationRowPress'
 
-const ROW_MESSAGE_PREVIEW_LIMIT = 180
-const ROW_MESSAGE_PREVIEW_SCAN_LIMIT = 1200
-const ROW_MESSAGE_PREVIEW_SEPARATOR = ' ... '
 const ROW_ACTION_HIT_SLOP = { top: 10, right: 10, bottom: 10, left: 10 }
 const ROW_CONTAINER_BOTTOM_SPACING = 0
 const ROW_MINUTE_MS = 60 * 1000
@@ -29,16 +27,14 @@ const ROW_DAY_MS = 24 * ROW_HOUR_MS
 const ROW_OPEN_PENDING_RELEASE_MS = 700
 
 interface ConversationRowProps {
-  conversation: Conversation
+  conversation: ConversationRowData
   index: number
   themeId: CanonicalThemeId
   active?: boolean
   interactionDisabled?: boolean
   now?: number
-  isInteractionBlocked?: () => boolean
-  onInteractionBlocked?: () => void
-  modelLabel?: string
   onOpen?: (conversationId: string) => void
+  onRenamed?: (restoreFocus: boolean) => void
   onRenameFocus?: (index: number) => void
   onLayoutHeight?: (conversationId: string, height: number) => void
   searchMatchSummary?: string
@@ -46,7 +42,7 @@ interface ConversationRowProps {
   searchMatchAccessibilitySummary?: string
 }
 
-export const ConversationRow = memo(function ConversationRow({ conversation, index, themeId, active = false, interactionDisabled = false, now = Date.now(), isInteractionBlocked, onInteractionBlocked, modelLabel, onOpen, onRenameFocus, onLayoutHeight, searchMatchSummary, searchMatchFieldLabel, searchMatchAccessibilitySummary }: ConversationRowProps) {
+export const ConversationRow = memo(function ConversationRow({ conversation, index, themeId, active = false, interactionDisabled = false, now = Date.now(), onOpen, onRenamed, onRenameFocus, onLayoutHeight, searchMatchSummary, searchMatchFieldLabel, searchMatchAccessibilitySummary }: ConversationRowProps) {
   const { colors, canonicalThemeId } = useAppTheme()
   const { t } = useTranslation()
   const motion = useMotionPreference(true)
@@ -56,41 +52,40 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const rename = useChatStore((state) => state.rename)
   const select = useChatStore((state) => state.select)
   const dialog = useIsleDialog()
+  const { pointerHandlers, onRowPress } = useConversationRowPress()
   const [renaming, setRenaming] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [title, setTitle] = useState(conversation.title)
   const [deleteConfirming, setDeleteConfirming] = useState(false)
-  const skipNextRenameSubmit = useRef(false)
+  const [renameSaving, setRenameSaving] = useState(false)
+  const rowRef = useRef<View>(null)
+  const actionsRef = useRef<View>(null)
+  const saveRef = useRef<View>(null)
+  const returnFocusToActions = useRef(false)
+  const parkedSaveFocus = useRef(false)
   const renameSubmitHandled = useRef(false)
   const deleteConfirmOpen = useRef(false)
   const renameFocusFrame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null)
   const openPendingReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const rowLifetime = useRef<AbortController>(undefined)
   const openPendingRef = useRef(false)
   const [openPending, setOpenPending] = useState(false)
-  const lastMessage = conversation.messages.at(-1)
-  const lastMessageText = lastMessage ? lastMessage.responseText ?? lastMessage.content : ''
-  const lastMessagePreview = useMemo(() => {
-    const preview = previewConversationMessage(lastMessageText)
-    return preview || t('conversation.noMessagesYet')
-  }, [lastMessageText, t])
+  const lastMessagePreview = conversation.preview || t('conversation.noMessagesYet')
   const displayTitle = conversation.title.trim() || t('conversation.untitled')
   const secondaryPreview = searchMatchSummary ?? lastMessagePreview
   const searchMatchAccessibilityPreview = searchMatchAccessibilitySummary ?? secondaryPreview
-  const rowStatusLabel = lastMessage ? conversationRowStatusLabel(lastMessage.status, t) : ''
-  const rowStatusTone = lastMessage ? conversationRowStatusTone(lastMessage.status) : undefined
+  const rowStatusLabel = conversationRowStatusLabel(conversation.status, t)
+  const rowStatusTone = conversationRowStatusTone(conversation.status)
   const rowStatusToken = rowStatusTone ? colors.ui.tone[rowStatusTone] : undefined
-  const rowTimestamp = getConversationUpdatedTimestamp(conversation)
-  const rowMeta = useMemo(() => t('conversation.rowMeta', {
-    model: modelLabel ?? getModelName(conversation.model ?? ''),
-    messageLabel: formatConversationMessageCount(conversation.messages.length, t),
-    time: formatConversationUpdatedAt(rowTimestamp, now, t),
-  }), [conversation.messages.length, conversation.model, modelLabel, now, rowTimestamp, t])
+  const rowMeta = formatConversationUpdatedAt(conversation.updatedAt, now, t)
   const rowStatusMeta = rowStatusLabel ? t('conversation.rowStatusMeta', { status: rowStatusLabel, meta: rowMeta }) : rowMeta
   const rowAccessibilityMeta = active ? t('conversation.rowActiveMeta', { meta: rowStatusMeta }) : rowStatusMeta
   const rowAccessibilityValue = useMemo(() => t('conversation.rowAccessibilityValue', {
     preview: searchMatchAccessibilityPreview,
     meta: rowAccessibilityMeta,
   }), [rowAccessibilityMeta, searchMatchAccessibilityPreview, t])
+  const matchDescriptionId = useId()
+  const describeMatchOnWeb = Platform.OS === 'web' && !renaming && !!searchMatchSummary
   const renameInputAccessibilityValue = useMemo(
     () => ({ text: title.trim() || t('conversation.untitled') }),
     [t, title]
@@ -116,12 +111,28 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   }), [colors])
 
   useEffect(() => {
-    setTitle(conversation.title)
     setActionsOpen(false)
   }, [conversation.id, conversation.title])
 
+  useLayoutEffect(() => {
+    if (renameSaving) return
+    const shouldRestoreFocus = renaming ? parkedSaveFocus.current : returnFocusToActions.current
+    parkedSaveFocus.current = false
+    returnFocusToActions.current = false
+    if (!shouldRestoreFocus) return
+    const row = rowRef.current as unknown as HTMLElement | null
+    const doc = row?.ownerDocument
+    if (!row || !doc) return
+    const canRestore = renaming ? doc.activeElement === row : doc.activeElement === doc.body || row.contains(doc.activeElement)
+    const target = (renaming ? saveRef.current : actionsRef.current) as unknown as HTMLElement | null
+    if (canRestore) target?.focus({ preventScroll: true })
+  }, [renaming, renameSaving])
+
   useEffect(() => {
+    const controller = new AbortController()
+    rowLifetime.current = controller
     return () => {
+      controller.abort()
       if (renameFocusFrame.current !== null) cancelAnimationFrame(renameFocusFrame.current)
       renameFocusFrame.current = null
       if (openPendingReleaseTimer.current) clearTimeout(openPendingReleaseTimer.current)
@@ -139,32 +150,18 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
       return
     }
     select(conversation.id)
-    router.push({ pathname: '/chat/[id]', params: { id: conversation.id, returnTo: 'history' } })
+    router.push({ pathname: '/chat/[id]', params: { id: encodeConversationRouteParam(conversation.id), returnTo: 'history' } })
   })
-  const rowBusy = deleteConfirming || opening || openPending
-  const rowTemporarilyBlocked = interactionDisabled
-  const openInteractionDisabled = renaming || rowBusy
-  const rowActionDisabled = rowBusy || rowTemporarilyBlocked
+  const rowBusy = deleteConfirming || renameSaving || opening || openPending
+  const rowActionDisabled = rowBusy || interactionDisabled
   const rowOpenAccessibilityState = useMemo(
-    () => {
-      if (rowBusy) return active ? { selected: true, disabled: true, busy: true } : { disabled: true, busy: true }
-      if (rowTemporarilyBlocked) return active ? { selected: true, disabled: true, busy: true } : { disabled: true, busy: true }
-      return active ? { selected: true } : undefined
-    },
-    [active, rowBusy, rowTemporarilyBlocked]
+    () => rowActionDisabled ? { selected: active || undefined, disabled: true, busy: true } : active ? { selected: true } : undefined,
+    [active, rowActionDisabled]
   )
   const rowActionAccessibilityState = useMemo(
-    () => rowActionDisabled ? { disabled: true, busy: rowBusy || rowTemporarilyBlocked } : undefined,
-    [rowActionDisabled, rowBusy, rowTemporarilyBlocked]
+    () => rowActionDisabled ? { disabled: true, busy: true } : undefined,
+    [rowActionDisabled]
   )
-  const rowOpenAccessibilityHint = openInteractionDisabled
-    ? undefined
-    : rowTemporarilyBlocked
-      ? t('conversation.interactionPausedMessage')
-      : t('conversation.openAccessibilityHint')
-  const rowActionPausedAccessibilityHint = rowTemporarilyBlocked
-    ? t('conversation.interactionPausedMessage')
-    : undefined
 
   function scheduleOpenPendingRelease() {
     if (openPendingReleaseTimer.current) clearTimeout(openPendingReleaseTimer.current)
@@ -175,47 +172,12 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
     }, ROW_OPEN_PENDING_RELEASE_MS)
   }
 
-  function transientInteractionBlocked(): boolean {
-    if (rowTemporarilyBlocked) {
-      onInteractionBlocked?.()
-      return true
-    }
-    if (isInteractionBlocked?.() !== true) return false
-    onInteractionBlocked?.()
-    return true
-  }
-
-  function guardedOpenConversation() {
-    if (transientInteractionBlocked()) return
-    openConversation()
-  }
-
-  function guardedStartRename() {
-    if (transientInteractionBlocked()) return
-    startRename()
-  }
-
-  function guardedSubmitRename() {
-    if (transientInteractionBlocked()) return
-    submitRename()
-  }
-
-  function guardedCancelRename() {
-    if (transientInteractionBlocked()) return
-    cancelRename()
-  }
-
-  function guardedConfirmDelete() {
-    if (transientInteractionBlocked()) return
-    confirmDelete()
-  }
-
   function confirmDelete() {
-    if (deleteConfirmOpen.current) return
+    const signal = rowLifetime.current?.signal
+    if (deleteConfirmOpen.current || !signal || signal.aborted) return
     deleteConfirmOpen.current = true
     setDeleteConfirming(true)
     void (async () => {
-      let restoreButton = true
       try {
         const confirmed = await dialog.confirm({
           title: t('conversation.deleteTitle'),
@@ -223,19 +185,21 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
           tone: 'danger',
           confirmLabel: t('common.delete'),
           cancelLabel: t('common.cancel'),
+          signal,
         })
-        if (!confirmed) return
-        restoreButton = false
+        if (!confirmed || signal.aborted) return
         setActionsOpen(false)
-        remove(conversation.id)
+        if (!await remove(conversation.id)) throw new Error('conversation_delete_not_completed')
         dialog.toast({
           title: t('conversation.deleteCompleted'),
           message: t('conversation.deleteCompletedMessage', { title: displayTitle }),
           tone: 'mint',
           durationMs: 2400,
         })
+      } catch {
+        dialog.toast({ title: t('conversation.deleteFailed'), tone: 'danger' })
       } finally {
-        if (restoreButton) {
+        if (!signal.aborted) {
           deleteConfirmOpen.current = false
           setDeleteConfirming(false)
         }
@@ -244,39 +208,57 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   }
 
   function submitRename() {
-    if (renameSubmitHandled.current) return
-    if (skipNextRenameSubmit.current) {
-      skipNextRenameSubmit.current = false
-      renameSubmitHandled.current = true
-      return
-    }
+    if (!renaming || rowActionDisabled || renameSubmitHandled.current) return
     renameSubmitHandled.current = true
     const value = title.trim()
     const nextTitle = value || t('conversation.untitled')
-    skipNextRenameSubmit.current = false
-    setRenaming(false)
-    if (nextTitle === displayTitle) return
-    rename(conversation.id, nextTitle)
-    dialog.toast({
-      title: t('conversation.renameSaved'),
-      message: t('conversation.renameSavedMessage', { title: nextTitle }),
-      tone: 'mint',
-      durationMs: 2200,
-    })
+    if (nextTitle === displayTitle) { closeRename(); return }
+    const signal = rowLifetime.current?.signal
+    const row = Platform.OS === 'web' ? rowRef.current as unknown as HTMLElement | null : null
+    if (row && saveRef.current && row.ownerDocument.activeElement === (saveRef.current as unknown as HTMLElement)) {
+      // Disabling a focused HTML button blurs it. Keep focus in this row without reopening the input keyboard.
+      row.focus({ preventScroll: true })
+      parkedSaveFocus.current = true
+    }
+    setRenameSaving(true)
+    void (async () => {
+      try {
+        if (!await rename(conversation.id, nextTitle)) throw new Error('conversation_rename_not_completed')
+        if (!signal?.aborted) closeRename(true)
+        dialog.toast({
+          title: t('conversation.renameSaved'),
+          message: t('conversation.renameSavedMessage', { title: nextTitle }),
+          tone: 'mint',
+          durationMs: 2200,
+        })
+      } catch {
+        renameSubmitHandled.current = false
+        dialog.toast({ title: t('conversation.renameFailed'), tone: 'danger' })
+      } finally {
+        if (!signal?.aborted) setRenameSaving(false)
+      }
+    })()
   }
 
   function cancelRename() {
-    skipNextRenameSubmit.current = true
     renameSubmitHandled.current = true
-    setTitle(conversation.title)
+    closeRename()
+  }
+
+  function closeRename(saved = false) {
+    const row = Platform.OS === 'web' ? rowRef.current as unknown as HTMLElement | null : null
+    const doc = row?.ownerDocument
+    const ownsFocus = !!row && !!doc && row.contains(doc.activeElement)
+    // Search results can unmount during a refresh; the search box remains available.
+    returnFocusToActions.current = ownsFocus && !(saved && onRenamed)
     setRenaming(false)
-    setActionsOpen(false)
+    if (saved) onRenamed?.(ownsFocus)
   }
 
   function startRename() {
     if (renameFocusFrame.current !== null) cancelAnimationFrame(renameFocusFrame.current)
-    skipNextRenameSubmit.current = false
     renameSubmitHandled.current = false
+    setTitle(conversation.title)
     setActionsOpen(false)
     setRenaming(true)
     renameFocusFrame.current = requestAnimationFrame(() => {
@@ -291,8 +273,11 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
 
   return (
     <MotiView
+      {...pointerHandlers}
+      ref={rowRef}
+      tabIndex={Platform.OS === 'web' ? -1 : undefined}
       onLayout={reportRowLayout}
-      animate={{ opacity: rowBusy || rowTemporarilyBlocked ? 0.72 : 1, translateY: 0 }}
+      animate={{ opacity: rowActionDisabled ? 0.72 : 1, translateY: 0 }}
       transition={{ type: 'timing', duration: motion === 'full' ? motionTokens.duration.fast : 1 }}
       style={{ marginBottom: ROW_CONTAINER_BOTTOM_SPACING }}
     >
@@ -302,82 +287,84 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
         compact={compact}
         index={index}
         active={active}
-        content={
+        content={renaming ? (
+          <View style={styles.content}>
+            <TextInput
+              autoFocus
+              editable={!rowActionDisabled}
+              value={title}
+              onChangeText={setTitle}
+              onSubmitEditing={submitRename}
+              onFocus={() => onRenameFocus?.(index)}
+              accessibilityLabel={t('conversation.renameAccessibilityLabel', { title: displayTitle })}
+              accessibilityHint={t('conversation.saveRenameAccessibilityHint')}
+              accessibilityValue={renameInputAccessibilityValue}
+              returnKeyType="done"
+              blurOnSubmit={Platform.OS !== 'web'}
+              style={{
+                color: colors.text,
+                fontSize: historyRenameInputFontSize(canonicalThemeId),
+                fontWeight: '700',
+                minHeight: 46,
+                paddingHorizontal: 0,
+                paddingVertical: 6,
+                textAlignVertical: 'center',
+              }}
+            />
+          </View>
+        ) : (
+          <>
           <IslePressable
-            haptic={!openInteractionDisabled && !rowTemporarilyBlocked}
-            onPress={openInteractionDisabled ? undefined : guardedOpenConversation}
-            onLongPress={openInteractionDisabled ? undefined : guardedStartRename}
-            accessibilityRole={renaming ? undefined : 'button'}
+            haptic={!rowActionDisabled}
+            disabled={rowActionDisabled}
+            onPress={rowActionDisabled ? undefined : onRowPress(openConversation)}
+            onLongPress={rowActionDisabled ? undefined : onRowPress(startRename)}
+            accessibilityRole="button"
             accessibilityLabel={displayTitle}
-            accessibilityHint={rowOpenAccessibilityHint}
-            accessibilityState={renaming ? undefined : rowOpenAccessibilityState}
-            accessibilityValue={renaming ? undefined : { text: rowAccessibilityValue }}
-            style={{ flex: 1, minWidth: 0, minHeight: 54 }}
+            accessibilityHint={rowActionDisabled ? undefined : t('conversation.openAccessibilityHint')}
+            accessibilityState={rowOpenAccessibilityState}
+            accessibilityValue={describeMatchOnWeb ? undefined : { text: rowAccessibilityValue }}
+            aria-describedby={describeMatchOnWeb ? matchDescriptionId : undefined}
+            style={styles.content}
           >
-            {renaming ? (
-              <TextInput
-                autoFocus
-                value={title}
-                onChangeText={setTitle}
-                onBlur={submitRename}
-                onSubmitEditing={submitRename}
-                onFocus={() => onRenameFocus?.(index)}
-                accessibilityLabel={t('conversation.renameAccessibilityLabel', { title: displayTitle })}
-                accessibilityHint={t('conversation.saveRenameAccessibilityHint')}
-                accessibilityValue={renameInputAccessibilityValue}
-                returnKeyType="done"
-                blurOnSubmit
-                style={{
-                  color: colors.text,
-                  fontSize: historyRenameInputFontSize(canonicalThemeId),
-                  fontWeight: '700',
-                  minHeight: 46,
-                  paddingHorizontal: 0,
-                  paddingVertical: 6,
-                  textAlignVertical: 'center',
-                }}
-              />
-            ) : (
-              <HistoryRowContent
-                themeId={canonicalThemeId}
-                tokens={historyVisualTokens}
-                title={displayTitle}
-                preview={lastMessagePreview}
-                meta={rowMeta}
-                active={active}
-                activeLabel={t('conversation.current')}
-                searchMatchSummary={searchMatchSummary}
-                searchMatchFieldLabel={searchMatchFieldLabel}
-                statusLabel={rowStatusLabel || undefined}
-                statusColor={rowStatusToken?.foreground}
-              />
-            )}
+            <HistoryRowContent
+              themeId={canonicalThemeId}
+              tokens={historyVisualTokens}
+              title={displayTitle}
+              preview={lastMessagePreview}
+              meta={rowMeta}
+              active={active}
+              activeLabel={t('conversation.current')}
+              searchMatchSummary={searchMatchSummary}
+              searchMatchFieldLabel={searchMatchFieldLabel}
+              statusLabel={rowStatusLabel || undefined}
+              statusColor={rowStatusToken?.foreground}
+            />
           </IslePressable>
-        }
+          {describeMatchOnWeb ? <Text nativeID={matchDescriptionId} style={{ display: 'none' }}>{rowAccessibilityValue}</Text> : null}
+          </>
+        )}
         actions={renaming ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
             <IslePressable
-              onPress={rowActionDisabled ? undefined : guardedSubmitRename}
+              ref={saveRef}
+              onPress={rowActionDisabled ? undefined : onRowPress(submitRename)}
               disabled={rowActionDisabled}
               accessibilityRole="button"
               accessibilityLabel={t('common.save')}
-              accessibilityHint={rowActionPausedAccessibilityHint ?? t('conversation.saveRenameAccessibilityHint')}
-              accessibilityState={rowActionAccessibilityState ?? { selected: true }}
+              accessibilityHint={t('conversation.saveRenameAccessibilityHint')}
+              accessibilityState={rowActionAccessibilityState}
               hitSlop={ROW_ACTION_HIT_SLOP}
               style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: colors.ui.control.primaryBackground, borderWidth: subtleBorderWidth, borderColor: colors.ui.control.primaryBorder, opacity: rowActionDisabled ? 0.55 : 1 }}
             >
               <AppIcon name="check" color={colors.ui.control.primaryForeground} size={17} strokeWidth={appIconStroke.strong} />
             </IslePressable>
             <IslePressable
-              onPress={rowActionDisabled ? undefined : guardedCancelRename}
-              onPressIn={() => {
-                if (rowActionDisabled || transientInteractionBlocked()) return
-                skipNextRenameSubmit.current = true
-              }}
+              onPress={rowActionDisabled ? undefined : onRowPress(cancelRename)}
               disabled={rowActionDisabled}
               accessibilityRole="button"
               accessibilityLabel={t('common.cancel')}
-              accessibilityHint={rowActionPausedAccessibilityHint ?? t('conversation.cancelRenameAccessibilityHint')}
+              accessibilityHint={t('conversation.cancelRenameAccessibilityHint')}
               accessibilityState={rowActionAccessibilityState}
               hitSlop={ROW_ACTION_HIT_SLOP}
               style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: iconActionSurface, borderWidth: subtleBorderWidth, borderColor: iconActionBorder, opacity: rowActionDisabled ? 0.55 : 1 }}
@@ -387,11 +374,11 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
           </View>
         ) : (
           <IslePressable
-            onPress={rowActionDisabled ? undefined : () => setActionsOpen((current) => !current)}
+            ref={actionsRef}
+            onPress={rowActionDisabled ? undefined : onRowPress(() => setActionsOpen(current => !current))}
             disabled={rowActionDisabled}
             accessibilityRole="button"
             accessibilityLabel={`${t('messageBubble.actions')}: ${displayTitle}`}
-            accessibilityHint={rowActionPausedAccessibilityHint}
             accessibilityState={rowActionAccessibilityState ?? { expanded: actionsOpen }}
             hitSlop={ROW_ACTION_HIT_SLOP}
             style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 8, opacity: rowActionDisabled ? 0.55 : actionsOpen ? 1 : 0.72 }}
@@ -407,22 +394,22 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
             style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6, marginTop: 9 }}
           >
             <IslePressable
-              onPress={rowActionDisabled ? undefined : guardedStartRename}
+              onPress={rowActionDisabled ? undefined : onRowPress(startRename)}
               disabled={rowActionDisabled}
               accessibilityRole="button"
               accessibilityLabel={t('conversation.rename')}
-              accessibilityHint={rowActionPausedAccessibilityHint ?? t('conversation.renameAccessibilityHint')}
+              accessibilityHint={t('conversation.renameAccessibilityHint')}
               accessibilityState={rowActionAccessibilityState}
               style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: iconActionSurface, borderWidth: subtleBorderWidth, borderColor: iconActionBorder }}
             >
               <AppIcon name="edit" color={colors.textSecondary} size={17} strokeWidth={appIconStroke.fine} />
             </IslePressable>
             <IslePressable
-              onPress={rowActionDisabled ? undefined : guardedConfirmDelete}
+              onPress={rowActionDisabled ? undefined : onRowPress(confirmDelete)}
               disabled={rowActionDisabled}
               accessibilityRole="button"
               accessibilityLabel={t('conversation.deleteAccessibilityLabel', { title: displayTitle })}
-              accessibilityHint={rowActionPausedAccessibilityHint ?? t('conversation.deleteAccessibilityHint')}
+              accessibilityHint={t('conversation.deleteAccessibilityHint')}
               accessibilityState={rowActionAccessibilityState}
               style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: colors.ui.tone.danger.background, borderWidth: subtleBorderWidth, borderColor: colors.ui.tone.danger.border }}
             >
@@ -435,6 +422,8 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   )
 }, areConversationRowPropsEqual)
 
+const styles = StyleSheet.create({ content: { flex: 1, minWidth: 0, minHeight: 54 } })
+
 function areConversationRowPropsEqual(previous: ConversationRowProps, next: ConversationRowProps): boolean {
   if (
     !areConversationRowConversationsEqual(previous.conversation, next.conversation) ||
@@ -442,10 +431,8 @@ function areConversationRowPropsEqual(previous: ConversationRowProps, next: Conv
     previous.themeId !== next.themeId ||
     previous.active !== next.active ||
     previous.interactionDisabled !== next.interactionDisabled ||
-    previous.isInteractionBlocked !== next.isInteractionBlocked ||
-    previous.onInteractionBlocked !== next.onInteractionBlocked ||
-    previous.modelLabel !== next.modelLabel ||
     previous.onOpen !== next.onOpen ||
+    previous.onRenamed !== next.onRenamed ||
     previous.onRenameFocus !== next.onRenameFocus ||
     previous.onLayoutHeight !== next.onLayoutHeight ||
     previous.searchMatchSummary !== next.searchMatchSummary ||
@@ -453,51 +440,13 @@ function areConversationRowPropsEqual(previous: ConversationRowProps, next: Conv
     previous.searchMatchAccessibilitySummary !== next.searchMatchAccessibilitySummary
   ) return false
 
-  const previousTimestamp = getConversationUpdatedTimestamp(previous.conversation)
-  const nextTimestamp = getConversationUpdatedTimestamp(next.conversation)
-  if (previousTimestamp !== nextTimestamp) return false
-  return getRelativeTimeRenderToken(previousTimestamp, previous.now ?? Date.now()) === getRelativeTimeRenderToken(nextTimestamp, next.now ?? Date.now())
+  const timestamp = previous.conversation.updatedAt
+  return getRelativeTimeRenderToken(timestamp, previous.now ?? Date.now()) === getRelativeTimeRenderToken(timestamp, next.now ?? Date.now())
 }
 
-function areConversationRowConversationsEqual(previous: Conversation, next: Conversation): boolean {
-  if (previous === next) return true
-  if (
-    previous.id !== next.id ||
-    previous.title !== next.title ||
-    previous.model !== next.model ||
-    previous.messages.length !== next.messages.length ||
-    previous.createdAt !== next.createdAt ||
-    previous.updatedAt !== next.updatedAt
-  ) return false
-
-  const previousLastMessage = previous.messages.at(-1)
-  const nextLastMessage = next.messages.at(-1)
-  return (
-      previousLastMessage?.timestamp === nextLastMessage?.timestamp &&
-      previousLastMessage?.status === nextLastMessage?.status &&
-      previousLastMessage?.content === nextLastMessage?.content &&
-      previousLastMessage?.responseText === nextLastMessage?.responseText &&
-      previousLastMessage?.durationMs === nextLastMessage?.durationMs &&
-      previousLastMessage?.tokenCount === nextLastMessage?.tokenCount &&
-      previousLastMessage?.usage?.totalTokens === nextLastMessage?.usage?.totalTokens &&
-      previousLastMessage?.usage?.inputTokens === nextLastMessage?.usage?.inputTokens &&
-      previousLastMessage?.usage?.outputTokens === nextLastMessage?.usage?.outputTokens
-  )
-}
-
-function previewConversationMessage(content: string): string {
-  const source = content.length > ROW_MESSAGE_PREVIEW_SCAN_LIMIT
-    ? `${content.slice(0, Math.floor(ROW_MESSAGE_PREVIEW_SCAN_LIMIT * 0.62))}${ROW_MESSAGE_PREVIEW_SEPARATOR}${content.slice(content.length - Math.floor(ROW_MESSAGE_PREVIEW_SCAN_LIMIT * 0.38))}`
-    : content
-  const compact = source.replace(/\s+/g, ' ').trim()
-  if (compact.length <= ROW_MESSAGE_PREVIEW_LIMIT) return compact
-  const headLength = Math.max(0, Math.floor((ROW_MESSAGE_PREVIEW_LIMIT - ROW_MESSAGE_PREVIEW_SEPARATOR.length) * 0.62))
-  const tailLength = Math.max(0, ROW_MESSAGE_PREVIEW_LIMIT - ROW_MESSAGE_PREVIEW_SEPARATOR.length - headLength)
-  return `${compact.slice(0, headLength).trimEnd()}${ROW_MESSAGE_PREVIEW_SEPARATOR}${compact.slice(compact.length - tailLength).trimStart()}`
-}
-
-function getConversationUpdatedTimestamp(conversation: Conversation): number | undefined {
-  return conversation.updatedAt || conversation.messages.at(-1)?.timestamp || conversation.createdAt
+function areConversationRowConversationsEqual(previous: ConversationRowData, next: ConversationRowData): boolean {
+  return previous === next || (previous.id === next.id && previous.title === next.title && previous.updatedAt === next.updatedAt
+    && previous.preview === next.preview && previous.status === next.status)
 }
 
 function getRelativeTimeRenderToken(timestamp: number | undefined, now: number): string {
@@ -508,10 +457,6 @@ function getRelativeTimeRenderToken(timestamp: number | undefined, now: number):
   if (elapsed < ROW_DAY_MS) return `hour:${Math.max(1, Math.floor(elapsed / ROW_HOUR_MS))}`
   if (elapsed < 7 * ROW_DAY_MS) return `day:${Math.max(1, Math.floor(elapsed / ROW_DAY_MS))}`
   return `date:${new Date(timestamp).toISOString().slice(0, 10)}`
-}
-
-function formatConversationMessageCount(count: number, t: TFunction): string {
-  return t(count === 1 ? 'conversation.messageCountOne' : 'conversation.messageCountOther', { count })
 }
 
 function historyRenameInputFontSize(themeId: CanonicalThemeId): number {
@@ -527,7 +472,7 @@ function historyRenameInputFontSize(themeId: CanonicalThemeId): number {
   }
 }
 
-function conversationRowStatusLabel(status: Conversation['messages'][number]['status'], t: TFunction): string {
+function conversationRowStatusLabel(status: ConversationRowData['status'], t: TFunction): string {
   switch (status) {
     case 'sending':
       return t('conversation.rowStatusSending')
@@ -537,12 +482,12 @@ function conversationRowStatusLabel(status: Conversation['messages'][number]['st
       return t('conversation.rowStatusError')
     case 'cancelled':
       return t('conversation.rowStatusCancelled')
-    case 'done':
+    default:
       return ''
   }
 }
 
-function conversationRowStatusTone(status: Conversation['messages'][number]['status']): 'warning' | 'danger' | undefined {
+function conversationRowStatusTone(status: ConversationRowData['status']): 'warning' | 'danger' | undefined {
   switch (status) {
     case 'sending':
     case 'streaming':
@@ -550,7 +495,7 @@ function conversationRowStatusTone(status: Conversation['messages'][number]['sta
       return 'warning'
     case 'error':
       return 'danger'
-    case 'done':
+    default:
       return undefined
   }
 }

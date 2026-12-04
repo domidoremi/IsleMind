@@ -14,7 +14,7 @@
 
 ## What IsleMind is
 
-IsleMind is a React Native + Expo on-device Agent platform combining model providers, conversations, knowledge, memory, and governed tool execution. It treats your data as yours: conversations, settings, and provider credentials stay on the device unless you explicitly wire up a network call.
+IsleMind is a React Native + Expo on-device Agent platform combining model providers, conversations, knowledge, memory, and governed tool execution. Conversations, settings, and provider credentials are stored locally. Configured services and automatic public model-catalog refreshes use the network within the boundaries described below.
 
 ### The Agent loop
 
@@ -29,23 +29,23 @@ The LLM proposes actions; the Harness freezes context/tool scope, checks argumen
 - **Conversation workbench** – Multi-session chat, streaming replies, reasoning state, source citations, attachments, drafts, message actions, and generation lifecycle.
 - **Knowledge and context** – Import documents, manage personal memory and conversation context, run retrieval-augmented generation with local embedding models.
 - **Agents and tasks** – Step state, cancel/resume, tool authorization, execution evidence; structured artifacts include quality gates, copyable handoffs, and continuation prompts.
-- **Tools and integrations** – MCP, Skills, built-in workspace tools, web retrieval, speech, and Android device capabilities. Network features are user-configured or explicitly enabled.
+- **Tools and integrations** – MCP, Skills, built-in workspace tools, web retrieval, speech, and Android device capabilities. Tools follow their configuration and authorization rules.
 - **Themes and languages** – Minimal, Monet, Material 3, Liquid Glass, and Animal Island UI themes with light, dark, system, and custom-accent modes. The UI ships in English, Simplified Chinese, and Japanese.
 - **Android experience** – Safe-area and keyboard handling, background notifications, in-app update checks, runtime diagnostics, and recovery entry points.
 
 ## Data and network boundaries
 
-Everything except explicit network calls is local by default:
-
-- conversations, settings, knowledge indexes, personal context, provider configuration
-- provider credentials (stored in system secure storage; portable JSON exports never include API keys)
+Conversations, settings, knowledge indexes, personal context, and provider configuration are stored locally by default. Android stores provider credentials through Expo SecureStore. The Web version uses AsyncStorage in browser local storage, with no additional encryption from the storage adapter. Portable JSON exports exclude stored provider API keys.
 
 Network access is limited to:
 
 - AI inference, model discovery, embeddings, transcription, and speech
 - local-model resource downloads
 - GitHub version checks
+- automatic refreshes of the public models.dev model catalog
 - user-enabled networking, MCP servers, and third-party integrations
+
+The models.dev catalog refreshes automatically while the app is in the foreground and online. Cached data stays fresh for 24 hours; after a failure, the earliest retry is one hour later. Requests time out after 20 seconds and send no API keys or chat content. The catalog is reference data and does not automatically enable models or probe providers.
 
 ## Releases
 

@@ -86,6 +86,7 @@ export interface ScenePlanManagementPorts {
   /** Publishes only this Settings-owned collection, preserving other settings. */
   publish(plans: ScenePlan[]): void
   persist(): Promise<void>
+  getResetRevision?(): number
 }
 
 /**
@@ -95,15 +96,21 @@ export interface ScenePlanManagementPorts {
 export function createScenePlanManagement(ports: ScenePlanManagementPorts) {
   let tail: Promise<unknown> = Promise.resolve()
   const run = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = tail.then(work, work)
+    const resetRevision = ports.getResetRevision?.()
+    const result = tail.then(() => {
+      if (ports.getResetRevision?.() !== resetRevision) throw new Error(SCENE_PLAN_CONFLICT)
+      return work()
+    })
     tail = result.catch(() => undefined)
     return result
   }
   async function commit(next: ScenePlan[], previous: ScenePlan[]) {
+    const resetRevision = ports.getResetRevision?.()
     ports.publish(next)
     try { await ports.persist() }
     catch {
-      if (JSON.stringify(ports.read()) === JSON.stringify(next)) {
+      // Do not restore a deleted plan when both the edit and a reset left an empty list.
+      if (ports.getResetRevision?.() === resetRevision && JSON.stringify(ports.read()) === JSON.stringify(next)) {
         ports.publish(previous)
         // The original rejection remains authoritative even if restoration saves.
         await ports.persist().catch(() => undefined)

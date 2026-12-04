@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import {
   executeHttpSseChat, executeProviderRuntimeChat, resolveRuntimeFallbackPlan,
   type HttpSseExecutionInput, type ProviderRuntimeChatExecutionInput,
@@ -299,6 +300,7 @@ function bindRealResolution(f: ReturnType<typeof fixture>) {
 it('uses one consented full-pipeline failure fallback and keeps original metadata through final wire admission', async () => {
   const f = fixture()
   const resolution = bindRealResolution(f)
+  const initialListenerCount = getEventListeners(f.controller.signal, 'abort').length
   f.wire.mockResolvedValueOnce(new Response('temporarily unavailable', { status: 503 }))
   await executeHttpSseChat(f.input)
   expect(f.wire).toHaveBeenCalledTimes(1)
@@ -315,6 +317,7 @@ it('uses one consented full-pipeline failure fallback and keeps original metadat
   expect(body.model).toBe('gpt-4o')
   expect(body.stream).toBe(false)
   expect(f.input.onDone).toHaveBeenCalledTimes(1)
+  expect(getEventListeners(f.controller.signal, 'abort')).toHaveLength(initialListenerCount)
 })
 
 it.each(['ask', 'allow'] as const)('executes only the named plan backup with %s consent and never serializes the plan upstream', async (crossProvider) => {

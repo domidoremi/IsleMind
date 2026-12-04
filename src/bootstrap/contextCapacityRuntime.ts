@@ -48,14 +48,19 @@ export async function loadContextCapacity(
   let reportedInput: ContextReportedInput | undefined
   try {
     const { records, truncated } = await loadAssistantRunUsageAttempts(view.runId, view.providerId)
-    const matches = records.filter(record => record.runId === view.runId
+    // Find the unique initial Chat attempt before checking its outcome. A
+    // successful repair or a repeated initial attempt after resume cannot
+    // supply the first request snapshot's reported input.
+    const initialAttempts = records.filter(record => record.runId === view.runId
       && record.conversationId === conversationId && record.providerId === view.providerId
-      && record.upstreamModel === view.model && record.operationSource === 'chat'
-      && record.status === 'success' && record.measurementSource === 'provider'
-      && record.dataSource === 'live-provider' && Number.isSafeInteger(record.tokens.inputTokens)
-      && record.tokens.inputTokens! >= 0)
-    if (!truncated && matches.length === 1) reportedInput = {
-      attemptId: matches[0].id, tokens: matches[0].tokens.inputTokens!, recordedAt: matches[0].completedAt,
+      && record.operationSource === 'chat' && record.dataSource === 'live-provider'
+      && record.attempt === 0 && record.attemptReason === 'initial')
+    const first = initialAttempts.length === 1 ? initialAttempts[0] : undefined
+    const inputTokens = first?.tokens.inputTokens
+    if (!truncated && first && first.occurredAt >= view.capturedAt && first.upstreamModel === view.model
+      && first.status === 'success' && first.measurementSource === 'provider'
+      && inputTokens !== undefined && Number.isSafeInteger(inputTokens) && inputTokens >= 0) reportedInput = {
+      attemptId: first.id, tokens: inputTokens, recordedAt: first.completedAt,
     }
   } catch {
     // Optional diagnostic usage cannot hide the durable context plan.

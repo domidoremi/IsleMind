@@ -1,10 +1,12 @@
+import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
 import { APP_FONT_FAMILY } from '@/theme/font'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { NavigationContext } from 'expo-router/react-navigation'
 import { Keyboard, Linking, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Modal } from '@/components/ui/AppModal'
 import { Text } from '@/components/ui/AppText'
-import Markdown, { type RenderFunction } from 'react-native-markdown-display'
+import Markdown, { type RenderFunction, type RenderRules } from 'react-native-markdown-display'
 import { SvgXml } from 'react-native-svg'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, IslePressable, IsleScreen, IsleSearchField } from '@/components/ui/isle'
@@ -17,23 +19,45 @@ import { safeHttpUrl } from '@/utils/sourceUrlSafety'
 import { restoreAccessibilityFocus } from '@/platform/native/restoreAccessibilityFocus'
 import { WorkspaceHeader } from '@/presentation/layout/WorkspaceHeader'
 import { useKeyboardViewportInset } from '@/presentation/layout/useKeyboardScrollViewport'
+import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { useReadingChrome } from '@/presentation/layout/useReadingChrome'
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 
-const guideHeading: RenderFunction = (node, children, _parents, styles) => (
-  <View key={node.key} accessible accessibilityRole="header" {...(Platform.OS === 'web' ? { 'aria-level': Number(node.type.slice(-1)) } : {})} style={styles[`_VIEW_SAFE_${node.type}`]}>{children}</View>
-)
+const guideHeading: RenderFunction = (node, children, _parents, styles) => {
+  const level = Number(node.type.slice(-1))
+  return <View key={node.key} accessible accessibilityRole="header"
+    {...(Platform.OS === 'web' ? { 'aria-level': level, ...(level === 2 ? { tabIndex: -1 as const } : {}) } : {})}
+    style={styles[`_VIEW_SAFE_${node.type}`]}>{children}</View>
+}
 const guideHeadings = { heading1: guideHeading, heading2: guideHeading, heading3: guideHeading, heading4: guideHeading, heading5: guideHeading, heading6: guideHeading }
 
-export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSlug?: string; initialAnchor?: string; onClose: () => void }) {
+function focusedWebPressTarget(event?: GestureResponderEvent) {
+  if (Platform.OS !== 'web' || !event) return undefined
+  // RN Web may dispatch a keyboard press from a document-level keyup listener.
+  const targets = [event.currentTarget, event.target] as unknown as (HTMLElement | undefined)[]
+  return targets.find(target => target && target.ownerDocument?.activeElement === target)
+}
+
+export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = false, onOpenChapter, onContents }: {
+  initialSlug?: string; initialAnchor?: string; onClose: () => void; navigation?: boolean
+  onOpenChapter?: (slug: string, anchor?: string) => void; onContents?: () => void
+}) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design?.semantic.typography
   const spacing = colors.design!.semantic.spacing
   const motion = useMotionPreference(true)
-  const { width, height, fontScale } = useWindowDimensions()
-  const illustrationWidth = Math.max(120, Math.min(720, width - 32) - 40)
+  const window = useWindowDimensions()
+  const workspace = useWorkspaceViewport()
+  // A route fits beside the desktop sidebar; a full-screen modal owns the window.
+  const { width, height, fontScale } = navigation ? workspace : window
+  const compact = width / fontScale < 430
+  const pagePadding = compact ? 14 : 20
+  const illustrationWidth = Math.max(120, Math.min(720, width - 32) - pagePadding * 2 - 2)
   const language = i18n.language.startsWith('zh') ? 'zh-CN' : i18n.language.startsWith('ja') ? 'ja' : 'en'
   const chapters: readonly { id: string; title: string; body: string; anchors: readonly string[] }[] = userGuide.chapters[language]
   const [slug, setSlug] = useState(initialSlug)
+  const readingChrome = useReadingChrome(language + ':' + (slug ?? 'index'))
   const [query, setQuery] = useState('')
   const [viewportHeight, setViewportHeight] = useState(height)
   const keyboardViewport = useKeyboardViewportInset()
@@ -44,7 +68,8 @@ export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSl
   const indexOffset = useRef(0)
   const restoreIndex = useRef(false)
   const contentKey = language + ':' + (slug ?? 'index')
-  const pendingAnchor = useRef<{ contentKey: string; anchor: string; animated: boolean } | undefined>(undefined)
+  const pendingAnchor = useRef<{ contentKey: string; anchor: string; animated: boolean; focusFrom?: HTMLElement } | undefined>(undefined)
+  const anchorMeasurement = useRef(0)
   const anchorViews = useRef(new Map<string, View>())
   const readyContent = useRef<string | undefined>(undefined)
   const chapter = chapters.find(item => item.id === slug)
@@ -77,24 +102,35 @@ export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSl
     const node = anchorViews.current.get(nodeKey)
     const content = contentRoot.current
     if (!viewport || !request || request.contentKey !== contentKey || readyContent.current !== contentKey || !node || !content) return
+    const measurement = ++anchorMeasurement.current
     // Measure through all surface wrappers against the actual scroll content.
     node.measureLayout(content, (_x, y) => {
-      if (pendingAnchor.current !== request || scroll.current !== viewport || contentRoot.current !== content
+      if (anchorMeasurement.current !== measurement || pendingAnchor.current !== request || scroll.current !== viewport || contentRoot.current !== content
         || readyContent.current !== request.contentKey || anchorViews.current.get(nodeKey) !== node || !Number.isFinite(y)) return
       pendingAnchor.current = undefined
       viewport.scrollTo({ y: Math.max(0, y), animated: request.animated })
+      const from = request.focusFrom
+      if (from && from.ownerDocument.activeElement === from) {
+        (node as unknown as HTMLElement).querySelector<HTMLElement>('[aria-level="2"]')?.focus({ preventScroll: true })
+      }
     })
   }
-  function requestAnchor(nextSlug: string, anchor: string, animated: boolean) {
-    pendingAnchor.current = { contentKey: language + ':' + nextSlug, anchor, animated }
+  function requestAnchor(nextSlug: string, anchor: string, animated: boolean, focusFrom?: HTMLElement) {
+    pendingAnchor.current = { contentKey: language + ':' + nextSlug, anchor, animated, focusFrom }
     measurePendingAnchor()
   }
-  function open(nextSlug: string, anchor?: string) {
+  function open(nextSlug: string, anchor?: string, event?: GestureResponderEvent) {
     cancelAnchor()
-    if (anchor) requestAnchor(nextSlug, anchor, nextSlug === slug && motion === 'full')
+    if (onOpenChapter && nextSlug !== slug) { onOpenChapter(nextSlug, anchor); return }
+    if (anchor) requestAnchor(nextSlug, anchor, nextSlug === slug && motion === 'full', focusedWebPressTarget(event))
     if (nextSlug === slug) {
       if (!anchor) scroll.current?.scrollTo({ y: 0, animated: motion === 'full' })
     } else { setContentsExpanded(false); setSlug(nextSlug) }
+  }
+  function contents() {
+    cancelAnchor()
+    if (onContents) onContents()
+    else setSlug(undefined)
   }
   function link(href: string) {
     const safe = safeHttpUrl(href)
@@ -103,12 +139,14 @@ export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSl
     if ((!file || /^[a-z0-9-]+\.md$/.test(file)) && (file || slug)) open(file ? file.replace(/\.md$/, '') : slug!, anchor)
     return false
   }
-  const codeStyle = {
-    ...typography?.code, color: colors.text, backgroundColor: colors.ui.semantic.surface.muted,
-    borderColor: colors.ui.section.divider, borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: colors.ui.radius.controlSmall, padding: spacing.md,
-  }
-  const markdownStyle = {
+  // Markdown generates fresh element keys when its props change. Keep focus,
+  // selection and nested scroll positions through reading chrome updates.
+  const linkHandler = useRef(link)
+  useLayoutEffect(() => { linkHandler.current = link })
+  const onLinkPress = useCallback((href: string) => linkHandler.current(href), [])
+  const codeLabel = t('documents.codeBlock')
+  const tableLabel = t('documents.table')
+  const markdownStyle = useMemo(() => ({
     body: { fontFamily: APP_FONT_FAMILY, fontSize: 16, lineHeight: 26, ...typography?.body, color: colors.text },
     heading1: { fontSize: 28, lineHeight: 36, ...typography?.headline, marginBottom: 16, color: colors.text },
     heading2: { fontSize: 21, lineHeight: 30, ...typography?.title, marginTop: 20, marginBottom: 8, color: colors.text },
@@ -123,36 +161,58 @@ export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSl
       borderColor: colors.ui.section.divider, borderWidth: StyleSheet.hairlineWidth,
       borderRadius: colors.ui.radius.controlSmall, paddingHorizontal: spacing.xs, paddingVertical: spacing.xxs,
     },
-    code_block: codeStyle,
-    fence: codeStyle,
-    table: { borderColor: colors.ui.section.divider, borderWidth: StyleSheet.hairlineWidth, borderRadius: colors.ui.radius.controlSmall },
-    th: { flex: 1, padding: spacing.md, backgroundColor: colors.ui.semantic.surface.muted },
-    td: { flex: 1, padding: spacing.md },
+    th: { flex: 1, minWidth: 144, padding: 12, backgroundColor: colors.ui.semantic.surface.muted },
+    td: { flex: 1, minWidth: 144, padding: 12 },
     tr: { borderColor: colors.ui.section.divider, borderBottomWidth: StyleSheet.hairlineWidth },
     blockquote: { backgroundColor: colors.ui.semantic.surface.muted, borderColor: colors.ui.icon.accentForeground },
     hr: { backgroundColor: colors.ui.section.divider },
-  }
+  }), [colors, spacing, typography])
+  const markdownRules = useMemo<RenderRules>(() => {
+    const code: RenderFunction = node => <ScrollView key={node.key} horizontal nestedScrollEnabled
+      testID="guide-code-scroll" accessibilityLabel={codeLabel}
+      style={{ flexGrow: 0, minWidth: 0, maxWidth: '100%', marginVertical: 8, backgroundColor: colors.ui.semantic.surface.muted }}
+      contentContainerStyle={{ padding: 14 }}>
+      <Text selectable style={{ ...typography?.code, color: colors.text, flexShrink: 0 }}>{node.content.replace(/\n$/, '')}</Text>
+    </ScrollView>
+    return {
+      ...guideHeadings, fence: code, code_block: code,
+      table: (node, children) => <ScrollView key={node.key} horizontal nestedScrollEnabled
+        testID="guide-table-scroll" accessibilityLabel={tableLabel}
+        style={{ flexGrow: 0, minWidth: 0, maxWidth: '100%', marginVertical: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.ui.section.divider }}>
+        <View style={{ minWidth: Math.max(320, (node.children[0]?.children[0]?.children.length ?? 1) * 144) }}>{children}</View>
+      </ScrollView>,
+      link: (node, children, _parents, styles) => <Text key={node.key} accessibilityRole="link" style={styles.link} onPress={() => onLinkPress(node.attributes.href)} {...(Platform.OS === 'web' ? { focusable: true, onKeyDown: (event: { key: string; preventDefault: () => void }) => {
+        if (event.key === 'Enter') { event.preventDefault(); onLinkPress(node.attributes.href) }
+      } } : {})}>{children}</Text>,
+      image: node => {
+        const xml = userGuide.assets[node.attributes.src as keyof typeof userGuide.assets]
+        return xml ? <View key={node.key} accessible accessibilityLabel={node.content || node.attributes.alt}><SvgXml xml={xml} width={illustrationWidth} height={illustrationWidth * 140 / 640} style={{ width: illustrationWidth, maxWidth: '100%' }} /></View> : null
+      },
+    }
+  }, [codeLabel, colors, illustrationWidth, onLinkPress, tableLabel, typography])
   return <IsleScreen padded={false}>
     <View testID="guide-frame" ref={keyboardViewport.frameRef} collapsable={false} style={{ flex: 1, minHeight: 0 }} onLayout={keyboardViewport.onFrameLayout}>
     <View testID="guide-viewport" style={{ flex: 1, minHeight: 0, marginBottom: keyboardViewport.bottomInset }} onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}>
     <View style={{ width: '100%', maxWidth: 860, alignSelf: 'center', paddingHorizontal: width / fontScale < 430 ? 14 : 18, paddingTop: shortIndex ? 0 : 8 }}>
       <View style={shortIndex ? { display: 'none' } : undefined} accessibilityElementsHidden={shortIndex} importantForAccessibility={shortIndex ? 'no-hide-descendants' : 'auto'}>
       <WorkspaceHeader title={chapter?.title ?? t('settingsWorkspace.manual')}
+        scrolled={readingChrome.scrolled} readingProgress={slug ? readingChrome.progress : 0}
         contextLabel={slug ? t('settingsWorkspace.manual') : t('settingsWorkspace.offline')} compact={width / fontScale < 430}
         leading={<IslePressable accessibilityRole="button" accessibilityLabel={t('settingsWorkspace.contents')}
-          disabled={!slug} onPress={() => { cancelAnchor(); setSlug(undefined) }}
+          disabled={!slug} onPress={contents}
           style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
           <AppIcon name="back-previous" size={18} color={slug ? colors.text : colors.textTertiary} />
         </IslePressable>}
-        trailing={slug ? <IsleButton tone="soft" compact label={t('settingsWorkspace.closeManual')} onPress={onClose} /> : undefined} />
+        trailing={slug ? <><IsleButton tone="soft" compact label={t('settingsWorkspace.closeManual')} onPress={onClose} />{navigation ? <AppNavigationButton /> : null}</> : undefined} />
       </View>
       {!slug ? <View testID="guide-search-toolbar" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, minHeight: 44, paddingBottom: shortIndex ? 0 : 12 }}>
         <IsleSearchField value={query} onChangeText={setQuery} placeholder={t('settingsWorkspace.searchManual')} accessibilityLabel={t('settingsWorkspace.searchManual')} clearAccessibilityLabel={t('common.clearSearch')} onClear={() => setQuery('')} onFocus={keyboardViewport.onFrameLayout} containerStyle={{ flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0 }} />
         <IsleButton tone="soft" compact label={t('settingsWorkspace.closeManual')} onPress={onClose} />
+        {navigation ? <AppNavigationButton /> : null}
       </View> : null}
     </View>
     <ScrollView ref={scroll} testID="guide-scroll" keyboardShouldPersistTaps="handled" scrollEventThrottle={64}
-      onScroll={event => { if (!slug && !restoreIndex.current) indexOffset.current = event.nativeEvent.contentOffset.y }}
+      onScroll={event => { readingChrome.onScroll(event); if (!slug && !restoreIndex.current) indexOffset.current = event.nativeEvent.contentOffset.y }}
       onContentSizeChange={() => {
         if (slug) { measurePendingAnchor(); return }
         if (!restoreIndex.current) return
@@ -165,7 +225,8 @@ export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSl
       } } : {})} >
       <View ref={contentRoot} testID="guide-content" collapsable={false} onLayout={measurePendingAnchor}
         style={{ padding: shortIndex ? 4 : 16, paddingBottom: shortIndex ? 4 : 48 }}>
-      <View style={{ maxWidth: 720, width: '100%', alignSelf: 'center', padding: chapter ? 20 : shortIndex ? 0 : 8, borderRadius: 16, backgroundColor: chapter ? colors.ui.semantic.surface.base : 'transparent' }}>
+      <View style={{ maxWidth: 720, width: '100%', alignSelf: 'center' }}>
+      <WorkspaceSurface role="reading" style={{ padding: chapter ? pagePadding : shortIndex ? 0 : 8, ...(!chapter ? { backgroundColor: 'transparent', borderWidth: 0 } : {}) }}>
         {!slug ? <>
           <View accessibilityRole="list" style={{ marginTop: shortIndex ? 0 : 12 }}>
             {results.map((item, index) => <IslePressable key={item.id} haptic accessibilityRole="button" accessibilityLabel={item.title} onPress={() => open(item.id)} style={{ minHeight: shortIndex ? 44 : 68, flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: shortIndex ? 8 : 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
@@ -184,7 +245,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSl
             {contentsExpanded ? chapter.anchors.map(anchor => {
               const at = blocks.indexOf(anchor)
               const title = blocks[at + 1]?.match(/## ([^\n]+)/)?.[1] ?? anchor
-              return <IslePressable key={anchor} accessibilityRole="button" accessibilityLabel={title} onPress={() => open(chapter.id, anchor)} style={{ minHeight: 48, justifyContent: 'center', paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: colors.ui.semantic.chrome.border }}>
+              return <IslePressable key={anchor} accessibilityRole="button" accessibilityLabel={title} onPress={event => open(chapter.id, anchor, event)} style={{ minHeight: 48, justifyContent: 'center', paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: colors.ui.semantic.chrome.border }}>
                 <Text style={{ fontSize: 16, lineHeight: 24, color: colors.primary }}>{title}</Text>
               </IslePressable>
             }) : null}
@@ -198,16 +259,10 @@ export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSl
               if (node) anchorViews.current.set(key, node)
               else anchorViews.current.delete(key)
             }} onLayout={measurePendingAnchor}>
-            <Markdown style={markdownStyle} onLinkPress={link} rules={{ ...guideHeadings,
-              link: (node, children, _parents, styles) => <Text key={node.key} accessibilityRole="link" style={styles.link} onPress={() => link(node.attributes.href)} {...(Platform.OS === 'web' ? { focusable: true, onKeyDown: (event: { key: string; preventDefault: () => void }) => {
-                if (event.key === 'Enter') { event.preventDefault(); link(node.attributes.href) }
-              } } : {})}>{children}</Text>,
-              image: node => {
-              const xml = userGuide.assets[node.attributes.src as keyof typeof userGuide.assets]
-              return xml ? <View key={node.key} accessible accessibilityLabel={node.content || node.attributes.alt}><SvgXml xml={xml} width={illustrationWidth} height={illustrationWidth * 140 / 640} style={{ width: illustrationWidth, maxWidth: '100%' }} /></View> : null
-            } }}>{body}</Markdown>
+            <Markdown style={markdownStyle} onLinkPress={onLinkPress} rules={markdownRules}>{body}</Markdown>
           </View>
         })}</>}
+      </WorkspaceSurface>
       </View>
       </View>
     </ScrollView>
@@ -220,33 +275,68 @@ export function GuideReader({ initialSlug, initialAnchor, onClose }: { initialSl
 export function SettingsHelpButton({ topic = 'quick-start', compact = false }: { topic?: string; compact?: boolean }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
+  const navigation = useContext(NavigationContext)
   const [open, setOpen] = useState(false)
   const trigger = useRef<GestureResponderEvent['currentTarget'] | null>(null)
   const historyId = useId()
+  const guideEntry = useRef<{ url: string; routerId: string; active: boolean } | undefined>(undefined)
+  const backPending = useRef(false)
   const wasOpen = useRef(false)
   useEffect(() => {
     if (open) { wasOpen.current = true; return }
     if (!wasOpen.current) return
     wasOpen.current = false
     const control = trigger.current
-    trigger.current = null
+    if (Platform.OS !== 'web') trigger.current = null
     if (!control) return
     return restoreAccessibilityFocus(control)
   }, [open])
   useEffect(() => {
-    if (!open || Platform.OS !== 'web') return
-    const back = () => { if (window.history.state?.settingsGuide !== historyId) setOpen(false) }
-    window.addEventListener('popstate', back)
-    return () => window.removeEventListener('popstate', back)
-  }, [open, historyId])
+    if (Platform.OS !== 'web') return
+    const syncHistory = (event: PopStateEvent) => {
+      backPending.current = false
+      const entry = guideEntry.current
+      if (!entry) return
+      const state = event.state as { id?: string; settingsGuide?: string } | null
+      const matchesRoute = window.location.href === entry.url && state?.id === entry.routerId && navigation?.isFocused() !== false
+      const opensGuide = matchesRoute && state.settingsGuide === historyId
+      const closesGuide = matchesRoute && state.settingsGuide === undefined && entry.active
+      // The guide duplicates the owning route's entry. Letting Expo reset it
+      // would rewrite the guide marker and can remount the editor underneath.
+      if (opensGuide || closesGuide) event.stopImmediatePropagation()
+      else if (entry.active) trigger.current = null
+      entry.active = opensGuide
+      setOpen(opensGuide)
+    }
+    window.addEventListener('popstate', syncHistory, true)
+    return () => window.removeEventListener('popstate', syncHistory, true)
+  }, [historyId, navigation])
   function close() {
-    if (Platform.OS === 'web' && window.history.state?.settingsGuide === historyId) window.history.back()
-    else setOpen(false)
+    const entry = guideEntry.current
+    if (Platform.OS === 'web' && entry?.active && window.location.href === entry.url
+      && window.history.state?.id === entry.routerId && window.history.state.settingsGuide === historyId) {
+      if (backPending.current) return
+      backPending.current = true
+      window.history.back()
+    } else {
+      if (entry) entry.active = false
+      setOpen(false)
+    }
   }
   function show(event: GestureResponderEvent) {
-    trigger.current = event.currentTarget
+    const control = event.currentTarget
+    if (Platform.OS === 'web') {
+      const focused = focusedWebPressTarget(event)
+      trigger.current = focused ? focused as unknown as typeof control : typeof control?.focus === 'function' ? control : null
+    } else trigger.current = control
     Keyboard.dismiss()
-    if (Platform.OS === 'web') window.history.pushState({ ...window.history.state, settingsGuide: historyId }, '')
+    if (Platform.OS === 'web') {
+      const state = window.history.state as { id?: string; settingsGuide?: string } | null
+      if (typeof state?.id === 'string' && !state.settingsGuide) {
+        window.history.pushState({ ...state, settingsGuide: historyId }, '')
+        guideEntry.current = { url: window.location.href, routerId: state.id, active: true }
+      }
+    }
     setOpen(true)
   }
   return <>

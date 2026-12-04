@@ -1,51 +1,56 @@
+import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import type { ReactNode, Ref } from 'react'
-import { StyleSheet, View, useWindowDimensions } from 'react-native'
+import { StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { GlassSurface } from '@/components/ui/isle/GlassSurface'
 import { useAppTheme } from '@/hooks/useAppTheme'
 
 /** Shared hierarchy for route chrome; callers retain navigation and action authority. */
-export function WorkspaceHeader({ title, subtitle, contextLabel, leading, trailing, titleRef, compact = false, testID }: {
+export function WorkspaceHeader({ title, subtitle, contextLabel, leading, trailing, titleRef, compact = false, scrolled = false, readingProgress = 0, testID }: {
   title: string
   subtitle?: string
   contextLabel?: string
-  leading: ReactNode
+  leading?: ReactNode
   trailing?: ReactNode
   titleRef?: Ref<View>
   compact?: boolean
+  scrolled?: boolean
+  readingProgress?: number
   testID?: string
 }) {
   const { colors, canonicalThemeId } = useAppTheme()
-  const { width, fontScale } = useWindowDimensions()
+  const { width, fontScale } = useWorkspaceViewport()
   const semantic = colors.design!.semantic
   const glass = canonicalThemeId === 'liquid-glass'
   // Give the title a readable line before fitting trailing controls. Flex wrap
   // moves actions together when their actual translated width no longer fits.
-  const titleWidth = Math.min(136 * fontScale, Math.max(0, width - 84))
-  return <GlassSurface colors={colors} enabled={glass} variant="chrome" shadow="none" testID={testID}
+  const titleWidth = Math.min(100 * fontScale, width * 0.45)
+  return <GlassSurface colors={colors} enabled={glass && scrolled} variant="chrome" shadow="none" testID={testID}
     style={[styles.header, {
-      paddingVertical: compact ? semantic.spacing.sm : semantic.spacing.md,
-      borderBottomColor: glass ? 'transparent' : colors.ui.section.divider,
-      borderBottomWidth: glass ? 0 : StyleSheet.hairlineWidth,
+      paddingVertical: compact ? 0 : semantic.spacing.xs,
+      backgroundColor: scrolled ? colors.ui.semantic.chrome.background : 'transparent',
+      borderBottomColor: scrolled && !glass ? colors.ui.section.divider : 'transparent',
+      borderBottomWidth: StyleSheet.hairlineWidth,
     }]}>
-    <View style={[styles.leading, {
-      borderRadius: semantic.radius.medium,
-      backgroundColor: glass ? 'transparent' : colors.ui.semantic.surface.muted,
-    }]}>{leading}</View>
+    {leading ? <View style={styles.leading}>{leading}</View> : null}
     <View style={[styles.copy, { flexBasis: titleWidth, minWidth: titleWidth }]}>
       {contextLabel ? <Text style={[semantic.typography.caption, { color: colors.textSecondary }]}>{contextLabel}</Text> : null}
       <View ref={titleRef} accessible accessibilityRole="header" tabIndex={-1}>
-        <Text style={[semantic.typography.title, styles.title, { color: colors.text }]}>{title}</Text>
+          <Text style={[compact ? semantic.typography.title : semantic.typography.headline, styles.title, { color: colors.text }]}>{title}</Text>
       </View>
-      {subtitle ? <Text style={[semantic.typography.body, { color: colors.textSecondary }]}>{subtitle}</Text> : null}
+      {subtitle && !compact ? <Text style={[semantic.typography.body, { color: colors.textSecondary }]}>{subtitle}</Text> : null}
     </View>
     {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
+    {subtitle && compact ? <Text style={[semantic.typography.caption, { flexBasis: '100%', color: colors.textSecondary, paddingHorizontal: 4 }]}>{subtitle}</Text> : null}
+    {readingProgress > 0 ? <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      testID="workspace-reading-progress" style={{ position: 'absolute', bottom: 0, left: 0, height: 1,
+        width: `${Math.round(Math.min(1, readingProgress) * 100)}%`, backgroundColor: colors.ui.icon.accentForeground }} /> : null}
   </GlassSurface>
 }
 
 const styles = StyleSheet.create({
-  header: { width: '100%', minWidth: 0, minHeight: 60, paddingHorizontal: 8, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
-  leading: { width: 44, minHeight: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
+  header: { width: '100%', minWidth: 0, minHeight: 52, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 },
+  leading: { minHeight: 44, flexShrink: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   copy: { flex: 1, minWidth: 0, gap: 3 },
   title: { includeFontPadding: false },
   trailing: { minWidth: 0, maxWidth: '100%', marginLeft: 'auto', flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 4 },

@@ -109,7 +109,7 @@ export function createMcpExecutionApplicationPolicy<
       if (!dependencies.isAllowedServerUrl(input.server)) {
         return { ok: false, failure: 'server_url_denied', tool }
       }
-      if (tool.permission === 'destructive' && !input.skipApproval) {
+      if (tool.permission !== 'read-only' && !input.skipApproval) {
         if (input.signal?.aborted) {
           return { ok: false, failure: 'cancelled', tool, cancellationStage: 'approval' }
         }

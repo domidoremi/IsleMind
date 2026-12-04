@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 import { sendConversationMessage as sendMessage } from '@/presentation/features/conversations/conversationMessageCommand'
 import { useChatStore } from '@/store/chatStore'
@@ -6,7 +6,8 @@ import { isConversationLocked } from '@/services/conversationLock'
 
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
-import { useChatStreamingSubmitActions } from './chatStreamingIntentActions'
+import { cancelPendingStreamingMessage, useChatStreamingSubmitActions } from './chatStreamingIntentActions'
+import { ChatWorkspaceDraftContext } from './useChatWorkspaceDraftSession'
 import { useRuntimeRepairIntentActions } from './runtimeRepairIntentActions'
 
 const SYSTEM_PROMPT_PERSIST_DEBOUNCE_MS = 400
@@ -19,6 +20,7 @@ type ScrollToLatestMessage = (
 
 type ChatActiveComposerDockBaseProps = Pick<ChatActiveWorkspaceProps,
   | 'conversation'
+  | 'chromeCollapsed'
   | 'provider'
   | 'insets'
   | 'isStreaming'
@@ -74,7 +76,6 @@ export interface ChatActiveComposerDockProps extends ChatActiveComposerDockBaseP
 
 type ChatActiveComposerDockStateProps = Pick<ChatActiveComposerDockProps,
   | 'conversation'
-  | 'initialDraftKey'
   | 'runtimeRepairIntent'
   | 'intentDraft'
   | 'composerOutputMode'
@@ -94,11 +95,10 @@ type ChatActiveComposerDockStateProps = Pick<ChatActiveComposerDockProps,
   | 'onApplyStarter'
   | 'safeStopMessage'
   | 'scrollToLatestMessage'
->
+> & { onReplyStartFailure?: (conversationId: string) => void }
 
 export function useChatActiveComposerDockState({
   conversation: activeConversation,
-  initialDraftKey,
   runtimeRepairIntent,
   intentDraft,
   composerOutputMode,
@@ -116,6 +116,7 @@ export function useChatActiveComposerDockState({
   setComposerFocused,
   setChromeCollapsed,
   onApplyStarter,
+  onReplyStartFailure,
   safeStopMessage,
   scrollToLatestMessage,
 }: ChatActiveComposerDockStateProps) {
@@ -157,7 +158,7 @@ export function useChatActiveComposerDockState({
     setShowOptions(false)
   }, [setComposerPanel, setShowOptions])
   const {
-    runtimeRepairSubmitKey,
+    runtimeRepairSubmission,
     visibleRuntimeRepairIntent,
     sendRuntimeRepairIntent,
     applyRuntimeRepairIntentDraft,
@@ -167,7 +168,6 @@ export function useChatActiveComposerDockState({
     conversationId: activeConversation.id,
     onApplyStarter,
     runtimeRepairIntent,
-    submitDependency: initialDraftKey,
   })
   const {
     applyStreamingIntent,
@@ -178,7 +178,7 @@ export function useChatActiveComposerDockState({
     conversation: activeConversation,
     getLatestConversation: (conversationId) => useChatStore.getState().conversations.find((item) => item.id === conversationId),
     intentDraft,
-    onApplyStarter,
+    onReplyStartFailure,
     requestedOutput: composerOutputMode,
     scrollToLatestMessage,
     sendMessage,
@@ -187,11 +187,14 @@ export function useChatActiveComposerDockState({
     stopStreaming: safeStopMessage,
   })
 
-  const handleClearPending = useCallback(() => setPendingStreamingMessage(null), [setPendingStreamingMessage])
+  const pendingStreamingMessage = useContext(ChatWorkspaceDraftContext)?.pendingStreamingMessage ?? null
+  const handleClearPending = useCallback(() => cancelPendingStreamingMessage({ pending: pendingStreamingMessage,
+    onApplyStarter, setPendingStreamingMessage }), [pendingStreamingMessage, onApplyStarter, setPendingStreamingMessage])
   const handleInputBlur = useCallback(() => {
     flushSystemPrompt()
     setComposerFocused(false)
-  }, [flushSystemPrompt, setComposerFocused])
+    setChromeCollapsed(false)
+  }, [flushSystemPrompt, setChromeCollapsed, setComposerFocused])
   const handleInputFocus = useCallback(() => {
     collapseQuickTools()
     setComposerFocused(true)
@@ -257,7 +260,7 @@ export function useChatActiveComposerDockState({
     handleStop,
     handleSystemPromptChange,
     systemPrompt: systemPromptDraft,
-    runtimeRepairSubmitKey,
+    runtimeRepairSubmission,
     sendRuntimeRepairIntent,
     visibleRuntimeRepairIntent,
   }

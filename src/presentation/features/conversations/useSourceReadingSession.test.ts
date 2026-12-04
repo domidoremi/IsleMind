@@ -8,6 +8,25 @@ const event = (y: number) => ({ nativeEvent: {
 } }) as NativeSyntheticEvent<NativeScrollEvent>
 type Props = { identity: string; revision: string; ready: boolean }
 
+it('ignores a late WebView scroll from the first visit after returning to the same source', async () => {
+  const view = await renderHook(({ identity }: { identity: string }) => useSourceReadingSession(identity), {
+    initialProps: { identity: 'source-a' },
+  })
+  const position = (offset: number) => ({ offset, contentHeight: 2000, viewportHeight: 400 })
+  const firstReport = view.result.current.session.report
+  await act(() => firstReport('web', position(600)))
+  await view.rerender({ identity: 'source-b' })
+  await view.rerender({ identity: 'source-a' })
+
+  await act(() => firstReport('web', position(900)))
+  expect(view.result.current.session.offset('web')).toBe(600)
+  expect(view.result.current.chrome.progress).toBe(0)
+
+  await act(() => view.result.current.session.report('web', position(800)))
+  expect(view.result.current.session.offset('web')).toBe(800)
+  expect(view.result.current.chrome.progress).toBe(0.5)
+})
+
 it('keeps independent source positions, rejects late scrolls, and restores only after a read is ready', async () => {
   const move = jest.fn()
   const view = await renderHook(({ identity, revision, ready }: Props) => {

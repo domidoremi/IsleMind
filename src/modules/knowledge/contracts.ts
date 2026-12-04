@@ -201,6 +201,21 @@ export interface KnowledgeRepositorySnapshot {
   chunks: readonly KnowledgeChunkRecord[]
 }
 
+export interface KnowledgeSnapshotReplacementOptions extends KnowledgeRepositoryOperationOptions {
+  /** Replace exactly with a captured or prepared snapshot if the durable snapshot matches one of these. */
+  expectedSnapshots?: readonly KnowledgeRepositorySnapshot[]
+  /** With an expected snapshot, leave unchanged documents, chunks, and their indexes in place. */
+  memoriesOnly?: true
+}
+
+/** The snapshot replacement precondition failed before applying any writes. */
+export class KnowledgeSnapshotConflictError extends KnowledgeRepositoryConflictError {
+  constructor() {
+    super()
+    this.name = 'KnowledgeSnapshotConflictError'
+  }
+}
+
 export interface KnowledgeMemoryRepository extends MemoryCandidateRepository {
   listMemories<const Status extends KnowledgeMemoryStatus = KnowledgeMemoryStatus>(
     input?: KnowledgeMemoryListInput<Status>,
@@ -282,12 +297,17 @@ export interface KnowledgeChunkRecord {
   createdAt: number
 }
 
+/** Identifies the local chunk version that produced a hit. */
+export interface KnowledgeChunkHitReference {
+  id: string
+  retrievalRevision: string
+}
+
 /**
  * Provider-neutral FTS candidate returned before compatibility-layer
  * reranking. Provenance stays attached to the persisted chunk/document.
  */
-export interface KnowledgeFtsSearchHit {
-  id: string
+export interface KnowledgeFtsSearchHit extends KnowledgeChunkHitReference {
   documentId: string
   title: string
   content: string
@@ -311,7 +331,7 @@ export interface KnowledgeFtsSearchInput extends KnowledgeRepositoryOperationOpt
 export interface KnowledgeFtsSearchPort {
   searchFts(input: KnowledgeFtsSearchInput): Promise<readonly KnowledgeFtsSearchHit[]>
   markFtsHits(
-    chunkIds: readonly string[],
+    hits: readonly KnowledgeChunkHitReference[],
     options?: KnowledgeRepositoryOperationOptions,
   ): Promise<void>
 }
@@ -320,7 +340,10 @@ export interface KnowledgeDocumentRepository {
   loadSnapshot(
     options?: KnowledgeRepositoryOperationOptions,
   ): Promise<KnowledgeRepositorySnapshot>
-  prepareReplacementSnapshot(snapshot: KnowledgeRepositorySnapshot): KnowledgeRepositorySnapshot
+  prepareReplacementSnapshot(
+    snapshot: KnowledgeRepositorySnapshot,
+    mergeBase?: KnowledgeRepositorySnapshot,
+  ): KnowledgeRepositorySnapshot
   saveDocument(
     document: KnowledgeDocumentRecord,
     chunks: readonly KnowledgeChunkRecord[],
@@ -341,7 +364,7 @@ export interface KnowledgeDocumentRepository {
   ): Promise<void>
   replaceSnapshot(
     snapshot: KnowledgeRepositorySnapshot,
-    options?: KnowledgeRepositoryOperationOptions,
+    options?: KnowledgeSnapshotReplacementOptions,
   ): Promise<void>
 }
 

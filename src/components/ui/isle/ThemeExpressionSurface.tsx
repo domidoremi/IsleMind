@@ -110,7 +110,8 @@ const RENDERERS: Record<CanonicalThemeId, Renderer> = {
 
 function renderAnimalIsland(props: ThemeExpressionSurfaceProps) {
   const content = props.kind === 'message-content' || props.kind === 'markdown' || props.kind === 'code-block'
-  const cardStyle = { padding: props.kind === 'message' ? 14 : props.horizontalPadding ?? 12,
+  // Header controls already own their spacing and 44 dp touch targets.
+  const cardStyle = { padding: props.kind === 'chrome' ? 2 : props.kind === 'message' ? 14 : props.horizontalPadding ?? 12,
     borderRadius: 6, borderBottomRightRadius: props.kind === 'composer' ? 22 : 6,
     borderLeftWidth: props.kind === 'chrome' ? 0 : 3, borderLeftColor: props.colors.ui.section.divider,
     ...(props.kind === 'message' && props.isUser ? { backgroundColor: props.colors.ui.message.userBackground } : null),
@@ -119,7 +120,7 @@ function renderAnimalIsland(props: ThemeExpressionSurfaceProps) {
     style={[{ minWidth: 0, maxWidth: '100%', alignSelf: props.kind === 'message' && props.isUser ? 'flex-end' : 'stretch' },
       content ? { backgroundColor: 'transparent' } : cardStyle]}>
     {!content ? <View key="material" pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
-      <NativeCard style={[StyleSheet.absoluteFill, cardStyle]} />
+      <NativeCard pattern="none" style={[StyleSheet.absoluteFill, cardStyle]} />
     </View> : null}
     <View key="content" collapsable={false} style={{ minWidth: 0 }}>{props.children}</View>
   </GlassSurface>
@@ -161,7 +162,8 @@ function renderMinimal(props: ThemeExpressionSurfaceProps, expression: ThemeExpr
         isChrome ? styles.minimalChrome : null,
         props.kind === 'composer' ? styles.minimalComposer : null,
         {
-          backgroundColor: isChrome || props.kind === 'composer' ? 'transparent' : contentBackground,
+          // Open edges still need an opaque canvas when floating above text.
+          backgroundColor: contentBackground,
           borderColor: props.alertBorder ?? material.border,
           borderWidth: props.selected ? 2 : ownsMaterial && material.border !== 'transparent' ? StyleSheet.hairlineWidth : component.border === 'divider' && isCodeBlock ? StyleSheet.hairlineWidth : 0,
           ...(isChrome || props.kind === 'composer' ? { borderWidth: props.alertBorder ? 1 : 0, borderTopWidth: isChrome ? 0 : 1, borderBottomWidth: isChrome ? StyleSheet.hairlineWidth : 0 } : null),

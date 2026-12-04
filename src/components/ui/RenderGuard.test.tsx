@@ -1,11 +1,15 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
 import * as Clipboard from 'expo-clipboard'
 import { RenderGuard } from './RenderGuard'
+import { getColors } from '@/theme/colors'
+import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
+let mockFamily: CanonicalThemeId = 'minimal'
+let mockMode: 'light' | 'dark' = 'light'
 jest.mock('@/services/runtimeHealthLog', () => ({ logRenderError: jest.fn().mockResolvedValue(undefined) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
-  colors: require('@/theme/colors').getColors('light', 'minimal'), canonicalThemeId: 'minimal',
+  colors: require('@/theme/colors').getColors(mockMode, mockFamily), canonicalThemeId: mockFamily, mode: mockMode,
 }) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: { strong: 1 } }))
@@ -28,6 +32,17 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
 afterEach(() => jest.restoreAllMocks())
+
+it.each(CANONICAL_THEME_IDS.flatMap(family => (['light', 'dark'] as const).map(mode => ({ family, mode }))))(
+  'uses semantic error typography for $family/$mode', async ({ family, mode }) => {
+    mockFamily = family; mockMode = mode
+    const screen = await render(fallback())
+    const typography = getColors(mode, family).design!.semantic.typography
+    expect(screen.getByText('renderGuard.contentrenderGuard.titleSuffix')).toHaveStyle(typography.label)
+    expect(screen.getByText('renderGuard.description')).toHaveStyle(typography.body)
+    await screen.unmount()
+  },
+)
 
 it.each(['success', 'false', 'reject'] as const)('shows only a verified fallback copy outcome: %s', async outcome => {
   if (outcome === 'reject') jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('clipboard denied'))

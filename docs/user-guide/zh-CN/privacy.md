@@ -2,8 +2,8 @@
 id: "privacy"
 slug: "privacy"
 title: "数据与隐私"
-updatedAt: "2026-10-04"
-reviewedAt: "2026-10-04"
+updatedAt: "2026-12-05"
+reviewedAt: "2026-12-05"
 ---
 # 数据与隐私
 
@@ -11,6 +11,16 @@ reviewedAt: "2026-10-04"
 ## 完成什么
 
 安全备份、恢复并理解数据边界。
+
+<a id="local-storage"></a>
+## 本地数据与凭据
+
+对话、设置、知识索引、个人上下文和服务商配置默认保存在本机。Android 通过 Expo SecureStore 保存服务商凭据；Web 通过 AsyncStorage 保存在浏览器本地存储中，存储适配层不额外加密。便携 JSON 导出不包含已保存的服务商 API Key。
+
+<a id="public-model-catalog"></a>
+## 公共模型目录联网
+
+应用在前台且在线时会自动从 models.dev 刷新公共模型目录，无需先配置服务商。缓存有效期为 24 小时，失败后最早 1 小时重试，请求在 20 秒后超时。请求不发送 API Key 或聊天内容；目录仅供参考，不会自动启用模型或探测服务商。
 
 <a id="steps"></a>
 ## 操作步骤

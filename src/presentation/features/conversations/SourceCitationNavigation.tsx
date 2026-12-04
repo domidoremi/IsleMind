@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { StyleSheet, View, type LayoutRectangle } from 'react-native'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Platform, StyleSheet, View, type GestureResponderEvent, type LayoutRectangle } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IslePressable } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
+import { useAccessibilityFocus } from '@/hooks/useAccessibilityFocus'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { MessageCitation } from '@/types/contextContracts'
 import { buildSourceCitationNavigation } from './sourceCitationSelection'
@@ -18,6 +19,9 @@ export function SourceCitationNavigation({ citations, selectedId, wide, onSelect
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const scroll = useRef<ScrollView>(null)
+  const picker = useRef<View>(null)
+  const pickerFocus = useAccessibilityFocus()
+  const pendingPickerFocus = useRef<HTMLElement | 'native' | null>(null)
   const positions = useRef(new Map<number, LayoutRectangle>())
   const [focused, setFocused] = useState<number | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -32,10 +36,29 @@ export function SourceCitationNavigation({ citations, selectedId, wide, onSelect
     const frame = requestAnimationFrame(scrollToSelected)
     return () => cancelAnimationFrame(frame)
   }, [selectedIndex, listVisible])
+  useLayoutEffect(() => {
+    const origin = pendingPickerFocus.current
+    pendingPickerFocus.current = null
+    if (wide || pickerOpen || !origin || !picker.current) return
+    if (origin !== 'native') {
+      const { activeElement, body } = origin.ownerDocument
+      if (activeElement !== body && !origin.contains(activeElement)) return
+    }
+    pickerFocus.restore(picker.current as unknown as GestureResponderEvent['currentTarget'])
+  }, [wide, pickerOpen, pickerFocus])
 
   const choose = (id: string | undefined) => {
     if (id && selectable.has(id) && id !== selectedId) onSelect(id)
     setPickerOpen(false)
+  }
+  const chooseFromList = (id: string, event: GestureResponderEvent) => {
+    if (!wide) {
+      const origin = event?.currentTarget as unknown as HTMLElement | undefined
+      if (Platform.OS !== 'web') pendingPickerFocus.current = 'native'
+      else if (origin?.ownerDocument && origin.contains(origin.ownerDocument.activeElement)) pendingPickerFocus.current = origin
+      setFocused(null)
+    }
+    choose(id)
   }
   return <View testID="source-citation-navigation" style={{ minWidth: 0, minHeight: 0, flex: wide ? 1 : undefined, gap: 8 }}>
     <View testID="source-citation-commands" style={styles.commands}>
@@ -43,8 +66,12 @@ export function SourceCitationNavigation({ citations, selectedId, wide, onSelect
         accessibilityState={{ disabled: !previous }} disabled={!previous} onPress={() => choose(previous?.id)} style={styles.step}>
         <AppIcon name="back-previous" size={18} color={previous ? colors.text : colors.textTertiary} />
       </IslePressable>
-      <IslePressable testID="source-citation-picker" accessibilityRole="button" accessibilityLabel={t('taskWorkspace.source.browse')}
-        accessibilityState={{ expanded: listVisible }} haptic onPress={() => wide ? scrollToSelected() : setPickerOpen(value => !value)}
+      <IslePressable ref={picker} testID="source-citation-picker" accessibilityRole="button" accessibilityLabel={t('taskWorkspace.source.browse')}
+        accessibilityState={{ expanded: listVisible }} haptic onPress={() => {
+          pickerFocus.cancel()
+          if (wide) scrollToSelected()
+          else setPickerOpen(value => !value)
+        }}
         style={[styles.picker, { borderRadius: colors.design!.semantic.radius.medium, backgroundColor: colors.ui.icon.accentBackground }]}>
         <Text numberOfLines={1} style={[colors.design!.semantic.typography.label, { color: colors.text, flex: 1 }]}>
           {t(selectedIndex < 0 ? 'taskWorkspace.source.choose' : 'taskWorkspace.source.position', { index: selectedIndex + 1, count: citations.length })}
@@ -69,7 +96,7 @@ export function SourceCitationNavigation({ citations, selectedId, wide, onSelect
         accessibilityRole="button" accessibilityLabel={`${index + 1}. ${citation.title}`} accessibilityState={{ selected: active, disabled }}
         disabled={disabled} haptic onFocus={() => setFocused(index)} onBlur={() => setFocused(null)}
         onLayout={event => { positions.current.set(index, event.nativeEvent.layout); if (index === selectedIndex) scrollToSelected() }}
-        onPress={() => { if (!disabled) choose(citation.id) }}
+        onPress={event => { if (!disabled) chooseFromList(citation.id, event) }}
         style={[styles.choice, { width: '100%', borderRadius: colors.design!.semantic.radius.medium,
           borderColor: focused === index ? colors.ui.semantic.control.focus : 'transparent',
           backgroundColor: active ? colors.ui.icon.accentBackground : 'transparent' }]}>

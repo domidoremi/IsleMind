@@ -14,6 +14,8 @@ import {
   resolveTaskBoundInternalToolAdapter,
   resolveToolPermissionPolicyLimits,
   resolveUniqueToolManifest,
+  stableIdentityDigest,
+  stableIdentityHash,
   validateToolInputSchema,
   WORK_ARTIFACT_TOOL_MANIFEST,
   type ConversationToolCatalogManifest,
@@ -252,9 +254,19 @@ export function createTaskBoundToolRuntime(
       }
       const idempotencyKey = modelAuthorization?.attestation.idempotencyKey ??
         buildIdempotencyKey(input.assistantRunId, input.stepId, tool.id, toolArguments)
+      const legacyIdempotencyKey = modelAuthorization
+        ? `model-operation:${stableIdentityHash({
+          runId: modelAuthorization.expected.runId,
+          callId: modelAuthorization.expected.callId,
+          operationId: modelAuthorization.expected.operationId,
+          catalogRevision: modelAuthorization.expected.catalogRevision,
+          argumentDigest: stableIdentityHash(toolArguments),
+        })}`
+        : buildLegacyIdempotencyKey(input.assistantRunId, input.stepId, tool.id, toolArguments)
       const created = await runtime.create({
         toolId: tool.id,
         idempotencyKey,
+        legacyIdempotencyKey,
         ...(input.assistantRunId ? { runId: input.assistantRunId } : {}),
       })
       if (!created.ok) {
@@ -1380,6 +1392,17 @@ function integrationCapabilityScope(tool: ConversationToolCatalogManifest): read
 }
 
 function buildIdempotencyKey(
+  assistantRunId: AssistantRunId | undefined,
+  stepId: string,
+  toolId: string,
+  argumentsValue: JsonRecord,
+): string {
+  return `agent:v2:${stableIdentityDigest({ assistantRunId: assistantRunId ?? 'unowned', stepId, toolId, arguments: argumentsValue })}`
+}
+
+// Read-only compatibility lookup: an old key cannot prove an exact request and
+// must never become permission to replay an operation after upgrading.
+function buildLegacyIdempotencyKey(
   assistantRunId: AssistantRunId | undefined,
   stepId: string,
   toolId: string,

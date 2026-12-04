@@ -57,8 +57,10 @@ export function IsleMotionFrame({
     order,
     readable,
   })
-  const nativeAccessibilityProps = Platform.OS === 'web'
-    ? {}
+  // ARIA hides retained pages from screen readers, but only inert also removes
+  // their controls from keyboard navigation while keeping the host tree mounted.
+  const platformAccessibilityProps = Platform.OS === 'web'
+    ? { inert: ariaHidden ?? accessibilityElementsHidden ?? false }
     : { accessibilityElementsHidden }
   const layoutTransition = useMemo(() => (
     layout && resolved.intensity === 'full'
@@ -69,7 +71,7 @@ export function IsleMotionFrame({
   const frame = (
     <MotiView
       aria-hidden={ariaHidden ?? accessibilityElementsHidden}
-      {...nativeAccessibilityProps}
+      {...platformAccessibilityProps}
       importantForAccessibility={importantForAccessibility}
       pointerEvents={pointerEvents}
       testID={testID}

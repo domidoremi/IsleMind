@@ -14,7 +14,7 @@ export function WorkspaceChoice({ label, accessibilityLabel = label, selected, d
   selected: boolean
   disabled?: boolean
   onPress: () => void
-  role?: 'tab' | 'radio'
+  role?: 'tab' | 'radio' | 'button'
   icon?: AppIconName
   testID?: string
   tabIndex?: 0 | -1

@@ -4,6 +4,7 @@ import { createExpoSqliteDatabaseProvider } from '@/platform/storage'
 import type { AIProvider } from '@/types/providerContracts'
 import {
   APPLICATION_DATA_STORAGE_KEYS,
+  deleteApplicationDataRecord,
   readApplicationDataRecord,
   removeRawApplicationDataRecords,
 } from '@/bootstrap/applicationDataRecords'
@@ -11,16 +12,16 @@ import { logStorageOperationFailure } from '@/services/runtimeHealthLog'
 import { clearRuntimeLog } from '@/platform/native/runtimeLog'
 import { clearStagedApkDownloads } from '@/services/apkInstallCache'
 import { clearLanguagePreferenceSource } from '@/i18n/languagePreference'
-import { conversationPersistence } from './conversationPersistence'
+import { useChatStore } from '@/store/chatStore'
+import { useSettingsStore } from '@/store/settingsStore'
 import { portableKnowledgeSnapshot } from './knowledgePortableSnapshot'
+import { withKnowledgeImportsSuspended } from './knowledgeImportLifecycle'
+import { withSettledPortableImport } from './portableImportRecovery'
 import { clearProviderHealthSnapshot } from './providerHealthRepository'
+import { providerModelAvailabilityRuntime } from './providerModelAvailabilityRuntime'
 import { clearAllCompactStates } from './providerCompactStateRepository'
 import { clearCompactUsageRecords } from './providerCompactUsage'
-import {
-  clearLocalEmbeddingModelState,
-  deleteDownloadedLocalEmbeddingModel,
-  LOCAL_EMBEDDING_MODELS,
-} from './localModelRuntime'
+import { clearLocalEmbeddingModelData } from './localModelRuntime'
 import {
   clearKnownObservabilitySecureKeys,
   clearKnownSearchSecureKeys,
@@ -41,20 +42,26 @@ const assistantRunPersistence = createSqliteAssistantRunPersistence(
 const agentDefinitions = createSqliteAgentDefinitionRepository(createExpoSqliteDatabaseProvider())
 
 const RESET_RAW_STORAGE_KEYS = Object.freeze([
-  ...Object.values(APPLICATION_DATA_STORAGE_KEYS),
+  // Chat, Composer, and Settings clear their records through their write queues.
+  // Provider metadata supplies the secure key inventory until credential cleanup succeeds.
+  // Local embedding model state is cleared by its own artifact cleanup.
+  ...Object.values(APPLICATION_DATA_STORAGE_KEYS).filter(key => (
+    key !== APPLICATION_DATA_STORAGE_KEYS.ACTIVE_CONVERSATION
+    && key !== APPLICATION_DATA_STORAGE_KEYS.COMPOSER_DRAFTS
+    && key !== APPLICATION_DATA_STORAGE_KEYS.PROVIDERS
+    && key !== APPLICATION_DATA_STORAGE_KEYS.SETTINGS
+  )),
   '@islemind/provider-health',
-  '@islemind/local-embedding-models',
 ])
 
 export const portableDataResetRuntime = createPortableDataResetRuntime<PortableDataResetSnapshot>({
+  runGuarded: (clear) => withSettledPortableImport(() => withKnowledgeImportsSuspended(clear)),
   async prepare() {
     return { providers: await readApplicationDataRecord<AIProvider[]>('PROVIDERS') ?? [] }
   },
+  // A failed draft deletion must leave its chat and document owners intact.
+  beforeClear: clearConversationComposerDraftPersistence,
   participants: [
-    {
-      id: 'conversation-composer-drafts',
-      clear: clearConversationComposerDraftPersistence,
-    },
     {
       id: 'language-preference',
       clear: async () => clearLanguagePreferenceSource(),
@@ -64,8 +71,12 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
       clear: async () => removeRawApplicationDataRecords(RESET_RAW_STORAGE_KEYS),
     },
     {
+      id: 'settings',
+      clear: () => useSettingsStore.getState().clearSettingsRecord(() => deleteApplicationDataRecord('SETTINGS')),
+    },
+    {
       id: 'conversations',
-      clear: async () => conversationPersistence.clear(),
+      clear: () => useChatStore.getState().clearAll('local-data-reset'),
     },
     {
       id: 'saved-documents',
@@ -101,7 +112,7 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
     },
     {
       id: 'local-embedding-artifacts',
-      clear: clearLocalEmbeddingArtifacts,
+      clear: clearLocalEmbeddingModelData,
     },
     {
       id: 'provider-compact-state',
@@ -117,14 +128,21 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
     },
     {
       id: 'provider-credentials',
-      async clear(snapshot) {
-        await providerCredentialStorage.replaceCredentials({
-          current: snapshot.providers.map((provider) => ({
-            providerId: provider.id,
-            credentialGroupIds: (provider.credentialGroups ?? []).map((group) => group.id),
-          })),
-          replacement: [],
-        })
+      clear(snapshot) {
+        return providerModelAvailabilityRuntime.clear(() => useSettingsStore.getState().clearProviderRecords(async (currentProviders) => {
+          const savedProviders = await readApplicationDataRecord<AIProvider[]>('PROVIDERS') ?? []
+          const groupsByProvider = new Map<string, Set<string>>()
+          for (const provider of [...snapshot.providers, ...savedProviders, ...currentProviders]) {
+            const groupIds = groupsByProvider.get(provider.id) ?? new Set<string>()
+            for (const group of provider.credentialGroups ?? []) groupIds.add(group.id)
+            groupsByProvider.set(provider.id, groupIds)
+          }
+          await providerCredentialStorage.replaceCredentials({
+            current: Array.from(groupsByProvider, ([providerId, groupIds]) => ({ providerId, credentialGroupIds: [...groupIds] })),
+            replacement: [],
+          })
+          await deleteApplicationDataRecord('PROVIDERS')
+        }))
       },
     },
     {
@@ -145,14 +163,6 @@ export const portableDataResetRuntime = createPortableDataResetRuntime<PortableD
 
 export async function clearAllData(): Promise<void> {
   return portableDataResetRuntime.clearAllData()
-}
-
-async function clearLocalEmbeddingArtifacts(): Promise<void> {
-  await Promise.all(
-    LOCAL_EMBEDDING_MODELS.map((model) =>
-      deleteDownloadedLocalEmbeddingModel(model.id).catch(() => undefined)),
-  )
-  await clearLocalEmbeddingModelState()
 }
 
 async function clearCompactStateArtifacts(): Promise<void> {

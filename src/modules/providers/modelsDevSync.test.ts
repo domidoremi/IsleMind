@@ -1,0 +1,98 @@
+import { createModelsDevSync, MODELS_DEV_REFRESH_INTERVAL_MS, MODELS_DEV_RETRY_INTERVAL_MS } from './modelsDevSync'
+import { createModelsDevCatalogAdapter, MODELS_DEV_TIMEOUT_MS, MODELS_DEV_MAX_RESPONSE_CHARS } from './adapters/modelsDevCatalogAdapter'
+import { MODELS_DEV_API_URL, parseModelsDevCatalog } from '@/types/modelsDevCatalog'
+
+const stamp = Date.UTC(2026, 10, 26)
+const raw = { openai: { id: 'openai', models: { chat: { id: 'chat', limit: { context: 65536, output: 8192 }, tool_call: true } } } }
+function fixture(initial?: unknown) {
+  let time = stamp
+  const readCache = jest.fn().mockResolvedValue(initial)
+  const writeCache = jest.fn().mockResolvedValue(undefined)
+  const publish = jest.fn()
+  const fetcher = jest.fn().mockResolvedValue({ ok: true, status: 200,
+    headers: { get: () => null }, text: async () => JSON.stringify(raw) })
+  const sync = createModelsDevSync({ readCache, writeCache, publish, loadCatalog: createModelsDevCatalogAdapter(fetcher).load, now: () => time })
+  return { sync, readCache, writeCache, publish, fetcher, advance: (ms: number) => { time += ms } }
+}
+afterEach(() => jest.useRealTimers())
+
+it('hydrates fresh cache without network and shares concurrent refreshes', async () => {
+  const saved = parseModelsDevCatalog(raw, stamp - 1000)
+  const f = fixture(saved)
+  const first = f.sync.refresh()
+  expect(f.sync.refresh()).toBe(first)
+  expect(await first).toBe('fresh')
+  expect(f.readCache).toHaveBeenCalledTimes(1)
+  expect(f.publish).toHaveBeenCalledWith(saved)
+  expect(f.fetcher).not.toHaveBeenCalled()
+  f.advance(MODELS_DEV_REFRESH_INTERVAL_MS)
+  expect(await f.sync.refresh()).toBe('updated')
+  expect(f.fetcher).toHaveBeenCalledTimes(1)
+  expect(f.fetcher).toHaveBeenCalledWith(MODELS_DEV_API_URL, {
+    method: 'GET', credentials: 'omit', headers: { Accept: 'application/json' }, signal: expect.any(AbortSignal),
+  })
+  expect(f.writeCache).toHaveBeenCalledTimes(1)
+  expect(f.sync.nextRefreshAt()).toBe(stamp + 2 * MODELS_DEV_REFRESH_INTERVAL_MS)
+})
+
+it('keeps last-good cache on HTTP and schema failures, with bounded retries', async () => {
+  const stale = parseModelsDevCatalog(raw, stamp - 2 * MODELS_DEV_REFRESH_INTERVAL_MS)
+  const f = fixture(stale)
+  f.fetcher.mockRejectedValueOnce(new Error('offline'))
+  expect(await f.sync.refresh()).toBe('failed')
+  expect(f.publish).toHaveBeenCalledTimes(1)
+  expect(f.publish).toHaveBeenLastCalledWith(stale)
+  expect(f.writeCache).not.toHaveBeenCalled()
+  expect(f.sync.nextRefreshAt()).toBe(stamp + MODELS_DEV_RETRY_INTERVAL_MS)
+  expect(await f.sync.refresh()).toBe('fresh')
+  expect(f.fetcher).toHaveBeenCalledTimes(1)
+  f.advance(MODELS_DEV_RETRY_INTERVAL_MS)
+  f.fetcher.mockResolvedValueOnce({ ok: true, headers: { get: () => null }, text: async () => '{}' })
+  expect(await f.sync.refresh()).toBe('failed')
+  expect(f.publish).toHaveBeenCalledTimes(1)
+  f.advance(MODELS_DEV_RETRY_INTERVAL_MS)
+  expect(await f.sync.refresh()).toBe('updated')
+  expect(f.publish).toHaveBeenCalledTimes(2)
+})
+
+it('recovers from invalid or unreadable cache and retains session data on failed writes', async () => {
+  const f = fixture({ schema: 'broken' })
+  f.readCache.mockRejectedValueOnce(new Error('storage unavailable'))
+  f.writeCache.mockRejectedValueOnce(new Error('quota'))
+  expect(await f.sync.refresh()).toBe('updated')
+  expect(f.publish).toHaveBeenCalledTimes(1)
+  expect(await f.sync.refresh()).toBe('fresh')
+  expect(f.fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('bounds requests including uncooperative transports and ignores late results', async () => {
+  jest.useFakeTimers()
+  const f = fixture()
+  let resolve!: (value: unknown) => void
+  f.fetcher.mockReturnValueOnce(new Promise(yes => { resolve = yes }))
+  const pending = f.sync.refresh()
+  await jest.advanceTimersByTimeAsync(MODELS_DEV_TIMEOUT_MS)
+  expect(await pending).toBe('failed')
+  expect(f.fetcher.mock.calls[0][1].signal.aborted).toBe(true)
+  resolve({ ok: true, headers: { get: () => null }, text: async () => JSON.stringify(raw) })
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(f.publish).not.toHaveBeenCalled()
+  expect(f.writeCache).not.toHaveBeenCalled()
+})
+
+it.each(['http', 'size', 'json'])('preserves reference data on invalid %s responses', async problem => {
+  const f = fixture()
+  const text = jest.fn().mockResolvedValue(problem === 'json' ? 'not-json' : JSON.stringify(raw))
+  f.fetcher.mockResolvedValueOnce({ ok: problem !== 'http', status: 503,
+    headers: { get: () => problem === 'size' ? String(MODELS_DEV_MAX_RESPONSE_CHARS + 1) : null }, text })
+  expect(await f.sync.refresh()).toBe('failed')
+  expect(f.publish).not.toHaveBeenCalled()
+  expect(f.writeCache).not.toHaveBeenCalled()
+  if (problem !== 'json') expect(text).not.toHaveBeenCalled()
+})
+
+it('does not let a future cache timestamp prevent all later refreshes', async () => {
+  const f = fixture(parseModelsDevCatalog(raw, stamp + MODELS_DEV_REFRESH_INTERVAL_MS))
+  expect(await f.sync.refresh()).toBe('updated')
+})

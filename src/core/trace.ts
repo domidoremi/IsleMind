@@ -1,3 +1,5 @@
+import { stripPrivateProtocolText } from './privateProtocolText'
+
 export type ProcessTraceType = 'reasoning' | 'tool' | 'retrieval' | 'search' | 'memory' | 'knowledge' | 'system'
 export type ProcessTraceStatus = 'pending' | 'running' | 'done' | 'error' | 'skipped' | 'cancelled'
 
@@ -128,9 +130,7 @@ export function isSensitiveTraceMetadataKey(key: string): boolean {
 /** Bounded user-visible summaries; excludes private protocol blocks and credentials. */
 export function sanitizeTraceDisplayText(value: unknown, limit: number): string {
   if (typeof value !== 'string') return ''
-  let text = value
-    .replace(/<(think|thinking|thought|reasoning|tool_call|islemind_mcp_call)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
-    .trim()
+  let text = stripPrivateProtocolText(value).trim()
   // Tool arguments/results commonly contain JSON. Redact structural secret
   // keys as well as plain-text credentials before exposing or truncating them.
   try {

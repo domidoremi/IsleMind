@@ -1,0 +1,1249 @@
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { router, Stack } from 'expo-router'
+import { renderRouter } from 'expo-router/testing-library'
+import { createInstance } from 'i18next'
+import { Platform, type FlatListProps, type ViewProps } from 'react-native'
+import { ConversationsScreenContent } from './ConversationsScreenContent'
+import en from '@/i18n/resources/en.json'
+import zhCN from '@/i18n/resources/zh-CN.json'
+import type { ConversationHistoryPage, ConversationHistoryPageInput, ConversationSearchPage, ConversationSearchPageInput, ConversationStorePersistencePort } from '@/modules/conversations'
+import { ConversationSearchChangedError } from '@/modules/conversations'
+import { bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { useChatStore } from '@/store/chatStore'
+import type { Conversation } from '@/types/chatContracts'
+import ConversationRoute from '../../../app/chat/[id]'
+
+const mockToast = jest.fn()
+const mockLoadHistorySearchPage = jest.fn<Promise<ConversationSearchPage>, [input?: ConversationSearchPageInput]>()
+const mockFormatSearchSummary = jest.fn((field?: string, value?: string) => `${field}: ${value}`)
+const mockOnWebSearchCellFocus = jest.fn()
+const mockOnWebSearchCellLayout = jest.fn()
+const mockHistoryI18n = createInstance()
+let mockWebSearchWindowSize: number | undefined
+let mockOnWebSearchLayout: ((props: MockListProps) => void) | undefined
+type TranslationValues = { field?: string; value?: string; count?: number; total?: number; start?: number; end?: number }
+const mockDefaultTranslate = (key: string, values?: TranslationValues) =>
+  key === 'conversation.searchMatchSummary' ? mockFormatSearchSummary(values?.field, values?.value)
+    : key === 'conversation.searchResultCountForQuery' ? `${values?.count} of ${values?.total} conversations`
+      : key === 'conversation.visibleSearchResultRange' ? `Showing ${values?.start}-${values?.end} / ${values?.total} results` : key
+const mockAlternateTranslate = (key: string, values?: TranslationValues) => key === 'conversation.searchMatchTitle'
+  ? 'Title match' : mockDefaultTranslate(key, values)
+let mockTranslate = mockDefaultTranslate
+jest.mock('expo-router', () => {
+  const actual = jest.requireActual<typeof import('expo-router')>('expo-router')
+  return { ...actual, router: { ...actual.router, push: jest.fn(), dismissTo: jest.fn() } }
+})
+jest.mock('@/presentation/app-shell/AppNavigationContext', () => ({ useAppNavigation: () => null }))
+jest.mock('@/presentation/app-shell/AppNavigationButton', () => ({ AppNavigationButton: () => null }))
+jest.mock('@/presentation/layout/WorkspaceHeader', () => ({ WorkspaceHeader: () => null }))
+jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({ AnimatedNavigationTrigger: () => null }))
+jest.mock('@/components/chat/ChatWorkspace', () => ({ ChatWorkspace: ({ conversation }: { conversation: Conversation }) => {
+  const { Text } = require('react-native')
+  return <Text testID="opened-history-conversation">{conversation.title}</Text>
+} }))
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: { children: React.ReactNode }) => children }))
+jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
+jest.mock('@/components/ui/PageFeedback', () => ({
+  PageFeedbackBoundary: require('react').Fragment, PageFeedbackIndicator: () => null, PageFeedbackRegion: () => null,
+}))
+jest.mock('@/hooks/useAppTheme', () => ({
+  useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal'), canonicalThemeId: 'minimal' }),
+}))
+jest.mock('@/hooks/useAppScrollIndicatorStyle', () => ({ useAppScrollIndicatorStyle: () => 'default' }))
+jest.mock('@/store/settingsStore', () => {
+  const state = { providers: [], settings: {} }
+  return { useSettingsStore: Object.assign((select: (value: typeof state) => unknown) => select(state), { getState: () => state }) }
+})
+jest.mock('react-native-safe-area-context', () => ({
+  ...jest.requireActual('react-native-safe-area-context'),
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: mockHistoryI18n }) }))
+jest.mock('@/components/ui/isle', () => {
+  const { Pressable, Text, TextInput } = require('react-native')
+  const Button = ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}><Text>{label}</Text></Pressable>
+  )
+  return {
+    ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IsleButton: Button,
+    IsleSearchField: ({ accessibilityLabel, value, onChangeText, onSubmitEditing, 'aria-busy': ariaBusy }: React.ComponentProps<typeof TextInput>) => (
+      <TextInput {...{ accessibilityLabel, value, onChangeText, onSubmitEditing }} aria-busy={ariaBusy} />
+    ),
+    IsleEmptyState: ({ title }: { title: string }) => <Text>{title}</Text>,
+    useIsleDialog: () => ({ toast: mockToast }),
+  }
+})
+type RowData = React.ComponentProps<typeof import('@/components/conversations/ConversationRow').ConversationRow>['conversation']
+type MockListProps = Pick<ViewProps, 'accessibilityRole' | 'accessibilityLabel' | 'accessibilityState' | 'accessibilityValue' | 'aria-busy'> & {
+  data: RowData[]; renderItem: (args: { item: RowData; index: number }) => React.ReactNode
+  ListEmptyComponent?: React.ReactNode; onEndReached?: () => void
+  CellRendererComponent?: FlatListProps<RowData>['CellRendererComponent']
+  keyExtractor?: FlatListProps<RowData>['keyExtractor']
+  onViewableItemsChanged?: FlatListProps<RowData>['onViewableItemsChanged']
+  'aria-describedby'?: string
+}
+
+function mockHistoryList({ data, renderItem, ListEmptyComponent, CellRendererComponent, onEndReached, onViewableItemsChanged, ...props }: MockListProps, testID: string,
+  window?: { start: number; size: number; onScroll: FlatListProps<RowData>['onScroll'] }) {
+  const { View } = require('react-native')
+  const { accessibilityRole, accessibilityLabel, accessibilityState, accessibilityValue, 'aria-busy': ariaBusy, 'aria-describedby': describedBy } = props
+  const start = window?.start ?? 0
+  const visible = window ? data.slice(start, start + window.size) : data
+  return <View {...{ accessibilityRole, accessibilityLabel, accessibilityState, accessibilityValue, onEndReached, onViewableItemsChanged, data, keyExtractor: props.keyExtractor }}
+    {...(window ? { onScroll: window.onScroll } : {})} testID={testID} aria-busy={ariaBusy} aria-describedby={describedBy}>
+    {data.length ? visible.map((item, offset) => {
+      const index = start + offset
+      const content = renderItem({ item, index })
+      return CellRendererComponent ? (
+        <CellRendererComponent key={item.id} cellKey={item.id} item={item} index={index} style={undefined}
+          onFocusCapture={event => mockOnWebSearchCellFocus(item.id, event)}
+          onLayout={event => mockOnWebSearchCellLayout(item.id, event)}>
+          {content}
+        </CellRendererComponent>
+      ) : <View key={item.id}>{content}</View>
+    }) : ListEmptyComponent}
+  </View>
+}
+
+function webHistoryDescription(screen: Awaited<ReturnType<typeof render>>) {
+  const description = screen.getByTestId('history-list-description', { includeHiddenElements: true })
+  expect(screen.getByTestId('web-history-search-list')).toHaveProp('aria-describedby', description.props.nativeID)
+  return description
+}
+
+const mockRowHeight = 100
+
+function MockWebSearchList(props: MockListProps) {
+  const { useLayoutEffect, useState } = require('react') as typeof import('react')
+  const [start, setStart] = useState(0)
+  useLayoutEffect(() => { mockOnWebSearchLayout?.(props) }, [props])
+  return mockHistoryList(props, 'web-history-search-list', mockWebSearchWindowSize === undefined ? undefined : {
+    start, size: mockWebSearchWindowSize,
+    onScroll: event => setStart(Math.floor(event.nativeEvent.contentOffset.y / mockRowHeight)),
+  })
+}
+
+jest.mock('@shopify/flash-list', () => ({
+  FlashList: (props: MockListProps) => mockHistoryList(props, 'history-list'),
+}))
+jest.mock('@/components/ui/AppScrollView', () => ({
+  FlatList: MockWebSearchList,
+}))
+jest.mock('@/components/conversations/ConversationRow', () => ({ ConversationRow: ({
+  conversation, onOpen, interactionDisabled, searchMatchSummary, searchMatchAccessibilitySummary,
+}: React.ComponentProps<typeof import('@/components/conversations/ConversationRow').ConversationRow>) => {
+  const { Pressable, Text } = require('react-native')
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={conversation.title} disabled={interactionDisabled} onPress={() => onOpen?.(conversation.id)}>
+      <Text testID={`history-row-title-${conversation.id}`}>{conversation.title}</Text>
+      {conversation.preview ? <Text testID={`history-row-preview-${conversation.id}`}>{conversation.preview}</Text> : null}
+      {conversation.status ? <Text testID={`history-row-status-${conversation.id}`}>{conversation.status}</Text> : null}
+    </Pressable>
+    {searchMatchSummary ? <Text testID={`search-preview-${conversation.id}`} accessibilityLabel={searchMatchAccessibilitySummary}>{searchMatchSummary}</Text> : null}
+  </>
+} }))
+
+function record(id: string, title: string): Conversation {
+  return { id, title, providerId: null, model: null, systemPrompt: '', temperature: 0.7, maxTokens: 512,
+    messages: [], createdAt: 1, updatedAt: 1 }
+}
+
+function message(id: string, content: string, responseText?: string): Conversation['messages'][number] {
+  return { id, role: 'assistant', content, responseText, status: 'done', timestamp: 1 }
+}
+
+function deferredPage() {
+  let resolve!: (page: ConversationSearchPage) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<ConversationSearchPage>((complete, fail) => { resolve = complete; reject = fail })
+  return { promise, resolve, reject }
+}
+
+const recent = record('recent', 'Recent notes')
+const browsing = [recent]
+const target = record('target', 'Archived plan')
+const partial = record('partial', 'Archived summary')
+const searchNextCursor = 'search-next-page'
+const historyCursor = 'browse-next-page'
+const searchLabel = 'conversation.searchConversations'
+const loadHistoryPage = jest.fn<Promise<ConversationHistoryPage>, [input?: ConversationHistoryPageInput]>()
+let persistence: ConversationStorePersistencePort & { loadSearchPage: typeof mockLoadHistorySearchPage }
+
+function searchPage(conversations: Conversation[], nextCursor?: string, unreadable = 0): ConversationSearchPage {
+  return { conversations, hasMore: nextCursor !== undefined, nextCursor, unreadable }
+}
+
+function searchCursors() {
+  return mockLoadHistorySearchPage.mock.calls.map(([input]) => input?.cursor)
+}
+
+function expectBrowsingUnchanged(conversations = browsing) {
+  expect(loadHistoryPage).not.toHaveBeenCalled()
+  const store = useChatStore.getState()
+  expect(store.conversations).toBe(conversations)
+  expect(store).toMatchObject({ historyCursor, historyHasMore: true, historyLoadingMore: false, historyPageFailed: false })
+}
+
+beforeAll(async () => {
+  await mockHistoryI18n.init({ lng: 'en', fallbackLng: 'en', resources: { en: { translation: en }, 'zh-CN': { translation: zhCN } } })
+})
+beforeEach(() => {
+  mockToast.mockClear()
+  mockLoadHistorySearchPage.mockReset()
+  jest.mocked(router.push).mockClear()
+  loadHistoryPage.mockReset()
+  persistence = {
+    loadHistoryPage, loadSearchPage: mockLoadHistorySearchPage, loadRecord: jest.fn(), saveRecord: jest.fn(), deleteRecord: jest.fn(),
+    replaceRecords: jest.fn(), readActiveSelection: jest.fn(), writeActiveSelection: jest.fn(),
+  }
+  bindConversationStorePersistence(persistence)
+  useChatStore.setState({ conversations: browsing, draftConversationIds: new Set(), currentId: recent.id, isLoading: false,
+    historyRows: [], hasLoadedHistoryPage: true, historyCursor, historyHasMore: true, historyLoadingMore: false, historyPageFailed: false })
+})
+afterEach(() => releaseConversationStorePersistence(persistence))
+
+it('matches the displayed error guidance and refreshes an unchanged query when the app language changes', async () => {
+  const failed = { ...record('failed', 'Connection test'), messages: [{
+    ...message('failed-reply', zhCN.chatRunner.userError.network),
+    status: 'error' as const, errorCode: 'network_error' as const, errorHasPartialResponse: false,
+  }] }
+  mockLoadHistorySearchPage.mockResolvedValue(searchPage([failed]))
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    const english = en.messageBubble.errorDescription.network_error
+    await fireEvent.changeText(input, english)
+    expect((await screen.findByTestId(`search-preview-${failed.id}`)).props.children).toEqual(expect.stringContaining(english))
+
+    await mockHistoryI18n.changeLanguage('zh-CN')
+    await screen.rerender(<ConversationsScreenContent />)
+    await waitFor(() => expect(searchCursors()).toEqual([undefined, undefined]))
+    expect(await screen.findByText('conversation.noSearchResults')).toBeVisible()
+    expect(screen.queryByTestId(`search-preview-${failed.id}`)).toBeNull()
+
+    const chinese = zhCN.messageBubble.errorDescription.network_error
+    await fireEvent.changeText(input, chinese)
+    expect((await screen.findByTestId(`search-preview-${failed.id}`)).props.children).toEqual(expect.stringContaining(chinese))
+    expectBrowsingUnchanged()
+  } finally {
+    await mockHistoryI18n.changeLanguage('en')
+  }
+})
+
+it('browses lightweight older pages alongside live rows and opens the exact unloaded ID', async () => {
+  const live = { ...recent, updatedAt: 35, messages: [{
+    ...message('live', 'Internal content', 'Live response <tool_call>PRIVATE TOOL ARGS</tool_call> <think>PRIVATE STREAM REASONING'),
+    status: 'streaming' as const,
+  }] }
+  const newlyCreated = { ...record('newly-created', 'New chat'), updatedAt: 30 }
+  const draft = { ...record('draft', 'Draft only'), updatedAt: 40 }
+  const older = { id: 'older:exact', title: 'Older notes', updatedAt: 5, preview: 'Archived response', status: 'done' as const }
+  const storedConversations = [live, draft, newlyCreated]
+  useChatStore.setState({
+    conversations: storedConversations,
+    historyRows: [
+      { id: draft.id, title: 'Draft summary', updatedAt: 40, preview: '' },
+      { id: recent.id, title: 'Outdated title', updatedAt: 20, preview: 'Outdated response', status: 'done' },
+    ],
+    draftConversationIds: new Set([draft.id]),
+  })
+  loadHistoryPage.mockResolvedValueOnce({ rows: [older], hasMore: false })
+  const screen = await render(<ConversationsScreenContent />)
+  const list = screen.getByTestId('history-list')
+  expect(screen.getAllByTestId(/^history-row-title-/).map(row => row.props.children)).toEqual([newlyCreated.title, recent.title])
+  expect(screen.getByTestId('history-row-preview-recent').props.children).toBe('Live response')
+  expect(screen.getByTestId('history-row-status-recent')).toHaveTextContent('streaming')
+  expect(screen.queryByText('Outdated response')).toBeNull()
+
+  await act(async () => { list.props.onEndReached() })
+  expect(loadHistoryPage.mock.calls).toEqual([[{ cursor: historyCursor, limit: expect.any(Number) }]])
+  expect(screen.getByTestId(`history-row-preview-${older.id}`)).toHaveTextContent(older.preview)
+  expect(screen.getAllByTestId(/^history-row-title-/).map(row => row.props.children)).toEqual([newlyCreated.title, recent.title, older.title])
+  expect(list.props.onEndReached).toBeUndefined()
+
+  await fireEvent.press(screen.getByRole('button', { name: older.title }))
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'older%3Aexact', returnTo: 'history' } })
+  expect(useChatStore.getState().currentId).toBe(recent.id)
+  expect(useChatStore.getState().conversations).toBe(storedConversations)
+  expect(persistence.loadRecord).not.toHaveBeenCalled()
+  expect(mockLoadHistorySearchPage).not.toHaveBeenCalled()
+})
+
+it.each(['browse', 'search'] as const)('opens an escaped legacy ID from history %s without selecting its decoded collision', async entry => {
+  const original = record('chat%2Fpart', 'Imported percent-escape notes')
+  const collision = record('chat/part', 'Different slash notes')
+  const { id, title, updatedAt } = original
+  useChatStore.setState({ conversations: [collision], currentId: collision.id,
+    historyRows: [{ id, title, updatedAt, preview: '' }] })
+  mockLoadHistorySearchPage.mockResolvedValue(searchPage([original]))
+  jest.mocked(persistence.loadRecord).mockImplementation(async address => address === id ? original : undefined)
+  jest.mocked(router.push).mockImplementationOnce(jest.requireActual<typeof import('expo-router')>('expo-router').router.push)
+  const importMode = process.env.EXPO_ROUTER_IMPORT_MODE
+  let view: Awaited<ReturnType<typeof renderRouter>> | undefined
+  try {
+    view = await renderRouter({
+      _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+      conversations: () => <ConversationsScreenContent />,
+      'chat/[id]': ConversationRoute,
+    }, { initialUrl: '/conversations' })
+
+    if (entry === 'search') {
+      await fireEvent.changeText(view.getByLabelText(searchLabel), 'escape')
+      await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalled())
+    }
+    await fireEvent.press(await view.findByRole('button', { name: original.title }))
+    expect(await view.findByTestId('opened-history-conversation')).toHaveTextContent(original.title)
+    await waitFor(() => expect(useChatStore.getState().currentId).toBe(original.id))
+    expect(persistence.loadRecord).toHaveBeenCalledTimes(1)
+    expect(persistence.loadRecord).toHaveBeenCalledWith(original.id, expect.any(AbortSignal))
+    expect(loadHistoryPage).not.toHaveBeenCalled()
+  } finally {
+    // renderRouter enables fake timers, including queueMicrotask used by Web viewability.
+    await view?.unmount()
+    jest.useRealTimers()
+    if (importMode === undefined) delete process.env.EXPO_ROUTER_IMPORT_MODE
+    else process.env.EXPO_ROUTER_IMPORT_MODE = importMode
+  }
+})
+
+it('shows first-page loading and retry before reporting empty history', async () => {
+  useChatStore.setState({ conversations: [], currentId: null, hasLoadedHistoryPage: false, historyCursor: null, historyHasMore: false, isLoading: true })
+  const screen = await render(<ConversationsScreenContent />)
+  expect(screen.getByText('common.loading')).toBeVisible()
+  expect(screen.getByTestId('history-list')).toHaveProp('accessibilityState', { busy: true })
+  expect(screen.queryByText('conversation.emptyHistory')).toBeNull()
+
+  await act(() => useChatStore.setState({ isLoading: false, historyPageFailed: true }))
+  expect(screen.getByRole('alert')).toHaveTextContent('conversation.historyInitialReadFailed')
+  expect(screen.queryByText('conversation.emptyHistory')).toBeNull()
+  loadHistoryPage.mockResolvedValueOnce({ rows: [], hasMore: false })
+  await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+  expect(await screen.findByText('conversation.emptyHistory')).toBeVisible()
+  expect(screen.getByTestId('history-list')).not.toHaveProp('accessibilityState', { busy: true })
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(loadHistoryPage.mock.calls).toEqual([[{ limit: expect.any(Number) }]])
+  expect(persistence.loadRecord).not.toHaveBeenCalled()
+})
+
+it('keeps visible rows and retries the same older history page', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  try {
+    const older = { id: 'older', title: 'Older notes', updatedAt: 0, preview: '' }
+    let completeRetry!: (page: ConversationHistoryPage) => void
+    const retryPage = new Promise<ConversationHistoryPage>(resolve => { completeRetry = resolve })
+    loadHistoryPage.mockRejectedValueOnce(new Error('temporary history failure')).mockReturnValueOnce(retryPage)
+    const screen = await render(<ConversationsScreenContent />)
+    const list = screen.getByTestId('history-list')
+
+    await act(async () => { list.props.onEndReached() })
+    expect(screen.getByRole('alert')).toHaveTextContent('conversation.historyPageFailed')
+    expect(screen.getByRole('button', { name: recent.title })).toBeEnabled()
+    expect(list.props.onEndReached).toBeUndefined()
+
+    await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+    expect(list).toHaveProp('aria-busy', true)
+    expect(screen.getByRole('button', { name: recent.title })).toBeEnabled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    await act(async () => completeRetry({ rows: [older], hasMore: false }))
+
+    expect(list).not.toHaveProp('aria-busy', true)
+    expect(screen.getByRole('button', { name: older.title })).toBeVisible()
+    expect(loadHistoryPage.mock.calls).toEqual([
+      [{ cursor: historyCursor, limit: expect.any(Number) }],
+      [{ cursor: historyCursor, limit: expect.any(Number) }],
+    ])
+    expect(persistence.loadRecord).not.toHaveBeenCalled()
+  } finally {
+    platform.restore()
+  }
+})
+
+it('ignores stale FlashList tokens without losing valid history row visibility', async () => {
+  const visible = record('visible', 'Earlier notes')
+  const removed = record('removed', 'Removed notes')
+  useChatStore.setState({ conversations: [recent, visible, removed] })
+  const screen = await render(<ConversationsScreenContent />)
+  await act(() => useChatStore.setState({ conversations: [recent, visible] }))
+
+  const { data, onViewableItemsChanged } = screen.getByTestId('history-list').props as MockListProps
+  // FlashList can emit an index past the end of its data before its types account for it.
+  const stale = { item: undefined as unknown as RowData, key: '2', index: 2, isViewable: true }
+  const token = (item: RowData, index: number) => ({ item, key: item.id, index, isViewable: true })
+  const currentAction = { name: 'conversation.scrollToCurrent' }
+
+  await act(() => onViewableItemsChanged!({ viewableItems: [stale, token(data[1], 1)], changed: [] }))
+  expect(screen.getByRole('button', currentAction)).toBeVisible()
+  // A recycled holder can still identify the current conversation with its old index.
+  await act(() => onViewableItemsChanged!({ viewableItems: [stale, token(data[0], 1)], changed: [] }))
+  expect(screen.queryByRole('button', currentAction)).toBeNull()
+})
+
+it('retains Web browse history while the ordered search list reports busy and ready states', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const finalPage = deferredPage()
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial], searchNextCursor)).mockReturnValueOnce(finalPage.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    const browseList = screen.getByTestId('history-list')
+    expect(screen.queryByTestId('web-history-search-list')).toBeNull()
+
+    await fireEvent.changeText(input, 'Archived')
+    expect(await screen.findByRole('button', { name: partial.title })).toBeDisabled()
+    expect(screen.getByTestId('history-list', { includeHiddenElements: true })).toBe(browseList)
+    expect(browseList).not.toBeVisible()
+    const pendingList = screen.getByTestId('web-history-search-list')
+    expect(pendingList).toHaveProp('accessibilityRole', 'list')
+    expect(pendingList).toHaveProp('aria-busy', true)
+    const previewItems = pendingList.queryAll(node => node.props.role === 'listitem', { matchDeepestOnly: true })
+    expect(previewItems).toHaveLength(1)
+    expect(previewItems[0]).not.toHaveProp('aria-posinset')
+    expect(previewItems[0]).not.toHaveProp('aria-setsize')
+    expect(input).toHaveProp('aria-busy', true)
+    const viewability = pendingList.props.onViewableItemsChanged
+    expect(viewability).toEqual(expect.any(Function))
+
+    await act(async () => { finalPage.resolve(searchPage([target])) })
+    expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+    expect(pendingList).not.toHaveProp('aria-busy', true)
+    expect(input).not.toHaveProp('aria-busy', true)
+    expect(pendingList.props.onViewableItemsChanged).toBe(viewability)
+
+    await fireEvent.changeText(input, '')
+    expect(screen.queryByTestId('web-history-search-list')).toBeNull()
+    expect(screen.getByTestId('history-list')).toBe(browseList)
+    expect(browseList).toBeVisible()
+  } finally {
+    platform.restore()
+  }
+})
+
+it('reports Web search row focus and layout to the virtual list', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  mockOnWebSearchCellFocus.mockClear()
+  mockOnWebSearchCellLayout.mockClear()
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial, target]))
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    const preview = await screen.findByTestId(`search-preview-${target.id}`)
+    const focus = { nativeEvent: { type: 'focusin' } }
+    const layout = { nativeEvent: { layout: { x: 0, y: 100, width: 360, height: 100 } } }
+    await fireEvent(preview, 'focus', focus)
+    await fireEvent(preview, 'layout', layout)
+
+    expect(mockOnWebSearchCellFocus).toHaveBeenCalledTimes(1)
+    expect(mockOnWebSearchCellFocus).toHaveBeenCalledWith(target.id, focus.nativeEvent)
+    expect(mockOnWebSearchCellLayout).toHaveBeenCalledTimes(1)
+    expect(mockOnWebSearchCellLayout).toHaveBeenCalledWith(target.id, layout)
+  } finally {
+    platform.restore()
+  }
+})
+
+it('ignores old visible positions when the final Web search order changes without changing its count', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const matches = Array.from({ length: 10 }, (_, index) => record(`range-${index}`, `Archived notes ${index + 1}`))
+  const winner = record('range-exact', 'Archived')
+  const finalPage = deferredPage()
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([...matches.slice(0, 2), winner, ...matches.slice(2)], searchNextCursor))
+    .mockReturnValueOnce(finalPage.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const browseViewability = (screen.getByTestId('history-list').props as MockListProps).onViewableItemsChanged!
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    expect(await screen.findByRole('button', { name: winner.title })).toBeDisabled()
+
+    const list = screen.getByTestId('web-history-search-list')
+    const props = () => list.props as MockListProps
+    const viewability = props().onViewableItemsChanged!
+    const token = (item: RowData, index: number) => ({ item, key: props().keyExtractor!(item, index), index, isViewable: true })
+    const previousOrder = props().data
+    expect(previousOrder[2].id).toBe(winner.id)
+    const stale = token(previousOrder[2], 2)
+    const staleUnmoved = token(previousOrder[3], 3)
+    await act(async () => viewability({ viewableItems: [stale], changed: [] }))
+
+    await act(async () => { finalPage.resolve(searchPage([])) })
+    expect(await screen.findByRole('button', { name: winner.title })).toBeEnabled()
+    const finalOrder = props().data
+    expect(finalOrder).toHaveLength(previousOrder.length)
+    expect(finalOrder[0].id).toBe(winner.id)
+    expect(props().onViewableItemsChanged).toBe(viewability)
+    expect(webHistoryDescription(screen)).toHaveTextContent(/11 of 11 conversations/)
+    expect(webHistoryDescription(screen)).not.toHaveTextContent(/Showing/)
+
+    await act(async () => viewability({ viewableItems: [token(finalOrder[0], 0), token(finalOrder[1], 1), stale], changed: [] }))
+    expect(webHistoryDescription(screen)).toHaveTextContent(/Showing 1-2 \/ 11 results/)
+    await act(async () => viewability({ viewableItems: [stale], changed: [] }))
+    expect(webHistoryDescription(screen)).toHaveTextContent(/Showing 1-2 \/ 11 results/)
+    expect(finalOrder[3]).toBe(staleUnmoved.item)
+    await act(async () => viewability({ viewableItems: [staleUnmoved], changed: [staleUnmoved] }))
+    expect(webHistoryDescription(screen)).toHaveTextContent(/Showing 1-2 \/ 11 results/)
+    await act(async () => viewability({ viewableItems: [], changed: [{ ...staleUnmoved, isViewable: false }] }))
+    expect(webHistoryDescription(screen)).toHaveTextContent(/Showing 1-2 \/ 11 results/)
+    await act(() => browseViewability({ viewableItems: [], changed: [] }))
+    expect(webHistoryDescription(screen)).toHaveTextContent(/Showing 1-2 \/ 11 results/)
+
+    await act(async () => viewability({ viewableItems: [], changed: [{ ...token(finalOrder[0], 0), isViewable: false }] }))
+    expect(webHistoryDescription(screen)).not.toHaveTextContent(/Showing/)
+  } finally {
+    platform.restore()
+  }
+})
+
+it('accepts a fresh Web search visibility report from the list layout in the same commit', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const matches = Array.from({ length: 11 }, (_, index) => record(`layout-${index}`, `Archived notes ${index + 1}`))
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage(matches))
+  mockOnWebSearchLayout = ({ data, keyExtractor, onViewableItemsChanged }) => {
+    if (!data.length) return
+    mockOnWebSearchLayout = undefined
+    onViewableItemsChanged!({ viewableItems: [{ item: data[0], key: keyExtractor!(data[0], 0), index: 0, isViewable: true }], changed: [] })
+  }
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+    await waitFor(() => expect(webHistoryDescription(screen)).toHaveTextContent(/Showing 1-1 \/ 11 results/))
+  } finally {
+    mockOnWebSearchLayout = undefined
+    platform.restore()
+  }
+})
+
+it('reports the final Web search range even when the same conversations remain visible', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const records = Array.from({ length: 10 }, (_, index) => record(`window-${index}`, `Archived notes ${index + 1}`))
+  const winner = record('window-exact', 'Archived')
+  const finalPage = deferredPage()
+  // RN FlatList only reports viewability when the set of visible keys changes.
+  let previousKeys = new Set<string>()
+  mockOnWebSearchLayout = ({ data, keyExtractor, onViewableItemsChanged }) => {
+    const viewableItems = data.slice(0, 2).map((item, index) => ({ item, index, isViewable: true, key: keyExtractor!(item, index) }))
+    const keys = new Set(viewableItems.map(item => item.key))
+    if (keys.size === previousKeys.size && [...keys].every(key => previousKeys.has(key))) return
+    previousKeys = keys
+    onViewableItemsChanged!({ viewableItems, changed: [] })
+  }
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([records[0], winner, ...records.slice(1)], searchNextCursor))
+    .mockReturnValueOnce(finalPage.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    const visible = () => (screen.getByTestId('web-history-search-list').props as MockListProps).data.slice(0, 2).map(item => item.id)
+    await fireEvent.changeText(input, 'Archived')
+    expect(await screen.findByRole('button', { name: winner.title })).toBeDisabled()
+    expect(visible()).toEqual([records[0].id, winner.id])
+    expect(webHistoryDescription(screen)).not.toHaveTextContent(/Showing/)
+
+    await act(async () => { finalPage.resolve(searchPage([])) })
+    expect(await screen.findByRole('button', { name: winner.title })).toBeEnabled()
+    expect(visible()).toEqual([winner.id, records[0].id])
+    expect(webHistoryDescription(screen)).toHaveTextContent(/Showing 1-2 \/ 11 results/)
+  } finally {
+    mockOnWebSearchLayout = undefined
+    platform.restore()
+  }
+})
+
+it('keeps partial matches after a search page fails and retries from that cursor', async () => {
+  const failedPage = deferredPage()
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial], searchNextCursor))
+    .mockReturnValueOnce(failedPage.promise)
+    .mockResolvedValueOnce(searchPage([target]))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+
+  await fireEvent.changeText(input, 'Archived')
+  await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor]))
+  await fireEvent(input, 'submitEditing')
+  expect(router.push).not.toHaveBeenCalled()
+  await act(async () => { failedPage.reject(new Error('temporary read failure')) })
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('conversation.searchHistoryIncomplete'))
+  expect(screen.getByRole('button', { name: partial.title })).toBeEnabled()
+  expect(screen.queryByText('conversation.noSearchResults')).toBeNull()
+  expect(screen.queryByText('conversation.matchCount')).toBeNull()
+  await fireEvent(input, 'submitEditing')
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(router.push).not.toHaveBeenCalled()
+  expect(searchCursors()).toEqual([undefined, searchNextCursor])
+  expectBrowsingUnchanged()
+
+  await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  expect(screen.getByRole('button', { name: partial.title })).toBeEnabled()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(router.push).not.toHaveBeenCalled()
+  expect(searchCursors()).toEqual([undefined, searchNextCursor, searchNextCursor])
+  expectBrowsingUnchanged()
+})
+
+it('drops a published preview and recounts history after a cross-page conflict', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const conflictedPage = deferredPage()
+  const freshPage = deferredPage()
+  const finalPage = deferredPage()
+  const freshCursor = 'fresh-next-page'
+  const freshPreview = record('fresh-preview', 'Archived new outline')
+  const winner = record('fresh-winner', 'Archived')
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial, recent], searchNextCursor, 3))
+    .mockReturnValueOnce(conflictedPage.promise).mockReturnValueOnce(freshPage.promise).mockReturnValueOnce(finalPage.promise)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'Archived')
+    expect(await screen.findByRole('button', { name: partial.title })).toBeDisabled()
+    expect(screen.getByTestId(`search-preview-${partial.id}`)).toBeVisible()
+    await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor]))
+    await fireEvent(input, 'submitEditing')
+    expect(router.push).not.toHaveBeenCalled()
+
+    await act(async () => { conflictedPage.reject(new ConversationSearchChangedError()) })
+    await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor, undefined]))
+    const searchList = screen.getByTestId('web-history-search-list')
+    expect(searchList).toHaveProp('aria-busy', true)
+    expect(screen.queryByRole('button', { name: partial.title })).toBeNull()
+    expect(screen.queryByTestId(`search-preview-${partial.id}`)).toBeNull()
+    expect(screen.queryByText('conversation.matchCount')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await act(async () => { freshPage.resolve(searchPage([freshPreview, record('unrelated', 'Other notes')], freshCursor)) })
+    expect(await screen.findByRole('button', { name: freshPreview.title })).toBeDisabled()
+    await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor, undefined, freshCursor]))
+    expect(router.push).not.toHaveBeenCalled()
+
+    await act(async () => { finalPage.resolve(searchPage([winner])) })
+    expect(await screen.findByRole('button', { name: winner.title })).toBeEnabled()
+    expect(searchList).not.toHaveProp('aria-busy', true)
+    expect(webHistoryDescription(screen)).toHaveTextContent(/2 of 3 conversations/)
+    expect(screen.queryByText('conversation.searchRecordsSkipped')).toBeNull()
+    expect(screen.queryByRole('button', { name: partial.title })).toBeNull()
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: winner.id, returnTo: 'history' } })
+    expectBrowsingUnchanged()
+  } finally {
+    platform.restore()
+  }
+})
+
+it('offers a fresh manual retry after a second conflict without restarting again automatically', async () => {
+  const firstConflict = deferredPage()
+  const secondConflict = deferredPage()
+  const manualPage = deferredPage()
+  const restartPreview = record('restart-preview', 'Archived outline')
+  const restartCursor = 'restart-next-page'
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial], searchNextCursor, 2))
+    .mockReturnValueOnce(firstConflict.promise).mockResolvedValueOnce(searchPage([restartPreview], restartCursor, 1))
+    .mockReturnValueOnce(secondConflict.promise).mockReturnValueOnce(manualPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  await fireEvent.changeText(input, 'Archived')
+  expect(await screen.findByRole('button', { name: partial.title })).toBeDisabled()
+  await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor]))
+  await fireEvent(input, 'submitEditing')
+  await act(async () => { firstConflict.reject(new ConversationSearchChangedError()) })
+  expect(await screen.findByRole('button', { name: restartPreview.title })).toBeDisabled()
+  await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor, undefined, restartCursor]))
+  expect(screen.queryByRole('button', { name: partial.title })).toBeNull()
+
+  await act(async () => { secondConflict.reject(new ConversationSearchChangedError()) })
+  expect(screen.getByRole('alert')).toHaveTextContent('conversation.searchHistoryChanged')
+  expect(input).toHaveDisplayValue('Archived')
+  expect(screen.queryByRole('button', { name: restartPreview.title })).toBeNull()
+  expect(screen.queryByText('conversation.matchCount')).toBeNull()
+  await fireEvent(input, 'submitEditing')
+  expect(router.push).not.toHaveBeenCalled()
+  expect(searchCursors()).toEqual([undefined, searchNextCursor, undefined, restartCursor])
+
+  await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
+  await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor, undefined, restartCursor, undefined]))
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('button', { name: restartPreview.title })).toBeNull()
+  await act(async () => { manualPage.resolve(searchPage([target])) })
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  expect(input).toHaveDisplayValue('Archived')
+  expect(screen.queryByText('conversation.searchRecordsSkipped')).toBeNull()
+  expect(router.push).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: target.title }))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
+  expectBrowsingUnchanged()
+})
+
+it('ignores a continuation conflict after departing History', async () => {
+  const continuation = deferredPage()
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial], searchNextCursor))
+    .mockReturnValueOnce(continuation.promise).mockResolvedValueOnce(searchPage([target]))
+  const screen = await render(<ConversationsScreenContent />)
+  await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+  expect(await screen.findByRole('button', { name: partial.title })).toBeDisabled()
+  await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor]))
+  const signal = mockLoadHistorySearchPage.mock.calls[1][0]?.signal
+  await screen.rerender(<ConversationsScreenContent active={false} />)
+  expect(signal?.aborted).toBe(true)
+  await act(async () => { continuation.reject(new ConversationSearchChangedError()) })
+  expect(searchCursors()).toEqual([undefined, searchNextCursor])
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  await screen.rerender(<ConversationsScreenContent />)
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: partial.title })).toBeNull()
+  expect(searchCursors()).toEqual([undefined, searchNextCursor, undefined])
+  expect(router.push).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
+})
+
+it('allows an explicit row choice when some records were skipped, without Enter or a retry action', async () => {
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([target], undefined, 2))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+
+  await fireEvent.changeText(input, 'Archived')
+  const result = await screen.findByRole('button', { name: target.title })
+  expect(screen.getByText('conversation.searchRecordsSkipped')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull()
+  await fireEvent(input, 'submitEditing')
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+
+  await fireEvent.press(result)
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
+  expect(useChatStore.getState().currentId).toBe(recent.id)
+  expectBrowsingUnchanged()
+})
+
+it('does not report a final empty result when unreadable records may have matched', async () => {
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([], undefined, 1))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+
+  await fireEvent.changeText(input, 'Archived')
+  expect(await screen.findByText('conversation.searchRecordsSkipped')).toBeVisible()
+  expect(screen.queryByText('conversation.noSearchResults')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull()
+  await fireEvent(input, 'submitEditing')
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
+})
+
+it.each(['clearing search', 'leaving history'])('aborts the search on %s and resumes from a fresh cursor', async (action) => {
+  const pendingPage = deferredPage()
+  mockLoadHistorySearchPage.mockReturnValueOnce(pendingPage.promise).mockResolvedValueOnce(searchPage([target]))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  await fireEvent.changeText(input, 'Archived')
+  await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalledTimes(1))
+  const signal = mockLoadHistorySearchPage.mock.calls[0][0]?.signal
+  expect(signal?.aborted).toBe(false)
+  await fireEvent(input, 'submitEditing')
+
+  if (action === 'clearing search') await fireEvent.changeText(screen.getByLabelText(searchLabel), '')
+  else await screen.rerender(<ConversationsScreenContent active={false} />)
+  expect(signal?.aborted).toBe(true)
+  // The transport may finish even after the caller has cancelled it.
+  await act(async () => { pendingPage.resolve(searchPage([partial], searchNextCursor)) })
+  expect(screen.queryByRole('button', { name: partial.title })).toBeNull()
+  expect(router.push).not.toHaveBeenCalled()
+  expect(searchCursors()).toEqual([undefined])
+  expectBrowsingUnchanged()
+
+  if (action === 'clearing search') await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+  else await screen.rerender(<ConversationsScreenContent />)
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: partial.title })).toBeNull()
+  expect(searchCursors()).toEqual([undefined, undefined])
+  expect(router.push).not.toHaveBeenCalled()
+  expectBrowsingUnchanged()
+})
+
+it('finds the middle of a long rendered answer and gives the reader a short excerpt at the match', async () => {
+  const filler = 'Background discussion without the keyword. '.repeat(400)
+  const long = { ...record('long', 'Planning notes'), messages: [message('answer', 'Internal wording only',
+    `${filler}Reviewed the Copper\n\tLANTERN decision for release.${filler}`,
+  )] }
+  mockLoadHistorySearchPage.mockResolvedValue(searchPage([long]))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+
+  await fireEvent.changeText(input, '  cOpPeR   lantern  ')
+  const preview = (await screen.findByTestId('search-preview-long')).props.children as string
+  expect(preview).toMatch(/Copper\s+LANTERN decision for release/)
+  expect(preview.length).toBeLessThanOrEqual(240)
+  expect(screen.getByLabelText(`conversation.searchMatchMessage: ${preview}`)).toBeVisible()
+
+  await fireEvent.changeText(input, 'internal wording only')
+  expect(await screen.findByText('conversation.noSearchResults')).toBeVisible()
+  expect(screen.queryByTestId('search-preview-long')).toBeNull()
+  expectBrowsingUnchanged()
+})
+
+describe('Web history search of persisted message bodies', () => {
+  const toolTerm = 'cobalt instrument'
+  const thinkingTerm = 'violet ledger'
+  const assistant = {
+    ...record('tagged-answer', 'Archived planning notes'),
+    messages: [message('answer', 'Provider-side wording',
+      `Public summary <tool_call>${toolTerm}</tool_call> Reviewed decision. <think>${thinkingTerm}`,
+    )],
+  }
+  const user = {
+    ...record('literal-tags', 'Markup examples'),
+    messages: [{ ...message('example', `<tool_call>${toolTerm}</tool_call> <think>${thinkingTerm}</think>`), role: 'user' as const }],
+  }
+
+  it.each([[toolTerm, 'tool_call'], [thinkingTerm, 'think']])('finds the user-authored tag content "%s" without surfacing the assistant copy', async (term, tag) => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    try {
+      mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([assistant, user]))
+      const screen = await render(<ConversationsScreenContent />)
+
+      await fireEvent.changeText(screen.getByLabelText(searchLabel), term)
+      const preview = await screen.findByTestId(`search-preview-${user.id}`)
+      expect(preview.props.children).toContain(`<${tag}>${term}</${tag}>`)
+      expect(preview).toHaveProp('accessibilityLabel', `conversation.searchMatchMessage: ${preview.props.children}`)
+      expect(screen.getByRole('button', { name: user.title })).toBeEnabled()
+      expect(screen.queryByRole('button', { name: assistant.title })).toBeNull()
+      expect(screen.queryByTestId(`search-preview-${assistant.id}`)).toBeNull()
+      expectBrowsingUnchanged()
+    } finally {
+      platform.restore()
+    }
+  })
+
+  it('keeps adjacent assistant prose searchable and excludes tagged internals from the visible and accessible excerpt', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    try {
+      mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([assistant, user]))
+      const screen = await render(<ConversationsScreenContent />)
+
+      await fireEvent.changeText(screen.getByLabelText(searchLabel), 'reviewed decision')
+      const preview = await screen.findByTestId(`search-preview-${assistant.id}`)
+      const snippet = preview.props.children as string
+      expect(screen.getByRole('button', { name: assistant.title })).toBeEnabled()
+      expect(snippet).not.toMatch(/cobalt instrument|violet ledger|<\/?(?:tool_call|think)>/i)
+      expect(snippet).toContain('Public summary')
+      expect(snippet).toContain('Reviewed decision')
+      expect(preview).toHaveProp('accessibilityLabel', `conversation.searchMatchMessage: ${snippet}`)
+      expectBrowsingUnchanged()
+    } finally {
+      platform.restore()
+    }
+  })
+})
+
+it('finds an older interior message even when other messages exhaust the previous index budget', async () => {
+  const messages = Array.from({ length: 20 }, (_, index) => message(`message-${index}`,
+    index === 3 ? 'Use the amber beacon during the exercise.' : 'Unrelated long conversation material. '.repeat(100),
+  ))
+  const archive = { ...record('archive', 'Exercise notes'), messages }
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([archive]))
+  const screen = await render(<ConversationsScreenContent />)
+
+  await fireEvent.changeText(screen.getByLabelText(searchLabel), 'AMBER BEACON')
+  expect(await screen.findByText(archive.title)).toBeVisible()
+  expect(screen.getByTestId('search-preview-archive')).toHaveTextContent(/amber beacon during the exercise/)
+  expectBrowsingUnchanged()
+})
+
+it('shows disabled matches in discovery order, then ranks them before honoring Enter', async () => {
+  const recentMessageMatch = { ...record('recent-message', 'Weekly notes'), updatedAt: 5, messages: [message('match', 'Harbor forecast')] }
+  const oldTitleMatch = record('old-title', 'Harbor forecast')
+  const middlePage = deferredPage()
+  const finalPage = deferredPage()
+  const finalCursor = 'search-final-page'
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([recentMessageMatch], searchNextCursor))
+    .mockReturnValueOnce(middlePage.promise).mockReturnValueOnce(finalPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+
+  await fireEvent.changeText(input, 'harbor forecast')
+  const earlyMatch = await screen.findByRole('button', { name: recentMessageMatch.title })
+  expect(earlyMatch).toBeVisible()
+  expect(earlyMatch).toBeDisabled()
+  expect(screen.getByTestId('search-preview-recent-message')).toHaveTextContent('Harbor forecast')
+  expect(screen.queryByText('conversation.matchCount')).toBeNull()
+  await fireEvent.press(earlyMatch)
+  await fireEvent(input, 'submitEditing')
+  expect(router.push).not.toHaveBeenCalled()
+  expect(useChatStore.getState().currentId).toBe(recent.id)
+
+  await act(async () => { middlePage.resolve(searchPage([oldTitleMatch], finalCursor)) })
+  expect(await screen.findByRole('button', { name: oldTitleMatch.title })).toBeDisabled()
+  expect(screen.getAllByTestId(/^history-row-title-/).map(row => row.props.children)).toEqual([recentMessageMatch.title, oldTitleMatch.title])
+  expect(router.push).not.toHaveBeenCalled()
+
+  await act(async () => { finalPage.resolve(searchPage([])) })
+  await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: oldTitleMatch.id, returnTo: 'history' } })
+  expect(screen.getAllByTestId(/^history-row-title-/).map(row => row.props.children)).toEqual([oldTitleMatch.title, recentMessageMatch.title])
+  expect(screen.getByRole('button', { name: oldTitleMatch.title })).toBeEnabled()
+  expect(screen.getByRole('button', { name: recentMessageMatch.title })).toBeEnabled()
+  expect(searchCursors()).toEqual([undefined, searchNextCursor, finalCursor])
+  expect(useChatStore.getState().currentId).toBe(recent.id)
+  expectBrowsingUnchanged()
+})
+
+it('caps the preview without truncating the final ranked results', async () => {
+  const previewMatches = Array.from({ length: 24 }, (_, index) => record(`preview-${index}`, `Archived notes ${index + 1}`))
+  const laterMatch = record('exact-match', 'Archived')
+  const finalPage = deferredPage()
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage(previewMatches.slice(0, 12), searchNextCursor))
+    .mockResolvedValueOnce(searchPage(previewMatches.slice(12), 'search-third-page'))
+    .mockResolvedValueOnce(searchPage([laterMatch], 'search-final-page'))
+    .mockReturnValueOnce(finalPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+
+  await fireEvent.changeText(screen.getByLabelText(searchLabel), 'Archived')
+  await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalledTimes(4))
+  expect(screen.getAllByTestId(/^history-row-title-/)).toHaveLength(previewMatches.length)
+  expect(screen.queryByRole('button', { name: laterMatch.title })).toBeNull()
+
+  await act(async () => { finalPage.resolve(searchPage([])) })
+  expect(await screen.findByRole('button', { name: laterMatch.title })).toBeEnabled()
+  const finalRows = screen.getAllByTestId(/^history-row-title-/)
+  expect(finalRows).toHaveLength(previewMatches.length + 1)
+  expect(finalRows[0]).toHaveTextContent(laterMatch.title)
+})
+
+it('formats search announcements only for the mounted window without truncating results', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const windowSize = 5
+  const scrollStart = 200
+  const matches = Array.from({ length: 360 }, (_, index) => record(`window-hit-${index}`, `Archived entry ${index + 1}`))
+  const winner = record('window-exact-match', 'Archived')
+  const pageSize = 12
+  for (let start = 0; start < matches.length; start += pageSize) {
+    mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage(matches.slice(start, start + pageSize), `window-page-${start + pageSize}`))
+  }
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([winner, record('window-unrelated', 'Other notes')]))
+  mockWebSearchWindowSize = windowSize
+  mockFormatSearchSummary.mockClear()
+
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const browseList = screen.getByTestId('history-list')
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'Archived')
+    expect(await screen.findByRole('button', { name: winner.title })).toBeEnabled()
+
+    const searchList = screen.getByTestId('web-history-search-list')
+    expect(screen.getByTestId('history-list', { includeHiddenElements: true })).toBe(browseList)
+    expect(browseList).not.toBeVisible()
+    expect(searchList).toHaveProp('accessibilityRole', 'list')
+    expect(webHistoryDescription(screen)).toHaveTextContent(/361 of 362 conversations/)
+    expect(screen.getAllByTestId(/^history-row-title-/).map(row => row.props.children)).toEqual(
+      [winner, ...matches.slice(0, windowSize - 1)].map(match => match.title),
+    )
+    // The last-page winner can displace a row rendered in the earlier preview.
+    const initialExcerpts = new Set([winner, ...matches.slice(0, windowSize)].map(match => match.title))
+    expect(mockFormatSearchSummary).toHaveBeenCalled()
+    expect(mockFormatSearchSummary.mock.calls.every(([, value]) => initialExcerpts.has(value ?? ''))).toBe(true)
+
+    mockFormatSearchSummary.mockClear()
+    await fireEvent.scroll(searchList, { nativeEvent: { contentOffset: { x: 0, y: scrollStart * mockRowHeight } } })
+    const scrolledMatches = matches.slice(scrollStart - 1, scrollStart - 1 + windowSize)
+    const scrolledExcerpts = new Set(scrolledMatches.map(match => match.title))
+    expect(screen.getAllByTestId(/^history-row-title-/).map(row => row.props.children)).toEqual([...scrolledExcerpts])
+    expect(searchList.queryAll(node => node.props.role === 'listitem', { matchDeepestOnly: true }).map(item => ({
+      position: item.props['aria-posinset'], total: item.props['aria-setsize'],
+    }))).toEqual(scrolledMatches.map((_, index) => ({ position: scrollStart + index + 1, total: 361 })))
+    for (const match of scrolledMatches) {
+      const preview = screen.getByTestId(`search-preview-${match.id}`)
+      expect(preview).toHaveTextContent(match.title)
+      expect(preview).toHaveProp('accessibilityLabel', `conversation.searchMatchTitle: ${match.title}`)
+    }
+    expect(mockFormatSearchSummary).toHaveBeenCalled()
+    expect(mockFormatSearchSummary.mock.calls.every(([, value]) => scrolledExcerpts.has(value ?? ''))).toBe(true)
+    expect(screen.queryByRole('button', { name: winner.title })).toBeNull()
+
+    mockFormatSearchSummary.mockClear()
+    mockTranslate = mockAlternateTranslate
+    await screen.rerender(<ConversationsScreenContent />)
+    for (const match of scrolledMatches) {
+      expect(screen.getByTestId(`search-preview-${match.id}`)).toHaveProp('accessibilityLabel', `Title match: ${match.title}`)
+    }
+    expect(new Set(mockFormatSearchSummary.mock.calls.map(([, value]) => value))).toEqual(scrolledExcerpts)
+    expect(mockLoadHistorySearchPage).toHaveBeenCalledTimes(matches.length / pageSize + 1)
+
+    await fireEvent(input, 'submitEditing')
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: winner.id, returnTo: 'history' } })
+    expectBrowsingUnchanged()
+  } finally {
+    mockTranslate = mockDefaultTranslate
+    mockWebSearchWindowSize = undefined
+    mockFormatSearchSummary.mockClear()
+    platform.restore()
+  }
+})
+
+it('continues search and honors Enter despite live conversation updates and a browse page failure', async () => {
+  useChatStore.setState({ historyPageFailed: true })
+  const firstPage = deferredPage()
+  const secondPage = deferredPage()
+  mockLoadHistorySearchPage.mockReturnValueOnce(firstPage.promise).mockReturnValueOnce(secondPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+  expect(screen.getByRole('alert')).toHaveTextContent('conversation.historyPageFailed')
+
+  await fireEvent.changeText(input, 'Archived')
+  await waitFor(() => expect(searchCursors()).toEqual([undefined]))
+  await fireEvent(input, 'submitEditing')
+  await act(async () => { firstPage.resolve(searchPage([recent], searchNextCursor)) })
+  await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor]))
+  expect(screen.queryByRole('button', { name: recent.title })).toBeNull()
+  expect(screen.queryByText('conversation.noSearchResults')).toBeNull()
+  expect(mockToast).not.toHaveBeenCalled()
+
+  const live = { ...recent, title: 'Updated notes', messages: [message('live', 'New live message')] }
+  const liveConversations = [live]
+  await act(async () => { useChatStore.setState({ conversations: liveConversations }) })
+  expect(router.push).not.toHaveBeenCalled()
+
+  await act(async () => { secondPage.resolve(searchPage([target])) })
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  await fireEvent.changeText(input, '')
+  expect(screen.getByRole('alert')).toHaveTextContent('conversation.historyPageFailed')
+  expect(screen.getByRole('button', { name: live.title })).toBeVisible()
+  expect(screen.queryByRole('button', { name: target.title })).toBeNull()
+  expect(searchCursors()).toEqual([undefined, searchNextCursor])
+  expect(loadHistoryPage).not.toHaveBeenCalled()
+  expect(useChatStore.getState().conversations).toBe(liveConversations)
+  expect(useChatStore.getState()).toMatchObject({ historyCursor, historyPageFailed: true, currentId: recent.id })
+})
+
+it('holds Enter during the initial history read and opens the matching result once search finishes', async () => {
+  useChatStore.setState({ conversations: [], currentId: null, isLoading: true, hasLoadedHistoryPage: false, historyCursor: null, historyHasMore: false })
+  const firstPage = deferredPage()
+  mockLoadHistorySearchPage.mockReturnValueOnce(firstPage.promise)
+  jest.useFakeTimers()
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'Archived')
+    await fireEvent(input, 'submitEditing')
+    await act(async () => { await jest.advanceTimersByTimeAsync(100) })
+
+    expect(screen.queryByText('conversation.noSearchResults')).toBeNull()
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(router.push).not.toHaveBeenCalled()
+    expect(loadHistoryPage).not.toHaveBeenCalled()
+    expect(mockLoadHistorySearchPage).not.toHaveBeenCalled()
+
+    await act(async () => { useChatStore.setState({ conversations: browsing, isLoading: false, hasLoadedHistoryPage: true, historyCursor, historyHasMore: true }) })
+    await waitFor(() => expect(searchCursors()).toEqual([undefined]))
+    expect(router.push).not.toHaveBeenCalled()
+    await act(async () => { firstPage.resolve(searchPage([target])) })
+    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1))
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
+    expect(mockToast).not.toHaveBeenCalled()
+    expectBrowsingUnchanged()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it('aborts the old query and discards its pending Enter when the term changes', async () => {
+  const pendingPage = deferredPage()
+  const replacementMatch = record('replacement', 'Revised checklist')
+  mockLoadHistorySearchPage.mockReturnValueOnce(pendingPage.promise).mockResolvedValueOnce(searchPage([replacementMatch]))
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+
+  await fireEvent.changeText(input, 'Archived')
+  await waitFor(() => expect(mockLoadHistorySearchPage).toHaveBeenCalledTimes(1))
+  const signal = mockLoadHistorySearchPage.mock.calls[0][0]?.signal
+  expect(signal?.aborted).toBe(false)
+  await fireEvent(input, 'submitEditing')
+  await fireEvent.changeText(input, 'Revised')
+  expect(await screen.findByRole('button', { name: replacementMatch.title })).toBeEnabled()
+  expect(signal?.aborted).toBe(true)
+
+  await act(async () => { pendingPage.resolve(searchPage([target], searchNextCursor, 1)) })
+  expect(screen.getByRole('button', { name: replacementMatch.title })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: target.title })).toBeNull()
+  expect(screen.queryByText('conversation.searchRecordsSkipped')).toBeNull()
+  expect(searchCursors()).toEqual([undefined, undefined])
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(useChatStore.getState().currentId).toBe(recent.id)
+  expectBrowsingUnchanged()
+})
+
+it('does not carry a pending Enter to matches ranked in a different app language', async () => {
+  const pendingPage = deferredPage()
+  const english = en.messageBubble.error.network_error
+  const failed = { ...record('failed', 'Connection test'), messages: [{
+    ...message('failed-reply', zhCN.chatRunner.userError.network),
+    status: 'error' as const, errorCode: 'network_error' as const, errorHasPartialResponse: false,
+  }] }
+  const notes = { ...record('notes', 'Troubleshooting notes'), messages: [message('notes-reply', `Check for ${english}`)] }
+  const page = searchPage([failed, notes])
+  mockLoadHistorySearchPage.mockReturnValueOnce(pendingPage.promise).mockResolvedValueOnce(page)
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, english)
+    await waitFor(() => expect(searchCursors()).toEqual([undefined]))
+    const signal = mockLoadHistorySearchPage.mock.calls[0][0]?.signal
+    await fireEvent(input, 'submitEditing')
+
+    await mockHistoryI18n.changeLanguage('zh-CN')
+    await screen.rerender(<ConversationsScreenContent />)
+    expect(await screen.findByRole('button', { name: notes.title })).toBeEnabled()
+    expect(signal?.aborted).toBe(true)
+    await act(async () => { pendingPage.resolve(page) })
+    expect(screen.queryByRole('button', { name: failed.title })).toBeNull()
+    expect(router.push).not.toHaveBeenCalled()
+
+    await fireEvent(input, 'submitEditing')
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: notes.id, returnTo: 'history' } })
+    expectBrowsingUnchanged()
+  } finally {
+    await mockHistoryI18n.changeLanguage('en')
+  }
+})
+
+it('advances short pages before yielding to a queued query replacement', async () => {
+  const oldPageCount = 600
+  const oldPages = Array.from({ length: oldPageCount }, (_, index) => record(`old-page-${index}`, `Archived fixture ${index}`))
+  const firstPage = deferredPage()
+  const replacement = record('immediate-replacement', 'Revised checklist')
+  let oldSignal: AbortSignal | undefined
+  let oldReads = 0
+  mockLoadHistorySearchPage.mockImplementation(input => {
+    if (oldSignal && input?.signal !== oldSignal) return Promise.resolve(searchPage([replacement]))
+    oldSignal = input?.signal
+    const index = oldReads++
+    if (index === 0) return firstPage.promise
+    return Promise.resolve(searchPage([oldPages[index]], index + 1 < oldPageCount ? `old-cursor-${index + 1}` : undefined))
+  })
+
+  jest.useFakeTimers()
+  const now = jest.spyOn(performance, 'now').mockReturnValue(0)
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'Archived')
+    await fireEvent(input, 'submitEditing')
+    const replaceQuery = jest.fn(() => fireEvent.changeText(input, 'Revised'))
+    setTimeout(() => { void replaceQuery() }, 0)
+
+    await act(async () => firstPage.resolve(searchPage([oldPages[0]], 'old-cursor-1')))
+    expect(replaceQuery).not.toHaveBeenCalled()
+    expect(oldReads).toBeGreaterThan(2)
+    expect(oldReads).toBeLessThan(oldPageCount)
+    expect(oldSignal?.aborted).toBe(false)
+    expect(screen.getByTestId('web-history-search-list')).toHaveProp('aria-busy', true)
+    expect(screen.getByRole('button', { name: oldPages[0].title })).toBeDisabled()
+    expect(router.push).not.toHaveBeenCalled()
+
+    const readsAtYield = oldReads
+    await jest.advanceTimersByTimeAsync(0)
+    await replaceQuery.mock.results[0]?.value
+    await act(async () => { await jest.advanceTimersByTimeAsync(100) })
+    expect(replaceQuery).toHaveBeenCalledTimes(1)
+    expect(oldSignal?.aborted).toBe(true)
+    expect(oldReads).toBe(readsAtYield)
+    expect(mockLoadHistorySearchPage.mock.calls.at(-1)?.[0]?.cursor).toBeUndefined()
+    expect(screen.getByRole('button', { name: replacement.title })).toBeEnabled()
+    expect(screen.queryByTestId(/^search-preview-old-page-/)).toBeNull()
+    expect(router.push).not.toHaveBeenCalled()
+    expectBrowsingUnchanged()
+  } finally {
+    platform.restore()
+    now.mockRestore()
+    jest.useRealTimers()
+  }
+})
+
+it('cancels unfinished assistant text filtering when the query changes', async () => {
+  const answer = `Retired draft <think>${'hidden context '.repeat(375_000)}</think>`
+  const readAnswer = jest.fn(() => answer)
+  const readLaterTitle = jest.fn(() => 'Retired draft later result')
+  const assistantMessage = message('answer', '')
+  Object.defineProperty(assistantMessage, 'responseText', { get: readAnswer })
+  const long = { ...record('long-assistant', 'Archived notes'), messages: [assistantMessage] }
+  const later = record('later', '')
+  Object.defineProperty(later, 'title', { get: readLaterTitle })
+  const replacement = record('replacement', 'Revised checklist')
+  const firstPage = deferredPage()
+  mockLoadHistorySearchPage.mockReturnValueOnce(firstPage.promise).mockResolvedValueOnce(searchPage([replacement]))
+
+  jest.useFakeTimers()
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const input = screen.getByLabelText(searchLabel)
+    await fireEvent.changeText(input, 'Retired draft')
+    const signal = mockLoadHistorySearchPage.mock.calls[0][0]?.signal
+    expect(signal?.aborted).toBe(false)
+    expect(readAnswer).not.toHaveBeenCalled()
+
+    await act(async () => firstPage.resolve(searchPage([long, later])))
+    // Stop the fake scheduler as soon as the assistant body has entered the scanner.
+    await waitFor(() => expect(readAnswer).toHaveBeenCalled(), { interval: 1 })
+    expect(readLaterTitle).not.toHaveBeenCalled()
+    expect(screen.getByText('conversation.searchPending')).toBeVisible()
+
+    await fireEvent(input, 'submitEditing')
+    await fireEvent.changeText(input, 'Revised')
+    expect(signal?.aborted).toBe(true)
+    await act(async () => { await jest.advanceTimersByTimeAsync(100) })
+
+    expect(screen.getByRole('button', { name: replacement.title })).toBeEnabled()
+    expect(readLaterTitle).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('search-preview-long-assistant')).toBeNull()
+    expect(router.push).not.toHaveBeenCalled()
+    expect(searchCursors()).toEqual([undefined, undefined])
+    expectBrowsingUnchanged()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it('discards a queued Enter and late matches when a committed deletion refreshes the same query', async () => {
+  const stalePage = deferredPage()
+  const refreshedPage = deferredPage()
+  const lateMatch = record('late', 'Archived stale draft')
+  jest.mocked(persistence.deleteRecord).mockResolvedValueOnce(undefined)
+  mockLoadHistorySearchPage.mockResolvedValueOnce(searchPage([partial], searchNextCursor))
+    .mockReturnValueOnce(stalePage.promise).mockReturnValueOnce(refreshedPage.promise)
+  const screen = await render(<ConversationsScreenContent />)
+  const input = screen.getByLabelText(searchLabel)
+
+  await fireEvent.changeText(input, 'Archived')
+  expect(await screen.findByRole('button', { name: partial.title })).toBeDisabled()
+  await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor]))
+  const staleSignal = mockLoadHistorySearchPage.mock.calls[1][0]?.signal
+  expect(staleSignal?.aborted).toBe(false)
+  await fireEvent(input, 'submitEditing')
+
+  await act(async () => { await deleteConversationRecord(partial.id) })
+  await waitFor(() => expect(searchCursors()).toEqual([undefined, searchNextCursor, undefined]))
+  expect(persistence.deleteRecord).toHaveBeenCalledWith(partial.id)
+  expect(screen.getByLabelText(searchLabel)).toHaveDisplayValue('Archived')
+  expect(staleSignal?.aborted).toBe(true)
+  expect(screen.queryByRole('button', { name: partial.title })).toBeNull()
+
+  await act(async () => { stalePage.resolve(searchPage([lateMatch], 'stale-page-cursor', 1)) })
+  expect(screen.queryByRole('button', { name: lateMatch.title })).toBeNull()
+  await act(async () => { refreshedPage.resolve(searchPage([target])) })
+  expect(await screen.findByRole('button', { name: target.title })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: lateMatch.title })).toBeNull()
+  expect(screen.queryByText('conversation.searchRecordsSkipped')).toBeNull()
+  expect(searchCursors()).toEqual([undefined, searchNextCursor, undefined])
+  expect(router.push).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+
+  await fireEvent(screen.getByLabelText(searchLabel), 'submitEditing')
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: target.id, returnTo: 'history' } })
+  expectBrowsingUnchanged()
+})

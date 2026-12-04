@@ -59,6 +59,17 @@ it('updates real stages in place with completed wording, without inventing absen
   expect(rows.every(row => row.details.length === 0)).toBe(true)
 })
 
+it('keeps the recorded generating stage until the reply has a visible body', () => {
+  const responseLifecycle = createResponseLifecycle(100, 'generating')
+  const internal = '<islemind_tool_call><think>Private fixture.</think></islemind_tool_call>'
+  const response = { ...message, responseLifecycle, responseText: internal }
+
+  expect(collectMessageActivityRows(response, [])).toEqual([
+    { id: 'lifecycle:generating:100:', kind: 'generating', state: 'running', startedAt: 100, details: [] },
+  ])
+  expect(collectMessageActivityRows({ ...response, responseText: `${internal}Visible reply.` }, [])).toEqual([])
+})
+
 it('omits unused capability manifests and disabled retrieval, including their linked lifecycle entries', () => {
   const traces: ProcessTrace[] = [
     { id: 'mcp-manifest-1', type: 'tool', title: 'Tools', status: 'done', metadata: { connected: 5 } },

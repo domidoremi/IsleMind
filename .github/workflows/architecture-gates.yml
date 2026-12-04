@@ -57,6 +57,18 @@ jobs:
       - name: Build toolchain contracts
         run: bun run test:android-build-toolchain
 
+      - name: Internal desktop build admission
+        run: bun run test:desktop-build-admission
+
+      - name: Credential and model recovery
+        run: bun run test:credential-model-recovery
+
+      - name: Tool authorization and idempotency
+        run: bun --no-env-file run test:runtime-security-regressions
+
+      - name: Dependency mitigation behavior
+        run: bun run test:dependency-mitigations
+
       - name: Android accessibility focus plugin
         run: bun run test:android-accessibility-focus
 

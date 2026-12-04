@@ -6,6 +6,7 @@ export interface ProviderModelListOptions {
   signal?: AbortSignal
   forceRefresh?: boolean
   credentialSource?: ProviderCredentialSource
+  assertCurrentConfiguration?(): void
 }
 
 export interface ProviderModelListIssue {
@@ -25,7 +26,7 @@ export interface ProviderModelListDependencies {
   configurationIssue(provider: AIProvider, apiKey: string): ProviderModelListIssue | undefined
   hostedIssue(provider: AIProvider): ProviderModelListIssue | undefined
   credentialGroupId(provider: AIProvider, apiKey: string): string | undefined
-  fetchModels(provider: AIProvider, timeoutMs: number, signal?: AbortSignal): Promise<AIModel[]>
+  fetchModels(provider: AIProvider, timeoutMs: number, signal?: AbortSignal, assertCurrentConfiguration?: () => void): Promise<AIModel[]>
   fetchFailure(error: unknown, credentialGroupId?: string): ProviderOperationResult<AIModel[]>
   now?: () => number
   cacheTtlMs?: (provider: AIProvider) => number
@@ -124,6 +125,7 @@ export function createProviderModelList(
         configuredProvider,
         options.timeoutMs ?? dependencies.defaultTimeoutMs,
         options.signal,
+        options.assertCurrentConfiguration,
       )
       if (!models.length) {
         return withCredentialGroup(

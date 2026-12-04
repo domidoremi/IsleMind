@@ -8,16 +8,18 @@ type ReadState = { key: string } & (
   | { status: 'ready'; source: KnowledgeLocalSource }
 )
 
-export function useCanonicalSourceController({ conversationId, messageId, citation, readLocalSource }: {
+export function useCanonicalSourceController({ conversationId, messageId, citation, readLocalSource, requestedSectionId }: {
   conversationId: string
   messageId: string
   citation: MessageCitation
   readLocalSource: KnowledgeLocalSourceReader['readLocalSource']
+  requestedSectionId?: string
 }) {
   const [refresh, setRefresh] = useState(0)
   const [state, setState] = useState<ReadState>()
   const [expandedKey, setExpandedKey] = useState<string>()
-  const key = JSON.stringify([conversationId, messageId, citation.type, citation.id, citation.documentId, citation.chunkId, refresh])
+  const identity = [conversationId, messageId, citation.type, citation.id, citation.documentId, citation.chunkId]
+  const key = JSON.stringify([...identity, refresh])
   const current = state?.key === key ? state : undefined
   const documentId = citation.documentId
   const sourceId = citation.id
@@ -47,13 +49,15 @@ export function useCanonicalSourceController({ conversationId, messageId, citati
   const memory = source?.type === 'memory' ? source.memory : undefined
   const chunks = source?.type === 'knowledge' ? source.chunks : []
   const citedChunk = citation.chunkId ? chunks.find(chunk => chunk.id === citation.chunkId) : undefined
-  const showAll = expandedKey === key || !citedChunk
+  const selectedChunk = requestedSectionId ? chunks.find(chunk => chunk.id === requestedSectionId) : citedChunk
+  const selectionKey = JSON.stringify([...identity, requestedSectionId])
+  const showAll = expandedKey === selectionKey || !selectedChunk
   return {
-    source, document, memory, chunks, citedChunk, showAll,
+    source, document, memory, chunks, citedChunk, selectedChunk, showAll,
     status: current?.status ?? 'loading',
     updatedAt: document?.updatedAt ?? memory?.updatedAt,
-    visibleChunks: showAll ? chunks : citedChunk ? [citedChunk] : [],
-    toggleSections: () => setExpandedKey(showAll ? undefined : key),
+    visibleChunks: showAll ? chunks : selectedChunk ? [selectedChunk] : [],
+    toggleSections: () => setExpandedKey(showAll ? undefined : selectionKey),
     refreshSource: () => setRefresh(value => value + 1),
   }
 }

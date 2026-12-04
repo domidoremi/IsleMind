@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next'
 
+import { sanitizeInternalChatOutputText } from '@/services/chatInternalOutputGuard'
 import type { Attachment, Message } from '@/types/chatContracts'
 
 import { collectMessageTraces, getActiveTraceStageLabel, getActiveTraceTitle } from './tracePresentation'
@@ -52,11 +53,15 @@ function messageActivityStatusLabel(message: Message, t: TFunction): string {
 }
 
 export function previewSystemStatusMessage(message: Message, t: TFunction): string {
-  const text = (message.responseText ?? message.content ?? '').replace(/\s+/g, ' ').trim()
+  // Notifications supply their own status copy when no public body remains.
+  const body = message.responseText ?? message.content
+  const visible = message.role === 'assistant' ? sanitizeInternalChatOutputText(body) : body
+  const text = (visible ?? '').replace(/\s+/g, ' ').trim()
   if (!text) return messageActivityStatusLabel(message, t)
-  return text.length > SYSTEM_STATUS_NOTIFICATION_PREVIEW_LIMIT
-    ? `${text.slice(0, SYSTEM_STATUS_NOTIFICATION_PREVIEW_LIMIT - 1)}...`
-    : text
+  if (text.length <= SYSTEM_STATUS_NOTIFICATION_PREVIEW_LIMIT) return text
+  const suffix = '...'
+  const prefix = text.slice(0, SYSTEM_STATUS_NOTIFICATION_PREVIEW_LIMIT - suffix.length)
+  return `${prefix.replace(/[\uD800-\uDBFF]$/, '')}${suffix}`
 }
 
 export function previewPendingText(content: string, attachments: Attachment[], t: TFunction): string {

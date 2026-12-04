@@ -1,4 +1,4 @@
-import { sha256Hex, snapshotPlainData, type ScenePlan } from '@/core'
+import { modelRoutingPlanTargets, sha256Hex, snapshotPlainData, type ScenePlan } from '@/core'
 import {
   applyConversationScenePlanPatch, captureConversationScenePlan, conversationScenePlanRevision,
   CONVERSATION_SCENE_PLAN_CONFLICT, CONVERSATION_SCENE_PLAN_MISSING,
@@ -64,7 +64,8 @@ export function createScenePlanPreviewRuntime(ports: ScenePlanPreviewRuntimePort
   function modelIssues(conversation: Conversation): ScenePlanPreviewIssue[] {
     const settings = ports.settings()
     const providers = ports.providers()
-    const targets = [{ providerId: conversation.providerId, model: conversation.model }, ...(conversation.routingPlan?.backup ? [conversation.routingPlan.backup] : [])]
+    const targets = conversation.routingPlan ? modelRoutingPlanTargets(conversation.routingPlan)
+      : [{ providerId: conversation.providerId, model: conversation.model }]
     return targets.flatMap<ScenePlanPreviewIssue>(target => {
       const label = `${target.providerId ?? '—'} · ${target.model ?? '—'}`
       if (!target.providerId?.trim() || !target.model?.trim()) return [{ kind: 'model-unbound', label }]

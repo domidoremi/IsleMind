@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react-native'
+import { fireEvent, render, within } from '@testing-library/react-native'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { getColors } from '@/theme/colors'
 import type { RedactedUsageRequestDetail } from './UsageStatisticsContent'
@@ -19,6 +19,7 @@ function detail(): RedactedUsageRequestDetail {
       { id: 'model', label: 'Model', value: 'A long editorial model identity' },
       { id: 'original-provider', label: 'Original provider', value: 'Writing desk' },
       { id: 'original-model', label: 'Original model', value: 'First model' },
+      { id: 'reported-model', label: 'Reported model', value: 'Not reported' },
       { id: 'source', label: 'Source', value: 'Knowledge' },
       { id: 'measurement', label: 'Measurement', value: 'Provider supplied' },
       { id: 'total', label: 'Total tokens', value: '3,840' },
@@ -29,6 +30,7 @@ function detail(): RedactedUsageRequestDetail {
       { id: 'latency', label: 'Latency', value: '1.6s' },
       { id: 'first-token', label: 'First token', value: '0.38s' },
       { id: 'cost', label: 'Cost', value: '$0.014' },
+      { id: 'pricing', label: 'Cost source', value: 'Provider supplied' },
       { id: 'retries', label: 'Retries', value: '2' },
       { id: 'failovers', label: 'Failovers', value: '1', tone: 'warning' },
       { id: 'error', label: 'Error', value: 'upstream_error', tone: 'danger' },
@@ -50,18 +52,32 @@ it('shows every redacted field exactly once, with key readings first and unknown
   }
   expect(view.getByTestId('usage-detail-group-readings')).toHaveTextContent(/3,840/)
   expect(view.getByTestId('usage-detail-group-readings')).toHaveTextContent(/1.6s/)
+  expect(view.getByTestId('usage-detail-group-timing')).toHaveTextContent(/Provider supplied/)
   expect(view.getByTestId('usage-detail-group-other')).toHaveTextContent(/A retained redacted value/)
   expect(view.getByTestId('usage-detail-redaction')).toHaveTextContent('Sensitive content is hidden')
   expect(view.getByTestId('usage-detail-value-error')).toHaveStyle({ color: getColors('light', 'minimal').ui.tone.danger.foreground })
   expect(view.getByTestId('usage-detail-value-failovers')).toHaveStyle({ color: getColors('light', 'minimal').ui.tone.warning.foreground })
 })
 
-it('uses the measured sheet column and font scale to stack cells without truncating values', async () => {
+it.each(['Provider response model', 'Not reported'])('keeps the recorded execution "%s" beside routing without replacing the configured target', async reportedModel => {
+  const value = detail()
+  value.fields = value.fields.map(field => field.id === 'reported-model' ? { ...field, value: reportedModel } : field)
+  const view = await render(page(value))
+  const route = within(view.getByTestId('usage-detail-group-route'))
+  expect(route.getByTestId('usage-detail-value-provider')).toHaveTextContent('Reference connection')
+  expect(route.getByTestId('usage-detail-value-reported-model')).toHaveTextContent(reportedModel)
+  expect(view.getByTestId('usage-detail-value-model')).toHaveTextContent('A long editorial model identity')
+  expect(within(view.getByTestId('usage-detail-group-other')).queryByTestId('usage-detail-value-reported-model')).toBeNull()
+})
+
+it('keeps the measured column while hidden and still responds to real size changes', async () => {
   jest.spyOn(require('react-native'), 'useWindowDimensions').mockReturnValue({ width: 1000, height: 900, scale: 1, fontScale: 2 })
   const view = await render(page())
   await fireEvent(view.getByTestId('usage-request-detail'), 'layout', { nativeEvent: { layout: { width: 500, height: 900 } } })
   expect(view.getByTestId('usage-detail-cell-input')).toHaveStyle({ flexBasis: '100%' })
   expect(view.getByTestId('usage-detail-value-model').props.numberOfLines).toBeUndefined()
+  await fireEvent(view.getByTestId('usage-request-detail'), 'layout', { nativeEvent: { layout: { width: 0, height: 0 } } })
+  expect(view.getByTestId('usage-detail-cell-input')).toHaveStyle({ flexBasis: '100%' })
   await fireEvent(view.getByTestId('usage-request-detail'), 'layout', { nativeEvent: { layout: { width: 800, height: 900 } } })
   expect(view.getByTestId('usage-detail-cell-input')).toHaveStyle({ flexBasis: '44%' })
 })

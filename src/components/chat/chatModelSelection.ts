@@ -157,7 +157,7 @@ export function createSetupConversationShell(
 ): Conversation {
   const upstreamModel = provider ? resolveProviderModelAlias(provider, model) : model
   const effectiveReasoningEffort = resolveConversationReasoningEffort(provider, model, reasoningEffort)
-  const config = getModelConfig(upstreamModel, provider?.type, provider?.modelConfigs)
+  const config = getModelConfig(upstreamModel, provider?.type, provider)
   const parameterRanges = resolveConversationGenerationParameterRanges({
     provider,
     model: upstreamModel,

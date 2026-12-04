@@ -88,3 +88,21 @@ it('keeps workspace list labels within an explicitly full-width row during feedb
   await fireEvent(row, 'pressIn')
   expect(row).toHaveStyle({ width: '100%', flexShrink: 0, flexDirection: 'row' })
 })
+
+it('shows task details on request without changing the row name, status, or hint', async () => {
+  const detail = 'Choose a theme and color mode.'
+  const onPress = jest.fn()
+  const row = (showDetail?: boolean) => <SettingsNavigationRow title="Appearance" status="Light" detail={detail}
+    showDetail={showDetail} icon="settings" id="row" onPress={onPress} />
+  const screen = await render(row())
+  expect(screen.queryByText(detail)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Appearance, Light' })).toHaveProp('accessibilityHint', detail)
+
+  await screen.rerender(row(true))
+  expect(screen.getByText('Light')).toBeTruthy()
+  expect(screen.getByText(detail)).toBeTruthy()
+  const button = screen.getByRole('button', { name: 'Appearance, Light' })
+  expect(button).toHaveProp('accessibilityHint', detail)
+  await fireEvent.press(button)
+  expect(onPress).toHaveBeenCalledTimes(1)
+})

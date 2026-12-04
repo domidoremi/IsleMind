@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useRouter } from 'expo-router'
 import { useTranslation } from 'react-i18next'
@@ -21,9 +21,37 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
   const { colors, isLiquidGlass } = useAppTheme()
   const { t } = useTranslation()
   const [visibleCount, setVisibleCount] = useState(SOURCE_PAGE_SIZE)
-  if (!citations.length) return null
   const visible = citations.slice(0, visibleCount)
   const remaining = citations.length - visible.length
+  const moreControl = useRef<View>(null)
+  const fewerControl = useRef<View>(null)
+  const revealedControl = useRef<View>(null)
+  const pendingFocus = useRef<{ trigger: HTMLElement; focus: 'reveal' | 'collapse'; conversationId: string; messageId: string } | null>(null)
+  const web = Platform.OS === 'web'
+  const firstNewSource = web && !remaining && visible.length > SOURCE_PAGE_SIZE
+    ? visible.slice(visibleCount - SOURCE_PAGE_SIZE).find(citation => resolveCapturedCitation(citations, citation.id) === citation)
+    : undefined
+
+  function moveFocusAfterRemoval(event: GestureResponderEvent, focus: 'reveal' | 'collapse') {
+    if (!web || !event) return
+    // RN Web can deliver the keyup from a document listener.
+    const candidates = [event.currentTarget, event.target] as unknown as (HTMLElement | undefined)[]
+    const trigger = candidates.find(node => node?.ownerDocument?.activeElement === node && node?.isConnected)
+    pendingFocus.current = trigger ? { trigger, focus, conversationId, messageId } : null
+  }
+
+  useLayoutEffect(() => {
+    const request = pendingFocus.current
+    pendingFocus.current = null
+    if (!request || request.trigger.isConnected || request.conversationId !== conversationId || request.messageId !== messageId) return
+    const control = request.focus === 'collapse' ? moreControl.current : revealedControl.current ?? fewerControl.current
+    const target = control as unknown as HTMLElement | null
+    const { ownerDocument } = request.trigger
+    if (target?.isConnected && target.ownerDocument === ownerDocument &&
+        (!ownerDocument.activeElement || ownerDocument.activeElement === ownerDocument.body)) target.focus()
+  }, [conversationId, messageId, visibleCount])
+
+  if (!citations.length) return null
 
   return (
     <View onLayout={onLayoutChangeRequest} style={{ width: '100%', minWidth: 0, maxWidth: '100%', marginTop: 9, gap: 6 }}>
@@ -40,6 +68,7 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
         return (
           <IslePressable
             key={`${citation.id}:${index}`}
+            ref={citation === firstNewSource ? revealedControl : undefined}
             haptic
             disabled={!canOpen}
             accessibilityRole="button"
@@ -48,7 +77,11 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
             onPress={() => {
               if (canOpen) router.push({
                 pathname: '/source',
-                params: { conversationId, messageId, citationId: citation.id },
+                params: {
+                  conversationId: encodeURIComponent(conversationId),
+                  messageId: encodeURIComponent(messageId),
+                  citationId: encodeURIComponent(citation.id),
+                },
               })
             }}
             style={{
@@ -73,8 +106,12 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
           {remaining > 0 ? (
             <IslePressable
+              ref={web ? moreControl : undefined}
               accessibilityRole="button"
-              onPress={() => setVisibleCount((count) => count + SOURCE_PAGE_SIZE)}
+              onPress={event => {
+                if (remaining <= SOURCE_PAGE_SIZE) moveFocusAfterRemoval(event, 'reveal')
+                setVisibleCount(count => count + SOURCE_PAGE_SIZE)
+              }}
               style={{ minHeight: ISLE_MIN_TOUCH_TARGET, justifyContent: 'center' }}
             >
               <Text style={{ color: colors.ui.control.link, fontSize: 12, fontWeight: '600' }}>
@@ -84,8 +121,12 @@ export function MessageSources({ conversationId, messageId, citations, onLayoutC
           ) : null}
           {visible.length > SOURCE_PAGE_SIZE ? (
             <IslePressable
+              ref={web ? fewerControl : undefined}
               accessibilityRole="button"
-              onPress={() => setVisibleCount(SOURCE_PAGE_SIZE)}
+              onPress={event => {
+                moveFocusAfterRemoval(event, 'collapse')
+                setVisibleCount(SOURCE_PAGE_SIZE)
+              }}
               style={{ minHeight: ISLE_MIN_TOUCH_TARGET, justifyContent: 'center' }}
             >
               <Text style={{ color: colors.ui.control.link, fontSize: 12, fontWeight: '600' }}>{t('messageBubble.collapseSources')}</Text>

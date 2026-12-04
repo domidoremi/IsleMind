@@ -1,4 +1,5 @@
 import type { Attachment } from '@/types/chatContracts'
+import { assertCapturedTextAttachments, parseDocumentTextSnapshot } from '../domain/conversationTextAttachments'
 
 export function attachmentHasPayload(
   attachment: Attachment | null | undefined,
@@ -17,6 +18,7 @@ function sanitizeAttachmentForPersistence(attachment: Attachment): Attachment {
     ...attachment,
     uri: isPersistableAttachmentUri(attachment.uri) ? attachment.uri : '',
     base64: undefined,
+    ...(attachment.textSnapshot ? { textSnapshot: parseDocumentTextSnapshot(attachment.textSnapshot) } : {}),
   }
 }
 
@@ -24,6 +26,7 @@ export function sanitizeAttachmentsForPersistence(
   attachments: Attachment[] | undefined,
 ): Attachment[] | undefined {
   if (!attachments?.length) return undefined
+  assertCapturedTextAttachments(attachments)
   return attachments.map(sanitizeAttachmentForPersistence)
 }
 

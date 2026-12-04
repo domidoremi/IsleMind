@@ -4,7 +4,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import {
   normalizeAnthropicEffort,
   supportsAnthropicAdaptiveThinking,
-  supportsAnthropicDefaultThinking,
+  supportsAnthropicDisabledThinking,
   usesAnthropicOutputConfigOnlyThinking,
 } from './providerAnthropicThinking'
 
@@ -78,7 +78,7 @@ export function createProviderRequestOptimizationPolicy(
     if (!dependencies.providerReasoningCanBeSent(request)) return body
 
     if (request.reasoningEffort === 'none') {
-      return supportsAnthropicDefaultThinking(request.model)
+      return supportsAnthropicDisabledThinking(request.model)
         ? { ...body, thinking: { type: 'disabled' } }
         : body
     }

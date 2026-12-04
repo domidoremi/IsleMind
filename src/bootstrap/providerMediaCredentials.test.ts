@@ -1,5 +1,6 @@
 import type { AIProvider } from '@/types/providerContracts'
 import { embedProviderText, synthesizeProviderSpeech, transcribeProviderAudio } from './providerRuntime'
+import { recordProviderUsageAttempt } from './usageStatisticsRuntime'
 
 const mockRequest = jest.fn()
 jest.mock('@/modules/providers', () => ({
@@ -52,4 +53,36 @@ it.each(['speech', 'transcription'] as const)('does not send a %s request after 
     : transcribeProviderAudio({ provider: p, audioBase64: 'AQID', mimeType: 'audio/wav' })
   await expect(operation).rejects.toThrow('missing_key')
   expect(mockRequest).not.toHaveBeenCalled()
+})
+
+it('does not send a transcription cancelled before dispatch', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  mockRequest.mockResolvedValueOnce({ ok: true, json: async () => ({ text: 'unused' }) })
+  const input = { provider: provider(), audioBase64: 'AQID', mimeType: 'audio/wav', signal: controller.signal }
+
+  await expect(transcribeProviderAudio(input)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(mockRequest).not.toHaveBeenCalled()
+})
+
+it('asks transport to cancel an in-flight transcription and records it as cancelled', async () => {
+  const controller = new AbortController()
+  let started!: (signal: AbortSignal | null | undefined) => void
+  const requestStarted = new Promise<AbortSignal | null | undefined>(resolve => { started = resolve })
+  mockRequest.mockImplementationOnce((_fetch, _url, { signal }: RequestInit) => {
+    started(signal)
+    if (!signal) return Promise.resolve({ ok: true, json: async () => ({ text: 'unused' }) })
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Synthetic transport aborted', 'AbortError')), { once: true })
+    })
+  })
+  const input = { provider: provider(), audioBase64: 'AQID', mimeType: 'audio/wav', signal: controller.signal }
+  const pending = transcribeProviderAudio(input)
+  const transportSignal = await requestStarted
+  const result = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  controller.abort()
+
+  await result
+  expect(transportSignal?.aborted).toBe(true)
+  expect(recordProviderUsageAttempt).toHaveBeenLastCalledWith(expect.objectContaining({ operationSource: 'transcription', status: 'cancelled' }))
 })

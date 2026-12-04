@@ -97,6 +97,7 @@ export interface ContextPlanningPackChatMessagesInput {
   contextPrompt?: string;
   modelContextWindow: number;
   maxOutputTokens: number;
+  reservedOutputTokens?: number;
   systemPrompt?: string;
   reasoningEffort?: unknown;
   provider?: ContextPlanningProvider;
@@ -340,6 +341,7 @@ export interface ContextPlannerInput {
   contextSources?: ContextPlannerSource[];
   modelContextWindow: number;
   maxOutputTokens: number;
+  reservedOutputTokens?: number;
   modelManifest?: ContextPlanningModelManifest;
   systemPrompt?: string;
   reasoningEffort?: unknown;
@@ -565,6 +567,7 @@ export function createContextPlanningPolicy(
       contextPrompt: input.baseContextPrompt,
       modelContextWindow: input.modelContextWindow,
       maxOutputTokens: input.maxOutputTokens,
+      ...(input.reservedOutputTokens === undefined ? {} : { reservedOutputTokens: input.reservedOutputTokens }),
       systemPrompt: input.systemPrompt,
       reasoningEffort: input.reasoningEffort,
       provider: input.provider,

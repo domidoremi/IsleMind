@@ -74,6 +74,7 @@ const apiKeyPanel = read('src/components/settings/ApiKeyPanel.tsx')
 const contextPanel = read('src/components/settings/ContextPanel.tsx')
 const mcpSettings = read('src/components/settings/McpSettingsContent.tsx')
 const mcpSettingsExperiences = read('src/components/settings/theme-experiences/McpSettingsExperiences.tsx')
+const workspaceSurface = read('src/presentation/layout/WorkspaceSurface.tsx')
 const preferenceSettings = read('src/components/settings/PreferenceSettingsContent.tsx')
 const sourceRoute = read('src/presentation/features/conversations/SourceDetailScreen.tsx')
 const chip = read('src/components/ui/isle/Chip.tsx')
@@ -245,10 +246,10 @@ check(
     && /requestedColor === colors\.ui\.tone\.success\.foreground/.test(appIcon)
     && /if \(isExplicitIconColor\(requestedColor, colors\)\) return requestedColor/.test(appIcon)
     && /name="search-check" color=\{colors\.textTertiary\}/.test(apiKeyPanel)
-    && /name="reasoning" color=\{colors\.text\}/.test(contextPanel)
-    && /name="shield" color=\{colors\.text\}/.test(preferenceSettings)
-    && /name="shield" color=\{colors\.text\}/.test(mcpSettings)
-    && /name="toggle-on" color=\{colors\.textSecondary\}/.test(read('src/components/settings/SkillSettingsContent.tsx')),
+    && /icon=\{foreground => <AppIcon name="reasoning" color=\{foreground\}/.test(contextPanel)
+    && /icon=\{foreground => <AppIcon name="shield" color=\{foreground\}/.test(preferenceSettings)
+    && /icon=\{foreground => <AppIcon name="shield" color=\{foreground\}/.test(mcpSettings)
+    && /icon=\{foreground => <AppIcon name=\{enabled \? 'toggle-on' : 'toggle-off'\} color=\{foreground\}/.test(read('src/components/settings/SkillSettingsContent.tsx')),
   'inactive or explicitly semantic icons should not be recolored by Monet role defaults',
 )
 check(
@@ -352,33 +353,34 @@ check(
   /case 'raised':[\s\S]*?return colors\.ui\.semantic\.surface\.base/.test(panel)
     && /ornamented = colors\.ui\.monet && colors\.ui\.ornamented/.test(chip)
     && /const backgroundColor = colors\.ui\.monet[\s\S]*?colors\.ui\.semantic\.surface\.base/.test(controls)
-    && /const playful = colors\.ui\.monet && colors\.ui\.ornamented[\s\S]*?const toggleSurface = active/.test(primitives)
+    && /const playful = colors\.ui\.monet && colors\.ui\.ornamented[\s\S]*?const toggleSurface = disabled[\s\S]*?: active[\s\S]*?: colors\.ui\.liquidGlass \|\| playful[\s\S]*?'transparent'/.test(primitives)
     && /const itemBackground = danger[\s\S]*?colors\.ui\.monet[\s\S]*?colors\.ui\.semantic\.surface\.base/.test(primitives),
   'shared panels, chips, metrics, and list items should use canonical semantic surfaces in Monet mode',
 )
 check(
   'page-owned navigation preserves family composition without a global shell',
   /const backgroundMode: IsleBackgroundMode = colors\.ui\.experience\.background === 'plain'/.test(mainPagerShell)
+    && /const pageBackgroundMode: IsleBackgroundMode = colors\.ui\.family === 'animal-island-ui' \? 'none' : backgroundMode/.test(mainPagerShell)
     && /colors\.ui\.experience\.background === 'tonal'/.test(mainPagerShell)
     && /colors\.ui\.experience\.background === 'document'/.test(mainPagerShell)
     && /colors\.ui\.experience\.background === 'glass'/.test(mainPagerShell)
      && /backgroundIntensity=\{0\.96\}/.test(mainPagerShell)
      && /colors\.ui\.experience\.background === 'plain' \? colors\.background\.canvas : 'transparent'/.test(mainPagerShell)
      && /testID=\{`theme-background-\$\{experienceBackground\}-\$\{environment\.kind\}`\}/.test(isleBackground)
-     && /environment\.kind === 'minimal'/.test(isleBackground)
-     && /environment\.kind === 'tonal'/.test(isleBackground)
+     && /resolvedMode === 'none' \|\| environment\.layerCount <= 0 \|\| intensity <= 0\) return null/.test(isleBackground)
+     && /if \(environment\.family === 'animal-island-ui'\) return null/.test(isleBackground)
+     && /const animated = appActive/.test(isleBackground)
      && /environment\.kind === 'fluid'/.test(isleBackground)
      && /motionPreference === 'full'[\s\S]*?environment\.motion !== 'static'[\s\S]*?state === 'idle' \|\| state === 'active'/.test(isleBackground)
      && /AppState\.addEventListener\('change'/.test(isleBackground)
-     && /chat-setup-experience-minimal/.test(chatSetupExperience)
-     && /chat-setup-experience-monet/.test(chatSetupExperience)
-     && /chat-setup-experience-material/.test(chatSetupExperience)
-     && /chat-setup-experience-liquid-glass/.test(chatSetupExperience)
-     && [/function MinimalSetupExperience[\s\S]*?\{chrome\}/, /function MonetSetupExperience[\s\S]*?\{chrome\}/, /function MaterialSetupExperience[\s\S]*?\{chrome\}/, /function LiquidGlassSetupExperience[\s\S]*?\{chrome\}/].every((pattern) => pattern.test(chatSetupExperience))
+     && /testID=\{`chat-setup-experience-\$\{themeId\}`\}/.test(chatSetupExperience)
+     && /\{chrome\}[\s\S]*?\{status\}[\s\S]*?\{content\}[\s\S]*?\{controls\}[\s\S]*?\{composer\}/.test(chatSetupExperience)
     && /HistoryHeaderFrame/.test(conversationsScreen)
     && /return <SettingsNavigationContent/.test(settingsScreen)
-    && ['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'].every((family) => settingsNavigation.includes(`canonicalThemeId === '${family}'`))
-    && /<SettingsListSurface/.test(settingsNavigation)
+    && /colors\.design!\.semantic\.typography/.test(settingsNavigation)
+    && /<SettingsNavigationRow/.test(settingsNavigation)
+    && /<WorkspaceChoice/.test(settingsNavigation)
+    && /<SettingsConnectionCard/.test(settingsNavigation)
     && !/MainPagerExperience|ThemeNavigationDrawer|AppTopBar|shellNavigation/.test(mainPagerShell)
     && !/stopOpacity/.test(mainPagerShell),
   'page headers and family-owned backgrounds should replace the retired drawer and masthead shell',
@@ -407,7 +409,7 @@ check(
 )
 check(
   'api key settings surfaces stay on muted secondary layers',
-  /backgroundColor: colors\.ui\.liquidGlass \? colors\.ui\.semantic\.chrome\.background : colors\.ui\.semantic\.surface\.muted/.test(apiKeyPanel)
+  /backgroundColor: hideHeader \? 'transparent' : colors\.ui\.liquidGlass \? colors\.ui\.semantic\.chrome\.background : colors\.ui\.semantic\.surface\.muted/.test(apiKeyPanel)
     && /function quietControlSurface[\s\S]*?colors\.ui\.semantic\.surface\.muted/.test(apiKeyPanel)
     && /backgroundColor: colors\.ui\.liquidGlass \? colors\.ui\.actionBar\.itemBackground : colors\.ui\.semantic\.surface\.muted/.test(apiKeyPanel)
     && /colors\.ui\.liquidGlass[\s\S]*?colors\.ui\.actionBar\.itemBorder/.test(apiKeyPanel),
@@ -419,9 +421,12 @@ check(
   'knowledge, memory, and local capability cards should keep muted surfaces with semantic borders',
 )
 check(
-  'settings foldouts use canonical semantic surfaces in Monet mode',
-  /function resolveSettingsFoldoutSurface[\s\S]*?return colors\.ui\.monet \? colors\.ui\.semantic\.surface\.base : isLiquidGlass \? colors\.ui\.semantic\.chrome\.background/.test(settingsAppearanceScreen) && /backgroundColor: colors\.ui\.monet \? colors\.ui\.semantic\.surface\.muted : colors\.ui\.liquidGlass \? colors\.ui\.actionBar\.itemBackground/.test(settingsAppearanceScreen),
-  'settings foldout bodies, cards, and theme selectors should not fall back to decorative card fills',
+  'settings foldouts stay on the canvas and theme controls use semantic surfaces',
+  /const foldoutCardStyle =[^]*?backgroundColor: 'transparent',\s*borderWidth: 0/.test(settingsAppearanceScreen)
+    && /radioExpression\.surface === 'atmosphere'\s*\? colors\.ui\.semantic\.surface\.base/.test(settingsAppearanceScreen)
+    && /radioExpression\.surface === 'tonal'\s*\? colors\.ui\.semantic\.surface\.muted/.test(settingsAppearanceScreen)
+    && /radioExpression\.surface === 'lens'\s*\? colors\.ui\.actionBar\.itemBorder/.test(settingsAppearanceScreen),
+  'foldouts should retain canvas continuity while their actual fields and theme choices own semantic surfaces',
 )
 check(
   'provider settings chrome stays on semantic surfaces instead of heavy cards',
@@ -450,7 +455,9 @@ check(
 )
 check(
   'mcp settings separates quiet, route, and document server geometries while keeping restrained detail depth',
-  /const cardSurface = colors\.ui\.liquidGlass \? colors\.ui\.semantic\.chrome\.background : colors\.ui\.semantic\.surface\.base/.test(mcpSettings)
+  /<WorkspaceSurface role="reading" testID=\{`mcp-server-detail-/.test(mcpSettings)
+    && /minimal \? 'transparent' : colors\.ui\.semantic\.surface\.base/.test(workspaceSurface)
+    && /pageSurfaceGeometry\(colors\.design!, role, radius\)/.test(workspaceSurface)
     && /const mutedSurface = colors\.ui\.liquidGlass \? colors\.ui\.actionBar\.itemBackground : colors\.ui\.semantic\.surface\.muted/.test(mcpSettings)
     && /mcp-server-catalog-minimal/.test(mcpSettingsExperiences)
     && /mcp-server-catalog-\$\{family\}/.test(mcpSettingsExperiences)
@@ -458,8 +465,8 @@ check(
     && /family="material"/.test(mcpSettingsExperiences)
     && /family="liquid-glass"/.test(mcpSettingsExperiences)
     && !/aspectRatio: 1/.test(mcpSettings)
-    && /shadowOpacity: 0/.test(mcpSettings)
-    && /shadowRadius: 0/.test(mcpSettings),
+    && /shadow="none"/.test(workspaceSurface)
+    && !/shadowOpacity:\s*(?:0?\.\d*[1-9]|[1-9])|elevation:\s*[1-9]/.test(mcpSettings),
   'MCP should use canonical family geometry while management details keep light semantic grouping',
 )
 

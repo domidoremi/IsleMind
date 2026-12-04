@@ -3,7 +3,7 @@ import * as Clipboard from 'expo-clipboard'
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
-import { Platform } from 'react-native'
+import { Platform, View } from 'react-native'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { SkillSettingsContent } from '@/components/settings/SkillSettingsContent'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
@@ -212,10 +212,12 @@ const freshRepository = () => createConversationSkillRepository({
 })
 function managementScreen() {
   return render(<IsleThemeProvider><IsleDialogProvider><SettingsEditBoundary>
-    <SkillSettingsContent />
+    <View testID="fixture-skills-page"><SkillSettingsContent /></View>
   </SettingsEditBoundary></IsleDialogProvider></IsleThemeProvider>)
 }
 type ManagementScreen = Awaited<ReturnType<typeof managementScreen>>
+// Keep page feedback distinct from the real dialog provider's transient toast.
+const page = (screen: ManagementScreen) => within(screen.getByTestId('fixture-skills-page'))
 const dialogPanel = (screen: ManagementScreen) => within(screen.getByTestId(/^(?:dialog-experience-|animal-island-dialog-panel$)/))
 async function creationEditor(screen: ManagementScreen) {
   await fireEvent.press(screen.getByTestId('settings-task-edit'))
@@ -225,6 +227,8 @@ async function creationEditor(screen: ManagementScreen) {
 async function savedPage(screen: ManagementScreen) {
   await fireEvent.press(screen.getByTestId('settings-task-saved'))
   await waitFor(() => expect(screen.getByText(savedSkill.name)).toBeTruthy())
+  const more = within(screen.getByTestId(`skill-card-${savedSkill.id}`)).getByRole('button', { name: 'capabilityExperience.moreActions' })
+  if (!more.props.accessibilityState.expanded) await fireEvent.press(more)
 }
 async function importPage(screen: ManagementScreen) {
   await fireEvent.press(screen.getByTestId('settings-task-import'))
@@ -403,7 +407,7 @@ it('retries a real failed Skill write with the same creation ID and preserves a 
   await creationEditor(screen)
   writeFailures.set(skillKey, new Error('synthetic-private-write-error'))
   await fireEvent.press(screen.getByRole('button', { name: 'skills.saveSkill' }))
-  await waitFor(() => expect(screen.getByText('settingsWorkspace.saveFailed')).toBeTruthy())
+  await waitFor(() => expect(page(screen).getByText('settingsWorkspace.saveFailed')).toBeTruthy())
   expect(records.get(skillKey)).toBe(before)
   const failedAttempt = JSON.parse(skillWrites()[0][1]) as SkillDefinition[]
   const attemptedId = failedAttempt.find(skill => skill.id !== savedSkill.id)!.id
@@ -531,7 +535,7 @@ it('refuses a same-ID competing Skill change made while the real replacement con
   records.set(skillKey, JSON.stringify([competing]))
   const before = records.get(skillKey)
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'skills.replaceImport' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
   expect(records.get(skillKey)).toBe(before)
   expect(skillWrites()).toHaveLength(0)
   expect(screen.getByRole('button', { name: 'skills.importClipboard' })).toBeEnabled()
@@ -717,7 +721,7 @@ it('keeps the real reference catalog fail-closed and retryable without erasing s
   const screen = await managementScreen()
   await savedEditor(screen)
   await advancedEditor(screen)
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsSubsystem.loadFailed'))
   expect(screen.getAllByRole('button', { name: 'settingsReferences.choose' })[2]).toBeDisabled()
   expect(screen.getByText('missing-tool')).toBeTruthy()
   await fireEvent.press(screen.getByRole('button', { name: 'common.retry' }))
@@ -736,7 +740,7 @@ it('retries an actual saved Skill edit after write failure without changing iden
   await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Reviewed saved instructions')
   writeFailures.set(skillKey, new Error('synthetic-private-edit-write-error'))
   await fireEvent.press(screen.getByRole('button', { name: 'skills.saveSkill' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed'))
   expect(records.get(skillKey)).toBe(before)
   expect(screen.getByLabelText('skills.systemPrompt').props.value).toBe('Reviewed saved instructions')
   const unrelated = { ...savedSkill, id: 'later-skill', name: 'Later saved skill' }
@@ -760,13 +764,13 @@ it('refuses a same-timestamp competing edit on actual saved Skill retry and reta
   await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Unsaved local instructions')
   writeFailures.set(skillKey, new Error('local write failure'))
   await fireEvent.press(screen.getByRole('button', { name: 'skills.saveSkill' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed'))
   const competing = { ...savedSkill, systemPrompt: 'Competing saved instructions' }
   records.set(skillKey, JSON.stringify([competing]))
   const competingBytes = records.get(skillKey)
   writeFailures.clear()
   await fireEvent.press(screen.getByRole('button', { name: 'skills.saveSkill' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
   expect(records.get(skillKey)).toBe(competingBytes)
   expect(skillWrites()).toHaveLength(1)
   expect(screen.getByLabelText('skills.systemPrompt').props.value).toBe('Unsaved local instructions')
@@ -810,7 +814,7 @@ it('rejects actual Skill deletion when the saved item changes during its dangero
   records.set(skillKey, JSON.stringify([competing]))
   const before = records.get(skillKey)
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'common.delete' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
   expect(records.get(skillKey)).toBe(before)
   expect(skillWrites()).toHaveLength(0)
   expect(screen.getByRole('button', { name: 'common.delete' })).toBeEnabled()
@@ -838,7 +842,7 @@ it('keeps an actual Skill delete failure retryable and requires a new confirmati
   await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
   await waitFor(() => expect(screen.getByText('skills.deleteTitle')).toBeTruthy())
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'common.delete' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed'))
   expect(records.get(skillKey)).toBe(before)
   writeFailures.clear()
   await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
@@ -1068,7 +1072,7 @@ it('retries an actual file import after a JSON write failure and cleans each own
   await importPage(screen)
   writeFailures.set(skillKey, new Error('synthetic-private-import-write-error'))
   await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed'))
   expect(records.get(skillKey)).toBe(before)
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(first.uri, { idempotent: true })
   writeFailures.clear()
@@ -1108,7 +1112,7 @@ it('shares only the actual saved Skill envelope and cleans the exact owned expor
   const screen = await managementScreen()
   await savedPage(screen)
   await fireEvent.press(screen.getByRole('button', { name: 'common.share' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('skills.exportFailed'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('skills.exportFailed'))
   const [uri, raw] = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0]
   expect(JSON.parse(raw).skill.id).toBe(savedSkill.id)
   expect(Sharing.shareAsync).toHaveBeenCalledWith(uri, {
@@ -1187,12 +1191,12 @@ it('imports a portable approved workflow as disabled and review-required, then p
     expect(isWorkflowSkillEnabled(imported)).toBe(false)
     await workflowsPage(screen, imported)
     await fireEvent.press(screen.getByRole('button', { name: 'skills.reviewAndEnableWorkflow' }))
-    await waitFor(() => expect(screen.getByText('skills.reviewAgentWorkflowTitle')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('capabilityExperience.workflowReviewTitle')).toBeTruthy())
     await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'common.cancel' }))
-    await waitFor(() => expect(screen.queryByText('skills.reviewAgentWorkflowTitle')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('capabilityExperience.workflowReviewTitle')).toBeNull())
     expect(skillWrites()).toHaveLength(1)
     await fireEvent.press(screen.getByRole('button', { name: 'skills.reviewAndEnableWorkflow' }))
-    await waitFor(() => expect(screen.getByText('skills.reviewAgentWorkflowTitle')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('capabilityExperience.workflowReviewTitle')).toBeTruthy())
     await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'skills.reviewAndEnableWorkflow' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'skills.disableWorkflow' })).toBeTruthy())
     const enabled = storedSkills().find(skill => skill.id === source.id)!
@@ -1247,11 +1251,11 @@ it('refuses actual workflow approval when the shown saved definition changes dur
   const screen = await managementScreen()
   await workflowsPage(screen, imported)
   await fireEvent.press(screen.getByRole('button', { name: 'skills.reviewAndEnableWorkflow' }))
-  await waitFor(() => expect(screen.getByText('skills.reviewAgentWorkflowTitle')).toBeTruthy())
+  await waitFor(() => expect(screen.getByText('capabilityExperience.workflowReviewTitle')).toBeTruthy())
   records.set(skillKey, JSON.stringify([{ ...imported, name: 'Competing workflow name' }]))
   const before = records.get(skillKey)
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'skills.reviewAndEnableWorkflow' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
+  await waitFor(() => expect(page(screen).getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict'))
   expect(records.get(skillKey)).toBe(before)
   expect(skillWrites()).toHaveLength(0)
   expect(screen.getByRole('button', { name: 'skills.reviewAndEnableWorkflow' })).toBeEnabled()
@@ -1265,7 +1269,7 @@ it('does not approve an actual workflow when its review dialog loses screen life
   const screen = await managementScreen()
   await workflowsPage(screen, imported)
   await fireEvent.press(screen.getByRole('button', { name: 'skills.reviewAndEnableWorkflow' }))
-  await waitFor(() => expect(screen.getByText('skills.reviewAgentWorkflowTitle')).toBeTruthy())
+  await waitFor(() => expect(screen.getByText('capabilityExperience.workflowReviewTitle')).toBeTruthy())
   await screen.unmount()
   await act(async () => { await Promise.resolve() })
   expect(records.get(skillKey)).toBe(before)
@@ -1283,7 +1287,7 @@ it('blocks confirmed workflow enable at the real definition validator when the e
   const screen = await managementScreen()
   await workflowsPage(screen, invalid)
   await fireEvent.press(screen.getByRole('button', { name: 'skills.reviewAndEnableWorkflow' }))
-  await waitFor(() => expect(screen.getByText('skills.reviewAgentWorkflowTitle')).toBeTruthy())
+  await waitFor(() => expect(screen.getByText('capabilityExperience.workflowReviewTitle')).toBeTruthy())
   await fireEvent.press(dialogPanel(screen).getByRole('button', { name: 'skills.reviewAndEnableWorkflow' }))
   await waitFor(() => expect(screen.getByText('skills.agentWorkflowStateBlocked')).toBeTruthy())
   expect(records.get(skillKey)).toBe(before)

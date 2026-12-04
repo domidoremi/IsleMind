@@ -122,8 +122,8 @@ export function useKeyboardScrollViewport(routeKey: string) {
   }, [measureViewport])
   const onInputBlur = useCallback(() => {
     ownsFocus.current = false
-    cancelMeasurement()
-  }, [cancelMeasurement])
+    // A pending keyboard-hide measurement still owns the viewport.
+  }, [])
   const onInputLayout = useCallback(() => {
     if (ownsFocus.current && keyboardTop.current !== null) measureViewport()
   }, [measureViewport])

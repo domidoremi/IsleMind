@@ -1,7 +1,15 @@
 import { initializeConversationReplyStart } from './conversationReplyStart'
+import { resolveConversationChatWorkflowAssistantMessage } from './conversationChatWorkflowResolutionRuntime'
+import { cancelConversationAssistantDetachedWork, conversationAssistantDetachedWorkRegistry } from './conversationAssistantDetachedWorkRegistry'
+import { asAssistantRunId } from '@/core'
 import type { ConversationMessageRuntime } from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
-import type { AssistantRun } from '@/modules/assistant-runtime'
-import type { ConversationRunProjection } from '@/modules/conversations'
+import {
+  CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR,
+  withConversationStoreRestore,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import type { AssistantModelOperationSession, AssistantRun } from '@/modules/assistant-runtime'
+import { createConversationRunUseCase, type ConversationRunProjection } from '@/modules/conversations'
+import { lockConversation } from '@/services/conversationLock'
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
@@ -14,6 +22,11 @@ const mockHydrate = jest.fn()
 const mockLatestRun = jest.fn()
 const mockResume = jest.fn()
 const mockPausedResume = jest.fn()
+const mockRevalidatePausedRoute = jest.fn()
+const mockStop = jest.fn()
+const mockAddMessage = jest.fn()
+const mockStartTask = jest.fn()
+const mockStartWorkflow = jest.fn()
 const mockSetActiveStream = jest.fn()
 const mockClearActiveStream = jest.fn()
 const mockSetError = jest.fn()
@@ -34,6 +47,7 @@ let mockLiveStreamingStore: typeof import('@/store/chatStreamingStore').useChatS
 
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({
   conversations: mockConversation ? [mockConversation] : [],
+  addMessage: mockAddMessage, removeMessage: jest.fn(),
   transitionMessageLifecycle: mockLifecycle, updateMessage: jest.fn(), setError: mockSetError,
   commitStreamingContent: mockCommitStreamingText, commitStreamingTraceSnapshot: mockCommitStreamingTraces,
   persistStreamingContentSnapshot: mockPersistStreamingText, flushStreamingMessage: mockPersistStreaming,
@@ -59,6 +73,9 @@ jest.mock('@/bootstrap/conversationRuntime', () => ({
   cancelConversationResponseRun: jest.fn(),
   getLatestConversationResponseRun: (...args: unknown[]) => mockLatestRun(...args),
 }))
+jest.mock('@/bootstrap/providerChatResolutionRuntime', () => ({
+  providerChatResolutionRuntime: { revalidate: (...args: unknown[]) => mockRevalidatePausedRoute(...args) },
+}))
 jest.mock('@/services/chatStreamLifecycle', () => ({
   getActiveStream: (...args: unknown[]) => mockActiveStream(...args),
   clearActiveStream: (...args: unknown[]) => mockClearActiveStream(...args),
@@ -66,21 +83,16 @@ jest.mock('@/services/chatStreamLifecycle', () => ({
   registerStreamStateCleaner: jest.fn(),
 }))
 jest.mock('@/bootstrap/assistantExecutionHostRuntime', () => ({ assistantExecutionHost: { prepareUserResume: jest.fn() } }))
-jest.mock('@/modules/conversations', () => ({
-  ...jest.requireActual('@/modules/conversations/application/responseLifecycle'),
-  createConversationChatWorkflowReplyStarter: () => jest.fn(),
-}))
-jest.mock('@/modules/assistant-runtime', () => ({ HARNESS_ENGINE_VERSION: 'islemind.harness.v1' }))
 jest.mock('@/modules/tasks', () => ({
-  bindConversationTaskActivityCancellation: jest.fn(), finishConversationTaskActivityForMessage: jest.fn(),
-  resolveWorkflowRunLimitsFromSettings: jest.fn(), startConversationTaskActivity: jest.fn(),
+  bindConversationTaskActivityCancellation: () => () => undefined, finishConversationTaskActivityForMessage: jest.fn(),
+  resolveWorkflowRunLimitsFromSettings: jest.fn(), startConversationTaskActivity: (...args: unknown[]) => mockStartTask(...args),
 }))
 jest.mock('@/bootstrap/conversationChatWorkflowResolutionRuntime', () => ({ resolveConversationChatWorkflowAssistantMessage: jest.fn() }))
 jest.mock('@/bootstrap/knowledgeContextRuntime', () => ({ retrieveConversationKnowledgeContextInLocalJob: jest.fn() }))
-jest.mock('@/bootstrap/chatWorkflowRuntime', () => ({ createChatWorkflowRuntime: jest.fn() }))
-jest.mock('@/bootstrap/conversationAssistantReplyStartRuntime', () => ({ startConversationAssistantReplyAfterHistoryProjection: jest.fn() }))
+jest.mock('@/bootstrap/chatWorkflowRuntime', () => ({ createChatWorkflowRuntime: () => ({ start: mockStartWorkflow }) }))
+jest.mock('@/bootstrap/conversationAssistantReplyStartRuntime', () => ({ startConversationAssistantReplyAfterHistoryProjection: jest.fn(async () => {}) }))
 jest.mock('@/bootstrap/workflowSkills', () => ({
-  extractWorkflowDefinitionsFromSkillSnapshot: jest.fn(), listBlockedWorkflowStatesForSkillSnapshot: jest.fn(),
+  extractWorkflowDefinitionsFromSkillSnapshot: () => [], listBlockedWorkflowStatesForSkillSnapshot: jest.fn(),
   listEnabledWorkflowIdsForSkillSnapshot: jest.fn(), saveApprovedWorkflowSkillSuggestion: jest.fn(),
 }))
 jest.mock('@/bootstrap/workflowSearchToolAdmission', () => ({ filterLocalSearchToolManifests: jest.fn() }))
@@ -89,9 +101,9 @@ jest.mock('@/bootstrap/tavernWorkspace', () => ({ resolveChatWorkspaceReviewRunt
 jest.mock('@/presentation/features/conversations/chatWorkspaceReviewCommand', () => ({
   bindChatWorkspaceReviewRuntime: jest.fn(), releaseChatWorkspaceReviewRuntime: jest.fn(),
 }))
-jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({ stopConversationMessage: jest.fn() }))
+jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({ stopConversationMessage: (...args: unknown[]) => mockStop(...args) }))
 jest.mock('@/services/chatErrorUtils', () => ({ classifyChatError: jest.fn(), toUserFacingError: jest.fn() }))
-jest.mock('@/services/chatMessageUtils', () => ({ normalizeUserContent: jest.fn() }))
+jest.mock('@/services/chatMessageUtils', () => ({ normalizeUserContent: (content: string) => content.trim() }))
 jest.mock('@/services/tokenUsage', () => ({ buildEstimatedUsage: jest.fn(), estimateTextTokens: jest.fn() }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 
@@ -100,6 +112,15 @@ function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
   const promise = new Promise<T>(finish => { resolve = finish })
   return { promise, resolve }
+}
+const deletionStates = ['still locked', 'completed'] as const
+function beginDeletion(state: (typeof deletionStates)[number]) {
+  const unlock = lockConversation(mockConversation!.id)
+  if (state === 'completed') {
+    mockConversation = undefined
+    unlock()
+  }
+  return unlock
 }
 function response(): Message {
   return mockConversation!.messages[0]
@@ -142,8 +163,10 @@ beforeEach(() => {
   mockActiveStream.mockReturnValue(undefined)
   mockSetActiveStream.mockImplementation((_id, handle) => mockActiveStream.mockReturnValue(handle))
   mockClearActiveStream.mockImplementation(() => mockActiveStream.mockReturnValue(undefined))
+  mockStartWorkflow.mockReturnValue({ runId: 'workflow-run', completion: Promise.resolve({ ok: true, value: { status: 'succeeded' } }) })
   mockResume.mockResolvedValue(false)
   mockPausedResume.mockResolvedValue(false)
+  mockRevalidatePausedRoute.mockResolvedValue(undefined)
   mockProject.mockResolvedValue(undefined)
   mockRecoverProjection.mockResolvedValue(undefined)
   mockFlushStreaming.mockResolvedValue(undefined)
@@ -184,11 +207,147 @@ function resumedEvent(): Parameters<ConversationRunProjection>[0] {
   return { ...next, run: { ...next.run, journalSequence: 10 }, journalEntry: { ...next.journalEntry!, sequence: 10, type: 'run.resumed' } }
 }
 
+it.each(deletionStates)('does not start a structured reply when history deletion is %s after Stop settles', async state => {
+  const stop = deferred<void>()
+  mockStop.mockReturnValueOnce(stop.promise)
+  const attempt = mockRuntime.startConfirmedWorkflowReply(mockConversation!, 'fixture request', {
+    explicitToolRequest: { toolId: 'fixture.read' }, limits: {}, userConfirmed: true,
+  })
+  expect(mockStop).toHaveBeenCalledWith('conversation')
+  const unlock = beginDeletion(state)
+  try {
+    stop.resolve()
+    await expect(attempt).resolves.toBeUndefined()
+    expect(mockAddMessage).not.toHaveBeenCalled()
+    expect(mockStartTask).not.toHaveBeenCalled()
+    expect(mockSetActiveStream).not.toHaveBeenCalled()
+    expect(mockLifecycle).not.toHaveBeenCalled()
+    expect(mockStartWorkflow).not.toHaveBeenCalled()
+  } finally {
+    unlock()
+  }
+})
+
+it.each(['in progress', 'already completed'] as const)('does not start a structured reply when restore is %s after Stop settles', async state => {
+  const stop = deferred<void>()
+  const gateEntered = deferred<void>()
+  const finishRestore = deferred<void>()
+  const original: Conversation = {
+    ...mockConversation!, messages: [{ id: 'original-user', role: 'user', content: 'Original request', timestamp: 1, status: 'done' }],
+  }
+  mockConversation = original
+  mockStop.mockReturnValueOnce(stop.promise)
+  mockStartWorkflow.mockReturnValueOnce({ runId: 'unexpected-start', completion: Promise.resolve({ ok: true }) })
+  const attempt = mockRuntime.startConfirmedWorkflowReply(original, 'Original request', {
+    explicitToolRequest: { toolId: 'fixture.read' }, limits: {}, userConfirmed: true,
+  })
+  const restoring = withConversationStoreRestore(async () => {
+    gateEntered.resolve()
+    await finishRestore.promise
+    mockConversation = { ...original, messages: [{ ...original.messages[0], id: 'restored-user', content: 'Restored history' }] }
+  })
+  try {
+    expect(mockStop).toHaveBeenCalledWith(original.id)
+    await gateEntered.promise
+    if (state === 'already completed') {
+      finishRestore.resolve()
+      await restoring
+    }
+    stop.resolve()
+    await expect(attempt).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+    expect(mockAddMessage).not.toHaveBeenCalled()
+    expect(mockStartTask).not.toHaveBeenCalled()
+    expect(mockSetActiveStream).not.toHaveBeenCalled()
+    expect(mockStartWorkflow).not.toHaveBeenCalled()
+  } finally {
+    stop.resolve()
+    finishRestore.resolve()
+    await Promise.allSettled([attempt, restoring])
+    mockStartWorkflow.mockReset()
+  }
+})
+
+it.each(['removed before Stop', 'removed during Stop', 'prior document removed', 'newer turn', 'unchanged'] as const)(
+  'binds a structured document reply to its submitted history: %s', async change => {
+    const stop = deferred<void>()
+    if (change !== 'removed before Stop') mockStop.mockReturnValueOnce(stop.promise)
+    const documentTurn = (id: string, body: string): Message => ({
+      id, role: 'user', content: 'Summarize this document', timestamp: 2, status: 'done',
+      attachments: [{ id: `saved-document:${id}`, type: 'text', uri: '', name: 'Report', mimeType: 'text/plain', size: body.length,
+        textSnapshot: { schema: 'islemind.document-attachment.v1', documentId: id, revision: 'v2', title: 'Report', text: body, updatedAt: 2 } }],
+    })
+    const older = documentTurn('older', 'Earlier document content')
+    const submitted = documentTurn('submitted', 'Exact committed V2')
+    const previousStream = response()
+    const conversation = { ...mockConversation!, messages: [older, previousStream, submitted] }
+    mockConversation = conversation
+    const dispatch = mockRuntime.dispatchAfterUserProjection({
+      conversation, content: submitted.content, attachments: submitted.attachments, requestedOutput: 'work-artifact',
+    })
+    if (change === 'removed before Stop') mockConversation = { ...conversation, messages: [older, previousStream] }
+    await dispatch
+    if (change === 'removed during Stop') mockConversation = { ...conversation, messages: [older, previousStream] }
+    if (change === 'prior document removed') mockConversation = { ...conversation, messages: [previousStream, submitted] }
+    if (change === 'newer turn') mockConversation = { ...conversation, messages: [...conversation.messages, documentTurn('newer', 'New turn')] }
+    if (change === 'unchanged') mockConversation = { ...conversation, messages: [older, { ...previousStream, status: 'cancelled' }, submitted] }
+    stop.resolve()
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    expect(mockStop).toHaveBeenCalledTimes(change === 'removed before Stop' ? 0 : 1)
+    if (change !== 'unchanged') {
+      expect(mockStartWorkflow).not.toHaveBeenCalled()
+      expect(mockAddMessage).not.toHaveBeenCalled()
+      expect(mockStartTask).not.toHaveBeenCalled()
+      expect(mockSetError).toHaveBeenCalledWith('chat.replyStartFailedAfterSave')
+      return
+    }
+
+    expect(mockStartWorkflow).toHaveBeenCalledTimes(1)
+    const [{ executor, cancellationSignal, requestMessageId }] = mockStartWorkflow.mock.calls[0]
+    expect(requestMessageId).toBe(submitted.id)
+    const resolve = jest.mocked(resolveConversationChatWorkflowAssistantMessage).mockResolvedValueOnce({
+      handled: false, reply: { handled: false, content: '', status: 'skipped', traces: [] },
+    })
+    await executor.execute({ run: { id: 'workflow-run' }, signal: cancellationSignal })
+    expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('"documentId":"submitted","revision":"v2","text":"Exact committed V2"'),
+    }))
+  },
+)
+
+describe.each(['paused response', 'pending approval'] as const)('%s', kind => {
+  it.each(deletionStates)('does not resume when history deletion is %s after credential hydration', async state => {
+    if (kind === 'paused response') setupPausedResponse()
+    const hydrationStarted = deferred<string>()
+    const hydrated = deferred<AIProvider>()
+    const credential = { ...mockProvider!, apiKey: 'local-fixture-key' }
+    mockHydrate.mockImplementationOnce(providerId => {
+      hydrationStarted.resolve(providerId)
+      return hydrated.promise
+    })
+    const attempt = kind === 'paused response' ? resumePause() : resume()
+    await expect(Promise.race([hydrationStarted.promise, attempt])).resolves.toBe('provider')
+    const unlock = beginDeletion(state)
+    try {
+      hydrated.resolve(credential)
+      await expect(attempt).resolves.toBe(false)
+      expect(mockPausedResume).not.toHaveBeenCalled()
+      expect(mockResume).not.toHaveBeenCalled()
+      expect(mockCreateProjection).not.toHaveBeenCalled()
+      expect(mockSetActiveStream).not.toHaveBeenCalled()
+      expect(mockSetStreaming).not.toHaveBeenCalled()
+      expect(mockLifecycle).not.toHaveBeenCalled()
+    } finally {
+      unlock()
+    }
+  })
+})
+
 it('does not turn a paused click or credential restoration into unacknowledged generation', async () => {
   setupPausedResponse()
   expect(mockPausedResume).not.toHaveBeenCalled()
   await expect(resumePause()).resolves.toBe(false)
-  expect(mockPausedResume).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run', expectedJournalSequence: 9 }))
+  expect(mockPausedResume).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run', responseMessageId: 'response', expectedJournalSequence: 9 }))
   expect(mockSetActiveStream).not.toHaveBeenCalled()
   expect(mockSetStreaming).not.toHaveBeenCalled()
   expect(mockCreateProjection).not.toHaveBeenCalled()
@@ -204,6 +363,44 @@ it('keeps the preferred model while restoring the actual durable checkpoint rout
   expect(mockPausedResume.mock.calls[0][0].provider.apiKey).toBe('local-fixture-key')
   expect(mockConversation!.model).toBe('reviewed-model')
   expect(response().completedAt).toBeUndefined()
+})
+
+const scopedPauseRoute = {
+  schema: 'islemind.assistant-run-route-details.v1', attemptId: 'original-attempt',
+  scope: { scopeId: 'provider-scope', epoch: 'original-epoch' },
+  credentialSource: { kind: 'group', groupId: 'original-slot' },
+  protocolAdapterId: 'openai-chat', endpointVariant: 'direct',
+} as const
+
+it.each(['changed-scope', 'missing-scope'] as const)('keeps a paused reply intact if its observed route has %s', async variant => {
+  const run = setupPausedResponse()
+  Object.assign(run, { routeDetails: { ...scopedPauseRoute, ...(variant === 'missing-scope' ? { scope: undefined } : {}) } })
+  await expect(resumePause()).resolves.toBe(false)
+  expect(mockRevalidatePausedRoute).toHaveBeenCalledTimes(variant === 'missing-scope' ? 0 : 1)
+  expect(mockHydrate).not.toHaveBeenCalled()
+  expect(mockPausedResume).not.toHaveBeenCalled()
+  expect(mockSetActiveStream).not.toHaveBeenCalled()
+  expect(response().responseLifecycle?.stage).toBe('paused')
+})
+
+it('continues on the scoped producing slot rather than the current preferred key', async () => {
+  Object.assign(setupPausedResponse(), { routeDetails: scopedPauseRoute })
+  const provider = { ...mockProvider!, apiKey: 'original-slot-fixture', apiKeySource: scopedPauseRoute.credentialSource }
+  mockRevalidatePausedRoute.mockResolvedValueOnce({ provider })
+  mockPausedResume.mockImplementationOnce(async input => { await input.projection(resumedEvent()); return true })
+  await expect(resumePause()).resolves.toBe(true)
+  const [constraint, validation] = mockRevalidatePausedRoute.mock.calls[0]
+  expect(constraint).toMatchObject({ scope: scopedPauseRoute.scope, identity: { providerId: 'provider', model: 'reviewed-model',
+    credentialSource: scopedPauseRoute.credentialSource, endpointVariant: scopedPauseRoute.endpointVariant,
+    protocolAdapterId: scopedPauseRoute.protocolAdapterId } })
+  expect(validation).toMatchObject({ targetCredentialGroupId: 'original-slot', allowFallback: false })
+  const input = mockPausedResume.mock.calls[0][0]
+  expect(input.provider).toEqual(provider)
+  expect(input.executionConstraint).toEqual(constraint)
+  expect(input.isSelectionPolicyCurrent()).toBe(true)
+  mockSettings.webSearchEnabled = true
+  expect(input.isSelectionPolicyCurrent()).toBe(false)
+  await input.onSettled({ ok: true, value: { status: 'cancelled' } })
 })
 
 it('rejects the old pause sequence before reading a credential', async () => {
@@ -438,7 +635,7 @@ it('does not share caller-owned continuation identity across credential hydratio
   approvedIdentity.continuationDigest = 'unreviewed-digest'
   wait.resolve({ ...mockProvider!, apiKey: 'local-fixture-key' })
   await result
-  expect(mockResume).toHaveBeenCalledWith(expect.objectContaining(identity))
+  expect(mockResume).toHaveBeenCalledWith(expect.objectContaining({ ...identity, responseMessageId: 'response' }))
 })
 
 it('detaches restored runtime configuration from later store mutations', async () => {
@@ -504,15 +701,69 @@ it('admits one restoration per conversation and releases it after failure', asyn
 
 it('retains the review lifetime through the canonical admission boundary', async () => {
   const lifetime = new AbortController()
+  const addListener = jest.spyOn(lifetime.signal, 'addEventListener')
+  const removeListener = jest.spyOn(lifetime.signal, 'removeEventListener')
   mockResume.mockImplementationOnce(async input => {
-    expect(input.cancellationSignal).toBe(lifetime.signal)
     lifetime.abort()
+    expect(input.cancellationSignal.aborted).toBe(true)
     await input.projection(event())
     return false
   })
   await expect(resume(lifetime.signal)).resolves.toBe(false)
+  const cancelListener = addListener.mock.calls.find(([type]) => type === 'abort')?.[1]
+  expect(cancelListener).toEqual(expect.any(Function))
+  expect(removeListener).toHaveBeenCalledWith('abort', cancelListener)
   expect(mockCreateProjection).not.toHaveBeenCalled()
   expect(mockSetStreaming).not.toHaveBeenCalled()
+})
+
+it('cancels an approved operation when deletion starts during tool catalog restoration', async () => {
+  const runId = asAssistantRunId('run')
+  const entered = deferred<void>()
+  const catalog = deferred<AssistantModelOperationSession>()
+  const unexpected = () => { throw new Error('Cancelled approval must not invoke this fixture port') }
+  const dispatch = jest.fn(unexpected)
+  const session: AssistantModelOperationSession = {
+    prepareRequest: unexpected, evaluateTurn: unexpected, validatePending: unexpected, resume: unexpected,
+  }
+  const useCase = createConversationRunUseCase({ clock: { now: () => 2 }, ids: { next: () => runId },
+    conversations: {
+      get: unexpected, loadRecord: unexpected, loadAll: unexpected, loadPage: unexpected,
+      loadReplacementSnapshot: unexpected, save: unexpected, replaceAll: unexpected, clear: unexpected,
+    },
+    assistantRuntime: {
+      start: unexpected, steer: unexpected, pause: unexpected, resume: unexpected, approve: unexpected,
+      execute: unexpected, executeActivity: unexpected, resumeModelOperation: dispatch, cancel: unexpected,
+      getRun: unexpected, recoverInterruptedRuns: unexpected, subscribe: unexpected,
+    },
+    createModelOperationSession: () => { entered.resolve(); return catalog.promise },
+  })
+  let approvalSignal: AbortSignal | undefined
+  mockResume.mockImplementationOnce(async input => {
+    approvalSignal = input.cancellationSignal
+    return (await useCase.resumeModelOperation({ ...input, runId })).ok
+  })
+  const caller = new AbortController()
+  const anotherConversation = conversationAssistantDetachedWorkRegistry.acquire({ conversationId: 'other', workId: 'unrelated-work' })
+  const attempt = resume(caller.signal)
+  let unlock: (() => void) | undefined
+  try {
+    await expect(Promise.race([entered.promise.then(() => true), attempt.then(() => false)])).resolves.toBe(true)
+    // History sends this synchronously before it acquires the deletion lock.
+    cancelConversationAssistantDetachedWork('conversation')
+    unlock = beginDeletion('still locked')
+    expect(approvalSignal?.aborted).toBe(true)
+    expect(caller.signal.aborted).toBe(false)
+    expect(anotherConversation.signal.aborted).toBe(false)
+    catalog.resolve(session)
+    await expect(attempt).resolves.toBe(false)
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(mockCreateProjection).not.toHaveBeenCalled()
+  } finally {
+    catalog.resolve(session)
+    unlock?.()
+    anotherConversation.release()
+  }
 })
 
 it('does not clear a previously active response when resume produces no durable event', async () => {

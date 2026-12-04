@@ -152,6 +152,8 @@ function readContextPolicy(plan: Record<string, unknown> | undefined, activeProm
     || typeof decision.strategy !== 'string') return undefined
   const settings = asRecord(settingsValue)
   const override = asRecord(asRecord(conversationValue)?.contextPolicyOverride)
+  const probe = asRecord(plan?.remoteCompactProbe)
+  const estimatedPreCompactionTokens = probe?.estimatedInputTokens
   const source = override?.schema === 'islemind.conversation-context-policy.v1' ? 'conversation'
     : typeof settings?.remoteCompactThreshold === 'number' && Number.isFinite(settings.remoteCompactThreshold) ? 'global' : 'default'
   return {
@@ -159,7 +161,9 @@ function readContextPolicy(plan: Record<string, unknown> | undefined, activeProm
     mode: decision.mode,
     threshold: decision.threshold,
     source,
-    requestBudgetTokens: integer(asRecord(plan?.remoteCompactProbe)?.budgetTokens, activePrompt?.budgetTokens),
+    requestBudgetTokens: integer(probe?.budgetTokens, activePrompt?.budgetTokens),
+    ...(typeof estimatedPreCompactionTokens === 'number' && Number.isFinite(estimatedPreCompactionTokens)
+      ? { estimatedPreCompactionTokens: integer(estimatedPreCompactionTokens) } : {}),
     enabled: decision.enabled,
     strategy: bounded(decision.strategy, 160),
     modelSummaryEnabled: settings?.modelContextCompressionEnabled === true,

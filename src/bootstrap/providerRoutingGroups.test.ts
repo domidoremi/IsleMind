@@ -29,3 +29,20 @@ it('selects surviving saved members and never silently adds a newly matching con
   catalog[2].models = ['gpt-4o-mini']
   expect(resolveRoutingPlanSelection(plan, catalog)).toBeUndefined()
 })
+
+it('hides discovery only when a saved group contains the same exact model targets in any order', () => {
+  const catalog = providers()
+  const name = (model: string) => model
+  const plan = buildSameModelRoutingPlans(catalog, {}, name)[0]
+  const group = plan.group!
+  const reversedMembers = [...group.members].reverse()
+  const saved = { ...plan, primary: reversedMembers[0], crossProvider: 'allow' as const,
+    group: { ...group, members: reversedMembers, strategy: 'priority' as const } }
+  expect(buildSameModelRoutingPlans(catalog, {}, name, [saved])).toEqual([])
+
+  catalog[1].enabledModels = ['gpt-4o-mini']
+  const [updated] = buildSameModelRoutingPlans(catalog, {}, name, [saved])
+  expect(updated.group?.members).toEqual([{ providerId: 'a', model: group.model }, { providerId: 'b', model: group.model }])
+  expect(updated.crossProvider).toBe('ask')
+  expect(saved.group.members).toEqual([{ providerId: 'b', model: 'my-alias' }, { providerId: 'a', model: group.model }])
+})

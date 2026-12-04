@@ -1,11 +1,14 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
-import { View } from 'react-native'
+import { Platform, View, type ViewProps } from 'react-native'
+import { useLayoutEffect, useState, type Ref } from 'react'
 import { ApiKeyPanel } from '../ApiKeyPanel'
+import { ProviderModelBrowseScope } from '@/components/providers/ProviderModelBrowseScope'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useChatStore } from '@/store/chatStore'
 import type { AIProvider } from '@/types/providerContracts'
+import type { Settings } from '@/types/settingsContracts'
 import { DEFAULT_PROVIDER_PRESET_ID } from '@/modules/providers'
-import { getProviderPreset } from '@/bootstrap/providerRegistry'
+import { getProviderPreset, maskSecret } from '@/bootstrap/providerRegistry'
 
 const mockToast = jest.fn()
 const mockSync = jest.fn()
@@ -22,16 +25,25 @@ jest.mock('expo-clipboard', () => ({
 }))
 jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { name?: string; count?: number; index?: number }) => key === 'apiKeyPanel.providerSaved' ? `${key}:${values?.name}` : key === 'settingsSubsystem.modelCount' ? `${key}:${values?.count}` : key === 'providerSettings.credentialPosition' ? `${key}:${values?.index}` : key }) }))
-jest.mock('moti', () => ({
-  MotiView: require('react-native').View,
-  AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { name?: string; count?: number; index?: number; origin?: string }) => key === 'apiKeyPanel.providerSaved' ? `${key}:${values?.name}` : key === 'settingsSubsystem.modelCount' ? `${key}:${values?.count}` : key === 'providerSettings.credentialPosition' ? `${key}:${values?.index}` : values?.origin ? `${key}:${values.origin}` : key }) }))
+let mockWorkspaceHost: { querySelector: (selector: string) => object | null } | null = null
+jest.mock('moti', () => {
+  const { useImperativeHandle } = require('react') as typeof import('react')
+  const NativeView = require('react-native').View as typeof View
+  return {
+    MotiView: ({ ref, ...props }: ViewProps & { ref?: Ref<View> }) => {
+      useImperativeHandle(ref, () => mockWorkspaceHost as unknown as View, [])
+      return <NativeView {...props} />
+    },
+    AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  }
+})
 jest.mock('@/components/ui/AppIcon', () => ({
   AppIcon: () => null,
   appIconStroke: { fine: 1.5, regular: 1.75, strong: 2 },
 }))
 jest.mock('@/components/settings/SettingsHelp', () => ({ SettingsHelpButton: () => null }))
+jest.mock('@/components/providers/ProviderLocalUsage', () => ({ ProviderLocalUsage: () => null }))
 jest.mock('@/components/ui/isle', () => ({
   ...jest.requireActual('@/components/ui/isle'),
   useIsleDialog: () => ({ toast: mockToast, notice: mockToast, confirm: mockConfirm }),
@@ -48,12 +60,13 @@ jest.mock('@/presentation/features/settings/settingsStorePersistenceCommand', ()
 
 const initialState = useSettingsStore.getState()
 const mockFlushProviders = jest.fn()
-const mockRemember = jest.fn()
+const mockUpdateSettings = jest.fn()
 const mockHydrate = jest.fn()
 const mockUpdate = jest.fn()
 const onUse = jest.fn()
 let order: string[]
 let allowedProbes = 0
+let allowedSyncs = 0
 const fixture = (): AIProvider => ({
   id: 'fixture', name: 'Fixture connection', type: getProviderPreset(DEFAULT_PROVIDER_PRESET_ID).type,
   apiKey: '', baseUrl: 'https://example.test/v1', enabled: false,
@@ -66,6 +79,11 @@ function Panel({ initialView = 'models' as 'models' | 'connection' }) {
   return <ApiKeyPanel provider={provider} expanded hideHeader initialView={initialView} onUse={onUse} sortControl={<View testID="provider-order-control" />} />
 }
 
+function BrowseSession({ providerId = 'fixture', open = true }: { providerId?: string; open?: boolean }) {
+  const provider = useSettingsStore(state => state.providers.find(item => item.id === providerId)!)
+  return <ProviderModelBrowseScope>{open ? <ApiKeyPanel provider={provider} expanded hideHeader /> : null}</ProviderModelBrowseScope>
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
   mockConfirm.mockReset().mockResolvedValue(false)
@@ -73,6 +91,7 @@ beforeEach(() => {
   mockProbe.mockReset().mockResolvedValue({ presetId: DEFAULT_PROVIDER_PRESET_ID, confidence: 'low', reason: 'local fixture', ok: false })
   order = []
   allowedProbes = 0
+  allowedSyncs = 0
   mockUpdate.mockImplementation(async (id: string, patch: Partial<AIProvider>) => {
     order.push('provider')
     useSettingsStore.setState(state => ({ providers: state.providers.map(item => item.id === id ? { ...item, ...patch } : item) }))
@@ -84,28 +103,295 @@ beforeEach(() => {
       credentialGroups: current.credentialGroups?.map(group => ({ ...group, apiKey: group.apiKey || 'fixture-only-' + group.id })) }
   })
   mockFlushProviders.mockImplementation(async () => { order.push('providers-durable') })
-  mockRemember.mockImplementation(async (providerId: string, model: string) => {
-    order.push('model-durable')
-    useSettingsStore.setState(state => ({ settings: { ...state.settings, lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId, model } } }))
+  mockUpdateSettings.mockImplementation(async (patch: Partial<Settings>) => {
+    order.push('settings')
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, ...patch } }))
   })
-  mockFlushSettings.mockImplementation(async () => { order.push('settings-durable') })
+  mockFlushSettings.mockResolvedValue(undefined)
   useSettingsStore.setState({
     ...initialState, providers: [fixture()],
     settings: { ...initialState.settings, defaultProvider: null, lastPreferredModel: undefined },
     updateProvider: mockUpdate, hydrateProviderKey: mockHydrate,
     removeProvider: mockRemove,
-    flushProviderPersistence: mockFlushProviders, rememberPreferredModel: mockRemember,
-    updateSettings: patch => {
-      order.push('settings')
-      useSettingsStore.setState(state => ({ settings: { ...state.settings, ...patch } }))
-    },
+    flushProviderPersistence: mockFlushProviders,
+    updateSettings: mockUpdateSettings,
   })
 })
 afterEach(() => {
-  expect(mockSync).not.toHaveBeenCalled()
+  expect(mockSync).toHaveBeenCalledTimes(allowedSyncs)
   expect(mockProbe).toHaveBeenCalledTimes(allowedProbes)
   expect(mockActivate).not.toHaveBeenCalled()
   useSettingsStore.setState(initialState, true)
+})
+
+it('saves key preference and selection strategy only on Save and retains them after a failed durable write', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: [
+    ...fixture().credentialGroups!, { id: 'key-b', label: 'Key B', enabled: true, apiKey: '' },
+  ] }] })
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByTestId('provider-credential-preferred-key-b'))
+  await fireEvent.press(screen.getByTestId('provider-credential-strategy-least-recently-used'))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('provider-credential-preferred-key-b').props.accessibilityState.selected).toBe(true)
+  mockFlushProviders.mockRejectedValueOnce(Error('disk unavailable'))
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' })))
+  expect(screen.getByTestId('provider-credential-strategy-least-recently-used').props.accessibilityState.checked).toBe(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull())
+  expect(useSettingsStore.getState().providers[0].credentialSelection).toEqual({ strategy: 'least-recently-used', preferredGroupId: 'key-b' })
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+})
+
+it('keeps the tab opened with the keyboard while a connection save finishes', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  let finishSave!: () => void
+  const saving = new Promise<void>(resolve => { finishSave = resolve })
+  mockFlushProviders.mockReturnValueOnce(saving)
+  try {
+    const screen = await render(<Panel initialView="connection" />)
+    const advanced = () => screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' })
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+    await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+    await fireEvent(screen.getByTestId('provider-detail-tabs'), 'keyDown', {
+      key: 'End', preventDefault: jest.fn(), currentTarget: { querySelectorAll: () => [] },
+    })
+    expect(advanced()).toBeSelected()
+
+    await act(async () => { finishSave(); await saving })
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining('apiKeyPanel.providerSaved') }))
+    expect(advanced()).toBeSelected()
+  } finally {
+    finishSave()
+    platform.restore()
+  }
+})
+
+it.each([
+  { action: 'apiKeyPanel.fetchModelsAndTest', destination: 'heading', input: 'keyboard', waiting: 'discovery' },
+  { action: 'apiKeyPanel.selectModels', destination: 'heading', input: 'keyboard', waiting: undefined },
+  { action: 'common.save', destination: 'action', input: 'keyboard', waiting: 'save' },
+  { action: 'common.cancel', destination: 'action', input: 'keyboard', waiting: undefined },
+  { action: 'apiKeyPanel.fetchModelsAndTest', destination: 'outside', input: 'keyboard', waiting: 'discovery' },
+  { action: 'common.save', destination: 'outside', input: 'keyboard', waiting: 'save' },
+  { action: 'apiKeyPanel.selectModels', destination: 'body', input: 'pointer', waiting: undefined },
+  { action: 'common.cancel', destination: 'body', input: 'pointer', waiting: undefined },
+] as const)('hands off Web model review focus: $action to $destination ($input)', async ({ action, destination, input, waiting }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}, outside = {}
+  const ownerDocument = Object.assign(new EventTarget(), { body, activeElement: body })
+  const trigger = { ownerDocument }
+  function target() {
+    const element = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = element }) }
+    return element
+  }
+  const heading = target(), select = target()
+  useSettingsStore.setState({ providers: [{ ...fixture(), lastTestStatus: 'idle' }] })
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  if (waiting === 'discovery') {
+    allowedSyncs = 1
+    mockSync.mockImplementationOnce(async () => { await pending; return { synced: true } })
+  }
+  const exiting = action === 'common.save' || action === 'common.cancel'
+  try {
+    if (waiting === 'save') mockFlushProviders.mockReturnValueOnce(pending)
+    mockWorkspaceHost = {
+      querySelector: (selector: string) => {
+        if (selector === '[data-testid="provider-model-review-heading"]') return heading
+        if (selector === '[data-testid="provider-model-select-action"]') return select
+        return null
+      },
+    }
+    const panel = await render(<Panel />)
+    if (exiting) await fireEvent.press(panel.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+    ownerDocument.activeElement = trigger
+    await fireEvent(panel.getByRole('button', { name: action }), 'press', input === 'keyboard'
+      ? { type: 'keyup', target: trigger, currentTarget: ownerDocument, key: 'Enter' }
+      : { target: trigger, currentTarget: trigger, nativeEvent: { type: 'click', detail: 1, pointerType: 'mouse' } })
+    if (waiting) {
+      await waitFor(() => expect(waiting === 'save' ? mockFlushProviders : mockSync).toHaveBeenCalledTimes(1))
+      ownerDocument.activeElement = destination === 'outside' ? outside : body
+      if (destination === 'outside') ownerDocument.dispatchEvent(new Event('focusin'))
+      await act(async () => { finish(); await pending })
+    } else if (ownerDocument.activeElement === trigger) ownerDocument.activeElement = body
+    expect(Boolean(panel.queryByRole('checkbox'))).toBe(!exiting)
+    expect(ownerDocument.activeElement).toBe({ heading, action: select, outside, body }[destination])
+    if (destination === 'heading') expect(panel.getByTestId('provider-model-review-heading')).toHaveProp('tabIndex', -1)
+    if (destination === 'action') expect(panel.getByTestId('provider-model-select-action')).toHaveProp('accessibilityLabel', 'apiKeyPanel.selectModels')
+  } finally {
+    finish()
+    mockWorkspaceHost = null
+    platform.restore()
+  }
+})
+
+it('makes connection identity fields read-only until a connection save settles', async () => {
+  let finishSave!: () => void
+  const saving = new Promise<void>(resolve => { finishSave = resolve })
+  mockFlushProviders.mockReturnValueOnce(saving)
+  const screen = await render(<Panel initialView="connection" />)
+  const name = () => screen.getByLabelText('providerSettings.name')
+  const address = () => screen.getByLabelText('providerSettings.baseUrl')
+  const nextName = 'Renamed connection'
+  const nextAddress = 'https://example.test/relay/v1'
+  await fireEvent.changeText(name(), nextName)
+  await fireEvent.changeText(address(), nextAddress)
+  const editName = name().props.onChangeText
+  const editAddress = address().props.onChangeText
+
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+    await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      editName('Queued name edit')
+      editAddress('https://queued.invalid/v1')
+    })
+    expect(name()).toHaveProp('value', nextName)
+    expect(address()).toHaveProp('value', nextAddress)
+    expect(name()).toHaveProp('editable', false)
+    expect(address()).toHaveProp('editable', false)
+  } finally {
+    await act(async () => { finishSave(); await saving })
+  }
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  expect(name()).not.toHaveProp('editable', false)
+  expect(address()).not.toHaveProp('editable', false)
+  await fireEvent.changeText(name(), 'Editable name')
+  await fireEvent.changeText(address(), 'https://example.test/next/v1')
+  expect(name()).toHaveProp('value', 'Editable name')
+  expect(address()).toHaveProp('value', 'https://example.test/next/v1')
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ name: nextName, baseUrl: nextAddress })
+})
+
+it('pastes structured keys into an existing connection and remaps preference to a retained duplicate key', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: [
+    { id: 'existing', label: 'Existing', enabled: true, apiKey: 'fixture-existing' },
+  ] }] })
+  mockClipboardHasText.mockResolvedValue(true)
+  mockClipboardText.mockResolvedValue(JSON.stringify({ baseUrl: 'https://example.test/v1', models: ['fixture-model'], enabledModels: [],
+    credentialGroups: [
+      { id: 'same', label: 'Incoming duplicate', apiKey: 'fixture-existing' },
+      { id: 'new', label: 'Imported disabled', apiKey: 'fixture-disabled', enabled: false, availableModels: ['fixture-model'], modelCatalogKnown: true },
+    ], credentialSelection: { strategy: 'least-recently-used', preferredGroupId: 'same' } }))
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ enabledModels: [],
+    credentialSelection: { strategy: 'least-recently-used', preferredGroupId: 'existing' },
+    credentialGroups: [
+      { id: 'existing', label: 'Existing', apiKey: 'fixture-existing', enabled: true },
+      { label: 'Imported disabled', apiKey: 'fixture-disabled', enabled: false, availableModels: ['fixture-model'], modelCatalogKnown: true },
+    ] })
+})
+
+it('replaces and clears the preferred key, and drops its reference when the key is deleted', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialSelection: { strategy: 'balanced', preferredGroupId: 'key-a' }, credentialGroups: [
+    ...fixture().credentialGroups!, { id: 'key-b', label: 'Key B', enabled: true, apiKey: '' },
+  ] }] })
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByTestId('provider-credential-preferred-key-b'))
+  expect(screen.getByTestId('provider-credential-preferred-key-a').props.accessibilityState.selected).toBe(false)
+  await fireEvent.press(screen.getByTestId('provider-credential-preferred-key-b'))
+  expect(screen.getByTestId('provider-credential-preferred-key-b').props.accessibilityState.selected).toBe(false)
+  await fireEvent.press(screen.getByTestId('provider-credential-preferred-key-a'))
+  const { within } = require('@testing-library/react-native')
+  await fireEvent.press(within(screen.getByTestId('provider-credential-key-a')).getByRole('button', { name: /^common\.delete · / }))
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull())
+  expect(useSettingsStore.getState().providers[0].credentialSelection).toEqual({ strategy: 'balanced' })
+  expect(useSettingsStore.getState().providers[0].credentialGroups?.map(group => group.id)).toEqual(['key-b'])
+})
+
+it.each([
+  { scenario: 'focused middle row', count: 3, initial: 'remove', expected: 'add', activation: 'click' },
+  { scenario: 'focused final row', count: 1, initial: 'remove', expected: 'add', activation: 'click' },
+  { scenario: 'another control owns focus', count: 3, initial: 'outside', expected: 'outside', activation: 'click' },
+  { scenario: 'document-level keyboard event', count: 1, initial: 'remove', expected: 'add', activation: 'keyup' },
+] as const)('preserves Web focus when deleting a draft key: $scenario', async ({ count, initial, expected, activation }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}, outside = {}
+  const ownerDocument = { body, activeElement: body }
+  const remove = { ownerDocument }
+  const add = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = add }) }
+  const focus = { remove, outside, add }
+  mockWorkspaceHost = { querySelector: selector => selector === '[data-testid="provider-add-tokens"]' ? add : null }
+  const groups = Array.from({ length: count }, (_, index) => ({ id: `key-${index}`, label: `Key ${index}`, enabled: true, apiKey: '' }))
+  const removedId = groups[Math.floor(count / 2)].id
+  const removedRow = `provider-credential-${removedId}`
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: groups }] })
+  const native = require('react-native') as typeof import('react-native')
+  const NativeView = native.View
+  function RowHost(props: ViewProps) {
+    useLayoutEffect(() => () => {
+      if (ownerDocument.activeElement === remove) ownerDocument.activeElement = body
+    }, [])
+    return <NativeView {...props} />
+  }
+  const viewMock = jest.spyOn(native, 'View', 'get').mockReturnValue(function CredentialHost(props: ViewProps) {
+    return props.testID === removedRow ? <RowHost {...props} /> : <NativeView {...props} />
+  } as unknown as typeof View)
+  try {
+    const screen = await render(<Panel initialView="connection" />)
+    const removeButton = within(screen.getByTestId(removedRow)).getByRole('button', { name: /^common\.delete · / })
+    ownerDocument.activeElement = focus[initial]
+    await fireEvent(removeButton, 'press', activation === 'click'
+      ? { target: remove, currentTarget: remove, nativeEvent: { type: 'click', detail: 0 } }
+      : { target: remove, currentTarget: ownerDocument, key: 'Enter' })
+    expect(screen.queryByTestId(removedRow)).toBeNull()
+    expect(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' })).toHaveProp('accessibilityState', expect.objectContaining({ expanded: false }))
+    for (const group of groups.filter(group => group.id !== removedId)) expect(screen.getByTestId(`provider-credential-${group.id}`)).toBeOnTheScreen()
+    expect(useSettingsStore.getState().providers[0].credentialGroups).toEqual(groups)
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockFlushProviders).not.toHaveBeenCalled()
+    expect(ownerDocument.activeElement).toBe(focus[expected])
+    expect(add.focus).toHaveBeenCalledTimes(expected === 'add' ? 1 : 0)
+  } finally {
+    mockWorkspaceHost = null
+    viewMock.mockRestore()
+    platform.restore()
+  }
+})
+
+it('keeps disabled keys unavailable as a new preference', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: [{ ...fixture().credentialGroups![0], enabled: false }] }] })
+  const screen = await render(<Panel initialView="connection" />)
+  expect(screen.getByTestId('provider-credential-preferred-key-a')).toBeDisabled()
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('configures an exact model without selecting it, preserves search across tabs, and retries a failed parameter save', async () => {
+  const models = Array.from({ length: 140 }, (_, i) => `model-${i}`)
+  useSettingsStore.setState({ providers: [{ ...fixture(), models, manualModels: models }] })
+  function ControlledPanel() {
+    const [tab, setTab] = useState<'connection' | 'models' | 'usage' | 'advanced'>('models')
+    const provider = useSettingsStore(state => state.providers[0])
+    return <ApiKeyPanel provider={provider} expanded hideHeader initialView={tab} onViewChange={setTab} onUse={onUse} />
+  }
+  const screen = await render(<ControlledPanel />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), 'model-139')
+  await fireEvent.press(screen.getByTestId('provider-configure-model-model-139'))
+  expect(onUse).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+  expect(screen.getByTestId('provider-parameter-model')).toHaveTextContent('Model 139')
+  await fireEvent.changeText(screen.getByTestId('provider-parameter-temperature'), '2.5')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('provider-parameter-temperature').props.value).toBe('2.5')
+  await fireEvent.changeText(screen.getByTestId('provider-parameter-temperature'), '0.72')
+  mockFlushProviders.mockRejectedValueOnce(Error('disk unavailable'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' })))
+  expect(screen.getByTestId('provider-parameter-temperature').props.value).toBe('0.72')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull())
+  expect(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }).props.accessibilityState.selected).toBe(true)
+  expect(useSettingsStore.getState().providers[0].modelParameterOverrides?.models['model-139']).toEqual({ temperature: 0.72 })
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  expect(screen.getByLabelText('providerSettings.searchModels').props.value).toBe('model-139')
+  expect(onUse).not.toHaveBeenCalled()
 })
 
 it('selects locally only after durable writes, retaining previous failure evidence and existing chats', async () => {
@@ -117,13 +403,64 @@ it('selects locally only after durable writes, retaining previous failure eviden
   expect(screen.queryByTestId('provider-usage-query-editor-fixture')).toBeNull()
   await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
   expect(onUse).not.toHaveBeenCalled()
-  expect(mockRemember).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
   await act(async () => { finish() })
   await waitFor(() => expect(onUse).toHaveBeenCalledTimes(1))
-  expect(order).toEqual(['hydrate', 'provider', 'model-durable', 'settings', 'settings-durable'])
+  expect(order).toEqual(['hydrate', 'provider', 'settings'])
   expect(useSettingsStore.getState().providers[0].lastTestStatus).toBe('bad')
   expect(useSettingsStore.getState().settings.defaultProvider).toBe('fixture')
   expect(useChatStore.getState().conversations).toBe(chats)
+})
+
+it('saves deployment drafts only on Save, rejects invalid values, and resets the selected actual model', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), models: ['actual', 'other'], manualModels: ['actual', 'other'],
+    modelAliases: [{ alias: 'Writing', model: 'actual' }],
+    modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1', models: { other: { contextWindow: 16000 } } },
+  }] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-configure-model-Writing'))
+  await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  await fireEvent.changeText(screen.getByTestId('provider-deployment-contextWindow'), '-2')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('provider-deployment-contextWindow').props.value).toBe('-2')
+  await fireEvent.changeText(screen.getByTestId('provider-deployment-contextWindow'), '65536')
+  await fireEvent.changeText(screen.getByTestId('provider-deployment-maxOutputTokens'), '2048')
+  await fireEvent.press(screen.getByTestId('provider-deployment-supportsTools-true'))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  mockFlushProviders.mockRejectedValueOnce(Error('disk unavailable'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' })))
+  expect(screen.getByTestId('provider-deployment-contextWindow').props.value).toBe('65536')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull())
+  expect(useSettingsStore.getState().providers[0].modelDeploymentOverrides?.models).toEqual({
+    actual: { contextWindow: 65536, maxOutputTokens: 2048, supportsTools: true }, other: { contextWindow: 16000 },
+  })
+  await fireEvent.press(screen.getByTestId('provider-deployment-reset'))
+  expect(useSettingsStore.getState().providers[0].modelDeploymentOverrides?.models.actual).toBeDefined()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull())
+  expect(useSettingsStore.getState().providers[0].modelDeploymentOverrides?.models).toEqual({ other: { contextWindow: 16000 } })
+  expect(onUse).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+})
+
+it('clears outdated server limits only when the model deployment edit is saved', async () => {
+  const observation: AIProvider['modelDeploymentObservations'] = { schema: 'islemind.provider-model-observations.v2', models: {
+    'fixture-model': [{ contextWindow: 8192, observedAt: 100, credentialGroupId: 'key-a' }, { contextWindow: 16384, observedAt: 100, credentialGroupId: 'key-b' }],
+    other: [{ contextWindow: 4096, observedAt: 100, credentialGroupId: 'key-a' }],
+  } }
+  useSettingsStore.setState({ providers: [{ ...fixture(), modelDeploymentObservations: observation }] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-configure-model-fixture-model'))
+  await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  await fireEvent.press(screen.getByTestId('provider-deployment-clear-feedback'))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().providers[0].modelDeploymentObservations).toEqual(observation)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull())
+  expect(mockUpdate.mock.calls[0][2]).toMatchObject({ clearDeploymentFeedbackModels: ['fixture-model'] })
 })
 
 it('retains connection edits after failed persistence and does not report model selection', async () => {
@@ -135,7 +472,7 @@ it('retains connection edits after failed persistence and does not report model 
   await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
   await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed' })))
   expect(onUse).not.toHaveBeenCalled()
-  expect(mockRemember).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
   expect(useSettingsStore.getState().settings.defaultProvider).toBeNull()
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
   expect(screen.getByDisplayValue('Renamed fixture')).toBeTruthy()
@@ -202,6 +539,65 @@ it('searches beyond the render sample without mounting the whole catalog', async
   expect(mockHydrate).not.toHaveBeenCalled()
 })
 
+it('restores each connection search and page after closing its details, without saving browsing state', async () => {
+  const models = Array.from({ length: 72 }, (_, i) => `catalog-${i}`)
+  useSettingsStore.setState({ providers: ['fixture', 'second'].map(id => ({ ...fixture(), id, models, manualModels: models })) })
+  const screen = await render(<BrowseSession />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), 'catalog-')
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  expect(screen.getByTestId('provider-use-model-catalog-24')).toBeTruthy()
+  await screen.rerender(<BrowseSession open={false} />)
+  await screen.rerender(<BrowseSession providerId="second" />)
+  expect(screen.getByLabelText('providerSettings.searchModels').props.value).toBe('')
+  expect(screen.getByTestId('provider-use-model-catalog-0')).toBeTruthy()
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), 'catalog-71')
+  await screen.rerender(<BrowseSession />)
+  expect(screen.getByLabelText('providerSettings.searchModels').props.value).toBe('catalog-')
+  expect(screen.getByTestId('provider-use-model-catalog-24')).toBeTruthy()
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.searchModels'), 'catalog-7')
+  expect(screen.getByTestId('provider-use-model-catalog-7')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull()
+  await screen.rerender(<BrowseSession providerId="second" />)
+  expect(screen.getByLabelText('providerSettings.searchModels').props.value).toBe('catalog-71')
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushSettings).not.toHaveBeenCalled()
+  await screen.unmount()
+  const nextVisit = await render(<BrowseSession />)
+  expect(nextVisit.getByLabelText('providerSettings.searchModels').props.value).toBe('')
+})
+
+it('restores the supplier filter and corrects a removed supplier or a shorter catalog', async () => {
+  const models = Array.from({ length: 72 }, (_, i) => `catalog-${i}`)
+  const provider = { ...fixture(), models, manualModels: models, modelConfigs: models.map((id, i) => ({
+    id, name: id, provider: fixture().type, contextWindow: 8192, maxTokens: 8192,
+    maxOutputTokens: 2048, defaultMaxTokens: 2048, supportsVision: false, supportsFiles: false,
+    upstreamProvider: { id: i < 48 ? 'a' : 'b', name: i < 48 ? 'Supplier A' : 'Supplier B' },
+  })) }
+  useSettingsStore.setState({ providers: [provider] })
+  const screen = await render(<BrowseSession />)
+  await fireEvent.press(screen.getByTestId('provider-model-source-filter'))
+  await fireEvent.press(screen.getByRole('button', { name: 'Supplier A' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  await screen.rerender(<BrowseSession open={false} />)
+  await screen.rerender(<BrowseSession />)
+  expect(screen.getByTestId('provider-model-source-filter')).toHaveTextContent(/Supplier A/)
+  expect(screen.getByTestId('provider-use-model-catalog-24')).toBeTruthy()
+  await fireEvent.press(screen.getByTestId('provider-model-source-filter'))
+  await fireEvent.press(screen.getByRole('button', { name: 'Supplier B' }))
+  expect(screen.getByTestId('provider-use-model-catalog-48')).toBeTruthy()
+  // Discovery can remove a supplier while the configuration sheet is closed.
+  await screen.rerender(<BrowseSession open={false} />)
+  await act(() => useSettingsStore.setState({ providers: [{ ...provider, modelConfigs: [] }] }))
+  await screen.rerender(<BrowseSession />)
+  expect(screen.getByTestId('provider-use-model-catalog-0')).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  await act(() => useSettingsStore.setState({ providers: [{ ...provider, modelConfigs: [], models: models.slice(0, 30), manualModels: models.slice(0, 30) }] }))
+  expect(screen.getByTestId('provider-use-model-catalog-24')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'providerSettings.nextModelPage' })).toBeDisabled()
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
 it('retains the discovered model count after saving a connection with no manual models', async () => {
   const models = ['remote-a', 'remote-b']
   useSettingsStore.setState({ providers: [{
@@ -213,9 +609,27 @@ it('retains the discovered model count after saving a connection with no manual 
   expect(screen.getByText('settingsSubsystem.modelCount:2')).toBeTruthy()
   await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
   await waitFor(() => expect(mockFlushProviders).toHaveBeenCalled())
-  expect(useSettingsStore.getState().providers[0].models).toEqual([])
+  expect(useSettingsStore.getState().providers[0].models).toEqual(['remote-a', 'remote-b'])
   expect(screen.getAllByTestId(/^provider-use-model-/)).toHaveLength(2)
   expect(screen.getByText('settingsSubsystem.modelCount:2')).toBeTruthy()
+})
+
+it('keeps full remote preview counts when none are selected and hides blocked or disabled models', async () => {
+  const models = Array.from({ length: 1200 }, (_, i) => `preview-${i}`)
+  const provider = { ...fixture(), models, manualModels: [], enabledModels: [], lastModelSyncStatus: 'ok' as const,
+    credentialGroups: [
+      { id: 'key-a', label: 'Key A', enabled: true, availableModels: models, lastModelSyncStatus: 'ok' as const },
+      { id: 'key-b', label: 'Disabled key', enabled: false, availableModels: models, lastModelSyncStatus: 'ok' as const },
+    ] }
+  useSettingsStore.setState({ providers: [provider] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.edit' }))
+  expect(screen.getByText('+1192')).toBeTruthy()
+  expect(screen.queryByText('Disabled key')).toBeNull()
+  expect(screen.queryAllByTestId(/^provider-use-model-/)).toHaveLength(0)
+  await act(() => useSettingsStore.setState({ settings: { ...initialState.settings, modelBlocklist: ['*'] } }))
+  expect(screen.queryByText('+1192')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'preview-0' })).toBeNull()
 })
 
 it('distinguishes same-name keys and exposes the expansion state of each replacement', async () => {
@@ -242,6 +656,73 @@ it('distinguishes same-name keys and exposes the expansion state of each replace
   expect(mockUpdate).not.toHaveBeenCalled()
 })
 
+it('identifies actions by key position even when two keys have the same name', async () => {
+  const groups = [
+    { id: 'key-a', label: 'Same name', enabled: true, apiKey: 'synthetic-key-a' },
+    { id: 'key-b', label: 'Same name', enabled: true, apiKey: 'synthetic-key-b' },
+  ]
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: groups }] })
+  const screen = await render(<Panel initialView="connection" />)
+  const action = (label: string, index: number) => screen.getByRole('button', {
+    name: `${label} · providerSettings.credentialPosition:${index} · Same name`,
+  })
+  expect(action('common.delete', 1)).toBeEnabled()
+  await fireEvent.press(action('apiKeyPanel.disableCredential', 2))
+  expect(action('apiKeyPanel.disableCredential', 1)).toBeEnabled()
+  expect(action('apiKeyPanel.preferCredential', 2)).toBeDisabled()
+  await fireEvent.press(action('apiKeyPanel.enableCredential', 2))
+  await fireEvent.press(action('apiKeyPanel.preferCredential', 2))
+  expect(action('apiKeyPanel.preferCredential', 1)).toBeEnabled()
+  await fireEvent.press(action('apiKeyPanel.clearPreferredCredential', 2))
+  expect(action('apiKeyPanel.preferCredential', 2)).toBeEnabled()
+  await fireEvent.press(action('common.delete', 2))
+  expect(action('common.delete', 1)).toBeEnabled()
+  expect(screen.queryByTestId('provider-credential-key-b')).toBeNull()
+  expect(screen.queryByRole('button', { name: /synthetic-key-/ })).toBeNull()
+  expect(useSettingsStore.getState().providers[0].credentialGroups).toEqual(groups)
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+})
+
+it('uses only the key position when a display name includes a known private value', async () => {
+  const key = 'synthetic-private-key'
+  const group = { id: 'internal-key-id', apiKey: key, enabled: true }
+  const groups = [key, maskSecret(key), group.id].map((value, index) => ({ ...group, id: `${group.id}-${index}`, label: `Named ${value}` }))
+  groups[2] = { ...groups[2], id: group.id }
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: groups }] })
+  const screen = await render(<Panel initialView="connection" />)
+  for (const [index, row] of groups.entries()) {
+    const controls = within(screen.getByTestId(`provider-credential-${row.id}`))
+    expect(controls.getByDisplayValue(row.label)).toBeOnTheScreen()
+    for (const action of ['apiKeyPanel.disableCredential', 'common.delete', 'apiKeyPanel.preferCredential']) {
+      expect(controls.getByRole('button', { name: `${action} · providerSettings.credentialPosition:${index + 1}` })).toBeEnabled()
+    }
+  }
+})
+
+it('does not announce a stored key copied into its display name before or after secure readback', async () => {
+  const key = ['fixture', 'stored', 'material', 'only'].join('-')
+  const group = { id: 'key-a', label: `Imported ${key}`, enabled: true, apiKey: '' }
+  const ordinary = { id: 'key-b', label: 'Backup connection', enabled: true, apiKey: '' }
+  const provider = { ...fixture(), credentialGroups: [group, ordinary] }
+  useSettingsStore.setState({ providers: [provider] })
+  let finishRead!: (provider: AIProvider) => void
+  mockHydrate.mockReturnValueOnce(new Promise<AIProvider>(resolve => { finishRead = resolve }))
+  const screen = await render(<Panel initialView="connection" />)
+  const deleteKey = () => screen.getByRole('button', { name: 'common.delete · providerSettings.credentialPosition:1' })
+  expect(deleteKey()).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'common.delete · providerSettings.credentialPosition:2' })).toBeEnabled()
+  await act(() => finishRead({ ...provider, credentialGroups: [{ ...group, apiKey: key }, { ...ordinary, apiKey: 'fixture-secondary' }] }))
+  expect(screen.getByText(maskSecret(key))).toBeOnTheScreen()
+  expect(deleteKey()).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'common.delete · providerSettings.credentialPosition:2 · Backup connection' })).toBeEnabled()
+  const ordinaryLabel = screen.getByDisplayValue(ordinary.label)
+  await fireEvent.changeText(ordinaryLabel, 'Edited backup')
+  expect(screen.getByRole('button', { name: 'common.delete · providerSettings.credentialPosition:2' })).toBeEnabled()
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockHydrate).toHaveBeenCalledTimes(1)
+})
+
 it('keeps credential replacement in the local draft until Connection is saved', async () => {
   let durable!: () => void
   mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
@@ -263,7 +744,7 @@ it('keeps credential replacement in the local draft until Connection is saved', 
   expect(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'settingsSubsystem.saveChoose' })).toBeNull()
   expect(onUse).not.toHaveBeenCalled()
-  expect(mockRemember).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
   expect(useSettingsStore.getState().providers[0].enabled).toBe(false)
   expect(useSettingsStore.getState().settings.defaultProvider).toBeNull()
 })
@@ -287,6 +768,7 @@ it('places catalog actions before model choices and keeps ordering in Advanced',
   await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
   expect(screen.getByTestId('provider-model-choices')).toBeTruthy()
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   expect(screen.getByTestId('provider-order-control')).toBeTruthy()
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
   expect(screen.queryByTestId('provider-order-control')).toBeNull()
@@ -345,6 +827,7 @@ it('does not delete from a late approval after the provider editor unmounts', as
   mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
   const screen = await render(<Panel />)
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
   const options = mockConfirm.mock.calls.at(-1)![0]
   await screen.unmount()
@@ -361,6 +844,7 @@ it('binds provider saves and confirmed removal to the shown snapshot and screen 
   await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
   expect(mockUpdate.mock.calls[0][2]).toEqual({ expectedProvider: expected, signal: expect.any(AbortSignal), preserveCredentialHealth: true })
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   const shown = useSettingsStore.getState().providers[0]
   mockConfirm.mockResolvedValueOnce(true)
   await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
@@ -372,6 +856,7 @@ it('detaches the reviewed delete target before awaiting confirmation', async () 
   mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
   const screen = await render(<Panel />)
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
   useSettingsStore.getState().providers[0].name = 'mutated after prompt'
   await act(() => approve(true))
@@ -389,7 +874,7 @@ it('does not enable or select a model from a late credential read after unmount'
   await screen.unmount()
   await act(() => hydrate({ ...fixture(), apiKey: 'local-only' }))
   expect(mockUpdate).not.toHaveBeenCalled()
-  expect(mockRemember).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
   expect(useSettingsStore.getState().settings.defaultProvider).toBeNull()
   expect(onUse).not.toHaveBeenCalled()
 })
@@ -402,31 +887,54 @@ it('retains a newer default selection made while the old model choice waits for 
   await act(() => useSettingsStore.setState(state => ({ settings: { ...state.settings, defaultProvider: 'concurrent-choice' } })))
   await act(() => durable())
   expect(useSettingsStore.getState().settings.defaultProvider).toBe('concurrent-choice')
-  expect(mockRemember).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
   expect(onUse).not.toHaveBeenCalled()
 })
 
-it('does not overwrite a newer model preference made while the remembered model becomes durable', async () => {
+it.each(['credential', 'policy'] as const)('rejects an old model choice when %s changes during provider persistence', async changed => {
   let durable!: () => void
-  mockRemember.mockImplementationOnce(async (providerId: string, model: string) => {
-    useSettingsStore.setState(state => ({ settings: { ...state.settings, lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId, model } } }))
+  mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  await act(() => useSettingsStore.setState(state => changed === 'credential' ? {
+    providers: state.providers.map(provider => ({ ...provider,
+      credentialGroups: provider.credentialGroups?.map(group => ({ ...group, enabled: false })),
+    })),
+  } : { settings: { ...state.settings, modelBlocklist: ['fixture-model'] } }))
+  await act(() => durable())
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().settings.defaultProvider).toBeNull()
+  expect(onUse).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+})
+
+it('accepts newer chat health while a valid model choice waits for provider persistence', async () => {
+  let durable!: () => void
+  mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  await act(() => useSettingsStore.setState(state => ({ providers: state.providers.map(provider => ({ ...provider,
+    credentialGroups: provider.credentialGroups?.map(group => ({ ...group, lastUsedAt: 20, lastFailureAt: 20, failureCount: 1 })),
+  })) })))
+  await act(() => durable())
+  expect(useSettingsStore.getState().settings.lastPreferredModel).toMatchObject({ providerId: 'fixture', model: 'fixture-model' })
+  expect(useSettingsStore.getState().providers[0].credentialGroups?.[0]).toMatchObject({ lastUsedAt: 20, failureCount: 1 })
+  expect(onUse).toHaveBeenCalledTimes(1)
+})
+
+it.each(['default', 'model'])('does not acknowledge old selection after a newer %s choice during settings persistence', async changed => {
+  let durable!: () => void
+  mockUpdateSettings.mockImplementationOnce(async (patch: Partial<Settings>) => {
+    useSettingsStore.setState(state => ({ settings: { ...state.settings, ...patch } }))
     await new Promise<void>(resolve => { durable = resolve })
   })
   const screen = await render(<Panel />)
   await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
-  await act(() => useSettingsStore.setState(state => ({ settings: { ...state.settings, lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId: 'newer-provider', model: 'newer-model' } } })))
-  await act(() => durable())
-  expect(useSettingsStore.getState().settings.defaultProvider).toBeNull()
-  expect(useSettingsStore.getState().settings.lastPreferredModel).toMatchObject({ providerId: 'newer-provider', model: 'newer-model' })
-  expect(onUse).not.toHaveBeenCalled()
-})
-
-it.each(['default', 'model'])('does not acknowledge old selection after a newer %s choice during final settings persistence', async changed => {
-  let durable!: () => void
-  mockFlushSettings.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
-  const screen = await render(<Panel />)
-  await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
+  await waitFor(() => expect(mockUpdateSettings).toHaveBeenCalledTimes(1))
   expect(useSettingsStore.getState().settings.defaultProvider).toBe('fixture')
+  expect(onUse).not.toHaveBeenCalled()
   await act(() => useSettingsStore.setState(state => ({ settings: {
     ...state.settings,
     ...(changed === 'default' ? { defaultProvider: 'newer-provider' } : {
@@ -434,6 +942,8 @@ it.each(['default', 'model'])('does not acknowledge old selection after a newer 
     }),
   } })))
   await act(() => durable())
+  if (changed === 'default') expect(useSettingsStore.getState().settings.defaultProvider).toBe('newer-provider')
+  else expect(useSettingsStore.getState().settings.lastPreferredModel).toMatchObject({ providerId: 'newer-provider', model: 'newer-model' })
   expect(onUse).not.toHaveBeenCalled()
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.modelSelected' }))
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
@@ -510,6 +1020,7 @@ it('does not start interface probing from a credential read completed after unmo
   mockHydrate.mockReturnValueOnce(new Promise<AIProvider>(resolve => { hydrate = resolve }))
   const screen = await render(<Panel />)
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
   await screen.unmount()
   await act(() => hydrate({ ...fixture(), apiKey: 'local-probe-placeholder' }))
@@ -523,6 +1034,7 @@ it('passes the editor signal to explicit probing and discards a late result', as
   mockProbe.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
   const screen = await render(<Panel />)
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
   expect(mockProbe).toHaveBeenCalledTimes(1)
   const signal = mockProbe.mock.calls[0][1]?.signal
@@ -538,25 +1050,26 @@ it('stages compatibility changes and persists the shown configuration only after
   mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
   const screen = await render(<Panel />)
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   const shown = useSettingsStore.getState().providers[0]
   await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.clientCompatibility.islemind' }))
   expect(mockUpdate).not.toHaveBeenCalled()
-  expect(mockFlushProviders).not.toHaveBeenCalled()
-  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
   expect(mockUpdate.mock.calls[0]?.[1]).toMatchObject({ clientCompatibilityProfile: 'islemind' })
   expect(mockUpdate.mock.calls[0]?.[2]).toEqual({ expectedProvider: shown, signal: expect.any(AbortSignal), preserveCredentialHealth: true })
   expect(mockFlushProviders).toHaveBeenCalledTimes(1)
   await screen.unmount()
   await act(() => durable())
-  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerSaved:Fixture connection' }))
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.configurationSaved' }))
   expect(mockProbe).not.toHaveBeenCalled()
 })
 
-it('stages capability declarations and acknowledges only the durable save', async () => {
+it('stages capability declarations without tool grants and acknowledges only the durable save', async () => {
   let durable!: () => void
   mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
   const screen = await render(<Panel />)
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   await fireEvent.press(screen.getByRole('button', { name: /apiKeyPanel.capabilityMatrix\./ }))
   const shown = useSettingsStore.getState().providers[0]
   const settingsBefore = useSettingsStore.getState().settings
@@ -567,7 +1080,7 @@ it('stages capability declarations and acknowledges only the durable save', asyn
   expect(screen.getByRole('checkbox', { name: 'apiKeyPanel.capability.nativeTools' }).props.accessibilityState.checked).toBe(true)
   expect(useSettingsStore.getState().providers[0]).toBe(shown)
   expect(useSettingsStore.getState().settings).toEqual(settingsBefore)
-  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
   expect(mockUpdate).toHaveBeenCalledWith('fixture', expect.objectContaining({ capabilities: expect.objectContaining({ nativeTools: true }) }), {
     expectedProvider: shown, signal: expect.any(AbortSignal), preserveCredentialHealth: true,
   })
@@ -576,7 +1089,355 @@ it('stages capability declarations and acknowledges only the durable save', asyn
   await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerSaved:Fixture connection' })))
   expect(useSettingsStore.getState().providers[0].capabilities?.nativeTools).toBe(true)
   expect(useSettingsStore.getState().settings).toEqual(settingsBefore)
-  expect(mockRemember).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
   expect(onUse).not.toHaveBeenCalled()
   expect(mockProbe).not.toHaveBeenCalled()
+})
+
+
+async function openInterfaceProbe(screen: Awaited<ReturnType<typeof render>>) {
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+}
+
+it('exposes a named protocol group and stages the Web keyboard choice without a probe or save', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const screen = await render(<Panel />)
+  try {
+    await openInterfaceProbe(screen)
+    const group = screen.getByTestId('provider-protocol')
+    const openai = () => screen.getByRole('radio', { name: 'providerSettings.protocol.openai-compatible' })
+    const anthropic = () => screen.getByRole('radio', { name: 'providerSettings.protocol.anthropic-compatible' })
+    expect(group).toHaveProp('accessibilityRole', 'radiogroup')
+    expect(group).toHaveProp('accessibilityLabel', 'providerSettings.protocol.title')
+    expect(openai()).toBeChecked()
+    expect(openai()).toHaveProp('tabIndex', 0)
+    expect(anthropic()).toHaveProp('tabIndex', -1)
+    const focus = [jest.fn(), jest.fn()]
+    const preventDefault = jest.fn()
+    await fireEvent(group, 'keyDown', { key: 'End', preventDefault,
+      currentTarget: { querySelectorAll: () => focus.map(run => ({ focus: run })) } })
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(focus[0]).not.toHaveBeenCalled()
+    expect(focus[1]).toHaveBeenCalledTimes(1)
+    expect(openai()).not.toBeChecked()
+    expect(anthropic()).toBeChecked()
+    expect(anthropic()).toHaveProp('tabIndex', 0)
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockProbe).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+    platform.restore()
+  }
+})
+
+it('keeps a saved protocol authoritative when the connection name suggests another provider', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), name: 'OpenAI relay', presetId: DEFAULT_PROVIDER_PRESET_ID, wireProtocol: 'anthropic-compatible' }] })
+  const screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.anthropic-compatible' })).toBeChecked()
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it('builds an explicit preset suggestion from the edited name and saves it only after acceptance', async () => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Anthropic relay')
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.applyDetection' }))
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(mockUpdate.mock.calls[0]?.[1]).toMatchObject({ name: 'Anthropic relay', presetId: 'anthropic', type: 'anthropic' })
+  await screen.unmount()
+})
+
+it('keeps a manual protocol choice when the address is edited and suppresses the accepted identity suggestion', async () => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'OpenAI relay')
+  await openInterfaceProbe(screen)
+  expect(screen.getByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeTruthy()
+  await fireEvent.press(screen.getByRole('radio', { name: 'providerSettings.protocol.anthropic-compatible' }))
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://other.example/v1')
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  expect(mockUpdate.mock.calls[0]?.[1]).toMatchObject({ wireProtocol: 'anthropic-compatible', baseUrl: 'https://other.example/v1' })
+  await screen.unmount()
+})
+
+it('clears heuristic advice after a successful probe and after saving and reopening the connection', async () => {
+  allowedProbes = 1
+  mockProbe.mockResolvedValueOnce({ ok: true, presetId: DEFAULT_PROVIDER_PRESET_ID, wireProtocol: 'anthropic-compatible', confidence: 'medium', reason: 'fixture' })
+  let screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'OpenAI relay')
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.anthropic-compatible' })).toBeChecked()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  await screen.unmount()
+  screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.anthropic-compatible' })).toBeChecked()
+  await screen.unmount()
+})
+
+it('does not offer an unrecognized address as a confirmed preset suggestion', async () => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://unknown.example/v1')
+  await openInterfaceProbe(screen)
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' })).toBeEnabled()
+  await screen.unmount()
+})
+
+it.each(['https://other.invalid/v1', 'https://example.test:9443/v1', 'http://example.test/v1'])('does not probe a new origin with a saved credential: %s', async address => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), address)
+  await openInterfaceProbe(screen)
+  const reads = mockHydrate.mock.calls.length
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe).not.toHaveBeenCalled()
+  expect(mockHydrate).toHaveBeenCalledTimes(reads)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ message: `apiKeyPanel.probeNewOriginKey:${new URL(address).origin}` }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it('uses the stored key when only the path changes, and uses only the new draft key at another origin', async () => {
+  allowedProbes = 2
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://example.test:443/relay/v1')
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe.mock.calls[0][0]).toMatchObject({ baseUrl: 'https://example.test:443/relay/v1', apiKey: 'fixture-only-key-a' })
+
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://other.invalid/v1')
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.tokens'), 'sk-new-origin-only')
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  const reads = mockHydrate.mock.calls.length
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe.mock.calls[1][0]).toMatchObject({ baseUrl: 'https://other.invalid/v1', apiKey: 'sk-new-origin-only' })
+  expect(mockHydrate).toHaveBeenCalledTimes(reads)
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it('requires approval of the exact new origin before saving with a retained key, even if it is paused', async () => {
+  const shown = { ...fixture(), credentialGroups: [{ ...fixture().credentialGroups![0], enabled: false }] }
+  useSettingsStore.setState({ providers: [shown] })
+  const screen = await render(<Panel initialView="connection" />)
+  const address = 'https://other.invalid:9443/relay/v1?fixture=nonpublic'
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), address)
+  const save = () => screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' })
+  await fireEvent.press(save())
+
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'apiKeyPanel.confirmOriginChange', message: 'apiKeyPanel.confirmOriginChangeMessage:https://other.invalid:9443',
+    signal: expect.any(AbortSignal),
+  }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().providers[0]).toBe(shown)
+  expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', address)
+
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(save())
+  expect(mockUpdate).toHaveBeenCalledTimes(1)
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ baseUrl: address, credentialGroups: shown.credentialGroups })
+  expect(mockProbe).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it('discarding a stale address approval prevents replacing a changed connection', async () => {
+  let approve!: (value: boolean) => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://other.invalid/v1')
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  const concurrent = { ...fixture(), baseUrl: 'https://elsewhere.invalid/v1' }
+  await act(() => useSettingsStore.setState({ providers: [concurrent] }))
+  await act(() => approve(true))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().providers[0]).toBe(concurrent)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  await screen.unmount()
+})
+
+it('does not require address approval when the old connection has no stored credentials', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: [] }] })
+  mockHydrate.mockImplementation(async () => useSettingsStore.getState().providers[0])
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://new.invalid/v1')
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().providers[0].baseUrl).toBe('https://new.invalid/v1')
+  await screen.unmount()
+})
+
+it('uses the built-in default origin for a saved provider with no explicit address', async () => {
+  allowedProbes = 1
+  useSettingsStore.setState({ providers: [{ ...fixture(), type: 'anthropic', presetId: 'anthropic', baseUrl: undefined }] })
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://api.anthropic.com/relay/v1')
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe.mock.calls[0]?.[0]).toMatchObject({ baseUrl: 'https://api.anthropic.com/relay/v1', apiKey: 'fixture-only-key-a' })
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().providers[0].baseUrl).toBe('https://api.anthropic.com/relay/v1')
+  await screen.unmount()
+})
+
+it.each([
+  ['custom-endpoint', 'anthropic', undefined, 'claude-code', 'codex-cli'],
+  ['anthropic', 'custom-endpoint', 'openai-compatible', 'codex-cli', 'claude-code'],
+  ['google', 'custom-endpoint', 'anthropic-compatible', 'claude-code', 'codex-cli'],
+  ['anthropic', 'google', undefined, 'islemind', 'claude-code'],
+] as const)('uses the detected draft type for client profiles from %s to %s', async (from, to, protocol, expected, absent) => {
+  allowedProbes = 1
+  useSettingsStore.setState({ providers: [{ ...fixture(), type: getProviderPreset(from).type, presetId: from }] })
+  mockProbe.mockResolvedValueOnce({ ok: true, presetId: to, wireProtocol: protocol, confidence: 'high', reason: 'fixture' })
+  let screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(screen.queryByRole('button', { name: 'providerSettings.clientCompatibility.' + absent })).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.clientCompatibility.' + expected }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(mockUpdate.mock.calls[0]?.[1]).toMatchObject({ presetId: to, type: getProviderPreset(to).type, clientCompatibilityProfile: expected })
+  await screen.unmount()
+  screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  expect(screen.getByRole('button', { name: 'providerSettings.clientCompatibility.' + expected }).props.accessibilityState.selected).toBe(true)
+  expect(screen.queryByRole('button', { name: 'providerSettings.clientCompatibility.' + absent })).toBeNull()
+  await screen.unmount()
+})
+
+it('updates compatible client choices immediately after choosing a vendor preset manually', async () => {
+  const screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: /apiKeyPanel.advancedInterfaceSettings/ }))
+  await fireEvent.press(screen.getByRole('button', { name: 'Anthropic' }))
+  expect(screen.queryByRole('button', { name: 'providerSettings.clientCompatibility.codex-cli' })).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.clientCompatibility.claude-code-desktop' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(mockUpdate.mock.calls[0]?.[1]).toMatchObject({ presetId: 'anthropic', type: 'anthropic', clientCompatibilityProfile: 'claude-code-desktop' })
+  await screen.unmount()
+})
+
+it('keeps a detected normalized address in the draft until explicit save', async () => {
+  allowedProbes = 1
+  mockProbe.mockResolvedValueOnce({ ok: true, presetId: 'anthropic', confidence: 'high', reason: 'local fixture', baseUrl: 'https://api.anthropic.com/v1' })
+  const screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  expect(screen.getByLabelText('providerSettings.baseUrl').props.value).toBe('https://api.anthropic.com/v1')
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  expect(mockUpdate.mock.calls[0]?.[1]).toMatchObject({ presetId: 'anthropic', type: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' })
+  await screen.unmount()
+})
+
+it('probes with the preferred draft key even when another saved key is first', async () => {
+  allowedProbes = 1
+  const groups = [
+    { id: 'key-a', label: 'Key A', enabled: true, apiKey: '' },
+    { id: 'key-b', label: 'Key B', enabled: true, apiKey: '' },
+  ]
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: groups }] })
+  mockHydrate.mockImplementation(async () => ({ ...useSettingsStore.getState().providers[0], apiKey: 'legacy-unused',
+    credentialGroups: groups.map(g => ({ ...g, apiKey: 'probe-' + g.id })) }))
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByTestId('provider-credential-preferred-key-b'))
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe.mock.calls[0][0].apiKey).toBe('probe-key-b')
+  expect(mockHydrate).toHaveBeenLastCalledWith('fixture', { signal: expect.any(AbortSignal) })
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it('skips a locally disabled key and disables probing when every draft key is off', async () => {
+  allowedProbes = 1
+  const groups = [
+    { id: 'key-a', label: 'Key A', enabled: true, apiKey: '' },
+    { id: 'key-b', label: 'Key B', enabled: true, apiKey: '' },
+  ]
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: groups }] })
+  mockHydrate.mockImplementation(async () => ({ ...useSettingsStore.getState().providers[0], apiKey: 'legacy-unused',
+    credentialGroups: groups.map(g => ({ ...g, apiKey: 'probe-' + g.id })) }))
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(within(screen.getByTestId('provider-credential-key-a')).getByRole('button', { name: /^apiKeyPanel\.disableCredential · / }))
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe.mock.calls[0][0].apiKey).toBe('probe-key-b')
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await fireEvent.press(within(screen.getByTestId('provider-credential-key-b')).getByRole('button', { name: /^apiKeyPanel\.disableCredential · / }))
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  expect(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' })).toBeDisabled()
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it('does not substitute a legacy primary for explicit groups with missing stored credentials', async () => {
+  mockHydrate.mockImplementation(async () => ({ ...fixture(), apiKey: 'legacy-unused' }))
+  const screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.interfaceProbeDone', message: 'apiKeyPanel.probeKeyUnavailable' }))
+  await screen.unmount()
+})
+
+it('rejects a late interface result after another editor changes the connection', async () => {
+  allowedProbes = 1
+  mockHydrate.mockImplementation(async () => ({ ...fixture(), credentialGroups: [{ ...fixture().credentialGroups![0], apiKey: 'probe-key' }] }))
+  let complete!: (value: object) => void
+  mockProbe.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+  const screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  await act(() => useSettingsStore.setState(state => ({ providers: state.providers.map(p => ({ ...p, baseUrl: 'https://changed.invalid/v1' })) })))
+  await act(() => complete({ presetId: DEFAULT_PROVIDER_PRESET_ID, wireProtocol: 'anthropic-compatible', ok: true, confidence: 'medium', reason: 'fixture' }))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.interfaceProbeDone', tone: 'mint' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+
+it('blocks dispatch if the stored connection changes during credential reading', async () => {
+  let complete!: (value: AIProvider) => void
+  mockHydrate.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+  const screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  await act(() => useSettingsStore.setState(state => ({ providers: state.providers.map(p => ({ ...p, baseUrl: 'https://changed.invalid/v1' })) })))
+  await act(() => complete({ ...fixture(), credentialGroups: [{ ...fixture().credentialGroups![0], apiKey: 'probe-key' }] }))
+  expect(mockProbe).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  await screen.unmount()
+})
+
+it('uses a newly entered draft key without reading old credentials or saving it', async () => {
+  allowedProbes = 1
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.tokens'), 'sk-probe-draft')
+  const reads = mockHydrate.mock.calls.length
+  await openInterfaceProbe(screen)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe.mock.calls[0][0].apiKey).toBe('sk-probe-draft')
+  expect(mockHydrate).toHaveBeenCalledTimes(reads)
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
 })

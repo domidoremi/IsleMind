@@ -7,6 +7,7 @@ import {
 } from './providerCompatibilityCatalog'
 import { resolveProviderStreamingPolicy } from './providerStreamingPolicy'
 import { resolveProviderRequestParameterSupport } from './providerRequestParameterPolicy'
+import { supportsAnthropicAdaptiveThinking, usesAnthropicOutputConfigOnlyThinking } from './providerAnthropicThinking'
 
 export const PROVIDER_PARAMETER_MATRIX_SCHEMA = 'islemind.provider-parameter-matrix.v1'
 
@@ -100,7 +101,7 @@ export interface ProviderParameterMatrixNativeToolSupport {
 }
 
 export interface ProviderParameterMatrixPolicyDependencies {
-  getModelConfig(modelId: string, providerType?: AIProvider['type'], modelConfigs?: AIModel[]): AIModel
+  getModelConfig(modelId: string, providerType?: AIProvider['type'], modelConfigs?: AIModel[] | AIProvider): AIModel
   resolveProviderModelAlias(provider: AIProvider, modelId: string): string
   providerModelCapabilityCanBeSent(
     provider: AIProvider,
@@ -246,7 +247,7 @@ export function createProviderParameterMatrixPolicy(
 ): ProviderParameterMatrixPolicy {
 function buildProviderParameterMatrix(provider: AIProvider, modelId: string): ProviderParameterMatrix {
   const resolvedModelId = dependencies.resolveProviderModelAlias(provider, modelId)
-  const modelConfig = dependencies.getModelConfig(resolvedModelId, provider.type, provider.modelConfigs)
+  const modelConfig = dependencies.getModelConfig(resolvedModelId, provider.type, provider)
   const family = inferParameterFamily(provider)
   const entries = [
     buildReasoningEntry(provider, modelConfig, family),
@@ -283,7 +284,7 @@ function getProviderParameterEntry(
   capability: ProviderParameterCapability,
 ): ProviderParameterMatrixEntry | undefined {
   const resolvedModelId = dependencies.resolveProviderModelAlias(provider, modelId)
-  const modelConfig = dependencies.getModelConfig(resolvedModelId, provider.type, provider.modelConfigs)
+  const modelConfig = dependencies.getModelConfig(resolvedModelId, provider.type, provider)
   const family = inferParameterFamily(provider)
   // A picker or request binding needs this entry, not every capability's probes.
   switch (capability) {
@@ -336,7 +337,7 @@ function buildReasoningEntry(
     })
   }
   if (family === 'anthropic' || family === 'anthropic-compatible') {
-    const adaptive = /claude-(fable-5|mythos-5|mythos-preview|opus-4-[678]|sonnet-4-6)/i.test(modelConfig.id)
+    const adaptive = supportsAnthropicAdaptiveThinking(modelConfig.id) || usesAnthropicOutputConfigOnlyThinking(modelConfig.id)
     return entry({
       capability: 'reasoning',
       status: supported ? 'sendable' : 'blocked',

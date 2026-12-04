@@ -82,6 +82,15 @@ it('normalizes CRLF while retaining blank lines, indentation and list boundaries
   expect(chunks[0].headingPath).toEqual(['notes.txt'])
 })
 
+it.each(['Intl', 'fallback'] as const)('keeps blank paragraphs and every punctuation mark with %s segmentation', async mode => {
+  if (mode === 'fallback') fallback('missing')
+  const text = '## 检查记录\n\n你确定吗！？\n\n; standalone\n\n!!Next!?\n\n完成；；'
+  const { chunks } = await importCapture().import(text)
+
+  expect(chunks.map(chunk => chunk.content)).toEqual([text])
+  expect(chunks[0].headingPath).toEqual(['notes.txt', '检查记录'])
+})
+
 it('retains source separators when fallback passages span several chunks', async () => {
   fallback('missing')
   const text = [
@@ -103,6 +112,46 @@ it('retains source separators when fallback passages span several chunks', async
   for (const chunk of chunks) {
     for (const heading of chunk.headingPath ?? []) expect(headings.has(heading)).toBe(true)
   }
+})
+
+it.each([
+  { nextLength: 300, overlapStart: 1 },
+  { nextLength: 450, overlapStart: 2 },
+  { nextLength: 800, overlapStart: 3 },
+  { nextLength: 1_400, overlapStart: 3 },
+])('adds the $nextLength-character sentence with only the overlap that fits', async ({ nextLength, overlapStart }) => {
+  const sentences = [300, 400, 500, nextLength].map((length, index) => `${'甲乙丙丁'[index].repeat(length - 1)}。`)
+  const { result, chunks } = await importCapture().import(sentences.join(''))
+
+  expect(chunks.map(({ ordinal, sentenceStart, sentenceEnd }) => [ordinal, sentenceStart, sentenceEnd])).toEqual([
+    [0, 0, 2], [1, overlapStart, 3],
+  ])
+  expect(chunks[0].content).toBe(sentences.slice(0, 3).join(''))
+  expect(chunks[1].content).toBe(sentences.slice(overlapStart).join(''))
+  expect(result).toMatchObject({ chunkCount: 2 })
+})
+
+it.each(['Intl', 'fallback'] as const)('preserves a long single sentence in bounded chunks with %s segmentation', async mode => {
+  if (mode === 'fallback') fallback('missing')
+  const text = `${'甲'.repeat(1_599)}🟦${'乙'.repeat(1_600)}末尾`
+  const { result, chunks } = await importCapture().import(text)
+
+  expect(chunks.length).toBeGreaterThan(1)
+  expect(result).toMatchObject({ chunkCount: chunks.length })
+  expect(chunks.every(chunk => chunk.content.length <= 1_600)).toBe(true)
+  expect(chunks.map(chunk => chunk.content).join('')).toBe(text)
+  expect(chunks.some(chunk => chunk.content.includes('🟦'))).toBe(true)
+  expect(chunks.every(chunk => chunk.sentenceStart === 0 && chunk.sentenceEnd === 0)).toBe(true)
+})
+
+it('keeps surrounding sentences in order around an oversized sentence', async () => {
+  fallback('missing')
+  const longSentence = `${'甲'.repeat(3_200)}。`
+  const { chunks } = await importCapture().import(`开头。${longSentence}结尾。`)
+
+  expect(chunks[0]).toMatchObject({ content: '开头。', sentenceStart: 0, sentenceEnd: 0 })
+  expect(chunks.slice(1, -1).map(chunk => chunk.content).join('')).toBe(longSentence)
+  expect(chunks.at(-1)).toMatchObject({ content: '结尾。', sentenceStart: 2, sentenceEnd: 2 })
 })
 
 it('refuses whitespace-only fallback text before saving a document', async () => {

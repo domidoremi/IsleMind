@@ -1,7 +1,7 @@
 import type { AIProvider } from '@/types/providerContracts'
 import type { ProviderRuntimeChatRequest } from './providerRuntimeContracts'
 import { applyProviderModelParameterOverrides, parseProviderModelParameterConfiguration } from './providerModelParameterOverrides'
-import { extractReportedProviderExecution } from './providerReportedExecution'
+import { createProviderReportedModelFilter, extractReportedProviderExecution } from './providerReportedExecution'
 
 const provider = (id: string, models = { first: { temperature: 0.6, maxTokens: 512 }, second: { temperature: 0.9 } }): AIProvider => ({
   id, name: id, type: 'openai-compatible', baseUrl: 'https://local-fixture.invalid/v1', apiKey: '',
@@ -53,8 +53,20 @@ it.each([
   [{ modelVersion: 'version' }, { model: 'version', source: 'response.modelVersion' }],
   [{ message: { model: 'anthropic-version' } }, { model: 'anthropic-version', source: 'response.message.model' }],
   [{ id: 'openai/gpt-whatever', upstreamProvider: 'OpenAI' }, undefined],
+  [{ model: 'Bearer synthetic-looking-key' }, undefined],
   [{ model: ' credential\n' }, undefined],
   [{ model: 'x'.repeat(241) }, undefined],
 ])('extracts bounded response evidence without guessing from a target or catalog: %j', (payload, expected) => {
   expect(extractReportedProviderExecution(payload)).toEqual(expected)
+})
+
+it('omits AWS signing values from each supported report field', () => {
+  const allowModel = createProviderReportedModelFilter({ ...provider('bedrock-runtime'),
+    apiKey: JSON.stringify({ accessKeyId: 'synthetic-access-id', secretAccessKey: 'synthetic-secret-key',
+      sessionToken: 'synthetic-session-token' }),
+  })
+  expect(extractReportedProviderExecution({ model: 'synthetic-access-id', modelVersion: 'id:synthetic-secret-key',
+    message: { model: 'synthetic-session-token' } }, allowModel)).toBeUndefined()
+  expect(extractReportedProviderExecution({ model: 'synthetic-access-id', modelVersion: 'us.anthropic.claude-sonnet-4-20250514-v1:0' },
+    allowModel)).toEqual({ model: 'us.anthropic.claude-sonnet-4-20250514-v1:0', source: 'response.modelVersion' })
 })

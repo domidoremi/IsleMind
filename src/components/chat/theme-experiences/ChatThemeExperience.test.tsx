@@ -51,7 +51,7 @@ it.each(['setup', 'active'] as const)(
 
     for (const id of ['glass-header', 'glass-composer']) {
       const layer = screen.getByTestId(id).parent
-      if (phase === 'setup' && id === 'glass-header') {
+      if (id === 'glass-header') {
         expect(layer).toBe(root)
         continue
       }
@@ -112,6 +112,24 @@ it('keeps setup content and composer inputs at the same ancestry across all five
     expect(composer.props.value).toBe('A draft with a caret')
   }
   expect(onFocus).not.toHaveBeenCalled()
+})
+
+it('retains active messages, local version controls and composer selection through every theme', async () => {
+  const props = { compactViewport: true, chrome: <View testID="active-header" />, status: null, controls: null,
+    documentMetadata: '', documentTitle: '',
+    messageList: <View testID="active-message-list"><TextInput testID="active-message-state" value="Historical preview" /></View>,
+    composer: <TextInput testID="active-draft" value="Continue this draft" selection={{ start: 3, end: 8 }} /> }
+  const view = await render(<ChatActiveThemeExperience {...props} themeId="minimal" colors={getColors('light', 'minimal')} />)
+  const messages = view.getByTestId('active-message-list')
+  const draft = view.getByTestId('active-draft')
+  const preview = view.getByTestId('active-message-state')
+  for (const family of ['monet', 'material', 'liquid-glass', 'animal-island-ui', 'minimal'] as const) {
+    await view.rerender(<ChatActiveThemeExperience {...props} themeId={family} colors={getColors('dark', family)} />)
+    expect(view.getByTestId('active-message-list')).toBe(messages)
+    expect(view.getByTestId('active-draft')).toBe(draft)
+    expect(view.getByTestId('active-message-state')).toBe(preview)
+    expect(draft.props.selection).toEqual({ start: 3, end: 8 })
+  }
 })
 
 it('centers the Material setup connection action beneath its introduction', async () => {

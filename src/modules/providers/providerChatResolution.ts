@@ -5,10 +5,12 @@ import { isModelRoutingPlanTarget, modelRoutingPlanTargets, normalizeModelRoutin
 import { routingPlanPolicy } from './providerRoutingPlan'
 import { createProviderRoutingGroupSelector } from './providerRoutingGroupSelection'
 import type { AIProvider, ProviderCredentialSource } from '@/types/providerContracts'
+import { ProviderConfigurationConflictError } from './providerConfigurationMutation'
 import { chooseCredentialForModel } from './providerCredentialGroups'
 import { providerExecutionIdentityKey } from './providerExecutionTarget'
-import { compareProviderFailoverCandidates, providerFailoverRouteIdentityKey, type ProviderFailoverRoute } from './providerFailoverPolicy'
+import { compareProviderFailoverCandidates, providerFailoverCandidateHealthRejection, providerFailoverRouteIdentityKey, type ProviderFailoverCandidate, type ProviderFailoverRoute } from './providerFailoverPolicy'
 import { PROVIDER_FALLBACK_CANDIDATE_BUILD_SCHEMA, type ProviderFallbackCandidateBuildResult } from './providerFallbackCandidates'
+import { annotateFailoverCandidatesWithHealth } from './providerHealth'
 import { resolveLocalProviderRoute } from './providerLocalRouter'
 import { isProviderModelAvailabilityBlocked } from './providerModelAvailability'
 import type { ProviderModelAccessSettings } from './providerModelAccessPolicy'
@@ -24,6 +26,10 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
   interface AdmissionSafety {
     currentSettings(): ProviderModelAccessSettings | undefined
     fallbackPolicyUnchanged(): boolean
+  }
+  interface ConfirmedFallback {
+    route: ProviderFailoverRoute
+    before: ProviderChatSelection
   }
 
   function captureInput<Input extends ProviderChatResolutionInput>(source: Input) {
@@ -85,6 +91,13 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
     }
   }
 
+  function hasConfiguredKey(provider: AIProvider, targetGroupId?: string): boolean {
+    const groups = provider.credentialGroups ?? []
+    return groups.length ? groups.some(group => group.enabled !== false && !!group.apiKey?.trim()
+      && (targetGroupId === undefined || group.id === targetGroupId && group.source?.kind !== 'primary'))
+      : targetGroupId === undefined && !!provider.apiKey.trim()
+  }
+
   async function inspect(
     provider: AIProvider | undefined,
     model: string,
@@ -138,12 +151,54 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
     }
     const decision = resolveLocalProviderRoute({ original: input.original, candidates: [], trigger: input.trigger,
       policy: { mode: 'off', allowAfterStreamStart: false, maxCandidates: 8, maxFailovers: 0 } }).decision
-    return { decision, candidates, selections: new Map<string, ProviderChatSelection>() }
+    return { decision, candidates, selections: new Map<string, ProviderChatSelection>(), confirmedOffline: false }
   }
 
-  async function evaluateFallback(input: ProviderChatFallbackInput, safety: AdmissionSafety, confirmedRoute?: ProviderFailoverRoute) {
+  function sameConfirmedSelection(before: ProviderChatSelection, after?: ProviderChatSelection): boolean {
+    return !!after && before.constraint.scope.scopeId === after.constraint.scope.scopeId
+      && before.constraint.scope.epoch === after.constraint.scope.epoch
+      && before.provider.baseUrl === after.provider.baseUrl && before.provider.apiKey === after.provider.apiKey
+      && providerExecutionIdentityKey(before.constraint.identity) === providerExecutionIdentityKey(after.constraint.identity)
+  }
+
+  function requestedFallbackKey({ providerId, model, credentialGroupId, credentialSource }: ProviderFailoverRoute): string {
+    return providerFailoverRouteIdentityKey({ providerId, model, credentialGroupId, credentialSource })
+  }
+
+  function* groupFallbackCandidates(ranked: ProviderFailoverCandidate[], providers: readonly AIProvider[],
+    original: ProviderFailoverRoute, admitted: ReadonlySet<string>) {
+    const byConnection = new Map<string, ProviderFailoverCandidate[]>()
+    for (const candidate of ranked) {
+      // Members have one model each. The displayed alias may differ from the failed upstream ID.
+      if (requestedFallbackKey(candidate) === requestedFallbackKey({ ...original, model: candidate.model })) continue
+      const queue = byConnection.get(candidate.providerId)
+      if (queue) queue.push(candidate)
+      else byConnection.set(candidate.providerId, [candidate])
+    }
+    while (byConnection.size) {
+      // Keep the original connection first within the check budget; rotate only among backups.
+      const originalQueue = byConnection.get(original.providerId)
+      const queues = originalQueue ? [[original.providerId, originalQueue] as const] : byConnection
+      for (const [providerId, queue] of queues) {
+        const provider = providers.find(item => item.id === providerId)
+        if (!provider || admitted.has(providerId) || !queue.length) { byConnection.delete(providerId); continue }
+        const available = new Set(queue.map(candidate => candidate.credentialGroupId))
+        const excluded = provider.credentialGroups?.filter(group => !available.has(group.id)).map(group => group.id)
+        try {
+          const { source } = chooseCredentialForModel(provider, queue[0].model, { excludedCredentialGroupIds: excluded })
+          const key = requestedFallbackKey({ providerId, model: queue[0].model, credentialSource: source })
+          const index = queue.findIndex(candidate => requestedFallbackKey(candidate) === key)
+          if (index >= 0) { yield queue.splice(index, 1)[0]; continue }
+        } catch { /* An unusable connection has no candidate in this pass. */ }
+        byConnection.delete(providerId)
+      }
+    }
+  }
+
+  async function evaluateFallback(input: ProviderChatFallbackInput, safety: AdmissionSafety, confirmed?: ConfirmedFallback) {
     throwIfCancelled(input.signal)
     if (!safety.fallbackPolicyUnchanged()) return { ...emptyFallback(input), policyChanged: true }
+    if (input.allowFallback === false) return { ...emptyFallback(input), policyChanged: false }
     const checkConfiguration = dependencies.captureConfiguration?.()
     checkConfiguration?.()
     throwIfCancelled(input.signal)
@@ -161,40 +216,70 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
       const provider = providers.find(item => item.id === target.providerId)
       return provider ? [{ ...provider, models: [target.model] }] : []
     }) : [...providers]
+    const groupModel = plan?.mode === 'group' ? plan.group!.model : undefined
     const built = snapshotPlainData(dependencies.buildCandidates({ providers: backupProviders, original: input.original,
-      requiredCapabilities: [...(input.requiredCapabilities ?? ['text'])], healthRecords,
+      requiredCapabilities: [...(input.requiredCapabilities ?? ['text'])],
+      // Group members are annotated below by the shared upstream model, not by their aliases.
+      ...(groupModel ? {} : { healthRecords }),
       ...(plan ? { maxModelsPerProvider: 1 } : {}) }))
     const candidates: ProviderFallbackCandidateBuildResult = { ...built, candidates: [] }
     const selections = new Map<string, ProviderChatSelection>()
-    // Preserve Chat's existing candidate ceiling. No second pass can replenish it.
-    const bounded = built.candidates.filter(candidate => !plan || targets.some(target => sameModelRoute(candidate, target)))
-      .sort((a, b) => compareProviderFailoverCandidates(input.original, a, b)).slice(0, 8)
+    const confirmedCandidateKey = confirmed && requestedFallbackKey({ ...confirmed.route, model: confirmed.before.model })
+    let confirmedOffline = false
+    // A candidate already rejected by snapshot health must not consume a slot
+    // in the bounded live checks. Unknown health still proceeds to inspection.
+    const connectionPriority = plan?.mode === 'group' && plan.group!.strategy === 'priority'
+      ? new Map(targets.map((target, position) => [target.providerId, position])) : undefined
+    const nowMs = Date.now()
+    const ranked = built.candidates.filter(candidate => !plan || targets.some(target => sameModelRoute(candidate, target)))
+      .map(candidate => groupModel
+        ? { ...annotateFailoverCandidatesWithHealth([{ ...candidate, model: groupModel }], healthRecords, nowMs)[0], model: candidate.model }
+        : candidate)
+      .filter(candidate => !providerFailoverCandidateHealthRejection(candidate))
+      .sort((a, b) => compareProviderFailoverCandidates(input.original, a, b, connectionPriority))
+    const matchesTargetKey = (candidate: ProviderFailoverCandidate) => input.targetCredentialGroupId === undefined
+      || candidate.providerId === input.preferred.providerId && candidate.credentialSource?.kind === 'group'
+        && candidate.credentialSource.groupId === input.targetCredentialGroupId
+    const admitted = new Set<string>()
+    const order = groupModel ? groupFallbackCandidates(ranked.filter(matchesTargetKey), providers, input.original, admitted) : ranked
     const onlineProviders = new Map<string, boolean>()
-    for (const candidate of bounded) {
+    let liveChecks = 0
+    for (const candidate of order) {
+      if (liveChecks++ >= 8) break
       throwIfCancelled(input.signal)
-      if (input.targetCredentialGroupId !== undefined && (candidate.providerId !== input.preferred.providerId
-        || candidate.credentialSource?.kind !== 'group' || candidate.credentialSource.groupId !== input.targetCredentialGroupId)) continue
+      if (!matchesTargetKey(candidate)) continue
       const provider = providers.find((item) => item.id === candidate.providerId)
       if (!provider) continue
       if (!onlineProviders.has(provider.id)) onlineProviders.set(provider.id, await dependencies.isOnline(provider))
       throwIfCancelled(input.signal)
-      if (!onlineProviders.get(provider.id)) continue
+      const online = onlineProviders.get(provider.id)
+      // Recheck a confirmed offline candidate for the error reason only. It never enters routing.
+      if (!online && (!confirmedCandidateKey || requestedFallbackKey(candidate) !== confirmedCandidateKey)) continue
       const checked = await inspect(provider, candidate.model, input, safety, candidate.credentialSource)
       if (!('selection' in checked)) continue
       if (plan?.mode === 'group' && checked.selection.constraint.identity.model !== plan.group!.model) continue
       if (input.requiredProtocolAdapterId && checked.selection.constraint.identity.protocolAdapterId !== input.requiredProtocolAdapterId) continue
+      if (!online) {
+        if (confirmed && sameConfirmedSelection(confirmed.before, checked.selection)) confirmedOffline = true
+        continue
+      }
       const route = { ...candidate, ...checked.selection.constraint.identity }
+      const routeKey = providerFailoverRouteIdentityKey(route)
+      if (groupModel) {
+        if (routeKey === providerFailoverRouteIdentityKey(input.original)) continue
+        admitted.add(provider.id)
+      }
       candidates.candidates.push(route)
-      selections.set(providerFailoverRouteIdentityKey(route), checked.selection)
+      selections.set(routeKey, checked.selection)
     }
     const policy = {
       mode: 'ask-before-cross-provider' as const, ...(plan ? routingPlanPolicy(plan, input.policy) : input.policy),
       // A caller cannot enlarge the Chat operation budget or bypass continuation safety.
       allowAfterStreamStart: false, maxCandidates: 8, maxFailovers: input.fallbackUsed ? 0 : 1,
-      ...(input.allowFallback === false || input.continuationBound ? { mode: 'off' as const } : {}),
+      ...(input.continuationBound ? { mode: 'off' as const } : {}),
     }
     const routingInput = { original: input.original, candidates: candidates.candidates,
-      trigger: input.trigger, requiredCapabilities: input.requiredCapabilities, streamStarted: input.streamStarted, confirmedRoute }
+      connectionPriority, trigger: input.trigger, requiredCapabilities: input.requiredCapabilities, streamStarted: input.streamStarted, confirmedRoute: confirmed?.route }
     // Narrow the existing policy for the first pass; never turn an off/empty
     // approved-provider policy into permission. Both passes share one candidate
     // set and one attempt budget and neither pass dispatches anything.
@@ -205,7 +290,7 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
     checkConfiguration?.()
     throwIfCancelled(input.signal)
     return safety.fallbackPolicyUnchanged()
-      ? { decision: routed.decision, candidates, selections, policyChanged: false }
+      ? { decision: routed.decision, candidates, selections, policyChanged: false, confirmedOffline }
       : { ...emptyFallback(input), policyChanged: true }
   }
 
@@ -217,22 +302,23 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
       && result.decision.blockedReasons.every((item) => item === 'cross_provider_confirmation_required')
       ? snapshotPlainData(result.decision.acceptedCandidates[0]) : undefined
     if (confirmation) {
-      const before = result.selections.get(providerFailoverRouteIdentityKey(confirmation))
-      if (!input.signal.aborted && input.confirmFallback && await input.confirmFallback(confirmation, input.signal)) {
+      const confirmedKey = providerFailoverRouteIdentityKey(confirmation)
+      const before = result.selections.get(confirmedKey)
+      if (!before) reason = 'candidate_changed'
+      else if (!input.signal.aborted && input.confirmFallback && await input.confirmFallback(confirmation, input.signal)) {
         // Re-read configuration, keys, access, capabilities, availability epoch and
         // route policy. Consent is never transferred to a newly selected route.
-        result = await evaluateFallback(input, safety, confirmation)
-        const after = result.selections.get(providerFailoverRouteIdentityKey(confirmation))
-        if (!before || !after || before.constraint.scope.scopeId !== after.constraint.scope.scopeId
-          || before.constraint.scope.epoch !== after.constraint.scope.epoch
-          || before.provider.apiKey !== after.provider.apiKey || !result.decision.selected
-          || providerFailoverRouteIdentityKey(result.decision.selected) !== providerFailoverRouteIdentityKey(confirmation)) reason = 'candidate_changed'
+        result = await evaluateFallback(input, safety, { route: confirmation, before })
+        const after = result.selections.get(confirmedKey)
+        if (result.confirmedOffline) reason = 'offline'
+        else if (!sameConfirmedSelection(before, after) || !result.decision.selected
+          || providerFailoverRouteIdentityKey(result.decision.selected) !== confirmedKey) reason = 'candidate_changed'
       } else reason = 'confirmation_declined'
     }
     throwIfCancelled(input.signal)
     const selected = result.decision.selected
     const candidate = selected ? result.selections.get(providerFailoverRouteIdentityKey(selected)) : undefined
-    if (!await dependencies.isOnline(candidate?.provider)) reason = 'offline'
+    if (!reason && !await dependencies.isOnline(candidate?.provider)) reason = 'offline'
     throwIfCancelled(input.signal)
     if (!safety.fallbackPolicyUnchanged()
       || candidate && !accessAllowed(candidate.provider, candidate.model, input, safety)) reason = 'policy_blocked'
@@ -250,9 +336,11 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
     try {
       return await resolveCapturedFallback(input, captured.safety)
     } catch (error) {
-      if (!isCancelled(error, input.signal)) throw error
+      const cancelled = isCancelled(error, input.signal)
+      if (!cancelled && !(error instanceof ProviderConfigurationConflictError)) throw error
       const { decision, candidates } = emptyFallback(input)
-      return { decision, candidates, reason: 'offline' as const }
+      // Revoking fallback must not replace the failure already received from the original route.
+      return { decision, candidates, reason: cancelled ? 'offline' as const : 'candidate_changed' as const }
     }
   }
 
@@ -293,8 +381,11 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
       const provider = providers.find((item) => item.id === input.preferred.providerId)
       const online = await dependencies.isOnline(provider)
       throwIfCancelled(input.signal)
-      if (!online) return { kind: 'blocked' as const, reason: 'offline' as const }
-      const checked = await inspect(provider, input.preferred.model, input, safety)
+      // A saved backup may be reachable over LAN when its cloud primary is not.
+      if (!online && (input.routingPlan?.mode !== 'fallback' || input.allowFallback === false)) {
+        return { kind: 'blocked' as const, reason: 'offline' as const }
+      }
+      const checked = online ? await inspect(provider, input.preferred.model, input, safety) : { reason: 'offline' as const }
       checkConfiguration?.()
       if (input.signal.aborted) return { kind: 'cancelled' as const }
       if ('selection' in checked) {
@@ -307,12 +398,17 @@ export function createProviderChatResolutionRuntime(dependencies: ProviderChatRe
       }
       // Policy/configuration/credential failures do not become lifecycle evidence.
       const trigger = checked.reason === 'missing_key' ? 'credential_unhealthy'
-        : checked.reason === 'provider_cooldown' ? 'provider_cooldown' : 'model_unavailable'
+        : checked.reason === 'provider_cooldown' ? 'provider_cooldown'
+          : checked.reason === 'offline' ? 'network_error' : 'model_unavailable'
       const fallback = await resolveCapturedFallback({ ...input, trigger,
         original: { ...input.preferred, ...(provider ? { region: provider.tokenPlanRegion } : {}) } }, safety)
       if (input.signal.aborted) return { kind: 'cancelled' as const }
-      return fallback.selection ? { kind: 'ready' as const, selection: fallback.selection }
-        : { kind: 'blocked' as const, reason: fallback.reason ?? checked.reason }
+      if (fallback.selection) return { kind: 'ready' as const, selection: fallback.selection }
+      // No key eligible for this model is distinct from no configured key. Report
+      // that difference after routing so the failure cannot grant new fallback.
+      const reason = checked.reason === 'missing_key' && provider && hasConfiguredKey(provider, input.targetCredentialGroupId)
+        ? 'model_unavailable' : checked.reason
+      return { kind: 'blocked' as const, reason: fallback.reason ?? reason }
     } catch (error) {
       if (isCancelled(error, input.signal)) return { kind: 'cancelled' as const }
       throw error

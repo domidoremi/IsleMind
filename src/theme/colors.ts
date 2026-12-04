@@ -388,7 +388,7 @@ function projectDesignPalette(
         : liquidGlass
           ? { layout: 'layered', navigation: 'glass', background: 'glass', transition: 'fluid', density: 'balanced' }
           : { layout: 'editorial', navigation: 'route', background: 'road', transition: 'fade', density: 'balanced' }
-  const backgroundMode: ThemeBackgroundMode = minimal ? 'plain' : material ? 'surface' : 'ambient'
+  const backgroundMode: ThemeBackgroundMode = minimal || family === 'animal-island-ui' ? 'plain' : material ? 'surface' : 'ambient'
   const softShadowOpacity = elevation.shadowOpacity * 0.55
   const mediumShadowOpacity = elevation.shadowOpacity * 0.78
 

@@ -1,6 +1,8 @@
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { BackHandler, Platform, StyleSheet, View } from 'react-native'
 import { router, usePathname } from 'expo-router'
+import { useIsFocused, useNavigation, useNavigationState, useRoute, type NavigationProp, type ParamListBase } from 'expo-router/react-navigation'
+import { reuseMainPagerRoute } from '@/presentation/app-shell/appNavigationPolicy'
 
 import { IsleMotionFrame, IsleScreen, type IsleBackgroundMode, type IsleBackgroundState } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -9,8 +11,11 @@ import { createLazyComponent } from '@/utils/lazyLoad'
 import {
   getInitialMainPagerNavigationIntent,
   getMainPagerNavigationIntent,
+  recordMainPagerNavigationIntent,
   subscribeMainPagerNavigationIntent,
 } from '@/presentation/app-shell/mainPagerNavigationIntent'
+
+import { MainNavigationScope, useAppNavigation, type MainNavigation } from '@/presentation/app-shell/AppNavigationContext'
 
 import { HomeScreenContent } from './HomeScreenContent'
 import { MainPagerGestureLockProvider, useMainPagerGestureLock } from './MainPagerGestureLock'
@@ -49,6 +54,16 @@ export function MainPagerShell({ initialPage = 'home' }: MainPagerShellProps) {
 
 function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
   const pathname = usePathname()
+  const focused = useIsFocused()
+  const navigation = useNavigation<NavigationProp<ParamListBase>>()
+  const route = useRoute()
+  const navigationState = useNavigationState(state => state)
+  useLayoutEffect(() => {
+    if (Platform.OS === 'web' || !focused) return
+    const replacement = reuseMainPagerRoute(navigationState, route.key)
+    if (replacement) navigation.reset(replacement)
+  }, [focused, navigation, navigationState, route.key])
+  const appNavigation = useAppNavigation()
   const { colors } = useAppTheme()
   const gestureLock = useMainPagerGestureLock()
   const routePage = resolveMainPagerPage(pathname)
@@ -77,7 +92,13 @@ function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
     handledIntent.current = nativeIntent.sequence
     switchToRef.current(next)
   }, [nativeIntent, pathname, initialPage])
+  const navigateMain = useCallback<MainNavigation['navigate']>(next => switchToRef.current(next === 'chat' ? 'home' : next), [])
+  const mainNavigation = useMemo<MainNavigation>(() => ({ current: page === 'home' ? 'chat' : page, navigate: navigateMain }), [page, navigateMain])
   const showHome = useCallback(() => switchToRef.current('home'), [])
+  const resumeConversation = useCallback(() => {
+    if (pathname !== '/' && appNavigation) appNavigation.resumeConversation()
+    else switchToRef.current('home')
+  }, [pathname, appNavigation?.resumeConversation])
   const showHistory = useCallback(() => switchToRef.current('history'), [])
   const showSettings = useCallback(() => switchToRef.current('settings'), [])
   const backgroundMode: IsleBackgroundMode = colors.ui.experience.background === 'plain'
@@ -89,6 +110,7 @@ function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
         : colors.ui.experience.background === 'glass'
           ? 'ambient'
           : 'surface'
+  const pageBackgroundMode: IsleBackgroundMode = colors.ui.family === 'animal-island-ui' ? 'none' : backgroundMode
   const backgroundState: IsleBackgroundState = gestureLock?.locked ? 'input' : 'idle'
 
   const pages = [
@@ -96,8 +118,9 @@ function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
       id: 'history' as const,
       node: (
         <RetainedConversationsScreenContent
-          active={page === 'history'}
+          active={focused && page === 'history'}
           onHome={showHome}
+          onResumeConversation={resumeConversation}
         />
       ),
     },
@@ -105,7 +128,7 @@ function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
       id: 'home' as const,
       node: (
         <RetainedHomeScreenContent
-          active={page === 'home'}
+          active={focused && page === 'home'}
           embedded
           settingsTransitionActive={false}
           onHistory={showHistory}
@@ -116,7 +139,7 @@ function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
     {
       id: 'settings' as const,
       node: (
-        <RetainedSettingsScreenContent onHome={showHome} />
+        <RetainedSettingsScreenContent onHome={resumeConversation} />
       ),
     },
   ]
@@ -125,14 +148,15 @@ function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (!isMainPagerTopLevelPath(pathname)) return false
       if (page === 'home') return false
-      switchTo('home')
+      resumeConversation()
       return true
     })
     return () => subscription.remove()
-  }, [page, pathname])
+  }, [page, pathname, resumeConversation])
 
   return (
-    <IsleScreen padded={false} background={backgroundMode} backgroundState={backgroundState} backgroundIntensity={0.96}>
+    <MainNavigationScope value={mainNavigation}>
+    <IsleScreen padded={false} background={pageBackgroundMode} backgroundState={backgroundState} backgroundIntensity={0.96}>
       <View pointerEvents="none" style={[styles.opaqueFallback, { backgroundColor: colors.ui.experience.background === 'plain' ? colors.background.canvas : 'transparent' }]} />
       <View style={{ flex: 1, overflow: 'hidden' }}>
         {pages.map((item) => {
@@ -147,7 +171,7 @@ function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
           return (
             <PagerPage
               key={item.id}
-              active={active}
+              active={focused && active}
               direction={direction}
             >
               {item.node}
@@ -156,15 +180,17 @@ function MainPagerShellInner({ initialPage = 'home' }: MainPagerShellProps) {
         })}
       </View>
     </IsleScreen>
+    </MainNavigationScope>
   )
 
   function switchTo(next: MainPagerPage) {
     if (next === page) return
     blurActivePagerFocus()
     if (next === 'home' && pathname !== MAIN_PAGER_PATH_BY_PAGE.home) {
-      // The root route owns the new composer. Do not mount a disposable copy
-      // in the outgoing shell while the route replacement is still queued.
-      router.replace(MAIN_PAGER_PATH_BY_PAGE.home)
+      // Resume the root route and its composer. The page intent also moves a
+      // retained root from History or Settings back to Home.
+      recordMainPagerNavigationIntent(MAIN_PAGER_PATH_BY_PAGE.home)
+      router.dismissTo(MAIN_PAGER_PATH_BY_PAGE.home)
       return
     }
     setMountedPages((current) => current.has(next) ? current : new Set(current).add(next))

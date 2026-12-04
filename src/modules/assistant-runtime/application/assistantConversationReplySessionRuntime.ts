@@ -28,14 +28,17 @@ export interface AssistantConversationReplySessionActivity {
 export interface AssistantConversationReplySessionRuntimeDependencies<
   TConversation extends AssistantConversationReplySessionConversationLike,
 > {
+  /** Captures the authority to start this reply across the Stop barrier. */
+  captureStartGuard?(): () => void
   stopConversationMessage(conversationId: string): void | Promise<void>
-  getConversation(conversationId: string): TConversation | undefined
+  /** When supplied, the required message must still belong to the conversation. */
+  getConversation(conversationId: string, requiredMessageId?: string): TConversation | undefined
   now(): number
   generateId(): string
   appendMessage(
     conversationId: string,
     message: AssistantConversationReplySessionMessage,
-    options?: { readonly persist?: boolean },
+    options?: { readonly persist?: boolean; readonly answerVersionOf?: string },
   ): void | Promise<void>
   /**
    * Plain and Rich reply starts may defer the placeholder write until
@@ -65,6 +68,7 @@ export interface AssistantConversationReplySessionRuntimeDependencies<
 
 export interface AssistantConversationReplySessionInput {
   readonly conversationId: string
+  readonly answerVersionOf?: string
 }
 
 export interface AssistantConversationReplySessionMissing {
@@ -101,10 +105,12 @@ export function createAssistantConversationReplySessionRuntime<
   async function start(
     input: AssistantConversationReplySessionInput,
   ): Promise<AssistantConversationReplySessionOutcome<TConversation>> {
+    const assertCanStart = dependencies.captureStartGuard?.()
+    assertCanStart?.()
     await dependencies.stopConversationMessage(input.conversationId)
+    assertCanStart?.()
 
-    const conversation = dependencies.getConversation(input.conversationId)
-    if (!conversation) {
+    if (!dependencies.getConversation(input.conversationId)) {
       return {
         kind: 'missing',
         reason: 'conversation_not_found',
@@ -129,8 +135,11 @@ export function createAssistantConversationReplySessionRuntime<
       await dependencies.appendMessage(
         input.conversationId,
         message,
-        dependencies.deferPersistenceUntilAdmission
-          ? { persist: false }
+        dependencies.deferPersistenceUntilAdmission || input.answerVersionOf
+          ? {
+              ...(dependencies.deferPersistenceUntilAdmission ? { persist: false } : {}),
+              ...(input.answerVersionOf ? { answerVersionOf: input.answerVersionOf } : {}),
+            }
           : undefined,
       )
     } catch (error) {
@@ -143,6 +152,16 @@ export function createAssistantConversationReplySessionRuntime<
         error,
       })
       throw error
+    }
+
+    // History can remove the conversation or its placeholder while the append settles.
+    const conversation = dependencies.getConversation(input.conversationId, message.id)
+    if (!conversation) {
+      return {
+        kind: 'missing',
+        reason: 'conversation_not_found',
+        conversationId: input.conversationId,
+      }
     }
     dependencies.startConversationTaskActivity({
       kind: 'chat-turn',
@@ -163,9 +182,7 @@ export function createAssistantConversationReplySessionRuntime<
 
     return {
       kind: 'ready',
-      conversation: dependencies.deferPersistenceUntilAdmission
-        ? dependencies.getConversation(input.conversationId) ?? conversation
-        : conversation,
+      conversation,
       message,
       requestController,
     }

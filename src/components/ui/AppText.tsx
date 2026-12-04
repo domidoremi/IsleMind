@@ -17,14 +17,14 @@ export const Text = forwardRef<NativeText, TextProps>(function AppText({ style, 
   const fontFamily = useContext(AppFontContext)
   const { colors } = useContext(AppTextThemeContext)
   const nested = useContext(TextAncestorContext)
-  const metrics = resolveWebTextMetricsStyle(style)
-  const defaults = nested ? undefined : { fontFamily, color: colors.text }
+  const defaults = nested ? undefined : [colors.design?.semantic.typography.body, { fontFamily, color: colors.text }]
+  const metrics = resolveWebTextMetricsStyle([defaults, style])
   return <TextAncestorContext.Provider value={true}>
     <NativeText {...props} ref={ref} style={metrics ? [defaults, style, metrics] : [defaults, style]} />
   </TextAncestorContext.Provider>
 })
 export type TextInput = NativeTextInput
-export const TextInput = Object.assign(forwardRef<NativeTextInput, TextInputProps>(function AppTextInput({ style, onFocus, onBlur, ...props }, ref) {
+export const TextInput = Object.assign(forwardRef<NativeTextInput, TextInputProps>(function AppTextInput({ style, onFocus, onBlur, disableFullscreenUI = true, ...props }, ref) {
   const fontFamily = useContext(AppFontContext)
   const { colors, mode } = useContext(AppTextThemeContext)
   const [focused, setFocused] = useState(false)
@@ -53,10 +53,12 @@ export const TextInput = Object.assign(forwardRef<NativeTextInput, TextInputProp
     const input = inputRef.current
     if (input?.isFocused?.()) input.blur()
   }, [])
-  const metrics = resolveWebTextMetricsStyle(style)
+  const defaults = [colors.design?.semantic.typography.body, { fontFamily, color: colors.text }]
+  const metrics = resolveWebTextMetricsStyle([defaults, style])
+  // Keep Android landscape editing inside the page, with navigation reachable.
   return <NativeTextInput
-    {...props} {...resolveAppInputThemeProps(colors, mode, Platform.OS, props)} ref={setInputRef}
+    {...props} {...resolveAppInputThemeProps(colors, mode, Platform.OS, props)} ref={setInputRef} disableFullscreenUI={disableFullscreenUI}
     onFocus={(event) => { setFocused(true); onFocus?.(event) }}
     onBlur={(event) => { setFocused(false); onBlur?.(event) }}
-    style={metrics ? [{ fontFamily, color: colors.text }, style, metrics] : [{ fontFamily, color: colors.text }, style]} />
+    style={metrics ? [defaults, style, metrics] : [defaults, style]} />
 }), { State: NativeTextInput.State })

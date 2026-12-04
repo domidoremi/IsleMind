@@ -76,6 +76,7 @@ export interface ProviderProbeRequest {
   apiKey?: string
   timeoutMs?: number
   signal?: AbortSignal
+  assertCurrentConfiguration?(): void
 }
 
 export interface ProviderProbeDependencies {
@@ -84,8 +85,8 @@ export interface ProviderProbeDependencies {
   configurationIssue(provider: AIProvider, apiKey: string): ProviderProbeIssue | undefined
   hostedIssue(provider: AIProvider): ProviderProbeUnsupportedIssue | undefined
   supportsModelDiscovery(provider: AIProvider): boolean
-  discoverModels(provider: AIProvider, timeoutMs: number, signal?: AbortSignal): Promise<AIModel[]>
-  discoverModelsDetailed?(provider: AIProvider, timeoutMs: number, signal?: AbortSignal): Promise<ProviderModelDiscoveryResult>
+  discoverModels(provider: AIProvider, timeoutMs: number, signal?: AbortSignal, assertCurrentConfiguration?: () => void): Promise<AIModel[]>
+  discoverModelsDetailed?(provider: AIProvider, timeoutMs: number, signal?: AbortSignal, assertCurrentConfiguration?: () => void): Promise<ProviderModelDiscoveryResult>
 }
 
 export interface ProviderProbePort {
@@ -162,7 +163,7 @@ export function createProviderProbe(dependencies: ProviderProbeDependencies): Pr
 
       try {
         const timeoutMs = boundedProbeTimeout(request.timeoutMs, dependencies.defaultTimeoutMs)
-        const detailed = await dependencies.discoverModelsDetailed?.(configuredProvider, timeoutMs, request.signal)
+        const detailed = await dependencies.discoverModelsDetailed?.(configuredProvider, timeoutMs, request.signal, request.assertCurrentConfiguration)
         if (detailed && detailed.status !== 'success') {
           const classification: ProviderProbeClassification = detailed.status === 'unsupported' ? 'unsupported_route'
             : detailed.status === 'cancelled' ? 'cancelled' : detailed.failureReason === 'timeout' ? 'timed_out'
@@ -171,7 +172,7 @@ export function createProviderProbe(dependencies: ProviderProbeDependencies): Pr
             : detailed.failureReason === 'malformed' || detailed.failureReason === 'pagination' ? 'malformed_response' : 'network_error'
           return result(baseEvidence, classification, false, startedAt, { httpStatus: detailed.httpStatus, retryAfterMs: detailed.retryAfterMs })
         }
-        const models = detailed?.models ?? await dependencies.discoverModels(configuredProvider, timeoutMs, request.signal)
+        const models = detailed?.models ?? await dependencies.discoverModels(configuredProvider, timeoutMs, request.signal, request.assertCurrentConfiguration)
         throwIfProviderProbeAborted(request.signal)
         const modelDiscovered = models.some((model) => providerProbeModelIdsMatch(model.id, upstreamModel))
         const verifiedAccess = detailed?.valid && detailed.authority === 'access-authoritative'
@@ -225,8 +226,15 @@ export function parseProviderRetryAfterMs(
   if (/^\d+(?:\.\d+)?$/.test(normalized)) {
     return boundRetryAfterMs(Math.ceil(Number(normalized) * 1000))
   }
-  const timestamp = Date.parse(normalized)
-  if (!Number.isFinite(timestamp)) return undefined
+  // Date.parse also accepts non-HTTP values such as "-1" and normalizes invalid calendar dates.
+  const explicitDate = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.exec(normalized)
+    ?? /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT$/.exec(normalized)
+  const asctimeDate = explicitDate ? null
+    : /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} ( \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/.exec(normalized)
+  const day = explicitDate?.[1] ?? asctimeDate?.[1]
+  if (!day) return undefined
+  const timestamp = Date.parse(asctimeDate ? `${normalized} GMT` : normalized)
+  if (!Number.isFinite(timestamp) || new Date(timestamp).getUTCDate() !== Number(day)) return undefined
   return boundRetryAfterMs(Math.max(0, timestamp - nowMs))
 }
 

@@ -1,7 +1,9 @@
 import type { AIModel, AIProvider } from '@/types/providerContracts'
 import { isGitHubModelsProvider } from './providerIdentityPolicy'
+import { normalizeRemoteModelId } from './providerModelDiscoveryMapping'
 import { ProviderHttpError } from './providerOperationResult'
 import { isCredentiallessLocalProvider, parseProviderRetryAfterMs } from './providerProbe'
+import { createProviderReportedModelFilter } from './providerReportedExecution'
 import { withProviderOperationTimeout } from './providerTransportUtils'
 import type { ProviderModelOperation, ProviderModelScopeIdentity } from './providerModelAvailabilityContracts'
 import type { ProviderModelDiscoveryResult } from './providerModelDiscoveryEvidence'
@@ -10,6 +12,7 @@ export { canApplyProviderModelDiscoveryAbsence, type ProviderModelDiscoveryResul
 export interface ProviderModelDiscoveryOptions {
   timeoutMs: number
   signal?: AbortSignal
+  assertCurrentConfiguration?(): void
   scope?: ProviderModelScopeIdentity
   operation?: ProviderModelOperation
 }
@@ -38,6 +41,7 @@ export function createProviderModelDiscoveryAdapter(
   dependencies: ProviderModelDiscoveryAdapterDependencies,
 ): ProviderModelDiscoveryAdapter {
   async function run(provider: AIProvider, options: ProviderModelDiscoveryOptions): Promise<{ result: ProviderModelDiscoveryResult; error?: unknown }> {
+    const callerSignal = options.signal
     const discoveryProvider = normalizeModelDiscoveryProvider(provider)
     const baseUrl = trimTrailingSlash(dependencies.resolveBaseUrl(discoveryProvider))
     const semantics = discoverySemantics(discoveryProvider, baseUrl)
@@ -51,8 +55,9 @@ export function createProviderModelDiscoveryAdapter(
       } } : {}),
       ...(options.operation ? { operation: { scopeId: options.operation.scopeId, epoch: options.operation.epoch, operationId: options.operation.operationId, orderToken: options.operation.orderToken, startedAt: options.operation.startedAt } } : {}),
     }
+    let discoverySignal: AbortSignal | undefined
     try {
-      throwIfProviderModelDiscoveryAborted(options.signal)
+      throwIfProviderModelDiscoveryAborted(callerSignal)
       const issue = dependencies.configurationIssue(provider)
       if (issue) { result.failureReason = 'invalid_configuration'; throw new Error(issue) }
       if (provider.capabilities?.modelList === false || !dependencies.supportsModelList(provider)) { result.source = 'unsupported'; return { result } }
@@ -64,10 +69,21 @@ export function createProviderModelDiscoveryAdapter(
         && discoveryProvider.type !== 'openai'
         && !dependencies.isOpenAICompatible(discoveryProvider)
       ) return { result }
-      await withProviderOperationTimeout(options.timeoutMs, options.signal, async (signal, wait) => {
+      const allowModelText = createProviderReportedModelFilter(discoveryProvider)
+      function rejectCatalogEcho(): never {
+        // No page from this run may replace a saved catalog or publish availability.
+        result.models = []
+        result.advertisedModelIds = []
+        result.valid = false
+        result.failureReason = 'malformed'
+        throw new Error('Invalid model discovery response')
+      }
+      await withProviderOperationTimeout(options.timeoutMs, callerSignal, async (signal, wait) => {
+        discoverySignal = signal
         const seenCursors = new Set<string>()
         let next: string | undefined
         let allValid = true
+        const listedIds = new Set<string>()
         const advertised = new Set<string>()
         do {
           throwIfProviderModelDiscoveryAborted(signal)
@@ -77,12 +93,20 @@ export function createProviderModelDiscoveryAdapter(
             url.searchParams.set(discoveryProvider.type === 'google' ? 'pageToken' : 'after_id', next)
             endpoint = url.toString()
           }
+          options.assertCurrentConfiguration?.()
           const response = await wait(dependencies.request(endpoint, {
             method: 'GET', headers: providerModelDiscoveryHeaders(discoveryProvider, dependencies.resolveHeaders(discoveryProvider)), signal,
-          }, options.timeoutMs))
+          }, options.timeoutMs).then(arrived => {
+            if (!signal.aborted) return arrived
+            // A transport may deliver headers after wait() has already rejected.
+            cancelDiscoveryBody(arrived)
+            throw providerModelDiscoveryAbortReason(signal)
+          }))
           let responseText: string
-          try { responseText = await wait(dependencies.readResponseText(response)) }
-          finally { if (signal.aborted) void response.body?.cancel().catch(() => undefined) }
+          try {
+            throwIfProviderModelDiscoveryAborted(signal)
+            responseText = await wait(dependencies.readResponseText(response))
+          } finally { if (signal.aborted) cancelDiscoveryBody(response) }
           throwIfProviderModelDiscoveryAborted(signal)
           if (!response.ok) throw new ProviderHttpError(response.status, responseText, parseProviderRetryAfterMs(response.headers.get('retry-after')))
           let value: unknown
@@ -92,11 +116,18 @@ export function createProviderModelDiscoveryAdapter(
           const envelope = asRecord(value)
           const items = envelope?.[discoveryProvider.type === 'google' ? 'models' : 'data']
           if (!Array.isArray(items)) { result.failureReason = 'malformed'; throw new ProviderHttpError(response.status, '') }
+          const pagination = readDiscoveryPagination(envelope!, discoveryProvider)
+          if ((pagination.next && !allowModelText(pagination.next)) || hasDisallowedModelText(items, allowModelText)) rejectCatalogEcho()
           if (semantics.source === 'openai' && envelope?.object !== 'list') allValid = false
           for (const item of items) {
             const id = asRecord(item)?.[discoveryProvider.type === 'google' ? 'name' : 'id']
             if (typeof id !== 'string' || !id.trim() || id !== id.trim() || /[\u0000-\u001f]/u.test(id)) { allValid = false; continue }
-            advertised.add(id.replace(/^models\//, ''))
+            const modelId = discoveryProvider.type === 'google' ? id.replace(/^models\//, '')
+              : discoveryProvider.type === 'anthropic' || usesAnthropicCompatibleProtocol ? id
+              : normalizeRemoteModelId(id, discoveryProvider.type)
+            if (!modelId) { allValid = false; continue }
+            listedIds.add(id)
+            advertised.add(modelId)
           }
           let page: AIModel[]
           try {
@@ -104,15 +135,19 @@ export function createProviderModelDiscoveryAdapter(
               : discoveryProvider.type === 'anthropic' || usesAnthropicCompatibleProtocol ? dependencies.mapAnthropic(value)
               : dependencies.mapOpenAICompatible(value, discoveryProvider)
           } catch { result.failureReason = 'malformed'; throw new ProviderHttpError(response.status, '') }
+          if (page.some(model => !allowModelText(model.id) || !allowModelText(model.name)
+            || (model.upstreamProvider && (!allowModelText(model.upstreamProvider.id) || !allowModelText(model.upstreamProvider.name))))) {
+            rejectCatalogEcho()
+          }
           result.models = result.models.length ? uniqueModels([...result.models, ...page]) : page
           result.advertisedModelIds = [...advertised]
           result.valid = allValid
-          const pagination = readDiscoveryPagination(envelope!, discoveryProvider)
-          if (response.headers.get('link')?.includes('rel="next"') && !pagination.next) pagination.status = 'incomplete'
+          if (!pagination.next && hasNextPageLink(response.headers.get('link'))) pagination.status = 'incomplete'
           result.pagination = pagination.status
           const knownContract = ['openai', 'anthropic', 'google'].includes(semantics.source)
-          result.truncation = envelope?.truncated === true || envelope?.capped === true
-            || (typeof envelope?.total === 'number' && envelope.total > advertised.size && pagination.status === 'exhausted')
+          // Compare upstream totals before model identity normalization.
+          result.truncation = result.truncation === 'detected' || envelope?.truncated === true || envelope?.capped === true
+            || (typeof envelope?.total === 'number' && envelope.total > listedIds.size && pagination.status === 'exhausted')
             ? 'detected' : knownContract ? 'none' : 'unknown'
           result.completeness = !allValid || result.truncation === 'detected' || pagination.status === 'incomplete' ? 'partial'
             : knownContract && pagination.status === 'exhausted' ? 'complete' : 'unknown'
@@ -127,13 +162,21 @@ export function createProviderModelDiscoveryAdapter(
       })
       return { result }
     } catch (error) {
-      result.status = options.signal?.aborted ? 'cancelled' : 'failure'
+      const callerCancelled = callerSignal?.aborted === true
+      // The scope has only the caller and its deadline; native signals can lose the abort reason.
+      const deadlineReached = !callerCancelled && discoverySignal?.aborted === true
+      const failure = callerCancelled ? providerModelDiscoveryAbortReason(callerSignal)
+        : deadlineReached && !(error instanceof Error && error.name === 'TimeoutError')
+          ? Object.assign(new Error('The provider operation timed out', { cause: error }), { name: 'TimeoutError' })
+          : error
+      result.status = callerCancelled ? 'cancelled' : 'failure'
       result.completeness = result.models.length ? 'partial' : 'unknown'
       result.pagination = 'incomplete'
-      if (error instanceof ProviderHttpError) { result.httpStatus = error.status; result.retryAfterMs = error.retryAfterMs }
-      result.failureReason ??= options.signal?.aborted ? 'cancelled' : error instanceof ProviderHttpError ? 'http'
-        : error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name) ? 'timeout' : 'network'
-      return { result, error }
+      if (!callerCancelled && failure instanceof ProviderHttpError) { result.httpStatus = failure.status; result.retryAfterMs = failure.retryAfterMs }
+      if (callerCancelled) result.failureReason = 'cancelled'
+      else result.failureReason ??= failure instanceof ProviderHttpError ? 'http'
+        : failure instanceof Error && ['AbortError', 'TimeoutError'].includes(failure.name) ? 'timeout' : 'network'
+      return { result, error: failure }
     }
   }
   return {
@@ -177,9 +220,31 @@ function readDiscoveryPagination(value: Record<string, unknown>, provider: AIPro
   return { status: 'exhausted' }
 }
 
+function hasNextPageLink(header: string | null): boolean {
+  if (!header) return false
+  // Consume link targets and quoted parameter values so they cannot be mistaken for a rel parameter.
+  for (const [, quoted, token] of header.matchAll(/<[^>]*>|"(?:\\.|[^"\\])*"|;\s*rel\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;,\s]+))/gi)) {
+    if ((quoted?.replace(/\\(.)/g, '$1') ?? token ?? '').toLowerCase().split(/\s+/).includes('next')) return true
+  }
+  return false
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
+
+function hasDisallowedModelText(values: readonly unknown[], allow: (text: string) => boolean): boolean {
+  const pending = [...values]
+  while (pending.length) {
+    const value = pending.pop()
+    if (typeof value === 'string' && !allow(value)) return true
+    if (value && typeof value === 'object') {
+      for (const child of Object.values(value)) pending.push(child)
+    }
+  }
+  return false
+}
+
 function uniqueModels(models: AIModel[]): AIModel[] { return [...new Map(models.map((model) => [model.id, model])).values()] }
 
 export function providerModelDiscoveryHeaders(
@@ -228,9 +293,16 @@ function trimTrailingSlash(value: string): string {
 }
 
 function throwIfProviderModelDiscoveryAborted(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) return
-  if (signal.reason !== undefined) throw signal.reason
+  if (signal?.aborted) throw providerModelDiscoveryAbortReason(signal)
+}
+
+function cancelDiscoveryBody(response: Response): void {
+  void response.body?.cancel().catch(() => undefined)
+}
+
+function providerModelDiscoveryAbortReason(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason
   const error = new Error('Provider model discovery was cancelled')
   error.name = 'AbortError'
-  throw error
+  return error
 }

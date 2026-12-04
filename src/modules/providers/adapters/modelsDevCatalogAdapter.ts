@@ -1,0 +1,32 @@
+import { MODELS_DEV_API_URL } from '@/types/modelsDevCatalog'
+
+export const MODELS_DEV_TIMEOUT_MS = 20_000
+export const MODELS_DEV_MAX_RESPONSE_CHARS = 16 * 1024 * 1024
+
+/** Public metadata only. Never reuse provider auth, headers, cookies or transport wrappers. */
+export function createModelsDevCatalogAdapter(fetcher: typeof fetch = fetch) {
+  return Object.freeze({
+    async load(): Promise<unknown> {
+      const controller = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        // Bound the body read too, including transports which ignore abort.
+        return await Promise.race([
+          (async () => {
+            const response = await fetcher(MODELS_DEV_API_URL, {
+              method: 'GET', credentials: 'omit', headers: { Accept: 'application/json' }, signal: controller.signal,
+            })
+            if (!response.ok) throw new Error('models.dev catalog request failed.')
+            if (Number(response.headers.get('content-length')) > MODELS_DEV_MAX_RESPONSE_CHARS) throw new Error('models.dev catalog is too large.')
+            const text = await response.text()
+            if (text.length > MODELS_DEV_MAX_RESPONSE_CHARS) throw new Error('models.dev catalog is too large.')
+            return JSON.parse(text) as unknown
+          })(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => { controller.abort(); reject(new Error('models.dev catalog request timed out.')) }, MODELS_DEV_TIMEOUT_MS)
+          }),
+        ])
+      } finally { if (timer !== undefined) clearTimeout(timer) }
+    },
+  })
+}
