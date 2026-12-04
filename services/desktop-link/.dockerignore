@@ -1,0 +1,7 @@
+target
+android-offline/.gradle
+android-offline/build
+android-offline/app/build
+local-state
+crates/desktop/gen
+reports

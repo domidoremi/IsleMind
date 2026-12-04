@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; background: #122027; color: #e7f2f0; }
+body { margin: 0; }
+main { max-inline-size: 62rem; padding: clamp(1rem, 4vw, 2.5rem); margin-inline: auto; }
+h1 { font-size: 2rem; margin-block: 0 0.5rem; }
+h2 { font-size: 1.25rem; }
+p { line-height: 1.65; color: #b9cfcb; }
+section { padding-block: 1rem; border-block-start: 1px solid #43605d; }
+label { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; margin-block: 0.75rem; }
+input:not([type=checkbox]), select { flex: 1; min-inline-size: 12ch; padding: 0.65rem; border: 1px solid #759c97; border-radius: 0.5rem; font: inherit; }
+button { cursor: pointer; padding: 0.65rem 1rem; margin-block: 0.5rem; margin-inline-end: 0.5rem; border: 1px solid #7ad1c1; border-radius: 0.6rem; background: #195649; color: #f4fffc; font: inherit; }
+button:focus-visible, input:focus-visible { outline: 2px solid #bdffe8; outline-offset: 2px; }
+button:disabled { opacity: 0.6; cursor: wait; }
+fieldset { border: 1px solid #759c97; border-radius: 0.5rem; padding: 1rem; margin-block: 1rem; }
+pre { overflow-wrap: anywhere; white-space: pre-wrap; font: inherit; line-height: 1.6; }
+#qr img { max-inline-size: min(100%, 22rem); block-size: auto; background: white; }
+.sas { font-size: 1.75rem; letter-spacing: 0.2em; }

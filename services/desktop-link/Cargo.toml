@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = ["crates/protocol", "crates/core", "crates/adapter", "crates/bridge", "crates/relay", "crates/android", "crates/desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
+hex = "0.4"
+prost = "=0.14.6"
+prost-types = "=0.14.6"
+prost-build = "=0.14.6"
+rand = "0.9"
+rusqlite = { version = "=0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "fallible_uint"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+snow = "=0.10.0"
+tempfile = "3.23"
+tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "process", "signal"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+zeroize = { version = "1.8", features = ["derive"] }
+desktop-link-protocol = { path = "crates/protocol" }
+desktop-link-core = { path = "crates/core" }
+desktop-link-adapter = { path = "crates/adapter" }
+desktop-link-bridge = { path = "crates/bridge" }
+desktop-link-relay = { path = "crates/relay" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
+
+[profile.dev]
+debug = 1

@@ -1,0 +1,39 @@
+[package]
+name = "desktop-link-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+offline-tests = []
+
+[[bin]]
+name = "desktop-link-recovery-worker"
+path = "tests/support/recovery_worker.rs"
+required-features = ["offline-tests"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+hex.workspace = true
+prost.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac = "0.12"
+snow.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+zeroize.workspace = true
+desktop-link-protocol.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IsleMind 电脑 Agent</title><link rel="stylesheet" href="style.css"><script src="app.js" defer></script></head>
+<body><main>
+<h1>电脑 Agent</h1><p>内部离线开发版 · 真实产品兼容 0/24，核心 0/8</p>
+<p id="notice" role="status" aria-live="polite">正在读取 Bridge 状态…</p>
+<section><h2>配对手机</h2><label>手机可访问的 Bridge 地址<input id="endpoint" type="url" value="ws://127.0.0.1:41820" maxlength="1024"></label><button id="pair">生成两分钟配对码</button><div id="qr"></div><div id="offers"></div></section>
+<section><h2>已配对设备与项目授权</h2><p>先核对两端数字，再逐项允许手机访问项目和 Agent。授权变更后请在手机重新连接。</p><div id="devices"></div></section>
+<section><h2>运行状态</h2><pre id="status"></pre><button id="refresh">刷新</button></section>
+</main></body></html>

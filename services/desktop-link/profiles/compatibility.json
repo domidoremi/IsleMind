@@ -1,0 +1,415 @@
+{
+  "schema": "islemind.desktop-link.compatibility.v1",
+  "baseline": "v3.5",
+  "frozenOn": "2026-11-26",
+  "denominator": 24,
+  "requiredL2AndM1": 22,
+  "requiredCore": 8,
+  "realProductsRun": 1,
+  "passedL2AndM1": 0,
+  "corePassed": 0,
+  "reviewedBatch": null,
+  "fixtureResultsCountTowardCompatibility": false,
+  "products": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "core": true,
+      "interaction": "partial_verified",
+      "modelControl": "partial_verified",
+      "acceptedL2AndM1": false,
+      "evidence": [
+        "../reports/codex-conformance-2026-11-26/README.md",
+        "../reports/codex-conformance-2026-11-27/README.md",
+        "../reports/codex-conformance-2026-11-28-question/README.md"
+      ],
+      "blockers": [
+        "evidence paths refer to local-only historical archives excluded from the public source",
+        "production candidate remains disabled; fixed-version internal conformance only",
+        "typed native question, answer application and reconnect receipt verified in experimental Plan mode; question-to-approved engineering work in the main app remains unverified",
+        "read-only reconciliation of the original upstream UNKNOWN outcome remains unverified",
+        "full real stop/completion race matrix, main application UI and cross-network endurance remain unverified"
+      ],
+      "modelBlockers": [
+        "actual execution model is not reported; settings and requested turn bindings are not actual-model evidence",
+        "full M1 acceptance and production readiness remain unestablished; see scoped conformance evidence"
+      ]
+    },
+    {
+      "id": "claude",
+      "name": "Claude Agent",
+      "core": true,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "third-party subscription login needs prior upstream approval; use API key by default",
+        "Windows standalone availability differs between README and registry",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "available-model listing/current readback and applied-state confirmation not verified",
+        "streaming required; thinking/effort initialization type is not dynamic setter evidence",
+        "authentication and fixed-version conformance pending"
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "core": true,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "pinned runtime/platform and all operations untested"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "copilot",
+      "name": "GitHub Copilot CLI",
+      "core": true,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "ACP public preview",
+        "server-wide policy requires isolated profiles",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "server startup effort and session/new limits do not establish per-session runtime setter",
+        "model catalog/current/selection via this fixed ACP version not independently verified",
+        "do not restart shared server to simulate model parameters"
+      ]
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor CLI",
+      "core": true,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "blocking ask_question/create_plan need typed handling",
+        "IDE live attach not implied",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "core": true,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "private ACP transport does not prove stored session exclusivity",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "private transport does not prove exclusive stored-session ownership",
+        "variant suffix may also change effort; full-state and dependency checks required",
+        "fixed version, confirmation and external writer races need runtime tests"
+      ]
+    },
+    {
+      "id": "cline",
+      "name": "Cline CLI",
+      "core": true,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "CLI and existing IDE task are distinct",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance",
+        "model/mode picker mention is not a complete model read/write/confirmation contract"
+      ]
+    },
+    {
+      "id": "qwen",
+      "name": "Qwen Code",
+      "core": true,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "registry experimental-skills flag is not evidence of ACP stability",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Code",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "legacy Kimi CLI is separate archived runtime",
+        "Windows Git Bash dependency",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "kilo",
+      "name": "Kilo CLI",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "verify stdio and private listener lifecycle",
+        "IDE live attach not implied",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "goose",
+      "name": "Goose",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "old documentation links moved",
+        "actual operations/platform conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "auggie",
+      "name": "Auggie CLI",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "current 1.x prerelease documentation differs from registry 0.x release",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "qoder",
+      "name": "Qoder CLI",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "requires PC-local filesystem/terminal client implementation",
+        "actual conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "kiro",
+      "name": "Kiro CLI",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "registry binary targets do not include Windows",
+        "v2/v3 extensions differ",
+        "actual environment/conformance pending"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "codebuddy",
+      "name": "CodeBuddy Code",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "registry-level evidence only; product/platform/operations untested"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "droid",
+      "name": "Factory Droid",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "entry/distribution and product/platform/operations require verification"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "junie",
+      "name": "Junie",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "CLI/IDE surface and actual operations require verification"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "roo",
+      "name": "Roo Code",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "current-task APIs lack verified atomic task/turn/approval ownership checks",
+        "button API cannot implement remote structured approval"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "aider",
+      "name": "Aider",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "CLI single message does not meet L2",
+        "Python scripting API explicitly unstable",
+        "approval/stop evidence and default auto commits need control"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "openhands",
+      "name": "OpenHands SDK runtime",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "official old CLI no longer maintained; old ACP experimental and not selected",
+        "SDK pending-action groups, precise pause/tool completion, exclusive ownership and Windows/WSL need conformance",
+        "direct execute_tool and sandbox management must never be exposed to phone"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "amp",
+      "name": "Amp",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "community wrapper and underlying CLI both need verification",
+        "cancel then prompt is not native steering",
+        "local execution only"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "mistral_vibe",
+      "name": "Mistral Vibe",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "registry-level evidence only; platform and operations require verification"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "windsurf",
+      "name": "Windsurf Cascade",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "no qualifying public session/turn/approval/stop/ownership control surface verified in this review",
+        "hooks/MCP and Devin local are not Cascade control"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    },
+    {
+      "id": "minimax_code",
+      "name": "MiniMax Code",
+      "core": false,
+      "interaction": "not_run",
+      "modelControl": "not_run",
+      "acceptedL2AndM1": false,
+      "blockers": [
+        "registry-level evidence only; actual product release/platform/operations untested",
+        "model API compatibility is separate"
+      ],
+      "modelBlockers": [
+        "Agent entry/ACP support does not prove model-control implementation",
+        "fixed-version directory/current/readback/ownership/send binding and recovery need conformance"
+      ]
+    }
+  ]
+}

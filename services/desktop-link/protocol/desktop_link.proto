@@ -1,0 +1,1554 @@
+// IsleMind desktop-link v1, promoted from architecture v3.5. This file is the wire source.
+syntax = "proto3";
+package islemind.desktoplink.v1;
+
+message AdapterHello {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  bytes schema_fingerprint = 3;
+  string adapter_version = 4;
+  string runtime_version = 5;
+  bool supports_multiple_sessions = 6;
+}
+
+message AdapterHelloAck {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  bytes schema_fingerprint = 3;
+  string host_id = 4;
+  string runtime_epoch = 5;
+}
+
+message AdapterOpenSession {
+  string session_id = 1;
+  string environment_id = 2;
+  string project_id = 3;
+  string agent_profile_id = 4;
+  uint64 scope_revision = 5;
+  string canonical_working_directory = 6;
+  string command_id = 7;
+  string dispatch_attempt_id = 8;
+  string runtime_epoch = 9;
+}
+
+message AdapterCommand {
+  string session_id = 1;
+  string command_id = 2;
+  string dispatch_attempt_id = 3;
+  string runtime_epoch = 4;
+  optional string assigned_turn_id = 5;
+  AdapterModelBinding model_binding = 6;
+  oneof operation {
+    SendMessage send_message = 10;
+    SteerTurn steer_turn = 11;
+    InterruptTurn interrupt_turn = 12;
+    ResolveApproval resolve_approval = 13;
+    AnswerQuestion answer_question = 14;
+    AdapterSetModelOption set_model_option = 15;
+  }
+}
+
+message AdapterReconcile {
+  string session_id = 1;
+  string command_id = 2;
+  string dispatch_attempt_id = 3;
+  string runtime_epoch = 4;
+  optional string upstream_session_id = 5;
+  optional string upstream_operation_id = 6;
+  optional string upstream_turn_id = 7;
+  string original_runtime_epoch = 8;
+  RemoteOperation operation = 9;
+  string request_id = 10;
+  bytes command_digest = 11;
+  bytes target_digest = 12;
+  string blocker_id = 13;
+}
+
+// An observation never completes, retries, or resolves the original command.
+message AdapterReconcileObservation {
+  AdapterReconcile request = 1;
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    RESULT_METADATA_OBSERVED = 1;
+    RESULT_UNAVAILABLE = 2;
+  }
+  Result result = 2;
+  string thread_status = 3;
+  bytes evidence_digest = 4;
+  enum TurnResult {
+    TURN_RESULT_UNSPECIFIED = 0;
+    TURN_RESULT_NOT_REQUESTED = 1;
+    TURN_RESULT_OBSERVED = 2;
+    TURN_RESULT_NOT_OBSERVED = 3;
+    TURN_RESULT_UNAVAILABLE = 4;
+  }
+  TurnResult turn_result = 5;
+  optional string turn_id = 6;
+  string turn_status = 7;
+  uint32 scanned_turns = 8;
+  uint32 scanned_pages = 9;
+  bool page_limit_reached = 10;
+  bytes turn_evidence_digest = 11;
+}
+
+message ReadUnknownObservation {
+  string command_id = 1;
+  bytes command_digest = 2;
+  bytes target_digest = 3;
+  string blocker_id = 4;
+  bytes request_nonce = 5;
+}
+
+message UnknownCommandObservation {
+  string bridge_identity_epoch = 1;
+  bytes request_nonce = 2;
+  AdapterReconcileObservation observation = 3;
+}
+
+
+message AdapterRuntimeOutput {
+  string session_id = 1;
+  string runtime_epoch = 2;
+  RuntimeEvent event = 3;
+  optional string dispatch_attempt_id = 4;
+}
+
+message AdapterSessionReady {}
+
+message AdapterControlApplied {}
+
+message AdapterPromptObserved {
+  string bridge_turn_id = 1;
+  string upstream_request_id = 2;
+  enum Source {
+    PROMPT_OBSERVATION_UNSPECIFIED = 0;
+    PROMPT_OBSERVATION_ACK = 1;
+    PROMPT_OBSERVATION_ATTRIBUTABLE_UPDATE = 2;
+    PROMPT_OBSERVATION_TERMINAL_RESPONSE = 3;
+  }
+  Source source = 3;
+  bytes evidence_digest = 4;
+}
+
+message AdapterModelValue {
+  ModelSettingKind kind = 1;
+  string source_selector_id = 2;
+  string source_value_id = 3;
+}
+
+message AdapterModelBinding {
+  uint64 model_revision = 1;
+  bytes selection_digest = 2;
+  string source_view_id = 3;
+  repeated AdapterModelValue selections = 4;
+  bool unobservable_agent_default = 5;
+}
+
+message AdapterSetModelOption {
+  string source_view_id = 1;
+  AdapterModelValue choice = 2;
+}
+
+message AdapterModelSelector {
+  AdapterModelValue current = 1;
+  ModelApplyMode apply_mode = 2;
+  uint32 total_options = 3;
+  string display_name = 4;
+  string reason_code = 5;
+  ModelSettingKind kind = 6;
+  string source_selector_id = 7;
+}
+
+message AdapterModelOption {
+  string source_value_id = 1;
+  string display_name = 2;
+  string provider_display_name = 3;
+  string model_display_id = 4;
+  // Native turn-override dependency evidence from the same official model directory.
+  repeated string allowed_reasoning_efforts = 5;
+}
+
+message AdapterModelSelectorCatalog {
+  AdapterModelSelector selector = 1;
+  repeated AdapterModelOption options = 2;
+}
+
+message AdapterModelCatalogContent {
+  repeated AdapterModelSelectorCatalog selectors = 1;
+}
+
+message ModelSelectionDigestEntry {
+  AdapterModelValue value = 1;
+  ModelApplyMode apply_mode = 2;
+}
+
+message ModelSelectionDigestInput {
+  string agent_profile_id = 1;
+  string session_id = 2;
+  string runtime_epoch = 3;
+  repeated ModelSelectionDigestEntry selections = 4;
+  bool unobservable_agent_default = 5;
+}
+
+message AdapterModelObservation {
+  string session_id = 1;
+  string runtime_epoch = 2;
+  string source_view_id = 3;
+  bytes source_catalog_digest = 4;
+  repeated AdapterModelSelector selectors = 5;
+  enum Source {
+    MODEL_SOURCE_UNSPECIFIED = 0;
+    MODEL_SOURCE_SESSION_SETUP = 1;
+    MODEL_SOURCE_SET_RESPONSE = 2;
+    MODEL_SOURCE_SESSION_UPDATE = 3;
+    MODEL_SOURCE_READBACK = 4;
+  }
+  Source source = 6;
+  string upstream_request_id = 7;
+  bytes evidence_digest = 8;
+  bool source_state_complete = 9;
+  bytes policy_fingerprint = 10;
+}
+
+message AdapterReadModelOptions {
+  string session_id = 1;
+  string runtime_epoch = 2;
+  string source_view_id = 3;
+  ModelSettingKind kind = 4;
+  string page_cursor = 5;
+  uint32 page_size = 6;
+  string request_id = 7;
+}
+
+message AdapterModelOptionsPage {
+  string session_id = 1;
+  string runtime_epoch = 2;
+  string source_view_id = 3;
+  ModelSettingKind kind = 4;
+  repeated AdapterModelOption options = 5;
+  string next_page_cursor = 6;
+  string request_id = 7;
+}
+
+message AdapterReply {
+  string session_id = 1;
+  string command_id = 2;
+  string dispatch_attempt_id = 3;
+  enum Outcome {
+    ADAPTER_OUTCOME_UNSPECIFIED = 0;
+    ADAPTER_OUTCOME_ACCEPTED = 1;
+    ADAPTER_OUTCOME_REJECTED_NOT_DISPATCHED = 2;
+    ADAPTER_OUTCOME_UPSTREAM_STATE = 3;
+    ADAPTER_OUTCOME_RESULT_UNKNOWN = 4;
+    ADAPTER_OUTCOME_UPSTREAM_REJECTED = 5;
+  }
+  Outcome outcome = 4;
+  string upstream_operation_id = 5;
+  string bounded_error_code = 6;
+  string upstream_session_id = 7;
+  InterruptOutcome interrupt_outcome = 8;
+  string runtime_epoch = 9;
+  optional string upstream_turn_id = 10;
+  oneof evidence {
+    AdapterSessionReady session_ready = 11;
+    TurnStateEvent turn_state = 12;
+    AdapterControlApplied control_applied = 13;
+    AdapterPromptObserved prompt_observed = 14;
+    AdapterModelObservation model_observed = 15;
+  }
+}
+
+message AdapterEnvelope {
+  oneof body {
+    AdapterHello hello = 1;
+    AdapterHelloAck hello_ack = 2;
+    AdapterOpenSession open_session = 3;
+    AdapterCommand command = 4;
+    AdapterReconcile reconcile = 5;
+    AdapterRuntimeOutput runtime_output = 6;
+    AdapterReply reply = 7;
+    AdapterModelObservation model_observed = 8;
+    AdapterReadModelOptions read_model_options = 9;
+    AdapterModelOptionsPage model_options_page = 10;
+    AdapterReconcileObservation reconcile_observation = 11;
+  }
+}
+
+
+message CreateSessionTarget {
+  string device_id = 1;
+  string environment_id = 2;
+  string project_id = 3;
+  string agent_profile_id = 4;
+  uint64 scope_revision = 5;
+  string capability_revision = 6;
+}
+
+message ExistingSessionTarget {
+  string device_id = 1;
+  string environment_id = 2;
+  string agent_instance_id = 3;
+  string session_id = 4;
+  string runtime_epoch = 5;
+  uint64 expected_session_revision = 6;
+  string project_id = 7;
+  uint64 scope_revision = 8;
+  string capability_revision = 9;
+}
+
+message CreateSession {}
+
+message InitialTurn {}
+
+message PreviousTurn {
+  string turn_id = 1;
+}
+
+message SendMessage {
+  string text = 1;
+  oneof position {
+    InitialTurn first_turn = 2;
+    PreviousTurn after_turn = 3;
+  }
+  uint64 expected_model_revision = 4;
+}
+
+enum ModelSettingKind {
+  MODEL_SETTING_UNSPECIFIED = 0;
+  MODEL_SETTING_MODEL = 1;
+  MODEL_SETTING_REASONING_LEVEL = 2;
+  MODEL_SETTING_VARIANT = 3;
+  MODEL_SETTING_CONTEXT_SIZE = 4;
+}
+
+enum ModelApplyMode {
+  MODEL_APPLY_UNSPECIFIED = 0;
+  MODEL_APPLY_READ_ONLY = 1;
+  MODEL_APPLY_UPSTREAM_SESSION = 2;
+  MODEL_APPLY_BRIDGE_TURN_OVERRIDE = 3;
+}
+
+enum ModelConfigurationStatus {
+  MODEL_CONFIGURATION_UNSPECIFIED = 0;
+  MODEL_CONFIGURATION_READY = 1;
+  MODEL_CONFIGURATION_CHANGING = 2;
+  MODEL_CONFIGURATION_UNKNOWN = 3;
+  MODEL_CONFIGURATION_UNAVAILABLE = 4;
+}
+
+message ModelOption {
+  string option_id = 1;
+  string display_name = 2;
+  string provider_display_name = 3;
+  string model_display_id = 4;
+}
+
+message ModelSelectorState {
+  ModelSettingKind kind = 1;
+  ModelOption current = 2;
+  ModelApplyMode apply_mode = 3;
+  string reason_code = 4;
+}
+
+message ModelConfiguration {
+  uint64 model_revision = 1;
+  string model_catalog_revision = 2;
+  ModelConfigurationStatus status = 3;
+  repeated ModelSelectorState selectors = 4;
+  optional string pending_command_id = 5;
+  bytes selection_digest = 6;
+}
+
+message ReadModelOptions {
+  string session_id = 1;
+  string runtime_epoch = 2;
+  uint64 expected_model_revision = 3;
+  string expected_model_catalog_revision = 4;
+  ModelSettingKind kind = 5;
+  string page_cursor = 6;
+  uint32 page_size = 7;
+  bytes request_nonce = 8;
+}
+
+message ModelOptionsPage {
+  string session_id = 1;
+  string runtime_epoch = 2;
+  uint64 model_revision = 3;
+  string model_catalog_revision = 4;
+  ModelSettingKind kind = 5;
+  repeated ModelOption options = 6;
+  string next_page_cursor = 7;
+  bytes request_nonce = 8;
+}
+
+message SetModelOption {
+  uint64 expected_model_revision = 1;
+  string expected_model_catalog_revision = 2;
+  ModelSettingKind kind = 3;
+  string option_id = 4;
+}
+
+message TurnModelBinding {
+  uint64 model_revision = 1;
+  bytes selection_digest = 2;
+  repeated ModelSelectorState requested = 3;
+}
+
+message TurnModelReport {
+  enum Kind {
+    TURN_MODEL_REPORT_UNSPECIFIED = 0;
+    TURN_MODEL_REPORT_NOT_REPORTED = 1;
+    TURN_MODEL_REPORT_MODEL = 2;
+    TURN_MODEL_REPORT_AUTO_ROUTE = 3;
+  }
+  Kind kind = 1;
+  string provider_display_name = 2;
+  string model_display_id = 3;
+  bool fallback_reported = 4;
+}
+
+message TurnModelReportedEvent {
+  string turn_id = 1;
+  TurnModelReport report = 2;
+  bytes source_evidence_digest = 3;
+}
+
+message SteerTurn {
+  string text = 1;
+  string expected_turn_id = 2;
+}
+
+message InterruptTurn {
+  string turn_id = 1;
+}
+
+message ResolveApproval {
+  string approval_id = 1;
+  string upstream_request_id = 2;
+  uint64 request_revision = 3;
+  bytes content_digest = 4;
+  reserved 5;
+  enum Decision {
+    DECISION_UNSPECIFIED = 0;
+    DECISION_ALLOW_ONCE = 1;
+    DECISION_DENY = 2;
+  }
+  Decision decision = 6;
+}
+
+message StringList {
+  repeated string values = 1;
+}
+
+message AnswerValue {
+  oneof value {
+    string text = 1;
+    bool boolean = 2;
+    sint64 integer = 3;
+    double decimal = 4;
+    string option_id = 5;
+    StringList option_ids = 6;
+  }
+}
+
+message FieldAnswer {
+  string field_id = 1;
+  AnswerValue value = 2;
+}
+
+message AnswerQuestion {
+  string question_id = 1;
+  uint64 schema_revision = 2;
+  repeated FieldAnswer answers = 3;
+}
+
+message CreateSessionCommand {
+  CreateSessionTarget target = 1;
+  CreateSession payload = 2;
+}
+
+message SendMessageCommand {
+  ExistingSessionTarget target = 1;
+  SendMessage payload = 2;
+}
+
+message SteerTurnCommand {
+  ExistingSessionTarget target = 1;
+  SteerTurn payload = 2;
+}
+
+message InterruptTurnCommand {
+  ExistingSessionTarget target = 1;
+  InterruptTurn payload = 2;
+}
+
+message ResolveApprovalCommand {
+  ExistingSessionTarget target = 1;
+  ResolveApproval payload = 2;
+}
+
+message AnswerQuestionCommand {
+  ExistingSessionTarget target = 1;
+  AnswerQuestion payload = 2;
+}
+
+message SetModelOptionCommand {
+  ExistingSessionTarget target = 1;
+  SetModelOption payload = 2;
+}
+
+message RemoteCommand {
+  string command_id = 1;
+  string client_device_id = 2;
+  string pairing_epoch = 3;
+  bytes command_digest = 4;
+  reserved 5;
+  oneof body {
+    CreateSessionCommand create_session = 10;
+    SendMessageCommand send_message = 11;
+    SteerTurnCommand steer_turn = 12;
+    InterruptTurnCommand interrupt_turn = 13;
+    ResolveApprovalCommand resolve_approval = 14;
+    AnswerQuestionCommand answer_question = 15;
+    SetModelOptionCommand set_model_option = 16;
+  }
+}
+
+message ControlLeaseProof {
+  bytes lease_id = 1;
+  uint64 lease_generation = 2;
+}
+
+message SessionLeaseTarget {
+  ExistingSessionTarget target = 1;
+}
+
+message ControlLeaseTarget {
+  oneof resource {
+    CreateSessionTarget create_scope = 1;
+    SessionLeaseTarget session = 2;
+  }
+}
+
+message AcquireControlLease {
+  string request_id = 1;
+  ControlLeaseTarget target = 2;
+  bytes request_nonce = 3;
+}
+
+message RenewControlLease {
+  string request_id = 1;
+  ControlLeaseProof lease_proof = 2;
+  ControlLeaseTarget target = 3;
+  bytes request_nonce = 4;
+  uint64 expected_renew_sequence = 5;
+}
+
+message ReleaseControlLease {
+  string request_id = 1;
+  ControlLeaseProof lease_proof = 2;
+  ControlLeaseTarget target = 3;
+  bytes request_nonce = 4;
+  uint64 expected_renew_sequence = 5;
+}
+
+enum LeaseDenialCode {
+  LEASE_DENIAL_UNSPECIFIED = 0;
+  LEASE_DENIAL_BUSY = 1;
+  LEASE_DENIAL_STALE_TARGET = 2;
+  LEASE_DENIAL_PERMISSION_REQUIRED = 3;
+  LEASE_DENIAL_UNKNOWN_OUTCOME = 4;
+  LEASE_DENIAL_PAIRING_REVOKED = 5;
+  LEASE_DENIAL_EXPIRED = 6;
+  LEASE_DENIAL_REQUEST_ID_CONFLICT = 7;
+  LEASE_DENIAL_STALE_RENEW_SEQUENCE = 8;
+}
+
+message ControlLeaseGrant {
+  bytes lease_id = 1;
+  uint64 lease_generation = 2;
+  uint32 remaining_ttl_ms = 3;
+  bytes resource_digest = 4;
+  string bridge_identity_epoch = 5;
+  uint64 renew_sequence = 6;
+}
+
+message ControlLeaseDenied {
+  bytes resource_digest = 1;
+  LeaseDenialCode reason = 2;
+}
+
+message ControlLeaseReleased {
+  bytes resource_digest = 1;
+  uint64 control_revision = 2;
+}
+
+message ControlLeaseResponse {
+  bytes request_nonce = 1;
+  oneof result {
+    ControlLeaseGrant granted = 2;
+    ControlLeaseDenied denied = 3;
+    ControlLeaseReleased released = 4;
+  }
+}
+
+message SubmitRemoteCommand {
+  RemoteCommand command = 1;
+  ControlLeaseProof lease_proof = 2;
+  bytes request_nonce = 3;
+}
+
+enum CommandAdmissionDenialCode {
+  COMMAND_ADMISSION_DENIAL_UNSPECIFIED = 0;
+  COMMAND_ADMISSION_DENIAL_BUSY = 1;
+  reserved 2;
+  COMMAND_ADMISSION_DENIAL_PERMISSION_REQUIRED = 3;
+  COMMAND_ADMISSION_DENIAL_LEASE_INVALID = 4;
+  COMMAND_ADMISSION_DENIAL_LEDGER_LIMIT = 5;
+  reserved 6;
+}
+
+message CommandAdmissionDenied {
+  reserved 1;
+  string command_id = 2;
+  bytes command_digest = 3;
+  CommandAdmissionDenialCode reason = 4;
+}
+
+message SubmitRemoteCommandResponse {
+  bytes request_nonce = 1;
+  oneof result {
+    CommandReceipt durable_receipt = 2;
+    CommandAdmissionDenied not_admitted = 3;
+    CommandDigestConflict digest_conflict = 4;
+  }
+}
+
+message ResolveUnknownRequest {
+  string resolution_id = 1;
+  string command_id = 2;
+  bytes command_digest = 3;
+  bytes target_digest = 4;
+  enum Resolution {
+    RESOLUTION_UNSPECIFIED = 0;
+    RESOLUTION_CONFIRMED_EXECUTED = 1;
+    RESOLUTION_CONFIRMED_NOT_EXECUTED = 2;
+    RESOLUTION_CONTINUE_WITH_DUPLICATION_RISK = 3;
+  }
+  Resolution resolution = 5;
+  bytes request_nonce = 6;
+  string blocker_id = 7;
+}
+
+message UnknownResolutionReceipt {
+  string resolution_id = 1;
+  string command_id = 2;
+  bytes command_digest = 3;
+  bytes target_digest = 4;
+  ResolveUnknownRequest.Resolution resolution = 5;
+  uint64 audit_revision = 6;
+  string blocker_id = 7;
+}
+
+message UnknownResolutionConflict {
+  string resolution_id = 1;
+}
+
+message ResolveUnknownResponse {
+  string bridge_identity_epoch = 1;
+  bytes request_nonce = 2;
+  oneof result {
+    UnknownResolutionReceipt recorded = 3;
+    UnknownResolutionConflict conflict = 4;
+  }
+}
+
+message ListUnknownCommands {
+  optional string session_id = 1;
+  string page_cursor = 2;
+  uint32 page_size = 3;
+  bytes request_nonce = 4;
+  uint64 expected_control_revision = 5;
+}
+
+message UnknownCommandSummary {
+  string blocker_id = 1;
+  string command_id = 2;
+  RemoteOperation operation = 3;
+  bytes command_digest = 4;
+  bytes target_digest = 5;
+  string session_id = 6;
+  string environment_id = 7;
+  string project_id = 8;
+  string agent_profile_id = 9;
+}
+
+message UnknownCommandsPage {
+  repeated UnknownCommandSummary blockers = 1;
+  string next_page_cursor = 2;
+  bytes request_nonce = 3;
+  uint64 control_revision = 4;
+}
+
+enum RemoteOperation {
+  REMOTE_OPERATION_UNSPECIFIED = 0;
+  REMOTE_OPERATION_CREATE_SESSION = 1;
+  REMOTE_OPERATION_SEND_MESSAGE = 2;
+  REMOTE_OPERATION_STEER_TURN = 3;
+  REMOTE_OPERATION_INTERRUPT_TURN = 4;
+  REMOTE_OPERATION_RESOLVE_APPROVAL = 5;
+  REMOTE_OPERATION_ANSWER_QUESTION = 6;
+  REMOTE_OPERATION_SET_MODEL_OPTION = 7;
+}
+
+enum CapabilityOperation {
+  CAPABILITY_OPERATION_UNSPECIFIED = 0;
+  CAPABILITY_OPERATION_CREATE_SESSION = 1;
+  CAPABILITY_OPERATION_SEND_MESSAGE = 2;
+  CAPABILITY_OPERATION_STEER_TURN = 3;
+  CAPABILITY_OPERATION_INTERRUPT_TURN = 4;
+  CAPABILITY_OPERATION_RESOLVE_APPROVAL = 5;
+  CAPABILITY_OPERATION_ANSWER_QUESTION = 6;
+  CAPABILITY_OPERATION_LIST_SESSIONS = 7;
+  CAPABILITY_OPERATION_READ_HISTORY = 8;
+  CAPABILITY_OPERATION_READ_DIFF = 9;
+  CAPABILITY_OPERATION_TRANSFER_FILES = 10;
+  CAPABILITY_OPERATION_READ_MODEL_CONFIGURATION = 11;
+  CAPABILITY_OPERATION_SET_MODEL_OPTION = 12;
+}
+
+enum CommandStatus {
+  COMMAND_STATUS_UNSPECIFIED = 0;
+  COMMAND_STATUS_ACCEPTED = 1;
+  COMMAND_STATUS_DISPATCHING = 2;
+  COMMAND_STATUS_RUNNING = 3;
+  COMMAND_STATUS_AWAITING_APPROVAL = 4;
+  COMMAND_STATUS_SUCCEEDED = 5;
+  COMMAND_STATUS_FAILED = 6;
+  COMMAND_STATUS_CANCELLED_BEFORE_DISPATCH = 7;
+  COMMAND_STATUS_REJECTED = 8;
+  COMMAND_STATUS_UNKNOWN_OUTCOME = 9;
+  COMMAND_STATUS_INTERRUPTED = 10;
+}
+
+enum InterruptOutcome {
+  INTERRUPT_OUTCOME_UNSPECIFIED = 0;
+  INTERRUPT_OUTCOME_REQUESTED = 1;
+  INTERRUPT_OUTCOME_STOPPED = 2;
+  INTERRUPT_OUTCOME_ALREADY_TERMINAL = 3;
+}
+
+enum CommandRejectionCode {
+  COMMAND_REJECTION_UNSPECIFIED = 0;
+  COMMAND_REJECTION_STALE_TARGET = 1;
+  COMMAND_REJECTION_SCOPE_REVOKED = 2;
+  COMMAND_REJECTION_CAPABILITY_MISMATCH = 3;
+  reserved 4 to 6;
+  COMMAND_REJECTION_STALE_MODEL = 7;
+  COMMAND_REJECTION_INVALID_MODEL_OPTION = 8;
+  COMMAND_REJECTION_MODEL_CHANGE_REQUIRES_IDLE = 9;
+  COMMAND_REJECTION_MODEL_STATE_UNCONFIRMED = 10;
+}
+
+message CommandStatusRequest {
+  string client_device_id = 1;
+  string pairing_epoch = 2;
+  string command_id = 3;
+  bytes command_digest = 4;
+  bytes request_nonce = 5;
+}
+
+message CommandReceipt {
+  string bridge_identity_epoch = 1;
+  string client_device_id = 2;
+  string pairing_epoch = 3;
+  reserved 4;
+  string command_id = 5;
+  RemoteOperation operation = 6;
+  bytes command_digest = 7;
+  uint64 ledger_revision = 8;
+  CommandStatus status = 9;
+  CommandRejectionCode rejection_code = 10;
+  optional string session_id = 11;
+  InterruptOutcome interrupt_outcome = 12;
+  bytes target_digest = 13;
+  optional string blocker_id = 14;
+}
+
+message CommandNotFound {
+  string client_device_id = 1;
+  string pairing_epoch = 2;
+  string command_id = 3;
+  bytes command_digest = 4;
+}
+
+message CommandDigestConflict {
+  string command_id = 1;
+}
+
+message CommandStatusResponse {
+  string bridge_identity_epoch = 1;
+  bytes request_nonce = 2;
+  oneof result {
+    CommandReceipt found = 3;
+    CommandNotFound not_found = 4;
+    CommandDigestConflict digest_conflict = 5;
+  }
+}
+
+enum PairingPermission {
+  PAIRING_PERMISSION_UNSPECIFIED = 0;
+  PAIRING_PERMISSION_READ = 1;
+  PAIRING_PERMISSION_CREATE = 2;
+  PAIRING_PERMISSION_WRITE = 3;
+  PAIRING_PERMISSION_APPROVE = 4;
+  PAIRING_PERMISSION_STOP = 5;
+  PAIRING_PERMISSION_RECONCILE_UNKNOWN = 6;
+  PAIRING_PERMISSION_SET_MODEL = 7;
+}
+
+message PairingGrantSnapshot {
+  string client_device_id = 1;
+  string pairing_epoch = 2;
+  uint64 grant_revision = 3;
+  reserved 4;
+}
+
+message BridgeSessionBootstrap {
+  string bridge_identity_epoch = 1;
+  string device_id = 2;
+  uint64 control_revision = 3;
+  PairingGrantSnapshot grant_snapshot = 4;
+  string capability_catalog_revision = 5;
+  reserved 6, 7;
+  AgentCatalogPage agent_catalog = 8;
+}
+
+message PairingGrantChanged {
+  uint64 control_revision = 1;
+  PairingGrantSnapshot grant_snapshot = 2;
+  string capability_catalog_revision = 3;
+}
+
+message ProjectSummary {
+  string environment_id = 1;
+  string project_id = 2;
+  string display_name = 3;
+  uint64 scope_revision = 4;
+}
+
+message CapabilityEntry {
+  CapabilityOperation operation = 1;
+  enum State {
+    CAPABILITY_STATE_UNSPECIFIED = 0;
+    CAPABILITY_STATE_SUPPORTED = 1;
+    CAPABILITY_STATE_UNSUPPORTED = 2;
+    CAPABILITY_STATE_UNVERIFIED = 3;
+  }
+  State state = 2;
+  enum Mode {
+    CAPABILITY_MODE_UNSPECIFIED = 0;
+    CAPABILITY_MODE_NATIVE = 1;
+    CAPABILITY_MODE_BRIDGE_MANAGED = 2;
+  }
+  Mode mode = 3;
+  string reason_code = 4;
+}
+
+message AgentProfileSummary {
+  string agent_profile_id = 1;
+  string display_name = 2;
+  string runtime_name = 3;
+  string runtime_version = 4;
+  string adapter_version = 5;
+  string capability_revision = 6;
+  repeated CapabilityEntry capabilities = 7;
+}
+
+message AgentCatalogEntry {
+  ProjectSummary project = 1;
+  AgentProfileSummary agent_profile = 2;
+  repeated PairingPermission permissions = 3;
+}
+
+message ReadAgentCatalog {
+  uint64 expected_grant_revision = 1;
+  string expected_capability_catalog_revision = 2;
+  string page_cursor = 3;
+  uint32 page_size = 4;
+  bytes request_nonce = 5;
+}
+
+message AgentCatalogPage {
+  uint64 grant_revision = 1;
+  string capability_catalog_revision = 2;
+  repeated AgentCatalogEntry entries = 3;
+  string next_page_cursor = 4;
+  bytes request_nonce = 5;
+}
+
+message FinalizePairing {
+  string offer_id = 1;
+  string client_device_id = 2;
+  string pairing_epoch = 3;
+  bytes client_static_public_key = 4;
+  bytes handshake_hash = 5;
+  bytes request_nonce = 6;
+}
+
+message PairingFinalized {
+  bytes request_nonce = 1;
+  string device_id = 2;
+  string client_device_id = 3;
+  string pairing_epoch = 4;
+  uint64 control_revision = 5;
+}
+
+message RevokePairingRequest {
+  string request_id = 1;
+  bytes request_nonce = 2;
+}
+
+message RevokePairingResponse {
+  bytes request_nonce = 1;
+  string pairing_epoch = 2;
+  uint64 control_revision = 3;
+  bool revoked = 4;
+}
+
+message FetchSessionSnapshot {
+  string session_id = 1;
+  bytes request_nonce = 2;
+}
+
+message ReadPendingControls {
+  string session_id = 1;
+  uint64 expected_control_revision = 2;
+  string page_cursor = 3;
+  uint32 page_size = 4;
+  bytes request_nonce = 5;
+}
+
+message ReadSessionHistory {
+  string session_id = 1;
+  string before_page_cursor = 2;
+  uint32 page_size = 3;
+  bytes request_nonce = 4;
+  // Explicitly release a previous read view owned by this reader and session.
+  string replaces_history_view_id = 5;
+}
+
+message ListSessions {
+  optional string environment_id = 1;
+  optional string project_id = 2;
+  string page_cursor = 3;
+  uint32 page_size = 4;
+  bytes request_nonce = 5;
+}
+
+message SessionSummary {
+  string session_id = 1;
+  string environment_id = 2;
+  string project_id = 3;
+  string agent_profile_id = 4;
+  optional string agent_instance_id = 5;
+  optional string runtime_epoch = 6;
+  optional string capability_revision = 7;
+  uint64 scope_revision = 8;
+  uint64 session_revision = 9;
+  uint64 control_revision = 10;
+  SessionSnapshot.State state = 11;
+  optional string active_turn_id = 12;
+  string display_title = 13;
+  uint64 last_activity_unix_ms = 14;
+  uint32 pending_approvals = 15;
+  uint32 pending_questions = 16;
+  uint64 model_revision = 17;
+  ModelConfigurationStatus model_status = 18;
+}
+
+message SessionsPage {
+  repeated SessionSummary sessions = 1;
+  string next_page_cursor = 2;
+  bytes request_nonce = 3;
+}
+
+message SessionHistoryPage {
+  string session_id = 1;
+  reserved 2;
+  string next_before_page_cursor = 3;
+  bytes request_nonce = 4;
+  bool history_complete = 5;
+  repeated MaterializedItem items = 6;
+  string history_view_id = 7;
+}
+
+message ReadItemContent {
+  string session_id = 1;
+  string content_cursor = 2;
+  uint32 max_bytes = 3;
+  bytes request_nonce = 4;
+}
+
+message ItemContentPage {
+  string session_id = 1;
+  string item_id = 2;
+  string runtime_epoch = 3;
+  uint64 item_revision = 4;
+  uint64 byte_offset = 5;
+  bytes utf8_content = 6;
+  uint64 total_utf8_bytes = 7;
+  bytes content_digest = 8;
+  string next_content_cursor = 9;
+  bytes request_nonce = 10;
+}
+
+message SubscribeRuntimeResponse {
+  bytes request_nonce = 1;
+  string subscription_id = 2;
+  string session_id = 3;
+  string runtime_epoch = 4;
+  uint64 next_runtime_seq = 5;
+}
+
+message SubscribeRuntime {
+  string subscription_id = 1;
+  string session_id = 2;
+  string runtime_epoch = 3;
+  uint64 after_runtime_seq = 4;
+  bytes request_nonce = 5;
+}
+
+message AckRuntime {
+  string subscription_id = 1;
+  string session_id = 2;
+  string runtime_epoch = 3;
+  uint64 committed_runtime_seq = 4;
+}
+
+message StringOption {
+  string option_id = 1;
+  string label = 2;
+}
+
+message TextInputSpec {
+  uint32 max_text_bytes = 1;
+}
+
+message BooleanInputSpec {}
+
+message IntegerInputSpec {
+  optional sint64 minimum = 1;
+  optional sint64 maximum = 2;
+}
+
+message DecimalInputSpec {
+  optional double minimum = 1;
+  optional double maximum = 2;
+}
+
+message SingleSelectInputSpec {
+  repeated StringOption options = 1;
+}
+
+message MultiSelectInputSpec {
+  repeated StringOption options = 1;
+  uint32 max_selections = 2;
+}
+
+message QuestionField {
+  string field_id = 1;
+  string label = 2;
+  bool required = 3;
+  oneof input {
+    TextInputSpec text_input = 4;
+    BooleanInputSpec boolean_input = 5;
+    IntegerInputSpec integer_input = 6;
+    DecimalInputSpec decimal_input = 7;
+    SingleSelectInputSpec single_select = 8;
+    MultiSelectInputSpec multi_select = 9;
+  }
+}
+
+message PlanTodo {
+  string id = 1;
+  string content = 2;
+  enum State {
+    PLAN_TODO_STATE_UNSPECIFIED = 0;
+    PLAN_TODO_STATE_PENDING = 1;
+    PLAN_TODO_STATE_IN_PROGRESS = 2;
+    PLAN_TODO_STATE_COMPLETED = 3;
+    PLAN_TODO_STATE_CANCELLED = 4;
+  }
+  State state = 3;
+}
+
+message PlanPhase {
+  string name = 1;
+  repeated string todo_ids = 2;
+}
+
+message PlanApprovalContent {
+  string name = 1;
+  string overview = 2;
+  string markdown = 3;
+  repeated PlanTodo todos = 4;
+  bool is_project = 5;
+  repeated PlanPhase phases = 6;
+}
+
+message ApprovalRequestedEvent {
+  string approval_id = 1;
+  string upstream_request_id = 2;
+  uint64 request_revision = 3;
+  bytes content_digest = 4;
+  string tool_name = 5;
+  string action_summary = 6;
+  repeated string relative_paths = 7;
+  repeated string requested_effects = 8;
+  message ActionDetail {
+    string label = 1;
+    string value = 2;
+  }
+  repeated ActionDetail action_details = 9;
+  string reason = 10;
+  uint64 display_expires_at_unix_ms = 11;
+  bool presentation_complete = 12;
+  bool contains_redacted_secret = 13;
+  enum Kind {
+    APPROVAL_KIND_UNSPECIFIED = 0;
+    APPROVAL_KIND_TOOL_PERMISSION = 1;
+    APPROVAL_KIND_PLAN_ACCEPTANCE = 2;
+  }
+  Kind kind = 14;
+  PlanApprovalContent plan = 15;
+  string upstream_tool_call_id = 16;
+}
+
+message ApprovalResolvedEvent {
+  string approval_id = 1;
+  bytes content_digest = 2;
+  ResolveApproval.Decision decision = 3;
+  enum State {
+    APPROVAL_RESOLVED_STATE_UNSPECIFIED = 0;
+    APPROVAL_RESOLVED_STATE_ACCEPTED_BY_AGENT = 1;
+    APPROVAL_RESOLVED_STATE_REJECTED_BY_AGENT = 2;
+    APPROVAL_RESOLVED_STATE_EXPIRED = 3;
+  }
+  State state = 4;
+}
+
+message QuestionRequestedEvent {
+  string question_id = 1;
+  uint64 schema_revision = 2;
+  string prompt = 3;
+  repeated QuestionField fields = 4;
+}
+
+message PendingControl {
+  oneof control {
+    ApprovalRequestedEvent approval = 1;
+    QuestionRequestedEvent question = 2;
+  }
+}
+
+message MessageDeltaEvent {
+  string item_id = 1;
+  uint64 byte_offset = 2;
+  bytes utf8_delta = 3;
+}
+
+message MessageItemCreatedEvent {
+  string item_id = 1;
+  string command_id = 2;
+  enum Role {
+    MESSAGE_ROLE_UNSPECIFIED = 0;
+    MESSAGE_ROLE_USER = 1;
+    MESSAGE_ROLE_ASSISTANT = 2;
+  }
+  Role role = 3;
+  bytes utf8_content = 4;
+  string turn_id = 5;
+}
+
+message ItemCompletedEvent {
+  string item_id = 1;
+  bytes final_content_digest = 2;
+  uint64 total_utf8_bytes = 3;
+}
+
+message TurnStateEvent {
+  string turn_id = 1;
+  enum State {
+    TURN_STATE_UNSPECIFIED = 0;
+    TURN_STATE_STARTED = 1;
+    TURN_STATE_COMPLETED = 2;
+    TURN_STATE_FAILED = 3;
+    TURN_STATE_INTERRUPTED = 4;
+  }
+  State state = 2;
+  string summary = 3;
+  TurnModelBinding requested_model = 4;
+  TurnModelReport reported_model = 5;
+}
+
+message ActivityEvent {
+  string activity_id = 1;
+  enum Kind {
+    ACTIVITY_KIND_UNSPECIFIED = 0;
+    ACTIVITY_KIND_TOOL_CALL = 1;
+    ACTIVITY_KIND_FILE_CHANGE = 2;
+    ACTIVITY_KIND_TEST = 3;
+    ACTIVITY_KIND_AGENT_STATUS = 4;
+  }
+  Kind kind = 2;
+  string display_label = 3;
+  enum State {
+    ACTIVITY_STATE_UNSPECIFIED = 0;
+    ACTIVITY_STATE_STARTED = 1;
+    ACTIVITY_STATE_RUNNING = 2;
+    ACTIVITY_STATE_SUCCEEDED = 3;
+    ACTIVITY_STATE_FAILED = 4;
+    ACTIVITY_STATE_INTERRUPTED = 5;
+  }
+  State state = 4;
+  string turn_id = 5;
+}
+
+message RuntimeEvent {
+  uint64 runtime_seq = 1;
+  uint64 control_revision = 2;
+  uint64 first_runtime_seq = 3;
+  oneof event {
+    MessageItemCreatedEvent message_item_created = 9;
+    MessageDeltaEvent message_delta = 10;
+    ItemCompletedEvent item_completed = 11;
+    ApprovalRequestedEvent approval_requested = 12;
+    ApprovalResolvedEvent approval_resolved = 13;
+    QuestionRequestedEvent question_requested = 14;
+    TurnStateEvent turn_state = 15;
+    ActivityEvent activity = 16;
+    CommandReceipt command_status = 17;
+    ModelConfiguration model_configuration_changed = 18;
+    TurnModelReportedEvent turn_model_reported = 19;
+  }
+}
+
+message MessageContentSnapshot {
+  MessageItemCreatedEvent.Role role = 1;
+  optional string command_id = 2;
+  bytes utf8_prefix = 3;
+  uint64 total_utf8_bytes = 4;
+  bytes content_digest = 5;
+  bool content_available = 6;
+  bool terminal = 7;
+  string next_content_cursor = 8;
+}
+
+message MaterializedItem {
+  string item_id = 1;
+  string runtime_epoch = 2;
+  uint64 item_revision = 3;
+  uint64 history_ordinal = 4;
+  string turn_id = 5;
+  oneof content {
+    MessageContentSnapshot message = 10;
+    ActivityEvent activity = 11;
+  }
+}
+
+message SessionSnapshot {
+  string session_id = 1;
+  string environment_id = 2;
+  string project_id = 3;
+  string agent_profile_id = 4;
+  optional string agent_instance_id = 5;
+  optional string runtime_epoch = 6;
+  optional string capability_revision = 7;
+  uint64 scope_revision = 8;
+  uint64 session_revision = 9;
+  uint64 control_revision = 10;
+  uint64 runtime_watermark = 11;
+  reserved 12;
+  enum State {
+    SESSION_STATE_UNSPECIFIED = 0;
+    SESSION_STATE_PROVISIONING = 1;
+    SESSION_STATE_READY = 2;
+    SESSION_STATE_RUNNING = 3;
+    SESSION_STATE_WAITING_FOR_USER = 4;
+    SESSION_STATE_UNKNOWN_OUTCOME = 5;
+    SESSION_STATE_CLOSED = 6;
+  }
+  State state = 13;
+  optional string active_turn_id = 14;
+  reserved 15, 16;
+  bool runtime_history_complete = 17;
+  bytes request_nonce = 18;
+  uint32 pending_approval_count = 19;
+  uint32 pending_question_count = 20;
+  bool pending_controls_complete = 21;
+  string next_pending_controls_cursor = 22;
+  bool materialized_items_complete = 23;
+  string next_before_page_cursor = 24;
+  repeated PendingControl pending_controls = 25;
+  repeated MaterializedItem materialized_items = 26;
+  string history_view_id = 27;
+  uint32 unresolved_unknown_count = 28;
+  ModelConfiguration model_configuration = 29;
+  TurnModelBinding active_turn_model_binding = 30;
+  TurnModelReport active_turn_model_report = 31;
+}
+
+message PendingControlsPage {
+  string session_id = 1;
+  uint64 control_revision = 2;
+  repeated PendingControl controls = 3;
+  string next_page_cursor = 4;
+  bool complete = 5;
+  bytes request_nonce = 6;
+}
+
+message RuntimeEventBatch {
+  string subscription_id = 1;
+  string session_id = 2;
+  string runtime_epoch = 3;
+  uint64 first_runtime_seq = 4;
+  uint64 last_runtime_seq = 5;
+  repeated RuntimeEvent events = 6;
+  bytes request_nonce = 7;
+}
+
+message RuntimeStreamGap {
+  string subscription_id = 1;
+  string session_id = 2;
+  string current_runtime_epoch = 3;
+  uint64 oldest_available_runtime_seq = 4;
+  uint64 current_runtime_watermark = 5;
+  enum Reason {
+    STREAM_GAP_UNSPECIFIED = 0;
+    STREAM_GAP_RETENTION_EXPIRED = 1;
+    STREAM_GAP_RUNTIME_RESTARTED = 2;
+    STREAM_GAP_SLOW_CONSUMER = 3;
+  }
+  Reason reason = 6;
+  bytes request_nonce = 7;
+}
+
+message ListChangedFiles {
+  string session_id = 1;
+  string page_cursor = 2;
+  uint32 page_size = 3;
+  bytes request_nonce = 4;
+}
+
+message AgentObjectOrigin {
+  string runtime_epoch = 1;
+  string turn_id = 2;
+  oneof object {
+    string item_id = 3;
+    string tool_call_id = 4;
+  }
+  bytes source_event_digest = 5;
+}
+
+message ChangedFile {
+  string file_handle_id = 1;
+  string display_path_relative_to_project = 2;
+  sint64 additions = 3;
+  sint64 deletions = 4;
+  bytes content_digest = 5;
+  AgentObjectOrigin origin = 6;
+  bytes base_content_digest = 7;
+  enum Kind {
+    CHANGE_KIND_UNSPECIFIED = 0;
+    CHANGE_KIND_ADDED = 1;
+    CHANGE_KIND_MODIFIED = 2;
+    CHANGE_KIND_DELETED = 3;
+  }
+  Kind kind = 8;
+}
+
+message ChangedFilesPage {
+  string session_id = 1;
+  repeated ChangedFile files = 2;
+  string next_page_cursor = 3;
+  bytes request_nonce = 4;
+}
+
+message ReadDiff {
+  string session_id = 1;
+  string file_handle_id = 2;
+  string page_cursor = 3;
+  uint32 max_bytes = 4;
+  bytes request_nonce = 5;
+}
+
+message DiffPage {
+  string session_id = 1;
+  string file_handle_id = 2;
+  uint64 scope_revision = 3;
+  bytes diff_digest = 4;
+  bytes utf8_unified_diff = 5;
+  string next_page_cursor = 6;
+  bytes request_nonce = 7;
+  bytes page_digest = 8;
+}
+
+message OpenFileTransfer {
+  string session_id = 1;
+  string file_handle_id = 2;
+  uint64 scope_revision = 3;
+  bytes expected_content_digest = 4;
+  bytes request_nonce = 5;
+}
+
+message FileTransferGrant {
+  string transfer_id = 1;
+  uint64 total_bytes = 2;
+  bytes content_digest = 3;
+  uint32 chunk_bytes = 4;
+  bytes request_nonce = 5;
+}
+
+message FileChunk {
+  string transfer_id = 1;
+  uint64 byte_offset = 2;
+  bytes content = 3;
+  bool final_chunk = 4;
+}
+
+message CancelFileTransfer {
+  string transfer_id = 1;
+  bytes request_nonce = 2;
+}
+
+message CancelFileTransferResponse {
+  string transfer_id = 1;
+  bytes request_nonce = 2;
+  bool cancelled = 3;
+}
+
+message BridgeError {
+  bytes request_nonce = 1;
+  enum Code {
+    BRIDGE_ERROR_UNSPECIFIED = 0;
+    BRIDGE_ERROR_INVALID_FRAME = 1;
+    BRIDGE_ERROR_UNSUPPORTED_VERSION = 2;
+    BRIDGE_ERROR_NOT_AUTHORIZED = 3;
+    BRIDGE_ERROR_STALE_TARGET = 4;
+    BRIDGE_ERROR_BUSY = 5;
+    BRIDGE_ERROR_NOT_FOUND = 6;
+    BRIDGE_ERROR_RATE_LIMITED = 7;
+    BRIDGE_ERROR_STALE_CURSOR = 8;
+    BRIDGE_ERROR_CAPABILITY_UNSUPPORTED = 9;
+  }
+  Code code = 2;
+}
+
+message ClientRequest {
+  oneof request {
+    AcquireControlLease acquire_lease = 1;
+    RenewControlLease renew_lease = 2;
+    ReleaseControlLease release_lease = 3;
+    SubmitRemoteCommand submit_command = 4;
+    CommandStatusRequest command_status = 5;
+    ResolveUnknownRequest resolve_unknown = 6;
+    RevokePairingRequest revoke_pairing = 7;
+    FetchSessionSnapshot fetch_session_snapshot = 8;
+    SubscribeRuntime subscribe_runtime = 9;
+    AckRuntime ack_runtime = 10;
+    ListChangedFiles list_changed_files = 11;
+    ReadDiff read_diff = 12;
+    OpenFileTransfer open_file_transfer = 13;
+    CancelFileTransfer cancel_file_transfer = 14;
+    ListSessions list_sessions = 15;
+    ReadSessionHistory read_session_history = 16;
+    ReadPendingControls read_pending_controls = 20;
+    FinalizePairing finalize_pairing = 21;
+    ReadItemContent read_item_content = 22;
+    ListUnknownCommands list_unknown_commands = 23;
+    ReadAgentCatalog read_agent_catalog = 24;
+    ReadModelOptions read_model_options = 25;
+    ReadUnknownObservation read_unknown_observation = 26;
+  }
+}
+
+message BridgeMessage {
+  oneof message {
+    BridgeSessionBootstrap bootstrap = 1;
+    ControlLeaseResponse lease_response = 2;
+    SubmitRemoteCommandResponse submit_response = 3;
+    CommandStatusResponse command_status = 4;
+    ResolveUnknownResponse resolve_unknown = 5;
+    RevokePairingResponse revoke_pairing = 6;
+    PairingGrantChanged grant_changed = 7;
+    SessionSnapshot session_snapshot = 8;
+    RuntimeEventBatch runtime_events = 9;
+    RuntimeStreamGap runtime_gap = 10;
+    ChangedFilesPage changed_files = 11;
+    DiffPage diff_page = 12;
+    FileTransferGrant file_transfer_grant = 13;
+    BridgeError error = 15;
+    SessionsPage sessions_page = 16;
+    SessionHistoryPage session_history = 17;
+    SubscribeRuntimeResponse subscription_ready = 18;
+    CancelFileTransferResponse cancel_file_transfer = 19;
+    PendingControlsPage pending_controls_page = 20;
+    PairingFinalized pairing_finalized = 21;
+    ItemContentPage item_content_page = 22;
+    UnknownCommandsPage unknown_commands_page = 23;
+    AgentCatalogPage agent_catalog_page = 24;
+    ModelOptionsPage model_options_page = 25;
+    UnknownCommandObservation unknown_command_observation = 26;
+  }
+}
+
+message SupportedProtocolVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+  bytes schema_fingerprint = 3;
+}
+
+message ClientHello {
+  string client_build = 1;
+  repeated SupportedProtocolVersion supported_versions = 2;
+}
+
+message ServerHello {
+  SupportedProtocolVersion selected_version = 1;
+  string bridge_build = 2;
+}
+
+message ProtocolHelloFrame {
+  oneof hello {
+    ClientHello client_hello = 1;
+    ServerHello server_hello = 2;
+  }
+}
+
+message ProtocolEnvelope {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  fixed64 envelope_sequence = 3;
+  oneof body {
+    ClientRequest client_request = 10;
+    BridgeMessage bridge_message = 11;
+  }
+}
+
+message BulkEnvelope {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  fixed64 envelope_sequence = 3;
+  oneof body {
+    FileChunk server_file_chunk = 10;
+  }
+}
+
+message TransportFrame {
+  oneof frame {
+    ProtocolHelloFrame hello = 1;
+    ProtocolEnvelope control = 2;
+    BulkEnvelope bulk = 3;
+  }
+}

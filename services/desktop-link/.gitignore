@@ -1,0 +1,4 @@
+/target/
+/local-state/
+/crates/desktop/gen/
+/reports/

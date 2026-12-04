@@ -1,0 +1,49 @@
+[package]
+name = "desktop-link-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+offline-tests = []
+conformance-trace = ["desktop-link-adapter/test-fixtures"]
+
+[[example]]
+name = "codex_stop_real_conformance"
+required-features = ["conformance-trace"]
+
+[[example]]
+name = "offline_harness_server"
+required-features = ["offline-tests"]
+
+[[example]]
+name = "android_codex_harness_server"
+required-features = ["offline-tests"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+prost.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+zeroize.workspace = true
+desktop-link-protocol.workspace = true
+desktop-link-core.workspace = true
+desktop-link-adapter.workspace = true
+ed25519-dalek = "=2.2.0"
+qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+desktop-link-relay.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

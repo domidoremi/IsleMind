@@ -1,0 +1,38 @@
+[package]
+name = "desktop-link-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+test-fixtures = []
+
+[dependencies]
+anyhow.workspace = true
+hex.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+desktop-link-protocol.workspace = true
+ed25519-dalek = "2.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "desktop-link-adapter"
+path = "src/main.rs"
+
+[[bin]]
+name = "desktop-link-fixture-agent"
+path = "tests/support/fixture_agent.rs"
+required-features = ["test-fixtures"]

@@ -1,0 +1,42 @@
+{
+  "schema": "islemind.desktop-link.disabled-profile-candidate.v1",
+  "enabled": false,
+  "testOnly": false,
+  "id": "opencode-acp-windows-candidate",
+  "product": "opencode",
+  "runtimeVersion": "2.4.1",
+  "driver": "acp_v1",
+  "platform": "windows-x64",
+  "entryReference": [
+    "opencode",
+    "acp"
+  ],
+  "executable": null,
+  "executableSha256": null,
+  "signedProfile": null,
+  "allowedEnvironment": [],
+  "modelMappingCandidate": "ACP config option model; fixed-version readback not verified",
+  "reasoningMappingCandidate": "variant/effort config; dependencies not verified",
+  "evidence": {
+    "kind": "public metadata and documentation only",
+    "capturedOn": "2026-11-26",
+    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+    "runtimeConformance": "not_run",
+    "evidenceRules": [
+      "Pin and hash the actual executable and every wrapper/runtime.",
+      "Generate and archive the fixed-version upstream schema.",
+      "Require attributable applied state; a successful RPC write alone is insufficient.",
+      "Retain session identity and history when model settings change.",
+      "Bind every send to its confirmed model revision.",
+      "Freeze on ambiguous results or external configuration changes."
+    ],
+    "requiredBeforeEnabling": [
+      "fixed-version schema and capabilities",
+      "all seven write operations and recovery",
+      "exclusive session ownership",
+      "model catalog/current/readback/send binding",
+      "runtime environment, permission and authentication review",
+      "signed executable profile"
+    ]
+  }
+}

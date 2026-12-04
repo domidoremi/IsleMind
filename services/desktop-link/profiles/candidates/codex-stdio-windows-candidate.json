@@ -1,0 +1,42 @@
+{
+  "schema": "islemind.desktop-link.disabled-profile-candidate.v1",
+  "enabled": false,
+  "testOnly": false,
+  "id": "codex-stdio-windows-candidate",
+  "product": "codex",
+  "runtimeVersion": "0.172.0",
+  "driver": "codex_stdio",
+  "platform": "windows-x64",
+  "entryReference": [
+    "codex",
+    "app-server"
+  ],
+  "executable": null,
+  "executableSha256": null,
+  "signedProfile": null,
+  "allowedEnvironment": [],
+  "modelMappingCandidate": "model/list plus explicit turn/start override; fixed-version schema not verified",
+  "reasoningMappingCandidate": "supportedReasoningEfforts plus turn/start effort; not verified",
+  "evidence": {
+    "kind": "public metadata and documentation only",
+    "capturedOn": "2026-11-26",
+    "source": "https://registry.npmjs.org/@openai/codex/0.172.0",
+    "runtimeConformance": "not_run",
+    "evidenceRules": [
+      "Pin and hash the actual executable and every wrapper/runtime.",
+      "Generate and archive the fixed-version upstream schema.",
+      "Require attributable applied state; a successful RPC write alone is insufficient.",
+      "Retain session identity and history when model settings change.",
+      "Bind every send to its confirmed model revision.",
+      "Freeze on ambiguous results or external configuration changes."
+    ],
+    "requiredBeforeEnabling": [
+      "fixed-version schema and capabilities",
+      "all seven write operations and recovery",
+      "exclusive session ownership",
+      "model catalog/current/readback/send binding",
+      "runtime environment, permission and authentication review",
+      "signed executable profile"
+    ]
+  }
+}
