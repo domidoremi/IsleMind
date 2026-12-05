@@ -17,6 +17,7 @@ export interface ProviderModelAccessPolicyDependencies {
   getProviderPreferredModel(provider: AIProvider): string | undefined
   inferModelFamily(provider: AIProvider | undefined, model: string | undefined): string
   isProviderChatCompatibleModel(provider: AIProvider, model: string): boolean
+  createProviderChatCompatibilityCheck(provider: AIProvider): (model: string) => boolean
   normalizeProviderModelAliases(provider: Pick<AIProvider, 'modelAliases'>): ModelAlias[]
   resolveProviderModelAlias(provider: Pick<AIProvider, 'modelAliases'>, model: string): string
 }
@@ -149,12 +150,17 @@ function getPolicyAllowedProviderModels(provider: AIProvider, settings?: Provide
   const enforceAccessRules = hasProviderModelAccessRules(settings)
   const allowed: string[] = []
   const seen = new Set<string>()
+  let checkChatCompatibility: ((model: string) => boolean) | undefined
   const pushAllowed = (model: string | undefined): boolean => {
     const normalized = model?.trim()
     if (!normalized || seen.has(normalized)) return false
     seen.add(normalized)
     if (!isProviderModelSelected(provider, normalized)) return false
-    if (!dependencies.isProviderChatCompatibleModel(provider, normalized)) return false
+    // Full enumeration reuses one lookup; a bounded sample can stop before scanning the detailed catalog.
+    const chatCompatible = limit === undefined
+      ? (checkChatCompatibility ??= dependencies.createProviderChatCompatibilityCheck(provider))(normalized)
+      : dependencies.isProviderChatCompatibleModel(provider, normalized)
+    if (!chatCompatible) return false
     if (enforceAccessRules && !resolveProviderModelAliasAccess({ provider, model: normalized, settings }).allowed) return false
     allowed.push(normalized)
     return limit !== undefined && allowed.length >= limit

@@ -1,4 +1,5 @@
 import type { AIProvider } from '@/types/providerContracts'
+import { getModelConfig } from '@/types/modelCatalog'
 import { getPolicyAllowedProviderModels, getPolicyPreferredProviderModel, providerHasPolicyModel, resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
 import { getProviderAvailableModels, getProviderSelectableModels, getProviderPreferredModel } from '@/utils/providerModels'
 import { parseProviderEnabledModels } from './providerModelSelection'
@@ -41,6 +42,28 @@ it('allows a selected alias and its upstream while retaining access restrictions
   expect(resolveProviderModelAliasAccess({ provider: selected, model: 'short' }).allowed).toBe(true)
   expect(resolveProviderModelAliasAccess({ provider: selected, model: 'second' }).allowed).toBe(true)
   expect(resolveProviderModelAliasAccess({ provider: selected, model: 'short', settings: { modelBlocklist: ['second'] } }).allowed).toBe(false)
+})
+
+it('keeps the first exact catalog match, bundled chat restrictions and alias policy during full enumeration', () => {
+  const exact = getModelConfig('Case', provider.type)
+  const catalog = { ...provider, credentialGroups: undefined, manualModels: [],
+    models: ['Case', 'case', 'mimo-v2.5-tts', 'last'],
+    modelConfigs: [{ ...exact, chatCompatible: false }, { ...exact, chatCompatible: true },
+      { ...exact, id: ' case ', chatCompatible: false }],
+    modelAliases: [{ alias: 'Short', model: 'Case' }, { alias: 'SHORT', model: 'case' },
+      { alias: 'Voice', model: 'mimo-v2.5-tts' }],
+  }
+  expect(getPolicyAllowedProviderModels(catalog)).toEqual(['case', 'last', 'SHORT'])
+  expect(getPolicyAllowedProviderModels(catalog, { modelBlocklist: ['case'] })).toEqual(['last'])
+})
+
+it('stops reading model details as soon as a bounded sample is satisfied', () => {
+  const first = getModelConfig('first', provider.type)
+  const readTail = jest.fn(() => 'second')
+  const tail = Object.defineProperty({ ...first, id: 'second' }, 'id', { enumerable: true, get: readTail })
+  const catalog = { ...provider, modelConfigs: [first, tail] }
+  expect(getPolicyAllowedProviderModels(catalog, undefined, { limit: 1 })).toEqual(['first'])
+  expect(readTail).not.toHaveBeenCalled()
 })
 
 it('keeps case-distinct model selections and alias upstream IDs separate', () => {

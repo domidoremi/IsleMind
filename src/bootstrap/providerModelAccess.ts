@@ -1,5 +1,6 @@
 import { createProviderModelAccessPolicy } from '@/modules/providers'
 import {
+  createProviderChatCompatibilityCheck,
   getProviderManualModels,
   getProviderPreferredModel,
   inferModelFamily,
@@ -18,6 +19,7 @@ export type {
 } from '@/modules/providers'
 
 export const PROVIDER_MODEL_ACCESS_POLICY = createProviderModelAccessPolicy({
+  createProviderChatCompatibilityCheck,
   getProviderManualModels,
   getProviderPreferredModel,
   inferModelFamily,

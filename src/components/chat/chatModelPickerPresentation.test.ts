@@ -66,11 +66,27 @@ it.each(['b shared', 'B ROUTING-ALIAS', 'b upstream-shared', 'b friendly label',
   },
 )
 
-it('finds models past the old sample limits and retains the complete local catalog for pagination', () => {
+it('finds models and aliases past the old sample limits without rescanning the detailed catalog', () => {
   const models = Array.from({ length: 400 }, (_, index) => `catalog-model-${index}`)
-  const candidates = build([provider('large', { models, manualModels: [], modelAliases: [], modelConfigs: [] })])
-  expect(candidates).toHaveLength(400)
-  expect(filterChatModelPickerCandidates({ candidates, scope: { kind: 'all' }, query: 'catalog-model-399' }).map((item) => item.id)).toEqual(['catalog-model-399'])
+  const tail = models[models.length - 1]
+  const baseConfig = getModelConfig(models[0], 'openai-compatible')
+  let configIdReads = 0
+  let aliasReads = 0
+  const modelConfigs = models.map((id, index) => Object.defineProperty({ ...baseConfig, id,
+    name: id, source: 'remote' as const, chatCompatible: index !== 0 }, 'id', {
+    enumerable: true, get: () => { configIdReads++; return id },
+  }))
+  const modelAliases = [
+    { get alias() { aliasReads++; return 'routing-tail' }, model: tail },
+    { get alias() { aliasReads++; return 'routing-non-chat' }, model: models[0] },
+  ]
+  const candidates = build([provider('large', { models, manualModels: [], modelAliases, modelConfigs })])
+  expect(candidates.map(item => item.id)).toEqual([...models.slice(1), 'routing-tail'])
+  expect(filterChatModelPickerCandidates({ candidates, scope: { kind: 'all' }, query: tail })
+    .map(item => [item.id, item.upstreamModel])).toEqual([[tail, tail], ['routing-tail', tail]])
+  expect(configIdReads).toBeGreaterThanOrEqual(models.length)
+  expect(configIdReads).toBeLessThan(models.length * 5)
+  expect(aliasReads).toBeLessThan(modelAliases.length * 6)
 })
 
 it('favorites filter by the connection and requested ID, preserving aliases and hiding unrelated upstream entries', () => {

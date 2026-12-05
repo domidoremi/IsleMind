@@ -1,4 +1,4 @@
-import { getModelConfig } from '@/types/modelCatalog'
+import { createProviderModelConfigResolver, getModelConfig } from '@/types/modelCatalog'
 import type { AIModel, AIProvider, ModelAlias, ProviderCredentialGroup } from '@/types/providerContracts'
 import { normalizeModelId } from '@/utils/modelReasoning'
 import { getProviderRemoteModelSources, isProviderModelSelected } from '@/modules/providers'
@@ -345,6 +345,12 @@ function normalizeModelFamilyText(value: string): string {
 
 export function isProviderChatCompatibleModel(provider: AIProvider, model: string): boolean {
   return getModelConfig(resolveProviderModelAlias(provider, model), provider.type, provider).chatCompatible !== false
+}
+
+export function createProviderChatCompatibilityCheck(provider: AIProvider) {
+  const resolveAlias = createProviderModelAliasResolver(provider)
+  const resolveConfig = createProviderModelConfigResolver(provider)
+  return (model: string): boolean => resolveConfig(resolveAlias(model)).chatCompatible !== false
 }
 
 function filterChatCompatibleModels(provider: AIProvider, models: string[]): string[] {

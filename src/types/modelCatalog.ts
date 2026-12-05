@@ -206,7 +206,23 @@ export function getProviderModels(providerType: ProviderType): AIModel[] {
 /** Pass the provider context to resolve deployment overrides; arrays retain catalog-only compatibility. */
 export function getModelConfig(modelId: string, providerType?: ProviderType, models: AIModel[] | ProviderModelConfigurationContext | null = [], modelName?: string): AIModel {
   const context = Array.isArray(models) ? undefined : models
-  const base = getCatalogModelConfig(modelId, providerType, context ? context.modelConfigs ?? [] : (models ?? []) as AIModel[], modelName)
+  const modelConfigs = Array.isArray(models) ? models : context?.modelConfigs
+  return resolveModelConfig(modelId, providerType, modelConfigs?.find(item => item.id === modelId), context, modelName)
+}
+
+/** Use the first exact stored match, as in a single-model lookup. */
+export function createProviderModelConfigResolver(provider: ProviderModelConfigurationContext & { type: ProviderType }) {
+  const configs = new Map<string, AIModel>()
+  for (const config of provider.modelConfigs ?? []) {
+    const id = config.id
+    if (!configs.has(id)) configs.set(id, config)
+  }
+  return (modelId: string): AIModel => resolveModelConfig(modelId, provider.type, configs.get(modelId), provider)
+}
+
+function resolveModelConfig(modelId: string, providerType: ProviderType | undefined, remoteExact: AIModel | undefined,
+  context?: ProviderModelConfigurationContext | null, modelName?: string): AIModel {
+  const base = getCatalogModelConfig(modelId, providerType, remoteExact, modelName)
   return context ? applyModelDeploymentConfiguration(applyModelsDevReference(base, context), context) : base
 }
 
@@ -274,8 +290,7 @@ function applyModelsDevReference(base: AIModel, context: ProviderModelConfigurat
   return result
 }
 
-function getCatalogModelConfig(modelId: string, providerType?: ProviderType, modelConfigs: AIModel[] = [], modelName?: string): AIModel {
-  const remoteExact = modelConfigs.find((item) => item.id === modelId)
+function getCatalogModelConfig(modelId: string, providerType: ProviderType | undefined, remoteExact: AIModel | undefined, modelName?: string): AIModel {
   if (remoteExact) return mergeKnownModelDefaults(modelId, providerType, remoteExact)
 
   const known = findKnownModel(modelId, modelName)
