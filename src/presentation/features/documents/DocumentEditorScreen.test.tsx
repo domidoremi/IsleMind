@@ -311,6 +311,42 @@ it('does not navigate away until an explicitly discarded recovery record is clea
   await view.unmount()
 })
 
+it.each(['before confirmation', 'during confirmation'] as const)('leaves after discard when another editor took the recovery slot %s', async timing => {
+  const f = fixture(), recovery = enableRecovery(f), confirmed = deferred<boolean>()
+  mockConfirm.mockResolvedValueOnce(false).mockReturnValueOnce(confirmed.promise)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const saved = f.durable()
+  const otherDraft = { ...saved, body: 'Other editor draft' }
+  const writeOtherDraft = async () => {
+    const other = await recovery.read()
+    await recovery.write(other.cursor, { draft: otherDraft, saved, initialDraft: saved })
+  }
+  const action = { type: 'GO_BACK' }
+  const leave = () => act(async () => {
+    const [blocked, callback] = jest.mocked(usePreventRemove).mock.lastCall!
+    expect(blocked).toBe(true)
+    callback({ data: { action } })
+  })
+
+  if (timing === 'before confirmation') await writeOtherDraft()
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Local draft to discard')
+  if (timing === 'before confirmation') expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryConflict')
+
+  await leave()
+  expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+  expect(view.getByTestId('document-body')).toHaveProp('value', 'Local draft to discard')
+  await leave()
+  if (timing === 'during confirmation') await writeOtherDraft()
+  const otherRecovery = await recovery.read()
+  expect(otherRecovery.content?.draft.body).toBe(otherDraft.body)
+  await act(async () => { confirmed.resolve(true) })
+
+  expect(await recovery.read()).toEqual(otherRecovery)
+  expect(mockEditorNavigation.dispatch).toHaveBeenCalledTimes(1)
+  expect(mockEditorNavigation.dispatch).toHaveBeenCalledWith(action)
+  await view.unmount()
+})
+
 it('keeps a later document isolated from an earlier document recovery write', async () => {
   const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
   const write = recovery.write.getMockImplementation()!

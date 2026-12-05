@@ -357,8 +357,14 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       return
     }
     if (!begin(session, 'discard')) return
-    try { await discardRecovery(session) }
-    catch (reason) { reportDiscardError(reason); return }
+    try {
+      // An approved exit can discard this editor's draft without clearing another writer's record.
+      if (!session.recovery?.conflicted) await discardRecovery(session)
+    }
+    catch (reason) {
+      reportDiscardError(reason)
+      if (!(reason instanceof DocumentRecoveryConflictError)) return
+    }
     finally { finish(session) }
     if (!isApproved()) { if (isCurrent(session)) void requestRecovery(session); return }
     if (session.recovery) session.recovery.retired = true
