@@ -12,25 +12,24 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.37",
-  "sourceAndroidVersionCode": 162,
-  "countedThroughCommit": "af8505a2551c66232850a4c9824486c44eba0216",
+  "sourceVersion": "1.1.38",
+  "sourceAndroidVersionCode": 163,
+  "countedThroughCommit": "94daca52f80d1808392e7d3599131217568a96d3",
   "lastUpdate": {
     "date": "2026-12-06",
-    "previousVersion": "1.1.36",
-    "previousVersionTag": "v1.1.36",
-    "previousVersionCommit": "9d79bb82402a32f59b333d53d1c4ce528d1bc1fb",
-    "previousCountedThroughCommit": "7b5ffa1646420bf799067e3d623d3f676a7b5851",
-    "qualifyingCommitCount": 6,
+    "previousVersion": "1.1.37",
+    "previousVersionTag": "v1.1.37",
+    "previousVersionCommit": "4d95ee7db218a54691fbae4dadfc8dfd59c5c56d",
+    "previousCountedThroughCommit": "af8505a2551c66232850a4c9824486c44eba0216",
+    "qualifyingCommitCount": 5,
     "verifiedLatestPushes": [
-      "e7bbf0c39f547e40edc73d376486779144ec2871",
-      "218fa0739fecbf4e1b99d3a5417d10a2f5707752",
-      "d4715e4253d5dd6b390d4394f358f387480b0a94",
-      "05d409df2353984376cdd2e5ec26cdc5dc96f096",
-      "f2587e6a122b8a0f72d9a59bff96813dbfebe4b2",
-      "af8505a2551c66232850a4c9824486c44eba0216"
+      "05d6c610a07d15a2cc205bd4e44d742570a948b1",
+      "a8b745cc00acd8720f3e6653d1906381da5bb57f",
+      "eac464b6123ecb7f48dba20049d65b4c5e34d779",
+      "a85c722c5470f4a03b6eadb3bf1029b3f51c23ae",
+      "94daca52f80d1808392e7d3599131217568a96d3"
     ],
-    "checkpointReason": "Default five-commit source cadence; includes all six independently verified improvements pushed to main, including the follow-up workspace restore fix verified before publication."
+    "checkpointReason": "Default five-commit source cadence; includes all five independently verified improvements pushed to main."
   },
   "lastPublication": {
     "date": "2026-12-06",
