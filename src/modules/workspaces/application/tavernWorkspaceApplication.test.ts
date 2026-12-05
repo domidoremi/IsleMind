@@ -1,0 +1,118 @@
+import {
+  createKeyValueTavernWorkspaceRepository,
+  TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY,
+} from '../adapters/keyValueTavernWorkspaceRepository'
+import {
+  cloneCanonicalTavernSnapshot,
+  createEmptyTavernSnapshot,
+  tavernSnapshotCodec,
+  upsertTavernCharacter,
+  upsertTavernPendingWriteback,
+  upsertTavernRelationshipMemory,
+} from '../domain/tavernSnapshotPolicy'
+import { createTavernWorkspaceApplication } from './tavernWorkspaceApplication'
+import { createTavernWorkspacePersistence } from './tavernWorkspacePersistence'
+
+const now = () => 100
+
+async function seedWorkspaceExport() {
+  const empty = createEmptyTavernSnapshot(now())
+  const visible = upsertTavernCharacter(empty, { id: 'character', name: 'Visible character' }, now())
+  const privateMemory = upsertTavernRelationshipMemory(empty, {
+    id: 'private-memory',
+    characterId: 'character',
+    content: 'Private relationship note',
+    userVisible: false,
+  }, now())
+  const pending = upsertTavernPendingWriteback(empty, {
+    id: 'pending-writeback',
+    sceneChangeProposal: {
+      sceneId: 'scene',
+      narrativeGoal: 'Proposed scene change',
+      reason: 'Requires review',
+      requiresUserConfirmation: true,
+    },
+  }, now())
+  const stored = new Map<string, string>()
+  const storage = {
+    get: jest.fn(async (key: string) => stored.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => { stored.set(key, value) }),
+    remove: jest.fn(async (key: string) => { stored.delete(key) }),
+  }
+  const repository = createKeyValueTavernWorkspaceRepository({ storage, codec: tavernSnapshotCodec, now })
+  const persistence = createTavernWorkspacePersistence({
+    repository, createEmptySnapshot: createEmptyTavernSnapshot, cloneSnapshot: cloneCanonicalTavernSnapshot, now,
+  })
+  const application = createTavernWorkspaceApplication({ persistence, now })
+  expect(await repository.replaceAll({
+    expectedRepositoryRevision: 0,
+    scopes: [
+      { scopeId: 'z-visible', snapshot: visible },
+      { scopeId: 'unlinked-empty', snapshot: empty },
+      { scopeId: 'a-private', snapshot: privateMemory },
+      { scopeId: 'linked-empty', snapshot: empty },
+      { scopeId: 'pending', snapshot: pending },
+      { scopeId: 'foreign-empty', snapshot: empty },
+    ],
+    activeScopeLinks: {
+      conversation: 'linked-empty',
+      'conversation-with-memory': 'a-private',
+      'unknown-conversation': 'foreign-empty',
+    },
+  })).toMatchObject({ ok: true })
+  storage.get.mockClear()
+  storage.set.mockClear()
+  storage.remove.mockClear()
+
+  return { application, empty, visible, privateMemory, pending, storage, stored }
+}
+
+describe('Tavern workspace batch export', () => {
+  it('reads once and preserves order, privacy audits and the requested linked empty scope', async () => {
+    const { application, empty, visible, storage } = await seedWorkspaceExport()
+
+    const entries = await application.exportTavernSnapshots({ includeEmptyScopeIds: ['linked-empty'] })
+
+    expect(entries).toMatchObject([
+      { scopeId: 'z-visible', snapshot: visible },
+      { scopeId: 'a-private', snapshot: empty, exportAudit: { hiddenRelationshipMemoryOmitted: 1 } },
+      { scopeId: 'linked-empty', snapshot: empty },
+      {
+        scopeId: 'pending',
+        snapshot: empty,
+        exportAudit: { pendingWritebackOmitted: 1, pendingSceneChangeOmitted: 1 },
+      },
+    ])
+    expect(storage.get).toHaveBeenCalledTimes(1)
+    expect(storage.set).not.toHaveBeenCalled()
+    expect(storage.remove).not.toHaveBeenCalled()
+  })
+
+  it('uses one snapshot for entries and links, preserving empty scopes only for known conversations', async () => {
+    const { application, empty, visible, privateMemory, pending, storage } = await seedWorkspaceExport()
+
+    const { entries, activeScopeLinks } = await application.exportTavernWorkspaceState(
+      ['conversation', 'conversation-with-memory'],
+      { includeHiddenMemory: true, includePendingWritebacks: true },
+    )
+
+    expect(entries).toMatchObject([
+      { scopeId: 'z-visible', snapshot: visible },
+      { scopeId: 'a-private', snapshot: privateMemory },
+      { scopeId: 'linked-empty', snapshot: empty },
+      { scopeId: 'pending', snapshot: pending },
+    ])
+    expect(activeScopeLinks).toEqual({ conversation: 'linked-empty', 'conversation-with-memory': 'a-private' })
+    expect(storage.get).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects the whole export when a stored scope is corrupt', async () => {
+    const { application, stored } = await seedWorkspaceExport()
+    const envelope = JSON.parse(stored.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY)!)
+    // This scope would be omitted if healthy, but must still be validated.
+    envelope.scopes.find((scope: { scopeId: string }) => scope.scopeId === 'unlinked-empty').snapshot = {}
+    stored.set(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY, JSON.stringify(envelope))
+
+    await expect(application.exportTavernSnapshots()).rejects.toMatchObject({ code: 'corrupt_record' })
+  })
+})

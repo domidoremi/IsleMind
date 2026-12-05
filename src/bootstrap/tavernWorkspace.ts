@@ -149,6 +149,7 @@ export const {
   exportTavernActiveScopeLinks,
   duplicateTavernScope,
   exportTavernSnapshots,
+  exportTavernWorkspaceState,
   loadTavernRestoreSource,
   matchesTavernRestoreSourceRevision,
   importTavernWorkspaceState,

@@ -82,8 +82,8 @@ jest.mock('./agentDefinitionRepository', () => ({ agentDefinitionRepository: { l
 jest.mock('./tavernWorkspace', () => ({
   clearTavernSnapshot: jest.fn(),
   listTavernScopeIds: async () => [],
-  exportTavernActiveScopeLinks: async () => ({}),
-  exportTavernSnapshots: async () => [],
+  exportTavernWorkspaceState: async () => ({ entries: [], activeScopeLinks: {} }),
+  loadTavernRestoreSource: async () => { throw new Error('Unexpected workspace restore') },
 }))
 jest.mock('./conversationComposerDrafts', () => ({ clearConversationComposerDraftPersistence: () => mockClearDrafts() }))
 jest.mock('./assistantRunGovernance', () => ({ assistantRunBudgetStore: { clear: jest.fn() } }))

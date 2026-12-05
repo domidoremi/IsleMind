@@ -24,9 +24,9 @@ import {
   sanitizeSettingsForPortableExport,
 } from '@/modules/settings'
 import {
-  type TavernExportAudit,
   type TavernExportOptions,
   type TavernSnapshot,
+  type TavernWorkspaceExportState,
   type TavernWorkspaceRestoreSource,
 } from '@/modules/workspaces'
 import type { PortableKnowledgeSnapshot } from '@/modules/knowledge'
@@ -118,21 +118,12 @@ export interface PortableDataKnowledgePort {
   ): Promise<void>
 }
 
-export interface PortableDataWorkspaceExportEntry {
-  scopeId: string
-  snapshot: TavernSnapshot
-  exportAudit: TavernExportAudit
-}
-
 export interface PortableDataWorkspacePort {
   listScopeIds(): Promise<readonly string[]>
-  exportActiveScopeLinks(input: {
-    conversationIds: readonly string[]
-    scopeIds: readonly string[]
-  }): Promise<Record<string, string>>
-  exportSnapshots(input: TavernExportOptions & {
-    includeEmptyScopeIds: readonly string[]
-  }): Promise<PortableDataWorkspaceExportEntry[]>
+  exportWorkspaceState(
+    conversationIds: readonly string[],
+    options?: TavernExportOptions,
+  ): Promise<TavernWorkspaceExportState>
   loadRestoreSource(
     conversationIds: readonly string[],
     options?: { signal?: AbortSignal },
@@ -244,21 +235,9 @@ export function createPortableDataPayloadRuntime(
       has('documents') ? dependencies.documents.loadSnapshot() : undefined,
       includeSettings ? dependencies.records.loadAgentDefinitions?.() : undefined,
     ])
-    let workspaceEntries: PortableDataWorkspaceExportEntry[] = []
-    let activeScopes: Record<string, string> = {}
-    if (includeWorkspaces) {
-      const conversationIds = conversations.map((conversation) => conversation.id)
-      const allScopeIds = await dependencies.workspaces.listScopeIds()
-      const linkedActiveScopes = await dependencies.workspaces.exportActiveScopeLinks({ conversationIds, scopeIds: allScopeIds })
-      workspaceEntries = await dependencies.workspaces.exportSnapshots({
-        ...options.tavern,
-        includeEmptyScopeIds: Object.values(linkedActiveScopes),
-      })
-      activeScopes = await dependencies.workspaces.exportActiveScopeLinks({
-        conversationIds,
-        scopeIds: workspaceEntries.map((entry) => entry.scopeId),
-      })
-    }
+    const { entries: workspaceEntries, activeScopeLinks: activeScopes } = includeWorkspaces
+      ? await dependencies.workspaces.exportWorkspaceState(conversations.map((conversation) => conversation.id), options.tavern)
+      : { entries: [], activeScopeLinks: {} }
     const exportedAt = dependencies.now()
     const normalizedConversations = has('conversations') ? conversations.map(normalizeConversation) : []
     const tavernSnapshots = workspaceEntries.length

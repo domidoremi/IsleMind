@@ -746,19 +746,12 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
         calls.push({ kind: 'workspace-list' })
         return ['portable-scope']
       },
-      async exportActiveScopeLinks(input) {
-        calls.push({ kind: 'workspace-links', input })
-        return input.scopeIds.includes('portable-scope')
-          ? { 'portable-conversation': 'portable-scope' }
-          : {}
-      },
-      async exportSnapshots(input) {
-        calls.push({ kind: 'workspace-export', input })
-        return [{
-          scopeId: 'portable-scope',
-          snapshot: workspaceSnapshot,
-          exportAudit: workspaceAudit,
-        }]
+      async exportWorkspaceState(conversationIds, options) {
+        calls.push({ kind: 'workspace-export', conversationIds, options })
+        return {
+          entries: [{ scopeId: 'portable-scope', snapshot: workspaceSnapshot, exportAudit: workspaceAudit }],
+          activeScopeLinks: { 'portable-conversation': 'portable-scope' },
+        }
       },
     },
     usage: {
@@ -792,7 +785,7 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
     reportFailure(failure) { calls.push({ kind: 'failure', failure }) },
   })
 
-  const serialized = await runtime.exportJson({ tavern: { includePrivateMemory: false } })
+  const serialized = await runtime.exportJson({ tavern: { includeHiddenMemory: false } })
   const exported = JSON.parse(serialized.json)
   assert.equal(exported.app, 'islemind', 'Data Management owns the portable application discriminator')
   assert.equal(exported.version, 2, 'Data Management writes the current v2 portable payload while retaining v1 import')
@@ -809,9 +802,9 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
   assert.equal(exported.usage.schema, 'islemind.usage-portable-snapshot.v1', 'portable export includes the Diagnostics-owned usage snapshot')
   assert.deepEqual(serialized.tavernSnapshotAudits, { 'portable-scope': workspaceAudit }, 'portable export returns scoped audits without reparsing JSON')
   assert.deepEqual(
-    calls.find((call) => call.kind === 'workspace-export').input.includeEmptyScopeIds,
-    ['portable-scope'],
-    'portable export preserves linked empty workspace scopes',
+    calls.filter((call) => call.kind.startsWith('workspace-')),
+    [{ kind: 'workspace-export', conversationIds: ['portable-conversation'], options: { includeHiddenMemory: false } }],
+    'portable export requests one workspace state with conversation owners and export options',
   )
 
   const importController = new AbortController()

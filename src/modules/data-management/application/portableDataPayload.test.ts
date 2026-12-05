@@ -3,6 +3,16 @@ import type { PortableDataImportFailureReason } from '../contracts'
 import type { UsagePortableSnapshotRepository } from '@/modules/diagnostics'
 import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
 import { chooseCredentialForModel, getProviderApiEndpoint } from '@/modules/providers'
+import {
+  cloneCanonicalTavernSnapshot,
+  createEmptyTavernSnapshot,
+  createKeyValueTavernWorkspaceRepository,
+  createTavernWorkspaceApplication,
+  createTavernWorkspacePersistence,
+  tavernSnapshotCodec,
+  upsertTavernPendingWriteback,
+  upsertTavernRelationshipMemory,
+} from '@/modules/workspaces'
 import type { AIProvider } from '@/types/providerContracts'
 import { getModelConfig } from '@/types/modelCatalog'
 import type { Settings } from '@/types/settingsContracts'
@@ -385,6 +395,85 @@ it('round-trips scene templates, provenance and explicit scopes through a comple
   expect((await runtime().payloadRuntime.importJson(JSON.stringify(invalid))).ok).toBe(false)
 })
 
+it.each([false, true])('exports workspaces from one repository snapshot (include pending: %s)', async includePending => {
+  const { dependencies } = runtime()
+  const { now } = dependencies
+  const empty = createEmptyTavernSnapshot(now())
+  const privateNote = 'Private relationship note outside the backup'
+  const pendingGoal = 'Proposed scene change awaiting review'
+  const review = upsertTavernPendingWriteback(upsertTavernRelationshipMemory(empty, {
+    id: 'private-memory', characterId: 'character', content: privateNote, userVisible: false,
+  }, now()), {
+    id: 'pending-writeback',
+    sceneChangeProposal: { sceneId: 'scene', narrativeGoal: pendingGoal, reason: 'Requires review', requiresUserConfirmation: true },
+  }, now())
+  let stored: string | null = null
+  const storage = {
+    get: jest.fn(async () => stored),
+    async set(_key: string, value: string) { stored = value },
+    async remove() { stored = null },
+  }
+  const repository = createKeyValueTavernWorkspaceRepository({ storage, codec: tavernSnapshotCodec, now })
+  const workspaces = createTavernWorkspaceApplication({
+    persistence: createTavernWorkspacePersistence({
+      repository, createEmptySnapshot: createEmptyTavernSnapshot, cloneSnapshot: cloneCanonicalTavernSnapshot, now,
+    }),
+    now,
+  })
+  expect(await repository.replaceAll({
+    expectedRepositoryRevision: 0,
+    scopes: [
+      { scopeId: 'linked-empty', snapshot: empty },
+      { scopeId: 'foreign-empty', snapshot: empty },
+      { scopeId: 'review', snapshot: review },
+    ],
+    activeScopeLinks: { 'known-chat': 'linked-empty', 'unknown-chat': 'foreign-empty' },
+  })).toMatchObject({ ok: true })
+  storage.get.mockClear()
+
+  const payloadRuntime = createPortableDataPayloadRuntime({
+    ...dependencies,
+    conversations: {
+      ...dependencies.conversations,
+      loadAll: async () => [{ id: 'known-chat', title: 'Local chat', providerId: null, model: null, messages: [],
+        systemPrompt: '', temperature: 0, maxTokens: 10, createdAt: now(), updatedAt: now() }],
+    },
+    workspaces: { ...dependencies.workspaces, exportWorkspaceState: workspaces.exportTavernWorkspaceState },
+  })
+  const exportJsonFile = jest.fn(async (_json: string) => ({ uri: 'memory-backup' }))
+  const application = createPortableDataApplication({
+    payload: { ...payloadRuntime, clearAllData: async () => undefined },
+    transfer: { exportJsonFile, selectJsonFile: async () => ({ ok: false, reason: 'selection_cancelled' }) },
+  })
+
+  const selection = { mode: 'selective', categories: ['workspaces'] } as const
+  const result = await application.exportToJsonFileDetailed({
+    selection,
+    tavern: includePending ? { includePendingWritebacks: true } : undefined,
+  })
+
+  expect(storage.get).toHaveBeenCalledTimes(1)
+  expect(exportJsonFile).toHaveBeenCalledTimes(1)
+  const [json] = exportJsonFile.mock.calls[0]
+  const backup = JSON.parse(json)
+  expect(backup).toMatchObject({ schema: 'islemind.portable-backup.v2', selection, payload: { conversations: [] } })
+  expect(backup.payload.tavernActiveScopes).toEqual({ 'known-chat': 'linked-empty' })
+  expect(Object.keys(backup.payload.tavernSnapshots)).toEqual(['linked-empty', 'review'])
+  expect(backup.payload.tavernSnapshots['linked-empty']).toEqual(empty)
+  expect(backup.payload.tavernSnapshots.review.relationshipMemories).toEqual([])
+  expect(json).not.toContain(privateNote)
+  expect(backup.payload.tavernSnapshots.review.pendingWritebacks).toEqual(includePending
+    ? [expect.objectContaining({ id: 'pending-writeback', sceneChangeProposal: expect.objectContaining({ narrativeGoal: pendingGoal }) })]
+    : [])
+  expect(result.tavernSnapshotAudits).toEqual(backup.payload.tavernSnapshotAudits)
+  expect(backup.payload.tavernSnapshotAudits.review).toMatchObject({
+    hiddenRelationshipMemoryOmitted: 1,
+    includePendingWritebacks: includePending,
+    pendingWritebackOmitted: includePending ? 0 : 1,
+    pendingSceneChangeOmitted: includePending ? 0 : 1,
+  })
+})
+
 const emptyUsageSnapshot = {
   schema: 'islemind.usage-portable-snapshot.v1',
   records: [],
@@ -473,8 +562,7 @@ function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assi
     },
     workspaces: {
       listScopeIds: async () => [],
-      exportActiveScopeLinks: async () => ({}),
-      exportSnapshots: async () => [],
+      exportWorkspaceState: async () => ({ entries: [], activeScopeLinks: {} }),
       loadRestoreSource: async () => { throw new Error('Unexpected workspace restore') },
     },
     usage: usageRepository(),
@@ -897,8 +985,7 @@ describe('portable provider identity validation', () => {
       },
       workspaces: {
         listScopeIds: async () => [],
-        exportActiveScopeLinks: async () => ({}),
-        exportSnapshots: async () => [],
+        exportWorkspaceState: async () => { throw new Error('Unexpected workspace export') },
         loadRestoreSource: async () => { throw new Error('Unexpected workspace restore') },
       },
       usage: usageRepository(),
@@ -944,8 +1031,7 @@ describe('portable provider identity validation', () => {
       },
       workspaces: {
         listScopeIds: async () => [],
-        exportActiveScopeLinks: async () => ({}),
-        exportSnapshots: async () => [],
+        exportWorkspaceState: async () => { throw new Error('Unexpected workspace export') },
         loadRestoreSource: async () => { throw new Error('Unexpected workspace restore') },
       },
       documents: { loadSnapshot: async () => [] },
@@ -1008,8 +1094,7 @@ describe('portable provider identity validation', () => {
       },
       workspaces: {
         listScopeIds: async () => [],
-        exportActiveScopeLinks: async () => ({}),
-        exportSnapshots: async () => [],
+        exportWorkspaceState: async () => { throw new Error('Unexpected workspace export') },
         loadRestoreSource: async () => { throw new Error('Unexpected workspace restore') },
       },
       usage: usageRepository(),

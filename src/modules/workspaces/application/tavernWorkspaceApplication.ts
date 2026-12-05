@@ -23,6 +23,7 @@ import {
   type TavernWorkspaceReplacementScope,
   type TavernWorkspaceRepositoryOptions,
   type TavernWorkspaceRepositoryResult,
+  type TavernWorkspaceScopeRecord,
 } from './tavernWorkspaceRepository'
 
 const DEFAULT_TAVERN_SCOPE_ID = 'default'
@@ -74,6 +75,10 @@ export interface TavernWorkspaceApplication {
     options?: TavernScopeDuplicateOptions,
   ): Promise<TavernScopeDuplicateResult>
   exportTavernSnapshots(options?: TavernScopedExportOptions): Promise<TavernScopedExportEntry[]>
+  exportTavernWorkspaceState(
+    conversationIds: readonly string[],
+    options?: TavernExportOptions,
+  ): Promise<TavernWorkspaceExportState>
   loadTavernRestoreSource(
     conversationIds: readonly string[],
     options?: TavernWorkspaceRepositoryOptions,
@@ -87,6 +92,11 @@ export interface TavernWorkspaceApplication {
     activeScopeLinks: Record<string, string> | undefined,
     options?: TavernActiveScopeLinksExportOptions,
   ): Promise<Record<string, TavernSnapshot>>
+}
+
+export interface TavernWorkspaceExportState {
+  entries: TavernScopedExportEntry[]
+  activeScopeLinks: Record<string, string>
 }
 
 export interface TavernWorkspaceRestoreSource {
@@ -258,25 +268,25 @@ export function createTavernWorkspaceApplication(
   async function exportTavernSnapshots(
     options: TavernScopedExportOptions = {},
   ): Promise<TavernScopedExportEntry[]> {
-    const scopeIds = await listTavernScopeIds()
+    const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll())
     const includeEmptyScopeIds = new Set(
-      (options.includeEmptyScopeIds ?? [])
-        .map((scopeId) => normalizeOptionalTavernScopeId(scopeId))
-        .filter(isString),
+      (options.includeEmptyScopeIds ?? []).map(normalizeOptionalTavernScopeId).filter(isString),
     )
-    const exports: TavernScopedExportEntry[] = []
-    for (const scopeId of scopeIds) {
-      const rawSnapshot = await loadTavernSnapshot(scopeId)
-      const snapshot = filterTavernSnapshotForExport(rawSnapshot, options)
-      const exportAudit = buildTavernExportAudit(rawSnapshot, options)
-      if (!hasTavernSnapshotData(snapshot) &&
-          !hasTavernExportAuditOmissions(exportAudit) &&
-          !includeEmptyScopeIds.has(scopeId)) {
-        continue
-      }
-      exports.push({ scopeId, snapshot, exportAudit })
-    }
-    return exports
+    return projectTavernExportEntries(state.scopes, options, includeEmptyScopeIds)
+  }
+
+  async function exportTavernWorkspaceState(
+    conversationIds: readonly string[],
+    options: TavernExportOptions = {},
+  ): Promise<TavernWorkspaceExportState> {
+    const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll())
+    const links = filterTavernActiveScopeLinks(state.activeScopeLinks, { conversationIds })
+    const entries = projectTavernExportEntries(state.scopes, options, new Set(Object.values(links)))
+    const exportedScopeIds = new Set(entries.map(({ scopeId }) => scopeId))
+    const activeScopeLinks = Object.fromEntries(
+      Object.entries(links).filter(([, scopeId]) => exportedScopeIds.has(scopeId)),
+    )
+    return { entries, activeScopeLinks }
   }
 
   async function loadTavernRestoreSource(
@@ -345,10 +355,29 @@ export function createTavernWorkspaceApplication(
     exportTavernActiveScopeLinks,
     duplicateTavernScope,
     exportTavernSnapshots,
+    exportTavernWorkspaceState,
     loadTavernRestoreSource,
     matchesTavernRestoreSourceRevision,
     importTavernWorkspaceState,
   }
+}
+
+function projectTavernExportEntries(
+  scopes: readonly TavernWorkspaceScopeRecord<TavernSnapshot>[],
+  options: TavernExportOptions,
+  includeEmptyScopeIds: ReadonlySet<string>,
+): TavernScopedExportEntry[] {
+  const entries: TavernScopedExportEntry[] = []
+  for (const { scopeId, snapshot: rawSnapshot } of scopes) {
+    const snapshot = filterTavernSnapshotForExport(rawSnapshot, options)
+    const exportAudit = buildTavernExportAudit(rawSnapshot, options)
+    if (hasTavernSnapshotData(snapshot) ||
+        hasTavernExportAuditOmissions(exportAudit) ||
+        includeEmptyScopeIds.has(scopeId)) {
+      entries.push({ scopeId, snapshot, exportAudit })
+    }
+  }
+  return entries
 }
 
 function hasTavernSnapshotData(snapshot: TavernSnapshot): boolean {

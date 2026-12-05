@@ -18,12 +18,7 @@ import { importPortableApplicationDataWithRecovery } from './portableImportRecov
 import { loadUsagePortableSnapshotForExport, usagePortableSnapshotRepository } from './usageStatisticsRuntime'
 import { documentLibrary } from './documentLibrary'
 import { agentDefinitionRepository } from './agentDefinitionRepository'
-import {
-  exportTavernActiveScopeLinks,
-  exportTavernSnapshots,
-  listTavernScopeIds,
-  loadTavernRestoreSource,
-} from './tavernWorkspace'
+import { exportTavernWorkspaceState, listTavernScopeIds, loadTavernRestoreSource } from './tavernWorkspace'
 
 export const portableDataPayloadRuntime = createPortableDataPayloadRuntime({
   records: {
@@ -44,8 +39,7 @@ export const portableDataPayloadRuntime = createPortableDataPayloadRuntime({
   },
   workspaces: {
     listScopeIds: listTavernScopeIds,
-    exportActiveScopeLinks: exportTavernActiveScopeLinks,
-    exportSnapshots: exportTavernSnapshots,
+    exportWorkspaceState: exportTavernWorkspaceState,
     loadRestoreSource: loadTavernRestoreSource,
   },
   usage: { ...usagePortableSnapshotRepository, load: loadUsagePortableSnapshotForExport },
