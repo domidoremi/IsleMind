@@ -1,5 +1,5 @@
 import type { AIModel, AIProvider } from '@/types/providerContracts'
-import { resolveProviderModelAlias } from './providerModels'
+import { createProviderModelAliasResolver, resolveProviderModelAlias } from './providerModels'
 
 export interface ProviderModelSource {
   id: string
@@ -14,10 +14,12 @@ export function getProviderModelSource(provider: AIProvider, modelId: string): A
 }
 
 export function groupProviderModelsBySource(provider: AIProvider, modelIds: readonly string[]): ProviderModelSource[] {
+  if (!modelIds.length) return []
+  const resolveAlias = createProviderModelAliasResolver(provider)
   const configs = new Map(provider.modelConfigs?.map(model => [model.id, model]))
   const groups = new Map<string, ProviderModelSource>()
   for (const modelId of modelIds) {
-    const source = configs.get(resolveProviderModelAlias(provider, modelId))?.upstreamProvider
+    const source = configs.get(resolveAlias(modelId))?.upstreamProvider
     const id = source?.id ?? ''
     let group = groups.get(id)
     if (!group) {

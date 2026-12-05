@@ -2,7 +2,7 @@ import { getPolicyAllowedProviderModels } from '@/bootstrap/providerModelAccess'
 import { getSettingsModelIdentityKey, normalizeSettingsModelDisplayAliases, normalizeSettingsModelFavorites } from '@/modules/settings'
 import type { AIProvider } from '@/types/providerContracts'
 import type { SettingsModelDisplayAlias, SettingsModelFavorite } from '@/types/settingsContracts'
-import { normalizeProviderModelAliases } from '@/utils/providerModels'
+import { createProviderModelAliasResolver } from '@/utils/providerModels'
 import { normalizeSearchText } from '@/utils/text'
 import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 
@@ -44,14 +44,14 @@ export function buildChatModelPickerCandidates(input: {
       modelIds.unshift(input.currentModel)
     }
     const configs = new Map(provider.modelConfigs?.map((config) => [config.id, config]))
-    const routingAliases = new Map(normalizeProviderModelAliases(provider).map((alias) => [alias.alias.toLowerCase(), alias.model]))
+    const resolveAlias = createProviderModelAliasResolver(provider)
     const providerSearchText = `${resolveProviderDisplayName(provider, input.providerFallbackName)} ${provider.name} ${provider.id} ${provider.baseUrl ?? ''}`
     for (const id of modelIds) {
       const key = getSettingsModelIdentityKey(provider.id, id)
       const displayAliasKey = getSettingsModelIdentityKey(provider.id.normalize('NFC').trim(), id.normalize('NFC').trim())
       if (seen.has(key)) continue
       seen.add(key)
-      const upstreamModel = routingAliases.get(id.toLowerCase()) ?? id
+      const upstreamModel = resolveAlias(id)
       const config = configs.get(upstreamModel)
       const source = config?.upstreamProvider
       candidates.push({

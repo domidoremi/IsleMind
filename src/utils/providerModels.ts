@@ -112,6 +112,10 @@ export function getProviderManualModels(provider: AIProvider): string[] {
 }
 
 export function normalizeProviderModelAliases(provider: Pick<AIProvider, 'modelAliases'>): ModelAlias[] {
+  return Array.from(indexProviderModelAliases(provider).values())
+}
+
+function indexProviderModelAliases(provider: Pick<AIProvider, 'modelAliases'>): Map<string, ModelAlias> {
   const byAlias = new Map<string, ModelAlias>()
   for (const item of provider.modelAliases ?? []) {
     const alias = item.alias?.trim()
@@ -119,7 +123,7 @@ export function normalizeProviderModelAliases(provider: Pick<AIProvider, 'modelA
     if (!alias || !model || alias === model) continue
     byAlias.set(alias.toLowerCase(), { alias, model })
   }
-  return Array.from(byAlias.values())
+  return byAlias
 }
 
 export function getProviderSelectableModels(provider: AIProvider): string[] {
@@ -157,10 +161,19 @@ export function summarizeProviderModelInventory(provider: AIProvider): ProviderM
 }
 
 export function resolveProviderModelAlias(provider: Pick<AIProvider, 'modelAliases'>, model: string): string {
-  const normalized = model.trim()
+  const normalized = providerModelAliasKey(model)
   if (!normalized) return model
-  const match = normalizeProviderModelAliases(provider).find((item) => item.alias.toLowerCase() === normalized.toLowerCase())
-  return match?.model ?? model
+  return indexProviderModelAliases(provider).get(normalized)?.model ?? model
+}
+
+/** Reuse the same alias lookup when resolving a list of requested models. */
+export function createProviderModelAliasResolver(provider: Pick<AIProvider, 'modelAliases'>) {
+  const aliases = indexProviderModelAliases(provider)
+  return (model: string): string => aliases.get(providerModelAliasKey(model))?.model ?? model
+}
+
+function providerModelAliasKey(model: string): string {
+  return model.trim().toLowerCase()
 }
 
 type ModelDisplayProvider = Pick<AIProvider, 'modelAliases' | 'modelConfigs' | 'type'>

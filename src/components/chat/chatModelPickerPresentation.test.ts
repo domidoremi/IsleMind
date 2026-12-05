@@ -43,6 +43,18 @@ it('puts a current routing alias first without merging it with its upstream entr
   expect(candidates.map((item) => item.id)).toEqual(['routing-alias', 'upstream-shared'])
 })
 
+it('retains the exact saved model identity under its resolved source filter', () => {
+  const requested = ' ROUTING-ALIAS '
+  const candidates = build([provider('a'), provider('b')], { currentProviderId: 'a', currentModel: requested })
+  const matches = filterChatModelPickerCandidates({
+    candidates, scope: { kind: 'provider', providerId: 'a' }, query: 'upstream vendor', sourceId: 'upstream-vendor',
+  })
+  expect(matches.map(item => [item.id, item.upstreamModel])).toEqual([
+    [requested, 'upstream-shared'], ['upstream-shared', 'upstream-shared'], ['routing-alias', 'upstream-shared'],
+  ])
+  expect(new Set(matches.map(item => item.key)).size).toBe(3)
+})
+
 it.each(['b shared', 'B ROUTING-ALIAS', 'b upstream-shared', 'b friendly label', 'b upstream vendor', 'b b.example.invalid'])(
   'searches connection, requested/upstream IDs, names, display aliases, and source metadata together: %s', (query) => {
     const candidates = build([provider('a'), provider('b')], {
