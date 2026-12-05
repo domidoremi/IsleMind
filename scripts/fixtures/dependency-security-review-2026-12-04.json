@@ -5,7 +5,7 @@
   "scope": "Public advisory and exact lock/consumer review with isolated installs and focused behavior regressions. This is not release, APK/Web reachability, provider API, or all-collection Zod qualification.",
   "reviewBy": "Codex; owner roles do not represent a human approval",
   "inputs": {
-    "package.json": "be7892a8835e2655f9f4d65bc1dee3a0a679dc82fe802ad830fb3e1c42911ca8",
+    "package.json": "3cadfc4890c92a66f6c86e50a92b694d075598527870e24243bf429e044b90d7",
     "bun.lock": "f9247f136da754d733920c09c139b0f6a16022f805a1cadd7cdccd62601afa07",
     "patches/react-native@0.86.3.patch": "67d3e6f11e13f91e24b7c90eefd15a574888990699c6519e1c62e72b3777225f",
     "patches/expo-sqlite@57.0.3.patch": "db5e176f7de10577e4f70b056a439be18b8fb4dcfcebd72f5b427e4e9149fd86",
@@ -16,7 +16,7 @@
     "patches/glob@13.0.7.patch": "992423c882b1818db41cdfa4174b747579d87f0c9c5993b6db825effeff10bde",
     "patches/minimatch@10.2.6.patch": "fc72d490df9a02e76453b83330c33a7c4c1da64a7bffde65b7157339753e6590",
     "../animal-island-ui/package.json": "9d2ac757a41af1730389c2cf2d8828dc86efeb9132d374c6d840fe8145a43e7a",
-    "scripts/fixtures/provider-maintenance-ledger.json": "e7a4aa82578ff6ef25886a52102f832d6deee05f84cbbec82ae187f708083be0"
+    "scripts/fixtures/provider-maintenance-ledger.json": "07735c794e73e1a8052ed24206f72cb686a892eb907ef09b6ee6832861d2a725"
   },
   "inputBindingUpdates": [
     {
@@ -39,6 +39,20 @@
       "previousSha256": "2e0c6a6889d2e5e1d667d7459dd7d55a41845211b190fbe53d19d0469530cca5",
       "sha256": "be7892a8835e2655f9f4d65bc1dee3a0a679dc82fe802ad830fb3e1c42911ca8",
       "scope": "Source version 1.1.34 to 1.1.35 only. Dependencies, overrides, patches and lockfile are unchanged; not a new advisory or reachability review. Original review dates and expiry remain unchanged."
+    },
+    {
+      "date": "2026-12-06",
+      "path": "scripts/fixtures/provider-maintenance-ledger.json",
+      "previousSha256": "e7a4aa82578ff6ef25886a52102f832d6deee05f84cbbec82ae187f708083be0",
+      "sha256": "07735c794e73e1a8052ed24206f72cb686a892eb907ef09b6ee6832861d2a725",
+      "scope": "Only the documentation link now points to the same file in Git history (1c6d2eb). Review contents, dates and expiry are unchanged."
+    },
+    {
+      "date": "2026-12-06",
+      "path": "package.json",
+      "previousSha256": "be7892a8835e2655f9f4d65bc1dee3a0a679dc82fe802ad830fb3e1c42911ca8",
+      "sha256": "3cadfc4890c92a66f6c86e50a92b694d075598527870e24243bf429e044b90d7",
+      "scope": "Source version 1.1.35 to 1.1.36 only. Dependencies, overrides, patches and lockfile are unchanged; not a new advisory or reachability review. Original review dates and expiry remain unchanged."
     }
   ],
   "registryScan": {
