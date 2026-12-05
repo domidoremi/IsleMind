@@ -131,6 +131,9 @@ jest.mock('moti', () => ({
   AnimatePresence: jest.fn(({ children }) => children),
 }))
 
+// Load the real router as part of fixture setup before timing navigation.
+const { router: actualRouter, Stack, useLocalSearchParams } = jest.requireActual<typeof import('expo-router')>('expo-router')
+
 function UpdateRoot(props: Parameters<typeof SystemSettingsPanelContent>[0]) {
   useAutomaticApkUpdateInstall()
   return <SystemSettingsPanelContent {...props} />
@@ -998,8 +1001,6 @@ it('opens a runtime repair for an older saved chat by exact route ID without sel
 })
 
 it('opens the exact saved chat and preserves replay fields through Expo Router', async () => {
-  const { router: actualRouter, Stack, useLocalSearchParams } = jest.requireActual<typeof import('expo-router')>('expo-router')
-  jest.mocked(router.push).mockImplementationOnce(href => actualRouter.push(href))
   const target = { kind: 'retry-chat', event: 'provider-request', conversationId: 'saved%2Fchat',
     providerId: 'connection%2Fone', credentialGroupId: 'group%2Fone', model: 'model%2Fone' }
   const evidence = { latestEventId: 'event%2Fone', summary: 'Rejected %2F in the route' }
@@ -1020,21 +1021,34 @@ it('opens the exact saved chat and preserves replay fields through Expo Router',
       <Pressable accessibilityRole="button" accessibilityLabel="Return to diagnostics" onPress={() => actualRouter.back()} />
     </View>
   }
-  const screen = await renderRouter({
-    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
-    'settings/system/diagnostics': () => <SystemSettingsPanelContent panel="diagnostics" />,
-    'chat/[id]': ChatProbe,
-  }, { initialUrl: '/settings/system/diagnostics' })
-  await fireEvent.press(screen.getByTestId('settings-diagnostics-run'))
-  await fireEvent.press(await screen.findByRole('button', { name: 'settings.runtimeRepairTaskButton' }))
+  const importMode = process.env.EXPO_ROUTER_IMPORT_MODE
+  try {
+    const screen = await renderRouter({
+      _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+      'settings/system/diagnostics': () => <SystemSettingsPanelContent panel="diagnostics" />,
+      'chat/[id]': ChatProbe,
+    }, { initialUrl: '/settings/system/diagnostics' })
+    await fireEvent.press(screen.getByTestId('settings-diagnostics-run'))
+    jest.mocked(router.push).mockImplementationOnce(href => actualRouter.push(href))
+    await fireEvent.press(await screen.findByRole('button', { name: 'settings.runtimeRepairTaskButton' }))
 
-  expect(await screen.findByTestId('diagnostic-chat-hit')).toHaveTextContent(/^Selected saved chat$/)
-  expect(screen.getByTestId('diagnostic-chat-fields')).toHaveTextContent(JSON.stringify({
-    source: 'runtime-repair', conversationId: target.conversationId, providerId: target.providerId,
-    credentialGroupId: target.credentialGroupId, model: target.model, ...evidence, returnTo: 'settings',
-  }))
-  await fireEvent.press(screen.getByRole('button', { name: 'Return to diagnostics' }))
-  expect(await screen.findByRole('button', { name: 'settings.runtimeRepairTaskButton' })).toBeVisible()
+    expect(await screen.findByTestId('diagnostic-chat-hit')).toHaveTextContent(/^Selected saved chat$/)
+    expect(screen.getByTestId('diagnostic-chat-fields')).toHaveTextContent(JSON.stringify({
+      source: 'runtime-repair', conversationId: target.conversationId, providerId: target.providerId,
+      credentialGroupId: target.credentialGroupId, model: target.model, ...evidence, returnTo: 'settings',
+    }))
+    await fireEvent.press(screen.getByRole('button', { name: 'Return to diagnostics' }))
+    expect(await screen.findByRole('button', { name: 'settings.runtimeRepairTaskButton' })).toBeVisible()
+  } finally {
+    // renderRouter enables fake timers and changes the import mode for the whole environment.
+    try {
+      await cleanup()
+    } finally {
+      jest.useRealTimers()
+      if (importMode === undefined) delete process.env.EXPO_ROUTER_IMPORT_MODE
+      else process.env.EXPO_ROUTER_IMPORT_MODE = importMode
+    }
+  }
 })
 
 it('stops late log reads from writing the clipboard after leaving', async () => {
