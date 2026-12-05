@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { BackHandler, Platform, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
@@ -66,20 +66,21 @@ export default function ConversationDeepLinkScreen() {
     return () => controller.abort()
   }, [id, conversationId, ensureLoaded, retry]))
 
-  useEffect(() => {
-    if (Platform.OS !== 'android' || conversation) return undefined
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android' || conversationId) return undefined
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       returnToPreviousSurface()
       return true
     })
     return () => subscription.remove()
-  }, [conversation, returnToPreviousSurface])
+  }, [conversationId, returnToPreviousSurface]))
 
   if (conversation) {
     if (isRuntimeRepair) {
       return (
         <RuntimeRepairConversationWorkspace
           conversation={conversation}
+          active={focused}
           params={params}
           onHistory={returnToPreviousSurface}
         />

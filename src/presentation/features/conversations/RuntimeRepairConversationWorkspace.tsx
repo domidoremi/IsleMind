@@ -57,12 +57,14 @@ interface RuntimeRepairReplayStep {
 
 interface RuntimeRepairConversationWorkspaceProps {
   conversation: Conversation
+  active: boolean
   params: RuntimeRepairChatParams
   onHistory: () => void
 }
 
 export function RuntimeRepairConversationWorkspace({
   conversation,
+  active,
   params,
   onHistory,
 }: RuntimeRepairConversationWorkspaceProps) {
@@ -72,6 +74,7 @@ export function RuntimeRepairConversationWorkspace({
   return (
     <ChatWorkspace
       conversation={conversation}
+      active={active}
       showBack
       onHistory={onHistory}
       initialDraft={runtimeRepairIntent?.prompt}

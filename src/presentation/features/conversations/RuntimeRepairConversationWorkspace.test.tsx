@@ -26,7 +26,7 @@ it('keeps the original request and the visible failure in the repair draft and r
     providerId: null, model: null, systemPrompt: '', temperature: 0, maxTokens: 100, createdAt: 1, updatedAt: 2,
   }
   await render(<I18nextProvider i18n={i18n}>
-    <RuntimeRepairConversationWorkspace conversation={conversation} params={{ source: 'runtime-repair' }} onHistory={jest.fn()} />
+    <RuntimeRepairConversationWorkspace conversation={conversation} active params={{ source: 'runtime-repair' }} onHistory={jest.fn()} />
   </I18nextProvider>)
 
   const props = jest.mocked(ChatWorkspace).mock.calls.at(-1)?.[0]

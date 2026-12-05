@@ -1,7 +1,8 @@
-import { Text } from 'react-native'
+import { act, render } from '@testing-library/react-native'
+import { BackHandler, Platform, Text } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { Stack } from 'expo-router'
-import { fireEvent, renderRouter, waitFor } from 'expo-router/testing-library'
+import { ExpoRoot, router, Stack } from 'expo-router'
+import { fireEvent, getMockContext, renderRouter, waitFor } from 'expo-router/testing-library'
 import { createInstance } from 'i18next'
 import { copyConversationLinkToClipboard } from '@/components/chat/chatMessageSelectionActions'
 import { redirectSystemPath } from '../../../app/+native-intent'
@@ -46,11 +47,15 @@ jest.mock('@/store/chatStore', () => ({ useChatStore: (selector: (state: any) =>
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: { ui: { family: 'minimal' } } }) }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: any) => children }))
-jest.mock('@/components/ui/isle', () => ({ IsleButton: () => null, IsleEmptyState: () => null }))
-jest.mock('@/components/chat/ChatWorkspace', () => ({ ChatWorkspace: ({ conversation, onHistory }: any) => {
+jest.mock('@/components/ui/isle', () => ({ IsleButton: () => null, IsleEmptyState: ({ title }: { title: string }) => {
+  const Native = jest.requireActual<typeof import('react-native')>('react-native')
+  return <Native.Text>{title}</Native.Text>
+} }))
+jest.mock('@/components/chat/ChatWorkspace', () => ({ ChatWorkspace: ({ active = true, conversation, onHistory }: any) => {
   const Native = jest.requireActual<typeof import('react-native')>('react-native')
   return <>
     <Native.Text testID="opened-conversation">{conversation.id}</Native.Text>
+    <Native.Text testID="opened-conversation-active">{String(active)}</Native.Text>
     <Native.Pressable testID="return-from-conversation" onPress={onHistory}><Native.Text>Back</Native.Text></Native.Pressable>
   </>
 } }))
@@ -65,7 +70,42 @@ const routes = {
 }
 
 beforeEach(() => { mockSceneMounted.mockClear(); mockSceneUnmounted.mockClear(); mockAppliedConversationId = 'owned-chat' })
-afterEach(() => { jest.useRealTimers() })
+afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers() })
+
+it('lets Android Back return from the foreground page before recovering a missing conversation', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+  jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_name, handler) => {
+    listeners.add(handler)
+    return { remove: () => { listeners.delete(handler) } }
+  })
+  // React Native gives the newest listener the first chance to handle Back.
+  const back = () => [...listeners].reverse().some(handler => handler({ type: 'hardwareBackPress', timeStamp: 1 }))
+  const view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+  await act(() => router.push('/chat/missing-chat'))
+  expect(await view.findByText('conversation.notFound')).toBeVisible()
+  await act(() => router.push('/settings/scenes'))
+  expect(await view.findByTestId('selected-scene')).toBeVisible()
+
+  await act(() => { expect(back()).toBe(true) })
+  expect(await view.findByText('conversation.notFound')).toBeVisible()
+  expect(view.queryByText('History')).toBeNull()
+
+  await act(() => { expect(back()).toBe(true) })
+  expect(await view.findByText('History')).toBeVisible()
+})
+
+it('deactivates the runtime repair chat while another route has focus on Android', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const view = await render(<ExpoRoot context={getMockContext(routes)} location="/chat/owned-chat?source=runtime-repair" />)
+  expect(await view.findByTestId('opened-conversation-active')).toHaveTextContent(/^true$/)
+  await act(() => router.push('/settings/scenes'))
+  expect(await view.findByTestId('selected-scene')).toBeVisible()
+  expect(view.getByTestId('opened-conversation-active', { includeHiddenElements: true })).toHaveTextContent(/^false$/)
+
+  await act(() => router.back())
+  expect(await view.findByTestId('opened-conversation-active')).toHaveTextContent(/^true$/)
+})
 
 it('returns to the same scene and retains its local state after opening the applied conversation', async () => {
   const view = await renderRouter(routes, { initialUrl: '/settings/scenes?planId=owned-plan' })
