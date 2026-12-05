@@ -62,6 +62,10 @@ const STATUS_VALUES: UsageRecordStatus[] = ['success', 'failed', 'cancelled', 'l
 const SOURCE_VALUES: UsageOperationSource[] = ['chat', 'agent', 'tavern', 'tool-continuation', 'memory', 'context', 'knowledge', 'embedding', 'transcription', 'speech', 'media', 'other']
 const NANO_DOLLARS_PER_DOLLAR = 1_000_000_000
 
+function anchorUsageWindow(filters: UsageStatisticsFilters, { startAt, endAt } = buildUsageRecordFilter(filters)): UsageStatisticsFilters {
+  return filters.startAt === startAt && filters.endAt === endAt ? filters : { ...filters, startAt, endAt }
+}
+
 export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initialView = 'overview', initialOffset = 0, onNavigationStateChange }: {
   initialFilters?: UsageStatisticsFilters
   initialView?: UsageStatisticsTab
@@ -73,7 +77,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const insets = useSafeAreaInsets()
   const providers = useSettingsStore((state) => state.providers)
   const modelDisplayAliases = useSettingsStore((state) => state.settings.modelDisplayAliases)
-  const [filters, setFilters] = useState<UsageStatisticsFilters>(initialFilters)
+  const [filters, setFilters] = useState(() => anchorUsageWindow(initialFilters))
   const [activeTab, setActiveTab] = useState<UsageStatisticsTab>(initialView)
   const [offset, setOffset] = useState(initialOffset)
   const runtimeFilter = useMemo(() => buildUsageRecordFilter(filters), [filters])
@@ -110,8 +114,9 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   useEffect(() => {
     if (appliedInitialSignature.current === initialSignature) return
     appliedInitialSignature.current = initialSignature
+    const next = anchorUsageWindow(initialFilters)
     setFilters(current => JSON.stringify([current.dateRange, current.provider, current.model, current.status, current.requestSource, current.includeEstimates, current.conversation, current.startAt, current.endAt])
-      === JSON.stringify([initialFilters.dateRange, initialFilters.provider, initialFilters.model, initialFilters.status, initialFilters.requestSource, initialFilters.includeEstimates, initialFilters.conversation, initialFilters.startAt, initialFilters.endAt]) ? current : initialFilters)
+      === JSON.stringify([next.dateRange, next.provider, next.model, next.status, next.requestSource, next.includeEstimates, next.conversation, next.startAt, next.endAt]) ? current : next)
     setActiveTab(initialView)
     setOffset(initialOffset)
   }, [initialSignature])
@@ -336,8 +341,8 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   }
 
   function updateNavigation(next: UsageStatisticsFilters, view = activeTab, page = offset) {
-    const range = buildUsageRecordFilter(next)
-    const anchored = { ...next, startAt: range.startAt, endAt: range.endAt }
+    const range = next === filters ? runtimeFilter : buildUsageRecordFilter(next)
+    const anchored = anchorUsageWindow(next, range)
     setFilters(anchored)
     setActiveTab(view)
     setOffset(page)

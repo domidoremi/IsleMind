@@ -187,6 +187,38 @@ it('keeps statistics usable when a title read fails and retries on refresh', asy
   expect(mockContent.conversations?.[0].label).toBe('Older chat')
 })
 
+it('keeps the first time window across tabs and pages until refresh', async () => {
+  const initialEnd = 1_700_000_000_000
+  const period = 30 * 24 * 60 * 60 * 1000
+  const filter = { startAt: initialEnd - period, endAt: initialEnd, includeEstimated: false }
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(initialEnd)
+  const navigate = jest.fn()
+  mockSnapshot = { ...usageSnapshot([]), requests: { requests: [], hasMore: true, total: 201 } }
+  try {
+    await render(<UsageStatisticsScreen onNavigationStateChange={navigate} />)
+    expect(mockLoadStatistics).toHaveBeenCalledWith({ filter, limit: 100, offset: 0 })
+
+    clock.mockReturnValue(initialEnd + 1000)
+    await act(() => mockContent.onTabChange?.('requests'))
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({
+      view: 'requests', startAt: String(filter.startAt), endAt: String(filter.endAt), offset: undefined,
+    }))
+    expect(mockLoadStatistics).toHaveBeenCalledTimes(1)
+
+    clock.mockReturnValue(initialEnd + 2000)
+    await act(() => mockContent.onLoadMore?.())
+    expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter, limit: 100, offset: 100 })
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ endAt: String(filter.endAt), offset: '100' }))
+
+    await act(() => mockContent.onRefresh?.())
+    expect(mockLoadStatistics).toHaveBeenLastCalledWith({ limit: 100, offset: 0, filter: {
+      startAt: filter.startAt + 2000, endAt: filter.endAt + 2000, includeEstimated: false,
+    } })
+  } finally {
+    clock.mockRestore()
+  }
+})
+
 it.each([0, 100])('refreshes the selected period from the first page when the current offset is %i', async offset => {
   const initialEnd = 1_700_000_000_000
   const refreshEnd = initialEnd + 3000
