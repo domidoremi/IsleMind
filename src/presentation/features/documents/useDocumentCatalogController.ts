@@ -6,6 +6,10 @@ import type { DocumentRepository } from '@/modules/documents'
 import { buildDocumentCatalogRows, createDocumentSummarySelector, type DocumentCatalogRow } from './documentLibraryPresentation'
 import { useDocumentLibraryViewState } from './useDocumentLibraryViewState'
 
+function currentLocalDay() {
+  return new Date(Date.now()).setHours(0, 0, 0, 0)
+}
+
 export function useDocumentCatalogController(repository: DocumentRepository) {
   const { i18n } = useTranslation()
   const state = useDocumentLibraryViewState(repository)
@@ -16,20 +20,29 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
   const contentHeight = useRef(0)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [attempt, setAttempt] = useState(0)
+  const [calendarDay, setCalendarDay] = useState(currentLocalDay)
   const retainingRows = hasSnapshot && documents.length > 0
   const language = i18n?.language ?? 'zh-CN'
   const selectSummaries = useMemo(() => createDocumentSummarySelector(documents, sort, language), [documents, sort, language])
   const visible = useMemo(() => selectSummaries(query), [selectSummaries, query])
-  const rows = useMemo(() => buildDocumentCatalogRows(visible, sort, language, Date.now()), [visible, sort, language])
+  const localDay = sort === 'updated' ? calendarDay : 0
+  const rows = useMemo(() => buildDocumentCatalogRows(visible, sort, language, localDay), [visible, sort, language, localDay])
 
   useEffect(() => { restoreOffset.current = getScrollOffset() }, [repository, getScrollOffset])
   useFocusEffect(useCallback(() => {
     const controller = new AbortController()
+    // A fast, unchanged refresh can batch loading and ready without a render.
+    setCalendarDay(currentLocalDay())
     setStatus('loading')
     void repository.list({ signal: controller.signal }).then(values => {
       if (controller.signal.aborted) return
+      setCalendarDay(currentLocalDay())
       setDocuments(values); setStatus('ready')
-    }).catch(() => { if (!controller.signal.aborted) setStatus('error') })
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setCalendarDay(currentLocalDay())
+      setStatus('error')
+    })
     return () => controller.abort()
   }, [repository, attempt, setDocuments]))
 
@@ -48,8 +61,15 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
   return {
     ...state, rows, visible, language, list, status, retainingRows,
     retry: () => setAttempt(value => value + 1),
-    changeQuery: (value: string) => { state.setQuery(value); resetScroll() },
-    changeSort: (value: typeof sort) => { if (value !== sort) { state.setSort(value); resetScroll() } },
+    changeQuery: (value: string) => {
+      setCalendarDay(currentLocalDay())
+      state.setQuery(value); resetScroll()
+    },
+    changeSort: (value: typeof sort) => {
+      if (value === sort) return
+      setCalendarDay(currentLocalDay())
+      state.setSort(value); resetScroll()
+    },
     onViewport: (height: number) => { viewportHeight.current = height; restoreScroll() },
     onContent: (height: number) => { contentHeight.current = height; restoreScroll() },
     onScroll: (offset: number) => { if (restoreOffset.current === null) setScrollOffset(offset) },

@@ -25,7 +25,16 @@ function createViewState() {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    setDocuments: (documents: DocumentSummary[]) => publish({ ...snapshot, documents: [...documents], hasSnapshot: true }),
+    setDocuments: (documents: DocumentSummary[]) => {
+      const previous = snapshot.documents
+      // Focus still re-reads storage, but unchanged summaries keep the derived catalog reusable.
+      if (snapshot.hasSnapshot && previous.length === documents.length && documents.every((document, index) => {
+        const existing = previous[index]
+        return document.id === existing.id && document.title === existing.title
+          && document.createdAt === existing.createdAt && document.updatedAt === existing.updatedAt
+      })) return
+      publish({ ...snapshot, documents: [...documents], hasSnapshot: true })
+    },
     setQuery: (query: string) => {
       if (snapshot.query === query) return
       scrollOffset = 0

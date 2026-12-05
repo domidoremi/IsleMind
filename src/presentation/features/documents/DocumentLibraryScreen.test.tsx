@@ -5,9 +5,11 @@ import type { DocumentRepository, DocumentSummary } from '@/modules/documents'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { FlatList, Platform, type TextInput, type View, type ViewProps } from 'react-native'
 import DocumentLibraryScreen from './DocumentLibraryScreen'
+import * as presentation from './documentLibraryPresentation'
 
 let mockFamily: CanonicalThemeId = 'minimal'
 let mockFocused = true
+let mockFocusEvents: { focus: () => void; blur: () => void } | undefined
 let mockLanguage = 'zh-CN'
 let mockSortTrigger: View | undefined
 let mockSearchInput: TextInput | undefined
@@ -15,7 +17,16 @@ let mockPageTitle: View | undefined
 let mockUseActualSearch = false
 jest.mock('expo-router', () => ({
   router: { push: jest.fn(), canGoBack: () => false, replace: jest.fn() },
-  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => {
+    let cleanup = mockFocused ? effect() : undefined
+    const blur = () => { cleanup?.(); cleanup = undefined }
+    const events = { focus: () => { cleanup = effect() }, blur }
+    mockFocusEvents = events
+    return () => {
+      blur()
+      if (mockFocusEvents === events) mockFocusEvents = undefined
+    }
+  }, [effect, mockFocused]),
 }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { number: number }) =>
   key === 'documents.sameTimeNumber' ? `第 ${options?.number} 份` : key, i18n: { language: mockLanguage } }) }))
@@ -126,6 +137,40 @@ it('retains the loaded catalog and search on refresh failure, then searches the 
   expect(view.getByRole('button', { name: 'Second outline' })).toBeTruthy()
   expect(view.queryByTestId('document-row-second')).toBeNull()
   expect(list).toHaveBeenCalledTimes(3)
+})
+
+it('keeps unchanged rows on same-day focus and updates recency after local midnight without a route render', async () => {
+  const firstDay = new Date(2026, 11, 6, 12).getTime()
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(firstDay)
+  const buildRows = jest.spyOn(presentation, 'buildDocumentCatalogRows')
+  try {
+    const document = { id: 'document', title: 'Plan', createdAt: firstDay, updatedAt: firstDay }
+    const list = jest.fn(async () => [{ ...document }])
+    const repo = repository(list)
+    const view = await render(<DocumentLibraryScreen repository={repo} />)
+    const { focus, blur } = mockFocusEvents!
+    async function refocus(at: number) {
+      blur()
+      clock.mockReturnValue(at)
+      // The ready response can be batched with the initial loading update.
+      await act(async () => { focus(); await Promise.resolve() })
+    }
+    const initialBuilds = buildRows.mock.calls.length
+    expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
+
+    await refocus(new Date(2026, 11, 6, 18).getTime())
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(buildRows).toHaveBeenCalledTimes(initialBuilds)
+
+    await refocus(new Date(2026, 11, 7, 9).getTime())
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(view.queryByText('taskWorkspace.catalog.today')).toBeNull()
+    expect(view.getByText('taskWorkspace.catalog.week')).toBeTruthy()
+    expect(view.getByRole('button', { name: document.title })).toBeTruthy()
+  } finally {
+    buildRows.mockRestore()
+    clock.mockRestore()
+  }
 })
 
 it('restores the catalog and query after route replacement, then retains the new view through failure and retry', async () => {

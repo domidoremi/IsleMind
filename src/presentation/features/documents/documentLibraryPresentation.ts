@@ -33,14 +33,15 @@ export function createDocumentSummarySelector(documents: readonly DocumentSummar
   const compare = (a: DocumentSummary, b: DocumentSummary) => sort === 'title'
     ? a.title.localeCompare(b.title, language) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
     : b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, language) || a.id.localeCompare(b.id)
-  const titles = new Map(documents.map(document => [document, normalizeDocumentTitleForSearch(document.title, language)]))
+  let titles: Map<DocumentSummary, string> | undefined
   let ordered: readonly DocumentSummary[] | undefined
 
   return (query: string): readonly DocumentSummary[] => {
     const needle = normalizeDocumentTitleForSearch(query, language).trim()
     // A restored search can be narrow. Don't sort unrelated documents until the full catalog is shown.
     if (!needle) return ordered ??= [...documents].sort(compare)
-    const matches = (ordered ?? documents).filter(document => titles.get(document)?.includes(needle))
+    const searchTitles = titles ??= new Map(documents.map(document => [document, normalizeDocumentTitleForSearch(document.title, language)]))
+    const matches = (ordered ?? documents).filter(document => searchTitles.get(document)?.includes(needle))
     return ordered ? matches : matches.sort(compare)
   }
 }

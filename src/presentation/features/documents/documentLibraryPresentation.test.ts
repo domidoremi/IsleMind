@@ -21,6 +21,21 @@ it('keeps title order when successive queries narrow, replace, or clear the matc
   expect(select('idea').map(row => row.id)).toEqual(['c'])
 })
 
+it('does not read titles for search until a nonempty query and reuses them for subsequent queries', () => {
+  const readTitle = jest.fn(() => 'Ｆｕｌｌｗｉｄｔｈ')
+  const counted = { ...documents[0] }
+  Object.defineProperty(counted, 'title', { get: readTitle })
+  const values = [counted, documents[1]]
+  const select = createDocumentSummarySelector(values, 'updated', 'en')
+
+  // Different timestamps determine the browse order without comparing titles.
+  expect(select('　').map(row => row.id)).toEqual(['a', 'b'])
+  expect(readTitle).not.toHaveBeenCalled()
+  expect(select('fullwidth').map(row => row.id)).toEqual(['b'])
+  expect(select('width').map(row => row.id)).toEqual(['b'])
+  expect(readTitle).toHaveBeenCalledTimes(1)
+})
+
 it('breaks identical titles and timestamps by identity', () => {
   const rows = [{ ...documents[0], id: 'z' }, { ...documents[0], id: 'x' }]
   expect(createDocumentSummarySelector(rows, 'title', 'en')('').map(row => row.id)).toEqual(['x', 'z'])
