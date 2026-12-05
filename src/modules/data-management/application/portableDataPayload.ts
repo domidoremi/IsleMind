@@ -461,10 +461,10 @@ export function createPortableDataPayloadRuntime(
               const chats = reviewedConversations
               const livePreview = createPreview({ ...current, workspaceIds: workspaceSource?.scopeIds })
               const liveConflicts = new Set(livePreview.conflicts.map(restoreConflictKey))
-              // A missing model owner or conversation changes the reviewed action.
+              // A missing model owner, conversation, or workspace changes the reviewed action.
               if ([...liveConflicts].some(key => !conflicts.has(key)) ||
                 [...conflicts].some(key => !liveConflicts.has(key) &&
-                  (key.startsWith('models:') || key.startsWith('conversations:'))) ||
+                  (key.startsWith('models:') || key.startsWith('conversations:') || key.startsWith('workspaces:'))) ||
                 current.conversations?.some(conversation => chats?.has(conversation.id) &&
                   chats.get(conversation.id) !== JSON.stringify(conversation)) ||
                 (reviewedSkills && !matchesRecordSnapshot(reviewedSkills, snapshotMatchingRecords(current.skills, importedSkills))) ||

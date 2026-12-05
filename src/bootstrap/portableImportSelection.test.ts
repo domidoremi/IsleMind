@@ -1238,8 +1238,11 @@ const conversationFromBackup: Conversation = {
 }
 const receiptRunId = asAssistantRunId('before-import-run')
 
-it.each(['no deletion', 'before merge', 'after merge', 'after prepare', 'after workspace backup', 'interrupted legacy apply'] as const)(
-  'does not resurrect private workspace memory during selective restore: %s', async changeAt => {
+it.each([
+  'no deletion', 'unrelated workspace deleted', 'reviewed workspace deleted',
+  'before merge', 'after merge', 'after prepare', 'after workspace backup', 'interrupted legacy apply',
+] as const)(
+  'preserves local deletions during selective workspace restore: %s', async changeAt => {
     const fixture = openSqliteImportFixture()
     let time = 10
     const now = () => time
@@ -1255,6 +1258,7 @@ it.each(['no deletion', 'before merge', 'after merge', 'after prepare', 'after w
     const workspaceId = 'retained-workspace'
     const emptyWorkspaceId = 'empty-workspace'
     const emptyWorkspaceChat = 'empty-workspace-chat'
+    const reviewedWorkspaceId = 'reviewed-workspace'
     const importedWorkspaceId = 'new-workspace'
     const selectedWorkspace = upsertTavernCharacter(createEmptyTavernSnapshot(time), { id: 'new-character', name: 'From backup' }, time)
     const signal = new AbortController().signal
@@ -1297,6 +1301,7 @@ it.each(['no deletion', 'before merge', 'after merge', 'after prepare', 'after w
         id: 'local-writeback', summaryDraft: { id: 'local-draft', summary: 'Pending summary', unresolvedThreads: [], promises: [], importantChanges: [] },
       }, time), workspaceId)
       await application.saveTavernSnapshot(createEmptyTavernSnapshot(time), emptyWorkspaceId)
+      await application.saveTavernSnapshot(createEmptyTavernSnapshot(time), reviewedWorkspaceId)
       await application.setTavernActiveScopeId(conversationId, workspaceId)
       await application.setTavernActiveScopeId(emptyWorkspaceChat, emptyWorkspaceId)
       await fixture.conversations.save(conversationBeforeImport)
@@ -1335,22 +1340,40 @@ it.each(['no deletion', 'before merge', 'after merge', 'after prepare', 'after w
         now, reportFailure: jest.fn(),
       })
       const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: time,
-        conversations: [], providers: [], settings: null, tavernSnapshots: { [importedWorkspaceId]: selectedWorkspace },
+        conversations: [], providers: [], settings: null, tavernSnapshots: {
+          [reviewedWorkspaceId]: selectedWorkspace, [importedWorkspaceId]: selectedWorkspace,
+        },
       }, { mode: 'selective', categories: ['workspaces'] }, time)
       if (changeAt === 'after merge') mockBeforeEnvelopeWrite.mockImplementationOnce(clearPrivate)
       if (changeAt === 'after prepare') mockBeforeEnvelopeWrite.mockImplementation(async envelope => {
         if (envelope.phase === 'applying' && envelope.activeParticipantIndex === 0) await clearPrivate()
       })
 
-      const result = await payload.importJson(JSON.stringify(backup), { confirmRestore: async () => {
+      const confirmRestore = jest.fn(async () => {
         if (changeAt === 'before merge') await clearPrivate()
+        if (changeAt === 'unrelated workspace deleted') await application.clearTavernSnapshot(emptyWorkspaceId)
+        if (changeAt === 'reviewed workspace deleted') await application.clearTavernSnapshot(reviewedWorkspaceId)
         return true
-      } })
+      })
+      const result = await payload.importJson(JSON.stringify(backup), { confirmRestore })
+      expect(confirmRestore).toHaveBeenCalledWith(expect.objectContaining({
+        actions: expect.arrayContaining([
+          { category: 'workspaces', id: reviewedWorkspaceId, action: 'replace' },
+          { category: 'workspaces', id: importedWorkspaceId, action: 'create' },
+        ]),
+        conflicts: [{ category: 'workspaces', id: reviewedWorkspaceId }],
+      }))
       const latest = await application.loadTavernSnapshot(workspaceId)
       expect(latest.pendingWritebacks.map(({ id }) => id)).toEqual(['local-writeback'])
-      expect(await application.resolveTavernActiveScopeId(emptyWorkspaceChat)).toBe(emptyWorkspaceId)
       const scopeIds = await application.listTavernScopeIds()
-      expect(scopeIds).toContain(emptyWorkspaceId)
+      const linked = await application.resolveTavernActiveScopeId(emptyWorkspaceChat)
+      if (changeAt === 'unrelated workspace deleted') {
+        expect(scopeIds).not.toContain(emptyWorkspaceId)
+        expect(linked).not.toBe(emptyWorkspaceId)
+      } else {
+        expect(scopeIds).toContain(emptyWorkspaceId)
+        expect(linked).toBe(emptyWorkspaceId)
+      }
       if (changeAt === 'after workspace backup') {
         expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'recovery_required' })
         expect(latest.relationshipMemories).toEqual([])
@@ -1361,7 +1384,13 @@ it.each(['no deletion', 'before merge', 'after merge', 'after prepare', 'after w
         expect((await application.loadTavernSnapshot(workspaceId)).relationshipMemories).toEqual([])
         return
       }
-      if (changeAt === 'after merge' || changeAt === 'after prepare') {
+      if (changeAt === 'reviewed workspace deleted') {
+        expect({ result, scopeIds }).toEqual({
+          result: { ok: false, kind: 'invalid', reason: 'preview_changed' },
+          scopeIds: [emptyWorkspaceId, workspaceId],
+        })
+        expect(mockBeforeEnvelopeWrite).not.toHaveBeenCalled()
+      } else if (changeAt === 'after merge' || changeAt === 'after prepare') {
         expect({ result, scopeIds, privateMemoryCount: latest.relationshipMemories.length }).toEqual({
           result: { ok: false, kind: 'invalid', reason: 'preview_changed' },
           scopeIds: expect.not.arrayContaining([importedWorkspaceId]), privateMemoryCount: 0,
@@ -1370,7 +1399,8 @@ it.each(['no deletion', 'before merge', 'after merge', 'after prepare', 'after w
       } else {
         expect(result).toMatchObject({ ok: true })
         expect(scopeIds).toContain(importedWorkspaceId)
-        expect(latest.relationshipMemories.map(({ id }) => id)).toEqual(changeAt === 'no deletion' ? ['private-memory'] : [])
+        expect((await application.loadTavernSnapshot(reviewedWorkspaceId)).characters.map(({ id }) => id)).toEqual(['new-character'])
+        expect(latest.relationshipMemories.map(({ id }) => id)).toEqual(changeAt === 'before merge' ? [] : ['private-memory'])
       }
       expect(backups.size).toBe(0)
       expect([...mockRecords.keys()].filter(key => key === PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY ||
