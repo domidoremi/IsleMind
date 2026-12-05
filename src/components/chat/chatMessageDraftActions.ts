@@ -3,8 +3,10 @@ import { LayoutAnimation, Platform } from 'react-native'
 
 import {
   getConversationStoreRestoreRevision,
+  hasPendingConversationUserTurn,
   isConversationStoreRestoreBlocked,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { isConversationLocked } from '@/services/conversationLock'
 import type { Attachment, Conversation, Message } from '@/types/chatContracts'
 
 import {
@@ -73,6 +75,7 @@ export function quoteChatMessageDraft({
 
 export function editUserChatMessageDraft({
   conversation,
+  getCurrentConversation,
   message,
   updateConversation,
   onBeforeTrim,
@@ -81,20 +84,34 @@ export function editUserChatMessageDraft({
   ...state
 }: MessageDraftActionState & {
   conversation: Conversation
+  getCurrentConversation: () => Conversation | undefined
   message: Message
   updateConversation: (conversationId: string, updates: Partial<Conversation>) => void
   onBeforeTrim?: (messageId: string, removedMessageIds: string[]) => void
   onTrimSettled?: (messageId: string) => void
   trimDelayMs?: number
 }): ReturnType<typeof setTimeout> | undefined {
-  if (isConversationStoreRestoreBlocked()) return undefined
   const restoreRevision = getConversationStoreRestoreRevision()
   const plan = buildChatMessageEditPlan(conversation, message)
   if (!plan) return undefined
-  onBeforeTrim?.(plan.messageId, plan.removedMessageIds)
+
+  const plannedRemovalIds = new Set(plan.removedMessageIds)
+  const resolveCurrentPlan = () => {
+    if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()
+      || isConversationLocked(conversation.id) || hasPendingConversationUserTurn(conversation.id)) return null
+    const current = getCurrentConversation()
+    // The immutable selected row must still be the one the user chose.
+    if (!current?.messages.includes(message)) return null
+    const currentPlan = buildChatMessageEditPlan(current, message)
+    return currentPlan?.removedMessageIds.every(id => plannedRemovalIds.has(id)) ? currentPlan : null
+  }
+  const initialPlan = resolveCurrentPlan()
+  if (!initialPlan) return undefined
+  onBeforeTrim?.(initialPlan.messageId, initialPlan.removedMessageIds)
 
   const commit = () => {
-    if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) {
+    const currentPlan = resolveCurrentPlan()
+    if (!currentPlan) {
       onTrimSettled?.(plan.messageId)
       return
     }
@@ -108,7 +125,7 @@ export function editUserChatMessageDraft({
     } else if (Platform.OS !== 'web') {
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut)
     }
-    updateConversation(conversation.id, { messages: plan.retainedMessages })
+    updateConversation(conversation.id, { messages: currentPlan.retainedMessages })
     applyChatMessageDraft({
       ...state,
       draft: {

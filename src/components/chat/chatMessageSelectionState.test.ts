@@ -85,6 +85,110 @@ it.each([false, true])('settles the rewind animation without committing an outda
   }
 })
 
+it.each(['deleted earlier', 'updated earlier', 'deleted target', 'updated target', 'new send', 'pending send', 'locked'] as const)(
+  'preserves newer transcript changes during the rewind animation (%s)', async outcome => {
+    const first: Message = { ...mockUser, id: 'first', content: 'Earlier question' }
+    const earlier: Message = { ...mockUser, id: 'earlier', role: 'assistant', content: 'Earlier answer' }
+    const reply: Message = { ...mockUser, id: 'reply', role: 'assistant', content: 'Reply to the edited turn' }
+    const followUp: Message = { ...mockUser, id: 'follow-up', content: 'New question' }
+    const conversation: Conversation = {
+      ...mockConversation, title: 'Synthetic conversation', createdAt: 1, updatedAt: 2,
+      messages: [first, earlier, mockUser, reply],
+    }
+    useChatStore.setState({ conversations: [conversation] })
+    let stored = conversation
+    const saveRecord = jest.fn(async (record: Conversation) => { stored = record })
+    const persistence: ConversationStorePersistencePort = {
+      loadHistoryPage: async () => ({ rows: [], hasMore: false }), loadRecord: async () => stored,
+      saveRecord, deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+      readActiveSelection: async () => conversation.id, writeActiveSelection: jest.fn(),
+    }
+    const dialog = { toast: jest.fn() }
+    const onApplyStarter = jest.fn()
+    const store = useChatStore.getState()
+    const options = {
+      conversation, safeStopMessage: async () => true, dialog, onApplyStarter,
+      setActiveActionMessageId: jest.fn(), updateConversation: store.updateConversation, t: (key: string) => key,
+    } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+    let unlock: (() => void) | undefined
+    let finishWrite: (() => void) | undefined
+    let sending: Promise<Conversation> | undefined
+
+    jest.useFakeTimers()
+    bindConversationStorePersistence(persistence)
+    try {
+      const { editUserChatMessageDraft } = jest.requireActual<typeof import('./chatMessageDraftActions')>('./chatMessageDraftActions')
+      mockEdit.mockImplementationOnce(editUserChatMessageDraft)
+      const view = await renderHook(() => useChatMessageSelectionController(options))
+      await act(() => view.result.current.editUserMessage(mockUser))
+      expect(view.result.current.rewindingMessageIds).toEqual(new Set(['user', 'reply']))
+      expect(saveRecord).not.toHaveBeenCalled()
+
+      let expectedHistory: Message[]
+      switch (outcome) {
+        case 'deleted earlier':
+          store.removeMessages(conversation.id, new Set([earlier.id]))
+          expectedHistory = [first]
+          break
+        case 'updated earlier': {
+          const changed = { ...earlier, content: 'Updated earlier answer' }
+          store.updateMessage(conversation.id, earlier.id, { content: changed.content })
+          expectedHistory = [first, changed]
+          break
+        }
+        case 'deleted target':
+          store.removeMessages(conversation.id, new Set([mockUser.id]))
+          expectedHistory = [first, earlier, reply]
+          break
+        case 'updated target': {
+          const changed = { ...mockUser, content: 'A different draft' }
+          store.updateMessage(conversation.id, mockUser.id, { content: changed.content })
+          expectedHistory = [first, earlier, changed, reply]
+          break
+        }
+        case 'new send':
+          await store.commitUserMessage(conversation.id, followUp)
+          expectedHistory = [first, earlier, mockUser, reply, followUp]
+          break
+        case 'pending send': {
+          const waiting = new Promise<void>(resolve => { finishWrite = resolve })
+          saveRecord.mockImplementationOnce(async record => { await waiting; stored = record })
+          sending = store.commitUserMessage(conversation.id, followUp)
+          expect(useChatStore.getState().conversations[0]?.messages).not.toContainEqual(followUp)
+          expectedHistory = [first, earlier, mockUser, reply, followUp]
+          break
+        }
+        case 'locked':
+          unlock = lockConversation(conversation.id)
+          expectedHistory = conversation.messages
+          break
+      }
+
+      await act(() => jest.runOnlyPendingTimers())
+      finishWrite?.()
+      await sending
+
+      const rows = (messages?: Message[]) => messages?.map(({ id, content }) => [id, content])
+      expect(view.result.current.rewindingMessageIds.size).toBe(0)
+      expect(rows(useChatStore.getState().conversations[0]?.messages)).toEqual(rows(expectedHistory))
+      expect(rows((await loadConversationRecord(conversation.id))?.messages)).toEqual(rows(expectedHistory))
+      if (outcome === 'deleted earlier' || outcome === 'updated earlier') {
+        expect(onApplyStarter).toHaveBeenCalledWith(mockUser.content, undefined, false)
+        expect(dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.editInserted', tone: 'mint' })
+      } else {
+        expect(onApplyStarter).not.toHaveBeenCalled()
+        expect(dialog.toast).not.toHaveBeenCalled()
+      }
+    } finally {
+      finishWrite?.()
+      await sending
+      unlock?.()
+      releaseConversationStorePersistence(persistence)
+      jest.useRealTimers()
+    }
+  },
+)
+
 it.each(['confirm', 'cancel', 'locked'] as const)('preserves live reply updates during multi-select deletion (%s)', async outcome => {
   const reply: Message = { id: 'reply', role: 'assistant', content: 'Partial reply', timestamp: 2, status: 'streaming' }
   const conversation = {

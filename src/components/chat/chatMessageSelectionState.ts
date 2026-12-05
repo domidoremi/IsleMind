@@ -23,7 +23,6 @@ import {
   isConversationStoreRestoreBlocked,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
-import { buildChatMessageEditPlan } from './chatMessageEditState'
 
 export function useChatMessageSelectionController({
   conversation,
@@ -68,7 +67,7 @@ export function useChatMessageSelectionController({
   }, [dialog, onApplyStarter, setActiveActionMessageId, t])
 
   const editUserMessage = useCallback(async (message: Message) => {
-    if (isConversationStoreRestoreBlocked() || !buildChatMessageEditPlan(conversation, message)) return
+    if (isConversationStoreRestoreBlocked() || message.role !== 'user' || !conversation.messages.includes(message)) return
     const restoreRevision = getConversationStoreRestoreRevision()
     const request = ++editRequestRef.current
     if (editTimerRef.current !== null) {
@@ -78,13 +77,11 @@ export function useChatMessageSelectionController({
     }
     if (!await safeStopMessage(conversation.id) || request !== editRequestRef.current
       || isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return
-    const latest = useChatStore.getState().conversations.find(item => item.id === conversation.id)
-    const currentMessage = latest?.messages.find(item => item.id === message.id)
-    if (!latest || !currentMessage) return
     editTimerRef.current = editUserChatMessageDraft({
-      conversation: latest,
+      conversation,
+      getCurrentConversation: () => useChatStore.getState().conversations.find(item => item.id === conversation.id),
       dialog,
-      message: currentMessage,
+      message,
       onApplyStarter,
       setActiveActionMessageId,
       setMultiSelectActive,
