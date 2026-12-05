@@ -437,9 +437,10 @@ export function createPortableDataPayloadRuntime(
               const conflicts = reviewedConflicts
               const chats = reviewedConversations
               const liveConflicts = new Set(createPreview(current).conflicts.map(restoreConflictKey))
-              // A missing model owner also changes the reviewed action to skip or create.
+              // A missing model owner or conversation changes the reviewed action.
               if ([...liveConflicts].some(key => !conflicts.has(key)) ||
-                [...conflicts].some(key => key.startsWith('models:') && !liveConflicts.has(key)) ||
+                [...conflicts].some(key => !liveConflicts.has(key) &&
+                  (key.startsWith('models:') || key.startsWith('conversations:'))) ||
                 current.conversations?.some(conversation => chats?.has(conversation.id) &&
                   chats.get(conversation.id) !== JSON.stringify(conversation)) ||
                 (reviewedSkills && !matchesRecordSnapshot(reviewedSkills, snapshotMatchingRecords(current.skills, importedSkills))) ||

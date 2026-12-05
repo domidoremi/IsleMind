@@ -1216,15 +1216,16 @@ const conversationFromBackup: Conversation = {
 }
 const receiptRunId = asAssistantRunId('before-import-run')
 
-it('previews a conversation replacement and commits the backup transcript without changing unrelated chats', async () => {
+it.each(['no deletion', 'unrelated chat deleted', 'reviewed chat deleted'] as const)('applies the reviewed conversation restore: %s', async change => {
   const fixture = openSqliteImportFixture()
-  const { conversations } = fixture
+  const { conversations, runs } = fixture
   try {
     const laterMessage: Conversation['messages'][number] = { id: 'local-only', role: 'user', content: 'later local message', timestamp: 3, status: 'done' }
     const unrelated = { ...conversationBeforeImport, id: 'unrelated-chat' }
     const added = { ...conversationFromBackup, id: 'added-chat' }
     await conversations.save({ ...conversationBeforeImport, messages: [...conversationBeforeImport.messages, laterMessage] })
     await conversations.save(unrelated)
+    await runs.listWorkspaceWritebackRecoveryTargets()
     const unused = async () => { throw new Error('Unexpected port call in conversations-only restore') }
     const payload = createPortableDataPayloadRuntime({
       records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
@@ -1238,9 +1239,13 @@ it('previews a conversation replacement and commits the backup transcript withou
     const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: 4,
       conversations: [conversationFromBackup, added], providers: [], settings: null,
     }, { mode: 'selective', categories: ['conversations'] }, 4)
-    const confirmRestore = jest.fn(() => true)
+    const confirmRestore = jest.fn(async () => {
+      if (change === 'reviewed chat deleted') await conversations.remove(conversationBeforeImport.id)
+      if (change === 'unrelated chat deleted') await conversations.remove(unrelated.id)
+      return true
+    })
 
-    expect(await payload.importJson(JSON.stringify(backup), { confirmRestore })).toMatchObject({ ok: true })
+    const result = await payload.importJson(JSON.stringify(backup), { confirmRestore })
     expect(confirmRestore).toHaveBeenCalledWith(expect.objectContaining({
       actions: [
         { category: 'conversations', id: conversationFromBackup.id, action: 'replace' },
@@ -1249,9 +1254,23 @@ it('previews a conversation replacement and commits the backup transcript withou
       conflicts: [{ category: 'conversations', id: conversationFromBackup.id }],
     }))
     const readTranscript = async (id: string) => (await conversations.loadRecord(id))?.messages.map(({ content }) => content)
-    expect(await readTranscript(conversationBeforeImport.id)).toEqual(['imported answer'])
-    expect(await readTranscript(added.id)).toEqual(['imported answer'])
-    expect(await readTranscript(unrelated.id)).toEqual(['original answer'])
+    const transcripts = {
+      matched: await readTranscript(conversationBeforeImport.id),
+      added: await readTranscript(added.id),
+      unrelated: await readTranscript(unrelated.id),
+    }
+    if (change === 'reviewed chat deleted') {
+      expect({ result, transcripts }).toMatchObject({
+        result: { ok: false, reason: 'preview_changed' },
+        transcripts: { matched: undefined, added: undefined, unrelated: ['original answer'] },
+      })
+    } else {
+      expect(result).toMatchObject({ ok: true })
+      expect(transcripts).toEqual({
+        matched: ['imported answer'], added: ['imported answer'],
+        unrelated: change === 'unrelated chat deleted' ? undefined : ['original answer'],
+      })
+    }
   } finally { fixture.close() }
 })
 
