@@ -6,6 +6,7 @@ import type {
   PortableDataImportOptions,
   PortableDataImportResult,
   PortableDataTransferFailureReason,
+  PortableDataTransferSelectionResult,
 } from '../contracts'
 
 export function createPortableDataApplication(
@@ -32,7 +33,12 @@ export function createPortableDataApplication(
     ): Promise<PortableDataImportResult> {
       if (options.signal?.aborted) return cancelledImportResult()
 
-      const selection = await dependencies.transfer.selectJsonFile(options).finally(options.onFileSelectionSettled)
+      let selection: PortableDataTransferSelectionResult
+      try {
+        selection = await dependencies.transfer.selectJsonFile(options)
+      } finally {
+        options.onFileSelectionSettled?.()
+      }
       if (!selection.ok) return failedImportResult(selection.reason)
       if (options.signal?.aborted) return cancelledImportResult()
 

@@ -528,6 +528,42 @@ it.each<[
   expect(reportFailure).toHaveBeenCalledTimes(outcome.reason === 'cancelled_waiting_for_lock' ? 0 : 1)
 })
 
+it('preserves file selection cancellation on a runtime without Promise.finally', async () => {
+  const { payloadRuntime } = runtime()
+  const importJson = jest.fn(payloadRuntime.importJson)
+  const selection = Object.assign(Promise.resolve({ ok: false, reason: 'selection_cancelled' } as const), {
+    finally: undefined,
+  })
+  const application = createPortableDataApplication({
+    payload: { ...payloadRuntime, importJson, clearAllData: async () => undefined },
+    transfer: {
+      selectJsonFile: () => selection,
+      exportJsonFile: async () => ({ uri: 'unused' }),
+    },
+  })
+
+  await expect(application.importFromJsonFileDetailed()).resolves.toEqual({
+    ok: false, kind: 'invalid', reason: 'selection_cancelled',
+  })
+  expect(importJson).not.toHaveBeenCalled()
+})
+
+it('notifies the file selection caller on failure without swallowing the error', async () => {
+  const { payloadRuntime } = runtime()
+  const error = new Error('File selection failed unexpectedly')
+  const onFileSelectionSettled = jest.fn()
+  const application = createPortableDataApplication({
+    payload: { ...payloadRuntime, clearAllData: async () => undefined },
+    transfer: {
+      selectJsonFile: async () => { throw error },
+      exportJsonFile: async () => ({ uri: 'unused' }),
+    },
+  })
+
+  await expect(application.importFromJsonFileDetailed({ onFileSelectionSettled })).rejects.toBe(error)
+  expect(onFileSelectionSettled).toHaveBeenCalledTimes(1)
+})
+
 it('preserves the successful file import while its restored settings are waiting to load', async () => {
   const { dependencies } = runtime()
   const payloadRuntime = createPortableDataPayloadRuntime({
