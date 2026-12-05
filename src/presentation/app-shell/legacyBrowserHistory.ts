@@ -73,15 +73,12 @@ export function installLegacyBrowserHistory(browser: Window, readRoutes: ReadBro
     return removedBrowserLeaveGuards(readRoutes(), destination.routes)
   }
 
-  function isApproved(attempt: Traversal) {
-    return !!attempt.approval && isBrowserLeaveApproved(attempt.approval, removedGuards(attempt.to))
-  }
-
   async function confirm(attempt: Traversal) {
     try {
       const isPending = () => pending === attempt && lookup(history.state) === attempt.from
-      attempt.approval = await approveBrowserLeave(attempt.guards, isPending)
-      if (!isPending() || !isApproved(attempt)) return
+      const approval = await approveBrowserLeave(attempt.guards, isPending)
+      if (!isPending() || !approval || !isBrowserLeaveApproved(approval, removedGuards(attempt.to))) return
+      attempt.approval = approval
       attempt.phase = 'replay'
       history.go(attempt.to.index - attempt.from.index)
     } catch { /* Keep the editor when confirmation is unavailable. */ }
@@ -99,9 +96,11 @@ export function installLegacyBrowserHistory(browser: Window, readRoutes: ReadBro
     if (!current || !destination) { current = destination; pending = undefined; return }
     if (pending) {
       if (pending.phase === 'replay') {
-        if (destination === pending.to && isApproved(pending)) {
+        const { approval, to } = pending
+        if (destination === to && approval && isBrowserLeaveApproved(approval, removedGuards(to))) {
           pending = undefined
           current = destination
+          approval.notifyCommitted()
           return
         }
         pending.phase = 'cancel'

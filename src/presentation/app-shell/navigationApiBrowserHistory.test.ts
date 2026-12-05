@@ -20,7 +20,7 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-function setup() {
+function setup(finish?: Promise<unknown>) {
   let sequence = 0
   let routes = root('home')
   let index = 0
@@ -58,8 +58,10 @@ function setup() {
     const finished = new Promise<HistoryEntry>((resolve, reject) => {
       setTimeout(() => {
         if (goTo(key)) {
-          commit(entries[index])
-          resolve(entries[index])
+          const entry = entries[index]
+          commit(entry)
+          if (finish) void finish.then(() => resolve(entry), reject)
+          else resolve(entry)
         } else {
           const error = new Error('Traversal canceled')
           rejectCommit(error)
@@ -146,18 +148,22 @@ it.each(['approve', 'cancel', 'stale'] as const)('collects both dirty-screen dec
   view.write('push', 'home', 'settings')
   const editor = view.write('push', 'home', 'settings', 'editor')
   const prompts: string[] = []
+  const committed: string[] = []
   const top = deferredApproval()
   const background = deferredApproval()
   let topRevision = 0
-  cleanup.push(registerBrowserLeaveGuard('settings', async allow => {
+  cleanup.push(registerBrowserLeaveGuard('settings', async (allow, stage) => {
     prompts.push('settings')
-    if (await background.promise) allow()
+    if (await background.promise) {
+      stage?.(() => true, () => committed.push('settings'))
+      allow()
+    }
   }))
   cleanup.push(registerBrowserLeaveGuard('editor', async (allow, stage) => {
     prompts.push('editor')
     const reviewed = topRevision
     if (await top.promise) {
-      stage?.(() => reviewed === topRevision)
+      stage?.(() => reviewed === topRevision, () => committed.push('editor'))
       allow()
     }
   }))
@@ -173,6 +179,7 @@ it.each(['approve', 'cancel', 'stale'] as const)('collects both dirty-screen dec
   expect(view.currentKey).toBe(editor)
   expect(view.replay).not.toHaveBeenCalled()
   expect(view.expoPop).not.toHaveBeenCalled()
+  expect(committed).toEqual([])
 
   if (decision === 'stale') topRevision += 1
   background.resolve(decision !== 'cancel')
@@ -183,22 +190,48 @@ it.each(['approve', 'cancel', 'stale'] as const)('collects both dirty-screen dec
     expect(view.expoPop).toHaveBeenCalledTimes(1)
     expect(view.currentKey).toBe(home)
     expect(view.routes).toEqual(root('home'))
+    expect(committed).toEqual(['editor', 'settings'])
   } else {
     expect(view.replay).not.toHaveBeenCalled()
     expect(view.expoPop).not.toHaveBeenCalled()
     expect(view.currentKey).toBe(editor)
     expect(view.routes).toEqual(root('home', 'settings', 'editor'))
+    expect(committed).toEqual([])
   }
+})
+
+it('notifies once the approved traversal commits, before the browser finishes it', async () => {
+  const finish = deferredApproval()
+  const view = setup(finish.promise)
+  const home = view.currentKey
+  view.write('push', 'home', 'editor')
+  const onCommitted = jest.fn(() => view.currentKey)
+  cleanup.push(registerBrowserLeaveGuard('editor', async (allow, stage) => {
+    stage?.(() => true, onCommitted)
+    allow()
+  }))
+
+  expect(view.goTo(home)).toBe(false)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(view.replay).toHaveBeenCalledWith(home)
+  expect(onCommitted).not.toHaveBeenCalled()
+  await jest.advanceTimersByTimeAsync(10)
+  expect(onCommitted).toHaveBeenCalledTimes(1)
+  expect(onCommitted).toHaveReturnedWith(home)
+  finish.resolve(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(onCommitted).toHaveBeenCalledTimes(1)
 })
 
 it('keeps the draft and allows another attempt when the browser rejects a stale replay', async () => {
   const view = setup()
   const home = view.currentKey
   const editor = view.write('push', 'home', 'editor')
+  const onCommitted = jest.fn()
   let revision = 0
   cleanup.push(registerBrowserLeaveGuard('editor', async (allow, stage) => {
     const reviewed = revision
-    stage?.(() => reviewed === revision)
+    stage?.(() => reviewed === revision, onCommitted)
     allow()
   }))
 
@@ -209,10 +242,12 @@ it('keeps the draft and allows another attempt when the browser rejects a stale 
   await jest.advanceTimersByTimeAsync(10)
   expect(view.currentKey).toBe(editor)
   expect(view.expoPop).not.toHaveBeenCalled()
+  expect(onCommitted).not.toHaveBeenCalled()
 
   expect(view.goTo(home)).toBe(false)
   await jest.advanceTimersByTimeAsync(30)
   expect(view.replay.mock.calls).toEqual([[home], [home]])
   expect(view.currentKey).toBe(home)
   expect(view.expoPop).toHaveBeenCalledTimes(1)
+  expect(onCommitted).toHaveBeenCalledTimes(1)
 })

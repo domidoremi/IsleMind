@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router'
 import { usePreventRemove, type NavigationAction, type NavigationProp, type ParamListBase } from 'expo-router/react-navigation'
-import { AccessibilityInfo, BackHandler, Platform } from 'react-native'
+import { AccessibilityInfo, AppState, BackHandler, Platform } from 'react-native'
 import type { TextInput } from '@/components/ui/AppText'
 import * as Clipboard from 'expo-clipboard'
 import { useTranslation } from 'react-i18next'
@@ -10,7 +10,7 @@ import { useIsleDialog } from '@/components/ui/isle'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { useBrowserLeaveGuard, type StageBrowserApproval } from '@/presentation/app-shell/useBrowserLeaveGuard'
-import { DocumentConflictError, documentDraftFromMessage, parseDocumentReviewContext, type DocumentDraft, type DocumentRepository, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
+import { DocumentConflictError, DocumentRecoveryConflictError, DocumentRecoveryCursor, documentRecoveryKey, documentDraftFromMessage, parseDocumentReviewContext, type DocumentDraft, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
 import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import { useChatStore } from '@/store/chatStore'
 import type { DocumentRevisionBase } from './DocumentRevisionPanel'
@@ -22,19 +22,45 @@ type BodySelection = { start: number; end: number; direction?: WebEditorInput['s
 type EditorRouteParams = { id?: string; conversationId?: string; messageId?: string }
 type EditorSearchParams = { [K in keyof EditorRouteParams]: string | string[] }
 type EditorScope = EditorRouteParams & { repository: DocumentRepository; invalidLink: boolean }
-type EditorOperation = 'save' | 'saveCopy' | 'reload' | 'delete' | 'accept'
+type EditorOperation = 'save' | 'saveCopy' | 'reload' | 'delete' | 'accept' | 'discard'
+type RecoveryError = 'recoveryLoadFailed' | 'recoverySaveFailed' | 'recoveryConflict'
+class RecoveryWriteError extends Error {}
 type EditorContent = {
   draft: DocumentDraft | null
   saved: SavedDocument | null
   initialDraft: DocumentDraft | null
   loading: boolean
   error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'conflict' | null
+  recoveryError: RecoveryError | null
   operation: EditorOperation | null
   promotedId?: string
 }
 type EditorState = EditorContent & { scope: EditorScope }
-type EditorSession = { scope: EditorScope; lifetime: AbortController; confirming: boolean; allowLeave: boolean }
-const emptyContent: EditorContent = { draft: null, saved: null, initialDraft: null, loading: true, error: null, operation: null }
+type RecoverySession = {
+  cursor: DocumentRecoveryCursor
+  content: DocumentRecoveryContent | null
+  pending?: DocumentRecoveryContent | null
+  tail: Promise<boolean>
+  writing: boolean
+  paused: boolean
+  retired: boolean
+  conflicted: boolean
+}
+type EditorSession = { scope: EditorScope; lifetime: AbortController; confirming: boolean; allowLeave: boolean; recovery?: RecoverySession }
+const emptyContent: EditorContent = { draft: null, saved: null, initialDraft: null, loading: true, error: null, recoveryError: null, operation: null }
+
+function recoverySession(cursor: DocumentRecoveryCursor, content: DocumentRecoveryContent | null): RecoverySession {
+  return { cursor, content, tail: Promise.resolve(true), writing: false, paused: false, retired: false, conflicted: false }
+}
+function sameRecoveryContent(left: DocumentRecoveryContent | null | undefined, right: DocumentRecoveryContent | null) {
+  return left === right || (!!left && !!right && left.draft === right.draft && left.saved === right.saved && left.initialDraft === right.initialDraft)
+}
+
+function recoveryContent(snapshot: EditorContent): DocumentRecoveryContent | null | undefined {
+  const { loading, draft, saved, initialDraft } = snapshot
+  if (loading || !draft || !initialDraft) return undefined
+  return resolveDocumentDraftState(snapshot).dirty ? { draft, saved, initialDraft } : null
+}
 
 // A browser write (including the clipboard adapter's fallback) cannot be cancelled by unmounting the editor.
 let webDocumentCopyPending = false
@@ -81,7 +107,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     setState(next)
   }, [resetCopyFeedback])
   // Hide the former document immediately, except when adopting our own create/copy result.
-  const { draft, saved, initialDraft, loading, error, operation } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
+  const { draft, saved, initialDraft, loading, error, recoveryError, operation } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
   const busy = operation !== null
   const copyPending = useSyncExternalStore(subscribeDocumentCopy, isWebDocumentCopyPending, isWebDocumentCopyPending)
   useFocusEffect(useCallback(() => () => {
@@ -89,6 +115,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }, [resetCopyFeedback]))
   const [readAttempt, setReadAttempt] = useState(0)
   const sessionRef = useRef<EditorSession | null>(null)
+  const promotedRecovery = useRef<{ repository: DocumentRepository; id: string; generation: string } | null>(null)
   const [view, dispatchView] = useReducer(documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW)
   const preview = view.mode === 'preview'
   const [writingFocused, setWritingFocused] = useState(false)
@@ -104,6 +131,12 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     sessionRef.current = session
     const previous = latestState.current
     const promoted = isPromotion(previous, scope)
+    const recovery = promotedRecovery.current
+    promotedRecovery.current = null
+    if (promoted && recovery?.repository === repository && recovery.id === scope.id) {
+      // Newly created IDs have no recovery row. Keep the generation from the committed save.
+      session.recovery = recoverySession(new DocumentRecoveryCursor(documentRecoveryKey(scope), recovery.generation, null), null)
+    }
     if (previous.scope !== scope) publishState(promoted ? { ...previous, scope, promotedId: undefined, operation: null } : { scope, ...emptyContent })
     if (!promoted) {
       dispatchView({ type: 'reset' })
@@ -119,7 +152,71 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   function currentSession() { return sessionRef.current?.scope === scope ? sessionRef.current : null }
   function update(session: EditorSession, patch: Partial<EditorContent>) {
     const previous = latestState.current
-    if (isCurrent(session) && previous.scope === session.scope) publishState({ ...previous, ...patch })
+    if (isCurrent(session) && previous.scope === session.scope) {
+      const next = { ...previous, ...patch }
+      publishState(next)
+      if (!next.loading && (previous.loading || next.draft !== previous.draft || next.saved !== previous.saved)) requestRecovery(session, next)
+    }
+  }
+
+  function requestRecovery(session: EditorSession, snapshot: EditorContent = latestState.current): Promise<boolean> {
+    const recovery = session.recovery
+    const store = session.scope.repository.draftRecovery
+    if (!recovery || !store || recovery.retired || recovery.paused || recovery.conflicted) return recovery?.tail ?? Promise.resolve(true)
+    const content = recoveryContent(snapshot)
+    if (content === undefined) return recovery.tail
+    if (!recovery.writing && recovery.pending === undefined && sameRecoveryContent(recovery.content, content)) return recovery.tail
+    recovery.pending = content
+    if (recovery.writing) return recovery.tail
+    recovery.writing = true
+    recovery.tail = Promise.resolve().then(async () => {
+      while (recovery.pending !== undefined && !recovery.retired) {
+        const next = recovery.pending
+        recovery.pending = undefined
+        try {
+          await store.write(recovery.cursor, next)
+          recovery.content = next
+          update(session, { recoveryError: null })
+        } catch (reason) {
+          if (recovery.pending === undefined) recovery.pending = next
+          recovery.conflicted = reason instanceof DocumentRecoveryConflictError
+          update(session, { recoveryError: recovery.conflicted ? 'recoveryConflict' : 'recoverySaveFailed' })
+          return false
+        }
+      }
+      return true
+    }).finally(() => { recovery.writing = false })
+    return recovery.tail
+  }
+
+  async function prepareRecovery(session: EditorSession): Promise<DocumentRecoveryCursor | undefined> {
+    const recovery = session.recovery
+    if (!recovery) return undefined
+    const retained = await requestRecovery(session)
+    if (recovery.conflicted) throw new DocumentRecoveryConflictError()
+    if (!retained) throw new RecoveryWriteError()
+    recovery.paused = true
+    return recovery.cursor
+  }
+
+  function recoveryCommitted(session: EditorSession, retired = false) {
+    if (!session.recovery) return
+    session.recovery.content = null
+    session.recovery.pending = undefined
+    session.recovery.retired = retired
+  }
+
+  async function discardRecovery(session: EditorSession) {
+    const recovery = session.recovery
+    if (!recovery || !repository.draftRecovery) return
+    recovery.paused = true
+    await recovery.tail
+    try { await repository.draftRecovery.write(recovery.cursor, null) }
+    catch (reason) {
+      if (reason instanceof DocumentRecoveryConflictError) recovery.conflicted = true
+      throw reason
+    }
+    recoveryCommitted(session)
   }
 
   useEffect(() => {
@@ -130,6 +227,23 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const controller = new AbortController()
     const current = () => !controller.signal.aborted && isCurrent(session)
     void (async () => {
+      if (repository.draftRecovery) {
+        let restored
+        try { restored = await repository.draftRecovery.load(documentRecoveryKey(scope)) }
+        catch {
+          if (current()) update(session, { recoveryError: 'recoveryLoadFailed' })
+          return
+        }
+        if (!current()) return
+        session.recovery = recoverySession(restored.cursor, restored.content)
+        if (restored.content) {
+          const content = restored.content
+          const latest = id ? await repository.get(id, { signal: controller.signal }) : undefined
+          if (!current()) return
+          update(session, { ...content, error: content.saved && latest?.revision !== content.saved.revision ? 'conflict' : null })
+          return
+        }
+      }
       if (id) {
         const document = await repository.get(id, { signal: controller.signal })
         if (!current()) return
@@ -162,6 +276,38 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     // Read only on entry or explicit retry; changing language must not discard an edit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, readAttempt])
+
+  useEffect(() => {
+    const session = currentSession()
+    const store = repository.draftRecovery
+    if (!session || !store) return
+    const flush = () => { if (isCurrent(session)) void requestRecovery(session) }
+    const subscription = AppState.addEventListener('change', status => { if (status !== 'active') flush() })
+    const visibility = () => { if (document.visibilityState !== 'visible') flush() }
+    const pageExit = () => {
+      const recovery = session.recovery
+      if (!isCurrent(session) || !store.stagePageExit || !recovery || recovery.retired || recovery.paused || recovery.conflicted) return
+      const content = recoveryContent(latestState.current)
+      if (content === undefined || (!recovery.writing && sameRecoveryContent(recovery.content, content))) return
+      // Unlike beforeunload, this only runs after the user lets the page leave.
+      try { store.stagePageExit(recovery.cursor, content) }
+      catch { update(session, { recoveryError: 'recoverySaveFailed' }) }
+      flush()
+    }
+    if (Platform.OS === 'web') {
+      document.addEventListener('visibilitychange', visibility)
+      window.addEventListener('pagehide', pageExit)
+    }
+    return () => {
+      subscription.remove()
+      if (Platform.OS === 'web') {
+        document.removeEventListener('visibilitychange', visibility)
+        window.removeEventListener('pagehide', pageExit)
+      }
+    }
+    // The session owns its write queue independently of React's effect lifetime.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope])
 
   // Publish a new ID only after the matching saved state has committed. The
   // screen-scoped action cannot replace the ID of a chat covering this editor.
@@ -197,7 +343,26 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const confirmed = await confirmCurrent(session, { title: t('documents.discardTitle'),
       message: t(snapshot.saved ? 'documents.discardMessage' : 'documents.discardNewMessage'),
       confirmLabel: t('documents.discard'), cancelLabel: t('common.cancel'), tone: 'danger' }, snapshot)
-    if (confirmed && isApproved()) { stageApproval?.(isApproved); action() }
+    if (!confirmed || !isApproved()) return
+    const reportDiscardError = (reason: unknown) => {
+      update(session, { recoveryError: reason instanceof DocumentRecoveryConflictError ? 'recoveryConflict' : 'recoverySaveFailed' })
+    }
+    if (stageApproval) {
+      stageApproval(isApproved, () => {
+        if (session.recovery) session.recovery.retired = true
+        // The browser is already leaving this route. A failed clear retains the draft.
+        void discardRecovery(session).catch(reportDiscardError)
+      })
+      action()
+      return
+    }
+    if (!begin(session, 'discard')) return
+    try { await discardRecovery(session) }
+    catch (reason) { reportDiscardError(reason); return }
+    finally { finish(session) }
+    if (!isApproved()) { if (isCurrent(session)) void requestRecovery(session); return }
+    if (session.recovery) session.recovery.retired = true
+    action()
   }
 
   usePreventRemove(dirty || busy, ({ data }) => {
@@ -289,7 +454,11 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     returnToLibrary()
   }
   function failure(session: EditorSession, reason: unknown) {
-    update(session, { error: reason instanceof DocumentConflictError ? 'conflict' : 'saveFailed' })
+    if (reason instanceof DocumentRecoveryConflictError) {
+      if (session.recovery) session.recovery.conflicted = true
+      update(session, { recoveryError: 'recoveryConflict' })
+    } else if (reason instanceof RecoveryWriteError) update(session, { recoveryError: 'recoverySaveFailed' })
+    else update(session, { error: reason instanceof DocumentConflictError ? 'conflict' : 'saveFailed' })
   }
   function begin(session: EditorSession, operation: EditorOperation) {
     if (!isCurrent(session) || latestState.current.operation || session.confirming) return false
@@ -297,6 +466,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     return true
   }
   function finish(session: EditorSession) {
+    if (session.recovery) session.recovery.paused = false
     update(session, { operation: null })
   }
   function editDraft(patch: Partial<Pick<DocumentDraft, 'title' | 'body'>>) {
@@ -308,7 +478,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const session = currentSession()
     const { operation, loading, draft } = latestState.current
     if (!session || operation || loading || draft) return
-    update(session, { loading: true, error: null })
+    update(session, { loading: true, error: null, recoveryError: null })
     setReadAttempt(value => value + 1)
   }
 
@@ -316,14 +486,24 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const session = currentSession()
     const snapshot = latestState.current
     const { draft, saved, error } = snapshot
-    const canWrite = asCopy ? !!(saved && error) : resolveDocumentDraftState(snapshot).canSave
+    const canWrite = asCopy ? !!(saved && error) || snapshot.recoveryError === 'recoveryConflict'
+      : snapshot.recoveryError !== 'recoveryConflict' && resolveDocumentDraftState(snapshot).canSave
     if (!session || !draft?.title.trim() || !canWrite || !begin(session, asCopy ? 'saveCopy' : 'save')) return
     if (!asCopy) update(session, { error: null })
     try {
+      const retainOtherRecovery = asCopy && session.recovery?.conflicted
+      const generation = retainOtherRecovery && repository.draftRecovery && session.recovery
+        ? (await repository.draftRecovery.load(session.recovery.cursor.key)).cursor.generation : session.recovery?.cursor.generation
+      const cursor = retainOtherRecovery ? undefined : await prepareRecovery(session)
+      const recoveryArgs = cursor ? [cursor] as const : [] as const
       const result = saved && !asCopy
-        ? await repository.save(saved.id, saved.revision, { title: draft.title, body: draft.body, reviewContext: draft.reviewContext ?? null })
-        : await repository.create(draft)
-      update(session, { saved: result, draft: result, error: null, ...((!saved || asCopy) && result.id !== id ? { promotedId: result.id } : {}) })
+        ? await repository.save(saved.id, saved.revision, { title: draft.title, body: draft.body, reviewContext: draft.reviewContext ?? null }, ...recoveryArgs)
+        : await repository.create(draft, ...recoveryArgs)
+      recoveryCommitted(session, !saved || asCopy)
+      if (isCurrent(session) && (!saved || asCopy) && generation) promotedRecovery.current = {
+        repository, id: result.id, generation,
+      }
+      update(session, { saved: result, draft: result, error: null, recoveryError: null, ...((!saved || asCopy) && result.id !== id ? { promotedId: result.id } : {}) })
     } catch (reason) {
       failure(session, reason)
       return
@@ -340,10 +520,18 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (dirty && !await confirmCurrent(session, { title: t('documents.reload'), message: t('documents.discardMessage'),
       confirmLabel: t('documents.reload'), cancelLabel: t('common.cancel'), tone: 'danger' })) return
     if (!matchesSnapshot(session, draft, saved) || !begin(session, 'reload')) return
+    let clearingRecovery = false
     try {
       const latest = await repository.get(saved.id, { signal: session.lifetime.signal })
-      update(session, latest ? { saved: latest, draft: latest, error: null } : { error: 'conflict' })
-    } catch { update(session, { error: 'loadFailed' }) }
+      if (!latest || !isCurrent(session)) { if (!latest) update(session, { error: 'conflict' }); return }
+      clearingRecovery = true
+      await discardRecovery(session)
+      update(session, { saved: latest, draft: latest, error: null, recoveryError: null })
+    } catch (reason) {
+      if (reason instanceof DocumentRecoveryConflictError) update(session, { recoveryError: 'recoveryConflict' })
+      else if (clearingRecovery) update(session, { recoveryError: 'recoverySaveFailed' })
+      else update(session, { error: 'loadFailed' })
+    }
     finally { finish(session) }
   }
 
@@ -354,7 +542,9 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       confirmLabel: t('common.delete'), cancelLabel: t('common.cancel'), tone: 'danger' })) return
     if (!matchesSnapshot(session, draft, saved) || !begin(session, 'delete')) return
     try {
-      await repository.remove(saved.id, saved.revision)
+      const cursor = await prepareRecovery(session)
+      await repository.remove(saved.id, saved.revision, ...(cursor ? [cursor] as const : [] as const))
+      recoveryCommitted(session, true)
     } catch (reason) {
       failure(session, reason)
       return
@@ -416,9 +606,10 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }
 
   return {
-    id, conversationId, messageId, draft, saved, editDraft, dirty, canSave, saveStatus, loading, error, busy, operation,
+    id, conversationId, messageId, draft, saved, editDraft, dirty, canSave: canSave && recoveryError !== 'recoveryConflict', saveStatus, loading, error, recoveryError, busy, operation,
     view, dispatchView, preview, changePreview, writingFocused, setWritingFocused,
     bodyInput, bodySelection, bodyScroll, copyFeedback: { phase: copyPending ? 'pending' as const : copyFeedback.phase },
     save, reload, remove, copyText, acceptRevision, removeReview, returnFromEditor, retryRead,
+    retryRecovery: () => { const session = currentSession(); if (session) void requestRecovery(session) },
   }
 }

@@ -1,4 +1,5 @@
 export * from './document'
+export * from './documentRecovery'
 export * from './documentRevision'
 export * from './documentAttachment'
 export * from './adapters/sqliteDocumentRepository'

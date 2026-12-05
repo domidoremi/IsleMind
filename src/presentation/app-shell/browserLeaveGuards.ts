@@ -1,9 +1,9 @@
 export type BrowserRouteTree = { routes: readonly { key?: string; state?: BrowserRouteTree }[] }
 export type ReadBrowserRoutes = () => BrowserRouteTree | undefined
-export type StageBrowserApproval = (isCurrent: () => boolean) => void
+export type StageBrowserApproval = (isCurrent: () => boolean, onCommitted?: () => void) => void
 export type BrowserLeave = (allow: () => void, stageApproval?: StageBrowserApproval) => Promise<void>
 type Guard = { route: string; leave: BrowserLeave }
-type Approval = { guards: readonly Guard[]; validators: (() => boolean)[] }
+type Approval = { guards: readonly Guard[]; validators: (() => boolean)[]; notifyCommitted(): void }
 
 const guards = new Set<Guard>()
 
@@ -29,12 +29,20 @@ export function removedBrowserLeaveGuards(state: BrowserRouteTree | undefined, r
 
 export async function approveBrowserLeave(affected: readonly Guard[], isPending: () => boolean): Promise<Approval | undefined> {
   const validators: (() => boolean)[] = []
+  const commitCallbacks: (() => void)[] = []
   for (const guard of affected) {
     let approved = false
-    await guard.leave(() => { approved = true }, isCurrent => validators.push(isCurrent))
+    await guard.leave(() => { approved = true }, (isCurrent, onCommitted) => {
+      validators.push(isCurrent)
+      if (onCommitted) commitCallbacks.push(onCommitted)
+    })
     if (!approved || !isPending()) return undefined
   }
-  return { guards: affected, validators }
+  return {
+    guards: affected,
+    validators,
+    notifyCommitted() { for (const callback of commitCallbacks.splice(0)) callback() },
+  }
 }
 
 export function isBrowserLeaveApproved(approval: Approval, affected: readonly Guard[]) {

@@ -27,7 +27,8 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
   const typography = colors.design!.semantic.typography
   const editor = useDocumentEditorController(repository)
   const openLibrary = useRouteRecovery('documents')
-  const { draft, saved, loading, error, busy, operation, preview } = editor
+  const { draft, saved, loading, error, recoveryError, busy, operation, preview } = editor
+  const visibleError = recoveryError ?? error
   const saving = operation === 'save' || operation === 'saveCopy'
   const contextWide = layout.wide && editor.view.panel !== null
   const routeKey = JSON.stringify([editor.id, editor.conversationId, editor.messageId])
@@ -63,13 +64,16 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
         onScrollBeginDrag={keyboardViewport.onScrollBeginDrag} scrollEventThrottle={16}
         contentContainerStyle={[styles.canvas, { paddingHorizontal: layout.gutter, maxWidth: contextWide ? layout.maxWidth : 840 }]}>
         {loading ? <Text style={{ color: colors.textSecondary }}>{t('common.loading')}</Text> : null}
-        {error ? <WorkspaceSurface role="support" style={{ gap: 12 }}>
-          <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${error}`)}</Text>
+        {visibleError ? <WorkspaceSurface role="support" testID="document-editor-error" style={{ gap: 12 }}>
+          <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${visibleError}`)}</Text>
           {!draft ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {error === 'loadFailed' ? <IsleButton label={t('common.retry')} onPress={editor.retryRead} /> : null}
+            {visibleError === 'loadFailed' || visibleError === 'recoveryLoadFailed' ? <IsleButton label={t('common.retry')} onPress={editor.retryRead} /> : null}
             <IsleButton label={t('documents.openLibrary')} onPress={openLibrary} />
           </View> : null}
-          {draft && saved ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {draft && recoveryError === 'recoverySaveFailed' ? <IsleButton label={t('common.retry')} disabled={busy} onPress={editor.retryRecovery} /> : null}
+          {draft && recoveryError === 'recoveryConflict' ? <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'}
+            disabled={busy || !draft.title.trim()} onPress={() => void editor.save(true)} /> : null}
+          {draft && saved && !recoveryError ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             <IsleButton label={t('documents.reload')} busy={operation === 'reload'} disabled={busy} onPress={() => void editor.reload()} />
             <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'} disabled={busy} onPress={() => void editor.save(true)} />
           </View> : null}

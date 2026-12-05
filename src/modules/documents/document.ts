@@ -65,13 +65,31 @@ export function normalizeDocumentTitleForSearch(value: string, language: string)
   return value.normalize('NFKC').toLocaleLowerCase(language)
 }
 
+export interface DocumentRecoveryContent {
+  draft: DocumentDraft
+  saved: SavedDocument | null
+  initialDraft: DocumentDraft
+}
+
+/** Advanced only after the matching SQLite transaction commits. */
+export class DocumentRecoveryCursor {
+  constructor(readonly key: string, readonly generation: string, public revision: string | null) {}
+}
+
+export interface DocumentRecoveryStore {
+  load(key: string): Promise<{ cursor: DocumentRecoveryCursor; content: DocumentRecoveryContent | null }>
+  write(cursor: DocumentRecoveryCursor, content: DocumentRecoveryContent | null): Promise<void>
+  stagePageExit?(cursor: DocumentRecoveryCursor, content: DocumentRecoveryContent | null): void
+}
+
 export interface DocumentRepository {
+  readonly draftRecovery?: DocumentRecoveryStore
   list(options?: { signal?: AbortSignal }): Promise<DocumentSummary[]>
   get(id: string, options?: { signal?: AbortSignal }): Promise<SavedDocument | undefined>
-  create(draft: DocumentDraft): Promise<SavedDocument>
+  create(draft: DocumentDraft, recovery?: DocumentRecoveryCursor): Promise<SavedDocument>
   /** Omitted reviewContext preserves it; null explicitly removes it. */
-  save(id: string, revision: string, edit: Pick<DocumentDraft, 'title' | 'body'> & { reviewContext?: DocumentReviewContext | null }): Promise<SavedDocument>
-  remove(id: string, revision: string): Promise<void>
+  save(id: string, revision: string, edit: Pick<DocumentDraft, 'title' | 'body'> & { reviewContext?: DocumentReviewContext | null }, recovery?: DocumentRecoveryCursor): Promise<SavedDocument>
+  remove(id: string, revision: string, recovery?: DocumentRecoveryCursor): Promise<void>
   loadSnapshot(options?: { signal?: AbortSignal }): Promise<SavedDocument[]>
   /** Atomic, fenced replacement used only by portable import/rollback. */
   replaceSnapshot(documents: readonly SavedDocument[], expected: readonly (readonly SavedDocument[])[], options?: { signal?: AbortSignal }): Promise<void>

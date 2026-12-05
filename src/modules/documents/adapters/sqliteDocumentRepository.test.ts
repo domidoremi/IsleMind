@@ -2,9 +2,22 @@ import { describe, expect, it } from '@jest/globals'
 import { captureConversationTextAttachments, createConversationComposerDraftPersistence, type ConversationComposerDraftEnvelope } from '@/modules/conversations'
 import { restoreDraftDocumentSelections } from '@/presentation/features/conversations/conversationDraftDocuments'
 import type { SqliteDatabase, SqliteDatabaseProvider, SqliteExecutor, SqliteValue } from '@/platform/storage'
-import { DOCUMENT_BODY_LIMIT, DOCUMENT_REVIEW_TEXT_LIMIT, DOCUMENT_TITLE_LIMIT, SAVED_DOCUMENT_SCHEMA, DocumentConflictError, documentDraftFromMessage, parseDocumentReviewContext, parseSavedDocument, parseSavedDocuments, type DocumentReviewContext } from '../document'
+import { DOCUMENT_BODY_LIMIT, DOCUMENT_REVIEW_TEXT_LIMIT, DOCUMENT_TITLE_LIMIT, SAVED_DOCUMENT_SCHEMA, DocumentConflictError, DocumentRecoveryCursor, documentDraftFromMessage, parseDocumentReviewContext, parseSavedDocument, parseSavedDocuments, type DocumentDraft, type DocumentRecoveryContent, type DocumentReviewContext } from '../document'
+import { DocumentRecoveryConflictError, documentRecoveryKey } from '../documentRecovery'
 import { readSavedDocumentAttachment } from '../documentAttachment'
+import type { DocumentPageExitStorage } from './documentPageExitJournal'
 import { createSqliteDocumentRepository } from './sqliteDocumentRepository'
+
+function memoryPageExitStorage(): DocumentPageExitStorage {
+  const entries = new Map<string, string>()
+  return {
+    get length() { return entries.size },
+    key: index => [...entries.keys()][index] ?? null,
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => { entries.set(key, value) },
+    removeItem: key => { entries.delete(key) },
+  }
+}
 
 function fixture() {
   const { Database } = require('bun:sqlite')
@@ -39,7 +52,8 @@ function fixture() {
     }),
   }
   const provider: SqliteDatabaseProvider = { get: async () => db }
-  const repository = (databaseProvider: SqliteDatabaseProvider = provider) => createSqliteDocumentRepository({ databaseProvider, createId: () => `document-${++sequence}`, now: () => 10 })
+  const repository = (databaseProvider: SqliteDatabaseProvider = provider, pageExitStorage?: () => DocumentPageExitStorage) =>
+    createSqliteDocumentRepository({ databaseProvider, createId: () => `document-${++sequence}`, now: () => 10, pageExitStorage })
   return { repository, db, setAfterRun: (callback?: typeof afterRun) => { afterRun = callback }, close: () => native.close() }
 }
 
@@ -102,7 +116,7 @@ describe('saved document ownership and persistence (host SQLite)', () => {
       const reopened = f.repository()
       expect(await reopened.get(saved.id)).toEqual(revised)
       expect(await reopened.list()).toHaveLength(1)
-      expect(await f.db.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['saved-documents'])).toHaveLength(1)
+      expect(await f.db.getAll('SELECT * FROM platform_schema_migrations WHERE scope = ?', ['saved-documents'])).toHaveLength(2)
       expect(await f.db.getFirst('PRAGMA integrity_check')).toEqual({ integrity_check: 'ok' })
     } finally { f.close() }
   })
@@ -336,6 +350,406 @@ describe('saved document ownership and persistence (host SQLite)', () => {
       await expect(repo.get(saved.id)).rejects.toThrow()
       await expect(repo.loadSnapshot()).rejects.toThrow()
       expect(await repo.list()).toHaveLength(1)
+    } finally { f.close() }
+  })
+})
+
+describe('document editor recovery (host SQLite)', () => {
+  function editable({ title, body, origin, reviewContext }: DocumentDraft): DocumentDraft {
+    return { title, body, ...(origin ? { origin } : {}), ...(reviewContext ? { reviewContext } : {}) }
+  }
+
+  function content(body = 'Unsaved body'): DocumentRecoveryContent {
+    const initialDraft: DocumentDraft = { title: 'Untitled', body: '' }
+    return { initialDraft, saved: null, draft: { title: 'Draft', body } }
+  }
+
+  it('cold-restores one million Unicode characters with provenance and the original saved revision', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository(), store = repo.draftRecovery!
+      const imported = documentDraftFromMessage({ id: 'chat', title: '来源文档' }, source)
+      const saved = await repo.create({ ...imported, reviewContext: review })
+      const key = documentRecoveryKey({ id: saved.id, conversationId: 'chat', messageId: source.id })
+      const { cursor } = await store.load(key)
+      const draft = { ...editable(saved), title: '尚未保存的中文标题', body: '文档🙂'.repeat(DOCUMENT_BODY_LIMIT / 4) }
+      const recovery = { draft, saved, initialDraft: editable(saved) }
+      const expected = JSON.parse(JSON.stringify(recovery)) as DocumentRecoveryContent
+      const pending = store.write(cursor, recovery)
+      draft.body = 'Late caller mutation'
+      saved.origin!.citations[0].title = 'Late provenance mutation'
+      await pending
+      const newer = await repo.save(saved.id, saved.revision, { title: 'Newer saved title', body: 'Keep this newer committed text.' })
+
+      const reopened = f.repository(), restored = await reopened.draftRecovery!.load(key)
+      expect(restored.content).toEqual(expected)
+      expect(restored.content!.draft.body).toHaveLength(DOCUMENT_BODY_LIMIT)
+      expect(restored.content!.draft.reviewContext).toBe(restored.content!.saved!.reviewContext)
+      expect(restored.content!.saved!.revision).toBe(saved.revision)
+      expect(restored.content!.saved!.revision).not.toBe(newer.revision)
+      await expect(reopened.save(saved.id, restored.content!.saved!.revision, restored.content!.draft)).rejects.toBeInstanceOf(DocumentConflictError)
+      expect(await reopened.get(saved.id)).toEqual(newer)
+    } finally { f.close() }
+  })
+
+  it('isolates new, saved and source routes without decoding literal percent identities', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository(), store = repo.draftRecovery!
+      const saved = await repo.create({ title: 'Saved', body: 'Saved body' })
+      const scopes = [
+        {}, { id: saved.id }, { conversationId: 'chat%2Fone', messageId: 'answer%2Fone' },
+        { conversationId: 'chat/one', messageId: 'answer/one' },
+      ]
+      const expected = scopes.map((scope, index) => ({ ...content(`Scope ${index}`),
+        ...(scope.id ? { saved, initialDraft: editable(saved) } : {}) }))
+      for (const [index, scope] of scopes.entries()) {
+        const { cursor } = await store.load(documentRecoveryKey(scope))
+        await store.write(cursor, expected[index])
+      }
+      const reopened = f.repository().draftRecovery!
+      for (const [index, scope] of scopes.entries()) {
+        expect((await reopened.load(documentRecoveryKey(scope))).content).toEqual(expected[index])
+      }
+      expect(await repo.get(saved.id)).toEqual(saved)
+    } finally { f.close() }
+  })
+
+  it('reopens and deletes the same saved recovery from the source and library routes', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository(), store = repo.draftRecovery!
+      const sourceRoute = { conversationId: 'chat', messageId: source.id }
+      const sourceKey = documentRecoveryKey(sourceRoute)
+      const imported = documentDraftFromMessage({ id: sourceRoute.conversationId, title: 'Source draft' }, source)
+      const { cursor: sourceCursor } = await store.load(sourceKey)
+      await store.write(sourceCursor, { draft: imported, initialDraft: imported, saved: null })
+      const saved = await repo.create(imported, sourceCursor)
+      const sourceDocumentKey = documentRecoveryKey({ id: saved.id, ...sourceRoute })
+      const { cursor: editorCursor } = await store.load(sourceDocumentKey)
+      const recovery = { saved, initialDraft: imported, draft: { ...editable(saved), body: 'Edits after saving' } }
+      await store.write(editorCursor, recovery)
+
+      const reopened = f.repository(), libraryStore = reopened.draftRecovery!
+      const fromLibrary = await libraryStore.load(documentRecoveryKey({ id: saved.id }))
+      expect(fromLibrary.content).toEqual(recovery)
+      expect((await libraryStore.load(sourceKey)).content).toBeNull()
+      await reopened.remove(saved.id, saved.revision, fromLibrary.cursor)
+      expect(await reopened.get(saved.id)).toBeUndefined()
+      expect((await store.load(sourceDocumentKey)).content).toBeNull()
+      await expect(store.write(editorCursor, recovery)).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+    } finally { f.close() }
+  })
+
+  it.each(['', ' \t'])('recovers a transient title %p that cannot yet be saved', async title => {
+    const f = fixture()
+    try {
+      const store = f.repository().draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key)
+      const recovery = content()
+      recovery.draft.title = title
+      await store.write(cursor, recovery)
+      expect((await f.repository().draftRecovery!.load(key)).content).toEqual(recovery)
+      await expect(f.repository().create(recovery.draft)).rejects.toThrow()
+    } finally { f.close() }
+  })
+
+  it('rejects oversized or mismatched recovery writes without replacing the last valid draft', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository(), store = repo.draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key), original = content('Keep this draft')
+      await store.write(cursor, original)
+      const revision = cursor.revision
+      await expect(store.write(cursor, content('x'.repeat(DOCUMENT_BODY_LIMIT + 1)))).rejects.toThrow()
+      await expect(store.write(cursor, { ...original, draft: { ...original.draft, title: 'x'.repeat(DOCUMENT_TITLE_LIMIT + 1) } })).rejects.toThrow()
+      const saved = await repo.create({ title: 'Saved', body: 'Saved body' })
+      await expect(store.write(cursor, { ...original, saved })).rejects.toThrow('owner')
+      expect(cursor.revision).toBe(revision)
+      expect((await store.load(key)).content).toEqual(original)
+    } finally { f.close() }
+  })
+
+  it.each(['{', '{}', JSON.stringify({ schema: 'islemind.document-recovery.v1', saved: null, initialDraft: { title: 'Initial', body: '' }, draft: { title: 'Draft', body: 'x'.repeat(DOCUMENT_BODY_LIMIT + 1) } })])('fails a corrupt recovery read instead of presenting an empty editor', async payload => {
+    const f = fixture()
+    try {
+      const store = f.repository().draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key)
+      await store.write(cursor, content())
+      await f.db.run('UPDATE document_editor_recovery SET payloadJson = ? WHERE scope = ?', [payload, key])
+      await expect(f.repository().draftRecovery!.load(key)).rejects.toThrow()
+      expect(await f.db.getFirst('SELECT payloadJson FROM document_editor_recovery WHERE scope = ?', [key])).toEqual({ payloadJson: payload })
+    } finally { f.close() }
+  })
+
+  it('allows one recovery writer and fences late writers across discard tombstones', async () => {
+    const f = fixture()
+    try {
+      const first = f.repository().draftRecovery!, second = f.repository().draftRecovery!, key = documentRecoveryKey({})
+      const a = await first.load(key), b = await second.load(key)
+      await first.write(a.cursor, content('First writer'))
+      await expect(second.write(b.cursor, content('Stale writer'))).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      const beforeDiscard = await second.load(key)
+      await first.write(a.cursor, null)
+      await expect(second.write(beforeDiscard.cursor, content('Late before discard'))).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      const afterDiscard = await second.load(key)
+      expect(afterDiscard.content).toBeNull()
+      expect(afterDiscard.cursor.revision).not.toBeNull()
+      await second.write(afterDiscard.cursor, content('New edit after discard'))
+      await expect(first.write(a.cursor, null)).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      expect((await first.load(key)).content).toEqual(content('New edit after discard'))
+    } finally { f.close() }
+  })
+
+  it('rolls back a failed recovery write and advances its cursor only after commit', async () => {
+    const f = fixture()
+    try {
+      const store = f.repository().draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key)
+      await store.write(cursor, content('Previous draft'))
+      const revision = cursor.revision
+      f.setAfterRun(sql => { if (sql.startsWith('INSERT INTO document_editor_recovery ')) throw Error('Recovery commit failed') })
+      await expect(store.write(cursor, content('Unacknowledged draft'))).rejects.toThrow('Recovery commit failed')
+      f.setAfterRun()
+      expect(cursor.revision).toBe(revision)
+      expect((await store.load(key)).content).toEqual(content('Previous draft'))
+      await store.write(cursor, content('Retry succeeded'))
+      expect((await store.load(key)).content).toEqual(content('Retry succeeded'))
+    } finally { f.close() }
+  })
+
+  it.each(['commits', 'rolls back'] as const)('restores the newest page-exit edit when the pending SQLite write %s', async outcome => {
+    const f = fixture(), storage = memoryPageExitStorage(), pageExitStorage = () => storage
+    try {
+      const store = f.repository(undefined, pageExitStorage).draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key)
+      const initial = content('Last committed draft'), writing = content('Pending SQLite draft'), latest = content('Latest page-exit draft')
+      await store.write(cursor, initial)
+      f.setAfterRun(sql => {
+        if (!sql.startsWith('INSERT INTO document_editor_recovery ')) return
+        f.setAfterRun()
+        store.stagePageExit!(cursor, latest)
+        if (outcome === 'rolls back') throw Error('Recovery write interrupted')
+      })
+      const pending = store.write(cursor, writing)
+      if (outcome === 'rolls back') await expect(pending).rejects.toThrow('Recovery write interrupted')
+      else await pending
+
+      expect(storage.length).toBe(1)
+      const withoutJournal = f.repository().draftRecovery!
+      expect((await withoutJournal.load(key)).content).toEqual(outcome === 'commits' ? writing : initial)
+      expect((await f.repository(undefined, pageExitStorage).draftRecovery!.load(key)).content).toEqual(latest)
+      expect(storage.length).toBe(0)
+      expect((await withoutJournal.load(key)).content).toEqual(latest)
+    } finally { f.close() }
+  })
+
+  it('replays a staged clear only in its own editor scope', async () => {
+    const f = fixture(), storage = memoryPageExitStorage(), pageExitStorage = () => storage
+    try {
+      const store = f.repository(undefined, pageExitStorage).draftRecovery!, key = documentRecoveryKey({})
+      const otherKey = documentRecoveryKey({ conversationId: 'chat', messageId: 'answer' })
+      const { cursor } = await store.load(key), other = await store.load(otherKey)
+      const otherDraft = content('A different draft')
+      await store.write(cursor, content('Reverted draft'))
+      await store.write(other.cursor, otherDraft)
+      store.stagePageExit!(cursor, null)
+
+      const reopened = f.repository(undefined, pageExitStorage).draftRecovery!
+      expect((await reopened.load(otherKey)).content).toEqual(otherDraft)
+      expect(storage.length).toBe(1)
+      const cleared = await reopened.load(key)
+      expect(cleared.content).toBeNull()
+      expect(storage.length).toBe(0)
+      expect((await f.repository().draftRecovery!.load(key)).content).toBeNull()
+      await expect(store.write(cursor, content('Late writer before clear'))).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+    } finally { f.close() }
+  })
+
+  it('keeps a staged edit available when replay fails before the SQLite commit', async () => {
+    const f = fixture(), storage = memoryPageExitStorage(), pageExitStorage = () => storage
+    try {
+      const store = f.repository(undefined, pageExitStorage).draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key), old = content('Last committed draft'), latest = content('Unreplayed draft')
+      await store.write(cursor, old)
+      store.stagePageExit!(cursor, latest)
+      const reopened = f.repository(undefined, pageExitStorage).draftRecovery!
+      f.setAfterRun(sql => { if (sql.startsWith('INSERT INTO document_editor_recovery ')) throw Error('Replay commit interrupted') })
+      await expect(reopened.load(key)).rejects.toThrow('Replay commit interrupted')
+      f.setAfterRun()
+
+      expect(storage.length).toBe(1)
+      expect((await f.repository().draftRecovery!.load(key)).content).toEqual(old)
+      expect((await reopened.load(key)).content).toEqual(latest)
+      expect(storage.length).toBe(0)
+    } finally { f.close() }
+  })
+
+  it('does not replay a page-exit edit over a newer SQLite revision from another writer', async () => {
+    const f = fixture(), storage = memoryPageExitStorage(), pageExitStorage = () => storage
+    try {
+      const store = f.repository(undefined, pageExitStorage).draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key)
+      await store.write(cursor, content('Initial draft'))
+      store.stagePageExit!(cursor, content('Superseded page-exit draft'))
+
+      const other = f.repository().draftRecovery!, latest = content('Newer committed draft')
+      await other.write((await other.load(key)).cursor, latest)
+      expect((await f.repository(undefined, pageExitStorage).draftRecovery!.load(key)).content).toEqual(latest)
+      expect(storage.length).toBe(0)
+      expect((await other.load(key)).content).toEqual(latest)
+    } finally { f.close() }
+  })
+
+  it('opens the committed SQLite draft when the staged page-exit record is corrupt', async () => {
+    const f = fixture(), storage = memoryPageExitStorage(), pageExitStorage = () => storage
+    try {
+      const store = f.repository(undefined, pageExitStorage).draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key), committed = content('Intact SQLite draft')
+      await store.write(cursor, committed)
+      store.stagePageExit!(cursor, content('Incomplete page-exit draft'))
+      storage.setItem(storage.key(0)!, '{')
+
+      const reopened = await f.repository(undefined, pageExitStorage).draftRecovery!.load(key)
+      expect(reopened.content).toEqual(committed)
+      expect(reopened.cursor.revision).toBe(cursor.revision)
+      expect(storage.length).toBe(0)
+    } finally { f.close() }
+  })
+
+  it('keeps a successful replay usable when the browser refuses to remove its stale record', async () => {
+    const f = fixture(), storage = memoryPageExitStorage(), pageExitStorage = () => storage
+    try {
+      const store = f.repository(undefined, pageExitStorage).draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key), latest = content('Replayed draft')
+      store.stagePageExit!(cursor, latest)
+      storage.removeItem = () => { throw Error('Session storage denied') }
+
+      const reopened = f.repository(undefined, pageExitStorage).draftRecovery!
+      const firstLoad = await reopened.load(key)
+      expect(firstLoad.content).toEqual(latest)
+      expect(firstLoad.cursor.revision).not.toBe(cursor.revision)
+      expect(storage.length).toBe(1)
+      const secondLoad = await reopened.load(key)
+      expect(secondLoad.content).toEqual(latest)
+      expect(secondLoad.cursor.revision).toBe(firstLoad.cursor.revision)
+    } finally { f.close() }
+  })
+
+  it('does not restore entries from before a reset and clears only the document journal', async () => {
+    const f = fixture(), storage = memoryPageExitStorage(), pageExitStorage = () => storage
+    try {
+      const repo = f.repository(undefined, pageExitStorage), store = repo.draftRecovery!, key = documentRecoveryKey({})
+      const otherKey = documentRecoveryKey({ conversationId: 'chat', messageId: 'answer' })
+      const { cursor } = await store.load(key)
+      storage.setItem('unrelated-session-state', 'keep')
+      store.stagePageExit!(cursor, content('Draft before reset'))
+
+      // A reset in another tab cannot directly clear this tab's session storage.
+      await f.repository().clear()
+      expect(storage.length).toBe(2)
+      const afterReset = await store.load(key)
+      expect(afterReset.cursor.generation).not.toBe(cursor.generation)
+      expect(afterReset.content).toBeNull()
+      expect(storage.length).toBe(1)
+
+      store.stagePageExit!(afterReset.cursor, content('Draft before local reset'))
+      store.stagePageExit!((await store.load(otherKey)).cursor, content('Another draft before local reset'))
+      expect(storage.length).toBe(3)
+      await repo.clear()
+      expect(storage.length).toBe(1)
+      expect(storage.getItem('unrelated-session-state')).toBe('keep')
+    } finally { f.close() }
+  })
+
+  it.each(['create', 'save', 'remove'] as const)('atomically commits %s with recovery cleanup and rolls back both on cleanup failure', async operation => {
+    const f = fixture()
+    try {
+      const repo = f.repository(), store = repo.draftRecovery!
+      const saved = await repo.create({ title: 'Saved title', body: 'Saved body' })
+      const key = documentRecoveryKey(operation === 'create' ? {} : { id: saved.id })
+      const { cursor } = await store.load(key)
+      const recovery = operation === 'create' ? content('Unsaved new document')
+        : { saved, initialDraft: editable(saved), draft: { ...editable(saved), title: 'Unsaved edit', body: 'Unsaved updated body' } }
+      await store.write(cursor, recovery)
+      const originalRevision = cursor.revision
+      const stale = (await store.load(key)).cursor
+      const invoke = () => operation === 'create' ? repo.create(recovery.draft, cursor)
+        : operation === 'save' ? repo.save(saved.id, saved.revision, recovery.draft, cursor)
+        : repo.remove(saved.id, saved.revision, cursor)
+      f.setAfterRun(sql => { if (sql.startsWith('INSERT INTO document_editor_recovery ')) throw Error('Atomic cleanup failed') })
+      await expect(invoke()).rejects.toThrow('Atomic cleanup failed')
+      f.setAfterRun()
+      expect(cursor.revision).toBe(originalRevision)
+      expect(await repo.loadSnapshot()).toEqual([saved])
+      expect((await store.load(key)).content).toEqual(recovery)
+
+      const result = await invoke()
+      expect(cursor.revision).not.toBe(originalRevision)
+      expect((await store.load(key)).content).toBeNull()
+      await expect(store.write(stale, recovery)).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      if (operation === 'create') expect(await repo.loadSnapshot()).toEqual(expect.arrayContaining([saved, result]))
+      else if (operation === 'save') expect(await repo.get(saved.id)).toEqual(result)
+      else expect(await repo.get(saved.id)).toBeUndefined()
+    } finally { f.close() }
+  })
+
+  it('rolls back document changes when a newer recovery writer owns the scope', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository(), store = repo.draftRecovery!
+      const saved = await repo.create({ title: 'Saved', body: 'Keep saved body' })
+      const key = documentRecoveryKey({ id: saved.id })
+      const stale = (await store.load(key)).cursor, current = (await store.load(key)).cursor
+      const recovery = { saved, initialDraft: editable(saved), draft: { ...editable(saved), body: 'Newer recovery body' } }
+      await store.write(current, recovery)
+      await expect(repo.save(saved.id, saved.revision, { title: 'Stale', body: 'Stale save' }, stale)).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      await expect(repo.remove(saved.id, saved.revision, stale)).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      await expect(repo.create({ title: 'Stale copy', body: 'Stale create' }, stale)).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      expect(await repo.loadSnapshot()).toEqual([saved])
+      expect((await store.load(key)).content).toEqual(recovery)
+    } finally { f.close() }
+  })
+
+  it('clears saved documents and recovery together and rejects every pre-reset cursor', async () => {
+    const f = fixture()
+    try {
+      const repo = f.repository(), store = repo.draftRecovery!, key = documentRecoveryKey({})
+      const emptyBeforeReset = (await store.load(documentRecoveryKey({ conversationId: 'chat', messageId: 'answer' }))).cursor
+      const { cursor } = await store.load(key)
+      await store.write(cursor, content('Draft before reset'))
+      const saved = await repo.create({ title: 'Saved', body: 'Saved body' })
+      f.setAfterRun(sql => { if (sql === 'DELETE FROM saved_documents') throw Error('Reset failed') })
+      await expect(repo.clear()).rejects.toThrow('Reset failed')
+      f.setAfterRun()
+      expect(await repo.loadSnapshot()).toEqual([saved])
+      expect((await store.load(key)).content).toEqual(content('Draft before reset'))
+      await store.write(cursor, content('Still valid after rollback'))
+
+      await repo.clear()
+      expect(await repo.loadSnapshot()).toEqual([])
+      const afterReset = await store.load(key)
+      expect(afterReset.content).toBeNull()
+      expect(afterReset.cursor.generation).not.toBe(cursor.generation)
+      await expect(store.write(cursor, content('Late written draft'))).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      await expect(store.write(emptyBeforeReset, null)).rejects.toBeInstanceOf(DocumentRecoveryConflictError)
+      await store.write(afterReset.cursor, content('New draft after reset'))
+      expect((await store.load(key)).content).toEqual(content('New draft after reset'))
+    } finally { f.close() }
+  })
+
+  it('rejects malformed scope keys for load and null cleanup without changing storage', async () => {
+    const f = fixture()
+    try {
+      const store = f.repository().draftRecovery!, key = documentRecoveryKey({})
+      const { cursor } = await store.load(key)
+      await store.write(cursor, content())
+      for (const invalid of ['{}', '[null,null]', '[null, null, null]', '["",null,null]', '["saved","chat","answer"]']) {
+        await expect(store.load(invalid)).rejects.toThrow()
+        await expect(store.write(new DocumentRecoveryCursor(invalid, cursor.generation, null), null)).rejects.toThrow()
+      }
+      expect((await store.load(key)).content).toEqual(content())
+      expect(await f.db.getAll('SELECT scope FROM document_editor_recovery')).toEqual([{ scope: key }])
     } finally { f.close() }
   })
 })

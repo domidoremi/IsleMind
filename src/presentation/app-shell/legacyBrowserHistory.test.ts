@@ -92,10 +92,11 @@ it('restores before asking, cancels a multi-step back, and replays the exact app
   view.push(reader, 'reader', 'library', 'editor', 'reader')
   let response = deferred<boolean>()
   const confirmationPaths: string[] = []
+  const onCommitted = jest.fn(() => view.path)
   cleanup.push(registerBrowserLeaveGuard('editor', async (allow, stage) => {
     confirmationPaths.push(view.path)
     if (!await response.promise) return
-    stage?.(() => true)
+    stage?.(() => true, onCommitted)
     allow()
   }))
 
@@ -113,22 +114,28 @@ it('restores before asking, cancels a multi-step back, and replays the exact app
   await jest.advanceTimersByTimeAsync(50)
   expect(view.path).toBe(reader)
   expect(view.expoPop).not.toHaveBeenCalled()
+  expect(onCommitted).not.toHaveBeenCalled()
 
   response = deferred<boolean>()
   view.history.go(-2)
   await jest.advanceTimersByTimeAsync(30)
   expect(confirmationPaths).toEqual([reader, reader])
   response.resolve(true)
+  await jest.advanceTimersByTimeAsync(0)
+  expect(onCommitted).not.toHaveBeenCalled()
   await jest.advanceTimersByTimeAsync(50)
   expect(view.path).toBe(library)
   expect(view.routes).toEqual(root('library'))
   expect(view.expoPop).toHaveBeenCalledTimes(1)
+  expect(onCommitted).toHaveBeenCalledTimes(1)
+  expect(onCommitted).toHaveReturnedWith(library)
   expect(view.length).toBe(3)
 
   view.history.go(2)
   await jest.advanceTimersByTimeAsync(30)
   expect(view.path).toBe(reader)
   expect(view.expoPop).toHaveBeenCalledTimes(2)
+  expect(onCommitted).toHaveBeenCalledTimes(1)
   expect(confirmationPaths).toEqual([reader, reader])
 })
 
@@ -200,13 +207,14 @@ it('allows traversal between duplicate entries that retain the same editor insta
   expect(view.length).toBe(3)
 })
 
-it('keeps both routes when an approved draft changes while a second confirmation is open', async () => {
+it.each(['cancel', 'stale'] as const)('keeps both drafts when a second confirmation prevents departure (%s)', async outcome => {
   const view = setup()
   view.push(editor, 'editor', 'library', 'editor')
   view.push(reader, 'reader', 'library', 'editor', 'reader')
   let revision = 1
   const secondApproval = deferred<boolean>()
   const prompts: string[] = []
+  const onCommitted = jest.fn()
   cleanup.push(registerBrowserLeaveGuard('editor', async allow => {
     prompts.push('editor')
     if (await secondApproval.promise) allow()
@@ -214,7 +222,7 @@ it('keeps both routes when an approved draft changes while a second confirmation
   cleanup.push(registerBrowserLeaveGuard('reader', async (allow, stage) => {
     prompts.push('reader')
     const reviewedRevision = revision
-    stage?.(() => revision === reviewedRevision)
+    stage?.(() => revision === reviewedRevision, onCommitted)
     allow()
   }))
 
@@ -222,23 +230,26 @@ it('keeps both routes when an approved draft changes while a second confirmation
   await jest.advanceTimersByTimeAsync(30)
   expect(prompts).toEqual(['reader', 'editor'])
   expect(view.path).toBe(reader)
-  revision += 1
-  secondApproval.resolve(true)
+  expect(onCommitted).not.toHaveBeenCalled()
+  if (outcome === 'stale') revision += 1
+  secondApproval.resolve(outcome !== 'cancel')
   await jest.advanceTimersByTimeAsync(100)
   expect(view.path).toBe(reader)
   expect(view.routes).toEqual(root('library', 'editor', 'reader'))
   expect(view.expoPop).not.toHaveBeenCalled()
+  expect(onCommitted).not.toHaveBeenCalled()
 })
 
 it('undoes an approved replay if the reviewed version changes before the browser delivers it', async () => {
   const view = setup()
   view.push(editor, 'editor', 'library', 'editor')
   const approval = deferred<boolean>()
+  const onCommitted = jest.fn()
   let revision = 1
   cleanup.push(registerBrowserLeaveGuard('editor', async (allow, stage) => {
     const reviewedRevision = revision
     if (!await approval.promise) return
-    stage?.(() => revision === reviewedRevision)
+    stage?.(() => revision === reviewedRevision, onCommitted)
     allow()
   }))
 
@@ -254,4 +265,5 @@ it('undoes an approved replay if the reviewed version changes before the browser
   expect(view.path).toBe(editor)
   expect(view.routes).toEqual(root('library', 'editor'))
   expect(view.expoPop).not.toHaveBeenCalled()
+  expect(onCommitted).not.toHaveBeenCalled()
 })

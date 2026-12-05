@@ -1,7 +1,7 @@
 import { approveBrowserLeave, isBrowserLeaveApproved, removedBrowserLeaveGuards, routeKeys, type ReadBrowserRoutes } from './browserLeaveGuards'
 
 type Approval = Awaited<ReturnType<typeof approveBrowserLeave>>
-type Traversal = { from: string | undefined; to: string; approval?: Approval }
+type Traversal = { from: string | undefined; to: string; approval?: Approval; replayApproved?: boolean }
 
 /** The Navigation API lets us prevent traversal before the browser or router moves. */
 export function installNavigationApiBrowserHistory(navigation: Navigation, readRoutes: ReadBrowserRoutes) {
@@ -38,7 +38,11 @@ export function installNavigationApiBrowserHistory(navigation: Navigation, readR
       if (!isPending() || !approval || !isBrowserLeaveApproved(approval, removedGuards(attempt.to))) return
       attempt.approval = approval
       const { committed, finished } = navigation.traverseTo(attempt.to)
-      await Promise.all([committed, finished])
+      // Observe both rejections immediately. Completion cannot undo a commit.
+      void finished?.catch(() => undefined)
+      const entry = await committed
+      if (attempt.replayApproved && entry?.key === attempt.to) approval.notifyCommitted()
+      await finished
     } catch { /* Keep drafts if approval or traversal fails. */ }
     finally {
       confirming = false
@@ -51,7 +55,8 @@ export function installNavigationApiBrowserHistory(navigation: Navigation, readR
     const key = event.destination.key
     const removed = removedGuards(key)
     if (pending?.approval && key === pending.to) {
-      if (navigation.currentEntry?.key !== pending.from || !isBrowserLeaveApproved(pending.approval, removed)) event.preventDefault()
+      pending.replayApproved = navigation.currentEntry?.key === pending.from && isBrowserLeaveApproved(pending.approval, removed)
+      if (!pending.replayApproved) event.preventDefault()
       pending = undefined
       return
     }

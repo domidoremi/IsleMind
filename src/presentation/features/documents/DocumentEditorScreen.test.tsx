@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { AccessibilityInfo, AppState, Dimensions, Platform, type AppStateStatus } from 'react-native'
 import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
-import { DocumentConflictError, SAVED_DOCUMENT_SCHEMA, parseSavedDocument, type DocumentDraft, type DocumentRepository, type DocumentRevisionPort, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
+import { DocumentConflictError, DocumentRecoveryConflictError, DocumentRecoveryCursor, SAVED_DOCUMENT_SCHEMA, documentRecoveryKey, encodeDocumentRecoveryContent, parseDocumentRecoveryContent, parseSavedDocument, type DocumentDraft, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type DocumentRevisionSource, type SavedDocument } from '@/modules/documents'
 import DocumentEditorScreen from './DocumentEditorScreen'
 import { DocumentEditorToolbar } from './DocumentEditorTools'
 import * as Clipboard from 'expo-clipboard'
@@ -10,6 +10,7 @@ import type { Conversation, Message } from '@/types/chatContracts'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { router } from 'expo-router'
 import { usePreventRemove } from 'expo-router/react-navigation'
+import { registerBrowserLeaveGuard } from '@/presentation/app-shell/browserLeaveGuards'
 import { installNavigationApiBrowserHistory } from '@/presentation/app-shell/navigationApiBrowserHistory'
 import { useDocumentEditorController } from './useDocumentEditorController'
 
@@ -101,6 +102,40 @@ function deferred<T>() {
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
   return { promise, resolve, reject }
 }
+function enableRecovery(f: ReturnType<typeof fixture>) {
+  let sequence = 0
+  const records = new Map<string, { revision: string; payload: string | null }>()
+  const load = jest.fn(async (key: string) => {
+    const row = records.get(key)
+    return { cursor: new DocumentRecoveryCursor(key, 'generation', row?.revision ?? null),
+      content: row?.payload ? parseDocumentRecoveryContent(JSON.parse(row.payload), key) : null }
+  })
+  const write = jest.fn(async (cursor: DocumentRecoveryCursor, content: DocumentRecoveryContent | null) => {
+    if ((records.get(cursor.key)?.revision ?? null) !== cursor.revision) throw new DocumentRecoveryConflictError()
+    const payload = content === null ? null : encodeDocumentRecoveryContent(content, cursor.key)
+    const revision = `recovery-${++sequence}`
+    records.set(cursor.key, { revision, payload })
+    cursor.revision = revision
+  })
+  const stagePageExit = jest.fn<void, [DocumentRecoveryCursor, DocumentRecoveryContent | null]>()
+  Object.assign(f.repository, { draftRecovery: { load, write, stagePageExit } })
+  const key = () => documentRecoveryKey(mockRoute)
+  const read = () => load(key())
+  return { load, write, stagePageExit, read, key }
+}
+function installTestBrowser(navigation?: EventTarget) {
+  const browser = Object.assign(new EventTarget(), { navigation })
+  const originals = [Object.getOwnPropertyDescriptor(globalThis, 'window'), Object.getOwnPropertyDescriptor(globalThis, 'document')]
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: browser })
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: new EventTarget() })
+  return { browser, restore() {
+    for (const [index, key] of ['window', 'document'].entries()) {
+      const original = originals[index]
+      if (original) Object.defineProperty(globalThis, key, original)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  } }
+}
 function mockIosAnnouncements() {
   jest.replaceProperty(Platform, 'OS', 'ios')
   return jest.spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined)
@@ -133,6 +168,220 @@ function routeFromAnswer(responseText: string, title = 'Source chat'): Message {
   mockConversations = [{ id: 'chat', title, messages: [message] }]
   return message
 }
+
+it.each(['new', 'saved', 'source'] as const)('restores an unsaved %s document after a cold editor remount', async kind => {
+  const f = fixture(), recovery = enableRecovery(f)
+  if (kind === 'new') delete mockRoute.id
+  if (kind === 'source') routeFromAnswer('Original source answer.\n')
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const first = await render(element())
+  await fireEvent.changeText(first.getByTestId('document-title'), '未保存の文書 · 恢复')
+  await fireEvent.changeText(first.getByTestId('document-body'), '保留中文、かな、emoji 🏝️\n\nExact whitespace.  \n')
+  await first.unmount()
+  mockConversations = []
+  const reopened = await render(element())
+  expect(reopened.getByTestId('document-title')).toHaveProp('value', '未保存の文書 · 恢复')
+  expect(reopened.getByTestId('document-body')).toHaveProp('value', '保留中文、かな、emoji 🏝️\n\nExact whitespace.  \n')
+  expect(reopened.getByTestId('document-save-status')).toHaveTextContent('documents.unsaved')
+  expect((await recovery.read()).content?.draft.origin?.originalText).toBe(kind === 'source' ? 'Original source answer.\n' : kind === 'saved' ? f.durable().origin?.originalText : undefined)
+  expect(f.create).not.toHaveBeenCalled()
+  expect(f.save).not.toHaveBeenCalled()
+  await reopened.unmount()
+})
+
+it('restores a temporarily blank saved-document title without enabling Save', async () => {
+  const f = fixture(); enableRecovery(f)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const first = await render(element())
+  await fireEvent.changeText(first.getByTestId('document-title'), '')
+  await first.unmount()
+  const reopened = await render(element())
+  expect(reopened.getByTestId('document-title')).toHaveProp('value', '')
+  expect(reopened.getByTestId('document-body')).toHaveProp('value', f.durable().body)
+  expect(reopened.getByTestId('document-save-action')).toBeDisabled()
+  await reopened.unmount()
+})
+
+it('retains the original saved revision when a recovered draft conflicts with a newer document', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const first = await render(element())
+  await fireEvent.changeText(first.getByTestId('document-body'), 'Recovered old-baseline edit')
+  await first.unmount()
+  f.replace()
+  f.save.mockRejectedValueOnce(new DocumentConflictError())
+  const reopened = await render(element())
+  expect(reopened.getByRole('alert')).toHaveTextContent('documents.conflict')
+  expect(reopened.getByTestId('document-body')).toHaveProp('value', 'Recovered old-baseline edit')
+  await fireEvent.press(reopened.getByTestId('document-save-action'))
+  expect(f.save).toHaveBeenCalledWith('saved', 'r1', expect.objectContaining({ body: 'Recovered old-baseline edit' }), expect.any(DocumentRecoveryCursor))
+  expect((await recovery.read()).content?.saved?.revision).toBe('r1')
+  expect(f.durable().body).toBe('Newer durable body')
+  await reopened.unmount()
+})
+
+it('blocks blind editing when recovery cannot be read and retries before loading the document', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  recovery.load.mockRejectedValueOnce(Error('private recovery read failure'))
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryLoadFailed')
+  expect(view.queryByTestId('document-body')).toBeNull()
+  expect(f.get).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  expect(view.getByTestId('document-body')).toHaveProp('value', f.durable().body)
+  expect(view.queryByRole('alert')).toBeNull()
+  expect(recovery.write).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('does not clear recovered text if checking the saved baseline fails', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const saved = f.durable()
+  const initial = await recovery.read()
+  await recovery.write(initial.cursor, { draft: { ...saved, body: 'Durable unsaved text' }, saved, initialDraft: saved })
+  recovery.write.mockClear()
+  f.get.mockRejectedValueOnce(Error('baseline temporarily unavailable'))
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  expect(view.getByRole('alert')).toHaveTextContent('documents.loadFailed')
+  expect(recovery.write).not.toHaveBeenCalled()
+  expect((await recovery.read()).content?.draft.body).toBe('Durable unsaved text')
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  expect(view.getByTestId('document-body')).toHaveProp('value', 'Durable unsaved text')
+  await view.unmount()
+})
+
+it('keeps current input after recovery write failure and retries the latest edit explicitly', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  recovery.write.mockRejectedValueOnce(Error('storage full'))
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Latest unsaved writing')
+  expect(view.getByRole('alert')).toHaveTextContent('documents.recoverySaveFailed')
+  expect(view.getByTestId('document-body')).toHaveProp('value', 'Latest unsaved writing')
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  expect(view.queryByRole('alert')).toBeNull()
+  expect((await recovery.read()).content?.draft.body).toBe('Latest unsaved writing')
+  expect(f.save).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it.each(['latest edit', 'reverted to saved'] as const)('stages the %s only on actual Web page exit while SQLite is behind', async ending => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const { browser, restore } = installTestBrowser()
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  const write = recovery.write.getMockImplementation()!
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    await act(() => view.result.current.editDraft({ body: 'First committed edit' }))
+    browser.dispatchEvent(new Event('pagehide'))
+    expect(recovery.stagePageExit).not.toHaveBeenCalled()
+
+    recovery.write.mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+    await act(() => view.result.current.editDraft({ body: 'Write not yet committed' }))
+    const cancelledExit = new Event('beforeunload', { cancelable: true })
+    Object.defineProperty(cancelledExit, 'returnValue', { writable: true })
+    browser.dispatchEvent(cancelledExit)
+    expect(cancelledExit.defaultPrevented).toBe(true)
+    expect(recovery.stagePageExit).not.toHaveBeenCalled()
+
+    const final = ending === 'latest edit' ? 'Latest multiline\nedit' : f.durable().body
+    await act(() => view.result.current.editDraft({ body: final }))
+    browser.dispatchEvent(new Event('pagehide'))
+    expect(recovery.stagePageExit).toHaveBeenCalledTimes(1)
+    expect(recovery.stagePageExit).toHaveBeenCalledWith(expect.objectContaining({ key: recovery.key() }),
+      ending === 'latest edit' ? expect.objectContaining({ draft: expect.objectContaining({ body: final }) }) : null)
+    await act(() => gate.resolve())
+    expect((await recovery.read()).content?.draft.body).toBe(ending === 'latest edit' ? final : undefined)
+  } finally { await view.unmount(); restore() }
+})
+
+it('does not navigate away until an explicitly discarded recovery record is cleared', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Draft to discard')
+  recovery.write.mockRejectedValueOnce(Error('clear failed'))
+  const action = { type: 'GO_BACK' }
+  const leave = () => act(async () => jest.mocked(usePreventRemove).mock.lastCall![1]({ data: { action } }))
+  await leave()
+  expect(mockEditorNavigation.dispatch).not.toHaveBeenCalled()
+  expect(view.getByRole('alert')).toHaveTextContent('documents.recoverySaveFailed')
+  expect((await recovery.read()).content?.draft.body).toBe('Draft to discard')
+  await leave()
+  expect(mockEditorNavigation.dispatch).toHaveBeenCalledWith(action)
+  expect((await recovery.read()).content).toBeNull()
+  await view.unmount()
+})
+
+it('keeps a later document isolated from an earlier document recovery write', async () => {
+  const f = fixture(), recovery = enableRecovery(f), gate = deferred<void>()
+  const write = recovery.write.getMockImplementation()!
+  recovery.write.mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+  f.get.mockImplementation(async id => ({ ...f.durable(), id }))
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Document A pending text')
+  mockRoute.id = 'other'
+  await view.rerender(element())
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Document B current text')
+  await act(() => gate.resolve())
+  expect(view.getByTestId('document-body')).toHaveProp('value', 'Document B current text')
+  expect((await recovery.read()).content?.draft.body).toBe('Document B current text')
+  expect((await recovery.load(documentRecoveryKey({ id: 'saved' }))).content?.draft.body).toBe('Document A pending text')
+  await view.unmount()
+})
+
+it('continues retaining edits under a new saved ID after atomically clearing the new-draft record', async () => {
+  delete mockRoute.id
+  const f = fixture(), recovery = enableRecovery(f)
+  const newDraftKey = recovery.key()
+  f.create.mockImplementationOnce(async (draft, cursor?: DocumentRecoveryCursor) => {
+    await recovery.write(cursor!, null)
+    return parseSavedDocument({ ...f.durable(), ...draft, id: 'created', origin: draft.origin })
+  })
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  await fireEvent.changeText(view.getByTestId('document-body'), 'First save')
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(f.create).toHaveBeenCalledWith(expect.objectContaining({ body: 'First save' }), expect.any(DocumentRecoveryCursor))
+  expect((await recovery.load(newDraftKey)).content).toBeNull()
+  mockRoute.id = 'created'
+  await view.rerender(element())
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Edit after first save')
+  expect((await recovery.read()).content).toMatchObject({ saved: { id: 'created' }, draft: { body: 'Edit after first save' } })
+  expect(f.get).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('offers a safe copy after a concurrent recovery write without clearing the other session', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const other = await recovery.read(), saved = f.durable()
+  await recovery.write(other.cursor, { draft: { ...saved, body: 'Other session edit' }, saved, initialDraft: saved })
+  await fireEvent.changeText(view.getByTestId('document-body'), 'This session edit')
+  expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryConflict')
+  expect(view.getByTestId('document-save-action')).toBeDisabled()
+  f.create.mockImplementationOnce(async draft => parseSavedDocument({ ...saved, ...draft, id: 'copy' }))
+  await fireEvent.press(view.getByRole('button', { name: 'documents.saveCopy' }))
+  expect(f.create).toHaveBeenCalledWith(expect.objectContaining({ body: 'This session edit' }))
+  expect((await recovery.read()).content?.draft.body).toBe('Other session edit')
+  expect(mockSetEditorParams).toHaveBeenCalledWith({ id: 'copy' })
+  await view.unmount()
+})
+
+it('offers a copy when recovery changes between the last draft write and the atomic document save', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Edit to preserve after save conflict')
+  f.save.mockRejectedValueOnce(new DocumentRecoveryConflictError())
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(view.getByRole('alert')).toHaveTextContent('documents.recoveryConflict')
+  expect(view.getByTestId('document-save-action')).toBeDisabled()
+  f.create.mockImplementationOnce(async draft => parseSavedDocument({ ...f.durable(), ...draft, id: 'copy' }))
+  await fireEvent.press(view.getByRole('button', { name: 'documents.saveCopy' }))
+  expect(f.create).toHaveBeenCalledWith(expect.objectContaining({ body: 'Edit to preserve after save conflict' }))
+  expect((await recovery.read()).content?.draft.body).toBe('Edit to preserve after save conflict')
+  expect(mockSetEditorParams).toHaveBeenCalledWith({ id: 'copy' })
+  await view.unmount()
+})
 
 it('imports and saves only the visible answer as document body and source text', async () => {
   const f = fixture()
@@ -522,24 +771,25 @@ it('requires fresh discard consent after the reviewed draft changes', async () =
 it('protects the exact unsaved draft on same-document browser Back and replays only after discard', async () => {
   jest.replaceProperty(Platform, 'OS', 'web')
   delete mockRoute.id
-  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const back = () => Object.assign(new Event('navigate', { cancelable: true }), {
     navigationType: 'traverse', destination: { sameDocument: true, key: 'library-entry' },
   })
   const replayed: Event[] = []
+  const committed = deferred<{ key: string }>()
   const navigation = Object.assign(new EventTarget(), {
     currentEntry: { key: 'editor-entry' },
     traverseTo: jest.fn(() => {
       const event = back()
       replayed.push(event)
       navigation.dispatchEvent(event)
-      return { finished: Promise.resolve() }
+      return { committed: committed.promise, finished: committed.promise }
     }),
   })
-  const dispose = installNavigationApiBrowserHistory(navigation as unknown as Navigation, () => ({ routes: [{ key: 'document-editor' }] }))
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { navigation }) })
-  const { repository } = fixture()
-  const view = await renderHook(() => useDocumentEditorController(repository))
+  const dispose = installNavigationApiBrowserHistory(navigation as unknown as Navigation, () => ({ routes: [{ key: 'document-editor' }, { key: 'settings' }] }))
+  const cancelOther = registerBrowserLeaveGuard('settings', async () => {})
+  const { restore } = installTestBrowser(navigation)
+  const f = fixture(), recovery = enableRecovery(f)
+  const view = await renderHook(() => useDocumentEditorController(f.repository))
   try {
     const change = async (body: string) => act(() => view.result.current.editDraft({ body }))
     const navigate = async () => {
@@ -560,15 +810,23 @@ it('protects the exact unsaved draft on same-document browser Back and replays o
     expect(navigation.traverseTo).not.toHaveBeenCalled()
 
     await navigate()
-    expect(mockConfirm.mock.calls.map(([options]) => (options as { title: string }).title)).toEqual(Array(3).fill('documents.discardTitle'))
+    expect(navigation.traverseTo).not.toHaveBeenCalled()
+    expect((await recovery.read()).content?.draft.body).toBe('Newer unsaved draft')
+    cancelOther()
+    await change('Still protected after the other guard cancels')
+    await navigate()
+    expect(mockConfirm.mock.calls.map(([options]) => (options as { title: string }).title)).toEqual(Array(4).fill('documents.discardTitle'))
     expect(navigation.traverseTo).toHaveBeenCalledTimes(1)
     expect(navigation.traverseTo).toHaveBeenCalledWith('library-entry')
     expect(replayed[0].defaultPrevented).toBe(false)
+    expect((await recovery.read()).content?.draft.body).toBe('Still protected after the other guard cancels')
+    await act(() => committed.resolve({ key: 'library-entry' }))
+    expect((await recovery.read()).content).toBeNull()
   } finally {
+    cancelOther()
     dispose()
     await view.unmount()
-    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
-    else Reflect.deleteProperty(globalThis, 'window')
+    restore()
   }
 })
 
