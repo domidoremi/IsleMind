@@ -8,17 +8,17 @@ const { assertReleaseVersionRelationship } = require('./release-version-contract
 
 const root = path.resolve(__dirname, '..')
 
-if (process.argv.includes('--focus=pager-transition')) {
-  assertPagerReleaseSourceContract()
-  console.log('Release pager transition source contract passed')
-  process.exit(0)
-}
-
 const { transformTypeScriptModule } = require('./node-ts-support')
 const originalLoad = Module._load
 const originalResolve = Module._resolveFilename
 
 registerTypeScriptSupport()
+
+if (process.argv.includes('--focus=pager-transition')) {
+  assertPagerReleaseSourceContract()
+  console.log('Release pager transition source contract passed')
+  process.exit(0)
+}
 
 const {
   RELEASE_READINESS_COMPATIBILITY_EVAL_SCHEMA,
@@ -58,7 +58,7 @@ function assertPagerReleaseSourceContract() {
   const providerSettingsRouteSource = fs.readFileSync(path.join(root, 'app/settings/providers.tsx'), 'utf8')
   const usageSettingsRouteSource = fs.readFileSync(path.join(root, 'app/settings/usage.tsx'), 'utf8')
   const conversationsScreenSource = fs.readFileSync(path.join(root, 'src/components/main/ConversationsScreenContent.tsx'), 'utf8')
-  const settingsScreenSource = fs.readFileSync(path.join(root, 'src/components/main/SettingsScreenContent.tsx'), 'utf8')
+  const settingsNavigationSource = fs.readFileSync(path.join(root, 'src/components/settings/SettingsNavigationContent.tsx'), 'utf8')
   const chatSettingsRoutesSource = fs.readFileSync(path.join(root, 'src/components/chat/chatSettingsRoutes.ts'), 'utf8')
   const routeReturnPolicySource = fs.readFileSync(path.join(root, 'src/presentation/app-shell/routeReturnPolicy.ts'), 'utf8')
   const pagerSource = fs.readFileSync(path.join(root, 'src/components/main/MainPagerShell.tsx'), 'utf8')
@@ -69,7 +69,7 @@ function assertPagerReleaseSourceContract() {
   assert.match(settingsRouteSource, /MainPagerShell initialPage="settings"/, 'the /settings alias selects Settings')
   assert.match(pagerSource, /const resolvedInitialPage = routePage \?\? initialPage[\s\S]*const \[page, setPage\] = useState<MainPagerPage>\(resolvedInitialPage\)/, 'compatible route aliases seed one retained pager authority')
   assert.match(pagerSource, /useState<ReadonlySet<MainPagerPage>>[\s\S]*new Set\(\[resolvedInitialPage\]\)/, 'the pager defers unvisited heavy trees')
-  assert.match(pagerSource, /if \(!mountedPages\.has\(item\.id\) && item\.id !== page\) return null[\s\S]*?<PagerPage[\s\S]*?key=\{item\.id\}[\s\S]*?active=\{active\}[\s\S]*?direction=\{direction\}[\s\S]*?\{item\.node\}[\s\S]*?<\/PagerPage>/, 'visited page trees retain state while unvisited trees stay deferred')
+  assert.match(pagerSource, /if \(!mountedPages\.has\(item\.id\) && item\.id !== page\) return null[\s\S]*?<PagerPage[\s\S]*?key=\{item\.id\}[\s\S]*?active=\{focused && active\}[\s\S]*?direction=\{direction\}[\s\S]*?\{item\.node\}[\s\S]*?<\/PagerPage>/, 'visited page trees retain state but activate only with the route focused')
   assert.doesNotMatch(pagerSource, /MainPagerExperience|ThemeNavigationDrawer|AppTopBar|shellNavigation/, 'the pager owns no global top bar, drawer, or hidden shell navigation authority')
   assert.match(pagerSource, /<IsleMotionFrame[\s\S]*role="page"[\s\S]*direction=\{direction\}[\s\S]*importantForAccessibility=\{active \? 'auto' : 'no-hide-descendants'\}[\s\S]*pointerEvents=\{active \? 'auto' : 'none'\}/, 'inactive routes keep semantic motion without intercepting input or accessibility')
   assert.doesNotMatch(pagerSource, /transitionRequest|readinessToken|handlePagerPageReady|requestPagerPageChild|withTiming|withSpring|GestureDetector|Animated\.View/, 'route navigation avoids readiness handshakes and feature-owned animation primitives')
@@ -80,22 +80,46 @@ function assertPagerReleaseSourceContract() {
   assert.match(chatDeepLinkSource, /showBack[\s\S]*onHistory=\{returnToPreviousSurface\}/, 'active Chat deep links share the same explicit return authority with header and hardware Back')
   assert.match(chatDeepLinkSource, /Platform\.OS !== 'android' \|\| conversation[\s\S]*BackHandler\.addEventListener\('hardwareBackPress'[\s\S]*returnToPreviousSurface\(\)[\s\S]*return true/, 'a missing Chat deep link owns the no-history Android fallback without racing active workspace overlays')
   assert.match(chatWorkspaceSource, /const goBack = useCallback\(\(\) => \{[\s\S]*if \(showBack && onHistory\)[\s\S]*onHistory\(\)[\s\S]*router\.canGoBack\(\)[\s\S]*goHistory\(\)[\s\S]*onUnhandledAndroidBack: showBack \? goBack : undefined/, 'active Chat deep links delegate explicit-origin Back through the workspace overlay controller')
-  assert.match(chatWorkspaceLifecycleSource, /if \(workspaceReviewOpen\)[\s\S]*if \(showOptions\)[\s\S]*if \(composerPanel\)[\s\S]*if \(intentDraft\)[\s\S]*if \(keyboardVisible\)[\s\S]*Keyboard\.dismiss\(\)[\s\S]*if \(onUnhandledAndroidBack\)[\s\S]*onUnhandledAndroidBack\(\)/, 'Android Back closes modal state and the keyboard before leaving a direct Chat route')
-  assert.match(sourceRouteSource, /const returnToConversation = useCallback\(\(\) => \{[\s\S]*router\.canGoBack\(\)[\s\S]*pathname: '\/chat\/\[id\]'[\s\S]*id: conversationId[\s\S]*router\.replace\('\/'\)/, 'source details return to their exact conversation or Home instead of dead-ending without history')
+  assert.match(chatWorkspaceLifecycleSource, /const plan = resolveAndroidBackAction\(\{\s*workspaceReviewOpen,\s*showOptions,\s*composerPanelOpen: !!composerPanel,\s*intentDraftPresent: !!intentDraft,\s*keyboardVisible,\s*canNavigateUp: !!onUnhandledAndroidBack,\s*\}\)/, 'Android Chat Back passes current overlay, keyboard, and route state to the shared policy')
+  assert.match(chatWorkspaceLifecycleSource, /if \(plan\.action === 'close-workspace-review'\) onCloseWorkspaceReview\(\)\s*if \(plan\.action === 'close-options'\) setShowOptions\(false\)\s*if \(plan\.action === 'close-composer-panel'\) setComposerPanel\(null\)\s*if \(plan\.action === 'restore-intent-draft' && intentDraft\) \{\s*cancelStreamingIntentDraft\(\{ draft: intentDraft, setIntentDraft \}\)\s*\}/, 'Android Chat Back applies the chosen overlay action and restores interrupted drafts')
+  assert.match(chatWorkspaceLifecycleSource, /if \(plan\.action === 'dismiss-keyboard'\) Keyboard\.dismiss\(\)\s*if \(plan\.action === 'navigate-up'\) onUnhandledAndroidBack\?\.\(\)\s*return plan\.handled/, 'Android Chat Back applies the chosen keyboard or navigation action and respects unhandled Back')
+  assertAndroidChatBackPriority()
+  assert.match(sourceRouteSource, /const returnToConversation = useCallback\(\(\) => \{\s*if \(router\.canGoBack\(\)\) \{\s*router\.back\(\)\s*return\s*\}\s*if \(conversationId\) \{\s*router\.replace\(\{ pathname: '\/chat\/\[id\]', params: \{\s*id: encodeDynamicRouteParam\(conversationId\),[\s\S]*?return\s*\}\s*router\.replace\('\/'\)/, 'source details pop an existing stack or return to the encoded conversation identity, with Home as the final fallback')
   assert.match(sourceRouteSource, /BackHandler\.addEventListener\('hardwareBackPress'[\s\S]*returnToConversation\(\)[\s\S]*return true/, 'Android hardware Back uses the same safe source return chain')
   assert.match(settingsPageShellSource, /resolveSettingsChildReturnAction\(params\.returnTo, router\.canGoBack\(\)\)[\s\S]*action\.kind === 'back'[\s\S]*router\.back\(\)[\s\S]*router\.replace\(action\.pathname\)/, 'Settings child headers use explicit parent intent and a safe direct-link fallback')
-  assert.match(settingsPageShellSource, /BackHandler\.addEventListener\('hardwareBackPress'[\s\S]*if \(keyboardHeight > 0\)[\s\S]*Keyboard\.dismiss\(\)[\s\S]*returnToSettings\(\)/, 'Settings child Android Back dismisses the keyboard before leaving through the safe return chain')
+  assert.match(settingsPageShellSource, /BackHandler\.addEventListener\('hardwareBackPress', \(\) => \{\s*if \(keyboardHeight\) Keyboard\.dismiss\(\)\s*else returnToSettings\(\)\s*return true/, 'Settings child Android Back dismisses the keyboard without leaving or follows the safe return chain')
   assert.match(settingsPageShellSource, /onNavigate=\{returnToSettings\}/, 'every shared Settings child header uses the same return authority')
   assert.match(providerSettingsRouteSource, /BackHandler\.addEventListener\('hardwareBackPress'[\s\S]*navigateBackFromProviderSettings\(\)/, 'Provider Settings hardware Back preserves the retained parent when one exists')
   assert.doesNotMatch(providerSettingsRouteSource, /closeProviderSettings/, 'Provider Settings has no second replace-only return authority')
   assert.match(usageSettingsRouteSource, /resolveSettingsChildReturnAction\(params\.returnTo, router\.canGoBack\(\)\)[\s\S]*router\.replace\(action\.pathname\)[\s\S]*BackHandler\.addEventListener\('hardwareBackPress'[\s\S]*goBack\(\)/, 'Usage Settings shares the explicit header and Android return chain')
   assert.match(routeReturnPolicySource, /type RouteReturnIntent = 'chat' \| 'history' \| 'settings'[\s\S]*resolveConversationReturnAction[\s\S]*resolveSettingsChildReturnAction/, 'return intent is a closed presentation policy rather than an arbitrary route parameter')
   assert.match(conversationsScreenSource, /pathname: '\/chat\/\[id\]'[\s\S]*returnTo: 'history'/, 'History marks its Chat destination with an explicit History return intent')
-  assert.match(settingsScreenSource, /function pushSettingsChildRoute[\s\S]*returnTo: 'settings'/, 'Settings marks every owned child route with an explicit Settings return intent')
+  const settingsDestinationNavigation = settingsNavigationSource.match(/^function openSettingsDestination\([^\n]+\) \{[\s\S]*?^\}/m)?.[0] ?? ''
+  assert.match(settingsDestinationNavigation, /router\.push\(\{ pathname: entry\.route, params: \{[\s\S]*returnTo: 'settings'/, 'Settings marks owned child routes with an explicit Settings return intent')
+  assert.match(settingsNavigationSource, /settings-result-\$\{entry\.id\}[\s\S]*?onPress=\{\(\) => openSettingsDestination\(entry, hasConnections\)\}/, 'Settings search results retain the shared child return intent')
+  assert.match(settingsNavigationSource, /settings-entry-\$\{entry\.id\}[\s\S]*?onPress=\{\(\) => openSettingsDestination\(entry, hasConnections\)\}/, 'Settings list entries retain the shared child return intent')
   assert.match(chatSettingsRoutesSource, /function pushChatSettingsRoute[\s\S]*returnTo: 'chat'/, 'Chat marks Settings child routes so they can return to the originating Chat stack')
   assert.ok(collectorSource.includes("name: 'history-to-home'") && collectorSource.includes("name: 'settings-to-home'") && collectorSource.includes("name: 'nested-settings-to-home'"), 'collector covers every Home-return path')
   assert.match(collectorSource, /homeReturnRepeatCount = 2[\s\S]*for \(let cycle = 1; cycle <= homeReturnRepeatCount; cycle \+= 1\)/, 'collector repeats Home-return cycles')
   assert.match(collectorSource, /failedHomeReturns[\s\S]*!row\.sourceStable[\s\S]*!row\.tappedHome[\s\S]*!row\.homeStable[\s\S]*row\.siblingVisible[\s\S]*row\.errorVisible/, 'collector fails closed on incomplete returns')
+}
+
+function assertAndroidChatBackPriority() {
+  const { resolveAndroidBackAction } = require('../src/platform/native/androidCompatibilityPolicy.ts')
+  const priorities = [
+    ['workspaceReviewOpen', 'close-workspace-review'],
+    ['showOptions', 'close-options'],
+    ['composerPanelOpen', 'close-composer-panel'],
+    ['intentDraftPresent', 'restore-intent-draft'],
+    ['keyboardVisible', 'dismiss-keyboard'],
+    ['canNavigateUp', 'navigate-up'],
+  ]
+  const input = Object.fromEntries(priorities.map(([flag]) => [flag, true]))
+  for (const [flag, action] of priorities) {
+    assert.deepEqual(resolveAndroidBackAction(input), { action, handled: true }, `Android Chat Back gives ${action} priority over remaining actions`)
+    delete input[flag]
+  }
+  assert.deepEqual(resolveAndroidBackAction(input), { action: 'exit', handled: false }, 'Android Chat Back leaves root exit to Android when there is nothing to close')
 }
 
 function diagnostic(run, fixtureId) {
@@ -1896,7 +1920,8 @@ function assertSourceIntegration() {
   assert.ok(['common.backToChat', '<HistoryHeaderFrame', 'search={historySearch}', 'newConversationLabel'].every((marker) => conversationsScreenSource.includes(marker)), 'History owns Back to Chat, title/search, and new-chat actions')
   const settingsNavigationSource = fs.readFileSync(path.join(root, 'src/components/settings/SettingsNavigationContent.tsx'), 'utf8')
   assert.match(settingsScreenSource, /<SettingsNavigationContent shellNavigation=\{shellNavigation\} onHome=\{onHome\}/, 'the retained Settings page delegates shell and return intent to its navigation owner')
-  assert.ok(['common.backToChat', "t('settings.title')", '<SettingsSearch>', '<IsleSearchField value={query} onChangeText={setQuery}', "onNavigate={onHome ?? (() => router.replace('/'))}"].every((marker) => settingsNavigationSource.includes(marker)), 'Settings navigation owns Back to Chat, title, and editable search around retained destination content')
+  assert.ok(['common.backToChat', "t('settings.title')", '<IsleSearchField value={query} onChangeText={setQuery}', "onNavigate={onHome ?? (() => router.replace('/'))}"].every((marker) => settingsNavigationSource.includes(marker)), 'Settings navigation owns Back to Chat, title, and editable search')
+  assert.match(settingsNavigationSource, /<SettingsSearch(?=\s|>)[\s\S]*?>\s*<ScrollView\b[^>]*testID="settings-task-scroll"[\s\S]*?<\/SettingsSearch>/, 'Settings search wraps the retained destination list')
   assert.match(settingsNavigationSource, /const \{ query, setQuery, failure, retry \} = useSettingsSearch\(\)/, 'settings search keeps its independent persistence, failure, and retry boundary')
   assert.ok(['<ChatAiConfigurationSheet', '<ChatPersistentHeader', "t('appNavigation.destinations.history')", 'onModelPress={onOpenModelPicker}', 'onNewConversation={onNewConversation}', 'onSettings={onSettings}', 'title={modelTitle}'].every((marker) => floatingChromeSource.includes(marker)) && ['chat.newConversation', 'settings.title', 'onModelPress'].every((marker) => persistentHeaderSource.includes(marker)), 'Chat owns persistent history, model identity and configuration, new-chat, and Settings actions')
   assert.ok(
