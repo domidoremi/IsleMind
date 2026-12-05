@@ -150,4 +150,26 @@ describe('portable backup policy', () => {
     expect(plan.safeRollbackRequired).toBe(true)
     expect(plan.secretsIncluded).toBe(false)
   })
+
+  it('shows one action per selected conversation or workspace, distinguishing replacement from addition', () => {
+    const backup = payload()
+    backup.conversations.push({ ...backup.conversations[0], id: 'new-chat' })
+    backup.tavernSnapshots = { ...backup.tavernSnapshots, 'new-workspace': {} as never }
+    const plan = planPortableBackupRestore({
+      backup: createPortableBackupEnvelope(backup, { mode: 'selective', categories: ['conversations', 'workspaces'] }, 10),
+      existing: { conversationIds: ['conversation-1', 'local-chat'], workspaceIds: ['workspace-1', 'local-workspace'] },
+      conflictMode: 'merge',
+    })
+    expect(plan.counts).toMatchObject({ conversations: 2, workspaces: 2 })
+    expect(plan.actions).toEqual([
+      { category: 'conversations', id: 'conversation-1', action: 'replace' },
+      { category: 'conversations', id: 'new-chat', action: 'create' },
+      { category: 'workspaces', id: 'workspace-1', action: 'replace' },
+      { category: 'workspaces', id: 'new-workspace', action: 'create' },
+    ])
+    expect(plan.conflicts).toEqual([
+      { category: 'conversations', id: 'conversation-1' }, { category: 'workspaces', id: 'workspace-1' },
+    ])
+    expect(plan.missingDependencies).toContain('conversations→providers (provider metadata is not selected)')
+  })
 })

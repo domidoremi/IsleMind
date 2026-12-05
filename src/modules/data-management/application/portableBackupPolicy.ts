@@ -143,6 +143,8 @@ export function planPortableBackupRestore(input: {
   const selection = normalizePortableBackupSelection(envelope.selection)
   const payload = envelope.payload
   const conflictMode = input.conflictMode ?? 'merge'
+  // These collections merge by ID, replacing an entire matching record.
+  const recordConflictMode = conflictMode === 'merge' ? 'replace' : conflictMode
   const selective = selection.mode === 'selective'
   const restoreProviders = selection.categories.includes('providers')
   const restoreModels = selection.categories.includes('models')
@@ -169,10 +171,7 @@ export function planPortableBackupRestore(input: {
   }
   if (selection.categories.includes('conversations')) {
     for (const conversation of payload.conversations) {
-      addAction('conversations', conversation.id, existing.conversationIds, conflictMode, conflicts, actions)
-      if (!selection.categories.includes('providers')) {
-        actions.push({ category: 'conversations', action: 'merge', id: conversation.id })
-      }
+      addAction('conversations', conversation.id, existing.conversationIds, recordConflictMode, conflicts, actions)
     }
   }
   if (selection.categories.includes('settings') && payload.settings) actions.push({ category: 'settings', action: conflictMode === 'skip' ? 'skip' : conflictMode === 'replace' ? 'replace' : 'merge' })
@@ -180,10 +179,8 @@ export function planPortableBackupRestore(input: {
     for (const definition of payload.agentDefinitions ?? []) actions.push({ category: 'settings', action: 'replace', id: definition.id })
   }
   if (selection.categories.includes('workspaces')) {
-    for (const id of Object.keys(payload.tavernSnapshots ?? {})) addAction('workspaces', id, existing.workspaceIds, conflictMode, conflicts, actions)
+    for (const id of Object.keys(payload.tavernSnapshots ?? {})) addAction('workspaces', id, existing.workspaceIds, recordConflictMode, conflicts, actions)
   }
-  // These categories keep unrelated records but replace matching records in full.
-  const recordConflictMode = conflictMode === 'merge' ? 'replace' : conflictMode
   for (const skill of payload.skills ?? []) addAction('skills', skill.id, existing.skillIds, recordConflictMode, conflicts, actions)
   for (const server of payload.mcpServers ?? []) addAction('mcp', server.id, existing.mcpServerIds, recordConflictMode, conflicts, actions)
   if (selection.categories.includes('usage') && payload.usage) {

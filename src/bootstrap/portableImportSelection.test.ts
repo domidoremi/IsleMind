@@ -1216,6 +1216,45 @@ const conversationFromBackup: Conversation = {
 }
 const receiptRunId = asAssistantRunId('before-import-run')
 
+it('previews a conversation replacement and commits the backup transcript without changing unrelated chats', async () => {
+  const fixture = openSqliteImportFixture()
+  const { conversations } = fixture
+  try {
+    const laterMessage: Conversation['messages'][number] = { id: 'local-only', role: 'user', content: 'later local message', timestamp: 3, status: 'done' }
+    const unrelated = { ...conversationBeforeImport, id: 'unrelated-chat' }
+    const added = { ...conversationFromBackup, id: 'added-chat' }
+    await conversations.save({ ...conversationBeforeImport, messages: [...conversationBeforeImport.messages, laterMessage] })
+    await conversations.save(unrelated)
+    const unused = async () => { throw new Error('Unexpected port call in conversations-only restore') }
+    const payload = createPortableDataPayloadRuntime({
+      records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+      conversations,
+      knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused },
+      usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+      recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+      now: () => 4, reportFailure: jest.fn(),
+    })
+    const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: 4,
+      conversations: [conversationFromBackup, added], providers: [], settings: null,
+    }, { mode: 'selective', categories: ['conversations'] }, 4)
+    const confirmRestore = jest.fn(() => true)
+
+    expect(await payload.importJson(JSON.stringify(backup), { confirmRestore })).toMatchObject({ ok: true })
+    expect(confirmRestore).toHaveBeenCalledWith(expect.objectContaining({
+      actions: [
+        { category: 'conversations', id: conversationFromBackup.id, action: 'replace' },
+        { category: 'conversations', id: added.id, action: 'create' },
+      ],
+      conflicts: [{ category: 'conversations', id: conversationFromBackup.id }],
+    }))
+    const readTranscript = async (id: string) => (await conversations.loadRecord(id))?.messages.map(({ content }) => content)
+    expect(await readTranscript(conversationBeforeImport.id)).toEqual(['imported answer'])
+    expect(await readTranscript(added.id)).toEqual(['imported answer'])
+    expect(await readTranscript(unrelated.id)).toEqual(['original answer'])
+  } finally { fixture.close() }
+})
+
 function isApplyingConversations(envelope: PortableImportRecoveryEnvelopeV1): boolean {
   return envelope.phase === 'applying' && envelope.activeParticipantIndex !== undefined &&
     envelope.participants[envelope.activeParticipantIndex] === 'conversations'
