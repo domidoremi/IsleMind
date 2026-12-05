@@ -172,4 +172,26 @@ describe('portable backup policy', () => {
     ])
     expect(plan.missingDependencies).toContain('conversations→providers (provider metadata is not selected)')
   })
+
+  it('keeps conflict checks linear for a large conversation backup', () => {
+    const size = 500
+    const backup = payload()
+    backup.conversations = Array.from({ length: size }, (_, index) => ({ ...backup.conversations[0], id: `chat-${index}` }))
+    let localIdReads = 0
+    const localIds = new Proxy(backup.conversations.map(({ id }, index) => index % 2 === 0 ? id : `local-${index}`), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) localIdReads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const plan = planPortableBackupRestore({
+      backup: createPortableBackupEnvelope(backup, { mode: 'selective', categories: ['conversations'] }, 10),
+      existing: { conversationIds: localIds },
+    })
+    expect(plan.actions.map(({ id, action }) => [id, action])).toEqual(
+      backup.conversations.map(({ id }, index) => [id, index % 2 === 0 ? 'replace' : 'create']),
+    )
+    expect(plan.conflicts).toHaveLength(size / 2)
+    expect(localIdReads).toBeLessThanOrEqual(size * 2)
+  })
 })

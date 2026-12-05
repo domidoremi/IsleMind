@@ -152,26 +152,29 @@ export function planPortableBackupRestore(input: {
   const conflicts: PortableBackupRestorePlan['conflicts'] = []
   const actions: PortableBackupRestorePlan['actions'] = []
   const existing = input.existing ?? {}
+  const providerIds = new Set(existing.providerIds)
+  const modelIds = restoreModels && !selective ? new Set(existing.modelIds) : undefined
 
   for (const provider of payload.providers) {
     if (restoreProviders) {
-      addAction('providers', provider.id, existing.providerIds, selective ? 'skip' : conflictMode, conflicts, actions)
+      addAction('providers', provider.id, providerIds, selective ? 'skip' : conflictMode, conflicts, actions)
     }
     if (!restoreModels) continue
     if (selective) {
       // The settings are applied per connection, including an empty selection.
-      if (restoreProviders || existing.providerIds?.includes(provider.id)) {
-        addAction('models', provider.id, existing.providerIds, 'replace', conflicts, actions)
+      if (restoreProviders || providerIds.has(provider.id)) {
+        addAction('models', provider.id, providerIds, 'replace', conflicts, actions)
       } else {
         actions.push({ category: 'models', id: provider.id, action: 'skip' })
       }
     } else {
-      for (const model of provider.modelConfigs ?? []) addAction('models', model.id, existing.modelIds, conflictMode, conflicts, actions)
+      for (const model of provider.modelConfigs ?? []) addAction('models', model.id, modelIds, conflictMode, conflicts, actions)
     }
   }
   if (selection.categories.includes('conversations')) {
+    const conversationIds = new Set(existing.conversationIds)
     for (const conversation of payload.conversations) {
-      addAction('conversations', conversation.id, existing.conversationIds, recordConflictMode, conflicts, actions)
+      addAction('conversations', conversation.id, conversationIds, recordConflictMode, conflicts, actions)
     }
   }
   if (selection.categories.includes('settings') && payload.settings) actions.push({ category: 'settings', action: conflictMode === 'skip' ? 'skip' : conflictMode === 'replace' ? 'replace' : 'merge' })
@@ -179,16 +182,24 @@ export function planPortableBackupRestore(input: {
     for (const definition of payload.agentDefinitions ?? []) actions.push({ category: 'settings', action: 'replace', id: definition.id })
   }
   if (selection.categories.includes('workspaces')) {
-    for (const id of Object.keys(payload.tavernSnapshots ?? {})) addAction('workspaces', id, existing.workspaceIds, recordConflictMode, conflicts, actions)
+    const workspaceIds = new Set(existing.workspaceIds)
+    for (const id of Object.keys(payload.tavernSnapshots ?? {})) addAction('workspaces', id, workspaceIds, recordConflictMode, conflicts, actions)
   }
-  for (const skill of payload.skills ?? []) addAction('skills', skill.id, existing.skillIds, recordConflictMode, conflicts, actions)
-  for (const server of payload.mcpServers ?? []) addAction('mcp', server.id, existing.mcpServerIds, recordConflictMode, conflicts, actions)
+  if (payload.skills?.length) {
+    const skillIds = new Set(existing.skillIds)
+    for (const skill of payload.skills) addAction('skills', skill.id, skillIds, recordConflictMode, conflicts, actions)
+  }
+  if (payload.mcpServers?.length) {
+    const mcpServerIds = new Set(existing.mcpServerIds)
+    for (const server of payload.mcpServers) addAction('mcp', server.id, mcpServerIds, recordConflictMode, conflicts, actions)
+  }
   if (selection.categories.includes('usage') && payload.usage) {
     actions.push({ category: 'usage', action: 'replace' })
   }
   if (selection.categories.includes('documents')) {
+    const documentIds = new Set(existing.documentIds)
     for (const document of payload.savedDocuments ?? []) {
-      addAction('documents', document.id, existing.documentIds, recordConflictMode, conflicts, actions)
+      addAction('documents', document.id, documentIds, recordConflictMode, conflicts, actions)
     }
   }
 
@@ -198,7 +209,7 @@ export function planPortableBackupRestore(input: {
     if (providerIds.size) missingDependencies.push('conversations→providers (provider metadata is not selected)')
   }
   if (restoreModels && !restoreProviders &&
-    payload.providers.some(provider => !existing.providerIds?.includes(provider.id))) {
+    payload.providers.some(provider => !providerIds.has(provider.id))) {
     missingDependencies.push('models→providers (model ownership shells are included for review; provider restore is required for execution)')
   }
 
@@ -239,12 +250,12 @@ function countPayloadCategories(payload: PortableDataExportPayload, selective: b
 function addAction(
   category: PortableBackupCategory,
   id: string,
-  existingIds: readonly string[] | undefined,
+  existingIds: ReadonlySet<string> | undefined,
   conflictMode: PortableBackupConflictMode,
   conflicts: PortableBackupRestorePlan['conflicts'],
   actions: PortableBackupRestorePlan['actions'],
 ): void {
-  if (existingIds?.includes(id)) {
+  if (existingIds?.has(id)) {
     conflicts.push({ category, id })
     actions.push({ category, action: conflictMode === 'fail' ? 'skip' : conflictMode, id })
     return
