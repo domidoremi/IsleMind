@@ -1,7 +1,7 @@
 import {
   createKeyValueTavernWorkspaceRepository,
   TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY,
-} from '../adapters/keyValueTavernWorkspaceRepository'
+} from './keyValueTavernWorkspaceRepository'
 import {
   cloneCanonicalTavernSnapshot,
   createEmptyTavernSnapshot,
@@ -10,8 +10,8 @@ import {
   upsertTavernPendingWriteback,
   upsertTavernRelationshipMemory,
 } from '../domain/tavernSnapshotPolicy'
-import { createTavernWorkspaceApplication } from './tavernWorkspaceApplication'
-import { createTavernWorkspacePersistence } from './tavernWorkspacePersistence'
+import { createTavernWorkspaceApplication } from '../application/tavernWorkspaceApplication'
+import { createTavernWorkspacePersistence } from '../application/tavernWorkspacePersistence'
 
 const now = () => 100
 
