@@ -1680,10 +1680,17 @@ async function testPortableTavernWorkspaceImportWithConcreteRepositories(workspa
   }
 
   const keyValue = await createKeyValueHarness('key-value')
-  const keyValueImported = await keyValue.runtime.importWorkspace(keyValue.input)
+  const keyValueSource = await keyValue.baseRepository.load()
+  assert.equal(keyValueSource.ok, true)
+  const keyValuePlan = { ...keyValue.input, expectedSourceRevision: keyValueSource.value.revision }
+  const keyValueImported = await keyValue.runtime.importWorkspace(keyValuePlan)
   assert.equal(keyValueImported.ok, true, 'portable import runs through the browser-compatible key-value repository')
   assert.equal(keyValueImported.value.status, 'imported')
-  assert.equal((await keyValue.runtime.importWorkspace(keyValue.input)).value.status, 'already_imported')
+  assert.equal((await keyValue.runtime.importWorkspace(keyValuePlan)).value.status, 'already_imported',
+    'a retry compares the planned revision to the immutable source, not the already-imported target')
+  const keyValueMismatchedReplay = await keyValue.runtime.importWorkspace({ ...keyValuePlan, expectedSourceRevision: keyValuePlan.expectedSourceRevision + 1 })
+  assert.equal(keyValueMismatchedReplay.error.code, 'backup_mismatch')
+  assert.equal(keyValueMismatchedReplay.error.details.effect, 'backup', 'a conflicting retry keeps the existing backup eligible for recovery')
   assert.equal((await keyValue.runtime.restore(keyValue.input.backupId)).value.status, 'restored')
 
   const preCancelledHarness = await createKeyValueHarness('pre-cancelled')

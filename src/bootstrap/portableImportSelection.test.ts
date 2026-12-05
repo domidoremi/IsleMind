@@ -19,6 +19,12 @@ import {
   PROVIDER_HEALTH_STORAGE_KEY, providerRetryAfterRemainingMs, recordProviderFailure, retireProviderEndpointRetryState,
   trackProviderRetryAfter,
 } from '@/modules/providers'
+import {
+  cloneCanonicalTavernSnapshot, createChatWorkspaceReviewRuntime, createEmptyTavernSnapshot,
+  createSqliteChatWorkspaceReviewScopePort, createSqliteTavernWorkspaceRepository,
+  createTavernPortableWorkspaceImportRuntime, createTavernWorkspaceApplication, createTavernWorkspacePersistence,
+  tavernSnapshotCodec, upsertTavernCharacter, upsertTavernPendingWriteback, upsertTavernRelationshipMemory,
+} from '@/modules/workspaces'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX, PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY } from '@/platform/storage/portableImportRecoveryStore'
 import {
@@ -46,6 +52,9 @@ const mockClearRuntimeLog = jest.fn<Promise<void>, []>()
 const mockBeforeKnowledgeReplacement = jest.fn<Promise<void>, []>()
 const mockBeforeUsageReplacement = jest.fn<Promise<void>, []>()
 const mockDocumentWrite = jest.fn<ReturnType<DocumentRepository['replaceSnapshot']>, Parameters<DocumentRepository['replaceSnapshot']>>()
+type WorkspaceRecoveryPorts = Pick<typeof import('./tavernWorkspace'),
+  'matchesTavernRestoreSourceRevision' | 'resolvePortableTavernWorkspaceBackupId' | 'importPortableTavernWorkspaceState' |
+  'restorePortableTavernWorkspaceBackup' | 'cleanupPortableTavernWorkspaceBackup'>
 let mockKnowledge = { memories: [], documents: [{ id: 'unselected-knowledge', updatedAt: 10 }], chunks: [] }
 let mockConversations = [{ id: 'unselected-chat', updatedAt: 10 }]
 let mockDocuments: SavedDocument[] = []
@@ -54,6 +63,7 @@ let mockSqliteConversations: ReturnType<typeof createSqliteConversationRepositor
 let mockSqliteKnowledge: ReturnType<typeof createSqliteKnowledgeRepository> | undefined
 let mockPortableKnowledge: ReturnType<typeof createPortableKnowledgeSnapshotService> | undefined
 let mockUsage: UsagePortableSnapshotRepository | undefined
+let mockWorkspaceRecovery: WorkspaceRecoveryPorts | undefined
 
 jest.mock('@/platform/storage', () => ({
   applySqliteMigrations: jest.requireActual('@/platform/storage/expoSqliteDatabase').applySqliteMigrations,
@@ -115,7 +125,18 @@ jest.mock('./knowledgePortableSnapshot', () => ({ portableKnowledgeSnapshot: {
 jest.mock('./secureCredentialStorage', () => ({ KNOWN_SEARCH_SECURE_KEYS: [], OBSERVABILITY_SINK_API_KEY: 'fixture-key', providerCredentialStorage: { applyMutations: jest.fn(), migrateLegacyCredentials: jest.fn().mockResolvedValue(undefined) }, secureKeyValueStorage: {} }))
 jest.mock('./providerCompactStateRepository', () => ({ clearAllCompactStates: () => mockClearAllCompactStates() }))
 jest.mock('./providerCompactUsage', () => ({ clearCompactUsageRecords: () => mockClearCompactUsageRecords() }))
-jest.mock('./tavernWorkspace', () => ({}))
+jest.mock('./tavernWorkspace', () => ({
+  matchesTavernRestoreSourceRevision: (...args: Parameters<WorkspaceRecoveryPorts['matchesTavernRestoreSourceRevision']>) =>
+    mockWorkspaceRecovery!.matchesTavernRestoreSourceRevision(...args),
+  resolvePortableTavernWorkspaceBackupId: (...args: Parameters<WorkspaceRecoveryPorts['resolvePortableTavernWorkspaceBackupId']>) =>
+    mockWorkspaceRecovery!.resolvePortableTavernWorkspaceBackupId(...args),
+  importPortableTavernWorkspaceState: (...args: Parameters<WorkspaceRecoveryPorts['importPortableTavernWorkspaceState']>) =>
+    mockWorkspaceRecovery!.importPortableTavernWorkspaceState(...args),
+  restorePortableTavernWorkspaceBackup: (...args: Parameters<WorkspaceRecoveryPorts['restorePortableTavernWorkspaceBackup']>) =>
+    mockWorkspaceRecovery!.restorePortableTavernWorkspaceBackup(...args),
+  cleanupPortableTavernWorkspaceBackup: (...args: Parameters<WorkspaceRecoveryPorts['cleanupPortableTavernWorkspaceBackup']>) =>
+    mockWorkspaceRecovery!.cleanupPortableTavernWorkspaceBackup(...args),
+}))
 jest.mock('@/platform/native/runtimeLog', () => ({ clearRuntimeLog: () => mockClearRuntimeLog() }))
 jest.mock('./usageStatisticsRuntime', () => ({ usagePortableSnapshotRepository: {
   load: (...args: Parameters<UsagePortableSnapshotRepository['load']>) => mockUsage!.load(...args),
@@ -153,6 +174,7 @@ beforeEach(() => {
   mockKnowledge = { memories: [], documents: [{ id: 'unselected-knowledge', updatedAt: 10 }], chunks: [] }
   mockConversations = [{ id: 'unselected-chat', updatedAt: 10 }]
   mockDocuments = [{ ...document }]
+  mockWorkspaceRecovery = undefined
   mockKnowledgeWrite.mockReset().mockRejectedValue(new Error('Embedding model unavailable'))
   mockDocumentWrite.mockReset().mockImplementation(async (value, expected) => {
     if (!expected.some(snapshot => JSON.stringify(snapshot) === JSON.stringify(mockDocuments))) throw new DocumentConflictError()
@@ -193,7 +215,7 @@ it.each([
       loadMcpServers: async () => JSON.parse(mockRecords.get(mcpKey) ?? 'null') },
     conversations: { loadAll: unused, loadReplacementSnapshot: unused },
     knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
-    workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused },
+    workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused, loadRestoreSource: unused },
     usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
     recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
     now: () => 3, reportFailure: jest.fn(),
@@ -356,7 +378,7 @@ describe('persisted provider backoff during portable restore', () => {
         loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
       conversations: { loadAll: unused, loadReplacementSnapshot: unused },
       knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
-      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused },
+      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused, loadRestoreSource: unused },
       usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
       recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
       now: () => nowMs, reportFailure: jest.fn(),
@@ -802,7 +824,7 @@ it('exports the exact saved document from SQLite when unselected conversation st
       loadMcpServers: async () => [], loadLanguagePreferenceSource: async () => 'system' },
     conversations: fixture.conversations,
     knowledge: { exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }), importMemoriesForReview: unused },
-    workspaces: { listScopeIds: async () => [], exportActiveScopeLinks: async () => ({}), exportSnapshots: async () => [] },
+    workspaces: { listScopeIds: async () => [], exportActiveScopeLinks: async () => ({}), exportSnapshots: async () => [], loadRestoreSource: unused },
     usage: { load: async () => ({ schema: 'islemind.usage-portable-snapshot.v1', records: [], dailyRollups: [], pricingEntries: [] }), replace: unused },
     documents,
     recovery: { importApplication: unused },
@@ -890,7 +912,7 @@ it.each([
       records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
       conversations: { loadAll: unused, loadReplacementSnapshot: unused },
       knowledge,
-      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused },
+      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused, loadRestoreSource: unused },
       usage: { load: unused, replace: unused },
       documents: { loadSnapshot: unused },
       recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
@@ -1216,6 +1238,147 @@ const conversationFromBackup: Conversation = {
 }
 const receiptRunId = asAssistantRunId('before-import-run')
 
+it.each(['no deletion', 'before merge', 'after merge', 'after prepare', 'after workspace backup', 'interrupted legacy apply'] as const)(
+  'does not resurrect private workspace memory during selective restore: %s', async changeAt => {
+    const fixture = openSqliteImportFixture()
+    let time = 10
+    const now = () => time
+    const storage = { databaseProvider: fixture.provider, codec: tavernSnapshotCodec }
+    const repository = createSqliteTavernWorkspaceRepository({ ...storage, now })
+    const application = createTavernWorkspaceApplication({ now, persistence: createTavernWorkspacePersistence({
+      repository, createEmptySnapshot: createEmptyTavernSnapshot, cloneSnapshot: cloneCanonicalTavernSnapshot, now,
+    }) })
+    const review = createChatWorkspaceReviewRuntime({ application, now, scopePort: createSqliteChatWorkspaceReviewScopePort({
+      runtime: 'native', ...storage, createEmptySnapshot: createEmptyTavernSnapshot,
+    }) })
+    const conversationId = conversationBeforeImport.id
+    const workspaceId = 'retained-workspace'
+    const emptyWorkspaceId = 'empty-workspace'
+    const emptyWorkspaceChat = 'empty-workspace-chat'
+    const importedWorkspaceId = 'new-workspace'
+    const selectedWorkspace = upsertTavernCharacter(createEmptyTavernSnapshot(time), { id: 'new-character', name: 'From backup' }, time)
+    const signal = new AbortController().signal
+    const clearPrivate = async () => {
+      time = 20
+      const loaded = await review.loadReview({ conversationId }, { signal })
+      expect(loaded.status).toBe('ready')
+      if (loaded.status !== 'ready') throw new Error('Chat review fixture did not resolve the workspace.')
+      const expected = { workspaceId, revision: loaded.projection.revision }
+      const requested = await review.clearPrivateMemory({ conversationId, expected }, { signal })
+      expect(requested.status).toBe('confirmation_required')
+      if (requested.status !== 'confirmation_required') throw new Error('Chat review fixture has no private memory.')
+      expect(await review.clearPrivateMemory({ conversationId, expected, confirmation: requested.confirmation }, { signal }))
+        .toMatchObject({ status: 'updated', projection: { counts: { totalPrivateRelationshipMemoryCount: 0 } } })
+    }
+    const backups = new Map<string, string>()
+    const createBackup = jest.fn(async (id: string, value: string) => {
+      if (backups.has(id)) return 'exists' as const
+      backups.set(id, value)
+      if (changeAt === 'after workspace backup') await clearPrivate()
+      return 'created' as const
+    })
+    const workspaceImport = createTavernPortableWorkspaceImportRuntime({ repository, now, backups: {
+      read: async id => backups.get(id), create: createBackup,
+    }, digest: { digest: value => `sha256:${require('crypto').createHash('sha256').update(value).digest('hex')}` } })
+    const restoreWorkspaceBackup = jest.fn(workspaceImport.restore)
+    mockWorkspaceRecovery = {
+      matchesTavernRestoreSourceRevision: application.matchesTavernRestoreSourceRevision,
+      resolvePortableTavernWorkspaceBackupId: async ({ operationId }) => operationId,
+      importPortableTavernWorkspaceState: ({ conversationIds, signal, ...input }) =>
+        workspaceImport.importWorkspace({ ...input, activeScopeOptions: { conversationIds } }, { signal }),
+      restorePortableTavernWorkspaceBackup: restoreWorkspaceBackup,
+      cleanupPortableTavernWorkspaceBackup: async id => { backups.delete(id) },
+    }
+    try {
+      const character = { id: 'character', name: 'Retained character' }
+      const privateSnapshot = upsertTavernRelationshipMemory(upsertTavernCharacter(createEmptyTavernSnapshot(time), character, time),
+        { id: 'private-memory', characterId: character.id, kind: 'boundary', content: 'Only present before clearing', userVisible: false }, time)
+      await application.saveTavernSnapshot(upsertTavernPendingWriteback(privateSnapshot, {
+        id: 'local-writeback', summaryDraft: { id: 'local-draft', summary: 'Pending summary', unresolvedThreads: [], promises: [], importantChanges: [] },
+      }, time), workspaceId)
+      await application.saveTavernSnapshot(createEmptyTavernSnapshot(time), emptyWorkspaceId)
+      await application.setTavernActiveScopeId(conversationId, workspaceId)
+      await application.setTavernActiveScopeId(emptyWorkspaceChat, emptyWorkspaceId)
+      await fixture.conversations.save(conversationBeforeImport)
+      await fixture.conversations.save({ ...conversationBeforeImport, id: emptyWorkspaceChat })
+      if (changeAt === 'interrupted legacy apply') {
+        mockWorkspaceRecovery.importPortableTavernWorkspaceState = async () => { throw new Error('Interrupted before the workspace backup') }
+        mockBeforeEnvelopeWrite.mockImplementation(envelope => {
+          if (envelope.phase === 'rollback_required') throw new Error('Interrupted before saving the rollback transition')
+        })
+        const legacyPlan = { ...plan(['workspaces']), tavernEntries: [{ scopeId: importedWorkspaceId, snapshot: selectedWorkspace }] }
+        await expect(importPortableApplicationDataWithRecovery(() => legacyPlan)).rejects.toMatchObject({ code: 'write_failed' })
+        const stored = JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!) as PortableImportRecoveryEnvelopeV1
+        expect(stored).toMatchObject({ phase: 'applying', activeParticipantIndex: 0 })
+        const planKey = `${PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX}${stored.operationId}/workspaces`
+        const rawPlan = mockRecords.get(planKey)!
+        expect(JSON.parse(rawPlan)).toMatchObject({ schema: 'islemind.portable-import-workspaces.v1', selected: true })
+        expect(JSON.parse(rawPlan)).not.toHaveProperty('expectedSourceRevision')
+        expect(backups.size).toBe(0)
+        await clearPrivate()
+        mockBeforeEnvelopeWrite.mockReset()
+        await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'recovery_required' })
+        expect(restoreWorkspaceBackup).toHaveBeenCalledWith(stored.operationId)
+        expect(mockRecords.get(planKey)).toBe(rawPlan)
+        expect((await application.loadTavernSnapshot(workspaceId)).relationshipMemories).toEqual([])
+        expect(await application.listTavernScopeIds()).not.toContain(importedWorkspaceId)
+        return
+      }
+      const unused = async () => { throw new Error('Unexpected port call in workspaces-only restore') }
+      const payload = createPortableDataPayloadRuntime({
+        records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+        conversations: fixture.conversations, knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
+        workspaces: { listScopeIds: application.listTavernScopeIds, exportActiveScopeLinks: application.exportTavernActiveScopeLinks,
+          exportSnapshots: application.exportTavernSnapshots, loadRestoreSource: application.loadTavernRestoreSource },
+        usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+        recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+        now, reportFailure: jest.fn(),
+      })
+      const backup = createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: time,
+        conversations: [], providers: [], settings: null, tavernSnapshots: { [importedWorkspaceId]: selectedWorkspace },
+      }, { mode: 'selective', categories: ['workspaces'] }, time)
+      if (changeAt === 'after merge') mockBeforeEnvelopeWrite.mockImplementationOnce(clearPrivate)
+      if (changeAt === 'after prepare') mockBeforeEnvelopeWrite.mockImplementation(async envelope => {
+        if (envelope.phase === 'applying' && envelope.activeParticipantIndex === 0) await clearPrivate()
+      })
+
+      const result = await payload.importJson(JSON.stringify(backup), { confirmRestore: async () => {
+        if (changeAt === 'before merge') await clearPrivate()
+        return true
+      } })
+      const latest = await application.loadTavernSnapshot(workspaceId)
+      expect(latest.pendingWritebacks.map(({ id }) => id)).toEqual(['local-writeback'])
+      expect(await application.resolveTavernActiveScopeId(emptyWorkspaceChat)).toBe(emptyWorkspaceId)
+      const scopeIds = await application.listTavernScopeIds()
+      expect(scopeIds).toContain(emptyWorkspaceId)
+      if (changeAt === 'after workspace backup') {
+        expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'recovery_required' })
+        expect(latest.relationshipMemories).toEqual([])
+        expect(scopeIds).not.toContain(importedWorkspaceId)
+        // The before-image already exists and diverges from the repository.
+        expect(backups.size).toBe(1)
+        expect(await recoverInterruptedPortableImport()).toMatchObject({ status: 'recovery_required' })
+        expect((await application.loadTavernSnapshot(workspaceId)).relationshipMemories).toEqual([])
+        return
+      }
+      if (changeAt === 'after merge' || changeAt === 'after prepare') {
+        expect({ result, scopeIds, privateMemoryCount: latest.relationshipMemories.length }).toEqual({
+          result: { ok: false, kind: 'invalid', reason: 'preview_changed' },
+          scopeIds: expect.not.arrayContaining([importedWorkspaceId]), privateMemoryCount: 0,
+        })
+        expect(createBackup).not.toHaveBeenCalled()
+      } else {
+        expect(result).toMatchObject({ ok: true })
+        expect(scopeIds).toContain(importedWorkspaceId)
+        expect(latest.relationshipMemories.map(({ id }) => id)).toEqual(changeAt === 'no deletion' ? ['private-memory'] : [])
+      }
+      expect(backups.size).toBe(0)
+      expect([...mockRecords.keys()].filter(key => key === PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY ||
+        key.startsWith(PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX))).toEqual([])
+    } finally { fixture.close() }
+  },
+)
+
 it.each(['no deletion', 'unrelated chat deleted', 'reviewed chat deleted'] as const)('applies the reviewed conversation restore: %s', async change => {
   const fixture = openSqliteImportFixture()
   const { conversations, runs } = fixture
@@ -1231,7 +1394,7 @@ it.each(['no deletion', 'unrelated chat deleted', 'reviewed chat deleted'] as co
       records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
       conversations,
       knowledge: { exportSnapshot: unused, importMemoriesForReview: unused },
-      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused },
+      workspaces: { listScopeIds: unused, exportActiveScopeLinks: unused, exportSnapshots: unused, loadRestoreSource: unused },
       usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
       recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
       now: () => 4, reportFailure: jest.fn(),

@@ -74,11 +74,26 @@ export interface TavernWorkspaceApplication {
     options?: TavernScopeDuplicateOptions,
   ): Promise<TavernScopeDuplicateResult>
   exportTavernSnapshots(options?: TavernScopedExportOptions): Promise<TavernScopedExportEntry[]>
+  loadTavernRestoreSource(
+    conversationIds: readonly string[],
+    options?: TavernWorkspaceRepositoryOptions,
+  ): Promise<TavernWorkspaceRestoreSource>
+  matchesTavernRestoreSourceRevision(
+    revision: number,
+    options?: TavernWorkspaceRepositoryOptions,
+  ): Promise<boolean>
   importTavernWorkspaceState(
     entries: readonly { scopeId?: string; snapshot: Partial<TavernSnapshot> | undefined }[],
     activeScopeLinks: Record<string, string> | undefined,
     options?: TavernActiveScopeLinksExportOptions,
   ): Promise<Record<string, TavernSnapshot>>
+}
+
+export interface TavernWorkspaceRestoreSource {
+  readonly repositoryRevision: number
+  readonly scopeIds: readonly string[]
+  readonly entries: readonly { scopeId: string; snapshot: TavernSnapshot }[]
+  readonly activeScopeLinks: Readonly<Record<string, string>>
 }
 
 export interface NormalizedTavernWorkspaceImportState {
@@ -264,6 +279,29 @@ export function createTavernWorkspaceApplication(
     return exports
   }
 
+  async function loadTavernRestoreSource(
+    conversationIds: readonly string[],
+    options: TavernWorkspaceRepositoryOptions = {},
+  ): Promise<TavernWorkspaceRestoreSource> {
+    const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll(options), options.signal)
+    const scopeIds = state.scopes.map(({ scopeId }) => scopeId)
+    const activeScopeLinks = filterTavernActiveScopeLinks(state.activeScopeLinks, { conversationIds, scopeIds })
+    const linkedScopeIds = new Set(Object.values(activeScopeLinks))
+    // These are local records being kept, so the private and pending data stays intact.
+    const entries = state.scopes
+      .filter(({ snapshot, scopeId }) => hasTavernSnapshotData(snapshot) || linkedScopeIds.has(scopeId))
+      .map(({ scopeId, snapshot }) => ({ scopeId, snapshot }))
+    return { repositoryRevision: state.revision, scopeIds, entries, activeScopeLinks }
+  }
+
+  async function matchesTavernRestoreSourceRevision(
+    revision: number,
+    options: TavernWorkspaceRepositoryOptions = {},
+  ): Promise<boolean> {
+    const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll(options), options.signal)
+    return state.revision === revision
+  }
+
   async function importTavernWorkspaceState(
     entries: readonly { scopeId?: string; snapshot: Partial<TavernSnapshot> | undefined }[],
     activeScopeLinks: Record<string, string> | undefined,
@@ -307,6 +345,8 @@ export function createTavernWorkspaceApplication(
     exportTavernActiveScopeLinks,
     duplicateTavernScope,
     exportTavernSnapshots,
+    loadTavernRestoreSource,
+    matchesTavernRestoreSourceRevision,
     importTavernWorkspaceState,
   }
 }

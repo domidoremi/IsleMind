@@ -59,6 +59,7 @@ export interface TavernPortableWorkspaceImportInput {
   }[]
   activeScopeLinks?: Record<string, string>
   activeScopeOptions?: TavernActiveScopeLinksExportOptions
+  expectedSourceRevision?: number
 }
 
 export interface TavernPortableWorkspaceImportOptions {
@@ -90,6 +91,7 @@ export type TavernPortableWorkspaceImportErrorCode =
   | 'source_corrupt'
   | 'source_oversized'
   | 'source_drift'
+  | 'source_revision_changed'
   | 'target_invalid'
   | 'target_oversized'
   | 'target_commit_failed'
@@ -201,6 +203,14 @@ export function createTavernPortableWorkspaceImportRuntime(
       if (existingRaw !== undefined) {
         stage = 'backup'
         backup = await prepareBackup(backupId, existingRaw, signal)
+        if (input.expectedSourceRevision !== undefined && backup.source.snapshot.revision !== input.expectedSourceRevision) {
+          throw new PortableImportFailure(
+            'backup_mismatch',
+            'The Tavern portable import was planned from a different revision than its immutable backup.',
+            false,
+            stage,
+          )
+        }
         const normalizedTarget = preparePortableTarget(
           input,
           backup.envelope.mutationAt,
@@ -218,6 +228,12 @@ export function createTavernPortableWorkspaceImportRuntime(
         const mutationAt = readTimestamp(dependencies.now)
         const target = preparePortableTarget(input, mutationAt, maxRepositoryCharacters)
         const source = await loadRepository(signal, 'source')
+        if (input.expectedSourceRevision !== undefined && source.snapshot.revision !== input.expectedSourceRevision) {
+          throw new PortableImportFailure(
+            'source_revision_changed',
+            'The Tavern repository changed after the portable import was planned.',
+          )
+        }
         const envelope: PortableBackupEnvelope = {
           schema: TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA,
           backupId,

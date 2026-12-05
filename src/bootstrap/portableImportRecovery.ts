@@ -56,6 +56,7 @@ import { clearCompactUsageRecords } from './providerCompactUsage'
 import {
   cleanupPortableTavernWorkspaceBackup,
   importPortableTavernWorkspaceState,
+  matchesTavernRestoreSourceRevision,
   resolvePortableTavernWorkspaceBackupId,
   restorePortableTavernWorkspaceBackup,
 } from './tavernWorkspace'
@@ -141,6 +142,7 @@ export interface PortableApplicationImportPlan {
     readonly snapshot: Partial<TavernSnapshot> | undefined
   }[]
   readonly tavernActiveScopeLinks: Readonly<Record<string, string>>
+  readonly tavernMergeBaseRevision?: number
   readonly conversationIds: readonly string[]
 }
 
@@ -745,6 +747,10 @@ function createWorkspaceParticipant(
         portableSource: plan.portableSource,
         signal,
       })
+      const expectedSourceRevision = plan.tavernMergeBaseRevision
+      if (expectedSourceRevision !== undefined && !await matchesTavernRestoreSourceRevision(expectedSourceRevision, { signal })) {
+        throw new PortableImportPreviewChangedError()
+      }
       const raw = JSON.stringify({
         schema: WORKSPACE_PLAN_SCHEMA,
         operationId: envelope.operationId,
@@ -753,6 +759,7 @@ function createWorkspaceParticipant(
         entries: plan.tavernEntries,
         activeScopeLinks: plan.tavernActiveScopeLinks,
         conversationIds: plan.conversationIds,
+        expectedSourceRevision,
       })
       await store.createBlob(envelope.operationId, id, raw)
       return store.digest(raw)
@@ -765,10 +772,14 @@ function createWorkspaceParticipant(
         entries: plan.entries,
         activeScopeLinks: plan.activeScopeLinks,
         conversationIds: plan.conversationIds,
+        expectedSourceRevision: plan.expectedSourceRevision,
         signal,
       })
       if (!result.ok) {
         const effect = result.error.details?.effect
+        if (result.error.code === 'source_revision_changed' && effect === 'none') {
+          throw new PortableImportPreviewChangedError()
+        }
         throw new PortableImportParticipantApplyError(effect !== 'none')
       }
     },
@@ -1226,6 +1237,7 @@ interface WorkspacePlan {
   }[]
   readonly activeScopeLinks: Record<string, string>
   readonly conversationIds: readonly string[]
+  readonly expectedSourceRevision?: number
 }
 
 type SecureDescriptor =
@@ -1743,7 +1755,11 @@ function parseWorkspacePlan(raw: string): WorkspacePlan {
     !Array.isArray(value.entries) ||
     !isRecord(value.activeScopeLinks) ||
     !Array.isArray(value.conversationIds) ||
-    !value.conversationIds.every((id) => typeof id === 'string')
+    !value.conversationIds.every((id) => typeof id === 'string') ||
+    (value.expectedSourceRevision !== undefined && (
+      typeof value.expectedSourceRevision !== 'number' ||
+      !Number.isSafeInteger(value.expectedSourceRevision) || value.expectedSourceRevision < 0
+    ))
   ) {
     throw new Error('The portable import workspace plan is invalid.')
   }

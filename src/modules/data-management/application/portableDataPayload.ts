@@ -27,6 +27,7 @@ import {
   type TavernExportAudit,
   type TavernExportOptions,
   type TavernSnapshot,
+  type TavernWorkspaceRestoreSource,
 } from '@/modules/workspaces'
 import type { PortableKnowledgeSnapshot } from '@/modules/knowledge'
 import { matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
@@ -124,7 +125,7 @@ export interface PortableDataWorkspaceExportEntry {
 }
 
 export interface PortableDataWorkspacePort {
-  listScopeIds(): Promise<string[]>
+  listScopeIds(): Promise<readonly string[]>
   exportActiveScopeLinks(input: {
     conversationIds: readonly string[]
     scopeIds: readonly string[]
@@ -132,6 +133,10 @@ export interface PortableDataWorkspacePort {
   exportSnapshots(input: TavernExportOptions & {
     includeEmptyScopeIds: readonly string[]
   }): Promise<PortableDataWorkspaceExportEntry[]>
+  loadRestoreSource(
+    conversationIds: readonly string[],
+    options?: { signal?: AbortSignal },
+  ): Promise<TavernWorkspaceRestoreSource>
 }
 
 export interface PortableDataApplicationImportPlan {
@@ -159,6 +164,7 @@ export interface PortableDataApplicationImportPlan {
     readonly snapshot: Partial<TavernSnapshot> | undefined
   }[]
   readonly tavernActiveScopeLinks: Readonly<Record<string, string>>
+  readonly tavernMergeBaseRevision?: number
   readonly conversationIds: readonly string[]
 }
 
@@ -402,7 +408,10 @@ export function createPortableDataPayloadRuntime(
         let reviewedMcpServers: ReadonlyMap<string, string> | undefined
         let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
         if (options.confirmRestore) {
-          const sources = await loadPortableRestoreSources(dependencies, selection, importedDocuments !== undefined)
+          const sources = await loadPortableRestoreSources(dependencies, selection, {
+            includeDocuments: importedDocuments !== undefined,
+            includeWorkspaceIds: true,
+          })
           const preview = createPreview(sources)
           if (selective) {
             reviewedConflicts = new Set(preview.conflicts.map(restoreConflictKey))
@@ -431,12 +440,27 @@ export function createPortableDataPayloadRuntime(
           // under the recovery lock, after a preceding clear or import settles.
           async buildPlan() {
             const current = selective
-              ? await loadPortableRestoreSources(dependencies, selection, !!reviewedConflicts && importedDocuments !== undefined)
+              ? await loadPortableRestoreSources(dependencies, selection, {
+                  includeDocuments: !!reviewedConflicts && importedDocuments !== undefined,
+                })
+              : undefined
+            const conversations = current?.conversations
+              ? mergeById(current.conversations, importedConversations)
+              : importedConversations
+            // A workspaces-only backup leaves local chats untouched, but its
+            // links still need those chats as valid owners.
+            const linkOwners = selective && has('workspaces') && !has('conversations')
+              ? await dependencies.conversations.loadAll()
+              : conversations
+            const conversationIds = linkOwners.map((conversation) => conversation.id)
+            const workspaceSource = selective && has('workspaces')
+              ? await dependencies.workspaces.loadRestoreSource(conversationIds, { signal: options.signal })
               : undefined
             if (current && reviewedConflicts) {
               const conflicts = reviewedConflicts
               const chats = reviewedConversations
-              const liveConflicts = new Set(createPreview(current).conflicts.map(restoreConflictKey))
+              const livePreview = createPreview({ ...current, workspaceIds: workspaceSource?.scopeIds })
+              const liveConflicts = new Set(livePreview.conflicts.map(restoreConflictKey))
               // A missing model owner or conversation changes the reviewed action.
               if ([...liveConflicts].some(key => !conflicts.has(key)) ||
                 [...conflicts].some(key => !liveConflicts.has(key) &&
@@ -451,33 +475,11 @@ export function createPortableDataPayloadRuntime(
             const [currentSettings, currentLanguageSource] = selective && has('settings')
               ? await Promise.all([dependencies.records.loadSettings(), dependencies.records.loadLanguagePreferenceSource()])
               : [null, 'system'] as const
-            const conversations = current?.conversations
-              ? mergeById(current.conversations, importedConversations)
-              : importedConversations
             conversationCount = conversations.length
-            // A workspaces-only backup leaves local chats untouched, but its
-            // links still need those chats as valid owners.
-            const linkOwners = selective && has('workspaces') && !has('conversations')
-              ? await dependencies.conversations.loadAll()
-              : conversations
-            const conversationIds = linkOwners.map((conversation) => conversation.id)
             const knowledge = payload.context ?? {}
-
-            let tavernEntries: PortableDataApplicationImportPlan['tavernEntries'] = importedTavernEntries
-            let tavernActiveScopeLinks = isRecord(payload.tavernActiveScopes)
+            const importedActiveScopeLinks = isRecord(payload.tavernActiveScopes)
               ? payload.tavernActiveScopes as Record<string, string>
               : {}
-            if (selective && has('workspaces')) {
-              const scopeIds = current?.workspaceIds ?? []
-              const currentLinks = await dependencies.workspaces.exportActiveScopeLinks({ conversationIds, scopeIds })
-              const currentEntries = await dependencies.workspaces.exportSnapshots({
-                includeHiddenMemory: true,
-                includePendingWritebacks: true,
-                includeEmptyScopeIds: Object.values(currentLinks),
-              })
-              tavernEntries = mergeWorkspaceEntries(currentEntries, importedTavernEntries)
-              tavernActiveScopeLinks = { ...currentLinks, ...tavernActiveScopeLinks }
-            }
 
             return {
               portableSource: json,
@@ -504,8 +506,11 @@ export function createPortableDataPayloadRuntime(
               savedDocuments: importedDocuments,
               reviewedDocumentRevisions,
               agentDefinitions: importedAgents,
-              tavernEntries,
-              tavernActiveScopeLinks,
+              tavernEntries: workspaceSource
+                ? mergeWorkspaceEntries(workspaceSource.entries, importedTavernEntries)
+                : importedTavernEntries,
+              tavernActiveScopeLinks: { ...workspaceSource?.activeScopeLinks, ...importedActiveScopeLinks },
+              tavernMergeBaseRevision: workspaceSource?.repositoryRevision,
               conversationIds,
             }
           },
@@ -601,7 +606,7 @@ export function createPortableDataPayloadRuntime(
 async function loadPortableRestoreSources(
   dependencies: PortableDataPayloadRuntimeDependencies,
   selection: Required<PortableBackupSelection>,
-  hasDocuments: boolean,
+  options: { includeDocuments: boolean; includeWorkspaceIds?: boolean },
 ) {
   const has = (category: PortableBackupCategory) => selection.categories.includes(category)
   const [providers, conversations, workspaceIds, skills, mcpServers, documents] = await Promise.all([
@@ -611,10 +616,10 @@ async function loadPortableRestoreSources(
         ? dependencies.conversations.loadReplacementSnapshot()
         : dependencies.conversations.loadAll()
       : undefined,
-    has('workspaces') ? dependencies.workspaces.listScopeIds() : undefined,
+    has('workspaces') && options.includeWorkspaceIds ? dependencies.workspaces.listScopeIds() : undefined,
     has('skills') ? dependencies.records.loadSkills() : undefined,
     has('mcp') ? dependencies.records.loadMcpServers() : undefined,
-    has('documents') && hasDocuments ? dependencies.documents.loadSnapshot() : undefined,
+    has('documents') && options.includeDocuments ? dependencies.documents.loadSnapshot() : undefined,
   ])
   return { providers, conversations, workspaceIds, skills, mcpServers, documents }
 }
@@ -739,7 +744,7 @@ function unboundCatalogModelIds(provider: AIProvider): string[] {
 }
 
 function mergeWorkspaceEntries(
-  current: readonly PortableDataWorkspaceExportEntry[],
+  current: TavernWorkspaceRestoreSource['entries'],
   imported: readonly PortableDataApplicationImportPlan['tavernEntries'][number][],
 ): PortableDataApplicationImportPlan['tavernEntries'][number][] {
   const byId = new Map<string, PortableDataApplicationImportPlan['tavernEntries'][number]>()

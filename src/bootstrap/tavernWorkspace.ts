@@ -149,6 +149,8 @@ export const {
   exportTavernActiveScopeLinks,
   duplicateTavernScope,
   exportTavernSnapshots,
+  loadTavernRestoreSource,
+  matchesTavernRestoreSourceRevision,
   importTavernWorkspaceState,
 } = tavernWorkspaceApplication
 
@@ -164,6 +166,7 @@ export async function importPortableTavernWorkspaceState(input: {
   }[]
   readonly activeScopeLinks?: Record<string, string>
   readonly conversationIds?: readonly string[]
+  readonly expectedSourceRevision?: number
   readonly signal?: AbortSignal
 }): Promise<TavernPortableWorkspaceImportResult> {
   throwIfCancelled(input.signal)
@@ -172,6 +175,7 @@ export async function importPortableTavernWorkspaceState(input: {
     entries: input.entries,
     activeScopeLinks: input.activeScopeLinks,
     activeScopeOptions: { conversationIds: input.conversationIds },
+    expectedSourceRevision: input.expectedSourceRevision,
   }, { signal: input.signal })
 }
 

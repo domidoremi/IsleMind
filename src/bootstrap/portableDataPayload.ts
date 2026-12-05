@@ -22,6 +22,7 @@ import {
   exportTavernActiveScopeLinks,
   exportTavernSnapshots,
   listTavernScopeIds,
+  loadTavernRestoreSource,
 } from './tavernWorkspace'
 
 export const portableDataPayloadRuntime = createPortableDataPayloadRuntime({
@@ -45,6 +46,7 @@ export const portableDataPayloadRuntime = createPortableDataPayloadRuntime({
     listScopeIds: listTavernScopeIds,
     exportActiveScopeLinks: exportTavernActiveScopeLinks,
     exportSnapshots: exportTavernSnapshots,
+    loadRestoreSource: loadTavernRestoreSource,
   },
   usage: { ...usagePortableSnapshotRepository, load: loadUsagePortableSnapshotForExport },
   documents: documentLibrary,
