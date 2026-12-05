@@ -100,7 +100,10 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     scope: typeof conversationTitleScope
     byId?: ReadonlyMap<string, string>
   }>()
-  const [pricingEntries, setPricingEntries] = useState<readonly UsagePricingEntry[]>([])
+  const [{ state: pricingState, entries: pricingEntries }, setPricing] = useState<{
+    state: 'loading' | 'ready' | 'error'
+    entries: readonly UsagePricingEntry[]
+  }>({ state: 'loading', entries: [] })
   const [refreshing, setRefreshing] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [exportingFormat, setExportingFormat] = useState<UsageExportFormat | null>(null)
@@ -108,6 +111,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const [savingPricingOverrideId, setSavingPricingOverrideId] = useState<string | 'new' | null>(null)
   const [requestDetail, setRequestDetail] = useState<UsageRequestDetailState>(null)
   const loadSequence = useRef(0)
+  const pricingLoadSequence = useRef(0)
   const providerById = useMemo(() => new Map(providers.map((provider) => [provider.id, provider] as const)), [providers])
   const initialSignature = JSON.stringify([initialFilters, initialView, initialOffset])
   const appliedInitialSignature = useRef(initialSignature)
@@ -120,7 +124,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     setActiveTab(initialView)
     setOffset(initialOffset)
   }, [initialSignature])
-  useEffect(() => () => { loadSequence.current += 1 }, [])
+  useEffect(() => () => { loadSequence.current += 1; pricingLoadSequence.current += 1 }, [])
 
   const refresh = useCallback(async (manual = false) => {
     const sequence = loadSequence.current + 1
@@ -128,13 +132,9 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     if (manual || result) setRefreshing(true)
     setLoadError(undefined)
     try {
-      const [nextSnapshot, nextPricing] = await Promise.all([
-        loadUsageStatistics({ filter: runtimeFilter, limit: 100, offset }),
-        listUsagePricingEntries(),
-      ])
+      const nextSnapshot = await loadUsageStatistics({ filter: runtimeFilter, limit: 100, offset })
       if (loadSequence.current !== sequence) return
       setResult({ queryKey, snapshot: nextSnapshot })
-      setPricingEntries(nextPricing)
     } catch (error) {
       if (loadSequence.current !== sequence) return
       setLoadError({ queryKey, message: describeUserFacingError(error, t, { headlineKey: 'usage.loadFailed' }) })
@@ -143,16 +143,29 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     }
   }, [runtimeFilter, offset, queryKey, result, t])
 
-  const refreshCurrent = useRef<typeof refresh | undefined>(undefined)
+  const refreshPricing = useCallback(async (knownEntries?: readonly UsagePricingEntry[]) => {
+    const sequence = ++pricingLoadSequence.current
+    if (!knownEntries) setPricing(current => ({ ...current, state: 'loading' }))
+    try {
+      const entries = knownEntries ?? await listUsagePricingEntries()
+      if (pricingLoadSequence.current === sequence) setPricing({ state: 'ready', entries })
+    } catch {
+      if (pricingLoadSequence.current === sequence) setPricing(current => ({ ...current, state: 'error' }))
+    }
+  }, [])
+
+  const refreshCurrent = useRef<{ usage: typeof refresh; pricing: typeof refreshPricing } | undefined>(undefined)
   useLayoutEffect(() => {
     // A write can finish after filters change; refresh the latest committed view.
-    refreshCurrent.current = refresh
+    refreshCurrent.current = { usage: refresh, pricing: refreshPricing }
     return () => { refreshCurrent.current = undefined }
-  }, [refresh])
+  }, [refresh, refreshPricing])
 
   useEffect(() => {
     void refresh(false)
   }, [runtimeFilter, offset])
+
+  useEffect(() => { void refreshPricing() }, [refreshPricing])
 
   useEffect(() => {
     if (!conversationTitleScope.ids.size) return
@@ -356,13 +369,14 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   async function savePricingOverride(draft: UsagePricingOverrideDraft, expectedRevision?: string) {
     const saveId = draft.id ?? 'new'
     setSavingPricingOverrideId(saveId)
+    let conflictingEntries: readonly UsagePricingEntry[] | undefined
     try {
       const inputRate = parsePricingRate(draft.inputPricePerMillion)
       const outputRate = parsePricingRate(draft.outputPricePerMillion)
       if (draft.id) {
         const latest = await listUsagePricingEntries()
         if (JSON.stringify(latest.find(item => item.id === draft.id)) !== expectedRevision) {
-          setPricingEntries(latest)
+          conflictingEntries = latest
           throw new Error(USAGE_PRICING_CONFLICT)
         }
       }
@@ -382,10 +396,10 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
         },
       }
       await saveUsagePricingEntry(entry, expectedRevision)
-      await refreshCurrent.current?.(true)
+      await refreshCurrent.current?.pricing()
     } catch (error) {
       if (error instanceof Error && error.message === USAGE_PRICING_CONFLICT) {
-        try { setPricingEntries(await listUsagePricingEntries()) } catch { /* Keep the draft and conflict if refresh is unavailable. */ }
+        await refreshCurrent.current?.pricing(conflictingEntries)
       }
       throw error
     } finally {
@@ -400,7 +414,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
       dialog.toast({ title: t('usage.deletePricingFailed'), tone: 'danger' })
       return
     }
-    await refreshCurrent.current?.(true)
+    await refreshCurrent.current?.pricing()
   }
 
   async function exportUsage(format: UsageExportFormat) {
@@ -440,7 +454,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
       }
       setResult(undefined)
       setRequestDetail(null)
-      await refreshCurrent.current?.(true)
+      await refreshCurrent.current?.usage(true)
     } finally {
       setClearing(false)
     }
@@ -478,6 +492,8 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
           onRequestPress={openRequestDetail}
           onCloseRequestDetail={() => setRequestDetail(null)}
           pricingOverrides={pricingOverrides}
+          pricingState={pricingState}
+          onRetryPricing={() => void refreshPricing()}
           pricingProviderOptions={pricingProviderOptions}
           pricingModelOptions={pricingModelOptions}
           onSavePricingOverride={savePricingOverride}
@@ -487,7 +503,10 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
           exportingFormat={exportingFormat}
           onClear={() => void clearStatistics()}
           clearing={clearing}
-          onRefresh={() => updateNavigation({ ...filters, startAt: undefined, endAt: undefined }, activeTab, 0)}
+          onRefresh={() => {
+            updateNavigation({ ...filters, startAt: undefined, endAt: undefined }, activeTab, 0)
+            void refreshPricing()
+          }}
           refreshing={refreshing}
           state={screenState}
           errorMessage={errorMessage}

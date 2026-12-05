@@ -1,6 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
 import { useImperativeHandle } from 'react'
-import { Platform, type GestureResponderEvent, type View, type ViewProps } from 'react-native'
+import { Modal as NativeModal, Platform, type GestureResponderEvent, type View, type ViewProps } from 'react-native'
 import { UsageStatisticsContent, type UsageStatisticsContentProps } from './UsageStatisticsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 
@@ -26,6 +26,9 @@ jest.mock('@/components/ui/isle', () => {
     useIsleDialog: () => ({ confirm: mockConfirm }),
   }
 })
+
+// Resolve React Native's lazy Modal export during setup, before the first timed render.
+void NativeModal
 
 function props(): UsageStatisticsContentProps {
   return {
@@ -111,6 +114,27 @@ it('offers distinct controls for the upstream model all and the unfiltered model
   expect(screen.getByRole('radio', { name: 'all', checked: true })).toBeTruthy()
   await fireEvent.press(screen.getByRole('radio', { name: 'All models', checked: false }))
   expect(value.onFiltersChange).toHaveBeenLastCalledWith({ ...value.filters, model: undefined })
+})
+
+it('keeps unknown prices distinct from an empty list and offers a price-only retry', async () => {
+  const value = props()
+  const retryPrices = jest.fn(), retryUsage = jest.fn()
+  const screen = await render(page({ ...value, pricingState: 'loading', onRetryPricing: retryPrices, onRetry: retryUsage }))
+  expect(screen.getByText('usage.pricingLoading')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Add override' })).toBeDisabled()
+  expect(screen.queryByText('No pricing overrides')).toBeNull()
+
+  await screen.rerender(page({ ...value, pricingState: 'error', onRetryPricing: retryPrices, onRetry: retryUsage }))
+  expect(screen.getByText('usage.pricingLoadFailed')).toBeTruthy()
+  expect(screen.queryByText('No pricing overrides')).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'usage.retryPricing' }))
+  expect(retryPrices).toHaveBeenCalledTimes(1)
+  expect(retryUsage).not.toHaveBeenCalled()
+
+  await screen.rerender(page({ ...value, pricingState: 'ready', onRetryPricing: retryPrices, onRetry: retryUsage }))
+  expect(screen.getByText('No pricing overrides')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Add override' })).not.toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'usage.retryPricing' })).toBeNull()
 })
 
 it('fills the request sheet reading plane while preserving the existing field insets and redacted values', async () => {

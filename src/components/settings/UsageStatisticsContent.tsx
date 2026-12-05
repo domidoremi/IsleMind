@@ -243,6 +243,8 @@ export interface UsageStatisticsContentProps {
   onRequestPress: (requestId: string) => void
   onCloseRequestDetail: () => void
   pricingOverrides: UsagePricingOverride[]
+  pricingState?: 'loading' | 'ready' | 'error'
+  onRetryPricing?: () => void
   pricingProviderOptions: UsageFilterOption[]
   pricingModelOptions: UsagePricingModelOption[]
   onSavePricingOverride: (draft: UsagePricingOverrideDraft, expectedRevision?: string) => void | Promise<void>
@@ -364,6 +366,8 @@ export function UsageStatisticsContent({
   onRequestPress,
   onCloseRequestDetail,
   pricingOverrides,
+  pricingState = 'ready',
+  onRetryPricing,
   pricingProviderOptions,
   pricingModelOptions,
   onSavePricingOverride,
@@ -757,16 +761,20 @@ export function UsageStatisticsContent({
             compact
             label={copy.addOverride}
             icon={foreground => <AppIcon name="add" color={foreground} size={14} />}
-            disabled={!pricingProviderOptions.length || !pricingModelOptions.length}
+            disabled={pricingState !== 'ready' || !pricingProviderOptions.length || !pricingModelOptions.length}
             onPress={openNewPricingOverride}
           />
         ))}
-        {!pricingProviderOptions.length || !pricingModelOptions.length ? (
+        {pricingState === 'ready' && (!pricingProviderOptions.length || !pricingModelOptions.length) ? (
           <Text style={[styles.rowMeta, { color: colors.textSecondary, marginBottom: 12 }]}>
             {t('usage.pricingRequiresModel')}
           </Text>
         ) : null}
-        {pricingOverrides.length ? (
+        {pricingState === 'loading' ? (
+          <UsageStateView compact icon="loader" label={t('usage.pricingLoading')} loading />
+        ) : pricingState === 'error' ? (
+          <UsageStateView compact icon="warning" label={t('usage.pricingLoadFailed')} actionLabel={t('usage.retryPricing')} onAction={onRetryPricing} danger />
+        ) : pricingOverrides.length ? (
           <View>
             {pricingOverrides.map((item, index) => (
               <View key={item.id} style={[styles.pricingRow, compact && styles.pricingRowCompact, index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderColor }]}>

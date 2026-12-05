@@ -19,13 +19,14 @@ const mockSharingAvailable = jest.fn()
 const mockShare = jest.fn()
 const mockLoadTitles = jest.fn<Promise<ReadonlyMap<string, string>>, [string[]]>()
 const mockLoadStatistics = jest.fn<Promise<UsageStatisticsSnapshot | null>, [UsageRecordPageRequest]>()
+const mockListPricingEntries = jest.fn<Promise<UsagePricingEntry[]>, []>()
 let mockDirectory: string | undefined
 let mockSnapshot: UsageStatisticsSnapshot | null
 const mockProviders: unknown[] = []
 jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() }, useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
 jest.mock('./UsageStatisticsContent', () => ({ USAGE_PRICING_CONFLICT: 'usage_pricing_conflict', UsageStatisticsContent: (props: UsageStatisticsContentProps) => { mockContent = props; return null } }))
 jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
-  listUsagePricingEntries: async () => mockEntries,
+  listUsagePricingEntries: () => mockListPricingEntries(),
   loadUsageStatistics: (request: UsageRecordPageRequest) => mockLoadStatistics(request),
   loadUsageConversationTitles: (ids: string[]) => mockLoadTitles(ids),
   saveUsagePricingEntry: (entry: UsagePricingEntry, expectedRevision?: string) => mockSave(entry, expectedRevision),
@@ -63,6 +64,7 @@ beforeEach(() => {
   mockLoadTitles.mockReset().mockResolvedValue(new Map())
   mockLoadStatistics.mockReset().mockImplementation(async () => mockSnapshot)
   mockEntries = [{ id: 'price', providerId: 'p', modelPattern: 'm', displayName: 'Model', version: 'v1', effectiveFrom: 1, source: 'manual', rates: { inputNanodollarsPerMillionTokens: 1e9, outputNanodollarsPerMillionTokens: 2e9, reasoningBilling: 'included-in-output' } }]
+  mockListPricingEntries.mockReset().mockImplementation(async () => mockEntries)
 })
 const draft = { id: 'price', providerId: 'p', modelId: 'm', inputPricePerMillion: '3', outputPricePerMillion: '4' }
 
@@ -294,7 +296,43 @@ it('keeps the restored time window and page when a page read fails and is retrie
   }
 })
 
-it('refreshes the current connection when a pricing deletion completes after a filter change', async () => {
+it('continues to show usable statistics while custom prices load, fail, and retry on their own', async () => {
+  const snapshot = usageSnapshot([])
+  mockSnapshot = { ...snapshot, summary: { ...snapshot.summary, logicalRequestCount: 3 } }
+  let rejectPricing!: (error: Error) => void
+  mockListPricingEntries.mockReturnValueOnce(new Promise((_, reject) => { rejectPricing = reject }))
+  await render(<UsageStatisticsScreen />)
+  expect(mockContent.state).toBe('ready')
+  expect(mockContent.summary.requests).toBe('3')
+  expect(mockContent.pricingState).toBe('loading')
+
+  await act(() => rejectPricing(new Error('prices unavailable')))
+  expect(mockContent.state).toBe('ready')
+  expect(mockContent.summary.requests).toBe('3')
+  expect(mockContent.pricingState).toBe('error')
+
+  await act(() => mockContent.onRetryPricing?.())
+  expect(mockContent.pricingState).toBe('ready')
+  expect(mockContent.pricingOverrides.map(entry => entry.id)).toEqual(['price'])
+  expect(mockListPricingEntries).toHaveBeenCalledTimes(2)
+  expect(mockLoadStatistics).toHaveBeenCalledTimes(1)
+})
+
+it('keeps readable prices and retries only statistics when the usage query fails', async () => {
+  mockSnapshot = usageSnapshot([])
+  mockLoadStatistics.mockRejectedValueOnce(new Error('usage unavailable'))
+  await render(<UsageStatisticsScreen />)
+  expect(mockContent.state).toBe('error')
+  expect(mockContent.pricingState).toBe('ready')
+  expect(mockContent.pricingOverrides.map(entry => entry.id)).toEqual(['price'])
+
+  await act(() => mockContent.onRetry?.())
+  expect(mockContent.state).toBe('ready')
+  expect(mockLoadStatistics).toHaveBeenCalledTimes(2)
+  expect(mockListPricingEntries).toHaveBeenCalledTimes(1)
+})
+
+it('refreshes only prices when a pricing deletion completes after a filter change', async () => {
   const endAt = 1_700_000_000_000
   const { filters } = parseUsageRoute({ range: 'all', endAt: String(endAt), providerId: 'provider-a' })
   const snapshot = usageSnapshot([])
@@ -310,10 +348,13 @@ it('refreshes the current connection when a pricing deletion completes after a f
   expect(mockDeletePricing).toHaveBeenCalledWith('price')
   await act(() => mockContent.onFiltersChange({ ...mockContent.filters, provider: 'provider-b' }))
   expect(mockContent.summary.requests).toBe('2')
+  expect(mockListPricingEntries).toHaveBeenCalledTimes(1)
 
   mockEntries = []
   await act(() => finishDeletion())
   expect(mockContent.pricingOverrides).toEqual([])
+  expect(mockListPricingEntries).toHaveBeenCalledTimes(2)
+  expect(mockLoadStatistics).toHaveBeenCalledTimes(2)
   expect(mockLoadStatistics).toHaveBeenLastCalledWith({
     filter: { endAt, providerIds: ['provider-b'], includeEstimated: false }, limit: 100, offset: 0,
   })
