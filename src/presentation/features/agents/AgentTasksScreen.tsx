@@ -40,7 +40,7 @@ export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingR
   const sourceReady = !source || source.phase === 'ready'
   const selectedAgent = agents.find(agent => agent.id === agentId)
   const refreshing = catalogLoading || historyLoading
-  const canStart = sourceReady && !busy && !refreshing && !catalogError && !historyError && !!selectedAgent && !!text.trim()
+  const canStart = sourceReady && !busy && !catalogLoading && !catalogError && !!selectedAgent && !!text.trim()
   const sourceTitle = source?.phase === 'ready' ? source.title.trim() || t('conversation.untitled') : undefined
   const visibleRuns = filterAgentTaskPage(runs, filter, query)
   const emptyMessage = t(runs.length || before ? 'taskExperience.noMatches' : 'agentTasks.empty')

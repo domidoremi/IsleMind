@@ -218,6 +218,34 @@ it('keeps a task draft but prevents dispatch until the exact source can be read'
   await view.unmount()
 })
 
+it.each(['pending', 'failed'])('starts from a valid source when reading task history is %s', async history => {
+  const fx = fixture(), open = jest.fn()
+  let failHistory!: (error: Error) => void
+  fx.mocks.listRuns.mockImplementationOnce(() => new Promise((_resolve, reject) => { failHistory = reject }))
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} conversationId="chat" source={{ phase: 'ready', title: 'Retro notes' }}
+    onOpenRun={open} onManageAgents={() => {}} />)
+  await waitFor(() => expect(view.getByLabelText(/agentTasks\.selectAgent.*Research/)).toBeEnabled())
+  if (history === 'failed') {
+    await act(async () => failHistory(new Error('Task history read failed')))
+    expect(view.getByRole('alert')).toHaveTextContent('agentTasks.historyLoadFailed')
+  } else {
+    expect(view.getByRole('button', { name: 'agentTasks.refresh' })).toHaveProp('accessibilityState', expect.objectContaining({ busy: true }))
+  }
+
+  await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Summarize the decisions')
+  expect(fx.mocks.start).not.toHaveBeenCalled()
+  const start = view.getByRole('button', { name: 'agentTasks.start' })
+  expect(start).toBeEnabled()
+  await fireEvent.press(start)
+  expect(fx.mocks.start).toHaveBeenCalledTimes(1)
+  expect(fx.mocks.start).toHaveBeenCalledWith({ conversationId: 'chat', agentId: 'agent', text: 'Summarize the decisions', background: false, taskKind: 'chat' })
+  expect(open).toHaveBeenCalledWith('run-1')
+  expect(fx.mocks.resume).not.toHaveBeenCalled()
+  expect(fx.mocks.approve).not.toHaveBeenCalled()
+  if (history === 'pending') await act(async () => failHistory(new Error('Task history read failed')))
+  await view.unmount()
+})
+
 it('filters the current page and reaches older records without dispatching or losing the query', async () => {
   const fx = fixture(); const open = jest.fn()
   const rows = Array.from({ length: 50 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`record-${index}`),
