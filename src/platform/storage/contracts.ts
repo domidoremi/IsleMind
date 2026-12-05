@@ -13,6 +13,8 @@ export interface SqliteExecutor {
 }
 
 export interface SqliteDatabase extends SqliteExecutor {
+  /** Skips a cancelled read at the head of the queue. Does not interrupt SQLite once dispatched. */
+  getAll<Row extends object>(source: string, parameters?: readonly SqliteValue[], signal?: AbortSignal): Promise<readonly Row[]>
   transaction<Value>(work: (transaction: SqliteExecutor) => Promise<Value>): Promise<Value>
   /** Native-only, outside transactions, serialized with this file's operations. */
   passiveCheckpoint?(): Promise<SqliteCheckpointResult>

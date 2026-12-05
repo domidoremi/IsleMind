@@ -186,8 +186,11 @@ function createSqliteDatabase(
       return enqueueDatabaseOperation(databaseName, () => executor.getFirst<Row>(source, parameters))
     },
 
-    getAll<Row extends object>(source: string, parameters: readonly SqliteValue[] = []) {
-      return enqueueDatabaseOperation(databaseName, () => executor.getAll<Row>(source, parameters))
+    getAll<Row extends object>(source: string, parameters: readonly SqliteValue[] = [], signal?: AbortSignal) {
+      return enqueueDatabaseOperation(databaseName, () => {
+        if (signal?.aborted) throw Object.assign(new Error('SQLite read was aborted.'), { name: 'AbortError' })
+        return executor.getAll<Row>(source, parameters)
+      })
     },
 
     async transaction<Value>(work: (transaction: SqliteExecutor) => Promise<Value>): Promise<Value> {

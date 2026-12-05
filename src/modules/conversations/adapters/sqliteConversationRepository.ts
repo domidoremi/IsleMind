@@ -1171,7 +1171,7 @@ async function readRemainingConversationMessageBatches(
     // Even a driver that resolves in a microtask must let input and file work run.
     await yieldConversationRead()
     throwIfConversationReadAborted(signal)
-    const next = await readNextConversationMessageBatch(database, pageIds, revision, batch.rows[batch.rows.length - 1])
+    const next = await readNextConversationMessageBatch(database, pageIds, revision, batch.rows[batch.rows.length - 1], signal)
     throwIfConversationReadAborted(signal)
     if (!next) return undefined
     batches.push(next.rows)
@@ -1206,6 +1206,7 @@ async function readNextConversationMessageBatch(
   pageIds: readonly string[] | undefined,
   revision: string,
   after: ConversationMessageRow,
+  signal?: AbortSignal,
 ): Promise<ConversationMessageBatch | undefined> {
   // Search depends on page order; opening one ID only depends on its own record.
   const revisionSource = pageIds ? SELECT_SEARCH_REVISION : SELECT_RECORD_REVISION
@@ -1220,6 +1221,7 @@ async function readNextConversationMessageBatch(
   const rows = await database.getAll<ConversationMessageBatchRow | { conversationId: null }>(
     conversationMessageBatchSql(select, revisionSource),
     [...(pageIds ? [] : [after.conversationId]), revision, ...scope, ...scope],
+    signal,
   )
   // The guard returns either the window (possibly empty) or just its mismatch marker.
   if (rows[0]?.conversationId === null) return undefined
