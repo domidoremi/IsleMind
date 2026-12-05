@@ -1240,9 +1240,10 @@ const receiptRunId = asAssistantRunId('before-import-run')
 
 it.each([
   'no deletion', 'unrelated workspace deleted', 'reviewed workspace deleted',
+  'unrelated workspace updated', 'reviewed workspace recreated with private memory', 'reviewed writeback updated',
   'before merge', 'after merge', 'after prepare', 'after workspace backup', 'interrupted legacy apply',
 ] as const)(
-  'preserves local deletions during selective workspace restore: %s', async changeAt => {
+  'preserves newer local changes during selective workspace restore: %s', async changeAt => {
     const fixture = openSqliteImportFixture()
     let time = 10
     const now = () => time
@@ -1261,6 +1262,11 @@ it.each([
     const reviewedWorkspaceId = 'reviewed-workspace'
     const importedWorkspaceId = 'new-workspace'
     const selectedWorkspace = upsertTavernCharacter(createEmptyTavernSnapshot(time), { id: 'new-character', name: 'From backup' }, time)
+    const recreatedWithPrivateMemory = changeAt === 'reviewed workspace recreated with private memory'
+    const reviewedWorkspaceUpdated = recreatedWithPrivateMemory || changeAt === 'reviewed writeback updated'
+    const newerWriteback = {
+      id: 'newer-writeback', summaryDraft: { id: 'newer-draft', summary: 'Newer summary', unresolvedThreads: [], promises: [], importantChanges: [] },
+    }
     const signal = new AbortController().signal
     const clearPrivate = async () => {
       time = 20
@@ -1301,7 +1307,7 @@ it.each([
         id: 'local-writeback', summaryDraft: { id: 'local-draft', summary: 'Pending summary', unresolvedThreads: [], promises: [], importantChanges: [] },
       }, time), workspaceId)
       await application.saveTavernSnapshot(createEmptyTavernSnapshot(time), emptyWorkspaceId)
-      await application.saveTavernSnapshot(createEmptyTavernSnapshot(time), reviewedWorkspaceId)
+      await application.saveTavernSnapshot(recreatedWithPrivateMemory ? selectedWorkspace : createEmptyTavernSnapshot(time), reviewedWorkspaceId)
       await application.setTavernActiveScopeId(conversationId, workspaceId)
       await application.setTavernActiveScopeId(emptyWorkspaceChat, emptyWorkspaceId)
       await fixture.conversations.save(conversationBeforeImport)
@@ -1353,6 +1359,18 @@ it.each([
         if (changeAt === 'before merge') await clearPrivate()
         if (changeAt === 'unrelated workspace deleted') await application.clearTavernSnapshot(emptyWorkspaceId)
         if (changeAt === 'reviewed workspace deleted') await application.clearTavernSnapshot(reviewedWorkspaceId)
+        if (changeAt === 'unrelated workspace updated' || changeAt === 'reviewed writeback updated') {
+          const target = changeAt === 'unrelated workspace updated' ? workspaceId : reviewedWorkspaceId
+          const snapshot = await application.loadTavernSnapshot(target)
+          await application.saveTavernSnapshot(upsertTavernPendingWriteback(snapshot, newerWriteback, time), target)
+        }
+        if (recreatedWithPrivateMemory) {
+          // Recreation starts again at the same per-scope revision, with the same timestamp and public content.
+          await application.clearTavernSnapshot(reviewedWorkspaceId)
+          await application.saveTavernSnapshot(upsertTavernRelationshipMemory(selectedWorkspace, {
+            id: 'newer-private-memory', characterId: 'new-character', kind: 'boundary', content: 'Saved after review', userVisible: false,
+          }, time), reviewedWorkspaceId)
+        }
         return true
       })
       const result = await payload.importJson(JSON.stringify(backup), { confirmRestore })
@@ -1364,7 +1382,9 @@ it.each([
         conflicts: [{ category: 'workspaces', id: reviewedWorkspaceId }],
       }))
       const latest = await application.loadTavernSnapshot(workspaceId)
-      expect(latest.pendingWritebacks.map(({ id }) => id)).toEqual(['local-writeback'])
+      expect(latest.pendingWritebacks.map(({ id }) => id).sort()).toEqual(
+        changeAt === 'unrelated workspace updated' ? ['local-writeback', 'newer-writeback'] : ['local-writeback'],
+      )
       const scopeIds = await application.listTavernScopeIds()
       const linked = await application.resolveTavernActiveScopeId(emptyWorkspaceChat)
       if (changeAt === 'unrelated workspace deleted') {
@@ -1388,6 +1408,16 @@ it.each([
         expect({ result, scopeIds }).toEqual({
           result: { ok: false, kind: 'invalid', reason: 'preview_changed' },
           scopeIds: [emptyWorkspaceId, workspaceId],
+        })
+        expect(mockBeforeEnvelopeWrite).not.toHaveBeenCalled()
+      } else if (reviewedWorkspaceUpdated) {
+        const revised = await application.loadTavernSnapshot(reviewedWorkspaceId)
+        expect({ result, scopeIds, relationships: revised.relationshipMemories.map(({ id }) => id),
+          pending: revised.pendingWritebacks.map(({ id }) => id) }).toEqual({
+          result: { ok: false, kind: 'invalid', reason: 'preview_changed' },
+          scopeIds: [emptyWorkspaceId, workspaceId, reviewedWorkspaceId],
+          relationships: recreatedWithPrivateMemory ? ['newer-private-memory'] : [],
+          pending: changeAt === 'reviewed writeback updated' ? ['newer-writeback'] : [],
         })
         expect(mockBeforeEnvelopeWrite).not.toHaveBeenCalled()
       } else if (changeAt === 'after merge' || changeAt === 'after prepare') {

@@ -28,6 +28,7 @@ import {
   type TavernSnapshot,
   type TavernWorkspaceExportState,
   type TavernWorkspaceRestoreSource,
+  type TavernWorkspaceRestoreSourceOptions,
 } from '@/modules/workspaces'
 import type { PortableKnowledgeSnapshot } from '@/modules/knowledge'
 import { matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
@@ -126,7 +127,7 @@ export interface PortableDataWorkspacePort {
   ): Promise<TavernWorkspaceExportState>
   loadRestoreSource(
     conversationIds: readonly string[],
-    options?: { signal?: AbortSignal },
+    options?: TavernWorkspaceRestoreSourceOptions,
   ): Promise<TavernWorkspaceRestoreSource>
 }
 
@@ -375,6 +376,9 @@ export function createPortableDataPayloadRuntime(
               snapshot: snapshot as Partial<TavernSnapshot> | undefined,
             }))
           : []
+        const workspaceReviewScopeIds = selective && has('workspaces') && options.confirmRestore && importedTavernEntries.length > 0
+          ? new Set(importedTavernEntries.map(({ scopeId }) => scopeId))
+          : undefined
 
         const createPreview = (sources: PortableRestoreSources) => planPortableBackupRestore({
           backup,
@@ -383,17 +387,19 @@ export function createPortableDataPayloadRuntime(
         })
         let reviewedConflicts: Set<string> | undefined
         let reviewedConversations: Map<string, string> | undefined
+        let reviewedWorkspaceSnapshots: ReadonlyMap<string, string> | undefined
         let reviewedSkills: ReadonlyMap<string, string> | undefined
         let reviewedMcpServers: ReadonlyMap<string, string> | undefined
         let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
         if (options.confirmRestore) {
           const sources = await loadPortableRestoreSources(dependencies, selection, {
             includeDocuments: importedDocuments !== undefined,
-            includeWorkspaceIds: true,
+            workspacePreview: { reviewScopeIds: workspaceReviewScopeIds, signal: options.signal },
           })
           const preview = createPreview(sources)
           if (selective) {
             reviewedConflicts = new Set(preview.conflicts.map(restoreConflictKey))
+            reviewedWorkspaceSnapshots = sources.workspaceReviewSnapshots
             const collidingConversationIds = new Set(preview.conflicts
               .filter(conflict => conflict.category === 'conversations').map(conflict => conflict.id))
             reviewedConversations = new Map(sources.conversations
@@ -433,7 +439,9 @@ export function createPortableDataPayloadRuntime(
               : conversations
             const conversationIds = linkOwners.map((conversation) => conversation.id)
             const workspaceSource = selective && has('workspaces')
-              ? await dependencies.workspaces.loadRestoreSource(conversationIds, { signal: options.signal })
+              ? await dependencies.workspaces.loadRestoreSource(conversationIds, {
+                  signal: options.signal, reviewScopeIds: workspaceReviewScopeIds,
+                })
               : undefined
             if (current && reviewedConflicts) {
               const conflicts = reviewedConflicts
@@ -446,6 +454,8 @@ export function createPortableDataPayloadRuntime(
                   (key.startsWith('models:') || key.startsWith('conversations:') || key.startsWith('workspaces:'))) ||
                 current.conversations?.some(conversation => chats?.has(conversation.id) &&
                   chats.get(conversation.id) !== JSON.stringify(conversation)) ||
+                (reviewedWorkspaceSnapshots && workspaceSource &&
+                  !matchesRecordSnapshot(reviewedWorkspaceSnapshots, workspaceSource.reviewSnapshots)) ||
                 (reviewedSkills && !matchesRecordSnapshot(reviewedSkills, snapshotMatchingRecords(current.skills, importedSkills))) ||
                 (reviewedMcpServers && !matchesRecordSnapshot(reviewedMcpServers, snapshotMatchingRecords(current.mcpServers, importedMcpServers))) ||
                 (reviewedDocumentRevisions && !matchesSavedDocumentRevisions(current.documents ?? [], reviewedDocumentRevisions))) return undefined
@@ -585,22 +595,31 @@ export function createPortableDataPayloadRuntime(
 async function loadPortableRestoreSources(
   dependencies: PortableDataPayloadRuntimeDependencies,
   selection: Required<PortableBackupSelection>,
-  options: { includeDocuments: boolean; includeWorkspaceIds?: boolean },
+  options: { includeDocuments: boolean; workspacePreview?: TavernWorkspaceRestoreSourceOptions },
 ) {
   const has = (category: PortableBackupCategory) => selection.categories.includes(category)
-  const [providers, conversations, workspaceIds, skills, mcpServers, documents] = await Promise.all([
+  const workspacePreview = options.workspacePreview
+  const [providers, conversations, workspaces, skills, mcpServers, documents] = await Promise.all([
     has('providers') || has('models') ? dependencies.records.loadProviders() : undefined,
     has('conversations')
       ? selection.mode === 'selective'
         ? dependencies.conversations.loadReplacementSnapshot()
         : dependencies.conversations.loadAll()
       : undefined,
-    has('workspaces') && options.includeWorkspaceIds ? dependencies.workspaces.listScopeIds() : undefined,
+    has('workspaces') && workspacePreview
+      ? workspacePreview.reviewScopeIds
+        // The preview needs only IDs and reviewed content; link owners are read during apply.
+        ? dependencies.workspaces.loadRestoreSource([], workspacePreview)
+        : dependencies.workspaces.listScopeIds().then(scopeIds => ({ scopeIds, reviewSnapshots: undefined }))
+      : undefined,
     has('skills') ? dependencies.records.loadSkills() : undefined,
     has('mcp') ? dependencies.records.loadMcpServers() : undefined,
     has('documents') && options.includeDocuments ? dependencies.documents.loadSnapshot() : undefined,
   ])
-  return { providers, conversations, workspaceIds, skills, mcpServers, documents }
+  return {
+    providers, conversations, workspaceIds: workspaces?.scopeIds, workspaceReviewSnapshots: workspaces?.reviewSnapshots,
+    skills, mcpServers, documents,
+  }
 }
 
 type PortableRestoreSources = Awaited<ReturnType<typeof loadPortableRestoreSources>>

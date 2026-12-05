@@ -395,18 +395,7 @@ it('round-trips scene templates, provenance and explicit scopes through a comple
   expect((await runtime().payloadRuntime.importJson(JSON.stringify(invalid))).ok).toBe(false)
 })
 
-it.each([false, true])('exports workspaces from one repository snapshot (include pending: %s)', async includePending => {
-  const { dependencies } = runtime()
-  const { now } = dependencies
-  const empty = createEmptyTavernSnapshot(now())
-  const privateNote = 'Private relationship note outside the backup'
-  const pendingGoal = 'Proposed scene change awaiting review'
-  const review = upsertTavernPendingWriteback(upsertTavernRelationshipMemory(empty, {
-    id: 'private-memory', characterId: 'character', content: privateNote, userVisible: false,
-  }, now()), {
-    id: 'pending-writeback',
-    sceneChangeProposal: { sceneId: 'scene', narrativeGoal: pendingGoal, reason: 'Requires review', requiresUserConfirmation: true },
-  }, now())
+function keyValueWorkspaceFixture(now: () => number) {
   let stored: string | null = null
   const storage = {
     get: jest.fn(async () => stored),
@@ -420,6 +409,22 @@ it.each([false, true])('exports workspaces from one repository snapshot (include
     }),
     now,
   })
+  return { repository, workspaces, storage }
+}
+
+it.each([false, true])('exports workspaces from one repository snapshot (include pending: %s)', async includePending => {
+  const { dependencies } = runtime()
+  const { now } = dependencies
+  const empty = createEmptyTavernSnapshot(now())
+  const privateNote = 'Private relationship note outside the backup'
+  const pendingGoal = 'Proposed scene change awaiting review'
+  const review = upsertTavernPendingWriteback(upsertTavernRelationshipMemory(empty, {
+    id: 'private-memory', characterId: 'character', content: privateNote, userVisible: false,
+  }, now()), {
+    id: 'pending-writeback',
+    sceneChangeProposal: { sceneId: 'scene', narrativeGoal: pendingGoal, reason: 'Requires review', requiresUserConfirmation: true },
+  }, now())
+  const { repository, workspaces, storage } = keyValueWorkspaceFixture(now)
   expect(await repository.replaceAll({
     expectedRepositoryRevision: 0,
     scopes: [
@@ -473,6 +478,53 @@ it.each([false, true])('exports workspaces from one repository snapshot (include
     pendingSceneChangeOmitted: includePending ? 0 : 1,
   })
 })
+
+it.each(['confirmed selective', 'unconfirmed selective', 'confirmed full'] as const)(
+  'uses only the existing workspace reads during %s restore', async variant => {
+    const { dependencies, importedPlans } = runtime()
+    const { now } = dependencies
+    const { workspaces, storage } = keyValueWorkspaceFixture(now)
+    const scopeId = 'unlinked-empty'
+    const empty = createEmptyTavernSnapshot(now())
+    await workspaces.saveTavernSnapshot(empty, scopeId)
+    storage.get.mockClear()
+    const payloadRuntime = createPortableDataPayloadRuntime({
+      ...dependencies,
+      workspaces: {
+        listScopeIds: workspaces.listTavernScopeIds,
+        exportWorkspaceState: workspaces.exportTavernWorkspaceState,
+        loadRestoreSource: workspaces.loadTavernRestoreSource,
+      },
+    })
+    const full = variant === 'confirmed full'
+    const backup = createPortableBackupEnvelope({
+      app: 'islemind', version: 2, exportedAt: now(), settings: null, conversations: [], providers: [],
+      tavernSnapshots: { [scopeId]: empty },
+    }, full ? { mode: 'full' } : { mode: 'selective', categories: ['workspaces'] }, now())
+
+    let readsBeforePlan = 0
+    const result = await payloadRuntime.importJson(JSON.stringify(backup), variant === 'unconfirmed selective' ? {} : {
+      confirmRestore: async preview => {
+        expect(preview.actions).toContainEqual({ category: 'workspaces', id: scopeId, action: 'replace' })
+        expect(storage.get).toHaveBeenCalledTimes(1)
+        await workspaces.saveTavernSnapshot(upsertTavernPendingWriteback(empty, {
+          id: 'newer', summaryDraft: { id: 'newer-draft', summary: 'New content', unresolvedThreads: [], promises: [], importantChanges: [] },
+        }, now()), scopeId)
+        readsBeforePlan = storage.get.mock.calls.length
+        return true
+      },
+    })
+
+    expect(storage.get).toHaveBeenCalledTimes(readsBeforePlan + (full ? 0 : 1))
+    if (variant === 'confirmed selective') {
+      expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'preview_changed' })
+      expect(importedPlans).toHaveLength(0)
+    } else {
+      expect(result).toMatchObject({ ok: true })
+      expect(importedPlans[0].tavernEntries).toEqual([{ scopeId, snapshot: empty }])
+    }
+  },
+)
 
 const emptyUsageSnapshot = {
   schema: 'islemind.usage-portable-snapshot.v1',

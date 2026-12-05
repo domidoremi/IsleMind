@@ -81,7 +81,7 @@ export interface TavernWorkspaceApplication {
   ): Promise<TavernWorkspaceExportState>
   loadTavernRestoreSource(
     conversationIds: readonly string[],
-    options?: TavernWorkspaceRepositoryOptions,
+    options?: TavernWorkspaceRestoreSourceOptions,
   ): Promise<TavernWorkspaceRestoreSource>
   matchesTavernRestoreSourceRevision(
     revision: number,
@@ -99,9 +99,14 @@ export interface TavernWorkspaceExportState {
   activeScopeLinks: Record<string, string>
 }
 
+export interface TavernWorkspaceRestoreSourceOptions extends TavernWorkspaceRepositoryOptions {
+  readonly reviewScopeIds?: ReadonlySet<string>
+}
+
 export interface TavernWorkspaceRestoreSource {
   readonly repositoryRevision: number
   readonly scopeIds: readonly string[]
+  readonly reviewSnapshots: ReadonlyMap<string, string>
   readonly entries: readonly { scopeId: string; snapshot: TavernSnapshot }[]
   readonly activeScopeLinks: Readonly<Record<string, string>>
 }
@@ -291,17 +296,23 @@ export function createTavernWorkspaceApplication(
 
   async function loadTavernRestoreSource(
     conversationIds: readonly string[],
-    options: TavernWorkspaceRepositoryOptions = {},
+    { signal, reviewScopeIds }: TavernWorkspaceRestoreSourceOptions = {},
   ): Promise<TavernWorkspaceRestoreSource> {
-    const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll(options), options.signal)
-    const scopeIds = state.scopes.map(({ scopeId }) => scopeId)
+    const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll({ signal }), signal)
+    const scopeIds: string[] = []
+    const reviewSnapshots = new Map<string, string>()
+    for (const { scopeId, snapshot } of state.scopes) {
+      scopeIds.push(scopeId)
+      // Even an unlinked empty scope can be replaced. Use its canonical stored content, not the export projection.
+      if (reviewScopeIds?.has(scopeId)) reviewSnapshots.set(scopeId, JSON.stringify(snapshot))
+    }
     const activeScopeLinks = filterTavernActiveScopeLinks(state.activeScopeLinks, { conversationIds, scopeIds })
     const linkedScopeIds = new Set(Object.values(activeScopeLinks))
     // These are local records being kept, so the private and pending data stays intact.
     const entries = state.scopes
       .filter(({ snapshot, scopeId }) => hasTavernSnapshotData(snapshot) || linkedScopeIds.has(scopeId))
       .map(({ scopeId, snapshot }) => ({ scopeId, snapshot }))
-    return { repositoryRevision: state.revision, scopeIds, entries, activeScopeLinks }
+    return { repositoryRevision: state.revision, scopeIds, reviewSnapshots, entries, activeScopeLinks }
   }
 
   async function matchesTavernRestoreSourceRevision(
