@@ -10,6 +10,7 @@ let mockContent: UsageStatisticsContentProps
 let mockEntries: UsagePricingEntry[]
 const mockSave = jest.fn()
 const mockDeletePricing = jest.fn()
+const mockClear = jest.fn()
 const mockExport = jest.fn()
 const mockClipboardWrite = jest.fn()
 const mockToast = jest.fn()
@@ -29,6 +30,7 @@ jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
   loadUsageConversationTitles: (ids: string[]) => mockLoadTitles(ids),
   saveUsagePricingEntry: (entry: UsagePricingEntry, expectedRevision?: string) => mockSave(entry, expectedRevision),
   deleteUsagePricingEntry: (id: string) => mockDeletePricing(id),
+  clearUsageStatistics: () => mockClear(),
   exportUsageStatistics: (...args: unknown[]) => mockExport(...args),
 }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ providers: mockProviders, settings: {} }) }))
@@ -50,6 +52,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockSave.mockResolvedValue(undefined)
   mockDeletePricing.mockResolvedValue(undefined)
+  mockClear.mockResolvedValue(undefined)
   mockExport.mockResolvedValue('usage fixture')
   mockClipboardWrite.mockResolvedValue(true)
   mockFileWrite.mockResolvedValue(undefined)
@@ -310,6 +313,58 @@ it('refreshes the current connection when a pricing deletion completes after a f
     filter: { endAt, providerIds: ['provider-b'], includeEstimated: false }, limit: 100, offset: 0,
   })
   expect(mockContent.summary.requests).toBe('2')
+})
+
+it('keeps a manual price override visible when deletion fails and allows retrying', async () => {
+  mockDeletePricing.mockRejectedValueOnce(new Error('storage unavailable'))
+  await render(<UsageStatisticsScreen />)
+
+  await act(async () => { mockContent.onDeletePricingOverride('price') })
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.deletePricingFailed', tone: 'danger' }))
+  expect(mockContent.pricingOverrides.map(override => override.id)).toEqual(['price'])
+  expect(mockLoadStatistics).toHaveBeenCalledTimes(1)
+
+  mockDeletePricing.mockImplementationOnce(async () => { mockEntries = [] })
+  await act(async () => { mockContent.onDeletePricingOverride('price') })
+  expect(mockDeletePricing).toHaveBeenCalledTimes(2)
+  expect(mockContent.pricingOverrides).toEqual([])
+})
+
+it('reports a failed history clear and leaves the records visible until a retry succeeds', async () => {
+  const snapshot = usageSnapshot([])
+  mockSnapshot = { ...snapshot, summary: { ...snapshot.summary, logicalRequestCount: 3 } }
+  let rejectClear!: (error: Error) => void
+  mockClear.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectClear = reject }))
+  await render(<UsageStatisticsScreen />)
+
+  await act(() => mockContent.onClear())
+  expect(mockContent.clearing).toBe(true)
+  await act(async () => { rejectClear(new Error('storage unavailable')) })
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.clearFailed', tone: 'danger' }))
+  expect(mockContent.clearing).toBe(false)
+  expect(mockContent.summary.requests).toBe('3')
+  expect(mockLoadStatistics).toHaveBeenCalledTimes(1)
+
+  mockClear.mockImplementationOnce(async () => { mockSnapshot = snapshot })
+  await act(async () => { mockContent.onClear() })
+  expect(mockClear).toHaveBeenCalledTimes(2)
+  expect(mockContent.clearing).toBe(false)
+  expect(mockContent.summary.requests).toBe('0')
+})
+
+it('shows a retryable load error when history was cleared but reloading fails', async () => {
+  mockSnapshot = usageSnapshot([])
+  await render(<UsageStatisticsScreen />)
+
+  mockLoadStatistics.mockRejectedValueOnce(new Error('storage reload unavailable'))
+  await act(async () => { mockContent.onClear() })
+  expect(mockClear).toHaveBeenCalledTimes(1)
+  expect(mockContent.state).toBe('error')
+  expect(mockContent.clearing).toBe(false)
+  expect(mockToast).not.toHaveBeenCalled()
+  await act(async () => { mockContent.onRetry?.() })
+  expect(mockContent.state).toBe('ready')
+  expect(mockClear).toHaveBeenCalledTimes(1)
 })
 
 it.each(['success', 'false', 'reject'] as const)('reports only a verified usage clipboard export: %s', async outcome => {

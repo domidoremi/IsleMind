@@ -394,7 +394,12 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   }
 
   async function deletePricingOverride(overrideId: string) {
-    await deleteUsagePricingEntry(overrideId)
+    try {
+      await deleteUsagePricingEntry(overrideId)
+    } catch {
+      dialog.toast({ title: t('usage.deletePricingFailed'), tone: 'danger' })
+      return
+    }
     await refreshCurrent.current?.(true)
   }
 
@@ -427,7 +432,12 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   async function clearStatistics() {
     setClearing(true)
     try {
-      await clearUsageStatistics()
+      try {
+        await clearUsageStatistics()
+      } catch {
+        dialog.toast({ title: t('usage.clearFailed'), tone: 'danger' })
+        return
+      }
       setRequestDetail(null)
       await refreshCurrent.current?.(true)
     } finally {
