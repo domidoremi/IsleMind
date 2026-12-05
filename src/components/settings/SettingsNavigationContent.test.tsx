@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import { useSettingsStore } from '@/store/settingsStore'
 import { SettingsNavigationContent } from './SettingsNavigationContent'
@@ -101,6 +101,32 @@ it('keeps the result count in search, not in the settings groups', async () => {
   await fireEvent.changeText(screen.getByLabelText('settings.search'), 'settings.systemStatusNotifications')
   await waitFor(() => expect(screen.getByTestId('settings-result-notifications')).toBeTruthy())
   expect(screen.getByText('1 matching destination')).toBeTruthy()
+})
+
+it.each([false, true])('opens the same connection destination from search as from the settings list (configured: %s)', async hasConnections => {
+  jest.useFakeTimers()
+  if (hasConnections) mockState.providers = [{ id: 'one', name: 'Existing connection', enabled: true }]
+  const screen = await render(<SettingsNavigationContent />)
+  const title = hasConnections ? 'settings.providerManagement' : 'settingsUx.addConnection'
+  expect(screen.getByTestId('settings-entry-providers')).toHaveTextContent(title)
+  await fireEvent.changeText(screen.getByLabelText('settings.search'), title)
+  await act(() => jest.advanceTimersByTime(120))
+  const result = screen.getByTestId('settings-result-providers')
+  expect(within(result).getByText(title)).toBeVisible()
+  await fireEvent.press(result)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/providers', params: hasConnections
+    ? { returnTo: 'settings' } : { setup: 'add', returnTo: 'settings' } })
+})
+
+it('locates the Web search settings with the same title as its panel', async () => {
+  jest.useFakeTimers()
+  const screen = await render(<SettingsNavigationContent />)
+  await fireEvent.changeText(screen.getByLabelText('settings.search'), 'settings.webSearch')
+  await act(() => jest.advanceTimersByTime(120))
+  const result = screen.getByTestId('settings-result-search-provider')
+  expect(within(result).getByText('settings.webSearch')).toBeVisible()
+  await fireEvent.press(result)
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/context', params: { section: 'search-provider', locate: expect.any(String), returnTo: 'settings' } })
 })
 
 it('shows only the default connection and a model explicitly selected for that provider', async () => {

@@ -28,12 +28,19 @@ const settingGroups = [
 ]
 const destinationsById = new Map(SETTINGS_DESTINATIONS.map(entry => [entry.id, entry]))
 let locationSequence = 0
-export function openSettingsDestination(entry: SettingsDestination) {
+function isConnectionSetup(entry: SettingsDestination, hasConnections: boolean) {
+  return entry.id === 'providers' && !hasConnections
+}
+function openSettingsDestination(entry: SettingsDestination, hasConnections: boolean) {
   Keyboard.dismiss()
-  router.push({ pathname: entry.route, params: { ...(entry.section ? { section: entry.section, locate: String(++locationSequence) } : {}), returnTo: 'settings' } } as Href)
+  router.push({ pathname: entry.route, params: {
+    ...(entry.section ? { section: entry.section, locate: String(++locationSequence) } : {}),
+    ...(isConnectionSetup(entry, hasConnections) ? { setup: 'add' } : {}),
+    returnTo: 'settings',
+  } } as Href)
 }
 /** Search persistence is isolated from execution settings/store subscribers. */
-const SettingsSearch = memo(function SettingsSearch({ children }: { children: ReactNode }) {
+const SettingsSearch = memo(function SettingsSearch({ children, hasConnections }: { children: ReactNode; hasConnections: boolean }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const { query, setQuery, failure, retry } = useSettingsSearch()
@@ -58,9 +65,12 @@ const SettingsSearch = memo(function SettingsSearch({ children }: { children: Re
       <Text accessibilityLiveRegion="polite" style={[colors.design!.semantic.typography.caption, { color: colors.textSecondary }]}>
         {t(results.length === 1 ? 'taskWorkspace.settings.resultCountOne' : results.length ? 'taskWorkspace.settings.resultCount' : 'settings.controlSearchEmpty', { count: results.length })}
       </Text>
-      {results.map(entry => <SettingsNavigationRow key={entry.id} id={`settings-result-${entry.id}`} title={entry.title}
-        status={t(`settingsWorkspace.categories.${entry.category}`)} icon={entryIcons[entry.id] ?? icons[entry.category]}
-        workspace last onPress={() => openSettingsDestination(entry)} />)}
+      {results.map(entry => {
+        const setup = isConnectionSetup(entry, hasConnections)
+        return <SettingsNavigationRow key={entry.id} id={`settings-result-${entry.id}`} title={setup ? t('settingsUx.addConnection') : entry.title}
+          status={t(`settingsWorkspace.categories.${entry.category}`)} icon={setup ? 'add' : entryIcons[entry.id] ?? icons[entry.category]}
+          workspace last onPress={() => openSettingsDestination(entry, hasConnections)} />
+      })}
     </ScrollView> : null}
   </View>
 })
@@ -80,19 +90,19 @@ export const SettingsNavigationContent = memo(function SettingsNavigationContent
     appearance: ({ 'zh-CN': '简体中文', en: 'English', ja: '日本語' }[language] ?? language),
     providers: defaultProvider ? [defaultProvider.name, preferredModel].filter(Boolean).join(' · ') : undefined,
   }
-  const row = (entry: SettingsDestination, last: boolean) => <SettingsNavigationRow key={entry.id} id={`settings-entry-${entry.id}`} last={last} workspace
-    title={t(entry.id === 'providers' ? hasConnections ? 'settings.providerManagement' : 'settingsUx.addConnection'
-      : entry.id === 'appearance' ? 'settings.appearance' : entry.titleKey)}
-    status={summaries[entry.id]} icon={entry.id === 'providers' && !hasConnections ? 'add' : entryIcons[entry.id] ?? icons[entry.category]}
-    onPress={() => entry.id === 'providers' && !hasConnections
-      ? router.push({ pathname: '/settings/providers', params: { setup: 'add', returnTo: 'settings' } })
-      : openSettingsDestination(entry)} />
+  const row = (entry: SettingsDestination, last: boolean) => {
+    const setup = isConnectionSetup(entry, hasConnections)
+    return <SettingsNavigationRow key={entry.id} id={`settings-entry-${entry.id}`} last={last} workspace
+      title={t(setup ? 'settingsUx.addConnection' : entry.id === 'appearance' ? 'settings.appearance' : entry.titleKey)}
+      status={summaries[entry.id]} icon={setup ? 'add' : entryIcons[entry.id] ?? icons[entry.category]}
+      onPress={() => openSettingsDestination(entry, hasConnections)} />
+  }
   const renderRows = (entries: readonly SettingsDestination[]) => entries.map((entry, index) => row(entry, index === entries.length - 1))
   const leading = appNavigation ? <AppNavigationButton /> : !shellNavigation ? <AnimatedNavigationTrigger variant="iconButton" label={t('common.backToChat')}
     size="md" glyph="back" onNavigate={onHome ?? (() => router.replace('/'))} color={colors.text} /> : undefined
   return <View testID="settings-workspace" style={[styles.workspace, { paddingHorizontal: layout.gutter }]}>
       {!category ? <WorkspaceHeader compact title={t('settings.title')} leading={leading} /> : null}
-      <SettingsSearch>
+      <SettingsSearch hasConnections={hasConnections}>
         <ScrollView testID="settings-task-scroll" keyboardShouldPersistTaps="handled" contentContainerStyle={styles.groups}>
           {category ? renderRows(SETTINGS_DESTINATIONS.filter(entry => entry.category === category && !entry.fieldOnly))
             : settingGroups.map(group => <View key={group.id} testID={`settings-group-${group.id}`} style={styles.group}>

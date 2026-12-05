@@ -18,7 +18,7 @@ export const SETTINGS_DESTINATIONS: readonly SettingsDestination[] = [
     keywords: ['scene profile preset configuration 场景 方案 配置 模板 シーン プロファイル プリセット'], searchKeys: ['scenes.preview', 'scenes.apply'] },
   { id: 'routing', category: 'models', titleKey: 'routing.title', route: '/settings/routing', helpTopic: 'models', keywords: ['routing fallback backup 路由 备用 首选 ルーティング'] },
   { id: 'preferences', category: 'personalization', titleKey: 'settings.preferences', route: '/settings/preferences', helpTopic: 'personalization', keywords: ['identity interaction generation workflow 偏好 名称 交互 生成 工作流 設定'] },
-  { id: 'providers', category: 'models', titleKey: 'settings.providers', route: '/settings/providers', helpTopic: 'models', keywords: ['API token key endpoint LAN Magpie 服务商 连接 密钥 接口 局域网 本地 网关 プロバイダー'], searchKeys: ['providerSettings.protocol.title', 'gateway.addLocal'] },
+  { id: 'providers', category: 'models', titleKey: 'settings.providerManagement', route: '/settings/providers', helpTopic: 'models', keywords: ['API token key endpoint LAN Magpie 服务商 连接 密钥 接口 局域网 本地 网关 プロバイダー'], searchKeys: ['settingsUx.addConnection', 'providerSettings.protocol.title', 'gateway.addLocal'] },
   { id: 'generation', fieldOnly: true, category: 'models', titleKey: 'preferences.generation', route: '/settings/preferences', section: 'generation', helpTopic: 'models', keywords: ['temperature tokens 温度 最大输出 生成参数 出力 トークン'], searchKeys: ['preferences.generationSubtitle'] },
   { id: 'usage', category: 'models', titleKey: 'usage.title', route: '/settings/usage', helpTopic: 'usage', keywords: ['cost billing tokens 用量 费用 使用量 コスト'], searchKeys: ['usage.totalTokens'] },
   { id: 'context', category: 'knowledge', titleKey: 'settings.context', route: '/settings/context', helpTopic: 'search', keywords: ['RAG search retrieval profile 联网 搜索 检索 上下文 検索 コンテキスト'] },
@@ -81,7 +81,7 @@ export const SETTINGS_DESTINATIONS: readonly SettingsDestination[] = [
   { id: 'workflow-output', category: 'tools', titleKey: 'preferences.agentWorkflowOutputLimit', route: '/settings/preferences', section: 'workflow-output', parentSection: 'workflow', fieldOnly: true, helpTopic: 'tools', keywords: ['agentWorkflowOutputCharLimit workflow output 工作流 输出 字符数 出力文字数'] },
   {"id":"rag-profile","titleKey":"contextPanel.ragProfile","section":"rag-profile","keywords":["RAG fast balanced deep offline 检索 快速 均衡 深入 离线 オフライン"],"category":"knowledge","route":"/settings/context","fieldOnly":true,"helpTopic":"search","searchKeys":["contextPanel.ragMode"]},
   { id: 'local-model-mirror', category: 'knowledge', titleKey: 'contextPanel.localModel.mirrorBaseUrl', route: '/settings/context', section: 'local-model-mirror', parentSection: 'rag-profile', fieldOnly: true, helpTopic: 'search', keywords: ['local model download mirror address URL 本地模型 下载 镜像地址 镜像源 ローカルモデル ダウンロード ミラーアドレス'] },
-  {"id":"search-provider","titleKey":"settings.search","section":"search-provider","keywords":["tavily google bing search 联网搜索 検索エンジン"],"category":"knowledge","route":"/settings/context","fieldOnly":true,"helpTopic":"search"},
+  {"id":"search-provider","titleKey":"settings.webSearch","section":"search-provider","keywords":["tavily google bing search 联网搜索 検索エンジン"],"category":"knowledge","route":"/settings/context","fieldOnly":true,"helpTopic":"search"},
 ]
 
 export function normalizeSettingsQuery(value: string): string {

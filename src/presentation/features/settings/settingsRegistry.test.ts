@@ -58,6 +58,20 @@ it.each([['en', en], ['zh-CN', zh], ['ja', ja]] as const)('finds the legacy appe
   )
 })
 
+it.each([['en', en], ['zh-CN', zh], ['ja', ja]] as const)('finds the connection actions and Web search by their visible labels in %s', (_language, resource) => {
+  const translate = translation(resource)
+  const index = buildSettingsIndex(translate)
+  for (const key of ['settingsUx.addConnection', 'settings.providerManagement']) {
+    expect(searchSettingsIndex(index, translate(key))).toContainEqual(
+      expect.objectContaining({ id: 'providers', route: '/settings/providers' }),
+    )
+  }
+  const webSearch = translate('settings.webSearch')
+  expect(searchSettingsIndex(index, webSearch)).toContainEqual(
+    expect.objectContaining({ id: 'search-provider', title: webSearch, route: '/settings/context', section: 'search-provider' }),
+  )
+})
+
 it.each(['agentWorkflowMaxSteps', '工具调用上限', '出力文字数'])('locates a folded workflow field for %s', query => {
   expect(searchSettingsIndex(buildSettingsIndex(translation(en)), query)).toEqual([
     expect.objectContaining({ parentSection: 'workflow', section: expect.stringMatching(/^workflow-/) }),
