@@ -62,6 +62,48 @@ it('requires manual relay pricing even when the relay uses a native provider typ
   })
 })
 
+it('retains measured usage without a guessed cost when custom pricing is unreadable', async () => {
+  const pricingFailure = new Error('custom pricing read failed')
+  const listPricingEntries = jest.fn().mockRejectedValue(pricingFailure)
+  const stored: UsageRecord[] = []
+  const service = createUsageStatisticsService({
+    async append(record: UsageRecord) { stored.push(record); return true },
+    async listAll() { return stored },
+    async listRollups() { return [] },
+    listPricingEntries,
+  } as unknown as UsageRecordRepository, { builtInPricing: DEFAULT_USAGE_PRICING_ENTRIES })
+  const occurredAt = Date.parse('2026-10-31T12:00:00+08:00')
+  const record = usageRecord({
+    providerType: 'openai', upstreamModel: 'gpt-5-mini', occurredAt, completedAt: occurredAt + 1,
+    status: 'success', tokens: { inputTokens: 1_000_000, outputTokens: 1_000_000 },
+  })
+
+  await expect(service.record(record)).resolves.toBe(true)
+  expect(stored).toEqual([record])
+  const { summary } = await service.snapshot()
+  expect(summary).toMatchObject({ requestCount: 1, totalTokens: 2_000_000, tokenSampleCount: 1, costSampleCount: 0, unknownCostCount: 1 })
+  expect(summary.totalCostNanodollars).toBeUndefined()
+  await expect(service.listPricingEntries()).rejects.toBe(pricingFailure)
+
+  listPricingEntries.mockResolvedValue([])
+  await expect(service.record({ ...record, id: 'after-recovery' })).resolves.toBe(true)
+  expect(stored[1]).toMatchObject({ costProvenance: 'price-table-estimate', pricing: { source: 'built-in' }, totalCostNanodollars: 2_250_000_000 })
+})
+
+it('still reports a rejected append after a pricing read fails', async () => {
+  const appendFailure = new Error('usage append failed')
+  const append = jest.fn().mockRejectedValue(appendFailure)
+  const listPricingEntries = jest.fn().mockRejectedValue(new Error('custom pricing read failed'))
+  const recorded = jest.fn()
+  const service = createUsageStatisticsService({ append, listPricingEntries } as unknown as UsageRecordRepository, { recorded })
+  const record = usageRecord({ id: 'failed-append' })
+
+  await expect(service.record(record)).rejects.toBe(appendFailure)
+  expect(append).toHaveBeenCalledTimes(1)
+  expect(append).toHaveBeenCalledWith(record)
+  expect(recorded).not.toHaveBeenCalled()
+})
+
 describe('usage statistics retry attribution', () => {
   it('counts retry attempts instead of summing retry ordinals', () => {
     const summary = summarizeUsageRecords([

@@ -49,7 +49,13 @@ export function createUsageStatisticsService(
       if (record.costProvenance !== 'unavailable' || record.dataSource === 'legacy-message') {
         return append(record)
       }
-      const manualPricing = await repository.listPricingEntries()
+      let manualPricing: readonly UsagePricingEntry[]
+      try {
+        manualPricing = await repository.listPricingEntries()
+      } catch {
+        // An unreadable manual override could supersede the built-in price.
+        return append(record)
+      }
       const pricing = resolveUsagePricingEntry(
         [...(pricingPolicy.allowBuiltInPricing === false ? [] : builtInPricing), ...manualPricing],
         record.providerId,
