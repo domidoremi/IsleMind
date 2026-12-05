@@ -24,6 +24,7 @@ import {
   sanitizeSettingsForPortableExport,
 } from '@/modules/settings'
 import {
+  normalizeTavernWorkspaceScopeId,
   type TavernExportOptions,
   type TavernSnapshot,
   type TavernWorkspaceExportState,
@@ -319,12 +320,15 @@ export function createPortableDataPayloadRuntime(
     if (backup && isExportPayload(backup.payload)) {
       const payload = backup.payload
       const selection = normalizePortableBackupSelection(backup.selection)
+      const has = (category: PortableBackupCategory) => selection.categories.includes(category)
       let importedUsage: UsagePortableSnapshot | undefined
       let importedDocuments: SavedDocument[] | undefined
       let importedAgents: AgentDefinition[] | undefined
+      let importedTavernSnapshots: PortableDataExportPayload['tavernSnapshots']
       try {
         importedAgents = payload.agentDefinitions === undefined ? undefined : parseAgentDefinitions(payload.agentDefinitions)
         importedDocuments = payload.savedDocuments === undefined ? undefined : parseSavedDocuments(payload.savedDocuments)
+        importedTavernSnapshots = has('workspaces') ? normalizeImportedTavernSnapshots(payload.tavernSnapshots) : undefined
         if (selection.mode === 'selective' && selection.categories.includes('documents') && importedDocuments === undefined) {
           throw new Error('The selected document snapshot is missing.')
         }
@@ -349,7 +353,6 @@ export function createPortableDataPayloadRuntime(
       try {
         throwIfPortableImportCancelled(options.signal)
         const selective = selection.mode === 'selective'
-        const has = (category: PortableBackupCategory) => selection.categories.includes(category)
         const importedProviders = payload.providers.map(normalizeProvider)
         const importedConversations = payload.conversations.map(normalizeConversation)
         const importedSettings = payload.settings
@@ -370,18 +373,14 @@ export function createPortableDataPayloadRuntime(
               .map(normalizeMcpServer)
               .filter((server): server is McpServerConfig => Boolean(server))
           : []
-        const importedTavernEntries = isRecord(payload.tavernSnapshots)
-          ? Object.entries(payload.tavernSnapshots).map(([scopeId, snapshot]) => ({
-              scopeId,
-              snapshot: snapshot as Partial<TavernSnapshot> | undefined,
-            }))
-          : []
-        const workspaceReviewScopeIds = selective && has('workspaces') && options.confirmRestore && importedTavernEntries.length > 0
+        const importedTavernEntries = Object.entries(importedTavernSnapshots ?? {})
+          .map(([scopeId, snapshot]) => ({ scopeId, snapshot }))
+        const workspaceReviewScopeIds = selective && options.confirmRestore && importedTavernEntries.length > 0
           ? new Set(importedTavernEntries.map(({ scopeId }) => scopeId))
           : undefined
 
         const createPreview = (sources: PortableRestoreSources) => planPortableBackupRestore({
-          backup,
+          backup: { ...backup, payload: { ...payload, tavernSnapshots: importedTavernSnapshots } },
           existing: portableRestoreExistingIds(sources, !selective),
           conflictMode: selective ? 'merge' : 'replace',
         })
@@ -741,15 +740,28 @@ function unboundCatalogModelIds(provider: AIProvider): string[] {
   ]
 }
 
+function normalizeImportedTavernSnapshots(
+  value: PortableDataExportPayload['tavernSnapshots'],
+): PortableDataExportPayload['tavernSnapshots'] {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) throw new TypeError('The workspace snapshot collection is invalid.')
+  const snapshots = new Map<string, TavernSnapshot>()
+  for (const [rawScopeId, snapshot] of Object.entries(value)) {
+    const scopeId = normalizeTavernWorkspaceScopeId(rawScopeId)
+    if (!scopeId || snapshots.has(scopeId)) throw new TypeError('A workspace snapshot ID is invalid or ambiguous.')
+    if (!isRecord(snapshot)) throw new TypeError('A workspace snapshot is invalid.')
+    // The workspace owner still normalizes the fields of older snapshots.
+    snapshots.set(scopeId, snapshot)
+  }
+  return Object.fromEntries(snapshots)
+}
+
 function mergeWorkspaceEntries(
   current: TavernWorkspaceRestoreSource['entries'],
-  imported: readonly PortableDataApplicationImportPlan['tavernEntries'][number][],
-): PortableDataApplicationImportPlan['tavernEntries'][number][] {
-  const byId = new Map<string, PortableDataApplicationImportPlan['tavernEntries'][number]>()
-  for (const entry of current) byId.set(entry.scopeId, entry)
-  for (const entry of imported) {
-    if (entry.scopeId) byId.set(entry.scopeId, entry)
-  }
+  imported: TavernWorkspaceRestoreSource['entries'],
+): TavernWorkspaceRestoreSource['entries'] {
+  const byId = new Map(current.map(entry => [entry.scopeId, entry]))
+  for (const entry of imported) byId.set(entry.scopeId, entry)
   return [...byId.values()]
 }
 

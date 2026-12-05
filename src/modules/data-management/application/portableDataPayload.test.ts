@@ -1,5 +1,5 @@
 import { describe, expect, it, jest } from '@jest/globals'
-import type { PortableDataImportFailureReason } from '../contracts'
+import type { PortableDataImportFailureReason, PortableDataRestorePreview } from '../contracts'
 import type { UsagePortableSnapshotRepository } from '@/modules/diagnostics'
 import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
 import { chooseCredentialForModel, getProviderApiEndpoint } from '@/modules/providers'
@@ -10,6 +10,7 @@ import {
   createTavernWorkspaceApplication,
   createTavernWorkspacePersistence,
   tavernSnapshotCodec,
+  upsertTavernCharacter,
   upsertTavernPendingWriteback,
   upsertTavernRelationshipMemory,
 } from '@/modules/workspaces'
@@ -525,6 +526,134 @@ it.each(['confirmed selective', 'unconfirmed selective', 'confirmed full'] as co
     }
   },
 )
+
+it.each([false, true])('uses the stored workspace ID when reviewing an old backup alias (edited: %s)', async edited => {
+  const { dependencies } = runtime()
+  const { now } = dependencies
+  const { workspaces } = keyValueWorkspaceFixture(now)
+  const scopeId = 'archive-room'
+  const oldScopeId = 'archive room'
+  const conversationId = 'known-chat'
+  const newScopeId = 'new-room'
+  const empty = createEmptyTavernSnapshot(now())
+  const incoming = upsertTavernCharacter(empty, { id: 'incoming-character', name: 'From backup' }, now())
+  const updated = upsertTavernPendingWriteback(empty, {
+    id: 'newer', summaryDraft: { id: 'newer-draft', summary: 'New local content', unresolvedThreads: [], promises: [], importantChanges: [] },
+  }, now())
+  await workspaces.saveTavernSnapshot(empty, scopeId)
+  const applyWorkspace = jest.fn(workspaces.importTavernWorkspaceState)
+  const payloadRuntime = createPortableDataPayloadRuntime({
+    ...dependencies,
+    conversations: {
+      ...dependencies.conversations,
+      loadAll: async () => [{ id: conversationId, title: 'Local chat', providerId: null, model: null, messages: [],
+        systemPrompt: '', temperature: 0, maxTokens: 10, createdAt: now(), updatedAt: now() }],
+    },
+    workspaces: {
+      listScopeIds: workspaces.listTavernScopeIds,
+      exportWorkspaceState: workspaces.exportTavernWorkspaceState,
+      loadRestoreSource: workspaces.loadTavernRestoreSource,
+    },
+    recovery: {
+      async importApplication({ buildPlan }) {
+        const plan = await buildPlan()
+        if (!plan) return { status: 'rolled_back', cancellationObserved: false, reason: 'preview_changed' }
+        await applyWorkspace(plan.tavernEntries, plan.tavernActiveScopeLinks, { conversationIds: plan.conversationIds })
+        return { status: 'committed', cancellationObserved: false }
+      },
+    },
+  })
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: 1, exportedAt: now(), settings: null, conversations: [], providers: [],
+    tavernActiveScopes: { [conversationId]: oldScopeId },
+  }, { mode: 'selective', categories: ['workspaces'] }, now())
+  const json = JSON.stringify({
+    ...backup, payload: { ...backup.payload, tavernSnapshots: { [oldScopeId]: incoming, [newScopeId]: {} } },
+  })
+  const confirmRestore = jest.fn(async (_preview: PortableDataRestorePreview) => {
+    if (edited) await workspaces.saveTavernSnapshot(updated, scopeId)
+    return true
+  })
+
+  const result = await payloadRuntime.importJson(json, { confirmRestore })
+
+  expect({
+    result,
+    preview: confirmRestore.mock.calls[0]?.[0],
+    writes: applyWorkspace.mock.calls.length,
+    scopeIds: await workspaces.listTavernScopeIds(),
+    workspace: await workspaces.loadTavernSnapshot(scopeId),
+    link: await workspaces.resolveTavernActiveScopeId(conversationId),
+  }).toEqual({
+    result: edited ? { ok: false, kind: 'invalid', reason: 'preview_changed' } : { ok: true, kind: 'islemind', conversations: 0 },
+    preview: expect.objectContaining({
+      counts: expect.objectContaining({ workspaces: 2 }),
+      actions: [
+        { category: 'workspaces', id: scopeId, action: 'replace' },
+        { category: 'workspaces', id: newScopeId, action: 'create' },
+      ],
+      conflicts: [{ category: 'workspaces', id: scopeId }],
+    }),
+    writes: edited ? 0 : 1,
+    scopeIds: edited ? [scopeId] : [scopeId, newScopeId],
+    workspace: edited ? updated : incoming,
+    link: edited ? conversationId : scopeId,
+  })
+  if (!edited) expect(await workspaces.loadTavernSnapshot(newScopeId)).toEqual(empty)
+})
+
+it.each([
+  { description: 'duplicate effective IDs', mode: 'selective', snapshots: { 'archive room': {}, 'archive-room': {} } },
+  { description: 'an empty ID', mode: 'selective', snapshots: { '': {} } },
+  { description: 'an unusable ID in a full backup', mode: 'full', snapshots: { '!!!': {} } },
+  { description: 'a null workspace collection in an old backup', mode: 'legacy', snapshots: null },
+  { description: 'an array workspace collection in an old backup', mode: 'legacy', snapshots: [] },
+  { description: 'a null workspace snapshot', mode: 'legacy', snapshots: { default: null } },
+  { description: 'an array workspace snapshot', mode: 'selective', snapshots: { default: [] } },
+  { description: 'a primitive workspace snapshot', mode: 'full', snapshots: { default: 'invalid' } },
+] as const)('rejects $description before workspace review or recovery', async ({ mode, snapshots }) => {
+  const { dependencies } = runtime()
+  const { now } = dependencies
+  const { workspaces, storage } = keyValueWorkspaceFixture(now)
+  const importApplication = jest.fn(dependencies.recovery.importApplication)
+  const confirmRestore = jest.fn(async () => true)
+  const payloadRuntime = createPortableDataPayloadRuntime({
+    ...dependencies,
+    recovery: { importApplication },
+    workspaces: {
+      listScopeIds: workspaces.listTavernScopeIds,
+      exportWorkspaceState: workspaces.exportTavernWorkspaceState,
+      loadRestoreSource: workspaces.loadTavernRestoreSource,
+    },
+  })
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: mode === 'legacy' ? 1 : 2, exportedAt: now(), settings: null, conversations: [], providers: [],
+  }, { mode: mode === 'legacy' ? 'full' : mode, categories: ['workspaces'] }, now())
+  const payload = { ...backup.payload, tavernSnapshots: snapshots }
+  const json = JSON.stringify(mode === 'legacy' ? payload : { ...backup, payload })
+
+  expect(await payloadRuntime.importJson(json, { confirmRestore })).toEqual({
+    ok: false, kind: 'invalid', reason: 'invalid_structure',
+  })
+  expect(storage.get).not.toHaveBeenCalled()
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(importApplication).not.toHaveBeenCalled()
+})
+
+it('ignores unused workspace keys when the backup selects only providers', async () => {
+  const { payloadRuntime, importedPlans, dependencies } = runtime()
+  const { now } = dependencies
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: 2, exportedAt: now(), settings: null, conversations: [], providers: [provider()],
+  }, { mode: 'selective', categories: ['providers'] }, now())
+  const empty = createEmptyTavernSnapshot(now())
+  backup.payload.tavernSnapshots = { 'archive room': empty, 'archive-room': empty, '!!!': empty }
+  const confirmRestore = jest.fn(async (_preview: PortableDataRestorePreview) => true)
+
+  expect(await payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })).toMatchObject({ ok: true })
+  expect(confirmRestore.mock.calls[0]?.[0]).toMatchObject({ counts: { workspaces: 0 } })
+  expect(importedPlans[0].tavernEntries).toEqual([])
+})
 
 const emptyUsageSnapshot = {
   schema: 'islemind.usage-portable-snapshot.v1',
