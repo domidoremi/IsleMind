@@ -265,7 +265,9 @@ it.each([0, 100])('refreshes the selected period from the first page when the cu
 it('keeps the restored time window and page when a page read fails and is retried', async () => {
   const endAt = 1_700_000_000_000
   const initial = parseUsageRoute({ range: 'all', endAt: String(endAt), view: 'requests', offset: '200' })
-  const snapshot = usageSnapshot([])
+  const snapshot = { ...usageSnapshot([]), requestOutcomes: {
+    requestCount: 0, successCount: 0, failedCount: 0, cancelledCount: 0, limitedCount: 0, partialCount: 0,
+  } }
   mockLoadStatistics.mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('storage unavailable')).mockResolvedValueOnce(snapshot)
   const clock = jest.spyOn(Date, 'now').mockReturnValue(endAt + 1000)
   const navigate = jest.fn()
@@ -276,12 +278,15 @@ it('keeps the restored time window and page when a page read fails and is retrie
 
     await act(() => mockContent.onPreviousPage?.())
     expect(mockContent.state).toBe('error')
+    expect(mockContent.summary).toMatchObject({ requests: '—', retryCount: '—', errorRate: '—' })
+    expect(mockContent.summary.attempts).toBeUndefined()
     expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter, limit: 100, offset: 100 })
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ startAt: undefined, endAt: String(endAt), offset: '100' }))
 
     clock.mockReturnValue(endAt + 2000)
     await act(() => mockContent.onRetry?.())
     expect(mockContent.state).toBe('ready')
+    expect(mockContent.summary).toMatchObject({ requests: '0', attempts: '0', retryCount: '0', errorRate: '0%' })
     expect(mockLoadStatistics).toHaveBeenNthCalledWith(3, { filter, limit: 100, offset: 100 })
     expect(navigate).toHaveBeenCalledTimes(1)
   } finally {
@@ -352,18 +357,35 @@ it('reports a failed history clear and leaves the records visible until a retry 
   expect(mockContent.summary.requests).toBe('0')
 })
 
-it('shows a retryable load error when history was cleared but reloading fails', async () => {
-  mockSnapshot = usageSnapshot([])
+it('drops cleared history before reloading and keeps it hidden if reloading fails', async () => {
+  const empty = usageSnapshot([])
+  mockSnapshot = {
+    ...empty,
+    summary: { ...empty.summary, logicalRequestCount: 3 },
+    providers: [{ ...empty.summary, key: 'old-connection', label: 'Old connection' }],
+  }
   await render(<UsageStatisticsScreen />)
+  expect(mockContent.summary.requests).toBe('3')
+  expect(mockContent.filterOptions.providers).toContainEqual({ value: 'old-connection', label: 'Old connection' })
 
-  mockLoadStatistics.mockRejectedValueOnce(new Error('storage reload unavailable'))
-  await act(async () => { mockContent.onClear() })
+  let rejectReload!: (error: Error) => void
+  mockLoadStatistics.mockReturnValueOnce(new Promise((_, reject) => { rejectReload = reject }))
+  mockClear.mockImplementationOnce(async () => { mockSnapshot = empty })
+  await act(() => { mockContent.onClear() })
   expect(mockClear).toHaveBeenCalledTimes(1)
+  expect(mockContent.state).toBe('loading')
+  expect(mockContent.summary.requests).toBe('—')
+  expect(mockContent.filterOptions.providers).not.toContainEqual({ value: 'old-connection', label: 'Old connection' })
+
+  await act(() => { rejectReload(new Error('storage reload unavailable')) })
   expect(mockContent.state).toBe('error')
   expect(mockContent.clearing).toBe(false)
+  expect(mockContent.summary.requests).toBe('—')
+  expect(mockContent.pricingOverrides.map(entry => entry.id)).toEqual(['price'])
   expect(mockToast).not.toHaveBeenCalled()
   await act(async () => { mockContent.onRetry?.() })
   expect(mockContent.state).toBe('ready')
+  expect(mockContent.summary.requests).toBe('0')
   expect(mockClear).toHaveBeenCalledTimes(1)
 })
 

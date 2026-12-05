@@ -267,9 +267,9 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     [snapshot?.models, snapshot?.summary.totalTokens, t]
   )
   const summary = useMemo(() => ({
-    requests: formatInteger(snapshot?.summary.logicalRequestCount ?? 0),
-    attempts: formatInteger(snapshot?.summary.requestCount ?? 0),
-    historicalAttempts: formatInteger(snapshot?.summary.legacyAttemptCount ?? 0),
+    requests: formatInteger(snapshot?.summary.logicalRequestCount),
+    attempts: snapshot ? formatInteger(snapshot.summary.requestCount) : undefined,
+    historicalAttempts: formatInteger(snapshot?.summary.legacyAttemptCount),
     inputTokens: usageCount(snapshot?.summary.inputTokens, i18n.language),
     outputTokens: usageCount(snapshot?.summary.outputTokens, i18n.language),
     totalTokens: usageCount(snapshot?.summary.totalTokens, i18n.language),
@@ -277,11 +277,11 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     reasoningTokens: usageCount(snapshot?.summary.reasoningTokens, i18n.language),
     firstTokenLatency: formatMilliseconds(snapshot?.summary.averageFirstTokenMs),
     cacheHitRate: formatRatioPercent(snapshot?.summary.cacheHitRate),
-    successfulRequests: formatInteger(snapshot?.summary.successCount ?? 0),
-    failedRequests: formatInteger(snapshot?.summary.failedCount ?? 0),
-    estimatedRequests: formatInteger(snapshot?.summary.estimatedCount ?? 0),
-    retryCount: formatInteger(snapshot?.summary.retryCount ?? 0),
-    failoverCount: formatInteger(snapshot?.summary.failoverCount ?? 0),
+    successfulRequests: formatInteger(snapshot?.summary.successCount),
+    failedRequests: formatInteger(snapshot?.summary.failedCount),
+    estimatedRequests: formatInteger(snapshot?.summary.estimatedCount),
+    retryCount: formatInteger(snapshot?.summary.retryCount),
+    failoverCount: formatInteger(snapshot?.summary.failoverCount),
     estimatedCost: snapshot ? usageKnownCost(snapshot.summary, t) : '—',
     coverageLabel: snapshot ? t('usage.measurementCoverage', {
       tokens: snapshot.summary.tokenSampleCount, first: snapshot.summary.firstTokenSampleCount,
@@ -290,7 +290,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
       + (snapshot.summary.archivedAttemptCount ? ` · ${t('usage.archivedMeasurementHint', { count: snapshot.summary.archivedAttemptCount })}` : '')
       + (snapshot.summary.totalsOverflowed ? ` · ${t('usage.totalsOverflowed')}` : '') : undefined,
     averageLatency: formatMilliseconds(snapshot?.summary.averageDurationMs),
-    errorRate: formatPercent(snapshot?.requestOutcomes?.failedCount ?? 0, snapshot?.requestOutcomes?.requestCount ?? 0),
+    errorRate: snapshot?.requestOutcomes ? formatPercent(snapshot.requestOutcomes.failedCount, snapshot.requestOutcomes.requestCount) : '—',
   }), [snapshot?.summary, snapshot?.requestOutcomes, i18n.language, t])
   const statusDistribution = useMemo<UsageStatusSlice[]>(() => {
     if (!snapshot) return []
@@ -438,6 +438,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
         dialog.toast({ title: t('usage.clearFailed'), tone: 'danger' })
         return
       }
+      setResult(undefined)
       setRequestDetail(null)
       await refreshCurrent.current?.(true)
     } finally {
@@ -690,8 +691,8 @@ function formatMilliseconds(value: number | undefined): string {
   return `${Math.floor(value / 60_000)}m ${Math.round((value % 60_000) / 1000)}s`
 }
 
-function formatInteger(value: number): string {
-  return Math.max(0, Math.round(value)).toLocaleString()
+function formatInteger(value: number | undefined): string {
+  return value === undefined ? '—' : Math.max(0, Math.round(value)).toLocaleString()
 }
 
 function formatCompactNumber(value: number): string {
