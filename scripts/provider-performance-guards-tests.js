@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const Module = require('node:module')
 const path = require('node:path')
-const { transformTypeScriptModule } = require('./node-ts-support')
+const { parseTypeScriptModule, transformTypeScriptModule } = require('./node-ts-support')
 
 const root = path.resolve(__dirname, '..')
 const originalResolve = Module._resolveFilename
@@ -51,6 +51,12 @@ function assertSourceIncludes(relativePath, marker, label) {
 
 function assertSourceExcludes(relativePath, marker, label) {
   assert.equal(readSource(relativePath).includes(marker), false, label)
+}
+
+function readObjectProperties(node, label) {
+  assert.equal(node?.type, 'ObjectExpression', label)
+  return new Map(node.properties.flatMap(property => property.type === 'ObjectProperty' && !property.computed
+    ? [[property.key.name ?? property.key.value, property.value]] : []))
 }
 
 async function run() {
@@ -115,19 +121,34 @@ async function run() {
   const providerRows = readSource('src/components/providers/ProviderSettingsContent.tsx').split('function ProviderListRow(')[1]?.split('function DeferredProviderDetails(')[0]
   assert.ok(providerRows, 'provider settings retains its provider row surface')
   assert.ok(providerRows.includes('return <ProviderConnectionRow'), 'provider settings delegates row layout to the rendered connection component')
-  const connectionRow = readSource('src/components/providers/ProviderConnectionRow.tsx')
-  const connectionRowStyles = Object.fromEntries(['row', 'open', 'identity'].map(name => {
-    const style = connectionRow.match(new RegExp(`\\b${name}:\\s*\\{([^}]+)\\}`))?.[1]
-    assert.ok(style, `the rendered connection row retains its ${name} layout`)
-    assert.ok(/\bminWidth:\s*0\b/.test(style), `connection ${name} layout can shrink within the available width`)
-    assert.equal(/(?:^|,)\s*height\s*:/.test(style), false, `connection ${name} layout does not fix the height of scaled text`)
-    return [name, style]
-  }))
-  for (const name of ['open', 'identity']) {
-    assert.ok(/\bflex:\s*1\b/.test(connectionRowStyles[name]), `connection ${name} text uses the available width`)
+  const connectionRowPath = 'src/components/providers/ProviderConnectionRow.tsx'
+  const connectionRow = readSource(connectionRowPath)
+  const stylesDeclaration = parseTypeScriptModule(connectionRow, connectionRowPath).program.body
+    .flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : [])
+    .find(declaration => declaration.id.name === 'styles')
+  const styles = readObjectProperties(stylesDeclaration?.init?.arguments?.[0], 'the connection row declares its layout')
+  const layouts = Object.fromEntries(['row', 'open', 'identity', 'iconAction'].map(name => [
+    name, readObjectProperties(styles.get(name), `the rendered connection row retains its ${name} layout`),
+  ]))
+  const { row, open, identity, iconAction } = layouts
+  for (const [name, style] of Object.entries({ row, open, identity })) {
+    assert.equal(style.get('minWidth')?.value, 0, `connection ${name} layout can shrink within the available width`)
+    assert.ok(!style.has('height') && !style.has('maxHeight'), `connection ${name} layout can grow with scaled text`)
   }
-  assert.ok(Number(connectionRowStyles.open.match(/\bminHeight:\s*(\d+)/)?.[1]) >= 70, 'provider rows retain a generous minimum height and can grow with scaled text')
-  assert.ok(/<Text numberOfLines=\{3\}[^>]*>\{props\.name\}<\/Text>/.test(connectionRow), 'visible provider names wrap within a bounded three-line identity column')
+  assert.equal(row.get('flexDirection')?.value, 'row', 'the connection row keeps its actions side by side')
+  assert.equal(open.get('flex')?.value, 1, 'the primary connection action uses the remaining row width')
+  // The identity spans the cross axis of the column; flex growth here would apply to height.
+  assert.equal(open.has('flexDirection') ? open.get('flexDirection').value : 'column', 'column', 'connection identity uses a vertical layout')
+  const alignSelf = identity.has('alignSelf') ? identity.get('alignSelf').value : 'auto'
+  const alignItems = open.has('alignItems') ? open.get('alignItems').value : 'stretch'
+  assert.equal(alignSelf === 'auto' ? alignItems : alignSelf, 'stretch', 'connection identity spans the available width')
+  const width = identity.get('width')
+  const maxWidth = identity.get('maxWidth')
+  assert.ok((!width || ['auto', '100%'].includes(width.value)) && (!maxWidth || maxWidth.value === '100%'), 'connection identity does not limit the available width')
+  assert.ok(open.get('minHeight')?.value >= 64, 'the primary connection action has a minimum 64-point target')
+  assert.ok(iconAction.get('width')?.value >= 44 && iconAction.get('height')?.value >= 44 && iconAction.get('flexShrink')?.value === 0,
+    'connection edit and selection actions retain a 44-point target')
+  assert.ok(/<Text numberOfLines=\{2\}[^>]*>\{props\.name\}<\/Text>/.test(connectionRow), 'visible provider names wrap within a bounded two-line identity column')
   assert.ok(/<Text numberOfLines=\{1\}[^>]*>\{props\.endpoint\}<\/Text>/.test(connectionRow), 'visible provider endpoints are bounded without widening the row')
   assert.ok(connectionRow.includes("accessibilityLabel={[props.name, props.stateLabel, props.modelsLabel, props.endpoint].join('. ')}"), 'provider rows expose full names, state, models and endpoints to accessibility')
   assertSourceIncludes('src/components/providers/ProviderSettingsContent.tsx', 'await importSession.save(', 'provider settings delegates import persistence to its session')
