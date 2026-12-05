@@ -24,6 +24,8 @@ let restorePending = false
 let restoreRevision = 0
 const readsForPendingWrites = new Set<AbortController>()
 const pendingRecordDeletions = new Map<string, { count: number; committed: boolean }>()
+type PendingConversationRename = { title: string; updatedAt: number; committed: boolean }
+const pendingRecordRenames = new Map<string, Set<PendingConversationRename>>()
 type PendingConversationUserTurn = {
   messageId: string
   project(conversation: Conversation): Conversation
@@ -183,6 +185,16 @@ function projectCommittedUserTurns(
   return turns.reduce((current, turn) => turn.committed ? turn.project(current) : current, conversation)
 }
 
+function capturePendingRenames(conversationId: string): PendingConversationRename[] | undefined {
+  const pending = pendingRecordRenames.get(conversationId)
+  return pending && [...pending]
+}
+
+function projectCommittedRename(conversation: Conversation, renames: readonly PendingConversationRename[] | undefined): Conversation {
+  const rename = renames?.findLast(item => item.committed)
+  return rename ? { ...conversation, title: rename.title, updatedAt: Math.max(conversation.updatedAt, rename.updatedAt) } : conversation
+}
+
 export function saveConversationRecord(conversation: Conversation, options: {
   prepare?: (conversation: Conversation) => Conversation
   draft?: boolean
@@ -200,11 +212,12 @@ export function saveConversationRecord(conversation: Conversation, options: {
   // Capture which sends this snapshot follows. Later transcript edits must not
   // change what an earlier snapshot writes, even if neither has executed yet.
   const retained = earlier.filter(turn => !turn.discarded)
+  const renames = capturePendingRenames(conversation.id)
   // Late stream/stop snapshots can still be queued for a visible row. Keep
   // them if delete fails, but don't upsert after a delete unless a replacement restored the row.
   return enqueueConversationMutation(async () => {
     if (deletion?.committed || (options.draft && !earlier.some(turn => turn.committed))) return
-    const projected = projectCommittedUserTurns(conversation, retained)
+    const projected = projectCommittedRename(projectCommittedUserTurns(conversation, retained), renames)
     await boundPersistence.saveRecord(options.prepare?.(projected) ?? projected)
   }, conversation.id)
 }
@@ -222,6 +235,7 @@ export function saveConversationUserTurn(
   const deletion = pendingRecordDeletions.get(conversation.id)
   const pending = pendingUserTurns.get(conversation.id) ?? new Set<PendingConversationUserTurn>()
   const earlier = [...pending].filter(turn => !turn.discarded)
+  const renames = capturePendingRenames(conversation.id)
   const beforeMessageIds = new Set([
     ...conversation.messages.map(message => message.id), ...earlier.map(turn => turn.messageId),
   ])
@@ -239,7 +253,7 @@ export function saveConversationUserTurn(
   return enqueueConversationMutation(async () => {
     try {
       if (deletion?.committed) throw new Error('conversation_user_projection_missing')
-      const projected = turn.project(projectCommittedUserTurns(conversation, earlier))
+      const projected = turn.project(projectCommittedRename(projectCommittedUserTurns(conversation, earlier), renames))
       await boundPersistence.saveRecord(prepare(projected))
       turn.committed = true
       try { onCommitted(turn.discarded ? undefined : turn.project) } catch { /* An observer cannot reject a committed send. */ }
@@ -251,11 +265,27 @@ export function saveConversationUserTurn(
   }, conversation.id)
 }
 
-export function renameConversationRecord(conversationId: string, title: string, updatedAt: number): Promise<boolean> {
+export function renameConversationRecord(conversationId: string, title: string, updatedAt: number, onCommitted?: () => void): Promise<boolean> {
+  if (isConversationStoreRestoreBlocked()) return Promise.reject(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
   const boundPersistence = requirePersistence()
+  const rename: PendingConversationRename = { title, updatedAt, committed: false }
+  const pending = pendingRecordRenames.get(conversationId) ?? new Set<PendingConversationRename>()
+  pending.add(rename)
+  pendingRecordRenames.set(conversationId, pending)
   return enqueueConversationMutation(async () => {
-    if (!boundPersistence.renameRecord) throw new Error('conversation_title_write_unavailable')
-    return boundPersistence.renameRecord(conversationId, title, updatedAt)
+    try {
+      if (!boundPersistence.renameRecord) throw new Error('conversation_title_write_unavailable')
+      rename.committed = await boundPersistence.renameRecord(conversationId, title, updatedAt)
+      // Publish before the queue releases: snapshots taken while waiting retain
+      // this result and snapshots taken afterwards already contain the new title.
+      if (rename.committed) {
+        try { onCommitted?.() } catch { /* An observer cannot reject a committed rename. */ }
+      }
+      return rename.committed
+    } finally {
+      pending.delete(rename)
+      if (!pending.size) pendingRecordRenames.delete(conversationId)
+    }
   }, conversationId)
 }
 
@@ -309,6 +339,7 @@ export function replaceConversationRecords(
 ): Promise<void> {
   const boundPersistence = requirePersistence()
   const earlierDeletions = new Map(pendingRecordDeletions)
+  const earlierRenames = [...pendingRecordRenames.values()].flatMap(renames => [...renames])
   return enqueueConversationMutation(async () => {
     if (mode === 'local-data-reset') {
       if (conversations.length || !boundPersistence.resetRecords) throw new Error('conversation_local_data_reset_unavailable')
@@ -316,6 +347,8 @@ export function replaceConversationRecords(
     } else {
       await boundPersistence.replaceRecords(conversations)
     }
+    // Later saves can hold rename results from the replaced transcript.
+    for (const rename of earlierRenames) rename.committed = false
     const conversationIds = conversations.map(item => item.id)
     // Reset the trackers captured by queued saves, even if the delete has finished.
     // A later queued delete can mark its tracker committed again.

@@ -298,7 +298,7 @@ let conversationReadRevision = 0
 let historyReadGeneration = 0
 let historyRowRevision = 0
 let userTurnProjectionRevision = 0
-const pendingUserTurnWrites = new Set<Promise<Conversation>>()
+const pendingConversationProjectionWrites = new Set<Promise<Conversation | boolean>>()
 const pendingConversationRemovals = new Map<string, Promise<boolean>>()
 let pendingConversationClear: Promise<void> | undefined
 
@@ -614,50 +614,37 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (isConversationStoreRestoreBlocked() || pendingConversationClear || isConversationLocked(id)) return false
     const state = get()
     const readRevision = conversationReadRevision
-    const previous = state.conversations.find(conversation => conversation.id === id)
     const updatedAt = Date.now()
-    const patchLoaded = (update: (conversation: Conversation) => Conversation) => set(current => {
-      const index = current.conversations.findIndex(conversation => conversation.id === id)
-      if (index === -1) return current
-      const conversation = current.conversations[index]
-      const updated = update(conversation)
-      if (updated === conversation) return current
-      const conversations = [...current.conversations]
-      conversations[index] = updated
-      return { conversations }
-    })
-    const updateTitle = (conversation: Conversation) => ({ ...conversation, title, updatedAt })
     if (state.draftConversationIds.has(id)) {
-      if (!previous) return false
-      patchLoaded(updateTitle)
+      if (!state.conversations.some(conversation => conversation.id === id)) return false
+      set(current => ({ conversations: current.conversations.map(conversation => conversation.id === id ? { ...conversation, title, updatedAt } : conversation) }))
       if (hasPendingConversationUserTurn(id)) {
         return persistConversationRecord(get().conversations, id, { draft: true }).then(() => true, () => false)
       }
       return true
     }
-    // Queue a metadata-only write. An unloaded search hit must not be hydrated,
-    // and a loaded chat's subsequent saves need to see the new title immediately.
-    const write = trackConversationPersistence(renameConversationRecord(id, title, updatedAt))
-    if (previous) patchLoaded(updateTitle)
-    const saved = await write.catch(() => false)
-    if (saved) {
+    // Keep the last saved title until this metadata-only write commits.
+    const previousUpdatedAt = state.conversations.find(conversation => conversation.id === id)?.updatedAt
+    const write = trackConversationPersistence(renameConversationRecord(id, title, updatedAt, () => {
       // A page started before this commit can contain the old title even if
       // the affected chat was never opened. Retry that read against storage.
       historyRowRevision++
-      if (readRevision === conversationReadRevision) set(current => ({
+      if (readRevision !== conversationReadRevision) return
+      set(current => ({
+        conversations: current.conversations.some(conversation => conversation.id === id)
+          ? current.conversations.map(conversation => conversation.id === id ? {
+              ...conversation, title,
+              updatedAt: conversation.updatedAt === previousUpdatedAt ? updatedAt : Math.max(conversation.updatedAt, updatedAt),
+            } : conversation)
+          : current.conversations,
         historyRows: current.historyRows.some(row => row.id === id)
           ? current.historyRows.map(row => row.id === id ? { ...row, title, updatedAt } : row)
           : current.historyRows,
       }))
-    }
-    if (readRevision !== conversationReadRevision) return saved
-    if (!saved && previous) {
-      patchLoaded(conversation => conversation.title === title && conversation.updatedAt === updatedAt
-        ? { ...conversation, title: previous.title, updatedAt: previous.updatedAt } : conversation)
-    } else if (saved && !previous) {
-      patchLoaded(conversation => conversation.updatedAt < updatedAt ? updateTitle(conversation) : conversation)
-    }
-    return saved
+    }))
+    pendingConversationProjectionWrites.add(write)
+    try { return await write } catch { return false }
+    finally { pendingConversationProjectionWrites.delete(write) }
   },
 
   updateConversation: (id: string, updates: Partial<Conversation>) => {
@@ -906,11 +893,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       })
       if (persistSelection && get().currentId === convId) void trackConversationPersistence(writeActiveConversationSelection(convId))
     }))
-    pendingUserTurnWrites.add(writing)
+    pendingConversationProjectionWrites.add(writing)
     try {
       return await writing
     } finally {
-      pendingUserTurnWrites.delete(writing)
+      pendingConversationProjectionWrites.delete(writing)
       // Switching chats normally discards the old local-only shell. Retain it
       // while its save can succeed, and discard it if no send did.
       if (!hasPendingConversationUserTurn(convId)) set(state => {
@@ -1123,8 +1110,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Snapshot only after pending single-record deletes settle, and prohibit
       // new ones until rollback can no longer restore a committed deletion.
       if (pendingConversationRemovals.size) await Promise.all(pendingConversationRemovals.values())
-      // A failed clear must restore only the state after admitted sends settle.
-      if (pendingUserTurnWrites.size) await Promise.allSettled(pendingUserTurnWrites)
+      // A failed clear must restore the state after admitted sends and renames settle.
+      if (pendingConversationProjectionWrites.size) await Promise.allSettled(pendingConversationProjectionWrites)
       assertConversationRestoreAllowsWrites(restoreRevision)
       const previous = get()
       const selectionRevision = getActiveConversationSelectionRevision()

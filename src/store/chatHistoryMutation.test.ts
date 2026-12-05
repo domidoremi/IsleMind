@@ -315,7 +315,7 @@ it.each([0, 1, 2, 3, 4])('does not reinsert a deleted row when page and write se
   expect(chat().historyRows.some(item => item.id === id)).toBe(false)
 })
 
-it('reverts an unsuccessful optimistic rename even when a regular history refresh also fails', async () => {
+it('retains the saved title when a rename and regular history refresh both fail', async () => {
   const failure = new Error('database unavailable')
   const chat = useChatStore.getState
   const current = chat().getCurrent()!
@@ -330,13 +330,130 @@ it('reverts an unsuccessful optimistic rename even when a regular history refres
 
   const renaming = chat().rename(current.id, 'Uncommitted title')
   await renameStarted.promise
-  expect(chat().getCurrent()?.title).toBe('Uncommitted title')
+  expect(chat().getCurrent()?.title).toBe(current.title)
   const refreshing = chat().load().catch(error => error)
   commit.resolve()
   expect(await renaming).toBe(false)
   expect(await refreshing).toBe(failure)
   expect(chat().getCurrent()?.title).toBe(current.title)
   expect(database.get(current.id)?.title).toBe(current.title)
+})
+
+it.each([false, true])('saves the final answer with only a committed rename (commits: %s)', async commits => {
+  const state = useChatStore.getState
+  const initial = database.get('c-0')!
+  const streaming = { ...initial, messages: [{ ...initial.messages[0], role: 'assistant' as const, status: 'streaming' as const }] }
+  database.set(streaming.id, streaming)
+  useChatStore.setState({ conversations: [streaming] })
+  const started = deferred<void>()
+  const finish = deferred<void>()
+  renameRecord.mockImplementationOnce(async (id, title, updatedAt) => {
+    started.resolve()
+    await finish.promise
+    if (!commits) throw new Error('database temporarily unavailable')
+    database.set(id, { ...streaming, title, updatedAt })
+    return true
+  })
+  const requestedTitle = 'Renamed while waiting for the answer'
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(10_000)
+  try {
+    const renaming = state().rename(streaming.id, requestedTitle)
+    await started.promise
+    clock.mockReturnValue(10_100)
+    state().updateMessage(streaming.id, streaming.messages[0].id, { status: 'done', content: 'The completed answer' })
+    finish.resolve()
+    await expect(renaming).resolves.toBe(commits)
+    const reopened = await loadConversationRecord(streaming.id)
+    const title = commits ? requestedTitle : streaming.title
+    for (const conversation of [state().getCurrent(), reopened]) {
+      expect(conversation).toMatchObject({ title, updatedAt: 10_100,
+        messages: [{ content: 'The completed answer', status: 'done' }] })
+    }
+    expect(state().historyRows.find(row => row.id === streaming.id)?.title).toBe(title)
+    expect(renameRecord).toHaveBeenCalledTimes(1)
+    expect(persistence.saveRecord).toHaveBeenCalledTimes(1)
+    expect(persistence.loadRecord).toHaveBeenCalledTimes(1) // only the explicit reopen
+  } finally { clock.mockRestore() }
+})
+
+it('saves a queued first turn with the last successful title when the next rename fails', async () => {
+  const state = useChatStore.getState
+  const chat = { ...database.get('c-0')!, title: '', messages: [] }
+  database.set(chat.id, chat)
+  useChatStore.setState({ conversations: [chat] })
+  const started = deferred<void>()
+  const finish = deferred<void>()
+  renameRecord.mockImplementationOnce(async (id, title, updatedAt) => {
+    started.resolve()
+    await finish.promise
+    database.set(id, { ...chat, title, updatedAt })
+    return true
+  }).mockRejectedValueOnce(new Error('database temporarily unavailable'))
+
+  const committedTitle = 'Chosen title'
+  const first = state().rename(chat.id, committedTitle)
+  await started.promise
+  const second = state().rename(chat.id, 'Failed title')
+  const message = { id: 'new-turn', role: 'user', content: 'First message', timestamp: Date.now(), status: 'done' } as const
+  const sending = state().commitUserMessage(chat.id, message)
+  finish.resolve()
+  const [renamed, failed, saved] = await Promise.all([first, second, sending])
+  expect([renamed, failed]).toEqual([true, false])
+  for (const conversation of [saved, database.get(chat.id), state().getCurrent()]) {
+    expect(conversation).toMatchObject({ title: committedTitle, messages: [message] })
+  }
+  expect(persistence.saveRecord).toHaveBeenCalledTimes(1)
+  expect(persistence.loadRecord).not.toHaveBeenCalled()
+})
+
+it('restores the committed title if clearing history after an admitted rename fails', async () => {
+  const state = useChatStore.getState
+  const chat = state().getCurrent()!
+  const started = deferred<void>()
+  const finish = deferred<void>()
+  renameRecord.mockImplementationOnce(async (id, title, updatedAt) => {
+    started.resolve()
+    await finish.promise
+    database.set(id, { ...chat, title, updatedAt })
+    return true
+  })
+  const failure = new Error('clear failed')
+  jest.mocked(persistence.replaceRecords).mockRejectedValueOnce(failure)
+  const title = 'Title before clear'
+  const renaming = state().rename(chat.id, title)
+  await started.promise
+  const clearing = state().clearAll().catch(error => error)
+  finish.resolve()
+  await expect(renaming).resolves.toBe(true)
+  await expect(clearing).resolves.toBe(failure)
+  expect(state().getCurrent()).toEqual(database.get(chat.id))
+  expect(state().historyRows.find(row => row.id === chat.id)?.title).toBe(title)
+})
+
+it('does not copy a queued rename to later saves of a replacement record with the same ID', async () => {
+  const state = useChatStore.getState
+  const chat = state().getCurrent()!
+  const started = deferred<void>()
+  const finish = deferred<void>()
+  renameRecord.mockImplementationOnce(async (id, title, updatedAt) => {
+    started.resolve()
+    await finish.promise
+    database.set(id, { ...chat, title, updatedAt })
+    return true
+  })
+
+  const renaming = state().rename(chat.id, 'Title of old conversation')
+  await started.promise
+  const replacement = { ...chat, title: 'Replacement title', messages: [{ ...chat.messages[0], id: 'replacement-message' }] }
+  state().importData([replacement])
+  state().updateMessage(chat.id, 'replacement-message', { content: 'Edited replacement' })
+  finish.resolve()
+  await expect(renaming).resolves.toBe(true)
+  const reopened = await loadConversationRecord(chat.id)
+  for (const conversation of [reopened, state().getCurrent()]) {
+    expect(conversation).toMatchObject({ title: replacement.title,
+      messages: [{ id: 'replacement-message', content: 'Edited replacement' }] })
+  }
 })
 
 it('keeps an unloaded browse row unchanged when its rename or delete fails', async () => {
