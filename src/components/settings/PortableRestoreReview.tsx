@@ -43,6 +43,7 @@ export function PortableRestoreReview({ preview }: { preview: PortableDataRestor
             {t('maintenanceExperience.restoreCategory', { category: categoryLabel(category), count: preview.counts[category] })}
           </Text>
           {actions.length ? <Text style={body}>{actions.map(action => t(`maintenanceExperience.restoreActions.${action}`)).join(' · ')}</Text> : null}
+          {category === 'workspaces' && preview.hasWorkspaceLinkCandidates ? <Text style={body}>{t('maintenanceExperience.restoreWorkspaceLinksMayChange')}</Text> : null}
         </View>
       })}
     </View>

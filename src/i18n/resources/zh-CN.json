@@ -5385,6 +5385,7 @@
     "restoreModelConfigurationOnly": "保留当前模型目录。恢复手动模型、别名、选择状态及参数。",
     "restoreNetworkDestinationsPreserved": "保留当前代理、自定义搜索及诊断外发地址。",
     "restoreCategory": "{{category}} · {{count}} 条",
+    "restoreWorkspaceLinksMayChange": "恢复后，匹配的对话可能会改用其他工作区。",
     "restoreActions": {
       "create": "新增",
       "replace": "替换",

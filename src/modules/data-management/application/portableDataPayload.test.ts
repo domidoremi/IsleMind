@@ -650,10 +650,12 @@ it('ignores unused workspace keys when the backup selects only providers', async
   }, { mode: 'selective', categories: ['providers'] }, now())
   const empty = createEmptyTavernSnapshot(now())
   backup.payload.tavernSnapshots = { 'archive room': empty, 'archive-room': empty, '!!!': empty }
+  backup.payload.tavernActiveScopes = { conversation: 'archive-room' }
   const confirmRestore = jest.fn(async (_preview: PortableDataRestorePreview) => true)
 
   expect(await payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })).toMatchObject({ ok: true })
   expect(confirmRestore.mock.calls[0]?.[0]).toMatchObject({ counts: { workspaces: 0 } })
+  expect(confirmRestore.mock.calls[0]?.[0].hasWorkspaceLinkCandidates).toBeUndefined()
   expect(importedPlans[0].tavernEntries).toEqual([])
 })
 
@@ -673,6 +675,7 @@ it.each<{
   switchLink?: { owner: string; target: string | null; afterMerge?: boolean }
   expected: string
   expectedOther?: string
+  linkHint?: boolean
   stale?: boolean
 }>([
   { description: 'protects a newer link for the same chat', linkOwner: 'primary chat',
@@ -688,11 +691,11 @@ it.each<{
     switchLink: { owner: primaryChat, target: recentRoom }, expected: recentRoom },
   { description: 'uses the existing repository fence after planning', switchLink: { owner: primaryChat, target: recentRoom, afterMerge: true },
     expected: recentRoom, stale: true },
-  { description: 'restores a link for a local chat with no explicit setting', primaryBefore: 'implicit', linksOnly: true, expected: backupRoom },
-  { description: 'ignores a link for an unknown chat', linkOwner: 'unknown-chat', expected: priorRoom },
+  { description: 'restores a link for a local chat with no explicit setting', primaryBefore: 'implicit', linksOnly: true, expected: backupRoom, linkHint: true },
+  { description: 'ignores a link for an unknown chat', linkOwner: 'unknown-chat', expected: priorRoom, linkHint: true },
   { description: 'ignores a link to a missing workspace', linkTarget: 'missing-room', expected: priorRoom },
-  { description: 'ignores a self link', linkTarget: primaryChat, expected: priorRoom },
-  { description: 'ignores an invalid workspace ID', linkTarget: '!!!', expected: priorRoom },
+  { description: 'ignores a self link', linkOwner: 'primary chat', linkTarget: primaryChat, expected: priorRoom, linkHint: false },
+  { description: 'ignores an invalid workspace ID', linkTarget: '!!!', expected: priorRoom, linkHint: false },
   { description: 'still replaces associations on full restore', full: true, expected: backupRoom, expectedOther: otherChat },
 ])('workspace association restore: $description', async scenario => {
   const { dependencies } = runtime()
@@ -742,10 +745,11 @@ it.each<{
     tavernActiveScopes: scenario.linkTarget === null ? undefined : { [scenario.linkOwner ?? primaryChat]: scenario.linkTarget ?? backupRoom },
   }, scenario.full ? { mode: 'full' } : { mode: 'selective', categories: ['workspaces'] }, now())
 
-  const result = await payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore: async () => {
+  const confirmRestore = jest.fn(async (_preview: PortableDataRestorePreview) => {
     if (!scenario.switchLink?.afterMerge) await switchLink()
     return true
-  } })
+  })
+  const result = await payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })
 
   expect({
     status: result.ok ? 'committed' : result.reason,
@@ -767,6 +771,9 @@ it.each<{
     applyCalls: scenario.stale && !scenario.switchLink?.afterMerge ? 0 : 1,
     backups: scenario.stale ? 0 : 1,
   })
+  const preview = confirmRestore.mock.calls[0]?.[0]
+  if (scenario.linksOnly) expect(preview.counts.workspaces).toBe(0)
+  if (scenario.linkHint !== undefined) expect(preview.hasWorkspaceLinkCandidates).toBe(scenario.linkHint ? true : undefined)
 })
 
 const emptyUsageSnapshot = {

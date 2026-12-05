@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react-native'
+import { fireEvent, render, within } from '@testing-library/react-native'
 import { useImperativeHandle, type Ref } from 'react'
 import { Platform, View, type ViewProps } from 'react-native'
 import type { PortableDataRestorePreview } from '@/modules/data-management'
@@ -56,6 +56,19 @@ it('shows which connection and model settings will stay local before confirmatio
   expect(screen.getByText('保留现有连接。新增连接默认停用。')).toBeTruthy()
   expect(screen.getByText('保留当前模型目录。恢复手动模型、别名、选择状态及参数。')).toBeTruthy()
   expect(screen.getByText('保留当前代理、自定义搜索及诊断外发地址。')).toBeTruthy()
+})
+
+it('explains workspace links in the workspaces row even with zero workspace records', async () => {
+  const workspacePreview: PortableDataRestorePreview = { ...preview,
+    selection: { mode: 'selective', categories: ['workspaces'] }, selectedCategories: ['workspaces'],
+    actions: [], conflicts: [], missingDependencies: [], hasWorkspaceLinkCandidates: true,
+  }
+  const screen = await render(<PortableRestoreReview preview={workspacePreview} />)
+  const row = within(screen.getByTestId('restore-category-workspaces'))
+  expect(row.getByText('工作区 · 0 条')).toBeTruthy()
+  expect(row.getByText('恢复后，匹配的对话可能会改用其他工作区。')).toBeTruthy()
+  await screen.rerender(<PortableRestoreReview preview={{ ...workspacePreview, hasWorkspaceLinkCandidates: undefined }} />)
+  expect(screen.queryByText('恢复后，匹配的对话可能会改用其他工作区。')).toBeNull()
 })
 
 it('reveals large conflict lists in bounded batches without hiding dependency warnings', async () => {

@@ -51,6 +51,8 @@ export interface PortableDataRestorePreview {
   missingDependencies: string[]
   conflicts: Array<{ category: PortableBackupCategory; id: string }>
   actions: Array<{ category: PortableBackupCategory; action: 'skip' | 'replace' | 'merge' | 'create'; id?: string }>
+  /** The selected backup contains workspace links that may apply to matching conversations. */
+  hasWorkspaceLinkCandidates?: true
   safeRollbackRequired: true
   secretsIncluded: false
   preserveSecureState: boolean

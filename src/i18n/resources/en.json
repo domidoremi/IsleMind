@@ -5409,6 +5409,7 @@
     "restoreModelConfigurationOnly": "Current model catalogs are kept. Manual models, aliases, selections, and parameters are restored.",
     "restoreNetworkDestinationsPreserved": "Current proxy, custom search, and diagnostics endpoints are kept.",
     "restoreCategory": "{{category}} · {{count}} records",
+    "restoreWorkspaceLinksMayChange": "Restoring may change which workspace a matching conversation uses.",
     "restoreActions": {
       "create": "Create",
       "replace": "Replace",

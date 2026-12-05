@@ -403,6 +403,9 @@ export function createPortableDataPayloadRuntime(
             },
           })
           const preview = createPreview(sources)
+          if (importedLinkOwners.length > 0 && Object.keys(filterTavernActiveScopeLinks(importedActiveScopeLinks, {})).length > 0) {
+            preview.hasWorkspaceLinkCandidates = true
+          }
           if (selective) {
             reviewedConflicts = new Set(preview.conflicts.map(restoreConflictKey))
             reviewedWorkspaceSnapshots = sources.workspaceReviewSnapshots

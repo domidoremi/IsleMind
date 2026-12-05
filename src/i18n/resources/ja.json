@@ -5368,6 +5368,7 @@
     "restoreModelConfigurationOnly": "現在のモデル一覧は保持されます。手動登録モデル、別名、選択状態、パラメーターを復元します。",
     "restoreNetworkDestinationsPreserved": "現在のプロキシ、カスタム検索、診断データの送信先は保持されます。",
     "restoreCategory": "{{category}} · {{count}} 件",
+    "restoreWorkspaceLinksMayChange": "一致する会話がある場合、復元によってその会話が使うワークスペースが変わることがあります。",
     "restoreActions": {
       "create": "追加",
       "replace": "置換",
