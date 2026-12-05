@@ -411,7 +411,7 @@ function hasTavernExportAuditOmissions(audit: TavernExportAudit): boolean {
     audit.pendingSceneChangeOmitted > 0
 }
 
-function filterTavernActiveScopeLinks(
+export function filterTavernActiveScopeLinks(
   scopesByConversationId: Readonly<Record<string, string>>,
   options: TavernActiveScopeLinksExportOptions,
 ): Record<string, string> {

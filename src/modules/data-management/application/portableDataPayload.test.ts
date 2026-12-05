@@ -1,4 +1,5 @@
 import { describe, expect, it, jest } from '@jest/globals'
+import { createHash } from 'node:crypto'
 import type { PortableDataImportFailureReason, PortableDataRestorePreview } from '../contracts'
 import type { UsagePortableSnapshotRepository } from '@/modules/diagnostics'
 import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
@@ -7,6 +8,7 @@ import {
   cloneCanonicalTavernSnapshot,
   createEmptyTavernSnapshot,
   createKeyValueTavernWorkspaceRepository,
+  createTavernPortableWorkspaceImportRuntime,
   createTavernWorkspaceApplication,
   createTavernWorkspacePersistence,
   tavernSnapshotCodec,
@@ -653,6 +655,118 @@ it('ignores unused workspace keys when the backup selects only providers', async
   expect(await payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })).toMatchObject({ ok: true })
   expect(confirmRestore.mock.calls[0]?.[0]).toMatchObject({ counts: { workspaces: 0 } })
   expect(importedPlans[0].tavernEntries).toEqual([])
+})
+
+const priorRoom = 'local-room'
+const recentRoom = 'recent-room'
+const backupRoom = 'backup-room'
+const primaryChat = 'primary-chat'
+const otherChat = 'other-chat'
+
+it.each<{
+  description: string
+  primaryBefore?: 'implicit'
+  linkOwner?: string
+  linkTarget?: string | null
+  linksOnly?: boolean
+  full?: boolean
+  switchLink?: { owner: string; target: string | null; afterMerge?: boolean }
+  expected: string
+  expectedOther?: string
+  stale?: boolean
+}>([
+  { description: 'protects a newer link for the same chat', linkOwner: 'primary chat',
+    switchLink: { owner: primaryChat, target: recentRoom }, expected: recentRoom, stale: true },
+  { description: 'protects a new link from an implicit setting', primaryBefore: 'implicit', linksOnly: true,
+    switchLink: { owner: primaryChat, target: recentRoom }, expected: recentRoom, stale: true },
+  { description: 'protects a return to the implicit setting', switchLink: { owner: primaryChat, target: null },
+    expected: primaryChat, stale: true },
+  { description: 'keeps an unrelated chat switch', switchLink: { owner: otherChat, target: recentRoom },
+    expected: backupRoom, expectedOther: recentRoom },
+  { description: 'accepts a switch that already matches the backup', switchLink: { owner: primaryChat, target: backupRoom }, expected: backupRoom },
+  { description: 'keeps a chat switch omitted by the backup', linkTarget: null,
+    switchLink: { owner: primaryChat, target: recentRoom }, expected: recentRoom },
+  { description: 'uses the existing repository fence after planning', switchLink: { owner: primaryChat, target: recentRoom, afterMerge: true },
+    expected: recentRoom, stale: true },
+  { description: 'restores a link for a local chat with no explicit setting', primaryBefore: 'implicit', linksOnly: true, expected: backupRoom },
+  { description: 'ignores a link for an unknown chat', linkOwner: 'unknown-chat', expected: priorRoom },
+  { description: 'ignores a link to a missing workspace', linkTarget: 'missing-room', expected: priorRoom },
+  { description: 'ignores a self link', linkTarget: primaryChat, expected: priorRoom },
+  { description: 'ignores an invalid workspace ID', linkTarget: '!!!', expected: priorRoom },
+  { description: 'still replaces associations on full restore', full: true, expected: backupRoom, expectedOther: otherChat },
+])('workspace association restore: $description', async scenario => {
+  const { dependencies } = runtime()
+  const { now } = dependencies
+  const { repository, workspaces } = keyValueWorkspaceFixture(now)
+  const newRoom = 'new-room'
+  const snapshot = upsertTavernCharacter(createEmptyTavernSnapshot(now()), { id: 'character', name: 'A character' }, now())
+  for (const room of [priorRoom, recentRoom, backupRoom]) await workspaces.saveTavernSnapshot(snapshot, room)
+  if (!scenario.primaryBefore) await workspaces.setTavernActiveScopeId(primaryChat, priorRoom)
+  await workspaces.setTavernActiveScopeId(otherChat, priorRoom)
+  const localChats = [primaryChat, otherChat].map(id => ({ id, title: id, providerId: null, model: null, messages: [],
+    systemPrompt: '', temperature: 0, maxTokens: 10, createdAt: now(), updatedAt: now() }))
+  const backups = new Map<string, string>()
+  const workspaceImport = createTavernPortableWorkspaceImportRuntime({
+    repository, now, digest: { digest: value => `sha256:${createHash('sha256').update(value).digest('hex')}` },
+    backups: { read: async id => backups.get(id), async create(id, value) {
+      if (backups.has(id)) return 'exists'
+      backups.set(id, value)
+      return 'created'
+    } },
+  })
+  const apply = jest.fn(workspaceImport.importWorkspace)
+  const switchLink = async () => {
+    const changed = scenario.switchLink
+    if (changed) await workspaces.setTavernActiveScopeId(changed.owner, changed.target)
+  }
+  const payloadRuntime = createPortableDataPayloadRuntime({
+    ...dependencies,
+    conversations: { ...dependencies.conversations, loadAll: async () => localChats },
+    workspaces: { listScopeIds: workspaces.listTavernScopeIds, exportWorkspaceState: workspaces.exportTavernWorkspaceState,
+      loadRestoreSource: workspaces.loadTavernRestoreSource },
+    recovery: { async importApplication({ buildPlan }) {
+      const plan = await buildPlan()
+      if (!plan) return { status: 'rolled_back', cancellationObserved: false, reason: 'preview_changed' }
+      if (scenario.switchLink?.afterMerge) await switchLink()
+      const outcome = await apply({ backupId: 'workspace-link-review', entries: plan.tavernEntries,
+        activeScopeLinks: plan.tavernActiveScopeLinks, activeScopeOptions: { conversationIds: plan.conversationIds },
+        expectedSourceRevision: plan.tavernMergeBaseRevision })
+      if (!outcome.ok && outcome.error.code !== 'source_revision_changed') throw new Error(outcome.error.message)
+      return outcome.ok ? { status: 'committed', cancellationObserved: false }
+        : { status: 'rolled_back', cancellationObserved: false, reason: 'preview_changed' }
+    } },
+  })
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: 2, exportedAt: now(), settings: null, providers: [], conversations: scenario.full ? localChats : [],
+    tavernSnapshots: scenario.linksOnly ? undefined : scenario.full ? { [newRoom]: snapshot, [backupRoom]: snapshot } : { [newRoom]: snapshot },
+    tavernActiveScopes: scenario.linkTarget === null ? undefined : { [scenario.linkOwner ?? primaryChat]: scenario.linkTarget ?? backupRoom },
+  }, scenario.full ? { mode: 'full' } : { mode: 'selective', categories: ['workspaces'] }, now())
+
+  const result = await payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore: async () => {
+    if (!scenario.switchLink?.afterMerge) await switchLink()
+    return true
+  } })
+
+  expect({
+    status: result.ok ? 'committed' : result.reason,
+    links: await workspaces.exportTavernActiveScopeLinks(),
+    primary: await workspaces.resolveTavernActiveScopeId(primaryChat),
+    other: await workspaces.resolveTavernActiveScopeId(otherChat),
+    addedRoom: (await workspaces.listTavernScopeIds()).includes(newRoom),
+    applyCalls: apply.mock.calls.length,
+    backups: backups.size,
+  }).toEqual({
+    status: scenario.stale ? 'preview_changed' : 'committed',
+    links: {
+      ...(scenario.expected === primaryChat ? {} : { [primaryChat]: scenario.expected }),
+      ...(scenario.full ? {} : { [otherChat]: scenario.expectedOther ?? priorRoom }),
+    },
+    primary: scenario.expected,
+    other: scenario.expectedOther ?? priorRoom,
+    addedRoom: !scenario.stale && !scenario.linksOnly,
+    applyCalls: scenario.stale && !scenario.switchLink?.afterMerge ? 0 : 1,
+    backups: scenario.stale ? 0 : 1,
+  })
 })
 
 const emptyUsageSnapshot = {

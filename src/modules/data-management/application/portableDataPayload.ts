@@ -24,6 +24,7 @@ import {
   sanitizeSettingsForPortableExport,
 } from '@/modules/settings'
 import {
+  filterTavernActiveScopeLinks,
   normalizeTavernWorkspaceScopeId,
   type TavernExportOptions,
   type TavernSnapshot,
@@ -375,6 +376,8 @@ export function createPortableDataPayloadRuntime(
           : []
         const importedTavernEntries = Object.entries(importedTavernSnapshots ?? {})
           .map(([scopeId, snapshot]) => ({ scopeId, snapshot }))
+        const importedActiveScopeLinks = has('workspaces') ? payload.tavernActiveScopes ?? {} : {}
+        const importedLinkOwners = Object.keys(importedActiveScopeLinks)
         const workspaceReviewScopeIds = selective && options.confirmRestore && importedTavernEntries.length > 0
           ? new Set(importedTavernEntries.map(({ scopeId }) => scopeId))
           : undefined
@@ -387,18 +390,23 @@ export function createPortableDataPayloadRuntime(
         let reviewedConflicts: Set<string> | undefined
         let reviewedConversations: Map<string, string> | undefined
         let reviewedWorkspaceSnapshots: ReadonlyMap<string, string> | undefined
+        let reviewedWorkspaceLinks: Readonly<Record<string, string>> | undefined
         let reviewedSkills: ReadonlyMap<string, string> | undefined
         let reviewedMcpServers: ReadonlyMap<string, string> | undefined
         let reviewedDocumentRevisions: ReadonlyMap<string, string | null> | undefined
         if (options.confirmRestore) {
           const sources = await loadPortableRestoreSources(dependencies, selection, {
             includeDocuments: importedDocuments !== undefined,
-            workspacePreview: { reviewScopeIds: workspaceReviewScopeIds, signal: options.signal },
+            workspacePreview: {
+              conversationIds: selective ? importedLinkOwners : [],
+              options: { reviewScopeIds: workspaceReviewScopeIds, signal: options.signal },
+            },
           })
           const preview = createPreview(sources)
           if (selective) {
             reviewedConflicts = new Set(preview.conflicts.map(restoreConflictKey))
             reviewedWorkspaceSnapshots = sources.workspaceReviewSnapshots
+            reviewedWorkspaceLinks = sources.workspaceActiveScopeLinks
             const collidingConversationIds = new Set(preview.conflicts
               .filter(conflict => conflict.category === 'conversations').map(conflict => conflict.id))
             reviewedConversations = new Map(sources.conversations
@@ -442,6 +450,15 @@ export function createPortableDataPayloadRuntime(
                   signal: options.signal, reviewScopeIds: workspaceReviewScopeIds,
                 })
               : undefined
+            const tavernEntries = workspaceSource
+              ? mergeWorkspaceEntries(workspaceSource.entries, importedTavernEntries)
+              : importedTavernEntries
+            // Discard invalid incoming links before they can shadow valid local links in the merge.
+            const admittedWorkspaceLinks = workspaceSource && importedLinkOwners.length > 0
+              ? filterTavernActiveScopeLinks(importedActiveScopeLinks, {
+                  conversationIds, scopeIds: tavernEntries.map(({ scopeId }) => scopeId),
+                })
+              : importedActiveScopeLinks
             if (current && reviewedConflicts) {
               const conflicts = reviewedConflicts
               const chats = reviewedConversations
@@ -455,6 +472,8 @@ export function createPortableDataPayloadRuntime(
                   chats.get(conversation.id) !== JSON.stringify(conversation)) ||
                 (reviewedWorkspaceSnapshots && workspaceSource &&
                   !matchesRecordSnapshot(reviewedWorkspaceSnapshots, workspaceSource.reviewSnapshots)) ||
+                (reviewedWorkspaceLinks && workspaceSource &&
+                  overwritesChangedWorkspaceLink(reviewedWorkspaceLinks, workspaceSource.activeScopeLinks, admittedWorkspaceLinks)) ||
                 (reviewedSkills && !matchesRecordSnapshot(reviewedSkills, snapshotMatchingRecords(current.skills, importedSkills))) ||
                 (reviewedMcpServers && !matchesRecordSnapshot(reviewedMcpServers, snapshotMatchingRecords(current.mcpServers, importedMcpServers))) ||
                 (reviewedDocumentRevisions && !matchesSavedDocumentRevisions(current.documents ?? [], reviewedDocumentRevisions))) return undefined
@@ -465,9 +484,6 @@ export function createPortableDataPayloadRuntime(
               : [null, 'system'] as const
             conversationCount = conversations.length
             const knowledge = payload.context ?? {}
-            const importedActiveScopeLinks = isRecord(payload.tavernActiveScopes)
-              ? payload.tavernActiveScopes as Record<string, string>
-              : {}
 
             return {
               portableSource: json,
@@ -494,10 +510,8 @@ export function createPortableDataPayloadRuntime(
               savedDocuments: importedDocuments,
               reviewedDocumentRevisions,
               agentDefinitions: importedAgents,
-              tavernEntries: workspaceSource
-                ? mergeWorkspaceEntries(workspaceSource.entries, importedTavernEntries)
-                : importedTavernEntries,
-              tavernActiveScopeLinks: { ...workspaceSource?.activeScopeLinks, ...importedActiveScopeLinks },
+              tavernEntries,
+              tavernActiveScopeLinks: { ...workspaceSource?.activeScopeLinks, ...admittedWorkspaceLinks },
               tavernMergeBaseRevision: workspaceSource?.repositoryRevision,
               conversationIds,
             }
@@ -594,7 +608,9 @@ export function createPortableDataPayloadRuntime(
 async function loadPortableRestoreSources(
   dependencies: PortableDataPayloadRuntimeDependencies,
   selection: Required<PortableBackupSelection>,
-  options: { includeDocuments: boolean; workspacePreview?: TavernWorkspaceRestoreSourceOptions },
+  options: { includeDocuments: boolean; workspacePreview?: {
+    conversationIds: readonly string[]; options: TavernWorkspaceRestoreSourceOptions
+  } },
 ) {
   const has = (category: PortableBackupCategory) => selection.categories.includes(category)
   const workspacePreview = options.workspacePreview
@@ -606,10 +622,9 @@ async function loadPortableRestoreSources(
         : dependencies.conversations.loadAll()
       : undefined,
     has('workspaces') && workspacePreview
-      ? workspacePreview.reviewScopeIds
-        // The preview needs only IDs and reviewed content; link owners are read during apply.
-        ? dependencies.workspaces.loadRestoreSource([], workspacePreview)
-        : dependencies.workspaces.listScopeIds().then(scopeIds => ({ scopeIds, reviewSnapshots: undefined }))
+      ? workspacePreview.options.reviewScopeIds || workspacePreview.conversationIds.length > 0
+        ? dependencies.workspaces.loadRestoreSource(workspacePreview.conversationIds, workspacePreview.options)
+        : dependencies.workspaces.listScopeIds().then(scopeIds => ({ scopeIds, reviewSnapshots: undefined, activeScopeLinks: undefined }))
       : undefined,
     has('skills') ? dependencies.records.loadSkills() : undefined,
     has('mcp') ? dependencies.records.loadMcpServers() : undefined,
@@ -617,6 +632,7 @@ async function loadPortableRestoreSources(
   ])
   return {
     providers, conversations, workspaceIds: workspaces?.scopeIds, workspaceReviewSnapshots: workspaces?.reviewSnapshots,
+    workspaceActiveScopeLinks: workspaces?.activeScopeLinks,
     skills, mcpServers, documents,
   }
 }
@@ -763,6 +779,19 @@ function mergeWorkspaceEntries(
   const byId = new Map(current.map(entry => [entry.scopeId, entry]))
   for (const entry of imported) byId.set(entry.scopeId, entry)
   return [...byId.values()]
+}
+
+function overwritesChangedWorkspaceLink(
+  reviewed: Readonly<Record<string, string>>,
+  current: Readonly<Record<string, string>>,
+  incoming: Readonly<Record<string, string>>,
+): boolean {
+  const targetOf = (links: Readonly<Record<string, string>>, owner: string) =>
+    Object.hasOwn(links, owner) ? links[owner] : undefined
+  return Object.entries(incoming).some(([owner, target]) => {
+    const currentTarget = targetOf(current, owner)
+    return currentTarget !== target && currentTarget !== targetOf(reviewed, owner)
+  })
 }
 
 function mergeById<T extends { id: string }>(
