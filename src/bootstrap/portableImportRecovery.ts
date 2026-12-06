@@ -1446,7 +1446,8 @@ function buildSecureDescriptors(
       kind: 'provider', providerId: provider.providerId, target: null,
     })
     for (const groupId of provider.groupIds) {
-      descriptors.set(`group:${provider.providerId}:${groupId}`, {
+      // Both identities may contain separators; encode the tuple without loss.
+      descriptors.set(`group:${JSON.stringify([provider.providerId, groupId])}`, {
         kind: 'group', providerId: provider.providerId, groupId, target: null,
       })
     }
@@ -1460,7 +1461,7 @@ function buildSecureDescriptors(
     for (let index = 0; index < (provider.credentialGroups ?? []).length; index += 1) {
       const group = provider.credentialGroups![index]
       const groupId = group.id || `group-${index + 1}`
-      descriptors.set(`group:${provider.id}:${groupId}`, {
+      descriptors.set(`group:${JSON.stringify([provider.id, groupId])}`, {
         kind: 'group',
         providerId: provider.id,
         groupId,

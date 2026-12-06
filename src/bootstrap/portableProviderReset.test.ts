@@ -38,7 +38,10 @@ jest.mock('@/modules/assistant-runtime', () => ({ ...jest.requireActual('@/modul
   createSqliteAgentDefinitionRepository: () => ({ clear: jest.fn() }),
 }))
 jest.mock('./portableDataPayload', () => ({ portableDataPayloadRuntime: {} }))
-jest.mock('./conversationPersistence', () => ({ conversationPersistence: { loadReplacementSnapshot: async () => [] } }))
+jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
+  loadReplacementSnapshot: async () => [],
+  readComposerDraftOwner: async () => ({ generation: '0', acceptsUnversionedPrimary: true }),
+} }))
 jest.mock('./knowledgeRepository', () => ({ knowledgeRepository: { loadSnapshot: async () => ({ memories: [], documents: [], chunks: [] }) } }))
 jest.mock('./knowledgePortableSnapshot', () => ({ portableKnowledgeSnapshot: {
   importSnapshot: jest.fn(), prepareImportSnapshot: (snapshot: unknown) => snapshot,
@@ -105,13 +108,58 @@ async function expectConnectionCleared(readCredential: () => Promise<string | nu
   }).toEqual({ persisted: false, providers: [], credentialRemains: false })
 }
 
-function restoreEmptyConnections() {
+function restoreConnections(credentialProviders: AIProvider[] = []) {
   return importPortableApplicationDataWithRecovery(() => ({
     portableSource: 'offline-full-restore-test', selection: { mode: 'full', categories: ['providers'] }, preserveSecureState: false,
-    conversations: [], settings: initialState.settings, providerMetadata: [], credentialProviders: [], skills: [], mcpServers: [],
+    conversations: [], settings: initialState.settings,
+    providerMetadata: credentialProviders.map(provider => ({ ...provider, apiKey: '',
+      credentialGroups: provider.credentialGroups?.map(group => ({ ...group, apiKey: '' })),
+    })),
+    credentialProviders, skills: [], mcpServers: [],
     knowledge: { memories: [], documents: [], chunks: [] }, tavernEntries: [], tavernActiveScopeLinks: {}, conversationIds: [],
   }))
 }
+
+function delimiterCollisionProviders(): AIProvider[] {
+  return [['a:b', 'c'], ['a', 'b:c']].map(([id, groupId], index) => ({
+    id, name: `Offline delimiter fixture ${index}`, type: 'openai-compatible', presetId: 'custom-endpoint',
+    wireProtocol: 'openai-compatible', baseUrl: 'https://restore.invalid/v1', apiKey: '', enabled: false, models: [],
+    credentialGroups: [{ id: groupId, label: 'Offline group', enabled: true, apiKey: `synthetic-group-${index}` }],
+  }))
+}
+
+it('imports both group credentials when their identities share a delimiter encoding', async () => {
+  const providers = delimiterCollisionProviders()
+
+  await expect(restoreConnections(providers)).resolves.toMatchObject({ status: 'committed' })
+
+  expect(store().providers.map(provider => ({ id: provider.id, groupId: provider.credentialGroups?.[0].id })))
+    .toEqual([{ id: 'a:b', groupId: 'c' }, { id: 'a', groupId: 'b:c' }])
+  expect(await Promise.all(providers.map(provider => providerCredentialStorage.getCredentialGroupCredential(
+    provider.id, provider.credentialGroups![0].id,
+  )))).toEqual(['synthetic-group-0', 'synthetic-group-1'])
+  expect(records.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+})
+
+it('removes both source-only group credentials when their identities share a delimiter encoding', async () => {
+  const providers = delimiterCollisionProviders()
+  for (const provider of providers) {
+    const group = provider.credentialGroups![0]
+    await providerCredentialStorage.setCredentialGroupCredential(provider.id, group.id, group.apiKey!)
+  }
+  records.set(providerKey, JSON.stringify(providers.map(provider => ({ ...provider,
+    credentialGroups: provider.credentialGroups?.map(group => ({ ...group, apiKey: '' })),
+  }))))
+
+  await expect(restoreConnections()).resolves.toMatchObject({ status: 'committed' })
+
+  expect(records.get(providerKey)).toBe('[]')
+  expect(store().providers).toEqual([])
+  expect(await Promise.all(providers.map(provider => providerCredentialStorage.getCredentialGroupCredential(
+    provider.id, provider.credentialGroups![0].id,
+  )))).toEqual([null, null])
+  expect(records.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+})
 
 it('rejects a new connection edit during full restore before it can leave an untracked group credential', async () => {
   const id = 'qa-connection-removed-by-restore'
@@ -132,7 +180,7 @@ it('rejects a new connection edit during full restore before it can leave an unt
     records.set(key, value)
   })
 
-  const importing = restoreEmptyConnections()
+  const importing = restoreConnections()
   let edit: Promise<void> | undefined
   let editOutcome: 'pending' | 'saved' | 'rejected' = 'pending'
   const readNewCredential = () => providerCredentialStorage.getCredentialGroupCredential(id, groupId)
@@ -182,7 +230,7 @@ it('settles a previously accepted connection edit before taking the full restore
   const readCredential = () => providerCredentialStorage.getCredentialGroupCredential(id, groupId)
   expect(await readCredential()).toBe(credential)
 
-  await expect(restoreEmptyConnections()).resolves.toMatchObject({ status: 'committed' })
+  await expect(restoreConnections()).resolves.toMatchObject({ status: 'committed' })
   await jest.runOnlyPendingTimersAsync()
   await store().flushProviderPersistence()
   expect({ credential: await readCredential(), providerMetadata: records.get(providerKey) })
@@ -219,11 +267,11 @@ it('drains a legacy connection migration even if settings hydration failed first
     records.set(key, value)
   })
 
-  let importing: ReturnType<typeof restoreEmptyConnections> | undefined
+  let importing: ReturnType<typeof restoreConnections> | undefined
   try {
     await expect(store().load()).rejects.toBeInstanceOf(ApplicationDataRecordPersistenceError)
     await migrationRead.reached
-    importing = restoreEmptyConnections()
+    importing = restoreConnections()
     await jest.advanceTimersByTimeAsync(0)
     const startedWhileMigrationWasPending = writeEnvelope.mock.calls.length > 0
 
