@@ -33,6 +33,30 @@ test('converts typed variable input only on save and rejects invalid numeric or 
   expect(form.variableDrafts.count).toBe('2x')
 })
 
+test('saves only variables still declared after a skill is removed without clearing its unsaved draft', () => {
+  const skills: ScenePlanCatalog = { ...catalog, skillVariables: { ...catalog.skillVariables, removed: [
+    { name: 'topic', type: 'text' }, { name: 'audience', type: 'text' },
+  ] } }
+  const form = scenePlanToForm({ ...plan, configuration: { skillIds: ['s', 'removed'],
+    skillVariables: { count: 2, topic: 'shared topic', audience: 'previous audience' } } }, 0.8)
+  form.variableDrafts.audience = 'unsaved audience'
+  form.plan.configuration.skillIds = ['s']
+  expect(scenePlanFromForm(form, skills)?.configuration.skillVariables).toEqual({ count: 2, topic: 'shared topic' })
+  form.plan.configuration.skillIds = ['s', 'removed']
+  expect(scenePlanFromForm(form, skills)?.configuration.skillVariables).toEqual({ count: 2, topic: 'shared topic', audience: 'unsaved audience' })
+})
+
+test.each([['unavailable', undefined], ['missing a selected skill', catalog]] as const)(
+  'preserves saved values when the catalog is %s', (_reason, skills) => {
+    const form = scenePlanToForm({ ...plan, configuration: { skillIds: ['s', 'missing'],
+      skillVariables: { count: 2, enabled: false, audience: 'previous audience' } } }, 0.8)
+    form.plan.name = 'Updated name'
+    expect(scenePlanFromForm(form, skills)).toMatchObject({ name: 'Updated name', configuration: {
+      skillIds: ['s', 'missing'], skillVariables: { count: 2, enabled: false, audience: 'previous audience' },
+    } })
+  },
+)
+
 test('opening a form detaches template references and preserves threshold text across other edits', () => {
   const original: ScenePlan = { ...plan, configuration: { knowledgeSources: ['A'] } }
   const form = scenePlanToForm(original, 0.8)

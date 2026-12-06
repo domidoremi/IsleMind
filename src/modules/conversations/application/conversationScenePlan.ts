@@ -180,6 +180,7 @@ export function resolveSceneSkillVariables(
     if (!valid) issues.push({ skillId: skill.id, name: variable.name, kind: 'invalid' })
     else variables[variable.name] = value
   }
+  for (const name of Object.keys(variables)) if (!seen.has(name)) delete variables[name]
   return { variables, issues, definitions: [...seen.values()] }
 }
 

@@ -143,6 +143,30 @@ test('uses current skill definitions, validates defaults, and refuses edits afte
   expect(f.writes).toEqual([])
 })
 
+test('does not copy orphaned variables from a stored scene into the applied conversation', async () => {
+  const f = fixture({ ...scene, configuration: { ...scene.configuration, skillIds: ['skill'],
+    skillVariables: { count: 0, enabled: false, audience: 'previous audience' } } })
+  f.setCatalog({ ...f.catalog(), skills: [{ schema: 'islemind.skill.v1', id: 'skill', name: 'Skill', layer: 'base', tags: [], priority: 1,
+    systemPrompt: 'Count {{count}}. Enabled: {{enabled}}.', variables: [{ name: 'count', type: 'number', defaultValue: 1 },
+      { name: 'enabled', type: 'boolean', defaultValue: true }], createdAt: 1, updatedAt: 1 }] })
+  const preview = await f.runtime.preview(scene.id, { kind: 'conversation', conversationId: 'c' })
+  expect(preview.issues).toEqual([])
+  expect(preview.after.systemPrompt).toBe('Count 0. Enabled: false.')
+  expect(preview.after.skillSnapshot?.variables).toEqual({ count: 0, enabled: false })
+  await f.runtime.apply(preview)
+  expect(f.writes[0].skillSnapshot?.variables).toEqual({ count: 0, enabled: false })
+})
+
+test('a missing selected skill still blocks applying a scene that has saved variables', async () => {
+  const f = fixture({ ...scene, configuration: { ...scene.configuration, skillIds: ['missing'],
+    skillVariables: { audience: 'previous audience' } } })
+  const preview = await f.runtime.preview(scene.id, { kind: 'conversation', conversationId: 'c' })
+  expect(preview.issues).toEqual([{ kind: 'skill-missing', label: 'missing' }])
+  await expect(f.runtime.apply(preview)).rejects.toThrow('conversation_scene_plan_conflict')
+  expect(f.writes).toEqual([])
+  expect(f.settings().scenePlans?.[0].configuration.skillVariables).toEqual({ audience: 'previous audience' })
+})
+
 test('a routing snapshot keeps its backup and consent, and validates the backup reference', async () => {
   const routingPlan = { schema: 'islemind.model-routing-plan.v1' as const, id: 'route', name: 'Preferred', mode: 'fallback' as const,
     primary: { providerId: 'a', model: 'model' }, backup: { providerId: 'b', model: 'backup' }, crossProvider: 'ask' as const }

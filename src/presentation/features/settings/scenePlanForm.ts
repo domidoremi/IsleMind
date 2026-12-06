@@ -41,10 +41,13 @@ export function scenePlanFromForm(form: ScenePlanForm, catalog: ScenePlanCatalog
   }
   if (configuration.skillIds?.length) {
     const definitions = new Map(configuration.skillIds.flatMap(id => catalog?.skillVariables[id] ?? []).map(variable => [variable.name, variable]))
+    // Missing skills may still own saved values; only prune with a complete selection.
+    const selectionKnown = catalog && configuration.skillIds.every(id => Object.hasOwn(catalog.skillVariables, id))
     const variables: Record<string, string | number | boolean> = {}
     for (const [name, text] of Object.entries(form.variableDrafts)) {
       if (!text.trim()) continue
       const definition = definitions.get(name)
+      if (selectionKnown && !definition) continue
       const original = configuration.skillVariables?.[name]
       const type = definition?.type ?? (typeof original === 'number' ? 'number' : typeof original === 'boolean' ? 'boolean' : 'text')
       if (type === 'number') {
