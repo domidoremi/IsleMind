@@ -55,3 +55,28 @@ describe('provider remote model evidence', () => {
     expect(normalizeProviderCredentialGroups(unsyncedProvider).credentialGroups?.[0]?.availableModels).toEqual(['gpt-5.2'])
   })
 })
+
+it('lists a selected catalog and aliases without repeatedly scanning the saved selection or configuration', () => {
+  const modelIds = Array.from({ length: 64 }, (_, index) => `catalog-model-${index}`)
+  const selected = modelIds.filter((_, index) => index % 2 === 0)
+  const readSelection = jest.fn((model: string) => model)
+  const enabledModels = [...selected.map(model => ` ${model} `), 'Case', 'hidden', 'Friendly']
+  for (const [index, model] of enabledModels.entries()) {
+    Object.defineProperty(enabledModels, index, { get: () => readSelection(model) })
+  }
+  const readConfigId = jest.fn(() => 'hidden')
+  const config = {
+    get id() { return readConfigId() },
+    name: 'Hidden', provider: 'openai-compatible' as const, chatCompatible: false,
+  } as NonNullable<AIProvider['modelConfigs']>[number]
+  const catalog = provider({
+    manualModels: [...modelIds, 'Case', 'case', 'hidden'],
+    enabledModels,
+    modelAliases: [{ alias: 'Friendly', model: 'Case' }, { alias: 'Not selected', model: 'Case' }],
+    modelConfigs: [config],
+  })
+
+  expect(getProviderSelectableModels(catalog)).toEqual([...selected, 'Case', 'Friendly'])
+  expect(readSelection.mock.calls.length).toBeLessThanOrEqual(enabledModels.length * 2)
+  expect(readConfigId.mock.calls.length).toBeLessThanOrEqual(2)
+})

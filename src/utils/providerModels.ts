@@ -1,7 +1,7 @@
 import { createProviderModelConfigResolver, getModelConfig } from '@/types/modelCatalog'
 import type { AIModel, AIProvider, ModelAlias, ProviderCredentialGroup } from '@/types/providerContracts'
 import { normalizeModelId } from '@/utils/modelReasoning'
-import { getProviderRemoteModelSources, isProviderModelSelected } from '@/modules/providers'
+import { createProviderModelSelectionCheck, getProviderRemoteModelSources, isProviderModelSelected } from '@/modules/providers'
 export type ModelQuickGroup =
   | 'all'
   | 'gpt'
@@ -84,10 +84,16 @@ export function clearHistoricalInjectedGroupModels(group: ProviderCredentialGrou
 }
 
 export function getProviderAvailableModels(provider: AIProvider): string[] {
+  return collectProviderAvailableModels(provider, createProviderModelSelectionCheck(provider))
+}
+
+function collectProviderAvailableModels(provider: AIProvider, isSelected: (model: string) => boolean): string[] {
   const manualModels = getProviderManualModels(provider)
   const remoteModels = getProviderRemoteModelSources(provider).flatMap(source =>
     source.confirmed ? [...source.models] : clearHistoricalInjectedModelList([...source.models], provider))
-  return filterChatCompatibleModels(provider, [...remoteModels, ...manualModels])
+  let isChatCompatible: ((model: string) => boolean) | undefined
+  return uniqueModels([...remoteModels, ...manualModels]).filter(model =>
+    isSelected(model) && (isChatCompatible ??= createProviderChatCompatibilityCheck(provider))(model))
 }
 
 export function getProviderPreferredModel(provider: AIProvider): string | undefined {
@@ -127,10 +133,11 @@ function indexProviderModelAliases(provider: Pick<AIProvider, 'modelAliases'>): 
 }
 
 export function getProviderSelectableModels(provider: AIProvider): string[] {
+  const isSelected = createProviderModelSelectionCheck(provider)
   return uniqueModels([
-    ...getProviderAvailableModels(provider),
-    ...normalizeProviderModelAliases(provider).map((item) => item.alias),
-  ]).filter(model => isProviderModelSelected(provider, model))
+    ...collectProviderAvailableModels(provider, isSelected),
+    ...normalizeProviderModelAliases(provider).map(item => item.alias).filter(isSelected),
+  ])
 }
 
 export interface ProviderModelInventorySummary {
@@ -351,10 +358,6 @@ export function createProviderChatCompatibilityCheck(provider: AIProvider) {
   const resolveAlias = createProviderModelAliasResolver(provider)
   const resolveConfig = createProviderModelConfigResolver(provider)
   return (model: string): boolean => resolveConfig(resolveAlias(model)).chatCompatible !== false
-}
-
-function filterChatCompatibleModels(provider: AIProvider, models: string[]): string[] {
-  return uniqueModels(models).filter((model) => isProviderModelSelected(provider, model) && isProviderChatCompatibleModel(provider, model))
 }
 
 function firstChatCompatibleModel(provider: AIProvider, models: string[]): string | undefined {

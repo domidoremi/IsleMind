@@ -14,6 +14,12 @@ export function isProviderModelSelected(provider: Pick<AIProvider, 'enabledModel
     || provider.enabledModels.some(selected => selected.trim() === model.trim())
 }
 
+export function createProviderModelSelectionCheck({ enabledModels }: Pick<AIProvider, 'enabledModels'>): (model: string) => boolean {
+  if (enabledModels === undefined) return () => true
+  const selected = new Set(enabledModels.map(model => model.trim()))
+  return model => selected.has(model.trim())
+}
+
 /** A selected alias also authorizes its resolved upstream ID during execution. */
 export function isProviderModelEnabled(provider: Pick<AIProvider, 'enabledModels' | 'modelAliases'>, model: string): boolean {
   return isProviderModelSelected(provider, model) || (provider.modelAliases ?? []).some(alias =>
