@@ -2,6 +2,8 @@ import { act, fireEvent, render } from '@testing-library/react-native'
 import { Platform, StyleSheet } from 'react-native'
 import { cancelAnimation } from 'react-native-reanimated'
 import { getColors } from '@/theme/colors'
+import type { AIProvider } from '@/types/providerContracts'
+import { buildModelQuickOptions } from './chatModelSelection'
 import { ModelMenu, type ModelMenuItem } from './FloatingComposerSurfaces'
 
 const mockCompletions: Array<(finished: boolean) => void> = []
@@ -70,6 +72,24 @@ beforeEach(() => {
   mockCompletions.length = 0
   mockAnimatedProgress = undefined
   baseProps.onSelect.mockReturnValue(true)
+})
+
+it('marks only one of two colon-containing provider/model identities as selected', async () => {
+  const providers: AIProvider[] = [
+    { id: 'a:b', name: 'Connection A', type: 'openai', apiKey: '', enabled: true, models: ['c'], manualModels: ['c'] },
+    { id: 'a', name: 'Connection B', type: 'openai', apiKey: '', enabled: true, models: ['b:c'], manualModels: ['b:c'] },
+  ]
+  const choices: ModelMenuItem[] = buildModelQuickOptions(providers).map(option => ({
+    id: option.id, providerId: option.provider.id, providerLabel: option.provider.name,
+    model: option.model, modelLabel: option.model, brand: 'generic',
+  }))
+  const screen = await render(<ModelMenu {...baseProps} items={choices} selectedId={choices[1].id} />)
+  const radios = screen.getAllByRole('radio')
+  expect(radios).toHaveLength(2)
+  expect(radios.map(radio => radio.props.accessibilityState.checked)).toEqual([false, true])
+  expect(radios.map(radio => radio.props.accessibilityState.selected)).toEqual([false, true])
+  await fireEvent.press(radios[1])
+  expect(baseProps.onSelect).toHaveBeenCalledWith(choices[1])
 })
 
 it.each(['minimal', 'monet', 'material', 'liquid-glass', 'animal-island-ui'] as const)(

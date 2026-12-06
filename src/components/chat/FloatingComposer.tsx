@@ -31,7 +31,7 @@ import { useComposerReasoningControl } from './useComposerReasoningControl'
 import { ComposerReasoningBar } from './ComposerReasoningBar'
 import { RuntimeRepairIntentCard, type RuntimeRepairIntent } from './RuntimeRepairIntentCard'
 import { resolveChatModelDisplayName } from './chatIdentityPresentation'
-import { buildModelQuickOptions, type ModelAccessSettings } from './chatModelSelection'
+import { buildModelQuickOptions, getModelQuickOptionId, type ModelAccessSettings } from './chatModelSelection'
 import { ComposerOverlay, ModelMenu, ModelSelector, type ModelMenuItem } from './FloatingComposerSurfaces'
 import { resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
 import { COMPOSER_INPUT_MIN_HEIGHT } from './floatingComposerGeometry'
@@ -294,7 +294,9 @@ export function FloatingComposer({
     })
     return [...planned, ...regular]
   }, [modelAccessSettings, modelDisplayAliases, switchableProviders, t, routingPlans, conversation.routingPlan])
-  const selectedModelMenuId = conversation.routingPlan ? `routing:${conversation.routingPlan.id}:0` : provider ? `${provider.id}:${conversation.model}` : undefined
+  const selectedModelMenuId = conversation.routingPlan
+    ? `routing:${conversation.routingPlan.id}:0`
+    : provider && conversation.model ? getModelQuickOptionId(provider.id, conversation.model) : undefined
 
   function measureModelSelector(afterMeasure?: () => void) {
     modelSelectorRef.current?.measureInWindow((x, y, width, height) => {

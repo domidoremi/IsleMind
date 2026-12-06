@@ -49,7 +49,6 @@ jest.mock('@/components/ui/ProviderBrandIcon', () => ({
 jest.mock('@/components/ui/isle', () => ({
   ISLE_MIN_TOUCH_TARGET: 44, IslePressable: require('react-native').Pressable,
 }))
-jest.mock('./chatModelSelection', () => ({ buildModelQuickOptions: () => [] }))
 jest.mock('./chatIdentityPresentation', () => ({ resolveChatModelDisplayName: () => 'Model' }))
 jest.mock('./useComposerReasoningControl', () => ({
   useComposerReasoningControl: ({ value }: { value?: ReasoningEffort }) => ({ options: mockReasoningOptions, value }),
@@ -185,6 +184,36 @@ it('offers the expanded matching group from the quick menu without altering the 
   expect(onSwitchModel).toHaveBeenCalledWith(providers[0], model, expect.objectContaining({ crossProvider: 'ask',
     group: { model, strategy: 'round-robin', members: [...members, { providerId: 'c', model }] },
   }))
+})
+
+it.each(['b:c', 'd:c'])('matches only the current provider/model identity for %s', async model => {
+  const providers: AIProvider[] = [
+    { id: 'a:b', name: 'Connection A', type: 'openai', apiKey: '', enabled: true, models: ['c'], manualModels: ['c'] },
+    { id: 'a', name: 'Connection B', type: 'openai', apiKey: '', enabled: true, models: [model], manualModels: [model] },
+  ]
+  const onSwitchModel = jest.fn(() => true)
+  const conversation = { ...props().conversation, providerId: providers[1].id, model }
+  const { input, screen, finishMeasurement } = await mount('web', {
+    conversation, provider: providers[1], switchableProviders: providers, onSwitchModel,
+  })
+
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await finishMeasurement()
+  const choices = screen.getAllByRole('radio')
+  expect(choices).toHaveLength(2)
+  expect(choices.map(choice => choice.props.accessibilityState.checked)).toEqual([false, true])
+  await fireEvent.press(choices[0])
+  await fireEvent.press(choices[1])
+  expect(onSwitchModel.mock.calls).toEqual([
+    [providers[0], 'c', undefined],
+    [providers[1], model, undefined],
+  ])
+
+  await screen.rerender(<FloatingComposer {...input} provider={providers[0]} conversation={{ ...conversation, providerId: providers[0].id, model: 'c' }} />)
+  expect(screen.getAllByRole('radio').map(choice => choice.props.accessibilityState.checked)).toEqual([true, false])
+
+  await screen.rerender(<FloatingComposer {...input} conversation={{ ...conversation, model: null }} />)
+  expect(screen.getAllByRole('radio').map(choice => choice.props.accessibilityState.checked)).toEqual([false, false])
 })
 
 it('preserves the Web middle and right mouse button defaults without opening a menu', async () => {

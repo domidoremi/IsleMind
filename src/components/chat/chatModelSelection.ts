@@ -61,10 +61,14 @@ export function hasOnlyHistoricalDefaultModels(provider: AIProvider): boolean {
   return models.every((model) => defaults.has(model))
 }
 
+export function getModelQuickOptionId(providerId: string, model: string): string {
+  return JSON.stringify([providerId, model])
+}
+
 export function buildModelQuickOptions(providers: AIProvider[], settings?: ProviderModelAccessInput['settings']): ModelQuickOption[] {
   return providers.flatMap((provider) =>
     getPolicyAllowedProviderModels(provider, settings, { limit: MODEL_QUICK_OPTION_PROVIDER_LIMIT }).map((model) => ({
-      id: `${provider.id}:${model}`,
+      id: getModelQuickOptionId(provider.id, model),
       provider,
       model,
       family: inferModelFamily(provider, model),
