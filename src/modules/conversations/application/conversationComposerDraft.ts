@@ -15,8 +15,13 @@ export interface ConversationComposerDraftRecord {
   updatedAt: number
   documents?: ConversationComposerDraftDocument[]
   submissionId?: string
-  /** Local deletion generation of a parked draft, retained when it becomes primary. */
+  /** Local deletion generation of the conversation that owns this draft. */
   recoveryGeneration?: string
+}
+
+export interface ConversationComposerDraftOwner {
+  generation: string
+  acceptsUnversionedPrimary: boolean
 }
 
 /** A selection of an existing local document, not its body or send-time snapshot. */
@@ -98,10 +103,11 @@ export function createConversationComposerDraftPersistence(dependencies: {
   storage: ConversationComposerDraftStoragePort
   now?: () => number
   hasAcceptedSubmission?: (draftKey: string, submissionId: string) => Promise<boolean>
-  readRecoveryGeneration?: (draftKey: string) => Promise<string | null>
+  readDraftOwner?: (draftKey: string) => Promise<ConversationComposerDraftOwner | null>
 }): ConversationComposerDraftPersistence {
   const now = dependencies.now ?? Date.now
-  const readRecoveryGeneration = dependencies.readRecoveryGeneration
+  const readDraftOwner = dependencies.readDraftOwner
+  const readRecoveryGeneration = readDraftOwner && (async (key: string) => (await readDraftOwner(key))?.generation ?? null)
   let records: DraftRecords | undefined
   let loading: Promise<DraftRecords> | undefined
   let mutationTail: Promise<void> = Promise.resolve()
@@ -156,22 +162,46 @@ export function createConversationComposerDraftPersistence(dependencies: {
       && await readRecoveryGeneration(record.key) !== record.recoveryGeneration
   }
 
-  async function mergeBase(record: ConversationComposerDraftRecord | undefined, ignoredIds?: ReadonlySet<string>) {
+  function matchesPrimaryOwner(record: ConversationComposerDraftRecord, owner: ConversationComposerDraftOwner | null): boolean {
+    if (!owner) return false
+    return record.recoveryGeneration === undefined ? owner.acceptsUnversionedPrimary : record.recoveryGeneration === owner.generation
+  }
+
+  function captureDraftOwner(key: string) {
+    // Work queued before deletion must not adopt a newly restored conversation with the same ID.
+    const admission = readDraftOwner?.(key)
+    void admission?.catch(() => undefined)
+    return admission
+  }
+
+  async function confirmDraftOwner(key: string, owner: ConversationComposerDraftOwner | undefined) {
+    if (owner && owner.generation !== (await readDraftOwner?.(key))?.generation) throw new Error('draft_owner_changed')
+  }
+
+  async function mergeBase(
+    record: ConversationComposerDraftRecord | undefined, ignoredIds?: ReadonlySet<string>, owner?: ConversationComposerDraftOwner,
+  ) {
     const candidate = draftMergeBase(record, ignoredIds)
-    return await wasAccepted(candidate) || await isRetiredRecovery(candidate) ? undefined : candidate
+    if (!candidate || await wasAccepted(candidate)) return undefined
+    if (readDraftOwner && !matchesPrimaryOwner(candidate, owner ?? await readDraftOwner(candidate.key))) return undefined
+    return candidate
   }
 
   return Object.freeze({
     ...(readRecoveryGeneration ? { tracksRecoveryGeneration: true } : {}),
     append(key: string, addition: string, ignoredSubmissionIds?: ReadonlySet<string>): Promise<void> {
+      const normalizedKey = normalizeConversationComposerDraftKey(key)
+      if (!normalizedKey) return Promise.reject(new TypeError('invalid_draft_key'))
+      const admission = captureDraftOwner(normalizedKey)
       return enqueue(async () => {
-        const normalizedKey = normalizeConversationComposerDraftKey(key)
-        if (!normalizedKey) throw new TypeError('invalid_draft_key')
+        const owner = await admission
+        if (owner === null) throw new Error('draft_owner_changed')
         const current = await currentRecords()
         const drafts = new Map(current.drafts)
-        const previous = await mergeBase(drafts.get(normalizedKey), ignoredSubmissionIds)
+        const previous = await mergeBase(drafts.get(normalizedKey), ignoredSubmissionIds, owner)
         drafts.set(normalizedKey, { key: normalizedKey, content: appendConversationDraftText(previous?.content ?? '', addition), updatedAt: now(),
-          ...(previous?.documents ? { documents: previous.documents } : {}) })
+          ...(previous?.documents ? { documents: previous.documents } : {}), ...(owner ? { recoveryGeneration: owner.generation } : {}) })
+        await confirmDraftOwner(normalizedKey, owner)
         await persist({ ...current, drafts }, normalizedKey)
       })
     },
@@ -188,7 +218,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
         let accepted: boolean
         try {
           accepted = await wasAccepted(record)
-          retired = !accepted && await isRetiredRecovery(record)
+          retired = !accepted && !!record && !!readDraftOwner && !matchesPrimaryOwner(record, await readDraftOwner(normalizedKey))
         } catch (error) {
           if (pending !== mutationTail) continue
           // Do not restore an uncertain submission as ready to send again.
@@ -225,13 +255,16 @@ export function createConversationComposerDraftPersistence(dependencies: {
       expectedBase?: ConversationComposerDraftExpectedBase,
       committedBase?: ConversationComposerDraftWriteGuard,
     ): Promise<void> {
+      const normalizedKey = normalizeConversationComposerDraftKey(key)
       const selections = documents === undefined ? undefined : normalizeConversationComposerDraftDocuments(documents)
       if (documents !== undefined && selections?.length !== documents.length) return Promise.reject(new TypeError('invalid_draft_documents'))
+      if (!normalizedKey) return Promise.resolve()
+      // A rejected draft must never masquerade as a successful, shortened save.
+      if (content.length > CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH) return Promise.reject(new TypeError('draft_content_too_large'))
+      const admission = captureDraftOwner(normalizedKey)
       return enqueue(async () => {
-        const normalizedKey = normalizeConversationComposerDraftKey(key)
-        if (!normalizedKey) return
-        // A rejected draft must never masquerade as a successful, shortened save.
-        if (content.length > CONVERSATION_COMPOSER_DRAFT_MAX_CONTENT_LENGTH) throw new TypeError('draft_content_too_large')
+        const owner = await admission
+        if (owner === null) throw new Error('draft_owner_changed')
         const current = await currentRecords()
         const drafts = new Map(current.drafts)
         const normalizedContent = normalizeConversationComposerDraftContent(content)
@@ -239,7 +272,7 @@ export function createConversationComposerDraftPersistence(dependencies: {
         const guardedWrite = expectedBase instanceof ConversationComposerDraftWriteGuard
         const requiredBase = guardedWrite ? expectedBase.base : expectedBase
         const base = requiredBase !== undefined || (selections === undefined && previous?.documents)
-          ? await mergeBase(previous, ignoredSubmissionIds) : undefined
+          ? await mergeBase(previous, ignoredSubmissionIds, owner) : undefined
         if (requiredBase !== undefined && !matchesConversationComposerDraftBase(base, requiredBase)) {
           throw new ConversationComposerDraftConflictError()
         }
@@ -253,8 +286,10 @@ export function createConversationComposerDraftPersistence(dependencies: {
             updatedAt: normalizeConversationComposerDraftTimestamp(updatedAt, now()),
             ...(nextDocuments.length ? { documents: nextDocuments } : {}),
             ...(submissionId ? { submissionId } : {}),
+            ...(owner ? { recoveryGeneration: owner.generation } : {}),
           })
         }
+        await confirmDraftOwner(normalizedKey, owner)
         await persist({ ...current, drafts }, normalizedKey)
         if (guardedWrite) expectedBase.base = drafts.get(normalizedKey) ?? null
         if (committedBase) committedBase.base = drafts.get(normalizedKey) ?? null

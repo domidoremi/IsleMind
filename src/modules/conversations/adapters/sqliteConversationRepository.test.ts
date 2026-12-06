@@ -6,8 +6,10 @@ import type { Conversation } from '@/types/chatContracts'
 import type { ModelRoutingPlan, ProcessTrace } from '@/core'
 import { createConversationMessageController } from '@/presentation/features/conversations/conversationMessageController'
 import {
-  bindConversationComposerDraftPersistence, deferConversationComposerDraft, holdQueuedConversationComposerDraft, loadConversationComposerDraft,
+  appendToConversationComposerDraft, bindConversationComposerDraftPersistence, deferConversationComposerDraft,
+  holdQueuedConversationComposerDraft, loadConversationComposerDraft,
   loadDeferredConversationComposerDraft, promoteDeferredConversationComposerDraft, releaseConversationComposerDraftPersistence,
+  resetConversationComposerDrafts, saveConversationComposerDraft,
 } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import { draftDocumentSelections, restoreDraftDocumentSelections } from '@/presentation/features/conversations/conversationDraftDocuments'
 import {
@@ -235,7 +237,7 @@ it.each([
     }
     const storage = { read: async () => stored === null ? null : JSON.parse(stored), write: persist, remove: () => persist(null) }
     const open = (repo: typeof repository) => createConversationComposerDraftPersistence({ storage, now: () => 100,
-      readRecoveryGeneration: key => repo.readComposerDraftGeneration(key) })
+      readDraftOwner: key => repo.readComposerDraftOwner(key) })
     const before = state === 'legacy parked' ? createConversationComposerDraftPersistence({ storage, now: () => 100 }) : open(repository)
     const port = {
       loadHistoryPage: repository.loadHistoryPage, loadRecord: repository.loadRecord, saveRecord: repository.save,
@@ -250,6 +252,7 @@ it.each([
       await repository.save(other)
       const backup = await repository.loadReplacementSnapshot()
       await before.save(other.id, 'Keep this unrelated draft.', undefined, documents)
+      await before.save('__setup__', 'Keep this setup draft.')
       const id = 'composer-removed-question'
       await expect(deferConversationComposerDraft(chat.id, id, 'Review the old report.', attachments, () => true)).resolves.toBe(true)
       if (state === 'promoted') {
@@ -272,7 +275,9 @@ it.each([
       bindConversationComposerDraftPersistence(drafts)
       await expect(loadConversationComposerDraft(chat.id)).resolves.toBeNull()
       await expect(loadDeferredConversationComposerDraft(chat.id)).resolves.toBeNull()
-      await expect(loadConversationComposerDraft(other.id)).resolves.toMatchObject({ content: 'Keep this unrelated draft.', documents })
+      if (action === 'history clear') await expect(loadConversationComposerDraft(other.id)).resolves.toBeNull()
+      else await expect(loadConversationComposerDraft(other.id)).resolves.toMatchObject({ content: 'Keep this unrelated draft.', documents })
+      await expect(loadConversationComposerDraft('__setup__')).resolves.toMatchObject({ content: 'Keep this setup draft.' })
 
       rejectDraftWrites = false
       await drafts.append!(chat.id, 'Fresh question after restore.')
@@ -287,6 +292,99 @@ it.each([
     }
   },
 )
+
+it.each(['autosave', 'source append', 'legacy save'] as const)(
+  'does not restore an ordinary %s from a deleted conversation when its ID returns from a backup', async savedBy => {
+    const { native, repository, provider } = referenceDatabase()
+    const chat = referenceRecord('retired-primary-chat')
+    const other = referenceRecord('unrelated-primary-chat')
+    const documents = [{ id: 'saved-document:doc', documentId: 'doc', name: 'Saved report' }]
+    let stored: unknown = null
+    const storage = { read: async () => stored, write: async (value: unknown) => { stored = value }, remove: async () => { stored = null } }
+    const open = (repo: typeof repository) => createConversationComposerDraftPersistence({ storage,
+      readDraftOwner: key => repo.readComposerDraftOwner(key) })
+    let drafts = open(repository)
+    const port = {
+      loadHistoryPage: repository.loadHistoryPage, loadRecord: repository.loadRecord, saveRecord: repository.save,
+      deleteRecord: repository.remove, replaceRecords: repository.replaceAll, resetRecords: repository.clear,
+      readActiveSelection: async () => null, writeActiveSelection: async () => undefined,
+    }
+    bindConversationStorePersistence(port)
+    bindConversationComposerDraftPersistence(drafts)
+    try {
+      await repository.save(chat)
+      await repository.save(other)
+      if (savedBy === 'legacy save') {
+        const legacy = createConversationComposerDraftPersistence({ storage })
+        await legacy.save(chat.id, 'Old unsent text.', undefined, documents)
+      } else await saveConversationComposerDraft(chat.id, 'Old unsent text.', documents)
+      if (savedBy === 'source append') await appendToConversationComposerDraft(chat.id, 'Old appended source.')
+      await saveConversationComposerDraft(other.id, 'Unrelated draft.', documents)
+      const oldContent = savedBy === 'source append' ? 'Old unsent text.\n\nOld appended source.' : 'Old unsent text.'
+      const backup = await repository.loadReplacementSnapshot()
+
+      native.exec(`CREATE TRIGGER reject_primary_chat_delete BEFORE DELETE ON conversation_records
+        WHEN OLD.id = 'retired-primary-chat' BEGIN SELECT RAISE(ABORT, 'fixture: delete failed'); END;`)
+      await expect(deleteConversationRecord(chat.id)).rejects.toThrow('fixture: delete failed')
+      await expect(loadConversationComposerDraft(chat.id)).resolves.toMatchObject({ content: oldContent, documents })
+      native.exec('DROP TRIGGER reject_primary_chat_delete')
+
+      await deleteConversationRecord(chat.id)
+      await expect(loadConversationComposerDraft(chat.id)).resolves.toBeNull()
+      releaseConversationComposerDraftPersistence(drafts)
+
+      const reopened = createSqliteConversationRepository(provider)
+      await expect(reopened.compareAndReplaceSnapshot(backup, [[other]], async () => {})).resolves.toBe(true)
+      drafts = open(reopened)
+      bindConversationComposerDraftPersistence(drafts)
+      await expect(loadConversationComposerDraft(chat.id)).resolves.toBeNull()
+      await expect(loadConversationComposerDraft(other.id)).resolves.toMatchObject({ content: 'Unrelated draft.', documents })
+
+      if (savedBy === 'source append') await appendToConversationComposerDraft(chat.id, 'Fresh text after restore.')
+      else await saveConversationComposerDraft(chat.id, 'Fresh text after restore.')
+      const fresh = await open(reopened).load(chat.id)
+      expect(fresh).toMatchObject({ content: 'Fresh text after restore.' })
+      expect(fresh).not.toHaveProperty('documents')
+
+      if (savedBy === 'autosave') {
+        // Local reset clears the draft store before its owning records and generations.
+        await resetConversationComposerDrafts(() => drafts.clear())
+        await replaceConversationRecords([], 'local-data-reset')
+        await reopened.save(chat)
+        await expect(open(reopened).load(chat.id)).resolves.toBeNull()
+        await saveConversationComposerDraft(chat.id, 'New draft after local reset.')
+        await expect(open(reopened).load(chat.id)).resolves.toMatchObject({ content: 'New draft after local reset.' })
+      }
+    } finally {
+      releaseConversationComposerDraftPersistence(drafts)
+      releaseConversationStorePersistence(port)
+      native.close()
+    }
+  },
+)
+
+it('preserves an unversioned primary created after a deletion and restore on the previous schema', async () => {
+  const { native, repository, provider } = referenceDatabase()
+  const chat = referenceRecord('legacy-same-id')
+  let stored: unknown = null
+  const storage = { read: async () => stored, write: async (value: unknown) => { stored = value }, remove: async () => { stored = null } }
+  try {
+    await repository.save(chat)
+    // Seed the preceding on-disk schema and an already-restored conversation.
+    native.exec(`ALTER TABLE conversation_composer_draft_deletions DROP COLUMN retiresUnversionedPrimary;
+      DELETE FROM platform_schema_migrations WHERE scope = 'conversations' AND version = 8;
+      INSERT INTO conversation_composer_draft_deletions (conversationId, revision)
+      SELECT 'legacy-same-id', revision FROM conversation_search_revision WHERE id = 1;`)
+    const legacy = createConversationComposerDraftPersistence({ storage })
+    await legacy.save(chat.id, 'Still-current note saved by the previous version.')
+    await legacy.save('unknown-to-history', 'Legacy draft with no deletion evidence.')
+    const upgraded = createSqliteConversationRepository(provider)
+    const drafts = createConversationComposerDraftPersistence({ storage, readDraftOwner: key => upgraded.readComposerDraftOwner(key) })
+
+    await expect(drafts.load(chat.id)).resolves.toMatchObject({ content: 'Still-current note saved by the previous version.' })
+    await expect(drafts.load('unknown-to-history')).resolves.toMatchObject({ content: 'Legacy draft with no deletion evidence.' })
+  } finally { native.close() }
+})
 
 it.each(['message deletion', 'conversation deletion', 'history clear', 'backup replacement'] as const)(
   'keeps an accepted setup draft retired after %s but removes its receipt on an explicit reset', async action => {
@@ -1891,11 +1989,11 @@ describe('connection references through the existing host SQLite adapter', () =>
       native.exec("CREATE TRIGGER reject_deletion BEFORE DELETE ON conversation_records WHEN OLD.id = 'target' BEGIN SELECT RAISE(ABORT, 'fixture deletion failure'); END")
       await expect(repository.remove('target')).rejects.toThrow('fixture deletion failure')
       expect(snapshot()).toBe(before)
-      await expect(repository.readComposerDraftGeneration('target')).resolves.toBe('0')
+      await expect(repository.readComposerDraftOwner('target')).resolves.toMatchObject({ generation: '0' })
       native.exec('DROP TRIGGER reject_deletion')
       await repository.remove('target')
       expect(await repository.loadRecord('target')).toBeUndefined()
-      await expect(repository.readComposerDraftGeneration('target')).resolves.toBeNull()
+      await expect(repository.readComposerDraftOwner('target')).resolves.toBeNull()
       expect((await repository.loadRecord('kept'))?.messages[0].content).toBe('PRIVATE HISTORY MUST NOT ESCAPE')
       expect(native.query('PRAGMA integrity_check').get().integrity_check).toBe('ok')
     } finally { native.close() }

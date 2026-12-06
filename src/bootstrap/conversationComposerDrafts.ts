@@ -16,7 +16,8 @@ const webLocks = globalThis.navigator?.locks
 export const conversationComposerDraftPersistence = createConversationComposerDraftPersistence({
   // A setup draft can become the first turn of a newly created conversation.
   hasAcceptedSubmission: (key, id) => conversationPersistence.hasAcceptedComposerSubmission(id, key === '__setup__' ? undefined : key),
-  readRecoveryGeneration: (key) => key === '__setup__' ? Promise.resolve('0') : conversationPersistence.readComposerDraftGeneration(key),
+  readDraftOwner: (key) => key === '__setup__' ? Promise.resolve({ generation: '0', acceptsUnversionedPrimary: true })
+    : conversationPersistence.readComposerDraftOwner(key),
   storage: {
     read: () => readApplicationDataRecord('COMPOSER_DRAFTS', (value) => {
       // Only an absent storage key, not JSON null, represents an empty store.

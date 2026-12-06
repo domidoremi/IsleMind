@@ -18,7 +18,9 @@ import type {
 } from '../contracts'
 import { parseConversationSnapshot } from '../domain/conversationSnapshot'
 import { sameConversationReplacementSnapshot } from '../domain/conversationReplacementSnapshot'
-import { CONVERSATION_COMPOSER_DRAFT_TTL_MS, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX } from '../application/conversationComposerDraft'
+import {
+  CONVERSATION_COMPOSER_DRAFT_TTL_MS, CONVERSATION_COMPOSER_SUBMISSION_ID_PREFIX, type ConversationComposerDraftOwner,
+} from '../application/conversationComposerDraft'
 import { projectConversationProviderReference, type ConversationProviderReferenceReader } from '../application/conversationProviderReferences'
 
 interface ConversationRecordRow {
@@ -210,6 +212,14 @@ const ensureConversationRecords = async (database: Awaited<ReturnType<SqliteData
         );
       `)
     },
+  }, {
+    scope: CONVERSATION_MIGRATION_SCOPE,
+    version: 8,
+    name: 'local-composer-primary-draft-deletion',
+    async up(transaction) {
+      // An unversioned primary may have been saved after an earlier deletion and restore.
+      await transaction.exec('ALTER TABLE conversation_composer_draft_deletions ADD COLUMN retiresUnversionedPrimary INTEGER NOT NULL DEFAULT 0')
+    },
   }])
   return hasRequiredConversationPayloadColumn(database)
 }
@@ -241,7 +251,7 @@ export function createSqliteConversationRepository(
   & ConversationRecordTitleWriter & ConversationSummaryReader & ConversationSearchPageReader & ConversationHistoryPageReader
   & ProviderConversationRecencyReader & ConversationTitleReader & ConversationRecoveredWorkspaceWritebackTraceWriter & {
     hasAcceptedComposerSubmission(id: string, conversationId?: string): Promise<boolean>
-    readComposerDraftGeneration(conversationId: string): Promise<string | null>
+    readComposerDraftOwner(conversationId: string): Promise<ConversationComposerDraftOwner | null>
     compareAndReplaceSnapshot(
       target: readonly Conversation[],
       expected: readonly (readonly Conversation[])[],
@@ -286,8 +296,8 @@ export function createSqliteConversationRepository(
       await value.transaction(async transaction => {
         await advanceSearchRevision(transaction)
         await transaction.run(
-          `INSERT OR REPLACE INTO conversation_composer_draft_deletions (conversationId, revision)
-           SELECT ?, revision FROM conversation_search_revision WHERE id = 1`, [conversationId],
+          `INSERT OR REPLACE INTO conversation_composer_draft_deletions (conversationId, revision, retiresUnversionedPrimary)
+           SELECT ?, revision, 1 FROM conversation_search_revision WHERE id = 1`, [conversationId],
         )
         await transaction.run('DELETE FROM conversation_message_records WHERE conversationId = ?', [conversationId])
         await transaction.run('DELETE FROM conversation_record_state WHERE conversationId = ?', [conversationId])
@@ -428,15 +438,16 @@ export function createSqliteConversationRepository(
       throwIfConversationReadAborted(signal)
       return readNormalizedConversationRecord(await database(), conversationId, signal)
     },
-    async readComposerDraftGeneration(conversationId) {
+    async readComposerDraftOwner(conversationId) {
       const db = await database()
-      const row = await db.getFirst<{ generation: string; ownerId: string | null }>(
-        `SELECT CAST(deletion.revision AS TEXT) AS generation, record.id AS ownerId
+      const row = await db.getFirst<{ generation: string; ownerId: string | null; retiresUnversionedPrimary: number }>(
+        `SELECT CAST(deletion.revision AS TEXT) AS generation, record.id AS ownerId, deletion.retiresUnversionedPrimary
          FROM conversation_composer_draft_deletions AS deletion
          LEFT JOIN conversation_records AS record ON record.id = deletion.conversationId
          WHERE deletion.conversationId = ?`, [conversationId],
       )
-      return row ? (row.ownerId === null ? null : row.generation) : '0'
+      if (!row) return { generation: '0', acceptsUnversionedPrimary: true }
+      return row.ownerId === null ? null : { generation: row.generation, acceptsUnversionedPrimary: row.retiresUnversionedPrimary === 0 }
     },
     async hasAcceptedComposerSubmission(id, conversationId) {
       if (!isComposerSubmissionId(id)) return false
@@ -610,8 +621,8 @@ export function createSqliteConversationRepository(
       await value.transaction(async transaction => {
         await advanceSearchRevision(transaction)
         await transaction.run(
-          `INSERT OR REPLACE INTO conversation_composer_draft_deletions (conversationId, revision)
-           SELECT record.id, revision FROM conversation_records AS record, conversation_search_revision
+          `INSERT OR REPLACE INTO conversation_composer_draft_deletions (conversationId, revision, retiresUnversionedPrimary)
+           SELECT record.id, revision, 1 FROM conversation_records AS record, conversation_search_revision
            WHERE record.id NOT IN (SELECT value FROM json_each(?)) AND conversation_search_revision.id = 1`,
           [JSON.stringify(conversations.map(item => item.id))],
         )

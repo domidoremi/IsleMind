@@ -8,6 +8,9 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   removeItem: (key: string) => mockRemoveItem(key),
 }))
 jest.mock('@/services/runtimeHealthLog', () => ({ logStorageOperationFailure: jest.fn() }))
+jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
+  readComposerDraftOwner: async () => ({ generation: '0', acceptsUnversionedPrimary: true }),
+} }))
 
 function loadBootstrap(observeReset?: (commands: typeof import('@/presentation/features/conversations/conversationComposerDraftCommand')) => void): typeof import('./conversationComposerDrafts') {
   let bootstrap!: typeof import('./conversationComposerDrafts')

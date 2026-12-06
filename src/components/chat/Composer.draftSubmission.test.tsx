@@ -1571,7 +1571,7 @@ async function openDocumentDraftStorage(filename: string) {
       openDraftOwner(conversations: ReturnType<typeof createSqliteConversationRepository>) {
         return createConversationComposerDraftPersistence({
           hasAcceptedSubmission: (key, id) => conversations.hasAcceptedComposerSubmission(id, key),
-          readRecoveryGeneration: key => conversations.readComposerDraftGeneration(key),
+          readDraftOwner: key => conversations.readComposerDraftOwner(key),
           storage: {
             read: () => records.read('COMPOSER_DRAFTS'),
             write: value => records.write('COMPOSER_DRAFTS', value),
@@ -1668,7 +1668,7 @@ it.each(['background', 'resumed', 'active'] as const)('saves only new Android in
 
     // Clearing the draft does not deliver a new AppState event.
     await fireEvent.changeText(editor, editedContent)
-    const expected = { key, content: editedContent, updatedAt: expect.any(Number) }
+    const expected = { key, content: editedContent, updatedAt: expect.any(Number), recoveryGeneration: '0' }
     expect(await read()).toEqual(scenario === 'background' ? expected : null)
     if (scenario !== 'background') {
       await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
@@ -1788,7 +1788,8 @@ it('drops a queued Android Add in the background, then reopens both stores and s
     await changeState('background')
     // RN may already have queued the press before reporting the state change to JS.
     await fireEvent.press(add())
-    expect(await warm.openDraftOwner().load(key)).toEqual({ key, content: text, updatedAt: expect.any(Number) })
+    const primary = { key, content: text, updatedAt: expect.any(Number), recoveryGeneration: '0' }
+    expect(await warm.openDraftOwner().load(key)).toEqual(primary)
     expect(mockGetDocument.mock.calls.map(([id]) => id)).toEqual([original.id])
 
     await changeState('active')
@@ -1797,7 +1798,7 @@ it('drops a queued Android Add in the background, then reopens both stores and s
     expect(screen.queryByTestId('saved-document-picker')).toBeNull()
     await changeState('background', composerSubscriptions)
     // Read durable storage before unmount can rescue a missed background write.
-    expect(await warm.openDraftOwner().load(key)).toEqual({ key, content: text, updatedAt: expect.any(Number), documents: [selection] })
+    expect(await warm.openDraftOwner().load(key)).toEqual({ ...primary, documents: [selection] })
     const latest = await warm.library.save(original.id, original.revision, { title: original.title, body: committedBody })
     expect(unexpectedSend).not.toHaveBeenCalled()
 
@@ -1820,7 +1821,7 @@ it('drops a queued Android Add in the background, then reopens both stores and s
     if (!savedEnvelope) throw new Error('Fixture draft missing after reopening SQLite')
     expect(JSON.parse(savedEnvelope)).toEqual({
       schema: CONVERSATION_COMPOSER_DRAFT_SCHEMA,
-      drafts: [{ key, content: text, updatedAt: expect.any(Number), documents: [selection] }],
+      drafts: [{ ...primary, documents: [selection] }],
     })
     bindConversationComposerDraftPersistence(persistence)
     const snapshot = { documentId: original.id, revision: latest.revision, text: committedBody }

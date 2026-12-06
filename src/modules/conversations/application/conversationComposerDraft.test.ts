@@ -495,12 +495,51 @@ describe('failed queue recovery storage', () => {
     await expect(create().loadDeferred!('chat')).resolves.toMatchObject({ content: 'Parked content', documents })
   })
 
+  it.each(['save', 'append'] as const)('does not let a queued %s overwrite work saved after the conversation is restored', async method => {
+    const { storage, pauseNextWrite } = sharedDraftStorage()
+    let generation = '0'
+    const open = () => createConversationComposerDraftPersistence({ storage, now: () => 100,
+      readDraftOwner: async key => ({ generation: key === 'chat' ? generation : '0', acceptsUnversionedPrimary: true }),
+    })
+    const original = open()
+    const blocking = pauseNextWrite()
+    const otherSave = original.save('unrelated', 'An unrelated draft owns the storage lock.')
+    await blocking.writing
+    const stale = expect(original[method]!('chat', 'Stale edit from the deleted chat.')).rejects.toThrow('draft_owner_changed')
+
+    generation = '7' // The deletion committed and the same ID returned from backup.
+    const fresh = open().save('chat', 'New work after restore.')
+    await blocking.queued
+    blocking.release()
+    await Promise.all([otherSave, fresh, stale])
+
+    await expect(open().load('chat')).resolves.toMatchObject({ content: 'New work after restore.' })
+  })
+
+  it.each(['save', 'append'] as const)('hides a primary %s whose storage write finishes after deletion and restore', async method => {
+    const { storage, pauseNextWrite } = sharedDraftStorage()
+    let generation = '5'
+    const open = () => createConversationComposerDraftPersistence({ storage, now: () => 100,
+      readDraftOwner: async () => ({ generation, acceptsUnversionedPrimary: false }),
+    })
+    const blocking = pauseNextWrite()
+    const saving = open()[method]!('chat', 'Old work in flight.')
+    await blocking.writing
+    generation = '7'
+    blocking.release()
+    await saving
+
+    await expect(open().load('chat')).resolves.toBeNull()
+    await open().save('chat', 'Fresh draft.')
+    await expect(open().load('chat')).resolves.toMatchObject({ content: 'Fresh draft.' })
+  })
+
   it.each(['receipt check', 'draft write'] as const)('does not publish a promotion overtaken by deletion during the %s', async blockedAt => {
     const { storage, pauseNextWrite } = sharedDraftStorage()
     const receipt = signal(), finishReceipt = signal()
     let generation = '0'
     const open = () => createConversationComposerDraftPersistence({
-      storage, now: () => 100, readRecoveryGeneration: async () => generation,
+      storage, now: () => 100, readDraftOwner: async () => ({ generation, acceptsUnversionedPrimary: generation === '0' }),
       hasAcceptedSubmission: async (_key, id) => {
         if (blockedAt === 'receipt check' && id === 'composer-old') {
           receipt.resolve()
