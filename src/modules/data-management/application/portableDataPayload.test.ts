@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import type { PortableDataImportFailureReason, PortableDataRestorePreview } from '../contracts'
 import type { UsagePortableSnapshotRepository } from '@/modules/diagnostics'
 import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
+import { resolveSearchProvider } from '@/modules/integrations'
 import { chooseCredentialForModel, getProviderApiEndpoint } from '@/modules/providers'
 import {
   cloneCanonicalTavernSnapshot,
@@ -223,6 +224,30 @@ it('keeps device-specific destinations while selectively restoring other setting
   const full = runtime([], [], current)
   expect((await full.payloadRuntime.importJson((await source.payloadRuntime.exportJson()).json)).ok).toBe(true)
   expect(full.importedPlans[0].settings).toMatchObject({ ...incoming })
+})
+
+it.each([
+  { name: 'legacy off', incoming: { webSearchMode: 'off' }, provider: 'off' },
+  { name: 'legacy native', incoming: { webSearchMode: 'native' }, provider: 'native' },
+  { name: 'legacy disabled', incoming: { webSearchMode: 'native', webSearchEnabled: false }, provider: 'off' },
+  // Older envelopes accept a plain settings record. An unsupported mode must not keep search active.
+  { name: 'unknown legacy mode', incoming: { webSearchMode: 'future-mode' as Settings['webSearchMode'] }, provider: 'off' },
+  { name: 'modern provider with contradictory fallback', incoming: { webSearchMode: 'off', searchProvider: 'google', webSearchEnabled: true }, provider: 'google' },
+  { name: 'omitted search preferences', incoming: {}, provider: 'tavily' },
+] as const)('selectively restores search settings: $name', async ({ incoming, provider }) => {
+  const current: Settings = { theme: 'light', language: 'en', defaultProvider: null, fontSize: 16, hapticsEnabled: true,
+    searchProvider: 'tavily', webSearchEnabled: true, webSearchMode: 'tavily', customSearchEndpoint: 'https://local-search.invalid' }
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: 'searchProvider' in incoming ? 2 : 1, exportedAt: 1, conversations: [], providers: [],
+    settings: { theme: 'dark', language: 'en', defaultProvider: null, fontSize: 20, hapticsEnabled: true,
+      ...incoming, customSearchEndpoint: 'https://backup-search.invalid' },
+  }, { mode: 'selective', categories: ['settings'] }, 1)
+  const target = runtime([], [], current)
+
+  await expect(target.payloadRuntime.importJson(JSON.stringify(backup))).resolves.toMatchObject({ ok: true })
+  const restored = target.importedPlans[0].settings!
+  expect(restored).toMatchObject({ theme: 'dark', fontSize: 20, customSearchEndpoint: current.customSearchEndpoint })
+  expect(resolveSearchProvider(restored)).toBe(provider)
 })
 
 it.each([undefined, ['providers'], ['models'], ['providers', 'models']] as const)('preserves removed-group catalog history through backup selection %j', async categories => {

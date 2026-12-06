@@ -19,6 +19,7 @@ import {
   type UsagePortableSnapshot,
   type UsagePortableSnapshotRepository,
 } from '@/modules/diagnostics'
+import { legacySearchModeForProvider, resolveSearchProvider } from '@/modules/integrations'
 import {
   normalizeSettingsIdentityPreferences,
   sanitizeSettingsForPortableExport,
@@ -686,9 +687,20 @@ function providerModelIds(provider: AIProvider): string[] {
 
 function mergeSelectiveSettings(current: Settings | null, imported: Settings): Settings {
   // These destinations can receive local credentials retained by selective restore.
-  return { ...current, ...imported,
+  const merged = { ...current, ...imported,
     proxyMode: current?.proxyMode, proxyBaseUrl: current?.proxyBaseUrl,
     customSearchEndpoint: current?.customSearchEndpoint, observabilitySinkEndpointUrl: current?.observabilitySinkEndpointUrl }
+  // Resolve older backups from their own values before local search settings can override them.
+  if (imported.searchProvider === undefined && imported.webSearchMode !== undefined) {
+    const provider = resolveSearchProvider({
+      webSearchMode: imported.webSearchMode,
+      webSearchEnabled: imported.webSearchEnabled ?? Boolean(imported.webSearchMode && imported.webSearchMode !== 'off'),
+    })
+    merged.searchProvider = provider
+    merged.webSearchMode = legacySearchModeForProvider(provider)
+    merged.webSearchEnabled = provider !== 'off'
+  }
+  return merged
 }
 
 function mergeProvidersForSelectiveRestore(
