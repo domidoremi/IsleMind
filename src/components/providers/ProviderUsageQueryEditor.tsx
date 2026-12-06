@@ -63,18 +63,25 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
 
   useEffect(() => {
     activeProviderId.current = provider.id
-    setTask('idle')
     setReferenceOpen(false)
-    setUsageResult(null)
-    setUsageFeedback(null)
   }, [provider.id, configurationFingerprint])
 
-  useEffect(() => () => {
-    refreshController.current?.abort()
-    refreshController.current = null
-  }, [provider.id])
+  useEffect(() => {
+    // A changed connection ends its query, not an in-flight configuration save.
+    setTask(current => current === 'refreshing' ? 'idle' : current)
+    setUsageResult(null)
+    setUsageFeedback(null)
+    return () => {
+      refreshController.current?.abort()
+      refreshController.current = null
+    }
+  }, [
+    provider.id, provider.enabled, provider.baseUrl, provider.apiKey, provider.credentialGroups,
+    provider.type, provider.wireProtocol, provider.presetId, provider.detectedPresetId,
+    provider.name, provider.clientCompatibilityProfile, configurationFingerprint,
+  ])
 
-  const validation = useMemo(() => validateEditorText(enabled, editorText), [editorText, enabled])
+  const validation = useMemo(() => validateEditorText(editorText), [editorText])
   const busy = task !== 'idle'
   const providerDisplayName = resolveProviderDisplayName(provider, t('providerSettings.customProvider'))
 
@@ -389,14 +396,11 @@ function formatUsageQueryRecipes(recipes: readonly ProviderUsageQueryRecipe[]): 
 }
 
 function validateEditorText(
-  enabled: boolean,
   text: string,
 ): { valid: true; recipes: readonly ProviderUsageQueryRecipe[] } | { valid: false; recipes: readonly [] } {
   try {
     return { valid: true, recipes: parseProviderUsageQueryRecipesText(text) }
   } catch {
-    return enabled
-      ? { valid: false, recipes: [] }
-      : { valid: true, recipes: [] }
+    return { valid: false, recipes: [] }
   }
 }
