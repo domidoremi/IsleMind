@@ -301,6 +301,43 @@ it('restores a conversation bound to a non-primary group member with its indepen
   expect((await runtime().payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(false)
 })
 
+it.each([
+  { mode: 'full', duplicate: 'conversation' },
+  { mode: 'selective', duplicate: 'conversation' },
+  { mode: 'legacy', duplicate: 'conversation' },
+  { mode: 'selective', duplicate: 'message' },
+] as const)('rejects duplicate $duplicate IDs before reviewing a $mode backup file', async ({ mode, duplicate }) => {
+  const { dependencies } = runtime()
+  const question = { id: 'question', role: 'user' as const, content: 'First question', timestamp: 2, status: 'done' as const }
+  const nextQuestion = { ...question, content: 'Second question', timestamp: 3 }
+  const first = {
+    id: 'duplicate-chat', title: 'First transcript', providerId: null, model: null,
+    systemPrompt: '', temperature: 0, maxTokens: 1, createdAt: 1, updatedAt: 3, messages: [question],
+  }
+  const backup = createPortableBackupEnvelope({
+    app: 'islemind', version: mode === 'legacy' ? 1 : 2, exportedAt: 3, providers: [], settings: null,
+    conversations: duplicate === 'conversation'
+      ? [first, { ...first, title: 'Second transcript', messages: [nextQuestion] }]
+      : [{ ...first, messages: [question, nextQuestion] }],
+  }, mode === 'selective' ? { mode, categories: ['conversations'] } : { mode: 'full' }, 3)
+  const importApplication = jest.fn(dependencies.recovery.importApplication)
+  const confirmRestore = jest.fn(async () => true)
+  const payload = createPortableDataPayloadRuntime({ ...dependencies, recovery: { importApplication } })
+  const application = createPortableDataApplication({
+    payload: { ...payload, clearAllData: async () => undefined },
+    transfer: {
+      selectJsonFile: async () => ({ ok: true, json: JSON.stringify(mode === 'legacy' ? backup.payload : backup) }),
+      exportJsonFile: async () => ({ uri: 'unused' }),
+    },
+  })
+
+  expect(await application.importFromJsonFileDetailed({ confirmRestore })).toEqual({
+    ok: false, kind: 'invalid', reason: 'invalid_structure',
+  })
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(importApplication).not.toHaveBeenCalled()
+})
+
 it.each([{ enabledModels: [] }, { enabledModels: ['chosen-model'] }])('preserves model selections through portable restore: %j', async ({ enabledModels }) => {
   const exported = await runtime().payloadRuntime.exportPayload()
   exported.providers = [provider({ enabledModels })]

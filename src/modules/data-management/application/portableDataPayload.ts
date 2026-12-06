@@ -322,6 +322,9 @@ export function createPortableDataPayloadRuntime(
       const payload = backup.payload
       const selection = normalizePortableBackupSelection(backup.selection)
       const has = (category: PortableBackupCategory) => selection.categories.includes(category)
+      if (has('conversations') && !hasUniqueConversationAndMessageIds(payload.conversations)) {
+        return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
+      }
       let importedUsage: UsagePortableSnapshot | undefined
       let importedDocuments: SavedDocument[] | undefined
       let importedAgents: AgentDefinition[] | undefined
@@ -841,6 +844,20 @@ function isExportPayload(value: unknown): value is PortableDataExportPayload {
   if (value.mcpServers !== undefined && !Array.isArray(value.mcpServers)) return false
   if (value.tavernActiveScopes !== undefined && !isRecord(value.tavernActiveScopes)) return false
   if (value.settings !== null && value.settings !== undefined && !isRecord(value.settings)) return false
+  return true
+}
+
+function hasUniqueConversationAndMessageIds(conversations: readonly Conversation[]): boolean {
+  const conversationIds = new Set<string>()
+  for (const { id, messages } of conversations) {
+    if (conversationIds.has(id)) return false
+    conversationIds.add(id)
+    const messageIds = new Set<string>()
+    for (const message of messages) {
+      if (messageIds.has(message.id)) return false
+      messageIds.add(message.id)
+    }
+  }
   return true
 }
 
