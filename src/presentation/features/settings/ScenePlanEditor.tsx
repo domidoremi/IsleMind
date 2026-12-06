@@ -73,6 +73,7 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
       <View style={styles.section}>
         <Text style={label}>{t('scenes.model')}</Text>
         {mode('scene-model-mode', t('scenes.model'), modelMode, ['keep', 'single', 'routing'] as const, value => {
+          if (value === 'routing' && modelMode === 'routing') return
           const model = value === 'keep' ? undefined : value === 'routing' && routingPlans[0]
             ? { target: { ...routingPlans[0].primary }, routingPlan: normalizeModelRoutingPlan(routingPlans[0]) } : configuration.model
           onChange({ ...form, modelMode: value, plan: { ...form.plan, configuration: { ...configuration, model } } })
@@ -84,6 +85,7 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
         </Text> : null}
         {modelMode === 'routing' ? <>
           <IsleSelect accessibilityLabel={t('scenes.chooseRouting')} placeholder={t('scenes.chooseRouting')} disabled={disabled}
+            value={configuration.model?.routingPlan?.id}
             options={routingPlans.map(plan => ({ value: plan.id, label: plan.name }))}
             onChange={id => { const plan = routingPlans.find(item => item.id === id); if (plan) updateConfiguration({ model: { target: { ...plan.primary }, routingPlan: normalizeModelRoutingPlan(plan) } }) }} />
           <Text style={body}>{t('scenes.routingSnapshotHint')}</Text>

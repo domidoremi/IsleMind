@@ -3,7 +3,7 @@ import { Platform, type Text as NativeText, type TextProps } from 'react-native'
 import { ScenePlansScreen } from './ScenePlansScreen'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useChatStore } from '@/store/chatStore'
-import type { ScenePlan } from '@/core'
+import type { ModelRoutingPlan, ScenePlan } from '@/core'
 import type { Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { ScenePlanCatalog, ScenePlanWorkspacePort } from './scenePlanWorkspacePort'
@@ -58,7 +58,7 @@ jest.mock('@/components/ui/isle', () => {
       const [open, setOpen] = React.useState(false)
       return <View testID={testID}><Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? 'Select'} disabled={disabled} onPress={() => setOpen(!open)}>
         <Text>{options.find((option: any) => option.value === value)?.label ?? 'Select'}</Text></Pressable>
-        {open ? options.map((option: any) => <Pressable key={option.value} testID={`${testID}-option-${option.value}`} disabled={disabled} onPress={() => { onChange(option.value); setOpen(false) }}><Text>{option.label}</Text></Pressable>) : null}</View>
+        {open ? options.map((option: any) => <Pressable key={option.value} testID={`${testID ?? accessibilityLabel}-option-${option.value}`} disabled={disabled} onPress={() => { onChange(option.value); setOpen(false) }}><Text>{option.label}</Text></Pressable>) : null}</View>
     },
   }
 })
@@ -72,6 +72,8 @@ const conversation: Conversation = { id: 'c', title: 'Current work', providerId:
   temperature: 0.6, maxTokens: 1024, messages: [], createdAt: 1, updatedAt: 1 }
 const plan: ScenePlan = { schema: 'islemind.scene-plan.v1', id: 'research', name: 'Research', revision: 1,
   configuration: { model: { target: { providerId: 'a', model: 'gpt-4o-mini' } }, systemPrompt: 'Scene instructions' } }
+const routing: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'route', name: 'Primary route',
+  mode: 'fixed', primary: { providerId: 'a', model: 'gpt-4o-mini' }, crossProvider: 'ask' }
 const catalog: ScenePlanCatalog = { tools: [], knowledge: [], skills: [], skillVariables: {} }
 let persistence: SettingsStorePersistence
 let save: jest.Mock
@@ -125,6 +127,73 @@ test('reports a removed scene reference without opening or applying another scen
   expect(view.getByText('connectionReferences.missing')).toBeTruthy()
   expect(view.queryByTestId('scene-editor')).toBeNull()
   expect(port.apply).not.toHaveBeenCalled()
+})
+
+test('shows the saved routing selection and retains its snapshot during unrelated template edits', async () => {
+  const savedPlan = { ...plan, configuration: { ...plan.configuration, model: { target: routing.primary, routingPlan: routing } } }
+  const updatedRoute = { ...routing, crossProvider: 'allow' as const }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [savedPlan], modelRoutingPlans: [updatedRoute] } }))
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  expect(view.getByRole('button', { name: 'scenes.chooseRouting' })).toHaveTextContent(routing.name)
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Renamed scene')
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model?.routingPlan).toEqual(routing)
+})
+
+test('shows a newly chosen routing selection after saving and reopening the template', async () => {
+  seedPlan()
+  const nextRoute = { ...routing, id: 'next-route', name: 'Secondary route' }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, modelRoutingPlans: [routing, nextRoute] } }))
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('scene-model-mode-routing'))
+  const selector = view.getByRole('button', { name: 'scenes.chooseRouting' })
+  await fireEvent.press(selector)
+  await fireEvent.press(view.getByText(nextRoute.name))
+  expect(selector).toHaveTextContent(nextRoute.name)
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model?.routingPlan).toEqual(nextRoute)
+  await fireEvent.press(view.getByTestId(`scene-edit-${plan.id}`))
+  expect(view.getByRole('button', { name: 'scenes.chooseRouting' })).toHaveTextContent(nextRoute.name)
+})
+
+test('retains the saved routing snapshot when its source is no longer available', async () => {
+  const savedPlan = { ...plan, configuration: { ...plan.configuration, model: { target: routing.primary, routingPlan: routing } } }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [savedPlan], modelRoutingPlans: [] } }))
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  expect(view.getByTestId('scene-model-value')).toHaveTextContent(/Primary route/)
+  expect(view.getByText('scenes.noRoutingPlans')).toBeTruthy()
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Retained snapshot')
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model?.routingPlan).toEqual(routing)
+})
+
+test.each(['another route first', 'updated source'] as const)('keeps the saved routing snapshot when clicking the active model mode with %s', async source => {
+  const savedRoute = { ...routing, id: 'saved-route', name: 'Saved route' }
+  const savedPlan = { ...plan, configuration: { ...plan.configuration, model: { target: savedRoute.primary, routingPlan: savedRoute } } }
+  const routingPlans = source === 'another route first' ? [routing, savedRoute] : [{ ...savedRoute, name: 'Updated route', crossProvider: 'allow' as const }]
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [savedPlan], modelRoutingPlans: routingPlans } }))
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('scene-model-mode-routing'))
+  expect(view.getByTestId('scene-model-value')).toHaveTextContent(/Saved route/)
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Retained route')
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model?.routingPlan).toEqual(savedRoute)
+})
+
+test('replaces the routing snapshot when explicitly selecting its updated source', async () => {
+  const savedPlan = { ...plan, configuration: { ...plan.configuration, model: { target: routing.primary, routingPlan: routing } } }
+  const updatedRoute = { ...routing, name: 'Updated route', crossProvider: 'allow' as const }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [savedPlan], modelRoutingPlans: [updatedRoute] } }))
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByRole('button', { name: 'scenes.chooseRouting' }))
+  await fireEvent.press(view.getByTestId(`scenes.chooseRouting-option-${routing.id}`))
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model?.routingPlan).toEqual(updatedRoute)
 })
 
 test('saves explicit model, empty scopes and policies, then opens the saved template', async () => {
