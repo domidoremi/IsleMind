@@ -48,10 +48,9 @@ import { resolveProviderConfigDraft } from '@/bootstrap/providerPolicies'
 import { activationItemProgress } from '@/services/providerActivationJob'
 import { deleteTemporaryImportCopy, isFileTooLargeError, MAX_IMPORT_TEXT_FILE_BYTES, readUtf8ImportFile } from '@/platform/native/boundedImportFile'
 import { parseModels } from '@/utils/text'
-import { summarizeProviderModelInventory } from '@/utils/providerModels'
 import { getProviderGatewayInfo } from '@/utils/providerGateway'
 import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
-import { buildProviderSettingsPolicyModelCache, buildProviderSettingsSearchIndex, filterAndSortProviders } from '@/bootstrap/providerSettingsList'
+import { buildProviderSettingsPolicyModelCache, buildProviderSettingsSearchIndex, filterAndSortProviders, getProviderSettingsModelCount } from '@/bootstrap/providerSettingsList'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
 import { WorkspaceTabs } from '@/presentation/layout/WorkspaceTabs'
@@ -208,7 +207,7 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
     () => hasProviderModelAccessRules(providerModelAccessSettings),
     [providerModelAccessSettings]
   )
-  const providerPolicyCacheRequired = sortMode === 'models' || (providerModelAccessHasRules && deferredModelFilter.trim().length > 0)
+  const providerPolicyCacheRequired = providerModelAccessHasRules && deferredModelFilter.trim().length > 0
   const policyModelsByProviderId = useMemo(
     () => providerPolicyCacheRequired ? buildProviderSettingsPolicyModelCache(providers, providerModelAccessSettings, { modelLimit: PROVIDER_POLICY_MODEL_UI_LIMIT }) : undefined,
     [providers, providerModelAccessSettings, providerPolicyCacheRequired]
@@ -1146,13 +1145,13 @@ function ProviderListRow({ provider, featured, selected, batchMode, expanded, on
   onToggleSelected: () => void; onExpandedChange: (next: boolean) => void; onEdit: () => void
 }) {
   const { t } = useTranslation()
-  const modelInventory = useMemo(() => summarizeProviderModelInventory(provider), [provider])
+  const modelCount = getProviderSettingsModelCount(provider)
   const allProviders = useSettingsStore(state => state.providers)
   const providerDisplayName = resolveProviderConnectionLabel(provider, allProviders, t('providerSettings.customProvider'))
   const providerUrl = providerSettingsEndpointOrigin(provider) || t('providerSettings.baseUrl')
   const providerStateLabel = featured && provider.enabled ? t('providerSettings.defaultConnection') : t(provider.enabled ? 'settings.enabled' : 'settings.disabled')
   return <ProviderConnectionRow id={provider.id} name={providerDisplayName} endpoint={providerUrl}
-    stateLabel={providerStateLabel} modelsLabel={t('settingsSubsystem.modelCount', { count: modelInventory.selectableModels })}
+    stateLabel={providerStateLabel} modelsLabel={t('settingsSubsystem.modelCount', { count: modelCount })}
     selectLabel={`${t('providerSettings.selectProvider')} ${providerDisplayName}`} editLabel={`${t('common.edit')} ${providerDisplayName}`}
     enabled={provider.enabled} featured={featured} selected={selected} batchMode={batchMode} expanded={expanded}
     onToggleSelected={onToggleSelected} onOpen={() => onExpandedChange(!expanded)} onEdit={onEdit} />

@@ -106,7 +106,7 @@ async function run() {
   assertSourceExcludes('src/modules/providers/providerSettingsList.ts', '.flatMap((model) => [model.id, model.name])', 'provider settings search fallback avoids allocating full model-config value arrays')
   assertSourceIncludes('src/modules/providers/providerSettingsList.ts', 'createProviderSettingsList', 'provider settings projection exposes a dependency-injected Providers factory')
   assertSourceIncludes('src/modules/providers/index.ts', "export * from './providerSettingsList'", 'provider settings projection is published through the Providers API')
-  assertSourceIncludes('src/bootstrap/providerSettingsList.ts', 'createProviderSettingsList(PROVIDER_MODEL_ACCESS_POLICY)', 'bootstrap binds provider settings projection to the shared model-access policy')
+  assert.match(readSource('src/bootstrap/providerSettingsList.ts'), /createProviderSettingsList\(\{\s*\.\.\.PROVIDER_MODEL_ACCESS_POLICY,\s*countSelectableModels: provider => getProviderSelectableModels\(provider\)\.length,/, 'bootstrap binds the provider settings projection to the shared access policy and exact selectable inventory count')
   const providerSettingsListModulePath = path.join(root, 'src', 'modules', 'providers', 'providerSettingsList.ts')
   assert.equal(fs.existsSync(providerSettingsListModulePath), true, 'provider settings projection has a Providers-owned implementation')
   const legacyProviderSettingsListPath = path.join(root, 'src', 'services', 'providerSettingsList.ts')

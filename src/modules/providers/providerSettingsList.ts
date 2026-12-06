@@ -28,15 +28,26 @@ export interface ProviderSettingsGroup {
 export type ProviderSettingsListDependencies = Pick<
   ProviderModelAccessPolicy,
   'getPolicyAllowedProviderModels' | 'getProviderModelDisplayCandidates' | 'hasProviderModelAccessRules' | 'resolveProviderModelAliasAccess'
->
+> & { countSelectableModels(provider: AIProvider): number }
 
 export function createProviderSettingsList(dependencies: ProviderSettingsListDependencies) {
   const {
+    countSelectableModels,
     getPolicyAllowedProviderModels,
     getProviderModelDisplayCandidates,
     hasProviderModelAccessRules,
     resolveProviderModelAliasAccess,
   } = dependencies
+  // The settings store replaces provider snapshots when model selections change.
+  const modelCountsBySnapshot = new WeakMap<AIProvider, number>()
+
+  function getProviderSettingsModelCount(provider: AIProvider): number {
+    const cached = modelCountsBySnapshot.get(provider)
+    if (cached !== undefined) return cached
+    const count = countSelectableModels(provider)
+    modelCountsBySnapshot.set(provider, count)
+    return count
+  }
 
   /** Groups visual cards without merging provider records, credentials, or IDs. */
   function groupProviderSettingsCards(providers: AIProvider[]): ProviderSettingsGroup[] {
@@ -72,7 +83,7 @@ export function createProviderSettingsList(dependencies: ProviderSettingsListDep
     const filtered = normalizedFilter
       ? providers.filter((provider) => providerMatchesModelFilter(provider, normalizedFilter, options.settings, options.policyModelsByProviderId, options.searchTextByProviderId))
       : providers
-    return [...filtered].sort((a, b) => compareProviders(a, b, options.sortMode, options.usageByProvider, options.settings, options.policyModelsByProviderId))
+    return [...filtered].sort((a, b) => compareProviders(a, b, options.sortMode, options.usageByProvider))
   }
 
   function buildProviderSettingsPolicyModelCache(
@@ -104,12 +115,10 @@ export function createProviderSettingsList(dependencies: ProviderSettingsListDep
     b: AIProvider,
     mode: ProviderSortMode,
     usageByProvider: Map<string, number>,
-    settings?: ProviderModelAccessInput['settings'],
-    policyModelsByProviderId?: ProviderPolicyModelCache
   ): number {
     if (mode === 'recent') return (usageByProvider.get(b.id) ?? 0) - (usageByProvider.get(a.id) ?? 0)
     if (mode === 'enabled') return Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name)
-    if (mode === 'models') return getCachedPolicyModels(b, settings, policyModelsByProviderId).length - getCachedPolicyModels(a, settings, policyModelsByProviderId).length || a.name.localeCompare(b.name)
+    if (mode === 'models') return getProviderSettingsModelCount(b) - getProviderSettingsModelCount(a) || a.name.localeCompare(b.name)
     if (mode === 'health') return providerHealthRank(b) - providerHealthRank(a) || a.name.localeCompare(b.name)
     if (mode === 'name') return a.name.localeCompare(b.name)
     return 0
@@ -285,15 +294,12 @@ export function createProviderSettingsList(dependencies: ProviderSettingsListDep
     return normalizeSearchText(value ?? '').includes(filter)
   }
 
-  function getCachedPolicyModels(provider: AIProvider, settings?: ProviderModelAccessInput['settings'], policyModelsByProviderId?: ProviderPolicyModelCache): string[] {
-    return policyModelsByProviderId?.get(provider.id) ?? getPolicyAllowedProviderModels(provider, settings, { limit: PROVIDER_SETTINGS_MODEL_SAMPLE_LIMIT })
-  }
-
   return {
     buildProviderSettingsPolicyModelCache,
     buildProviderSettingsSearchIndex,
     compareProviders,
     filterAndSortProviders,
+    getProviderSettingsModelCount,
     groupProviderSettingsCards,
     providerMatchesModelFilter,
     providerSettingsSupplierKey,

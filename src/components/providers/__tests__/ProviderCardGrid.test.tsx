@@ -148,10 +148,10 @@ describe('ProviderCardGrid', () => {
       expect(connectionRowSource).toContain(contract)
     }
     expect(rowSource).not.toContain('count: provider.models.length')
-    expect(rowSource).toContain("modelsLabel={t('settingsSubsystem.modelCount', { count: modelInventory.selectableModels })}")
+    expect(rowSource).toContain("modelsLabel={t('settingsSubsystem.modelCount', { count: modelCount })}")
     expect(rowSource).toContain("selectLabel={`${t('providerSettings.selectProvider')} ${providerDisplayName}`}")
     expect(rowSource).toContain("editLabel={`${t('common.edit')} ${providerDisplayName}`}")
-    expect(rowSource).toContain('useMemo(() => summarizeProviderModelInventory(provider), [provider])')
+    expect(rowSource).toContain('const modelCount = getProviderSettingsModelCount(provider)')
     expect(rowSource).toContain("providerSettingsEndpointOrigin(provider) || t('providerSettings.baseUrl')")
     expect(rowSource).not.toContain('provider.baseUrl')
     expect(rowSource).not.toContain('getProviderSelectableModels(provider).length')
