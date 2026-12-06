@@ -5,7 +5,7 @@
   "scope": "Public advisory and exact lock/consumer review with isolated installs and focused behavior regressions. This is not release, APK/Web reachability, provider API, or all-collection Zod qualification.",
   "reviewBy": "Codex; owner roles do not represent a human approval",
   "inputs": {
-    "package.json": "28af69f186f9edb6a5bdaf9960eda6373d6f47c1fe0b819d19b01d280e00db40",
+    "package.json": "1b84f0bd197b71205d46f32ccf8691502ca79dcf91bb1cc59808d758076ea792",
     "bun.lock": "f9247f136da754d733920c09c139b0f6a16022f805a1cadd7cdccd62601afa07",
     "patches/react-native@0.86.3.patch": "67d3e6f11e13f91e24b7c90eefd15a574888990699c6519e1c62e72b3777225f",
     "patches/expo-sqlite@57.0.3.patch": "db5e176f7de10577e4f70b056a439be18b8fb4dcfcebd72f5b427e4e9149fd86",
@@ -102,6 +102,13 @@
       "previousSha256": "d8273a8ac27878e5d5922eb60e315f34085b8b2cf7cf7ab6d055c9e5e94c1d87",
       "sha256": "28af69f186f9edb6a5bdaf9960eda6373d6f47c1fe0b819d19b01d280e00db40",
       "scope": "Source version 1.1.42 to 1.1.43 only. Dependencies, overrides, patches and lockfile are unchanged; not a new advisory or reachability review. Original review dates and expiry remain unchanged."
+    },
+    {
+      "date": "2026-12-06",
+      "path": "package.json",
+      "previousSha256": "28af69f186f9edb6a5bdaf9960eda6373d6f47c1fe0b819d19b01d280e00db40",
+      "sha256": "1b84f0bd197b71205d46f32ccf8691502ca79dcf91bb1cc59808d758076ea792",
+      "scope": "Source version 1.1.43 to 1.1.44 only. Dependencies, overrides, patches and lockfile are unchanged; not a new advisory or reachability review. Original review dates and expiry remain unchanged."
     }
   ],
   "registryScan": {

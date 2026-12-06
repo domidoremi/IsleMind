@@ -17,21 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.43",
-  "sourceAndroidVersionCode": 168,
-  "includedThroughCommit": "c06b35ad948f056f9f5774bb69fdb204eea21c0e",
+  "sourceVersion": "1.1.44",
+  "sourceAndroidVersionCode": 169,
+  "includedThroughCommit": "88885e409b8cfd47ed0ba39708f6d6bb07d19406",
   "lastUpdate": {
     "date": "2026-12-06",
-    "previousVersion": "1.1.42",
-    "previousVersionTag": "v1.1.42",
-    "previousVersionCommit": "5da07f8861ab3f886c6049705b735c10b74a226c",
-    "previousIncludedThroughCommit": "d9ac525625dccb7e2f6b8285f60e01ca04ef242b",
+    "previousVersion": "1.1.43",
+    "previousVersionTag": "v1.1.43",
+    "previousVersionCommit": "3262d096373b747e91cd7bd79b76a0d541aca278",
+    "previousIncludedThroughCommit": "c06b35ad948f056f9f5774bb69fdb204eea21c0e",
     "verifiedLatestPushes": [
-      "f74c6dbd7a6668f22768e4d53be9fe8a5b6e95c2",
-      "30e7402d4f29f0483e38adf2cbeb96668dd4e9e7",
-      "c06b35ad948f056f9f5774bb69fdb204eea21c0e"
+      "120a108fcded1a3944cd07e86a994852d93a7226",
+      "88885e409b8cfd47ed0ba39708f6d6bb07d19406"
     ],
-    "checkpointReason": "A patch release is warranted by workflow checkpoint read consistency, complete summary-source accounting under tight context budgets, and correct model selection after editing imported provider configurations. Focused real SQLite checkpoint and workflow-run regressions, context compression and orchestration/compatibility regressions, provider form regressions, independent reviews and the repository type check passed on the Windows host. This source-only checkpoint does not complete Android device or full Windows application/runtime acceptance."
+    "checkpointReason": "A patch release is warranted because a temporary SQLite initialization failure otherwise leaves task storage, context snapshots and knowledge retrieval replay permanently unavailable in the same process. Real SQLite rollback, concurrent recovery, persistent failure and replay-integrity regressions passed, along with affected task/workflow consumers, focused Jest suites, the repository type check and module-boundary checks on the Windows host. Independent code reviews passed. The connected Android device has no IsleMind installation and its Expo Go 54 is incompatible with source Expo 57; no existing Windows application runtime is available. Android device and full Windows application acceptance remain uncovered, and no build was generated to work around those conditions."
   },
   "lastPublication": {
     "date": "2026-12-06",
