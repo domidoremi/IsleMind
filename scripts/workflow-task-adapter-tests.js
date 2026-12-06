@@ -104,6 +104,15 @@ async function main() {
   const taskModule = await import('../src/modules/tasks/index.ts')
   const storeModule = await import('../src/modules/tasks/testing/inMemoryTaskStore.ts')
 
+  function taskKey(assistantRunId, stepId, toolId, argumentsValue) {
+    return `agent:v2:${integrationsModule.stableIdentityDigest({
+      assistantRunId: assistantRunId ?? 'unowned',
+      stepId,
+      toolId,
+      arguments: argumentsValue,
+    })}`
+  }
+
   const ragReplaySnapshot = knowledgeModule.createKnowledgeRagReplaySnapshot({
     createdAt: 119_999,
     query: 'durable replay fixture',
@@ -1189,30 +1198,6 @@ function externalResult(input) {
 
 function trace(id, type, status, content) {
   return { id, type, title: id, status, content, startedAt: 1 }
-}
-
-function taskKey(assistantRunId, stepId, toolId, argumentsValue) {
-  return `agent:${hashText(assistantRunId ?? 'unowned')}:${hashText(stepId)}:${hashText(toolId)}:${hashText(stableSerialize(argumentsValue))}`
-}
-
-function stableSerialize(value, depth = 0) {
-  if (depth > 8) return '[depth-limit]'
-  if (value === null || typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value)
-  if (typeof value === 'string') return JSON.stringify(value.slice(0, 4096))
-  if (Array.isArray(value)) return `[${value.slice(0, 64).map((item) => stableSerialize(item, depth + 1)).join(',')}]`
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().slice(0, 64).map((key) => `${JSON.stringify(key)}:${stableSerialize(value[key], depth + 1)}`).join(',')}}`
-  }
-  return JSON.stringify(String(value))
-}
-
-function hashText(value) {
-  let hash = 2166136261
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0).toString(36)
 }
 
 main().catch((error) => {
