@@ -18,6 +18,22 @@ describe('current provider model catalog', () => {
     }
   })
 
+  it.each([
+    ['exact ID before normalized ID', '  GROK-4.20-MULTI-AGENT-XHIGH  ', undefined, 'Grok 4.20 Multi-Agent XHigh'],
+    ['first normalized ID before display name', 'vendor/grok-4.20-multi-agent-xhigh', 'glm_ocr', 'Vendor / Grok 4.20 Multi-Agent'],
+    ['normalized display name before decorated alias', 'grok-4.3-latest', 'glm_ocr', 'GLM OCR'],
+    ['longest decorated alias', 'grok-4-20-0309-reasoning-console-beta', undefined, 'Grok 4.20 0309 Reasoning Console'],
+    ['exact alias before a longer decorated alias', 'grok-4-20-0309-reasoning-console-beta', 'glm.ocr', 'GLM OCR'],
+    ['catalog order for equal scores', 'gpt-6.1-terra-console', 'gpt-6.2-astra-console', 'GPT-6.2 Astra'],
+    ['nondeprecated model for equal scores', 'gpt-5-mini-console', 'glm-4-long-console', 'GLM-4 Long'],
+  ] as const)('preserves catalog match precedence: %s', (_rule, id, modelName, name) => {
+    expect(getModelConfig(id, undefined, [], modelName)).toMatchObject({ id, name, source: 'built-in' })
+  })
+
+  it('does not treat an arbitrary suffix as a catalog alias', () => {
+    expect(getModelConfig('glm-ocr-vendor-private')).toMatchObject({ source: 'inferred' })
+  })
+
   it.each(['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'])(
     '%s exposes the current documented DeepSeek effort levels', (id) => {
       // https://api-docs.deepseek.com/guides/thinking_mode/

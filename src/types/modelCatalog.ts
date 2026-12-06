@@ -2,7 +2,7 @@ import type { AIModel, ProviderType, ProviderModelConfigurationContext, ModelFie
 import { applyModelDeploymentConfiguration, modelFieldIsDeploymentDeclared, MODEL_DEPLOYMENT_FIELDS } from './modelDeployment'
 import { getModelsDevReference, modelsDevProviderId } from './modelsDevCatalog'
 import { modelAliasMatchKey, normalizeModelId } from '../utils/modelId'
-export const DEFAULT_MODELS: AIModel[] = [
+export const DEFAULT_MODELS: readonly AIModel[] = [
   model('gpt-6.2-astra', 'GPT-6.2 Astra', 'openai', 1050000, 128000, 8192, true, false, false, { supportsTools: true, preferredEndpoint: 'responses', reasoningMode: 'openai-effort', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], sourceUrl: 'https://developers.openai.com/api/docs/models/gpt-6.2-astra', verifiedAt: '2026-11-26' }),
   model('gpt-6.2-sol', 'GPT-6.2 Sol', 'openai', 1050000, 128000, 8192, true, false, false, { supportsTools: true, preferredEndpoint: 'responses', reasoningMode: 'openai-effort', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], sourceUrl: 'https://developers.openai.com/api/docs/models/gpt-6.2-sol', verifiedAt: '2026-11-26' }),
   model('gpt-6.1-terra', 'GPT-6.1 Terra', 'openai', 1050000, 128000, 8192, true, false, false, { supportsTools: true, preferredEndpoint: 'responses', reasoningMode: 'openai-effort', reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], sourceUrl: 'https://developers.openai.com/api/docs/models/gpt-6.1-terra', verifiedAt: '2026-11-26' }),
@@ -419,6 +419,24 @@ function model(
 
 const KNOWN_MODEL_LOOKUP_CACHE_LIMIT = 2048
 const knownModelLookupCache = new Map<string, AIModel | undefined>()
+const knownModelIndex = createKnownModelIndex(DEFAULT_MODELS)
+
+function createKnownModelIndex(models: readonly AIModel[]) {
+  const exact = new Map<string, AIModel>()
+  const normalized = new Map<string, AIModel>()
+  const aliases = []
+  for (const model of models) {
+    const exactId = model.id.toLowerCase()
+    const normalizedId = normalizeModelId(model.id)
+    // Keep the first catalog entry when keys collide.
+    if (!exact.has(exactId)) exact.set(exactId, model)
+    if (!normalized.has(normalizedId)) normalized.set(normalizedId, model)
+    const keys = [model.id, model.name].map(modelAliasMatchKey).filter(Boolean)
+      .map(key => ({ key, prefix: `${key}-` }))
+    aliases.push({ model, keys })
+  }
+  return { exact, normalized, aliases }
+}
 
 function findKnownModel(modelId: string, modelName?: string): AIModel | undefined {
   const key = JSON.stringify([modelId, modelName ?? null])
@@ -432,33 +450,27 @@ function findKnownModel(modelId: string, modelName?: string): AIModel | undefine
 }
 
 function resolveKnownModel(modelId: string, modelName?: string): AIModel | undefined {
-  const normalized = normalizeModelId(modelId)
-  const exact = DEFAULT_MODELS.find((item) => item.id.toLowerCase() === modelId.trim().toLowerCase())
+  const exact = knownModelIndex.exact.get(modelId.trim().toLowerCase())
   if (exact) return exact
 
-  const direct = DEFAULT_MODELS.find((item) => normalizeModelId(item.id) === normalized)
+  const direct = knownModelIndex.normalized.get(normalizeModelId(modelId))
   if (direct) return direct
 
   const normalizedName = modelName ? normalizeModelId(modelName) : undefined
-  const namedDirect = normalizedName
-    ? DEFAULT_MODELS.find((item) => normalizeModelId(item.id) === normalizedName)
-    : undefined
+  const namedDirect = normalizedName ? knownModelIndex.normalized.get(normalizedName) : undefined
   if (namedDirect) return namedDirect
 
   const inputKeys = [modelId, modelName ?? '']
     .map((value) => modelAliasMatchKey(value))
     .filter(Boolean)
   let best: { model: AIModel; score: number } | undefined
-  for (const candidate of DEFAULT_MODELS) {
-    const candidateKeys = [candidate.id, candidate.name]
-      .map((value) => modelAliasMatchKey(value))
-      .filter(Boolean)
+  for (const { model, keys } of knownModelIndex.aliases) {
     for (const inputKey of inputKeys) {
-      for (const candidateKey of candidateKeys) {
-        const score = modelAliasMatchScore(inputKey, candidateKey)
+      for (const { key, prefix } of keys) {
+        const score = modelAliasMatchScore(inputKey, key, prefix)
         if (score < 0) continue
-        if (!best || score > best.score || (score === best.score && !candidate.deprecated && best.model.deprecated)) {
-          best = { model: candidate, score }
+        if (!best || score > best.score || (score === best.score && !model.deprecated && best.model.deprecated)) {
+          best = { model, score }
         }
       }
     }
@@ -466,11 +478,10 @@ function resolveKnownModel(modelId: string, modelName?: string): AIModel | undef
   return best?.model
 }
 
-function modelAliasMatchScore(inputKey: string, candidateKey: string): number {
-  if (!inputKey || !candidateKey) return -1
+function modelAliasMatchScore(inputKey: string, candidateKey: string, candidatePrefix: string): number {
   if (inputKey === candidateKey) return 10000 + candidateKey.length
-  if (!inputKey.startsWith(`${candidateKey}-`)) return -1
-  return modelAliasDecoratorsOnly(inputKey.slice(candidateKey.length + 1)) ? candidateKey.length : -1
+  if (!inputKey.startsWith(candidatePrefix)) return -1
+  return modelAliasDecoratorsOnly(inputKey.slice(candidatePrefix.length)) ? candidateKey.length : -1
 }
 
 function modelAliasDecoratorsOnly(suffix: string): boolean {
