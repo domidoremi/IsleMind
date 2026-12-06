@@ -3,7 +3,7 @@ import type { UserFacingErrorTranslate } from '@/core'
 import type { AIProvider } from '@/types/providerContracts'
 import { ConversationSearchChangedError } from '@/modules/conversations'
 import { loadConversationHistorySearchPage, subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
-import { compareHistorySearchResults, scanHistoryConversations, type HistorySearchResult } from './historySearch'
+import { compareHistorySearchResults, createHistoryConversationScanner, type HistorySearchResult } from './historySearch'
 import { createHistorySearchScheduler } from './historySearchScheduler'
 
 const EMPTY_RESULTS: readonly HistorySearchResult[] = []
@@ -31,6 +31,7 @@ export function useHistorySearch(query: string, providers: ReadonlyMap<string, A
     const controller = new AbortController()
     const { signal } = controller
     const scheduler = createHistorySearchScheduler(signal)
+    const scanConversations = createHistoryConversationScanner(session.query, session.providers, session.translate)
     const matches = new Map<string, HistorySearchResult>()
     const seen = new Set<string>()
     let cursor: string | undefined
@@ -86,7 +87,7 @@ export function useHistorySearch(query: string, providers: ReadonlyMap<string, A
           }
           if (signal.aborted) return
           if (page.hasMore && (!page.nextCursor || page.nextCursor === cursor)) throw new Error('conversation_search_cursor_did_not_advance')
-          const results = await scheduler.scan(scanHistoryConversations(page.conversations, session.query, session.providers, session.translate))
+          const results = await scheduler.scan(scanConversations(page.conversations))
           if (!results || signal.aborted) return
           for (const result of results) matches.set(result.conversation.id, result)
           for (const conversation of page.conversations) seen.add(conversation.id)

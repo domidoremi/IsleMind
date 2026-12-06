@@ -184,23 +184,35 @@ function providerModelAliasKey(model: string): string {
 }
 
 type ModelDisplayProvider = Pick<AIProvider, 'modelAliases' | 'modelConfigs' | 'type'>
+const MODEL_DISPLAY_INDEX_BATCH = 256
 
 /** Create a display lookup for a catalog without scanning its configs for each row. */
 export function createProviderModelDisplay(provider: ModelDisplayProvider) {
-  const aliases = new Map(normalizeProviderModelAliases(provider).map(alias => [alias.alias.toLowerCase(), alias]))
+  const work = scanProviderModelDisplay(provider)
+  let step = work.next()
+  while (!step.done) step = work.next()
+  return step.value
+}
+
+/** Let interactive callers yield between catalog batches while preparing the lookup. */
+export function* scanProviderModelDisplay(provider: ModelDisplayProvider): Generator<void, (model: string) => string> {
+  const aliases = indexProviderModelAliases(provider)
   const configs = new Map<string, AIModel>()
   const rawConfigs = new Map<string, AIModel>()
   const byName = new Map<string, { id: string | undefined; multiple?: boolean }>()
+  let processed = 0
   for (const config of provider.modelConfigs ?? []) {
     const rawId = config.id
     const id = rawId?.trim()
     if (id && !configs.has(id)) configs.set(id, config)
     if (rawId && !rawConfigs.has(rawId)) rawConfigs.set(rawId, config)
     const name = config.name?.trim().toLowerCase()
-    if (name === undefined) continue
-    const entry = byName.get(name)
-    if (!entry) byName.set(name, { id })
-    else if (entry.id !== id) entry.multiple = true
+    if (name !== undefined) {
+      const entry = byName.get(name)
+      if (!entry) byName.set(name, { id })
+      else if (entry.id !== id) entry.multiple = true
+    }
+    if (++processed % MODEL_DISPLAY_INDEX_BATCH === 0) yield
   }
   return (model: string): string => {
     const id = model.trim()

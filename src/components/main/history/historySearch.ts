@@ -1,7 +1,7 @@
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { UserFacingErrorTranslate } from '@/core'
-import { getProviderDisplayModel } from '@/utils/providerModels'
+import { getProviderDisplayModel, scanProviderModelDisplay } from '@/utils/providerModels'
 import { toConversationRowData, type ConversationRowData } from '@/components/conversations/conversationRowData'
 import { scanHistoryMessageText } from './historyAssistantText'
 import { scanHistoryTextMatch } from './historyTextSearch'
@@ -14,7 +14,8 @@ const PREFIX_BOOST = 120
 const POSITION_BOOST = 90
 
 type SearchField = keyof typeof FIELD_WEIGHT
-type SearchFieldReader = [Exclude<SearchField, 'message'>, () => string | undefined] | ['message', () => Message]
+type SearchFieldReader = [Exclude<SearchField, 'message'>, () => string | undefined]
+  | ['model', Generator<void, string>] | ['message', () => Message]
 type SearchMatch = { field: SearchField; preview: string; score: number }
 export type HistorySearchResult = SearchMatch & { conversation: ConversationRowData }
 
@@ -30,38 +31,54 @@ export function historySearchFieldLabel(field: SearchField) {
   return FIELD_LABEL[field]
 }
 
-/** Search the text shown in chat, retaining only the best match for each conversation. */
-export function* scanHistoryConversations(conversations: readonly Conversation[], query: string,
-  providers: ReadonlyMap<string, AIProvider>, translate: UserFacingErrorTranslate,
-): Generator<void, HistorySearchResult[]> {
-  const results: HistorySearchResult[] = []
-  for (const conversation of conversations) {
-    const match = yield* scanConversation(conversation, query, providers, translate)
-    if (match) {
-      results.push({ ...match, conversation: toConversationRowData(conversation, match.preview) })
+/** Share the model display lookups across all pages in one history search. */
+export function createHistoryConversationScanner(query: string, providers: ReadonlyMap<string, AIProvider>,
+  translate: UserFacingErrorTranslate,
+) {
+  const modelDisplays = new Map<AIProvider, (model: string) => string>()
+
+  function* modelDisplay(provider: AIProvider | undefined, model: string | null): Generator<void, string> {
+    if (!provider || model === null) return getProviderDisplayModel(provider, model)
+    let lookup = modelDisplays.get(provider)
+    if (!lookup) {
+      lookup = yield* scanProviderModelDisplay(provider)
+      modelDisplays.set(provider, lookup)
     }
-    yield
+    return lookup(model)
   }
-  return results
+
+  return function* scan(conversations: readonly Conversation[]): Generator<void, HistorySearchResult[]> {
+    const results: HistorySearchResult[] = []
+    for (const conversation of conversations) {
+      const provider = conversation.providerId ? providers.get(conversation.providerId) : undefined
+      const fields = conversationFields(conversation, provider, modelDisplay(provider, conversation.model))
+      const match = yield* scanConversation(fields, query, translate)
+      if (match) {
+        results.push({ ...match, conversation: toConversationRowData(conversation, match.preview) })
+      }
+      yield
+    }
+    return results
+  }
 }
 
 export function compareHistorySearchResults(a: HistorySearchResult, b: HistorySearchResult): number {
   return b.score - a.score || b.conversation.updatedAt - a.conversation.updatedAt
 }
 
-function* scanConversation(conversation: Conversation, query: string, providers: ReadonlyMap<string, AIProvider>,
+function* scanConversation(fields: Iterable<SearchFieldReader>, query: string,
   translate: UserFacingErrorTranslate,
 ): Generator<void, SearchMatch | undefined> {
-  const provider = conversation.providerId ? providers.get(conversation.providerId) : undefined
   let best: SearchMatch | undefined
-  for (const [field, read] of conversationFields(conversation, provider)) {
+  for (const [field, read] of fields) {
     const weight = FIELD_WEIGHT[field]
     if (best && best.score >= weight + EXACT_BOOST + PREFIX_BOOST + POSITION_BOOST) {
       // All message fields share a weight and come last. Once none can outrank the winner, stop.
       if (field === 'message') break
       continue
     }
-    const text = field === 'message' ? (yield* scanHistoryMessageText(read(), translate)) : read()
+    const text = field === 'message' ? (yield* scanHistoryMessageText(read(), translate))
+      : typeof read === 'function' ? read() : (yield* read)
     const match = yield* scanHistoryTextMatch(text, query)
     if (match) {
       const score = weight + (match.exact ? EXACT_BOOST : 0) + (match.offset === 0 ? PREFIX_BOOST : 0)
@@ -74,11 +91,11 @@ function* scanConversation(conversation: Conversation, query: string, providers:
   return best
 }
 
-function* conversationFields(conversation: Conversation, provider: AIProvider | undefined): Generator<SearchFieldReader> {
+function* conversationFields(conversation: Conversation, provider: AIProvider | undefined, modelDisplay: Generator<void, string>): Generator<SearchFieldReader> {
   yield ['title', () => conversation.title]
   yield ['provider', () => provider?.name]
   yield ['provider', () => conversation.providerId ?? undefined]
-  yield ['model', () => getProviderDisplayModel(provider, conversation.model)]
+  yield ['model', modelDisplay]
   yield ['model', () => conversation.model ?? undefined]
   yield ['systemPrompt', () => conversation.systemPrompt]
 

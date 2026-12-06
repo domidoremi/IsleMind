@@ -1,7 +1,9 @@
 import type { Conversation, Message } from '@/types/chatContracts'
+import type { AIProvider } from '@/types/providerContracts'
 import { st } from '@/i18n/service'
+import { getModelConfig } from '@/types/modelCatalog'
 import { normalizeSearchText } from '@/utils/text'
-import { scanHistoryConversations } from './historySearch'
+import { createHistoryConversationScanner, type HistorySearchResult } from './historySearch'
 
 function thread(messages: Message[], title = 'Project notes'): Conversation {
   return {
@@ -15,7 +17,10 @@ function assistant(content: string, responseText?: string): Message {
 }
 
 function search(conversation: Conversation, query: string) {
-  const scan = scanHistoryConversations([conversation], normalizeSearchText(query), new Map(), st)
+  return collect(createHistoryConversationScanner(normalizeSearchText(query), new Map(), st)([conversation]))
+}
+
+function collect(scan: Generator<void, HistorySearchResult[]>) {
   let yields = 0
   let step = scan.next()
   while (!step.done) {
@@ -41,7 +46,7 @@ it('yields repeatedly within one conversation before reaching a match after thou
     id: 'long-conversation', title: 'Notes', providerId: null, model: null, systemPrompt: '',
     temperature: 0.7, maxTokens: 512, createdAt: 1, updatedAt: 2, messages,
   }
-  const scan = scanHistoryConversations([conversation], target.toLowerCase(), new Map(), st)
+  const scan = createHistoryConversationScanner(target.toLowerCase(), new Map(), st)([conversation])
 
   for (let step = 0; step < 3; step++) {
     expect(scan.next().done).toBe(false)
@@ -62,16 +67,50 @@ it('does not expose persisted diagnostic output as a search result or a row prev
     temperature: 0.7, maxTokens: 512, createdAt: 1, updatedAt: 2,
     messages: [{ id: 'diagnostic-answer', role: 'assistant', content: internalText, status: 'done', timestamp: 2 }],
   }
-  const collect = (query: string) => {
-    const scan = scanHistoryConversations([conversation], query, new Map(), st)
-    let step = scan.next()
-    while (!step.done) step = scan.next()
-    return step.value
-  }
-  expect(collect('synthetic diagnostic only')).toEqual([])
-  const results = collect('project notes')
+  expect(search(conversation, 'synthetic diagnostic only').results).toEqual([])
+  const { results } = search(conversation, 'project notes')
   expect(results).toHaveLength(1)
   expect(results[0].conversation.preview).not.toContain('synthetic diagnostic only')
+})
+
+it('matches displayed model labels across pages without mixing connections or changing excerpts', () => {
+  const model = 'fixture/nightly'
+  const providers = new Map<string, AIProvider>([
+    ['nightly', { id: 'nightly', name: 'First connection', type: 'openai', apiKey: '', enabled: true,
+      models: [model], modelConfigs: [
+        { ...getModelConfig(model), name: 'Editorial' },
+        { ...getModelConfig('archive/daily'), name: 'Editorial' },
+      ] }],
+    ['daily', { id: 'daily', name: 'Second connection', type: 'openai', apiKey: '', enabled: true,
+      models: [model], modelConfigs: [{ ...getModelConfig(model), name: 'Production' }] }],
+  ])
+  const scan = createHistoryConversationScanner('editorial', providers, st)
+  const fixture = { ...thread([]), providerId: 'nightly', model }
+
+  expect(collect(scan([{ ...fixture, id: 'first' }])).results).toMatchObject([
+    { conversation: { id: 'first' }, field: 'model', preview: 'Editorial (nightly)' },
+  ])
+  expect(collect(scan([{ ...fixture, id: 'second', providerId: 'daily' }, { ...fixture, id: 'third' }])).results).toMatchObject([
+    { conversation: { id: 'third' }, field: 'model', preview: 'Editorial (nightly)' },
+  ])
+})
+
+it('yields within the first model lookup instead of blocking on a large catalog', () => {
+  const model = getModelConfig('archive/supplier')
+  let readLastModel = false
+  const modelConfigs = Array.from({ length: 4_000 }, (_, index) => ({ ...model, id: `archive/supplier-${index}` }))
+  const target = { ...model }
+  Object.defineProperty(target, 'name', { get() { readLastModel = true; return 'Editorial' } })
+  const provider: AIProvider = { id: 'test', name: 'Provider', type: 'openai', apiKey: '', enabled: true,
+    models: [model.id], modelConfigs: [...modelConfigs, target] }
+  const conversation = { ...thread([]), providerId: provider.id, model: model.id }
+  const scan = createHistoryConversationScanner('editorial', new Map([[provider.id, provider]]), st)([conversation])
+
+  // The scheduler must regain control after entering the first catalog lookup.
+  for (let step = 0; step < 5; step++) expect(scan.next().done).toBe(false)
+  expect(readLastModel).toBe(false)
+  expect(collect(scan).results).toMatchObject([{ field: 'model', preview: 'Editorial' }])
+  expect(readLastModel).toBe(true)
 })
 
 it('matches visible prose across nested and stray tags without including internals in excerpts', () => {
