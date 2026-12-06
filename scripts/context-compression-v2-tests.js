@@ -92,6 +92,72 @@ function assertRunningCompactionTraceSurvivesSanitization() {
   )
 }
 
+function assertFinalTrimmedHistoryCoverage(policy) {
+  const constraint = '必须保留付款币种为人民币'
+  const messages = [
+    ...Array.from({ length: 8 }, (_, index) => ({
+      role: index % 2 ? 'assistant' : 'user',
+      content: `earlier-${index} ${'ordinary history detail '.repeat(40)}`,
+    })),
+    { role: 'assistant', content: `${constraint}。${'账单要求继续核对。'.repeat(60)}` },
+    { role: 'user', content: `current-request ${'ordinary final detail '.repeat(40)} latest-tail` },
+  ]
+  const snapshot = JSON.stringify(messages)
+  for (const contextPrompt of ['', '参'.repeat(385)]) {
+    const packed = policy.packChatMessages({ messages, contextPrompt, modelContextWindow: 1200, maxOutputTokens: 256 })
+    assert.equal(packed.messages.length, 1, 'summary framing leaves only the latest message in this pressured history')
+    assert.equal(packed.trimmedCount, 9, 'all messages removed after reserving summary framing are counted')
+    assert.equal(packed.compressionMetadata.sourceMessageCount + packed.compressionMetadata.keptMessageCount, messages.length,
+      'the final summary source and retained message counts cover the complete history')
+    assert.deepEqual(packed.compressionMetadata.sourceRoleCounts, { user: 4, assistant: 5 }, 'summary role counts cover the final trimmed history')
+    assert.deepEqual(packed.compressionMetadata.keptRoleCounts, { user: 1, assistant: 0 }, 'retained role counts match the final request')
+    assert.ok(packed.contextPrompt.includes(constraint), 'a newly trimmed constraint enters the actual summary payload')
+    assert.ok(packed.messages[0].content.includes('current-request') && packed.messages[0].content.endsWith('latest-tail'),
+      'the retained current request keeps its beginning and end even under a tight budget')
+    assert.ok(packed.compressionMetadata.summaryTokens <= packed.compressionMetadata.summaryTokenBudget, 'the regenerated summary stays inside its stable allocation')
+    assert.ok(packed.estimatedInputTokens <= packed.budgetTokens, 'summary framing and retained content share the complete message budget')
+    assert.ok(packed.fixedTokens + packed.estimatedInputTokens <= packed.modelBudgetTokens, 'tight packing also respects the complete model budget')
+    if (!contextPrompt) {
+      assert.equal(packed.messages[0].content, messages.at(-1).content, 'the latest request is unchanged when it fits beside the regenerated summary')
+      assert.equal(packed.compressionMetadata.sourceTokens, estimateMessageTokens(messages.slice(0, -1)), 'source tokens include every final trimmed message')
+      assert.equal(packed.truncatedSingleMessage, false, 'a fitting latest request does not claim single-message truncation')
+    } else {
+      assert.equal(packed.budgetTokens, 256, 'the tight fixture exercises the minimum message allocation')
+      assert.equal(packed.truncatedSingleMessage, true, 'tight packing discloses truncation of the retained request')
+    }
+  }
+  assert.equal(JSON.stringify(messages), snapshot, 'reassigning summary sources does not mutate caller history')
+}
+
+function assertPackingBudgetBoundaries(policy) {
+  for (const length of [419, 420, 421]) {
+    const content = 'm'.repeat(length)
+    const packed = policy.packChatMessages({
+      messages: [{ role: 'user', content }],
+      contextPrompt: 'c'.repeat(320),
+      modelContextWindow: 1200,
+      maxOutputTokens: 100,
+    })
+    assert.equal(packed.budgetTokens, 420, 'the boundary fixture exposes its exact message allocation')
+    assert.equal(packed.compressionTriggered, length > 420, 'compression starts only above the message allocation')
+    assert.equal(packed.truncatedSingleMessage, length > 420, 'only the oversized single request is truncated')
+    assert.equal(packed.trimmedCount, 0, 'single-request packing does not manufacture historical summary sources')
+    assert.equal(packed.contextPrompt, 'c'.repeat(320), 'single-request packing adds no history summary framing')
+    assert.ok(packed.fixedTokens + packed.estimatedInputTokens <= packed.modelBudgetTokens, 'single-request packing stays inside its complete allocation')
+    if (length <= 420) assert.equal(packed.messages[0].content, content, 'requests at or below the allocation are preserved exactly')
+  }
+
+  const packed = policy.packChatMessages({
+    messages: Array.from({ length: 12 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'm'.repeat(100) })),
+    contextPrompt: 'c'.repeat(484),
+    modelContextWindow: 1200,
+    maxOutputTokens: 100,
+  })
+  assert.equal(packed.budgetTokens, 256, 'the framing fixture exercises the minimum message allocation')
+  assert.equal(packed.trimmedCount + packed.messages.length, 12, 'tight summary allocation accounts for all source messages')
+  assert.ok(packed.fixedTokens + packed.estimatedInputTokens <= packed.modelBudgetTokens, 'complete summary framing and a single retained request fit together')
+}
+
 function run() {
   const semanticMessages = [
     { role: 'user', content: `用户约束: 必须保留本地压缩回退。${'constraint detail '.repeat(60)}` },
@@ -182,6 +248,7 @@ function run() {
     targetPacked,
     'repeated packing is deterministic',
   )
+  assertFinalTrimmedHistoryCoverage(targetPolicy)
 
   const accountingPolicy = createContextPackingPolicy({
     estimateTextTokens: (text) => text.length,
@@ -210,6 +277,7 @@ function run() {
     accountingPacked.fixedTokens + accountingPacked.estimatedInputTokens <= accountingPacked.modelBudgetTokens,
     'compressed input accounting stays inside the complete model budget',
   )
+  assertPackingBudgetBoundaries(accountingPolicy)
 
   const reservedPolicy = createContextPackingPolicy({
     estimateMessageTokens,

@@ -268,57 +268,54 @@ export function createContextPackingPolicy<
         break;
       selected = candidate;
     }
-    const trimmed = cleanMessages.slice(
-      0,
-      Math.max(0, cleanMessages.length - selected.length),
-    );
-    const trimmedTokens = dependencies.estimateMessageTokens(trimmed);
     const selectedTokens = dependencies.estimateMessageTokens(selected);
+    const summaryPrefix = `历史摘要\n${UNTRUSTED_HISTORY_SUMMARY_PREAMBLE}\n`;
+    // Preserve the existing 24-token content-allocation margin; the full
+    // summary framing is estimated separately when checking the final fit.
     const summaryBudget = Math.max(
       80,
       budgetTokens - selectedTokens - 24,
     );
-    const summary = summarizeContextPackingHistory(
-      trimmed,
-      summaryBudget,
-      dependencies.estimateTextTokens,
-    );
-    const summaryPrompt = summary.text
-      ? `历史摘要\n${UNTRUSTED_HISTORY_SUMMARY_PREAMBLE}\n${summary.text}`
-      : "";
+    let trimmed: typeof cleanMessages;
+    let summary: StructuredSummary;
+    let summaryPrompt: string;
+    let summaryPromptTokens: number;
+    // Keep the summary allocation stable while making room for its full framing.
+    // Every message removed here must become part of the actual summary source.
+    while (true) {
+      trimmed = cleanMessages.slice(0, cleanMessages.length - selected.length);
+      summary = summarizeContextPackingHistory(
+        trimmed,
+        summaryBudget,
+        dependencies.estimateTextTokens,
+      );
+      summaryPrompt = summary.text ? `${summaryPrefix}${summary.text}` : "";
+      summaryPromptTokens = dependencies.estimateTextTokens(summaryPrompt);
+      estimatedInputTokens =
+        dependencies.estimateMessageTokens(selected) + summaryPromptTokens;
+      if (estimatedInputTokens <= budgetTokens || selected.length <= 1) break;
+      selected = selected.slice(1);
+    }
     const contextPrompt = [
       baseContextPrompt,
       summaryPrompt,
     ]
       .filter(Boolean)
       .join("\n\n");
-    const summaryPromptTokens = dependencies.estimateTextTokens(summaryPrompt);
-    estimatedInputTokens =
-      dependencies.estimateMessageTokens(selected) +
-      summaryPromptTokens;
-
-    while (estimatedInputTokens > budgetTokens && selected.length > 1) {
-      selected = selected.slice(1);
-      estimatedInputTokens =
-        dependencies.estimateMessageTokens(selected) +
-        summaryPromptTokens;
-    }
 
     let truncatedSourceTokens = 0;
     let truncatedCompressedTokens = 0;
     if (estimatedInputTokens > budgetTokens && selected.length === 1) {
       truncatedSourceTokens = dependencies.estimateMessageTokens(selected);
       truncatedSingleMessage = true;
+      const message = selected[0];
       selected = [
         {
-          ...selected[0],
+          ...message,
           content: truncateToTokenBudget(
-            selected[0].content,
-            Math.max(
-              128,
-              budgetTokens - summaryPromptTokens - 12,
-            ),
-            dependencies.estimateTextTokens,
+            message.content,
+            Math.max(0, budgetTokens - summaryPromptTokens),
+            (content) => dependencies.estimateMessageTokens([{ ...message, content }]),
           ),
         },
       ];
@@ -328,6 +325,7 @@ export function createContextPackingPolicy<
         summaryPromptTokens;
     }
     const summaryTokens = dependencies.estimateTextTokens(summary.text);
+    const trimmedTokens = dependencies.estimateMessageTokens(trimmed);
     const sourceTokens = trimmedTokens + truncatedSourceTokens;
     // The safety preamble and heading are part of the replacement payload and
     // must be charged when reporting saved tokens. `summaryTokens` remains the
@@ -845,40 +843,31 @@ function truncateSummaryHeadToTokenBudget(
 function truncateToTokenBudget(
   text: string,
   tokenBudget: number,
-  estimateTextTokens: (text: string) => number,
+  estimateTokens: (text: string) => number,
 ): string {
   const source = text.trim();
   const prefix = "[前文过长，已保留开头与末尾]\n";
-  if (estimateTextTokens(source) <= tokenBudget) return source;
-  if (estimateTextTokens(prefix) >= tokenBudget) {
-    return preserveHeadTail(
-      source,
-      Math.max(120, Math.floor(source.length * 0.72)),
-    );
-  }
+  if (estimateTokens(source) <= tokenBudget) return source;
+  const includePrefix = estimateTokens(prefix) < tokenBudget;
   let next = source;
-  while (estimateTextTokens(next) > tokenBudget && next.length > 180) {
-    next = preserveHeadTail(
-      next,
-      Math.max(120, Math.floor(next.length * 0.72)),
-    );
+  while (
+    estimateTokens(includePrefix ? `${prefix}${next}` : next) > tokenBudget &&
+    next.length > 0
+  ) {
+    next = preserveHeadTail(next, Math.floor(next.length * 0.72));
   }
-  if (next.length >= source.length) return next;
-  let prefixed = `${prefix}${next}`;
-  while (estimateTextTokens(prefixed) > tokenBudget && next.length > 120) {
-    next = preserveHeadTail(next, Math.max(96, Math.floor(next.length * 0.84)));
-    prefixed = `${prefix}${next}`;
-  }
-  return estimateTextTokens(prefixed) <= tokenBudget ? prefixed : next;
+  return next && includePrefix ? `${prefix}${next}` : next;
 }
 
 function preserveHeadTail(text: string, keepChars: number): string {
   const source = text.trim();
   if (source.length <= keepChars) return source;
+  if (keepChars <= 0) return "";
   const ellipsis = "\n...\n";
-  const available = Math.max(48, keepChars - ellipsis.length);
-  const headLength = Math.max(24, Math.ceil(available * 0.42));
-  const tailLength = Math.max(24, available - headLength);
+  if (keepChars <= ellipsis.length) return source.slice(-keepChars);
+  const available = keepChars - ellipsis.length;
+  const headLength = Math.ceil(available * 0.42);
+  const tailLength = available - headLength;
   return `${source.slice(0, headLength).trimEnd()}${ellipsis}${source
     .slice(Math.max(headLength, source.length - tailLength))
     .trimStart()}`;
