@@ -17,21 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.42",
-  "sourceAndroidVersionCode": 167,
-  "includedThroughCommit": "d9ac525625dccb7e2f6b8285f60e01ca04ef242b",
+  "sourceVersion": "1.1.43",
+  "sourceAndroidVersionCode": 168,
+  "includedThroughCommit": "c06b35ad948f056f9f5774bb69fdb204eea21c0e",
   "lastUpdate": {
     "date": "2026-12-06",
-    "previousVersion": "1.1.41",
-    "previousVersionTag": "v1.1.41",
-    "previousVersionCommit": "4c8bb11329220d303e42f027872257a288bbb8d1",
-    "previousIncludedThroughCommit": "61c1e599b18141851e08cc893fe59e718f32c8f6",
+    "previousVersion": "1.1.42",
+    "previousVersionTag": "v1.1.42",
+    "previousVersionCommit": "5da07f8861ab3f886c6049705b735c10b74a226c",
+    "previousIncludedThroughCommit": "d9ac525625dccb7e2f6b8285f60e01ca04ef242b",
     "verifiedLatestPushes": [
-      "50d762b1109c1fe811d54bae24ba253993d19f8d",
-      "5d1cb64640f5647ca0444bc01b904b873a029f5a",
-      "d9ac525625dccb7e2f6b8285f60e01ca04ef242b"
+      "f74c6dbd7a6668f22768e4d53be9fe8a5b6e95c2",
+      "30e7402d4f29f0483e38adf2cbeb96668dd4e9e7",
+      "c06b35ad948f056f9f5774bb69fdb204eea21c0e"
     ],
-    "checkpointReason": "A patch release is warranted by a scoped memory data-correctness fix and removal of synchronous pricing-match stalls. Focused pricing regressions, real SQLite scope cases, release-planning regressions and the repository type check passed on the Windows host. This source-only checkpoint includes the impact-based release policy; Android and complete application/runtime acceptance remain unverified."
+    "checkpointReason": "A patch release is warranted by workflow checkpoint read consistency, complete summary-source accounting under tight context budgets, and correct model selection after editing imported provider configurations. Focused real SQLite checkpoint and workflow-run regressions, context compression and orchestration/compatibility regressions, provider form regressions, independent reviews and the repository type check passed on the Windows host. This source-only checkpoint does not complete Android device or full Windows application/runtime acceptance."
   },
   "lastPublication": {
     "date": "2026-12-06",

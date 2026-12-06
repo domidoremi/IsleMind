@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.42` |
-| Source Android versionCode | `167` |
+| Current source version | `1.1.43` |
+| Source Android versionCode | `168` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Complex wildcard rules in custom pricing no longer stall the app when recording usage.
-- Identical memory text belonging to a different user or conversation no longer prevents a new memory candidate from being saved.
+- Reading workflow progress no longer misidentifies a concurrent progress save as corrupted data.
+- Long-conversation compression now includes messages removed to make room for the summary and respects the input budget more accurately.
+- Editing a provider's model list after importing its configuration now updates the saved model selection correctly.
 
-[Full release notes](docs/release/v1.1.42.md) · [GitHub Release](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.42)
+[Full release notes](docs/release/v1.1.43.md) · [GitHub Release](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.43)
 
 ### APK variants
 
@@ -238,7 +239,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.42-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.43-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
