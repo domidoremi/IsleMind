@@ -206,7 +206,7 @@ it('saves the independent never-remind switch', async () => {
   const toggle = screen.container.queryAll(node => node.props.title === 'settings.neverRemindUpdates')[0]
   expect(toggle.props.active).toBe(false)
   await fireEvent.press(toggle)
-  expect(mockUpdateSettings).toHaveBeenCalledWith({ neverRemindUpdates: true })
+  expect(mockUpdateSettings).toHaveBeenCalledWith({ neverRemindUpdates: true }, { reportFailure: false })
   expect(flushPersistedSettings).toHaveBeenCalled()
   expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'updates.remindersDisabled', tone: 'amber' })
 })
@@ -218,7 +218,7 @@ it('shows the persisted enabled switch and reports a failed reminder-setting sav
   expect(enabledToggle.props.active).toBe(true)
   jest.mocked(flushPersistedSettings).mockRejectedValueOnce(new Error('storage unavailable'))
   await fireEvent.press(enabledToggle)
-  expect(mockUpdateSettings).toHaveBeenCalledWith({ neverRemindUpdates: false })
+  expect(mockUpdateSettings).toHaveBeenCalledWith({ neverRemindUpdates: false }, { reportFailure: false })
   expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settingsWorkspace.saveFailed', tone: 'danger' })
 })
 

@@ -54,12 +54,36 @@ it('exposes undo only after persistence succeeds, and removes it on save failure
   expect(hook.result.current.canUndo).toBe(false)
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'danger' }))
 })
-it('lets an explicit appearance save own its error receipt without granting undo on failure', async () => {
+it.each([
+  ['appearance', { themeId: 'monet' }],
+  ['reminder switch', { neverRemindUpdates: true }],
+] as const)('lets an explicit %s save own its failure and retry feedback', async (_setting, patch) => {
   mockSave.mockRejectedValueOnce(new Error('storage unavailable'))
   const hook = await renderHook(usePreferenceUndo)
-  await act(() => hook.result.current.updateSettings({ themeId: 'monet' }, { reportFailure: false }))
+  await act(() => hook.result.current.updateSettings(patch, { reportFailure: false }))
   expect(hook.result.current.canUndo).toBe(false)
   expect(mockToast).not.toHaveBeenCalled()
+  await act(() => hook.result.current.updateSettings(patch, { reportFailure: false }))
+  expect(storedSettings).toMatchObject(patch)
+  expect(mockToast).not.toHaveBeenCalled()
+})
+it.each([
+  ['workflow permission', { agentWorkflowAllowReadOnlyTools: false }],
+  ['update checks', { autoUpdateCheckEnabled: false }],
+  ['diagnostic consent', { observabilitySinkUserOptIn: false }],
+] as const)('reports a failed %s save and its successful retry without offering undo', async (_setting, patch) => {
+  const hook = await renderHook(usePreferenceUndo)
+  mockSave.mockRejectedValueOnce(new Error('disk unavailable'))
+  await act(() => hook.result.current.updateSettings(patch))
+  expect(mockSettings).toMatchObject(patch)
+  expect(storedSettings).toEqual(defaults)
+  expect(hook.result.current.canUndo).toBe(false)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saveFailed', tone: 'danger', replaceKey: expect.any(String) }))
+  const failure = mockToast.mock.calls[0][0]
+  await act(() => hook.result.current.updateSettings(patch))
+  expect(storedSettings).toMatchObject(patch)
+  expect(hook.result.current.canUndo).toBe(false)
+  expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsWorkspace.saved', tone: 'mint', replaceKey: failure.replaceKey })
 })
 it('undoes a retried save to the value committed before the failure', async () => {
   const hook = await renderHook(usePreferenceUndo)

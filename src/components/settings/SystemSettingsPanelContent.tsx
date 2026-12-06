@@ -894,7 +894,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
 
   async function toggleNeverRemindUpdates() {
     const next = settings.neverRemindUpdates !== true
-    updateSettings({ neverRemindUpdates: next })
+    updateSettings({ neverRemindUpdates: next }, { reportFailure: false })
     try {
       await flushPersistedSettings()
       dialog.toast({ title: t(next ? 'updates.remindersDisabled' : 'updates.remindersEnabled'), tone: next ? 'amber' : 'mint' })

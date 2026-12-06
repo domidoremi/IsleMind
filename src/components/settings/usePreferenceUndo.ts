@@ -47,18 +47,17 @@ export function usePreferenceUndo() {
       ? failed.previous
       : Object.fromEntries(keys.map(key => [key, store.settings[key]])) as Partial<Settings>
     const write = store.updateSettings(intent)
-    if (keys.length && keys.every(key => reversible.has(key))) {
-      const optimistic = useSettingsStore.getState().settings
-      const versions = new Map(keys.filter(key => !Object.is(previous[key], optimistic[key]))
-        .map(key => [key, revisions.current.get(key) ?? 0]))
-      void write.then(() => {
-        if (operation === sequence.current && versions.size) setPending({ previous, versions })
-        if (options?.reportFailure !== false) reportSaved(operation)
-      }, () => {
-        if (operation === sequence.current && versions.size) failedSave.current = { patch: intent, previous, optimistic, write }
-        if (options?.reportFailure !== false) reportFailed(operation)
-      })
-    }
+    const optimistic = useSettingsStore.getState().settings
+    const undoKeys = keys.every(key => reversible.has(key)) ? keys : []
+    const versions = new Map(undoKeys.filter(key => !Object.is(previous[key], optimistic[key]))
+      .map(key => [key, revisions.current.get(key) ?? 0]))
+    void write.then(() => {
+      if (operation === sequence.current && versions.size) setPending({ previous, versions })
+      if (options?.reportFailure !== false) reportSaved(operation)
+    }, () => {
+      if (operation === sequence.current && versions.size) failedSave.current = { patch: intent, previous, optimistic, write }
+      if (options?.reportFailure !== false) reportFailed(operation)
+    })
   }
   function undo() {
     if (!pending) return
