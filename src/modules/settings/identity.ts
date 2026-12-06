@@ -25,8 +25,8 @@ export function normalizeSettingsModelFavorites(value: unknown): SettingsModelFa
   for (const candidate of value) {
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
     const record = candidate as Record<string, unknown>
-    const providerId = normalizeFavoriteIdentityId(record.providerId)
-    const modelId = normalizeFavoriteIdentityId(record.modelId)
+    const providerId = normalizeIdentityId(record.providerId)
+    const modelId = normalizeIdentityId(record.modelId)
     if (!providerId || !modelId) continue
     const key = getSettingsModelIdentityKey(providerId, modelId)
     if (byIdentity.has(key)) continue
@@ -42,8 +42,8 @@ export function setSettingsModelFavorite(
   favorites: readonly SettingsModelFavorite[] | undefined,
   input: { providerId: string; modelId: string; favorite: boolean },
 ): SettingsModelFavorite[] | undefined {
-  const providerId = normalizeFavoriteIdentityId(input.providerId)
-  const modelId = normalizeFavoriteIdentityId(input.modelId)
+  const providerId = normalizeIdentityId(input.providerId)
+  const modelId = normalizeIdentityId(input.modelId)
   if (!providerId || !modelId) throw new TypeError('A complete model favorite identity is required.')
   const current = normalizeSettingsModelFavorites(favorites) ?? []
   const exists = current.some((item) => item.providerId === providerId && item.modelId === modelId)
@@ -163,16 +163,8 @@ export function upsertSettingsModelDisplayAlias(
 
 function normalizeIdentityId(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
-  const normalized = value.normalize('NFC').trim()
-  if (!normalized || /[\u0000-\u001f\u007f]/u.test(normalized)) return undefined
-  if (Array.from(normalized).length > SETTINGS_IDENTITY_ID_MAX_LENGTH) return undefined
-  return normalized
-}
-
-function normalizeFavoriteIdentityId(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
   // Request IDs are opaque. Unicode normalization could silently point a
-  // favorite at another alias or make it disappear from the local catalog.
+  // saved preference or display alias at another identity in the local catalog.
   const normalized = value.trim()
   if (!normalized || /[\u0000-\u001f\u007f]/u.test(normalized)) return undefined
   if (Array.from(normalized).length > SETTINGS_IDENTITY_ID_MAX_LENGTH) return undefined

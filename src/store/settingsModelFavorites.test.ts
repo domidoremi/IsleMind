@@ -265,6 +265,21 @@ it('retains an explicitly empty list after removal and storage reconstruction', 
   expect(useSettingsStore.getState().settings.modelFavorites).toEqual([])
 })
 
+it('preserves exact Unicode identities when saving and restoring an explicit model preference', async () => {
+  const preference = { schema: 'islemind.global-model-preference.v1' as const, providerId: 'cafe\u0301', model: 'modele\u0301' }
+  const providers = [...useSettingsStore.getState().providers,
+    { ...provider(preference.providerId), modelAliases: [{ alias: preference.model, model: 'upstream' }] },
+    { ...provider('café'), modelAliases: [{ alias: 'modelé', model: 'upstream' }] },
+  ]
+  useSettingsStore.setState({ providers })
+  records.set(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS, JSON.stringify(providers))
+  await useSettingsStore.getState().rememberPreferredModel(preference.providerId, preference.model)
+  expect(savedSettings().lastPreferredModel).toEqual(preference)
+  await useSettingsStore.getState().load()
+  expect(useSettingsStore.getState().settings.lastPreferredModel).toEqual(preference)
+  expect(useSettingsStore.getState().providers.map(item => item.id)).toEqual(providers.map(item => item.id))
+})
+
 it('loads legacy records without favorites and normalizes malformed collections without discarding other preferences', async () => {
   const before = savedSettings()
   const { modelFavorites: _favorites, ...legacy } = before

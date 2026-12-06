@@ -4,6 +4,7 @@ import { providerChatResolutionRuntime } from '@/bootstrap/providerChatResolutio
 import { resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
 import type { ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { captureConversationTextAttachments } from '@/modules/conversations'
+import { normalizeSettingsIdentityPreferences } from '@/modules/settings'
 import { bindProviderFallbackConfirmation, createProviderChatResolutionRuntime, createProviderFallbackCandidateBuilder, isProviderModelEnabled } from '@/modules/providers'
 import { sendConversationMessage } from '@/presentation/features/conversations/conversationMessageCommand'
 import { createConversationMessageController } from '@/presentation/features/conversations/conversationMessageController'
@@ -66,6 +67,16 @@ function options(providers: AIProvider[] = [provider]) {
 }
 
 afterEach(() => jest.restoreAllMocks())
+
+it('restores the exact Unicode provider and model instead of their composed lookalikes', async () => {
+  const preferred = { ...provider, id: 'cafe\u0301', models: ['modele\u0301'] }
+  const lookalike = { ...provider, id: 'café', models: ['modelé'] }
+  const input = options([lookalike, preferred])
+  input.settings = normalizeSettingsIdentityPreferences({ ...input.settings, defaultProvider: lookalike.id,
+    lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId: preferred.id, model: preferred.models[0] } })
+  const screen = await renderHook(() => useChatSetupWorkspaceState(input))
+  expect(screen.result.current.setupConversation).toMatchObject({ providerId: preferred.id, model: preferred.models[0] })
+})
 
 it('carries the selected plan to a newly created conversation and clears it for a regular model', async () => {
   jest.spyOn(useChatStore.getState(), 'select').mockImplementation(() => undefined)
