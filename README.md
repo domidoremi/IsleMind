@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.41` |
-| Source Android versionCode | `166` |
+| Current source version | `1.1.42` |
+| Source Android versionCode | `167` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,12 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Matching models against the built-in catalog and searching history by model display name are faster.
-- Restoring an older backup that turned off web search no longer leaves the current external search service enabled.
-- Restoring a deleted conversation no longer brings back the draft that was open before deletion.
-- After retrying a failed settings save with the same values, undo restores the previously saved values.
+- Complex wildcard rules in custom pricing no longer stall the app when recording usage.
+- Identical memory text belonging to a different user or conversation no longer prevents a new memory candidate from being saved.
 
-[Full release notes](docs/release/v1.1.41.md) · [GitHub Release](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.41)
+[Full release notes](docs/release/v1.1.42.md) · [GitHub Release](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.42)
 
 ### APK variants
 
@@ -240,7 +238,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.41-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.42-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
