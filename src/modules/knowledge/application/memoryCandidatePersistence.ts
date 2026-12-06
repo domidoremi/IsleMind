@@ -9,6 +9,7 @@ import type {
   MemoryCandidateRepository,
   MemoryCandidateSourceKind,
 } from '../contracts'
+import { LOCAL_USER_MEMORY_SCOPE_ID } from '../contracts'
 
 export interface MemoryCandidatePersistenceInput {
   conversationId: string
@@ -40,8 +41,12 @@ export function createMemoryCandidatePersistenceUseCase(
     async persist(input) {
       try {
         throwIfAborted(input.cancellationSignal)
+        const conversationId = input.conversationId.trim()
+        const scope: KnowledgeMemoryScope = input.scope ?? (conversationId
+          ? { kind: 'conversation', id: conversationId }
+          : { kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID })
         const existing = new Set(
-          (await repository.listAll({ signal: input.cancellationSignal }))
+          (await repository.listAll({ signal: input.cancellationSignal, scope }))
             .map((item) => normalizeMemoryCandidateKey(item.content))
             .filter(Boolean),
         )

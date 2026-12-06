@@ -952,7 +952,10 @@ export function createSqliteKnowledgeRepository(
 
   return {
     async listAll(operation) {
-      return (await listMemories({ signal: operation?.signal })).map(({ content }) => ({ content }))
+      const scope = operation?.scope ? normalizeMemoryScopeInput(operation.scope, undefined) : undefined
+      return (await listMemories({ signal: operation?.signal }))
+        .filter(memory => !scope || (memory.scope.kind === scope.kind && memory.scope.id === scope.id))
+        .map(({ content }) => ({ content }))
     },
 
     async addPending(candidate: PendingMemoryCandidate, operation) {

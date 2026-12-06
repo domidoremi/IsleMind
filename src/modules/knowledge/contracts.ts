@@ -101,7 +101,7 @@ export class KnowledgeRepositoryConflictError extends Error {
 
 /** Port for the durable memory store used by the target candidate use case. */
 export interface MemoryCandidateRepository {
-  listAll(options?: KnowledgeRepositoryOperationOptions): Promise<readonly MemoryCandidateRecord[]>
+  listAll(options?: KnowledgeRepositoryOperationOptions & { scope?: KnowledgeMemoryScope }): Promise<readonly MemoryCandidateRecord[]>
   addPending(
     candidate: PendingMemoryCandidate,
     options?: KnowledgeRepositoryOperationOptions,

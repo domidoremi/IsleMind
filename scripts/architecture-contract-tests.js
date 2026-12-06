@@ -95,6 +95,7 @@ async function main() {
   testKnowledgeScope(knowledgeModule)
   testMemoryCandidatePolicy(knowledgeModule)
   await testMemoryCandidatePersistence(knowledgeModule)
+  await testMemoryCandidateScopePersistence(knowledgeModule)
   await testMemoryExtraction(knowledgeModule)
   testAssistantConversationDetachedWorkRegistry(runtimeModule)
   await testConversationMemoryExtractionRuntime(knowledgeModule)
@@ -5950,6 +5951,53 @@ async function testMemoryCandidatePersistence(knowledgeModule) {
   controller.abort()
   await assert.rejects(pending, (error) => error?.name === 'AbortError', 'in-flight repository cancellation normalizes to AbortError')
   assert.equal(forwardedSignal, controller.signal, 'memory persistence forwards the exact caller signal to its repository')
+}
+
+async function testMemoryCandidateScopePersistence(knowledgeModule) {
+  const database = new Database(':memory:')
+  const user = { kind: 'user', id: 'local-user' }
+  const conversation = { kind: 'conversation', id: 'scope-conversation' }
+  const cases = [
+    { label: 'same user scope', existingScope: user, scope: user, conversationId: 'scope-conversation', duplicate: true },
+    { label: 'same conversation scope', existingScope: conversation, scope: conversation, conversationId: 'scope-conversation', duplicate: true },
+    { label: 'same scope pending memory', existingScope: user, existingStatus: 'pending', scope: user, conversationId: 'scope-conversation', duplicate: true },
+    { label: 'same scope disabled memory', existingScope: user, existingStatus: 'disabled', scope: user, conversationId: 'scope-conversation', duplicate: true },
+    { label: 'same scope superseded memory', existingScope: user, existingStatus: 'superseded', scope: user, conversationId: 'scope-conversation', duplicate: true },
+    { label: 'different users', existingScope: user, scope: { kind: 'user', id: 'other-user' }, conversationId: 'scope-conversation' },
+    { label: 'different conversations', existingScope: conversation, scope: { kind: 'conversation', id: 'other-conversation' }, conversationId: 'other-conversation' },
+    { label: 'conversation to user', existingScope: conversation, scope: user, conversationId: 'scope-conversation' },
+    { label: 'same ID in different scope kinds', existingScope: { kind: 'conversation', id: 'local-user' }, scope: user, conversationId: 'scope-conversation' },
+    { label: 'default conversation scope', existingScope: conversation, conversationId: ' scope-conversation ', expectedScope: conversation, duplicate: true },
+    { label: 'default user scope', existingScope: user, conversationId: '  ', expectedScope: user, duplicate: true },
+    { label: 'default scope in another conversation', existingScope: conversation, conversationId: 'other-conversation', expectedScope: { kind: 'conversation', id: 'other-conversation' } },
+    { label: 'normalized explicit scope', existingScope: user, scope: { kind: 'user', id: ' local-user ' }, conversationId: 'scope-conversation', expectedScope: user, duplicate: true },
+  ]
+  try {
+    let sequence = 0
+    const repository = knowledgeModule.createSqliteKnowledgeRepository(createBunSqliteProvider(database), {
+      clock: { now: () => 100 }, ids: { next: () => `candidate-scope-${++sequence}` },
+    })
+    const persistence = knowledgeModule.createMemoryCandidatePersistenceUseCase(repository)
+    for (const [index, scenario] of cases.entries()) {
+      const content = `I prefer concise answers for scope case ${index}`
+      await repository.saveMemory({ id: `existing-scope-${index}`, content, status: scenario.existingStatus ?? 'active', scope: scenario.existingScope })
+      const added = await persistence.persist({
+        conversationId: scenario.conversationId,
+        ...(scenario.scope ? { scope: scenario.scope } : {}),
+        candidates: [{ content, sourceKind: 'deterministic', sourceDetail: 'scope fixture', confidence: 0.82 }],
+      })
+      assert.deepEqual(added, scenario.duplicate ? [] : [content], `${scenario.label}: only a duplicate in the effective scope suppresses a candidate`)
+      const matching = (await repository.listMemories()).filter((memory) => memory.content === content)
+      assert.equal(matching.length, scenario.duplicate ? 1 : 2, `${scenario.label}: persisted scope ownership stays independent`)
+      if (!scenario.duplicate) {
+        assert.deepEqual(matching.find((memory) => memory.id !== `existing-scope-${index}`)?.scope,
+          scenario.expectedScope ?? scenario.scope, `${scenario.label}: the pending candidate retains its effective scope`)
+      }
+    }
+    assert.equal((await repository.listAll()).length, 18, 'an unfiltered candidate read still returns records from every scope and status')
+  } finally {
+    database.close()
+  }
 }
 
 async function testMemoryExtraction(knowledgeModule) {
