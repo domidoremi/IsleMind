@@ -152,6 +152,36 @@ describe('usage pricing', () => {
     )?.id).toBe(directOpenAiPrice.id)
   })
 
+  it.each<[string, string, boolean]>([
+    ['gpt-5.2', 'gpt-5.2', true],
+    ['gpt-5.2', 'gpt-5x2', false],
+    ['gpt-[5]+(mini)?*', 'gpt-[5]+(mini)?-preview', true],
+    ['gpt-[5]+(mini)?*', 'gpt-55mini-preview', false],
+    ['gpt-*', 'gpt-5-mini', true],
+    ['*-mini', 'gpt-5-mini', true],
+    ['gpt-*-mini', 'gpt-5-mini', true],
+    ['gpt-**mini***', 'gpt-mini', true],
+    ['*gpt*mini*', 'gpt-5-mini-preview', true],
+    ['gpt-*-mini', 'gpt-5-mini-extra', false],
+    ['gpt-*mini', 'other-mini', false],
+    ['gpt-*mini', 'provider/GPT-5-mini-2025-08-07:latest', true],
+    ['gpt-*🧠', 'gpt-mini🧠', true],
+    ['gpt-*', 'gpt-\nmini', false],
+    ['gpt-*\nmini', 'gpt-\nmini', true],
+  ])('matches pricing pattern %s against %s as %s', (modelPattern, model, matches) => {
+    const entry = { ...directOpenAiPrice, modelPattern }
+    expect(resolveUsagePricingEntry([entry], 'direct', model, 1, 'openai'))
+      .toBe(matches ? entry : undefined)
+  })
+
+  it('resolves long repeated-wildcard pricing patterns without backtracking', () => {
+    const entry = { ...directOpenAiPrice, modelPattern: `gpt-${'*a'.repeat(80)}z` }
+    const model = `gpt-${'a'.repeat(200)}`
+
+    expect(resolveUsagePricingEntry([entry], 'direct', model, 1, 'openai')).toBeUndefined()
+    expect(resolveUsagePricingEntry([entry], 'direct', `${model}z`, 1, 'openai')).toBe(entry)
+  })
+
   it('prices uncached, cached, cache-write, and separately billed reasoning tokens once', () => {
     expect(calculateUsageCost({
       inputTokens: 1_000,

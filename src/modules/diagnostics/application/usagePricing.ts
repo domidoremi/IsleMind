@@ -117,11 +117,28 @@ export function calculateUsageCost(
 function modelPatternMatches(pattern: string, model: string): boolean {
   const normalizedPattern = normalizeUsagePricingModel(pattern)
   if (!normalizedPattern.includes('*')) return normalizedPattern === model
-  const escaped = normalizedPattern
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'))
-    .join('.*')
-  return new RegExp(`^${escaped}$`, 'u').test(model)
+  const patternCharacters = Array.from(normalizedPattern)
+  const matchingPrefixes = Array<boolean>(patternCharacters.length + 1).fill(false)
+  matchingPrefixes[0] = true
+  for (let index = 0; patternCharacters[index] === '*'; index += 1) {
+    matchingPrefixes[index + 1] = true
+  }
+
+  // Each character visits each pattern position once, without regex backtracking.
+  for (const character of model) {
+    const wildcardMatches = character !== '\n' && character !== '\r'
+      && character !== '\u2028' && character !== '\u2029'
+    let previousPrefix = matchingPrefixes[0]!
+    matchingPrefixes[0] = false
+    for (let index = 1; index <= patternCharacters.length; index += 1) {
+      const previousMatch = matchingPrefixes[index]!
+      matchingPrefixes[index] = patternCharacters[index - 1] === '*'
+        ? matchingPrefixes[index - 1]! || (previousMatch && wildcardMatches)
+        : previousPrefix && patternCharacters[index - 1] === character
+      previousPrefix = previousMatch
+    }
+  }
+  return matchingPrefixes[patternCharacters.length]!
 }
 
 function finiteTokenCount(value: number | undefined): number {
