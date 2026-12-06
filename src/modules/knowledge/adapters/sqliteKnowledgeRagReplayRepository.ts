@@ -53,7 +53,10 @@ export function createSqliteKnowledgeRagReplaySnapshotRepository(
           );
         `)
       },
-    }])
+    }]).catch((error) => {
+      initialized = undefined
+      throw error
+    })
     await initialized
     throwIfAborted(signal)
     return value

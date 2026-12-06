@@ -137,7 +137,10 @@ export function createSqliteTaskPersistence(databaseProvider: SqliteDatabaseProv
           CREATE INDEX IF NOT EXISTS assistant_task_effects_idx ON assistant_task_journal(taskId, type, sequence);
         `)
       } },
-    ])
+    ]).catch((error) => {
+      initialized = undefined
+      throw error
+    })
     await initialized
     return value
   }

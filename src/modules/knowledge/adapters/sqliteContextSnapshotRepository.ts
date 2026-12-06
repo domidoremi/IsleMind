@@ -98,7 +98,10 @@ export function createSqliteContextSnapshotRepository(
           `)
         },
       },
-    ])
+    ]).catch((error) => {
+      initialized = undefined
+      throw error
+    })
     await initialized
     return value
   }
