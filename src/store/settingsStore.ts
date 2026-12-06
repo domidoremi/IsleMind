@@ -1077,24 +1077,31 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const provider = get().providers.find((item) => item.id === id)
     const beforeMutation = () => checkProviderMutation(get().providers, id, captured)
     beforeMutation()
-    if (provider) await clearProviderArtifacts(provider, 'provider_removed', { signal: captured.signal, beforeMutation })
-    set((state) => {
-      const updated = state.providers.filter((p) => p.id !== id)
-      const defaultProvider = state.settings.defaultProvider === id
-        ? updated[0]?.id ?? null : state.settings.defaultProvider
-      const settings = sanitizeSettingsUrlFields({
-        ...state.settings,
-        defaultProvider,
-        modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [id]),
-      })
-      persistProvidersSnapshot(updated)
-      void savePersistedSettings(settings)
-      return {
-        providers: updated,
-        settings,
-      }
+    await providerCredentialStorage.applyMutations(provider ? providerCredentialDeletionMutations(provider) : [], {
+      signal: captured.signal,
+      beforeMutation,
+      commitMetadata: async () => {
+        if (provider) await clearProviderRuntimeArtifacts(id, 'provider_removed')
+        else await providerModelAvailabilityRuntime.withProviderMutation(id, async () => undefined, true)
+        set((state) => {
+          const updated = state.providers.filter((p) => p.id !== id)
+          const defaultProvider = state.settings.defaultProvider === id
+            ? updated[0]?.id ?? null : state.settings.defaultProvider
+          const settings = sanitizeSettingsUrlFields({
+            ...state.settings,
+            defaultProvider,
+            modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [id]),
+          })
+          persistProvidersSnapshot(updated)
+          void savePersistedSettings(settings)
+          return {
+            providers: updated,
+            settings,
+          }
+        })
+      },
     })
-    }, true)
+    })
     })
   },
 
@@ -1113,25 +1120,30 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     await withProviderModelAvailabilityChanges(allProviders.map((provider) => provider.id), async () => {
     await providerCredentialStorage.applyMutations(
       allProviders.flatMap(providerCredentialDeletionMutations),
-      { signal: captured.signal, beforeMutation },
+      {
+        signal: captured.signal,
+        beforeMutation,
+        commitMetadata: async () => {
+          await clearProviderRuntimeState(allProviders)
+          set((state) => {
+            const ids = new Set(allProviders.map(provider => provider.id))
+            const providers = state.providers.filter(provider => !ids.has(provider.id))
+            const settings = sanitizeSettingsUrlFields({
+              ...state.settings,
+              defaultProvider: state.settings.defaultProvider && ids.has(state.settings.defaultProvider) ? null : state.settings.defaultProvider,
+              modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [...ids]),
+            })
+            persistProvidersSnapshot(providers)
+            void savePersistedSettings(settings)
+            return {
+              providers,
+              settings,
+            }
+          })
+        },
+      },
     )
-    await clearProviderRuntimeState(allProviders)
-    set((state) => {
-      const ids = new Set(allProviders.map(provider => provider.id))
-      const providers = state.providers.filter(provider => !ids.has(provider.id))
-      const settings = sanitizeSettingsUrlFields({
-        ...state.settings,
-        defaultProvider: state.settings.defaultProvider && ids.has(state.settings.defaultProvider) ? null : state.settings.defaultProvider,
-        modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [...ids]),
-      })
-      persistProvidersSnapshot(providers)
-      void savePersistedSettings(settings)
-      return {
-        providers,
-        settings,
-      }
     })
-    }, true)
     })
   },
 
@@ -1160,21 +1172,26 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         assertProviderConfiguration(get().providers.find(item => item.id === provider.id), provider)
       }
     }
-    await providerCredentialStorage.applyMutations(invalidProviders.flatMap(providerCredentialDeletionMutations), { signal: captured.signal, beforeMutation })
-    // One secure batch has started; complete its metadata closure, not a partial cancellation.
-    for (const provider of invalidProviders) await clearProviderRuntimeArtifacts(provider.id, 'invalid_provider_cleared')
-    set((state) => {
-      const updated = state.providers.filter((provider) => !invalidIds.has(provider.id))
-      const defaultProvider = state.settings.defaultProvider && invalidIds.has(state.settings.defaultProvider)
-        ? updated[0]?.id ?? null : state.settings.defaultProvider
-      const settings = sanitizeSettingsUrlFields({
-        ...state.settings,
-        defaultProvider,
-        modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [...invalidIds]),
-      })
-      persistProvidersSnapshot(updated)
-      void savePersistedSettings(settings)
-      return { providers: updated, settings }
+    await providerCredentialStorage.applyMutations(invalidProviders.flatMap(providerCredentialDeletionMutations), {
+      signal: captured.signal,
+      beforeMutation,
+      commitMetadata: async () => {
+        // Keep failed cleanup inside credential rollback; once cleanup starts, finish the batch despite cancellation.
+        for (const provider of invalidProviders) await clearProviderRuntimeArtifacts(provider.id, 'invalid_provider_cleared')
+        set((state) => {
+          const updated = state.providers.filter((provider) => !invalidIds.has(provider.id))
+          const defaultProvider = state.settings.defaultProvider && invalidIds.has(state.settings.defaultProvider)
+            ? updated[0]?.id ?? null : state.settings.defaultProvider
+          const settings = sanitizeSettingsUrlFields({
+            ...state.settings,
+            defaultProvider,
+            modelFavorites: removeSettingsModelFavoritesForProviders(state.settings.modelFavorites, [...invalidIds]),
+          })
+          persistProvidersSnapshot(updated)
+          void savePersistedSettings(settings)
+          return { providers: updated, settings }
+        })
+      },
     })
     return invalidProviders.length
     })
@@ -1705,11 +1722,6 @@ async function collectInvalidProviders(
   return entries
     .filter(({ hydrated }) => isInvalidProviderConfiguration(hydrated))
     .map(({ stored }) => stored)
-}
-
-async function clearProviderArtifacts(provider: AIProvider, reason: string, options?: ProviderCredentialMutationOptions): Promise<void> {
-  await providerCredentialStorage.applyMutations(providerCredentialDeletionMutations(provider), options)
-  await clearProviderRuntimeArtifacts(provider.id, reason)
 }
 
 async function clearProviderRuntimeArtifacts(providerId: string, reason: string): Promise<void> {

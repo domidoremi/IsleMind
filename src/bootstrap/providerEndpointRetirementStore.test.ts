@@ -90,3 +90,56 @@ it.each(['single', 'all'] as const)('retires connection cooldown after %s remova
   expect((await send(provider.id)).onDone).toHaveBeenCalledTimes(1)
   expect(fixture.effects.streamWire.mock.lastCall?.[0]).toBe(`${provider.baseUrl}/chat/completions`)
 })
+
+it.each(['single', 'all'] as const)('preserves credentials after %s availability deletion fails and retries without post-commit deletion', async scope => {
+  await state().addProviders([provider, otherProvider].map(item => ({
+    ...item, credentialGroups: [{ id: 'group', label: 'Fixture group', enabled: true, apiKey: `${item.apiKey}-group` }],
+  })))
+  await state().flushProviderPersistence()
+  for (const item of [provider, otherProvider]) {
+    await fixture.availability.getAvailability({ providerId: item.id, model, credentialSource: { kind: 'primary' },
+      protocolAdapterId: 'openai-chat', endpointVariant: 'fixture' })
+  }
+  const reviewedProviders = state().providers
+  const defaultProvider = state().settings.defaultProvider
+  const credentials = () => Promise.all([provider, otherProvider].flatMap(item => [
+    state().getSecureApiKey(item.id), state().getProviderCredentialGroupKey(item.id, 'group'),
+  ]))
+  const expectedCredentials = await credentials()
+  expect(expectedCredentials).toEqual([
+    provider.apiKey, `${provider.apiKey}-group`, otherProvider.apiKey, `${otherProvider.apiKey}-group`,
+  ])
+  const scopeProviders = () => fixture.native.prepare('SELECT providerId FROM provider_model_scopes ORDER BY providerId')
+    .all().map((row: { providerId: string }) => row.providerId)
+  expect(scopeProviders()).toEqual([provider.id, otherProvider.id])
+  fixture.saveProviders.mockClear()
+  const failure = new Error('Fixture availability deletion unavailable')
+  let deletionAttempts = 0
+  fixture.hooks.beforeSql = async sql => {
+    if (!sql.startsWith('DELETE FROM provider_model_scopes')) return
+    deletionAttempts++
+    if (deletionAttempts === 1) throw failure
+    if (deletionAttempts > 2) throw new Error('Repeated availability deletion after metadata commit')
+  }
+  const remove = () => scope === 'single'
+    ? state().removeProvider(provider.id, { expectedProvider: reviewedProviders.find(item => item.id === provider.id) })
+    : state().clearAllProviders({ expectedProviders: reviewedProviders })
+
+  await expect(remove()).rejects.toBe(failure)
+  expect(deletionAttempts).toBe(1)
+  expect(state().providers).toEqual(reviewedProviders)
+  expect(state().settings.defaultProvider).toBe(defaultProvider)
+  expect(await credentials()).toEqual(expectedCredentials)
+  expect(fixture.saveProviders).not.toHaveBeenCalled()
+  expect(scopeProviders()).toEqual([provider.id, otherProvider.id])
+
+  await expect(remove()).resolves.toBeUndefined()
+  await state().flushProviderPersistence()
+  expect(deletionAttempts).toBe(2)
+  expect(state().providers.map(item => item.id)).toEqual(scope === 'single' ? [otherProvider.id] : [])
+  expect(state().settings.defaultProvider).toBe(scope === 'single' ? otherProvider.id : null)
+  expect(await credentials()).toEqual(scope === 'single'
+    ? [null, null, otherProvider.apiKey, `${otherProvider.apiKey}-group`] : [null, null, null, null])
+  expect(scopeProviders()).toEqual(scope === 'single' ? [otherProvider.id] : [])
+  expect(fixture.saveProviders).toHaveBeenLastCalledWith(state().providers)
+})

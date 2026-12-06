@@ -5,6 +5,7 @@ import type { AIProvider } from '@/types/providerContracts'
 
 const mockFence = jest.fn(async (_ids: readonly string[], mutate: () => Promise<unknown>, _remove?: boolean) => mutate())
 const mockRemoveHealth = jest.fn(async (_id: string) => undefined)
+const mockClearHealth = jest.fn(async () => undefined)
 const mockInvalidateCompact = jest.fn(async (_id: string, _reason: string) => undefined)
 jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({
   withProviderModelAvailabilityChanges: (...args: Parameters<typeof mockFence>) => mockFence(...args),
@@ -16,7 +17,7 @@ jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({
 }))
 jest.mock('@/bootstrap/providerHealthRepository', () => ({
   removeProviderHealthRecordsByProviderId: (...args: Parameters<typeof mockRemoveHealth>) => mockRemoveHealth(...args),
-  clearProviderHealthSnapshot: jest.fn(async () => undefined),
+  clearProviderHealthSnapshot: (...args: Parameters<typeof mockClearHealth>) => mockClearHealth(...args),
 }))
 jest.mock('@/bootstrap/providerCompactStateRepository', () => ({
   invalidateCompactStatesByProvider: (...args: Parameters<typeof mockInvalidateCompact>) => mockInvalidateCompact(...args),
@@ -130,6 +131,63 @@ it('drops a removal cancelled while the fence is pending before any destructive 
   expect(useSettingsStore.getState().providers).toHaveLength(2)
   expect(mockRemoveHealth).not.toHaveBeenCalled()
 })
+
+it.each(['removeProvider', 'clearAllProviders', 'clearInvalidProviders'] as const)(
+  'preserves primary and group credentials when %s runtime cleanup fails, then permits a complete retry',
+  async operation => {
+    const target = { ...provider(), baseUrl: 'file:///invalid-endpoint', credentialGroups: [
+      { id: 'target-group', label: 'Target group', apiKey: '', enabled: true },
+    ] }
+    const other = { ...provider('other'), credentialGroups: [
+      { id: 'other-group', label: 'Other group', apiKey: '', enabled: true },
+    ] }
+    const reviewedProviders = [target, other]
+    useSettingsStore.setState(state => ({ providers: reviewedProviders, settings: { ...state.settings, defaultProvider: 'target' } }))
+    await providerCredentialStorage.setCredentialGroupCredential('target', 'target-group', 'local-target-group-placeholder')
+    await providerCredentialStorage.setCredentialGroupCredential('other', 'other-group', 'local-other-group-placeholder')
+    const readCredentials = () => Promise.all([
+      providerCredentialStorage.getProviderCredential('target'),
+      providerCredentialStorage.getCredentialGroupCredential('target', 'target-group'),
+      providerCredentialStorage.getProviderCredential('other'),
+      providerCredentialStorage.getCredentialGroupCredential('other', 'other-group'),
+    ])
+    const cleanupFailure = new Error('Runtime cleanup storage unavailable')
+    if (operation === 'removeProvider') mockInvalidateCompact.mockRejectedValueOnce(cleanupFailure)
+    else if (operation === 'clearAllProviders') mockClearHealth.mockRejectedValueOnce(cleanupFailure)
+    else mockRemoveHealth.mockRejectedValueOnce(cleanupFailure)
+    const remove = () => {
+      const store = useSettingsStore.getState()
+      if (operation === 'removeProvider') return store.removeProvider('target', { expectedProvider: target })
+      if (operation === 'clearAllProviders') return store.clearAllProviders({ expectedProviders: reviewedProviders })
+      return store.clearInvalidProviders(['target'], { expectedProviders: [target] })
+    }
+
+    await expect(remove()).rejects.toBe(cleanupFailure)
+    const afterFailure = {
+      providers: useSettingsStore.getState().providers,
+      defaultProvider: useSettingsStore.getState().settings.defaultProvider,
+      credentials: await readCredentials(),
+      metadataWrites: saveProviders.mock.calls.length,
+    }
+    // Exercise recovery before checking the captured failure snapshot so a
+    // failing preservation assertion cannot leave this batch half-tested.
+    await expect(remove()).resolves.toBe(operation === 'clearInvalidProviders' ? 1 : undefined)
+    await useSettingsStore.getState().flushProviderPersistence()
+    await flushPersistedSettings()
+    const clearsAll = operation === 'clearAllProviders'
+    expect(useSettingsStore.getState().providers.map(item => item.id)).toEqual(clearsAll ? [] : ['other'])
+    expect(useSettingsStore.getState().settings.defaultProvider).toBe(clearsAll ? null : 'other')
+    expect(await readCredentials()).toEqual([
+      null, null, clearsAll ? null : 'local-other-placeholder', clearsAll ? null : 'local-other-group-placeholder',
+    ])
+    expect(afterFailure).toEqual({
+      providers: reviewedProviders,
+      defaultProvider: 'target',
+      credentials: ['local-target-placeholder', 'local-target-group-placeholder', 'local-other-placeholder', 'local-other-group-placeholder'],
+      metadataWrites: 0,
+    })
+  },
+)
 
 it('does not lose a new provider added while clear-all waits at its canonical boundary', async () => {
   const entered = deferred<void>()
