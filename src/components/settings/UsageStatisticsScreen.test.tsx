@@ -1,5 +1,7 @@
 import { act, render } from '@testing-library/react-native'
 import { router } from 'expo-router'
+import { USAGE_LINK_ID_MAX_LENGTH } from '@/core'
+import type { AIProvider } from '@/types/providerContracts'
 import type { UsagePricingEntry, UsageRecordPageRequest, UsageRequestSummary, UsageStatisticsSnapshot } from '@/modules/diagnostics'
 import { summarizeUsageRecords } from '@/modules/diagnostics/application/usageSummary'
 import { DEFAULT_USAGE_FILTERS, parseUsageRoute } from '@/presentation/features/settings/usageNavigation'
@@ -9,6 +11,7 @@ import { UsageStatisticsScreen } from './UsageStatisticsScreen'
 let mockContent: UsageStatisticsContentProps
 let mockEntries: UsagePricingEntry[]
 const mockSave = jest.fn()
+const mockPricingRandomBytes = jest.fn()
 const mockDeletePricing = jest.fn()
 const mockClear = jest.fn()
 const mockExport = jest.fn()
@@ -22,8 +25,9 @@ const mockLoadStatistics = jest.fn<Promise<UsageStatisticsSnapshot | null>, [Usa
 const mockListPricingEntries = jest.fn<Promise<UsagePricingEntry[]>, []>()
 let mockDirectory: string | undefined
 let mockSnapshot: UsageStatisticsSnapshot | null
-const mockProviders: unknown[] = []
+const mockProviders: AIProvider[] = []
 jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() }, useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
+jest.mock('expo-crypto', () => ({ getRandomBytes: (length: number) => mockPricingRandomBytes(length) }))
 jest.mock('./UsageStatisticsContent', () => ({ USAGE_PRICING_CONFLICT: 'usage_pricing_conflict', UsageStatisticsContent: (props: UsageStatisticsContentProps) => { mockContent = props; return null } }))
 jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
   listUsagePricingEntries: () => mockListPricingEntries(),
@@ -51,6 +55,10 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
 beforeEach(() => {
   jest.clearAllMocks()
+  mockProviders.length = 0
+  mockPricingRandomBytes.mockReset()
+    .mockReturnValueOnce(new Uint8Array(16).fill(1))
+    .mockReturnValueOnce(new Uint8Array(16).fill(2))
   mockSave.mockResolvedValue(undefined)
   mockDeletePricing.mockResolvedValue(undefined)
   mockClear.mockResolvedValue(undefined)
@@ -67,6 +75,11 @@ beforeEach(() => {
   mockListPricingEntries.mockReset().mockImplementation(async () => mockEntries)
 })
 const draft = { id: 'price', providerId: 'p', modelId: 'm', inputPricePerMillion: '3', outputPricePerMillion: '4' }
+
+function pricingProvider(id: string, model: string): AIProvider {
+  return { id, name: 'Pricing connection', type: 'openai-compatible', apiKey: '',
+    baseUrl: 'https://pricing-fixture.invalid/v1', enabled: false, models: [model], manualModels: [model] }
+}
 
 function usageSnapshot(ids: string[]): UsageStatisticsSnapshot {
   const summary = summarizeUsageRecords([])
@@ -514,6 +527,54 @@ it('checks authoritative pricing again before saving, retains newer entries and 
   expect(mockContent.pricingOverrides).toEqual([])
 })
 
+it('keeps new pricing record IDs within the persistence limit without shortening the connection or model', async () => {
+  const providerId = 'p'.repeat(200)
+  const modelId = 'm'.repeat(200)
+  mockProviders.push(pricingProvider(providerId, modelId))
+  await render(<UsageStatisticsScreen />)
+  expect(mockContent.pricingProviderOptions).toContainEqual(expect.objectContaining({ value: providerId }))
+  expect(mockContent.pricingModelOptions).toContainEqual(expect.objectContaining({ providerId, value: modelId }))
+
+  await act(async () => { await mockContent.onSavePricingOverride({
+    providerId, modelId, inputPricePerMillion: '3', outputPricePerMillion: '4',
+  }) })
+
+  expect(mockSave).toHaveBeenCalledTimes(1)
+  const entry = mockSave.mock.calls[0][0] as UsagePricingEntry
+  expect(entry.id.length).toBeLessThanOrEqual(USAGE_LINK_ID_MAX_LENGTH)
+  expect(entry).toMatchObject({ providerId, modelPattern: modelId })
+})
+
+it('retains independent new pricing records for ambiguous connection and model names saved in the same millisecond', async () => {
+  mockEntries = []
+  mockSave.mockImplementation(async (entry: UsagePricingEntry) => {
+    const index = mockEntries.findIndex(current => current.id === entry.id)
+    if (index >= 0) mockEntries[index] = entry
+    else mockEntries.push(entry)
+  })
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1_796_600_000_000)
+  try {
+    const identities = [['a:b', 'c'], ['a', 'b:c']] as const
+    mockProviders.push(...identities.map(([providerId, modelId]) => pricingProvider(providerId, modelId)))
+    await render(<UsageStatisticsScreen />)
+    for (const [providerId, modelId] of identities) {
+      expect(mockContent.pricingModelOptions).toContainEqual(expect.objectContaining({ providerId, value: modelId }))
+      await act(async () => { await mockContent.onSavePricingOverride({
+        providerId, modelId, inputPricePerMillion: '3', outputPricePerMillion: '4',
+      }) })
+    }
+
+    expect(mockEntries).toHaveLength(2)
+    expect(mockEntries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerId: 'a:b', modelPattern: 'c' }),
+      expect.objectContaining({ providerId: 'a', modelPattern: 'b:c' }),
+    ]))
+    expect(mockContent.pricingOverrides).toHaveLength(2)
+  } finally {
+    now.mockRestore()
+  }
+})
+
 it('retains existing rate validation and waits for durable persistence before completing the save', async () => {
   await render(<UsageStatisticsScreen />)
   const baseline = mockContent.pricingOverrides[0].sourceRevision
@@ -528,7 +589,8 @@ it('retains existing rate validation and waits for durable persistence before co
   await act(async () => { pending = Promise.resolve(mockContent.onSavePricingOverride(draft, baseline)).then(() => { completed = true }) })
   expect(mockContent.savingPricingOverrideId).toBe('price')
   expect(completed).toBe(false)
-  expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({ rates: expect.objectContaining({ inputNanodollarsPerMillionTokens: 3e9, outputNanodollarsPerMillionTokens: 4e9 }) }), baseline)
+  expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({ id: 'price', rates: expect.objectContaining({ inputNanodollarsPerMillionTokens: 3e9, outputNanodollarsPerMillionTokens: 4e9 }) }), baseline)
+  expect(mockPricingRandomBytes).not.toHaveBeenCalled()
   await act(async () => { finish(); await pending })
   expect(completed).toBe(true)
   expect(mockContent.savingPricingOverrideId).toBeNull()

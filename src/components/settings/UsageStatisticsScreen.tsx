@@ -4,6 +4,7 @@ import { Platform, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { ModelEnvironmentNavigation } from '@/presentation/features/settings/ModelEnvironmentNavigation'
 import * as Clipboard from 'expo-clipboard'
+import * as Crypto from 'expo-crypto'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
 import { useTranslation } from 'react-i18next'
@@ -382,7 +383,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
       }
       const provider = providerById.get(draft.providerId)
       const entry: UsagePricingEntry = {
-        id: draft.id ?? `manual:${draft.providerId}:${draft.modelId}:${Date.now()}`,
+        id: draft.id ?? `manual:${Array.from(Crypto.getRandomBytes(16), value => value.toString(16).padStart(2, '0')).join('')}`,
         providerId: draft.providerId,
         modelPattern: draft.modelId,
         displayName: resolveChatModelDisplayName(provider, draft.modelId, modelDisplayAliases),
