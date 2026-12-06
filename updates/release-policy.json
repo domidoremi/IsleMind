@@ -1,8 +1,4 @@
 {
-  "schema": "islemind.release-policy.v1",
-  "routineMinimumIntervalMs": 86400000,
-  "routineMaximumAgeMs": 604800000,
-  "routineMinimumChanges": 5,
-  "maximumPendingChanges": 50,
+  "schema": "islemind.release-policy.v2",
   "otaEnabled": false
 }

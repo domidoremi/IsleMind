@@ -1,7 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const yaml = require('yaml')
-const { parseReleaseChangeRecord, parseReleasePolicy } = require('./release-plan-contract')
+const { parseReleaseChangeRecord, parseReleasePolicy, POLICY_SCHEMA } = require('./release-plan-contract')
 const { releaseApkMatrix } = require('./validate-release-apk-set')
 const root = path.resolve(__dirname, '..')
 
@@ -44,8 +44,7 @@ test('pending records have stable filename identities and do not mutate public h
   })
   expect(new Set(ids).size).toBe(ids.length)
   const policy = parseReleasePolicy(JSON.parse(fs.readFileSync(path.join(root, 'updates/release-policy.json'), 'utf8')))
-  expect(policy.otaEnabled).toBe(false)
-  expect(policy.routineMinimumChanges).toBe(5)
+  expect(policy).toEqual({ schema: POLICY_SCHEMA, otaEnabled: false })
 })
 
 test('planning and verification scripts contain no build, installer, network or publication entry', () => {

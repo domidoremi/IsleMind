@@ -5,7 +5,7 @@ const { parseAppVersion, compareAppVersions } = loadUpdateDeliveryContract('src/
 
 const INPUT_SCHEMA = 'islemind.release-plan-input.v1'
 const PLAN_SCHEMA = 'islemind.release-plan.v1'
-const POLICY_SCHEMA = 'islemind.release-policy.v1'
+const POLICY_SCHEMA = 'islemind.release-policy.v2'
 const RECORD_SCHEMA = 'islemind.release-change.v1'
 const STATE_SCHEMA = 'islemind.release-publication-state.v1'
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -97,16 +97,8 @@ function classifyReleasePlanFile(file) {
 }
 
 function parseReleasePolicy(value) {
-  exact(value, ['schema', 'routineMinimumIntervalMs', 'routineMaximumAgeMs', 'routineMinimumChanges', 'maximumPendingChanges', 'otaEnabled'])
+  exact(value, ['schema', 'otaEnabled'])
   if (value.schema !== POLICY_SCHEMA || typeof value.otaEnabled !== 'boolean') throw new Error('Unsupported release policy.')
-  positive(value.routineMinimumIntervalMs, 'minimum publication interval')
-  positive(value.routineMaximumAgeMs, 'maximum pending age')
-  positive(value.routineMinimumChanges, 'routine change threshold')
-  positive(value.maximumPendingChanges, 'maximum pending changes')
-  if (value.routineMaximumAgeMs < value.routineMinimumIntervalMs || value.routineMaximumAgeMs > 90 * 86400_000
-    || value.routineMinimumChanges > value.maximumPendingChanges || value.maximumPendingChanges > 1000) {
-    throw new Error('Release batching bounds must be ordered and bounded.')
-  }
   return value
 }
 
@@ -238,21 +230,13 @@ function createReleasePlan(inputValue) {
   if (publication && publication.runtimeVersion !== input.source.baseRuntimeVersion) blockers.add('publication-runtime-not-bound-to-base')
   const checks = new Set(BASE_CHECKS)
   if (impactfulFiles.length || deliverable.length) checks.add('full-regression')
-  const urgent = deliverable.some((record) => record.priority !== 'routine')
-  const oldest = deliverable.length ? Math.min(...deliverable.map((record) => record.createdAtMs)) : input.nowMs
-  const aged = input.nowMs - oldest >= policy.routineMaximumAgeMs
-  const capacity = deliverable.length >= policy.maximumPendingChanges
-  const threshold = deliverable.length >= policy.routineMinimumChanges
-    && publication && input.nowMs - publication.publishedAtMs >= policy.routineMinimumIntervalMs
+  const significant = deliverable.some((record) => record.priority !== 'routine')
   let decision
   if (blockers.size) decision = 'blocked'
   else if (!deliverable.length) { decision = 'skip'; reasons.push('no-deliverable-user-or-runtime-change') }
-  else if (!urgent && !aged && !capacity && !threshold) { decision = 'accumulate'; reasons.push('routine-batching-window') }
+  else if (!significant) { decision = 'accumulate'; reasons.push('release-impact-review-required') }
   else {
-    if (urgent) reasons.push('important-or-security-change')
-    if (aged) reasons.push('maximum-pending-age')
-    if (capacity) reasons.push('maximum-pending-count')
-    if (threshold) reasons.push('routine-threshold-and-interval')
+    reasons.push('important-or-security-change')
     const otaCompatible = !nativeChanged && policy.otaEnabled && input.source.otaRuntimeReady
       && publication.runtimeVersion === input.source.runtimeVersion
       && deliverable.every((record) => record.delivery === 'ota-compatible')

@@ -1,6 +1,11 @@
 {
-  "schema": "islemind.source-version-cadence.v1",
-  "threshold": 5,
+  "schema": "islemind.source-version-cadence.v2",
+  "decisionFactors": [
+    "changeScope",
+    "userImpact",
+    "importance",
+    "validationSufficiency"
+  ],
   "branch": "main",
   "eligibleCommitTypes": [
     "feat",
@@ -14,7 +19,7 @@
   "publishGithubRelease": true,
   "sourceVersion": "1.1.41",
   "sourceAndroidVersionCode": 166,
-  "countedThroughCommit": "61c1e599b18141851e08cc893fe59e718f32c8f6",
+  "includedThroughCommit": "61c1e599b18141851e08cc893fe59e718f32c8f6",
   "lastUpdate": {
     "date": "2026-12-06",
     "previousVersion": "1.1.40",

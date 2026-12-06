@@ -57,8 +57,7 @@ function repositoryFixture() {
   write(root, 'app.json', { expo: { version: '1.1.2', android: { versionCode: 127, package: 'com.example.fixture' } } })
   write(root, 'src/example.ts', 'export const value = 1\n')
   write(root, 'updates/release-policy.json', {
-    schema: POLICY_SCHEMA, routineMinimumIntervalMs: 86400_000, routineMaximumAgeMs: 7 * 86400_000,
-    routineMinimumChanges: 5, maximumPendingChanges: 50, otaEnabled: false,
+    schema: POLICY_SCHEMA, otaEnabled: false,
   })
   const base = commitFixture(root, 'isolated base fixture')
   const runtime = runtimeFingerprint(root, base, gitTree(root, base), { commit: uiCommit, clean: true })

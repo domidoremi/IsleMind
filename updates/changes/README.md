@@ -38,8 +38,13 @@ node scripts/verify-update-catalog.js --catalog SIGNED_FILE --trust PINNED_TRUST
 
 The state/trust files are independently owned inputs. No production publication
 state, signing key, trust root or active catalog endpoint is provisioned here.
-Policy defaults batch five routine changes with at least 24 hours between
-publications, cap waiting at seven days or fifty changes, and keep OTA disabled.
-Urgent candidates still need the existing qualification and approval boundaries.
+Policy V2 keeps OTA disabled and selects candidates by reviewed significance.
+Review scope, user impact, importance and validation before choosing delivery.
+Routine changes remain pending regardless of count or age. When one change or a
+useful accumulated batch warrants delivery, mark a relevant unpublished record
+`important`, or `security` for an actual security impact. The candidate includes
+all pending deliverable IDs; other routine records keep their identities and
+priority. Already published records remain immutable. Every candidate still
+requires the listed qualification checks and separate execution approval.
 
 See the canonical [update delivery architecture](../../docs/architecture/architecture.md#17-update-delivery).

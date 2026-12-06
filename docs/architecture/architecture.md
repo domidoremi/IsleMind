@@ -988,7 +988,7 @@ validation is not Android qualification or publication approval. Date: 2026-10-2
   compatible artifact selection, explicit change inclusion and checkpoint CAS.
   Its private `updateCatalogSelection.ts` performs no installation effects.
 - `scripts/release-plan.js` binds read-only Git observations to
-  `release-plan-contract.js`. `updates/release-policy.json` owns batching defaults;
+  `release-plan-contract.js`. `updates/release-policy.json` owns the planning policy;
   `updates/changes/*.json` are pending records, not historical release notes.
 - `scripts/verify-update-catalog.js` is a local-file verifier using Node's
   Ed25519 primitive. There is no active application cryptographic adapter,
@@ -1216,10 +1216,12 @@ Plans choose `skip`, `accumulate`, `native-candidate`, `ota-candidate` or `block
 Every result has `executionAllowed: false` and `publicationApproved: false`;
 candidate build flags describe required qualification, not permission to execute.
 Documentation/tests and explicitly declared no-delivery internal changes may
-skip publication. Routine deliverable changes batch at five changes and at least
-24 hours since the last publication, with a seven-day or fifty-change cap.
-Important/security work can select an earlier candidate, never bypass trust,
-validation or user consent.
+skip publication. Routine deliverable changes remain pending impact review,
+regardless of count or age. Review scope, user impact, importance and validation
+before selecting delivery. Mark a relevant unpublished record `important` when a
+single change or accumulated batch warrants delivery, or `security` for an actual
+security impact. A candidate includes all pending deliverable IDs without changing
+other routine records. It never bypasses trust, required checks or user consent.
 
 The plan binds pending stable-ID records, exact changed paths, immutable source
 commit/tree, paired UI revision, native-input fingerprint and the independently

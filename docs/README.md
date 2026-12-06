@@ -30,7 +30,7 @@ chapters do not expire. Do not hand-edit `src/generated/userGuide.ts`.
 ## Engineering documentation
 
 - [Release notes](./release/README.md): published changes and source version policy.
-- [Source version cadence](./release/source-version-cadence.md): advance the source version and publish its GitHub Release after every five verified feature or optimization pushes, with a durable counting checkpoint.
+- [Source version cadence](./release/source-version-cadence.md): assess source releases by scope, user impact, importance and validation, with a durable coverage and publication checkpoint.
 - [Application improvement requirements](./architecture/full-application-improvement-goal.md): active scope, data protection, execution constraints and remaining acceptance.
 - [Project README](../README.md): setup, development, builds, tests and release usage.
 - [Architecture](./architecture/architecture.md): module ownership, trust, persistence, recovery, platform constraints and open decisions.

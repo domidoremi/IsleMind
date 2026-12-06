@@ -6,8 +6,7 @@ const {
 const NOW = Date.UTC(2026, 9, 27)
 const RUNTIME = `sha256:${'a'.repeat(64)}`
 const policy = {
-  schema: POLICY_SCHEMA, routineMinimumIntervalMs: 86400_000, routineMaximumAgeMs: 7 * 86400_000,
-  routineMinimumChanges: 5, maximumPendingChanges: 50, otaEnabled: false,
+  schema: POLICY_SCHEMA, otaEnabled: false,
 }
 function record(id, patch = {}) {
   return {
@@ -36,27 +35,36 @@ function input(count = 1) {
   }
 }
 
-test('batches minor changes by durable IDs, not version or commit count', () => {
-  const plan = createReleasePlan(input())
+test.each([1, 5, 50, 1000])('keeps %i routine changes pending impact review regardless of count or age', (count) => {
+  const value = input(count)
+  value.records.forEach((change) => { change.createdAtMs = NOW - 90 * 86400_000 })
+  const plan = createReleasePlan(value)
   expect(plan).toMatchObject({
-    decision: 'accumulate', pendingChangeCount: 1, executionAllowed: false, publicationApproved: false,
+    decision: 'accumulate', pendingChangeCount: count, executionAllowed: false, publicationApproved: false,
     build: { nativeRequired: false, otaRequired: false },
+    reasons: ['release-impact-review-required'],
   })
   expect(plan.requiredChecks).not.toContain('native-release-qualification')
-  expect(createReleasePlan(input(5)).decision).toBe('native-candidate')
 })
 
 test('selects a native candidate without granting build or publication authority when OTA is disabled', () => {
-  const plan = createReleasePlan(input(5))
+  const value = input()
+  value.records[0].priority = 'important'
+  const plan = createReleasePlan(value)
   expect(plan).toMatchObject({ decision: 'native-candidate', executionAllowed: false, publicationApproved: false, build: { nativeRequired: true, otaRequired: false } })
   expect(plan.reasons).toContain('ota-runtime-not-qualified-or-enabled')
   expect(plan.requiredChecks).toContain('native-release-qualification')
 })
 
-test('does not let the threshold bypass the minimum interval', () => {
+test('reviewing one significant pending change includes the whole batch without duplicate records', () => {
   const value = input(5)
   value.publication.publishedAtMs = NOW - 1000
-  expect(createReleasePlan(value).decision).toBe('accumulate')
+  value.records[0].priority = 'important'
+  expect(createReleasePlan(value)).toMatchObject({
+    decision: 'native-candidate', pendingChangeCount: 5,
+    pendingChangeIds: value.records.map((change) => change.id),
+    executionAllowed: false, publicationApproved: false,
+  })
 })
 
 test.each(['important', 'security'])('%s changes can select a candidate early but never bypass approval', (priority) => {
@@ -66,15 +74,16 @@ test.each(['important', 'security'])('%s changes can select a candidate early bu
   expect(createReleasePlan(value)).toMatchObject({ decision: 'native-candidate', executionAllowed: false, publicationApproved: false })
 })
 
-test.each(['age', 'capacity'])('bounds waiting by maximum pending %s', (kind) => {
-  const value = input(kind === 'capacity' ? 50 : 1)
-  value.publication.publishedAtMs = NOW - 1000
-  if (kind === 'age') value.records[0].createdAtMs = NOW - 7 * 86400_000
-  expect(createReleasePlan(value).decision).toBe('native-candidate')
+test('an already published important change cannot select routine work for release', () => {
+  const value = input(2)
+  value.records[0].priority = 'important'
+  value.publication.publishedChangeIds = [value.records[0].id]
+  expect(createReleasePlan(value)).toMatchObject({ decision: 'accumulate', pendingChangeIds: [value.records[1].id] })
 })
 
 test('requires both OTA enablement and qualified exact runtime evidence', () => {
-  const value = input(5)
+  const value = input()
+  value.records[0].priority = 'important'
   value.policy.otaEnabled = true
   expect(createReleasePlan(value).decision).toBe('native-candidate')
   value.source.otaRuntimeReady = true
@@ -174,14 +183,16 @@ test.each([
   ['stale source version', (value) => { value.source.sourceVersion = '1.1.2' }, 'source-version-not-newer-than-publication'],
   ['unbound native runtime', (value) => { value.publication.runtimeVersion = `sha256:${'f'.repeat(64)}` }, 'publication-runtime-not-bound-to-base'],
 ])('blocks %s instead of authorizing packaging', (_name, edit, blocker) => {
-  const value = input(5)
+  const value = input()
+  value.records[0].priority = 'important'
   edit(value)
   expect(createReleasePlan(value)).toMatchObject({ decision: 'blocked', build: { nativeRequired: false, otaRequired: false } })
   expect(createReleasePlan(value).blockers).toContain(blocker)
 })
 
 test('requires a higher native build code and never mutates already-published change records', () => {
-  const value = input(5)
+  const value = input()
+  value.records[0].priority = 'important'
   value.source.nativeBuildVersion = value.publication.nativeBuildVersion
   expect(createReleasePlan(value).blockers).toContain('native-build-code-not-newer-than-publication')
   value.source.nativeBuildVersion = 129
@@ -192,6 +203,7 @@ test('requires a higher native build code and never mutates already-published ch
 
 test('plans deterministically across input ordering and leave original inputs untouched', () => {
   const original = input(5)
+  original.records[0].priority = 'important'
   original.files.push({ path: 'docs/README.md', status: 'M' })
   const reversed = JSON.parse(JSON.stringify(original))
   reversed.records.reverse()
@@ -212,8 +224,12 @@ test.each([
   ['missing user text', (value) => { value.records[0].texts = {} }],
   ['unknown record fields', (value) => { value.records[0].latest = true }],
   ['unknown policy fields', (value) => { value.policy.alwaysPublish = true }],
-  ['unsafe sequence bounds', (value) => { value.policy.maximumPendingChanges = Number.MAX_SAFE_INTEGER }],
-  ['invalid batching bounds', (value) => { value.policy.routineMaximumAgeMs = 1 }],
+  ['legacy policy schema', (value) => { value.policy.schema = 'islemind.release-policy.v1' }],
+  ['removed count threshold', (value) => { value.policy.routineMinimumChanges = 5 }],
+  ['removed pending count', (value) => { value.policy.maximumPendingChanges = 50 }],
+  ['removed pending age', (value) => { value.policy.routineMaximumAgeMs = 7 * 86400_000 }],
+  ['removed minimum interval', (value) => { value.policy.routineMinimumIntervalMs = 86400_000 }],
+  ['invalid OTA policy', (value) => { value.policy.otaEnabled = 'false' }],
   ['ambiguous source ref', (value) => { value.source.headCommit = 'main' }],
   ['unknown file status', (value) => { value.files[0].status = 'U' }],
   ['rename without origin', (value) => { value.files[0].status = 'R' }],
