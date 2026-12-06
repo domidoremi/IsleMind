@@ -23,7 +23,7 @@ import { ProviderImportReviewCard } from './ProviderImportReviewCard'
 import { useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { ProviderConnectionRow } from './ProviderConnectionRow'
 import { ProviderModelBrowseScope } from './ProviderModelBrowseScope'
-import { providerSettingsEndpointOrigin } from '@/modules/providers'
+import { providerSettingsEndpointOrigin, resolveImportedProviderManualModels } from '@/modules/providers'
 import { ModelEnvironmentNavigation } from '@/presentation/features/settings/ModelEnvironmentNavigation'
 import { ProviderConfigurationHeader } from './ProviderConfigurationHeader'
 import { SettingsSummaryStrip, type SettingsSummaryItem } from '@/components/settings/SettingsSummaryStrip'
@@ -49,7 +49,7 @@ import { activationItemProgress } from '@/services/providerActivationJob'
 import { deleteTemporaryImportCopy, isFileTooLargeError, MAX_IMPORT_TEXT_FILE_BYTES, readUtf8ImportFile } from '@/platform/native/boundedImportFile'
 import { parseModels } from '@/utils/text'
 import { getProviderGatewayInfo } from '@/utils/providerGateway'
-import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
+import { getPolicyAllowedProviderModels, hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
 import { buildProviderSettingsPolicyModelCache, buildProviderSettingsSearchIndex, filterAndSortProviders, getProviderSettingsModelCount } from '@/bootstrap/providerSettingsList'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
@@ -1783,6 +1783,22 @@ export function ProviderFormModal({
   async function submit() {
     if (providerConfigIssue || invalidTokenInput || saveLock.current) return
     const modelList = parseModels(modelsText)
+    const previousModels = new Set(importedConnection?.models)
+    const nextModels = new Set(modelList)
+    const addedModels = modelList.filter(model => !previousModels.has(model))
+    const removedModels = new Set(importedConnection?.models.filter(model => !nextModels.has(model)))
+    let manualModels = importedConnection?.manualModels
+    let enabledModels = importedConnection?.enabledModels
+    if (importedConnection && (addedModels.length || removedModels.size)) {
+      manualModels = [...new Set([
+        ...resolveImportedProviderManualModels(importedConnection).filter(model => !removedModels.has(model)),
+        ...resolveImportedProviderManualModels({ ...importedConnection, models: addedModels,
+          manualModels: undefined, modelCatalogKnown: undefined }, { credentialGroups: validationCredentialGroups }),
+      ])]
+      if (enabledModels !== undefined) {
+        enabledModels = [...new Set([...enabledModels.filter(model => !removedModels.has(model)), ...addedModels])]
+      }
+    }
     const provider = applyProviderPreset({
       id: pendingProvider.current?.id ?? `custom-${Date.now().toString(36)}`,
       presetId,
@@ -1800,13 +1816,18 @@ export function ProviderFormModal({
         strategy: importedConnection.credentialSelection.strategy,
         preferredGroupId: validationCredentialGroups.find(group => group.id === importedConnection.credentialSelection?.preferredGroupId)?.id,
       } } : {}),
-      ...(importedConnection?.enabledModels !== undefined ? { enabledModels: importedConnection.enabledModels } : {}),
+      ...(enabledModels !== undefined ? { enabledModels } : {}),
       ...(importedConnection?.modelCatalogKnown !== undefined ? { modelCatalogKnown: importedConnection.modelCatalogKnown } : {}),
-      ...(importedConnection?.manualModels !== undefined ? { manualModels: importedConnection.manualModels } : {}),
+      ...(manualModels !== undefined ? { manualModels } : {}),
       ...(importedConnection?.invalidatedCatalogModels ? { invalidatedCatalogModels: importedConnection.invalidatedCatalogModels } : {}),
       models: modelList,
       enabled: false,
     } satisfies AIProvider, presetId)
+    if (enabledModels === undefined && validationCredentialGroups.some(group =>
+      group.availableModels?.some(model => removedModels.has(model)))) {
+      // Catalogs retain ownership; an explicit selection keeps deleted entries from reappearing.
+      provider.enabledModels = getPolicyAllowedProviderModels(provider).filter(model => !removedModels.has(model))
+    }
     pendingProvider.current = provider
     Keyboard.dismiss()
     saveLock.current = true

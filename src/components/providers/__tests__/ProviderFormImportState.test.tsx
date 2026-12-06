@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { act, fireEvent, render } from '@testing-library/react-native'
 import { Pressable, Text } from 'react-native'
 import { ProviderFormModal } from '../ProviderSettingsContent'
+import { getPolicyAllowedProviderModels } from '@/bootstrap/providerModelAccess'
+import { credentialCanUseProviderModel } from '@/modules/providers/providerModelCatalog'
 
 const mockConfirm = jest.fn()
 const mockToast = jest.fn()
@@ -111,6 +113,134 @@ it('replaces the first imported model list and selection when another configurat
       name: 'Replacement fixture', models: [], enabledModels: [], manualModels: [], modelCatalogKnown: true,
     })
     expect(submit.mock.calls[0][0].invalidatedCatalogModels).toBeUndefined()
+  } finally { await screen.unmount() }
+})
+
+it.each([
+  { operation: 'adds', text: 'Model\nmodel\nnew-model', models: ['Model', 'model', 'new-model'], manual: ['model', 'new-model'] },
+  { operation: 'replaces', text: 'new-model', models: ['new-model'], manual: ['new-model'] },
+  { operation: 'removes', text: 'Model', models: ['Model'], manual: [] },
+  { operation: 'clears', text: '', models: [], manual: [] },
+])('$operation imported models while preserving remote catalog ownership', async ({ text, models, manual }) => {
+  const submit = jest.fn().mockResolvedValue(undefined)
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await paste(screen, { enabledModels: ['model'] })
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.nextModels' }))
+    await fireEvent.changeText(screen.getByLabelText('settings.models'), text)
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.saveChooseModel' }))
+    expect(submit).toHaveBeenCalledTimes(1)
+    const provider = submit.mock.calls[0][0]
+    expect(provider.models).toEqual(models)
+    expect(provider.manualModels).toEqual(manual)
+    expect(provider.enabledModels).toEqual(manual)
+    expect(getPolicyAllowedProviderModels(provider)).toEqual(manual)
+    expect(provider.credentialGroups).toEqual([
+      expect.objectContaining({ apiKey: pausedKey, enabled: false, availableModels: ['Model'], modelCatalogKnown: true }),
+      expect.objectContaining({ apiKey: preferredKey, enabled: true, availableModels: [], modelCatalogKnown: true }),
+    ])
+    expect(credentialCanUseProviderModel(provider, provider.credentialGroups[1], 'Model')).toBe(false)
+  } finally { await screen.unmount() }
+})
+
+it.each([
+  { selected: undefined, allowed: ['model'] },
+  { selected: [], allowed: [] },
+  { selected: ['model'], allowed: ['model'] },
+])('preserves unedited imported model selection $selected', async ({ selected, allowed }) => {
+  const submit = jest.fn().mockResolvedValue(undefined)
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await paste(screen, { enabledModels: selected })
+    await save(screen)
+    const provider = submit.mock.calls[0][0]
+    expect(provider.models).toEqual(['Model', 'model'])
+    expect(provider.manualModels).toEqual(['model'])
+    expect(provider.enabledModels).toEqual(selected)
+    expect(getPolicyAllowedProviderModels(provider)).toEqual(allowed)
+  } finally { await screen.unmount() }
+})
+
+it('keeps imported manual models and choices absent from the aggregate input when adding another model', async () => {
+  const submit = jest.fn().mockResolvedValue(undefined)
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await paste(screen, { manualModels: ['model', 'hidden-manual'], enabledModels: ['model', 'hidden-manual'] })
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.nextModels' }))
+    await fireEvent.changeText(screen.getByLabelText('settings.models'), 'Model\nmodel\nnew-model')
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.saveChooseModel' }))
+    const provider = submit.mock.calls[0][0]
+    expect(provider.manualModels).toEqual(['model', 'hidden-manual', 'new-model'])
+    expect(provider.enabledModels).toEqual(['model', 'hidden-manual', 'new-model'])
+    expect(getPolicyAllowedProviderModels(provider)).toEqual(['model', 'hidden-manual', 'new-model'])
+  } finally { await screen.unmount() }
+})
+
+it.each([
+  { operation: 'adds', text: 'old-model\nnew-model', models: ['old-model', 'new-model'] },
+  { operation: 'replaces', text: 'new-model', models: ['new-model'] },
+  { operation: 'clears', text: '', models: [] },
+])('$operation legacy manual models without changing implicit model selection', async ({ text, models }) => {
+  const submit = jest.fn().mockResolvedValue(undefined)
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await paste(screen, { models: ['old-model'], manualModels: undefined, enabledModels: undefined,
+      modelCatalogKnown: undefined, credentialGroups: [{ id: 'legacy', label: 'Legacy', apiKey: preferredKey, enabled: true }] })
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.nextModels' }))
+    await fireEvent.changeText(screen.getByLabelText('settings.models'), text)
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.saveChooseModel' }))
+    const provider = submit.mock.calls[0][0]
+    expect(provider.models).toEqual(models)
+    expect(provider.manualModels).toEqual(models)
+    expect(provider.enabledModels).toBeUndefined()
+    expect(getPolicyAllowedProviderModels(provider)).toEqual(models)
+  } finally { await screen.unmount() }
+})
+
+it.each([
+  { operation: 'removes one', text: 'remote-keep', selected: ['remote-keep'] },
+  { operation: 'clears all', text: '', selected: [] },
+])('$operation remote model selections without deleting their credential catalogs', async ({ text, selected }) => {
+  const submit = jest.fn().mockResolvedValue(undefined)
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await paste(screen, { models: ['remote-keep', 'remote-drop'], manualModels: [], enabledModels: undefined,
+      invalidatedCatalogModels: ['removed-model'],
+      credentialGroups: [
+        { id: 'paused', label: 'Paused owner', apiKey: pausedKey, enabled: false,
+          availableModels: ['Model'], modelCatalogKnown: true },
+        { id: 'remote', label: 'Remote', apiKey: preferredKey, enabled: true,
+          availableModels: ['remote-keep', 'remote-drop'], modelCatalogKnown: true },
+      ] })
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.nextModels' }))
+    await fireEvent.changeText(screen.getByLabelText('settings.models'), text)
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.saveChooseModel' }))
+    const provider = submit.mock.calls[0][0]
+    expect(provider.manualModels).toEqual([])
+    expect(provider.enabledModels).toEqual(selected)
+    expect(getPolicyAllowedProviderModels(provider)).toEqual(selected)
+    expect(provider.credentialGroups[0]).toMatchObject({ enabled: false, availableModels: ['Model'] })
+    expect(provider.credentialGroups[1].availableModels).toEqual(['remote-keep', 'remote-drop'])
+    expect(provider.invalidatedCatalogModels).toEqual(['removed-model'])
+  } finally { await screen.unmount() }
+})
+
+it('does not turn paused or invalidated remote models into manual models when adding their IDs', async () => {
+  const submit = jest.fn().mockResolvedValue(undefined)
+  const screen = await render(<ProviderFormModal visible onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await paste(screen, { models: ['model'], enabledModels: ['model'], invalidatedCatalogModels: ['removed-model'] })
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.nextModels' }))
+    await fireEvent.changeText(screen.getByLabelText('settings.models'), 'model\nModel\nremoved-model\nnew-model')
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.saveChooseModel' }))
+    const provider = submit.mock.calls[0][0]
+    expect(provider.manualModels).toEqual(['model', 'new-model'])
+    expect(provider.enabledModels).toEqual(['model', 'Model', 'removed-model', 'new-model'])
+    expect(provider.invalidatedCatalogModels).toEqual(['removed-model'])
+    expect(getPolicyAllowedProviderModels(provider)).toEqual(['model', 'new-model'])
+    expect(credentialCanUseProviderModel(provider, provider.credentialGroups[1], 'Model')).toBe(false)
+    expect(credentialCanUseProviderModel(provider, provider.credentialGroups[1], 'removed-model')).toBe(false)
+    expect(credentialCanUseProviderModel(provider, provider.credentialGroups[1], 'new-model')).toBe(true)
   } finally { await screen.unmount() }
 })
 
