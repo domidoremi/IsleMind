@@ -46,6 +46,7 @@ async function main() {
     await testAtomicPersistence(core, persistence, storage)
     await testCheckpointRecoveryCoordinator(core, tasksModule)
     await testCheckpointV1ToV2Migration(core, tasksModule)
+    await testCheckpointReadDuringAppend(core, tasksModule)
     await testCheckpointJournalRetention(core, tasksModule, database)
   } finally {
     database.close()
@@ -1167,6 +1168,79 @@ function checkpointTableNames(database) {
   `).all().map((row) => row.name)
 }
 
+async function testCheckpointReadDuringAppend(core, tasksModule) {
+  const database = new Database(':memory:')
+  const signal = new AbortController().signal
+  const runId = core.asAssistantRunId('checkpoint-read-during-append')
+  try {
+    const writer = tasksModule.createSqliteWorkflowCheckpointRepository(createBunSqliteCheckpointProvider(database, []))
+    const recorder = tasksModule.createWorkflowCheckpointRecorder({
+      store: tasksModule.createWorkflowCheckpointStore(writer), runId, goalHash: 'concurrent-read-goal', startedAt: 1,
+    })
+    assert.equal((await recorder.initialize(signal)).ok, true)
+    const previous = await recorder.record({ status: 'running', occurredAt: 2 }, signal)
+    assert.equal(previous.ok, true)
+    if (!previous.ok) throw new Error(previous.error.message)
+    const checkpoint = { ...previous.value, revision: 3, journalSequence: 3, updatedAt: 3 }
+    const append = async () => writer.appendAndSave({
+      expectedRevision: 2, checkpoint, signal,
+      entry: { schema: tasksModule.WORKFLOW_CHECKPOINT_JOURNAL_SCHEMA, runId,
+        sequence: 3, revision: 3, type: 'workflow.progressed', occurredAt: 3,
+        fromStatus: 'running', toStatus: 'running' },
+    })
+    let armed = true
+    let deferred = false
+    let appended
+    const reader = tasksModule.createSqliteWorkflowCheckpointRepository(createBunSqliteCheckpointProvider(database, [], {
+      async afterOperation({ kind, source }) {
+        if (!armed || kind !== 'getFirst' || !/FROM workflow_checkpoints WHERE runId = \?/.test(source)) return
+        armed = false
+        // SQLite queues a competing writer until an active read transaction ends.
+        if (database.inTransaction) deferred = true
+        else appended = await append()
+      },
+    }))
+    const loaded = await reader.load(runId, signal)
+    if (deferred) appended = await append()
+    assert.equal(armed, false, 'the competing append is scheduled immediately after the current row is captured')
+    assert.equal(appended?.ok, true, 'a valid concurrent append commits its checkpoint and journal together')
+    assert.equal(loaded.ok, true, `a committed concurrent append must not fail a valid checkpoint read: ${loaded.ok ? 'ok' : `${loaded.error.code}: ${loaded.error.message}`}`)
+    if (!loaded.ok) throw new Error(loaded.error.message)
+    assert.deepEqual(loaded.value, loaded.value?.revision === 2 ? previous.value : checkpoint, 'the checkpoint read retains one coherent revision')
+    const latest = await writer.load(runId, signal)
+    assert.equal(latest.ok, true)
+    if (!latest.ok) throw new Error(latest.error.message)
+    assert.equal(latest.value.revision, 3, 'the concurrent progress remains durably saved after the read')
+
+    const missing = await writer.load(core.asAssistantRunId('checkpoint-read-missing'), signal)
+    assert.equal(missing.ok, true, 'an absent checkpoint remains a successful empty repository read')
+    if (!missing.ok) throw new Error(missing.error.message)
+    assert.equal(missing.value, undefined)
+
+    const cancellation = new AbortController()
+    const cancelledReader = tasksModule.createSqliteWorkflowCheckpointRepository(createBunSqliteCheckpointProvider(database, [], {
+      afterOperation({ kind, source, signal: observedSignal }) {
+        assert.equal(observedSignal, cancellation.signal, 'the checkpoint read forwards the exact caller signal')
+        if (kind === 'getFirst' && /FROM workflow_checkpoints WHERE runId = \?/.test(source)) cancellation.abort()
+      },
+    }))
+    const cancelled = await cancelledReader.load(runId, cancellation.signal)
+    assert.equal(cancelled.ok, false, 'cancellation during a read is still reported as cancellation')
+    if (cancelled.ok) throw new Error('Expected a cancelled checkpoint read to fail.')
+    assert.equal(cancelled.error.code, 'cancelled')
+    assert.deepEqual(await writer.load(runId, signal), latest, 'a cancelled read leaves the durable checkpoint pair unchanged')
+
+    database.query('UPDATE workflow_checkpoint_journal SET checkpointJson = ? WHERE runId = ? AND sequence = ?')
+      .run('{"invalid":"latest-checkpoint"}', runId, 3)
+    const corrupt = await writer.load(runId, signal)
+    assert.equal(corrupt.ok, false, 'a genuinely damaged current/journal pair remains rejected')
+    if (corrupt.ok) throw new Error('Expected a corrupt checkpoint read to fail.')
+    assert.equal(corrupt.error.code, 'corruption')
+  } finally {
+    database.close()
+  }
+}
+
 async function testCheckpointJournalRetention(core, tasksModule, database) {
   const signal = new AbortController().signal
   const observedSignals = []
@@ -1436,24 +1510,24 @@ function createBunSqliteCheckpointProvider(database, observedSignals, hooks = {}
     async exec(source, signal) {
       observe(signal)
       database.exec(source)
-      hooks.afterOperation?.({ kind: 'exec', source, signal })
+      await hooks.afterOperation?.({ kind: 'exec', source, signal })
     },
     async run(source, parameters = [], signal) {
       observe(signal)
       const result = database.query(source).run(...parameters)
-      hooks.afterOperation?.({ kind: 'run', source, signal })
+      await hooks.afterOperation?.({ kind: 'run', source, signal })
       return { changes: result.changes, lastInsertRowId: Number(result.lastInsertRowid) }
     },
     async getFirst(source, parameters = [], signal) {
       observe(signal)
       const row = database.query(source).get(...parameters) ?? null
-      hooks.afterOperation?.({ kind: 'getFirst', source, signal })
+      await hooks.afterOperation?.({ kind: 'getFirst', source, signal })
       return row
     },
     async getAll(source, parameters = [], signal) {
       observe(signal)
       const rows = database.query(source).all(...parameters)
-      hooks.afterOperation?.({ kind: 'getAll', source, signal })
+      await hooks.afterOperation?.({ kind: 'getAll', source, signal })
       return rows
     },
   }

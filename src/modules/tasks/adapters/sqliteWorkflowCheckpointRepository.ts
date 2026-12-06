@@ -135,10 +135,12 @@ export function createSqliteWorkflowCheckpointRepository(
         if (signal.aborted && initialization.committedStateChange) {
           return ok(initialization.dataset?.get(runId)?.checkpoint)
         }
-        const currentRow = await database.getFirst<CheckpointRow>(checkpointSelectSql, [runId], signal)
-        const latestJournalRow = await database.getFirst<CheckpointJournalRow>(journalLatestSelectSql, [runId], signal)
-        const current = validateCurrentPair(runId, currentRow, latestJournalRow)
-        return current.ok ? ok(current.value) : corruption(current.message)
+        return await database.transaction(signal, async (transaction) => {
+          const currentRow = await transaction.getFirst<CheckpointRow>(checkpointSelectSql, [runId], signal)
+          const latestJournalRow = await transaction.getFirst<CheckpointJournalRow>(journalLatestSelectSql, [runId], signal)
+          const current = validateCurrentPair(runId, currentRow, latestJournalRow)
+          return current.ok ? ok(current.value) : corruption(current.message)
+        })
       } catch (error) {
         return operationFailure(error, signal)
       }
