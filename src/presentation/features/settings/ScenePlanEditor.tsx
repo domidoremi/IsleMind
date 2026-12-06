@@ -92,7 +92,7 @@ export function ScenePlanEditor({ form, catalog, providers, routingPlans, disabl
         </> : null}
         {modelMode === 'routing' && !routingPlans.length ? <Text style={body}>{t('scenes.noRoutingPlans')}</Text> : null}
         <IsleButton testID="scene-choose-model" label={t('routing.chooseModel')} disabled={disabled}
-          onPress={() => { onChange({ ...form, modelMode: 'single' }); setModelPicker(open => !open); setModelQuery(''); setModelPage(0) }} />
+          onPress={() => { setModelPicker(open => !open); setModelQuery(''); setModelPage(0) }} />
         {modelPicker ? <View testID="scene-model-picker" style={styles.section}>
           <IsleInput testID="scene-model-search" accessibilityLabel={t('chat.searchProviderOrModel')} placeholder={t('chat.searchProviderOrModel')}
             value={modelQuery} editable={!disabled} autoCapitalize="none" autoCorrect={false}

@@ -196,6 +196,33 @@ test('replaces the routing snapshot when explicitly selecting its updated source
   expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model?.routingPlan).toEqual(updatedRoute)
 })
 
+test.each(['keep', 'routing'] as const)('closing the model picker without choosing retains the saved %s configuration', async mode => {
+  const savedPlan = { ...plan, configuration: { systemPrompt: 'Scene instructions', ...(mode === 'routing'
+    ? { model: { target: routing.primary, routingPlan: routing } } : {}) } }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [savedPlan], modelRoutingPlans: [routing] } }))
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('scene-choose-model'))
+  expect(view.getByTestId('scene-model-picker')).toBeTruthy()
+  await fireEvent.press(view.getByRole('button', { name: 'common.close' }))
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Unchanged model')
+  expect(view.getByTestId('scene-save')).toBeEnabled()
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration).toEqual(savedPlan.configuration)
+})
+
+test('choosing a single model explicitly replaces the saved routing configuration', async () => {
+  const savedPlan = { ...plan, configuration: { ...plan.configuration, model: { target: routing.primary, routingPlan: routing } } }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [savedPlan], modelRoutingPlans: [routing] } }))
+  const view = await render(<ScenePlansScreen planId={plan.id} port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('scene-choose-model'))
+  await fireEvent.press(view.getByTestId('scene-model-a-gpt-4o-mini'))
+  expect(view.queryByTestId('scene-model-picker')).toBeNull()
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans![0].configuration.model).toEqual({ target: routing.primary })
+})
+
 test('saves explicit model, empty scopes and policies, then opens the saved template', async () => {
   const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   await create(view)
