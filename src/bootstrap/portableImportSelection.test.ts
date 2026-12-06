@@ -160,6 +160,11 @@ function plan(categories: PortableApplicationImportPlan['selection']['categories
     tavernEntries: [], tavernActiveScopeLinks: {}, conversationIds: [],
   }
 }
+beforeAll(() => {
+  // Keep cold loading of the real Chat store outside the restore tests' time budget.
+  require('@/store/chatStore')
+})
+
 beforeEach(() => {
   jest.clearAllMocks()
   mockBeforeEnvelopeWrite.mockReset()
