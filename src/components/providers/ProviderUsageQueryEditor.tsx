@@ -13,6 +13,7 @@ import {
   normalizeProviderUsageQueryConfiguration,
   parseProviderUsageQueryRecipesText,
   providerUsageQueryConfigurationFingerprint,
+  ProviderConfigurationConflictError,
   PROVIDER_USAGE_QUERY_EXAMPLE,
   PROVIDER_USAGE_QUERY_EXAMPLE_RECIPE,
   type ProviderUsageQueryRecipe,
@@ -20,7 +21,7 @@ import {
 } from '@/modules/providers'
 import { invalidateProviderUsage, queryProviderUsage } from '@/bootstrap/providerUsageRuntime'
 import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
-import { useSettingsDraft } from '@/components/settings/SettingsEditBoundary'
+import { useSettingsDraft, useSettingsLifetime } from '@/components/settings/SettingsEditBoundary'
 
 type UsageQueryEditorTask = 'idle' | 'saving' | 'refreshing'
 
@@ -46,6 +47,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
   const refreshController = useRef<AbortController | null>(null)
   const activeProviderId = useRef(provider.id)
   const saveLock = useRef(false)
+  const lifetime = useSettingsLifetime()
   const baseline = useRef({ fingerprint: configurationFingerprint, enabled: configuration.enabled, text: baselineText })
   const dirty = enabled !== baseline.current.enabled || editorText.trim() !== baseline.current.text.trim()
   const dirtyRef = useRef(dirty)
@@ -131,7 +133,8 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
   }
 
   async function saveConfiguration() {
-    if (busy || saveLock.current || !dirty) return
+    const signal = lifetime.current?.signal
+    if (signal?.aborted || busy || saveLock.current || !dirty) return
     const latest = useSettingsStore.getState().providers.find(item => item.id === provider.id)
     if (!latest || providerUsageQueryConfigurationFingerprint(latest.usageQueryConfiguration) !== baseline.current.fingerprint) {
       dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
@@ -153,6 +156,8 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
     }
 
     const nextConfiguration = createProviderUsageQueryConfiguration(enabled, recipes)
+    const nextFingerprint = providerUsageQueryConfigurationFingerprint(nextConfiguration)
+    const isCurrent = () => !signal?.aborted && activeProviderId.current === provider.id
     saveLock.current = true
     setTask('saving')
     dialog.toast({
@@ -162,30 +167,40 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
       durationMs: 1400,
     })
     try {
-      await updateProvider(provider.id, { usageQueryConfiguration: nextConfiguration })
-      baseline.current.fingerprint = providerUsageQueryConfigurationFingerprint(nextConfiguration)
+      await updateProvider(provider.id, { usageQueryConfiguration: nextConfiguration }, {
+        expectedProvider: latest, signal, preserveCredentialHealth: true,
+      })
+      if (isCurrent()) baseline.current.fingerprint = nextFingerprint
+      // Once metadata is committed, finish durability even if the editor exits.
       await useSettingsStore.getState().flushProviderPersistence()
-      baseline.current = { fingerprint: providerUsageQueryConfigurationFingerprint(nextConfiguration), enabled, text: editorText }
+      if (!isCurrent()) return
+      const current = useSettingsStore.getState().providers.find(item => item.id === provider.id)
+      if (!current || providerUsageQueryConfigurationFingerprint(current.usageQueryConfiguration) !== nextFingerprint) {
+        throw new ProviderConfigurationConflictError()
+      }
+      baseline.current = { fingerprint: nextFingerprint, enabled, text: editorText }
       dirtyRef.current = false
-    } catch {
-      saveLock.current = false
-      if (activeProviderId.current !== provider.id) return
+
+      invalidateProviderUsage(provider.id)
+      setUsageResult(null)
+      setUsageFeedback(null)
       setTask('idle')
+      dialog.toast({ title: t('providerSettings.usageQuerySaved'), message: t('providerSettings.savedWithoutRequest'), tone: 'mint' })
+    } catch (error) {
+      if (!isCurrent()) return
+      setTask('idle')
+      if (error instanceof ProviderConfigurationConflictError) {
+        dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
+        return
+      }
       dialog.notice({
         title: t('providerSettings.usageQuerySaveFailed'),
         message: t('providerSettings.usageQuerySaveFailedDetail'),
         tone: 'danger',
       })
-      return
+    } finally {
+      saveLock.current = false
     }
-    saveLock.current = false
-    if (activeProviderId.current !== provider.id) return
-
-    invalidateProviderUsage(provider.id)
-    setUsageResult(null)
-    setUsageFeedback(null)
-    setTask('idle')
-    dialog.toast({ title: t('providerSettings.usageQuerySaved'), message: t('providerSettings.savedWithoutRequest'), tone: 'mint' })
   }
 
   async function refreshUsage() {

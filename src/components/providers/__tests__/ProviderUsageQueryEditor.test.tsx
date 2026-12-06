@@ -6,6 +6,8 @@ import { ProviderUsageQueryEditor } from '../ProviderUsageQueryEditor'
 
 const mockQueryProviderUsage = jest.fn()
 const mockInvalidateProviderUsage = jest.fn()
+const mockToast = jest.fn()
+const mockNotice = jest.fn()
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { value?: string; unit?: string }) => options?.value === undefined ? key : key + ' ' + options.value + (options.unit ?? '') }) }))
 
 jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
@@ -22,6 +24,11 @@ jest.mock('moti', () => {
 
 jest.mock('@/components/ui/AppIcon', () => ({
   AppIcon: () => null,
+}))
+
+jest.mock('@/components/ui/isle', () => ({
+  ...jest.requireActual('@/components/ui/isle'),
+  useIsleDialog: () => ({ toast: mockToast, notice: mockNotice }),
 }))
 
 jest.mock('@/bootstrap/providerUsageRuntime', () => ({
@@ -52,6 +59,10 @@ function provider(usageQueryConfiguration: unknown, id = 'provider-a'): AIProvid
   }
 }
 
+async function applyProviderPatch(id: string, updates: Partial<AIProvider>) {
+  useSettingsStore.setState(state => ({ providers: state.providers.map(item => item.id === id ? { ...item, ...updates } : item) }))
+}
+
 const savedRecipe = {
   schema: 'islemind.provider-usage-query-recipe.v1' as const,
   method: 'GET' as const,
@@ -76,12 +87,14 @@ describe('ProviderUsageQueryEditor', () => {
     mockFlushProviderPersistence.mockReset()
     mockQueryProviderUsage.mockReset()
     mockInvalidateProviderUsage.mockReset()
+    mockToast.mockReset()
+    mockNotice.mockReset()
   })
 
   it('saves locally without a request and queries only after an explicit refresh', async () => {
     const update = deferred<void>()
     const refresh = deferred<null>()
-    const updateProvider = jest.fn<Promise<void>, [string, Partial<AIProvider>]>(() => update.promise)
+    const updateProvider = jest.fn((id: string, updates: Partial<AIProvider>) => update.promise.then(() => applyProviderPatch(id, updates)))
     useSettingsStore.setState({ updateProvider })
     mockQueryProviderUsage.mockReturnValue(refresh.promise)
 
@@ -124,7 +137,7 @@ describe('ProviderUsageQueryEditor', () => {
 
   it('does not refresh an old provider after the editor switches provider', async () => {
     const update = deferred<void>()
-    const updateProvider = jest.fn<Promise<void>, [string, Partial<AIProvider>]>(() => update.promise)
+    const updateProvider = jest.fn((id: string, updates: Partial<AIProvider>) => update.promise.then(() => applyProviderPatch(id, updates)))
     useSettingsStore.setState({ updateProvider })
 
     const disabledConfiguration = createProviderUsageQueryConfiguration(false, [])
@@ -161,7 +174,7 @@ describe('ProviderUsageQueryEditor', () => {
 
   it('keeps saved recipes when disabling a custom query with an invalid draft', async () => {
     const configured = provider(createProviderUsageQueryConfiguration(true, [savedRecipe]))
-    const updateProvider = jest.fn<Promise<void>, [string, Partial<AIProvider>]>().mockResolvedValue(undefined)
+    const updateProvider = jest.fn(applyProviderPatch)
     useSettingsStore.setState({ providers: [configured], updateProvider })
     const view = await render(<ProviderUsageQueryEditor provider={configured} />)
 
@@ -172,13 +185,13 @@ describe('ProviderUsageQueryEditor', () => {
     await waitFor(() => expect(mockFlushProviderPersistence).toHaveBeenCalledTimes(1))
     expect(updateProvider).toHaveBeenCalledWith(configured.id, {
       usageQueryConfiguration: createProviderUsageQueryConfiguration(false, [savedRecipe]),
-    })
+    }, { expectedProvider: configured, signal: expect.any(AbortSignal), preserveCredentialHealth: true })
     expect(mockQueryProviderUsage).not.toHaveBeenCalled()
   })
 
   it('saves a valid edited recipe when disabling the custom query', async () => {
     const configured = provider(createProviderUsageQueryConfiguration(true, [savedRecipe]))
-    const updateProvider = jest.fn<Promise<void>, [string, Partial<AIProvider>]>().mockResolvedValue(undefined)
+    const updateProvider = jest.fn(applyProviderPatch)
     useSettingsStore.setState({ providers: [configured], updateProvider })
     const view = await render(<ProviderUsageQueryEditor provider={configured} />)
     const editedRecipe = { ...savedRecipe, path: '/edited-usage' }
@@ -190,7 +203,7 @@ describe('ProviderUsageQueryEditor', () => {
     await waitFor(() => expect(mockFlushProviderPersistence).toHaveBeenCalledTimes(1))
     expect(updateProvider).toHaveBeenCalledWith(configured.id, {
       usageQueryConfiguration: createProviderUsageQueryConfiguration(false, [editedRecipe]),
-    })
+    }, { expectedProvider: configured, signal: expect.any(AbortSignal), preserveCredentialHealth: true })
     expect(mockQueryProviderUsage).not.toHaveBeenCalled()
   })
 
@@ -310,7 +323,7 @@ describe('ProviderUsageQueryEditor', () => {
     const configured = provider(createProviderUsageQueryConfiguration(false, []))
     const persistence = deferred<void>()
     mockFlushProviderPersistence.mockReturnValue(persistence.promise)
-    const updateProvider = jest.fn<Promise<void>, [string, Partial<AIProvider>]>().mockResolvedValue(undefined)
+    const updateProvider = jest.fn(applyProviderPatch)
     useSettingsStore.setState({ providers: [configured], updateProvider })
     const view = await render(<ProviderUsageQueryEditor provider={configured} />)
 
@@ -329,6 +342,63 @@ describe('ProviderUsageQueryEditor', () => {
 
     expect(busyBeforePersistence).toBe(true)
     expect(view.getByTestId('provider-usage-query-save').props.accessibilityState?.busy).not.toBe(true)
+    expect(mockQueryProviderUsage).not.toHaveBeenCalled()
+  })
+
+  it.each(['resolve', 'reject'] as const)('does not publish late save feedback when persistence will %s after unmount', async outcome => {
+    const configured = provider(createProviderUsageQueryConfiguration(false, []))
+    const persistence = deferred<void>()
+    const updateProvider = jest.fn(applyProviderPatch)
+    mockFlushProviderPersistence.mockReturnValue(persistence.promise)
+    useSettingsStore.setState({ providers: [configured], updateProvider })
+    const view = await render(<ProviderUsageQueryEditor provider={configured} />)
+
+    await fireEvent.press(view.getByRole('switch'))
+    await fireEvent.press(view.getByTestId('provider-usage-query-save'))
+    await waitFor(() => expect(mockFlushProviderPersistence).toHaveBeenCalledTimes(1))
+    await view.unmount()
+    mockToast.mockClear()
+    mockNotice.mockClear()
+
+    await act(async () => {
+      if (outcome === 'resolve') {
+        persistence.resolve()
+        await persistence.promise
+      } else {
+        persistence.reject(new Error('fixture persistence failed'))
+        await persistence.promise.catch(() => undefined)
+      }
+    })
+
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(mockNotice).not.toHaveBeenCalled()
+    expect(mockFlushProviderPersistence).toHaveBeenCalledTimes(1)
+    expect(mockQueryProviderUsage).not.toHaveBeenCalled()
+  })
+
+  it.each(['update', 'persistence'] as const)('keeps the usage draft retryable after a failed %s', async failure => {
+    const configured = provider(createProviderUsageQueryConfiguration(true, [savedRecipe]))
+    const updateProvider = jest.fn(applyProviderPatch)
+    if (failure === 'update') updateProvider.mockRejectedValueOnce(new Error('fixture update failed'))
+    else mockFlushProviderPersistence.mockRejectedValueOnce(new Error('fixture persistence failed'))
+    useSettingsStore.setState({ providers: [configured], updateProvider })
+    const draftText = JSON.stringify({ ...savedRecipe, path: '/retry-usage' })
+    const view = await render(<ProviderUsageQueryEditor provider={configured} />)
+
+    await fireEvent.changeText(view.getByTestId('provider-usage-query-json-input'), draftText)
+    await fireEvent.press(view.getByTestId('provider-usage-query-save'))
+    await waitFor(() => expect(mockNotice).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.usageQuerySaveFailed' })))
+    await view.rerender(<ProviderUsageQueryEditor provider={useSettingsStore.getState().providers[0]} />)
+    expect(view.getByTestId('provider-usage-query-json-input').props.value).toBe(draftText)
+    expect(view.getByTestId('provider-usage-query-save')).toBeEnabled()
+
+    await fireEvent.press(view.getByTestId('provider-usage-query-save'))
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.usageQuerySaved' })))
+    expect(updateProvider).toHaveBeenCalledTimes(2)
+    expect(mockFlushProviderPersistence).toHaveBeenCalledTimes(failure === 'update' ? 1 : 2)
+    expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(
+      createProviderUsageQueryConfiguration(true, [{ ...savedRecipe, path: '/retry-usage' }]),
+    )
     expect(mockQueryProviderUsage).not.toHaveBeenCalled()
   })
 })

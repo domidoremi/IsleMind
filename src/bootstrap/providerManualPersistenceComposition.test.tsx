@@ -4,9 +4,10 @@ import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { ProviderSettingsContent } from '@/components/providers/ProviderSettingsContent'
+import { ProviderUsageQueryEditor } from '@/components/providers/ProviderUsageQueryEditor'
 import { IsleDialogProvider } from '@/components/ui/isle'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
-import { chooseCredentialForModel, countProviderCredentialsForModel, getProviderApiEndpoint, getProviderRequestHeaders } from '@/modules/providers'
+import { chooseCredentialForModel, countProviderCredentialsForModel, createProviderUsageQueryConfiguration, getProviderApiEndpoint, getProviderRequestHeaders } from '@/modules/providers'
 import { useSettingsStore } from '@/store/settingsStore'
 import {
   bindSettingsStorePersistence,
@@ -160,6 +161,101 @@ function savedProviders(): AIProvider[] {
   return JSON.parse(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)!)
 }
 
+function SavedUsageEditor() {
+  const provider = useSettingsStore(state => state.providers.find(item => item.id === existingProvider.id)!)
+  return <ProviderUsageQueryEditor provider={provider} />
+}
+
+const usageDraftRecipe = {
+  schema: 'islemind.provider-usage-query-recipe.v1' as const,
+  method: 'GET' as const,
+  path: '/draft-usage',
+  extract: { remaining: '/remaining' },
+}
+
+async function usageEditorDraft() {
+  const screen = await render(<IsleThemeProvider><IsleDialogProvider><SavedUsageEditor /></IsleDialogProvider></IsleThemeProvider>)
+  await fireEvent.press(screen.getByRole('switch'))
+  await fireEvent.changeText(screen.getByTestId('provider-usage-query-json-input'), JSON.stringify(usageDraftRecipe))
+  expect(screen.getByText('providerSettings.usageQueryDraftEnabled')).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  return screen
+}
+
+it('preserves a concurrent usage configuration committed ahead of an actual queued editor save', async () => {
+  const screen = await usageEditorDraft()
+  const entered = deferred()
+  const release = deferred()
+  const updateProvider = jest.fn(initial.updateProvider)
+  useSettingsStore.setState({ updateProvider })
+  mockAvailabilityChange.mockImplementationOnce(async (_ids, mutation) => {
+    entered.resolve()
+    await release.promise
+    return mutation()
+  })
+  const concurrentConfiguration = createProviderUsageQueryConfiguration(true, [{ ...usageDraftRecipe, path: '/concurrent-usage' }])
+  const leading = initial.updateProvider(existingProvider.id, { usageQueryConfiguration: concurrentConfiguration })
+  await entered.promise
+  let saveOutcome: unknown
+  try {
+    await fireEvent.press(screen.getByTestId('provider-usage-query-save'))
+    expect(updateProvider).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('provider-usage-query-save')).toBeDisabled()
+  } finally {
+    const saving = updateProvider.mock.results[0]?.value as Promise<void> | undefined
+    await act(async () => {
+      release.resolve()
+      await leading
+      saveOutcome = await saving?.catch(error => error)
+      await useSettingsStore.getState().flushProviderPersistence()
+    })
+  }
+
+  expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(concurrentConfiguration)
+  expect(savedProviders()[0].usageQueryConfiguration).toEqual(concurrentConfiguration)
+  expect(saveOutcome).toMatchObject({ name: 'ProviderConfigurationConflictError' })
+  expect(screen.getByText('providerSettings.usageQuerySaving')).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy()
+  expect(screen.getByTestId('provider-usage-query-json-input').props.value).toBe(JSON.stringify(usageDraftRecipe))
+  expect(screen.getByTestId('provider-usage-query-save')).toBeEnabled()
+  await screen.unmount()
+})
+
+it('cancels an actual queued usage save on unmount before metadata admission', async () => {
+  const before = useSettingsStore.getState().providers[0].usageQueryConfiguration
+  const screen = await usageEditorDraft()
+  const entered = deferred()
+  const release = deferred()
+  const updateProvider = jest.fn(initial.updateProvider)
+  useSettingsStore.setState({ updateProvider })
+  mockAvailabilityChange.mockImplementationOnce(async (_ids, mutation) => {
+    entered.resolve()
+    await release.promise
+    return mutation()
+  })
+  const leading = initial.updateProvider(existingProvider.id, { name: existingProvider.name })
+  await entered.promise
+  let saveOutcome: unknown
+  try {
+    await fireEvent.press(screen.getByTestId('provider-usage-query-save'))
+    expect(updateProvider).toHaveBeenCalledTimes(1)
+    await screen.unmount()
+  } finally {
+    const saving = updateProvider.mock.results[0]?.value as Promise<void> | undefined
+    await act(async () => {
+      release.resolve()
+      await leading
+      saveOutcome = await saving?.catch(error => error)
+      await useSettingsStore.getState().flushProviderPersistence()
+    })
+  }
+
+  expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(before)
+  expect(savedProviders()[0].usageQueryConfiguration).toEqual(before)
+  expect(saveOutcome).toMatchObject({ name: 'AbortError' })
+})
+
 it('composes nonempty manual provider Save and reload through actual form, store, verified credentials and JSON persistence without selecting or probing a model', async () => {
   const screen = await manualEditor()
   expect(useSettingsStore.getState().providers).toHaveLength(1)
@@ -255,6 +351,68 @@ function holdSettingsWrite() {
   })
   return { ...gate, started: () => started }
 }
+
+function holdProviderWrite() {
+  const gate = deferred()
+  const write = jest.mocked(AsyncStorage.setItem).getMockImplementation()!
+  let started = false
+  jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+    if (key === APPLICATION_DATA_STORAGE_KEYS.PROVIDERS && !started) {
+      started = true
+      await gate.promise
+    }
+    await write(key, value)
+  })
+  return { ...gate, started: () => started }
+}
+
+it('retains the usage draft when a new configuration arrives during actual persistence', async () => {
+  const screen = await usageEditorDraft()
+  const gate = holdProviderWrite()
+  const concurrentConfiguration = createProviderUsageQueryConfiguration(true, [{ ...usageDraftRecipe, path: '/later-usage' }])
+  let concurrentSave: Promise<void> | undefined
+  try {
+    await fireEvent.press(screen.getByTestId('provider-usage-query-save'))
+    await waitFor(() => expect(gate.started()).toBe(true))
+    await act(async () => {
+      concurrentSave = initial.updateProvider(existingProvider.id, { usageQueryConfiguration: concurrentConfiguration })
+    })
+    await waitFor(() => expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(concurrentConfiguration))
+  } finally {
+    await act(async () => {
+      gate.resolve()
+      await concurrentSave
+      await useSettingsStore.getState().flushProviderPersistence()
+    })
+  }
+
+  expect(savedProviders()[0].usageQueryConfiguration).toEqual(concurrentConfiguration)
+  expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(concurrentConfiguration)
+  expect(screen.getByTestId('provider-usage-query-json-input').props.value).toBe(JSON.stringify(usageDraftRecipe))
+  expect(screen.getByTestId('provider-usage-query-save')).toBeEnabled()
+  expect(screen.getByText('providerSettings.usageQuerySaving')).toBeTruthy()
+  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(screen.queryByText('settingsWorkspace.conflict')).not.toBeNull()
+  expect(screen.queryByText('providerSettings.usageQuerySaved')).toBeNull()
+  await screen.unmount()
+})
+
+it('finishes an admitted usage metadata write after the editor unmounts', async () => {
+  const screen = await usageEditorDraft()
+  const gate = holdProviderWrite()
+  const configuration = createProviderUsageQueryConfiguration(true, [usageDraftRecipe])
+  try {
+    await fireEvent.press(screen.getByTestId('provider-usage-query-save'))
+    await waitFor(() => expect(gate.started()).toBe(true))
+    expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(configuration)
+    await screen.unmount()
+  } finally {
+    await act(async () => { gate.resolve(); await useSettingsStore.getState().flushProviderPersistence() })
+  }
+
+  expect(savedProviders()[0].usageQueryConfiguration).toEqual(configuration)
+  expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(configuration)
+})
 
 it('keeps the actual manual save pending and single-flight until the required settings write settles without rolling back committed provider metadata', async () => {
   const screen = await manualEditor()
