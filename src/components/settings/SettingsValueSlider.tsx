@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { PanResponder, View } from 'react-native'
+import { PanResponder, Platform, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useAppTheme } from '@/hooks/useAppTheme'
 
-/** Preview is local. Only a completed gesture or accessibility step commits. */
+/** Preview is local. Completed gestures and discrete adjustments commit. */
 export function SettingsValueSlider({ label, value, min, max, step, logarithmic = false, onCommit }: {
   label: string; value: number; min: number; max: number; step: number; logarithmic?: boolean; onCommit: (value: number) => void
 }) {
@@ -40,13 +40,37 @@ export function SettingsValueSlider({ label, value, min, max, step, logarithmic 
       onPanResponderTerminate: () => { gesture.current = null; setPreview(current.current.value) },
     })
   }, [min, max, step, logarithmic])
-  function adjust(direction: number) {
-    const next = clamp(current.current.value + step * direction)
+  function commitAdjustment(next: number) {
+    gesture.current = null
     setPreview(next)
-    current.current.onCommit(next)
+    if (next !== current.current.value) current.current.onCommit(next)
   }
+  function adjust(direction: number) { commitAdjustment(clamp(current.current.value + step * direction)) }
+  const webAccessibilityProps = Platform.OS === 'web' ? {
+    'aria-valuemin': min,
+    'aria-valuemax': max,
+    'aria-valuenow': preview,
+    'aria-orientation': 'horizontal' as const,
+    tabIndex: 0 as const,
+    onKeyDown: (event: {
+      key: string; defaultPrevented?: boolean
+      altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean
+      nativeEvent?: { isComposing?: boolean }
+      preventDefault(): void; stopPropagation(): void
+    }) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent?.isComposing) return
+      const direction = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1
+          : event.key === 'PageUp' ? 10 : event.key === 'PageDown' ? -10 : 0
+      if (!direction && event.key !== 'Home' && event.key !== 'End') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (direction) adjust(direction)
+      else commitAdjustment(event.key === 'Home' ? min : max)
+    },
+  } : {}
   return <View style={{ gap: 2 }}>
-    <View {...responder.panHandlers} testID={`settings-slider-${label}`} accessible focusable accessibilityRole="adjustable" accessibilityLabel={label}
+    <View {...responder.panHandlers} {...webAccessibilityProps} testID={`settings-slider-${label}`} accessible focusable accessibilityRole="adjustable" accessibilityLabel={label}
       accessibilityValue={{ min, max, now: preview }} accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'increment') adjust(1); if (event.nativeEvent.actionName === 'decrement') adjust(-1) }}
       onLayout={event => { width.current = Math.max(1, event.nativeEvent.layout.width) }}
