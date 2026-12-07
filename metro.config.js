@@ -34,9 +34,12 @@ config.server.enhanceMiddleware = (middleware) => {
     middleware(request, response, next)
   }
 }
-const codexArtifactsPattern = new RegExp(`${path.resolve(__dirname, '.codex').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[/\\\\].*`)
-config.resolver.blockList = config.resolver.blockList instanceof RegExp
-  ? new RegExp(`${config.resolver.blockList.source}|${codexArtifactsPattern.source}`)
-  : codexArtifactsPattern
+const inheritedBlockList = Array.isArray(config.resolver.blockList)
+  ? config.resolver.blockList
+  : config.resolver.blockList ? [config.resolver.blockList] : []
+const codexArtifactsPath = path.resolve(__dirname, '.codex').split(path.sep)
+  .map(segment => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[/\\\\]')
+const codexArtifactsPattern = new RegExp(`^${codexArtifactsPath}(?:[/\\\\]|$)`, inheritedBlockList[0]?.flags ?? '')
+config.resolver.blockList = [...inheritedBlockList, codexArtifactsPattern]
 
 module.exports = config
