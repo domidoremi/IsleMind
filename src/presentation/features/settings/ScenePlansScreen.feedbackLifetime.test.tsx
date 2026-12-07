@@ -193,6 +193,37 @@ it('retains failed deletion feedback for retry and keeps the successful deletion
   expect(useSettingsStore.getState().settings.scenePlans).toEqual([])
 })
 
+it.each(['save', 'delete'] as const)('retains the editor and newer durable template when %s persistence completes after a concurrent replacement', async operation => {
+  const view = await screen()
+  await openDraft(view)
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let persisted = initialSettings.settings
+  save.mockImplementation(async settings => { persisted = JSON.parse(JSON.stringify(settings)) })
+  save.mockImplementationOnce(async settings => { await pending; persisted = JSON.parse(JSON.stringify(settings)) })
+  try {
+    await fireEvent.press(view.getByTestId(`scene-${operation}`))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    const replacement = { ...original, name: 'Newer research', revision: 3, configuration: { systemPrompt: 'Newer instructions' } }
+    await act(() => { void useSettingsStore.getState().updateSettings({ scenePlans: [replacement], fontSize: 27 }) })
+    await act(async () => { finish(); await pending; await flushPersistedSettings() })
+
+    await waitFor(() => expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.templateConflict'))
+    expect(view.getByTestId('scene-name').props.value).toBe('Unpublished research')
+    expect(view.getByTestId('scene-description').props.value).toBe('Unpublished purpose')
+    expect(useSettingsStore.getState().settings).toMatchObject({ scenePlans: [replacement], fontSize: 27 })
+    expect(persisted).toMatchObject({ scenePlans: [replacement], fontSize: 27 })
+    expect(view.getByTestId('scene-save')).toBeDisabled()
+    await fireEvent.press(view.getByTestId('scene-save-as-new'))
+    await fireEvent.press(view.getByTestId('scene-save'))
+    await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+    expect(useSettingsStore.getState().settings.scenePlans).toEqual([replacement,
+      expect.objectContaining({ name: 'Unpublished research', description: 'Unpublished purpose', revision: 1 })])
+    expect(persisted.scenePlans).toEqual(useSettingsStore.getState().settings.scenePlans)
+    expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.saved')
+  } finally { finish() }
+})
+
 it('keeps a capture failure in the overview and exposes a working retry', async () => {
   ;(port.capture as jest.Mock).mockRejectedValueOnce(Error('capture unavailable'))
   const view = await screen({ conversationId: 'capture-source', captureOnOpen: true })

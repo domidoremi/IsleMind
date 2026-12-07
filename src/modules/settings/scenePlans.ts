@@ -104,8 +104,9 @@ export function createScenePlanManagement(ports: ScenePlanManagementPorts) {
     tail = result.catch(() => undefined)
     return result
   }
-  async function commit(next: ScenePlan[], previous: ScenePlan[]) {
+  async function commit(id: string, next: ScenePlan[], previous: ScenePlan[]) {
     const resetRevision = ports.getResetRevision?.()
+    const committedVersion = JSON.stringify(next.find(plan => plan.id === id) ?? null)
     ports.publish(next)
     try { await ports.persist() }
     catch {
@@ -116,6 +117,11 @@ export function createScenePlanManagement(ports: ScenePlanManagementPorts) {
         await ports.persist().catch(() => undefined)
       }
       throw new Error(SCENE_PLAN_SAVE_FAILED)
+    }
+    const current = ports.read().find(plan => plan.id === id)
+    if (ports.getResetRevision?.() !== resetRevision
+      || JSON.stringify(current ? normalizeScenePlan(current) : null) !== committedVersion) {
+      throw new Error(SCENE_PLAN_CONFLICT)
     }
   }
   return Object.freeze({
@@ -131,7 +137,7 @@ export function createScenePlanManagement(ports: ScenePlanManagementPorts) {
         const plan = { ...draft, revision }
         const next = normalizeScenePlans(current
           ? previous.map(item => item.id === plan.id ? plan : item) : [...previous, plan])!
-        await commit(next, previous)
+        await commit(plan.id, next, previous)
         return next.find(item => item.id === plan.id)!
       })
     },
@@ -140,7 +146,7 @@ export function createScenePlanManagement(ports: ScenePlanManagementPorts) {
         const previous = ports.read()
         const current = previous.find(plan => plan.id === id)
         if (!current || current.revision !== expectedRevision) throw new Error(SCENE_PLAN_CONFLICT)
-        await commit(previous.filter(plan => plan.id !== id), previous)
+        await commit(id, previous.filter(plan => plan.id !== id), previous)
       })
     },
   })

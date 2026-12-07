@@ -83,6 +83,77 @@ test('failed deletion keeps the prior collection and can be retried', async () =
   expect(collection).toEqual([])
 })
 
+test.each(['save', 'remove'] as const)('rejects a stale %s success when the committed template is replaced during persistence', async operation => {
+  let collection = [plan]
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const persist = jest.fn(() => pending)
+  const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist })
+  const result = (operation === 'save' ? management.save({ ...plan, name: 'Local edit' }, 1) : management.remove(plan.id, 1)).catch(error => error)
+  try {
+    await Promise.resolve()
+    const replacement = { ...plan, name: 'Newer template', revision: 2 }
+    collection = [replacement]
+    finish()
+
+    expect(await result).toMatchObject({ message: 'scene_plan_conflict' })
+    expect(collection).toEqual([replacement])
+    expect(persist).toHaveBeenCalledTimes(1)
+  } finally { finish() }
+})
+
+test('rejects a stale save success when its committed template is deleted during persistence', async () => {
+  let collection = [plan]
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist: () => pending })
+  const result = management.save({ ...plan, name: 'Local edit' }, 1).catch(error => error)
+  try {
+    await Promise.resolve()
+    collection = []
+    finish()
+
+    expect(await result).toMatchObject({ message: 'scene_plan_conflict' })
+    expect(collection).toEqual([])
+  } finally { finish() }
+})
+
+test('rejects deletion success after a settings reset even when the resulting template list is still empty', async () => {
+  let collection = [plan]
+  let resetRevision = 0
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const management = createScenePlanManagement({
+    read: () => collection, publish: value => { collection = value }, persist: () => pending, getResetRevision: () => resetRevision,
+  })
+  const result = management.remove(plan.id, 1).catch(error => error)
+  try {
+    await Promise.resolve()
+    collection = []
+    resetRevision++
+    finish()
+
+    expect(await result).toMatchObject({ message: 'scene_plan_conflict' })
+    expect(collection).toEqual([])
+  } finally { finish() }
+})
+
+test('accepts a committed template when unrelated templates change during persistence', async () => {
+  let collection = [plan]
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist: () => pending })
+  const result = management.save({ ...plan, name: 'Local edit' }, 1)
+  try {
+    await Promise.resolve()
+    collection = [{ ...plan, id: 'other' }, { ...collection[0] }]
+    finish()
+
+    await expect(result).resolves.toMatchObject({ name: 'Local edit', revision: 2 })
+    expect(collection.map(item => item.id)).toEqual(['other', plan.id])
+  } finally { finish() }
+})
+
 test('does not restore the last plan if settings are cleared during a deletion', async () => {
   let collection = [plan]
   let resetRevision = 0
