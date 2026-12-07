@@ -40,14 +40,15 @@ export async function readUtf8ImportFile(
     return text
   }
   const size = await assertImportFileSizeByUri(uri, options)
+  let text: string
   try {
-    const text = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.UTF8 })
-    assertUtf8TextSize(text, options.limitBytes)
-    return text
+    text = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.UTF8 })
   } catch (error) {
     if (!isContentUri(uri)) throw error
     return readUtf8ContentUri(uri, options.limitBytes, size)
   }
+  assertUtf8TextSize(text, options.limitBytes)
+  return text
 }
 
 export async function readBlobImportBase64(
