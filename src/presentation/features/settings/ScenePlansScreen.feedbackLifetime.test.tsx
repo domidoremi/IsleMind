@@ -208,7 +208,10 @@ it.each(['save', 'delete'] as const)('retains the editor and newer durable templ
     await act(() => { void useSettingsStore.getState().updateSettings({ scenePlans: [replacement], fontSize: 27 }) })
     await act(async () => { finish(); await pending; await flushPersistedSettings() })
 
-    await waitFor(() => expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.templateConflict'))
+    await waitFor(() => expect(view.getByTestId('scene-delete')).not.toBeDisabled())
+    expect(view.getByTestId('scene-template-conflict')).toHaveTextContent('scenes.templateConflict')
+    expect(view.getAllByRole('alert')).toHaveLength(1)
+    expect(view.queryByTestId('scene-feedback')).toBeNull()
     expect(view.getByTestId('scene-name').props.value).toBe('Unpublished research')
     expect(view.getByTestId('scene-description').props.value).toBe('Unpublished purpose')
     expect(useSettingsStore.getState().settings).toMatchObject({ scenePlans: [replacement], fontSize: 27 })
@@ -256,11 +259,38 @@ it('rejects a confirmed deletion after the template was replaced with the same r
     save.mockClear()
     await act(async () => { confirm(true); await confirmation })
 
-    await waitFor(() => expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.templateConflict'))
+    await waitFor(() => expect(view.getByTestId('scene-delete')).not.toBeDisabled())
+    expect(view.getByTestId('scene-template-conflict')).toHaveTextContent('scenes.templateConflict')
+    expect(view.getAllByRole('alert')).toHaveLength(1)
+    expect(view.queryByTestId('scene-feedback')).toBeNull()
     expect(view.getByTestId('scene-name').props.value).toBe('Unpublished research')
     expect(useSettingsStore.getState().settings.scenePlans).toEqual([replacement])
     expect(save).not.toHaveBeenCalled()
   } finally { confirm(false) }
+})
+
+it('retains a different save failure beside a template conflict', async () => {
+  const view = await screen()
+  await openDraft(view)
+  await failSave(view)
+  await act(async () => { await useSettingsStore.getState().updateSettings({ scenePlans: [{ ...original, name: 'Restored research' }] }) })
+
+  expect(view.getByTestId('scene-template-conflict')).toHaveTextContent('scenes.templateConflict')
+  expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.saveFailed')
+  expect(view.getAllByRole('alert')).toHaveLength(2)
+  expect(view.getByTestId('scene-name').props.value).toBe('Unpublished research')
+})
+
+it('retains operation conflict feedback when the current template still matches the draft base', async () => {
+  useSettingsStore.setState({ saveScenePlan: jest.fn().mockRejectedValueOnce(Error('scene_plan_conflict')) })
+  const view = await screen()
+  await openDraft(view)
+  await fireEvent.press(view.getByTestId('scene-save'))
+
+  await waitFor(() => expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.templateConflict'))
+  expect(view.queryByTestId('scene-template-conflict')).toBeNull()
+  expect(view.getAllByRole('alert')).toHaveLength(1)
+  expect(view.getByTestId('scene-name').props.value).toBe('Unpublished research')
 })
 
 it('keeps a capture failure in the overview and exposes a working retry', async () => {

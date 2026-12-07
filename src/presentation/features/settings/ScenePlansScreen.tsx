@@ -190,7 +190,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       routingPlans={settings.modelRoutingPlans ?? []} disabled={busy} reloadCatalog={() => setCatalogRefresh(value => value + 1)}
       onChange={value => { if (!inFlight.current) { setForm(value); setFeedback(undefined) } }} />
     {!valid && form.plan.name.trim() ? <Text testID="scene-invalid" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('scenes.invalid')}</Text> : null}
-    {notice}
+    {formConflict && feedback?.key === 'scenes.templateConflict' ? null : notice}
     <View style={styles.actions}>
       <IsleButton testID="scene-save" label={t('common.save')} tone="primary" busy={busy} disabled={!valid || busy || formConflict || !base}
         onPress={() => { if (valid && base) void operation(async signal => {
