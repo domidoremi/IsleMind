@@ -119,11 +119,11 @@ it('restores the existing routing plan after a failed edit and permits an explic
   await useSettingsStore.getState().saveRoutingPlan(original)
   const edited = { ...original, name: 'Changed route' }
   failSettingsWrite = true
-  await expect(useSettingsStore.getState().saveRoutingPlan(edited)).rejects.toThrow()
+  await expect(useSettingsStore.getState().saveRoutingPlan(edited, original)).rejects.toThrow()
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([original])
   expect(savedSettings().modelRoutingPlans).toEqual([original])
   failSettingsWrite = false
-  await useSettingsStore.getState().saveRoutingPlan(edited)
+  await useSettingsStore.getState().saveRoutingPlan(edited, original)
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([edited])
   expect(savedSettings().modelRoutingPlans).toEqual([edited])
 })
@@ -132,11 +132,11 @@ it('retains a failed deletion in both live and durable routes until deletion is 
   const plan = routingPlan()
   await useSettingsStore.getState().saveRoutingPlan(plan)
   failSettingsWrite = true
-  await expect(useSettingsStore.getState().removeRoutingPlan(plan.id)).rejects.toThrow()
+  await expect(useSettingsStore.getState().removeRoutingPlan(plan.id, plan)).rejects.toThrow()
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([plan])
   expect(savedSettings().modelRoutingPlans).toEqual([plan])
   failSettingsWrite = false
-  await useSettingsStore.getState().removeRoutingPlan(plan.id)
+  await useSettingsStore.getState().removeRoutingPlan(plan.id, plan)
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([])
   expect(savedSettings().modelRoutingPlans).toEqual([])
 })
@@ -215,6 +215,106 @@ it('validates a queued route against connections still present when its turn beg
   expect(await queued).toMatchObject({ message: 'provider_configuration_conflict' })
   expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([routingPlan('first')])
   expect(savedSettings().modelRoutingPlans).toEqual([routingPlan('first')])
+})
+
+it.each(['save', 'remove'] as const)('checks the captured reviewed plan when a queued %s reaches its turn', async operation => {
+  const original = routingPlan('reviewed')
+  await useSettingsStore.getState().saveRoutingPlan(original)
+  let completeWrite!: () => void
+  jest.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+    await new Promise<void>(resolve => { completeWrite = resolve })
+    records.set(key, value)
+  })
+  const first = useSettingsStore.getState().saveRoutingPlan(routingPlan('first'))
+  while (!completeWrite) await Promise.resolve()
+  const reviewed = { ...original, primary: { ...original.primary } }
+  const queued = (operation === 'save'
+    ? useSettingsStore.getState().saveRoutingPlan({ ...original, name: 'Local edit' }, reviewed)
+    : useSettingsStore.getState().removeRoutingPlan(original.id, reviewed)).catch(error => error)
+  const replacement = { ...original, name: 'Newer route', primary: { providerId: 'b', model: 'routing-alias' } }
+  useSettingsStore.getState().updateSettings({ modelRoutingPlans: [replacement, routingPlan('first')] })
+  reviewed.name = replacement.name
+  reviewed.primary.providerId = replacement.primary.providerId
+  completeWrite()
+
+  await first
+  expect(await queued).toMatchObject({ message: 'provider_configuration_conflict' })
+  await flushPersistedSettings()
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([replacement, routingPlan('first')])
+  expect(savedSettings().modelRoutingPlans).toEqual([replacement, routingPlan('first')])
+})
+
+it('rejects a reviewed route deleted before its queued save instead of recreating it', async () => {
+  const original = routingPlan('reviewed')
+  await useSettingsStore.getState().saveRoutingPlan(original)
+  let completeWrite!: () => void
+  jest.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+    await new Promise<void>(resolve => { completeWrite = resolve })
+    records.set(key, value)
+  })
+  const first = useSettingsStore.getState().saveRoutingPlan(routingPlan('first'))
+  while (!completeWrite) await Promise.resolve()
+  const queued = useSettingsStore.getState().saveRoutingPlan({ ...original, name: 'Local edit' }, original).catch(error => error)
+  useSettingsStore.getState().updateSettings({ modelRoutingPlans: [routingPlan('first')] })
+  completeWrite()
+
+  await first
+  expect(await queued).toMatchObject({ message: 'provider_configuration_conflict' })
+  await flushPersistedSettings()
+  expect(savedSettings().modelRoutingPlans).toEqual([routingPlan('first')])
+})
+
+it('requires a new route identity to remain absent and allows a later explicit creation after deletion', async () => {
+  const original = routingPlan()
+  await useSettingsStore.getState().saveRoutingPlan(original)
+  jest.mocked(AsyncStorage.setItem).mockClear()
+  await expect(useSettingsStore.getState().saveRoutingPlan({ ...original, name: 'New route' }, null))
+    .rejects.toThrow('provider_configuration_conflict')
+  expect(savedSettings().modelRoutingPlans).toEqual([original])
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled()
+
+  await useSettingsStore.getState().removeRoutingPlan(original.id, original)
+  await useSettingsStore.getState().saveRoutingPlan({ ...original, name: 'New route' }, null)
+  expect(savedSettings().modelRoutingPlans).toEqual([{ ...original, name: 'New route' }])
+})
+
+it('retains a newer durable route and rejects stale success after persistence was pending', async () => {
+  const original = routingPlan()
+  await useSettingsStore.getState().saveRoutingPlan(original)
+  let completeWrite!: () => void
+  jest.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+    await new Promise<void>(resolve => { completeWrite = resolve })
+    records.set(key, value)
+  })
+  const pending = useSettingsStore.getState().saveRoutingPlan({ ...original, name: 'Local edit' }, original).catch(error => error)
+  while (!completeWrite) await Promise.resolve()
+  const replacement = { ...original, name: 'Newer route' }
+  useSettingsStore.getState().updateSettings({ modelRoutingPlans: [replacement], fontSize: 27 })
+  completeWrite()
+
+  expect(await pending).toMatchObject({ message: 'provider_configuration_conflict' })
+  await flushPersistedSettings()
+  expect(useSettingsStore.getState().settings).toMatchObject({ modelRoutingPlans: [replacement], fontSize: 27 })
+  expect(savedSettings()).toMatchObject({ modelRoutingPlans: [replacement], fontSize: 27 })
+})
+
+it('accepts a reviewed route save while unrelated preferences and other routes change during persistence', async () => {
+  const original = routingPlan()
+  await useSettingsStore.getState().saveRoutingPlan(original)
+  let completeWrite!: () => void
+  jest.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+    await new Promise<void>(resolve => { completeWrite = resolve })
+    records.set(key, value)
+  })
+  const edited = { ...original, name: 'Local edit' }
+  const pending = useSettingsStore.getState().saveRoutingPlan(edited, original)
+  while (!completeWrite) await Promise.resolve()
+  useSettingsStore.getState().updateSettings({ modelRoutingPlans: [routingPlan('other'), edited], fontSize: 27 })
+  completeWrite()
+
+  await expect(pending).resolves.toBeUndefined()
+  await flushPersistedSettings()
+  expect(savedSettings()).toMatchObject({ modelRoutingPlans: [routingPlan('other'), edited], fontSize: 27 })
 })
 
 it('saves only the composite requested identity through the existing settings adapter', async () => {

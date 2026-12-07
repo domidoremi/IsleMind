@@ -21,6 +21,7 @@ import { RoutingGroupEditor } from './RoutingGroupEditor'
 import { resolveProviderConnectionLabel } from '@/presentation/features/settings/providerPresentation'
 import { collectSameModelRoutingMembers, isSameModelRoutingMemberEligible, resolveRoutingPlanSelection } from '@/bootstrap/providerRoutingGroups'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
+import { ProviderConfigurationConflictError } from '@/modules/providers'
 
 export function RoutingPlansScreen({ planId }: { planId?: string } = {}) {
   return <PageFeedbackBoundary><SettingsEditBoundary><RoutingPlansContent planId={planId} /></SettingsEditBoundary></PageFeedbackBoundary>
@@ -39,8 +40,9 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(false)
-  const [retryDelete, setRetryDelete] = useState<string>()
+  const [error, setError] = useState<'failed' | 'conflict'>()
+  const [retryDelete, setRetryDelete] = useState<ModelRoutingPlan>()
+  const reviewedPlan = useRef<ModelRoutingPlan | null>(null)
   const inFlight = useRef(false)
   const openedPlan = useRef<string | undefined>(undefined)
   const [missingReference, setMissingReference] = useState(false)
@@ -95,7 +97,8 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
       schema: 'islemind.model-routing-plan.v1', id: `route-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', mode: 'fallback', primary: { providerId: '', model: '' }, crossProvider: 'ask',
     }
-    setDraft(next); setOriginal(JSON.stringify(next)); setTarget(undefined); setError(false)
+    reviewedPlan.current = plan ? next : null
+    setDraft(next); setOriginal(JSON.stringify(next)); setTarget(undefined); setError(undefined)
   }
   useEffect(() => {
     if (!planId || openedPlan.current === planId || draft || inFlight.current) return
@@ -104,14 +107,18 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
     setMissingReference(!plan)
     if (plan) edit(plan)
   }, [planId, plans, draft])
-  async function persist(plan?: ModelRoutingPlan, deleteId?: string) {
+  async function persist(plan?: ModelRoutingPlan, deletePlan?: ModelRoutingPlan) {
     if (inFlight.current) return
-    inFlight.current = true; setBusy(true); setError(false); setRetryDelete(undefined)
+    const reviewedDelete = deletePlan && normalizeModelRoutingPlan(deletePlan)!
+    inFlight.current = true; setBusy(true); setError(undefined); setRetryDelete(undefined)
     try {
-      if (deleteId) await removePlan(deleteId)
-      else if (plan) await savePlan(plan)
+      if (reviewedDelete) await removePlan(reviewedDelete.id, reviewedDelete)
+      else if (plan) await savePlan(plan, reviewedPlan.current)
       setDraft(undefined); setTarget(undefined)
-    } catch { setError(true); setRetryDelete(deleteId) }
+    } catch (reason) {
+      setError(reason instanceof ProviderConfigurationConflictError ? 'conflict' : 'failed')
+      setRetryDelete(reviewedDelete)
+    }
     finally { inFlight.current = false; setBusy(false) }
   }
   const valid = draft && normalizeModelRoutingPlan({ ...draft, name: draft.name.trim() })
@@ -121,7 +128,7 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
   const textStyle = { ...typography.body, color: colors.textSecondary }
   const rowStyle = { paddingVertical: 14, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.ui.section.divider, gap: 10 }
   const failure = error && (draft || retryDelete) ? <View accessibilityRole="alert" style={rowStyle}>
-    <Text style={textStyle}>{t('routing.saveFailed')}</Text>
+    <Text style={textStyle}>{t(error === 'conflict' ? 'settingsWorkspace.conflict' : 'routing.saveFailed')}</Text>
     {retryDelete ? <IsleButton label={t('common.retry')} disabled={busy} onPress={() => void persist(undefined, retryDelete)} /> : null}
   </View> : null
   return <ThemeDetailFrame kind="providers" title={t('routing.title')} contextLabel={draft ? t('common.edit') : t('settings.title')} backLabel={t('common.back')} onBack={leave}>
@@ -147,7 +154,7 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
                 disabled={busy} onPress={() => edit(plan)} />
               <IslePressable testID={`routing-delete-${plan.id}`} accessibilityRole="button"
                 accessibilityLabel={t('routing.deletePlan', { number: index + 1, name: plan.name })} disabled={busy}
-                accessibilityState={{ disabled: busy }} onPress={() => void persist(undefined, plan.id)} style={styles.textAction}>
+                accessibilityState={{ disabled: busy }} onPress={() => void persist(undefined, plan)} style={styles.textAction}>
                 <Text style={[typography.label, { color: colors.ui.tone.danger.foreground }]}>{t('common.delete')}</Text>
               </IslePressable>
             </View>

@@ -134,6 +134,74 @@ it('opens an exact referenced template once and retains a changed draft after un
   expect(view.getByTestId('routing-name').props.value).toBe('Unsaved changes')
 })
 
+it.each(['replace', 'delete'] as const)('retains a group draft after a concurrent %s of its saved plan', async change => {
+  const primary = { providerId: 'a', model: 'gpt-4o-mini' }
+  const original: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'concurrent-group', name: 'Saved group',
+    mode: 'group', primary, crossProvider: 'ask',
+    group: { model: primary.model, strategy: 'priority', members: [primary, { providerId: 'b', model: primary.model }] } }
+  await useSettingsStore.getState().saveRoutingPlan(original)
+  const view = await render(<RoutingPlansContent planId={original.id} />)
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Local group draft')
+  const newer = { ...original, name: 'Newer group', group: { ...original.group!, strategy: 'health-first' as const } }
+  await act(async () => {
+    if (change === 'replace') await useSettingsStore.getState().saveRoutingPlan(newer)
+    else await useSettingsStore.getState().removeRoutingPlan(original.id)
+  })
+  save.mockClear()
+
+  await fireEvent.press(view.getByTestId('routing-save'))
+  await waitFor(() => expect(view.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual(change === 'replace' ? [newer] : [])
+  expect(view.getByTestId('routing-name').props.value).toBe('Local group draft')
+  expect(view.getByTestId('routing-group-strategy')).toBeTruthy()
+  expect(save).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByTestId('routing-save'))
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual(change === 'replace' ? [newer] : [])
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('retains the reviewed plan for a failed deletion retry instead of deleting its replacement', async () => {
+  const original: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'delete-retry', name: 'Reviewed route',
+    mode: 'fixed', primary: { providerId: 'a', model: 'gpt-4o-mini' }, crossProvider: 'ask' }
+  await useSettingsStore.getState().saveRoutingPlan(original)
+  const view = await render(<RoutingPlansContent />)
+  save.mockRejectedValueOnce(Error('disk unavailable'))
+  await fireEvent.press(view.getByTestId('routing-delete-delete-retry'))
+  await waitFor(() => expect(view.getByText('routing.saveFailed')).toBeTruthy())
+  const replacement = { ...original, name: 'Newer route', primary: { providerId: 'b', model: 'gpt-4o-mini' } }
+  await act(async () => { await useSettingsStore.getState().saveRoutingPlan(replacement) })
+  save.mockClear()
+
+  await fireEvent.press(view.getByLabelText('common.retry'))
+  await waitFor(() => expect(view.getByText('settingsWorkspace.conflict')).toBeTruthy())
+  expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([replacement])
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('keeps the group editor open when its committed plan changes while persistence is pending', async () => {
+  const primary = { providerId: 'a', model: 'gpt-4o-mini' }
+  const original: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'pending-group', name: 'Saved group',
+    mode: 'group', primary, crossProvider: 'ask',
+    group: { model: primary.model, strategy: 'priority', members: [primary, { providerId: 'b', model: primary.model }] } }
+  await useSettingsStore.getState().saveRoutingPlan(original)
+  const view = await render(<RoutingPlansContent planId={original.id} />)
+  await fireEvent.changeText(view.getByTestId('routing-name'), 'Local group draft')
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  save.mockReturnValueOnce(pending)
+  try {
+    await fireEvent.press(view.getByTestId('routing-save'))
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ modelRoutingPlans: [expect.objectContaining({ name: 'Local group draft' })] })))
+    const replacement = { ...original, name: 'Newer group', group: { ...original.group!, strategy: 'health-first' as const } }
+    await act(() => useSettingsStore.setState(state => ({ settings: { ...state.settings, modelRoutingPlans: [replacement] } })))
+    await act(async () => { finish(); await pending })
+
+    await waitFor(() => expect(view.getByText('settingsWorkspace.conflict')).toBeTruthy())
+    expect(view.getByTestId('routing-name').props.value).toBe('Local group draft')
+    expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([replacement])
+  } finally { finish() }
+})
+
 it('keeps a stable page heading and asks visibly before back discards the current draft', async () => {
   const view = await render(<RoutingPlansContent />)
   await fill(view)

@@ -51,8 +51,8 @@ interface SettingsState {
   updateSettings: (updates: Partial<Settings>) => Promise<void>
   rememberPreferredModel: (providerId: string, model: string) => Promise<void>
   setModelFavorite: (providerId: string, modelId: string, favorite: boolean) => Promise<void>
-  saveRoutingPlan: (plan: ModelRoutingPlan) => Promise<void>
-  removeRoutingPlan: (id: string) => Promise<void>
+  saveRoutingPlan: (plan: ModelRoutingPlan, expectedPlan?: ModelRoutingPlan | null) => Promise<void>
+  removeRoutingPlan: (id: string, expectedPlan?: ModelRoutingPlan) => Promise<void>
   saveScenePlan: (plan: ScenePlan, expectedRevision: number | null) => Promise<ScenePlan>
   removeScenePlan: (id: string, expectedRevision: number) => Promise<void>
   setTheme: (theme: ThemeMode) => Promise<void>
@@ -721,9 +721,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     await savePersistedSettings(settings)
   },
 
-  saveRoutingPlan: async (plan) => {
+  saveRoutingPlan: async (plan, expectedPlan) => {
     const captured = normalizeModelRoutingPlans([plan])![0]
-    await mutateRoutingPlans(state => {
+    await mutateRoutingPlans(captured.id, expectedPlan, state => {
       const plans = state.settings.modelRoutingPlans ?? []
       const modelRoutingPlans = normalizeModelRoutingPlans([...plans.filter(item => item.id !== captured.id), captured])!
       const selected = modelRoutingPlans.find(item => item.id === captured.id)!
@@ -732,8 +732,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     })
   },
 
-  removeRoutingPlan: async (id) => {
-    await mutateRoutingPlans(state => (state.settings.modelRoutingPlans ?? []).filter(plan => plan.id !== id))
+  removeRoutingPlan: async (id, expectedPlan) => {
+    await mutateRoutingPlans(id, expectedPlan, state => (state.settings.modelRoutingPlans ?? []).filter(plan => plan.id !== id))
   },
 
   saveScenePlan: (plan, expectedRevision) => runSettingsEdit(() => scenePlanManagement.save(plan, expectedRevision)),
@@ -1408,17 +1408,28 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
 let routingPlanMutationTail: Promise<void> = Promise.resolve()
 
-function mutateRoutingPlans(change: (state: SettingsState) => ModelRoutingPlan[]): Promise<void> {
-  return runSettingsEdit(() => enqueueRoutingPlanMutation(change))
+function routingPlanVersion(plan: ModelRoutingPlan | null | undefined): string {
+  return JSON.stringify(plan ? normalizeModelRoutingPlans([plan])![0] : null)
 }
 
-function enqueueRoutingPlanMutation(change: (state: SettingsState) => ModelRoutingPlan[]): Promise<void> {
+function mutateRoutingPlans(id: string, expectedPlan: ModelRoutingPlan | null | undefined, change: (state: SettingsState) => ModelRoutingPlan[]): Promise<void> {
+  const expectedVersion = expectedPlan === undefined ? undefined : routingPlanVersion(expectedPlan)
+  return runSettingsEdit(() => enqueueRoutingPlanMutation(id, state => {
+    if (expectedVersion !== undefined && routingPlanVersion(state.settings.modelRoutingPlans?.find(plan => plan.id === id)) !== expectedVersion) {
+      throw new ProviderConfigurationConflictError()
+    }
+    return change(state)
+  }))
+}
+
+function enqueueRoutingPlanMutation(id: string, change: (state: SettingsState) => ModelRoutingPlan[]): Promise<void> {
   const resetRevision = getSettingsResetRevision()
   const operation = routingPlanMutationTail.then(async () => {
     if (resetRevision !== getSettingsResetRevision()) throw new Error(SETTINGS_SAVE_SUPERSEDED_BY_CLEAR_ERROR)
     const state = useSettingsStore.getState()
     const previous = state.settings.modelRoutingPlans
     const next = change(state)
+    const committedVersion = routingPlanVersion(next.find(plan => plan.id === id))
     useSettingsStore.setState({ settings: { ...state.settings, modelRoutingPlans: next } })
     try { await savePersistedSettings(useSettingsStore.getState().settings) }
     catch (error) {
@@ -1431,6 +1442,9 @@ function enqueueRoutingPlanMutation(change: (state: SettingsState) => ModelRouti
         await savePersistedSettings(useSettingsStore.getState().settings).catch(() => undefined)
       }
       throw error
+    }
+    if (routingPlanVersion(useSettingsStore.getState().settings.modelRoutingPlans?.find(plan => plan.id === id)) !== committedVersion) {
+      throw new ProviderConfigurationConflictError()
     }
   })
   routingPlanMutationTail = operation.catch(() => undefined)
