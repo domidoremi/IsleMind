@@ -1202,6 +1202,78 @@
         "failed": 0,
         "total": 74
       }
+    },
+    {
+      "checkedAt": "2026-12-07T07:31:28.601Z",
+      "scope": "Windows test-exclude 6.0.0 literal-directory containment and actual coverage tooling consumers; not glob advisory closure.",
+      "decision": "needs-review",
+      "registryScanReusedFrom": "2026-12-07T06:41:36.503Z",
+      "registryMatchedAdvisories": 5,
+      "registryMatchedVersions": 6,
+      "inputs": {
+        "package.json": "566ff4179e6393ad4ed6aebf4dac1c96ea74607d9643a1985db41bea0cbf2d3d",
+        "bun.lock": "e86d318b5d5e7587ab394082fed822c78072cc6b80d7cb2bdf06aa325f7b2117",
+        "patches/test-exclude@6.0.0.patch": "e35844f4778b4fa11a74708365d8b93991e59966bce64ff1f0345707bfd074c3",
+        "scripts/dependency-backport-tests.js": "5dd3cdaa41a3a74d9af2598430a911a8ce1b16c6d55b34cd9c159fc455278b52",
+        "scripts/fixtures/provider-maintenance-ledger.json": "d38497d5148f41914e576b9bb648abac1ac81acc82a5bf171de7ec432a990e6c"
+      },
+      "testExclude": {
+        "checkedAt": "2026-12-07T07:31:28.601Z",
+        "scope": "Windows test-exclude 6.0.0 literal-directory containment and actual coverage tooling consumers; not glob advisory closure.",
+        "before": "Unmodified Windows entry failed case-insensitive directory containment; real globSync returned no files under brace-{7,8} while the plain-directory and legacy glob controls returned two.",
+        "fix": "Use path-relative containment rather than interpreting a directory as a minimatch pattern; preserve the pinned version and all glob/minimatch dependencies.",
+        "patch": {
+          "file": "patches/test-exclude@6.0.0.patch",
+          "sha256": "e35844f4778b4fa11a74708365d8b93991e59966bce64ff1f0345707bfd074c3",
+          "officialSource": "https://registry.npmjs.org/test-exclude/-/test-exclude-6.0.0.tgz",
+          "integrity": "sha512-cAGWPIyOHU6zlmg88jwm7VRyXnMN7iV68OGAbYDk/Mh/xC/pzVPlQtY6ngoIH/5/tciuhGfvESU8GrHrcxD56w==",
+          "appliesToOfficialSource": true,
+          "installedEntryByteMatches": true,
+          "installedEntrySha256": "e30bd8af70f1669b9d45cd48fe5f77774436079b31910a00917542fef4218dea"
+        },
+        "lock": "Bun 1.4.2 lockfile-only in a credential-free manifest/lock/patch snapshot with lifecycle scripts disabled. Root lock differs by one patch registration only and is semantically equal to the generated candidate. No package, integrity or consumer change; no node_modules created in the snapshot.",
+        "validation": {
+          "windowsPathSemantics": "passed: plain, braces, brackets, extglob, Unicode/!, UNC, hidden and ..cache files; relative/absolute paths, case changes, escapes, adjacent paths, different drives/servers/shares and drive roots",
+          "realConsumers": "passed: legacy glob plus test-exclude sync/async discovery and shouldInstrument in five literal directory families",
+          "babelCoverage": "passed: actual Babel Istanbul plugin and VM execution in five directory families; two included files report executed statements and the excluded file produces no coverage; executable result preserved",
+          "dependencySecurity": "final complete dependency-security-tests.js passed with the final consumer tests under the offline network guard; includes existing Windows command, parser, glob/minimatch, cancellation and cleanup regressions",
+          "fixtureCorrection": "Initial added Babel check failed because the sandbox temporary directory has a different real drive path; canonicalized the fixture root before testing. No Babel/product realpath behavior changed.",
+          "device": "one ADB device online; pm path com.islemind.app returned exit 1 and no package path; no current native application available",
+          "fullAcceptance": false,
+          "nativeVerified": false,
+          "visualAcceptance": false,
+          "loadedRuntimeVerified": false
+        },
+        "cleanup": {
+          "taskRoot": ".expo/dev/test-exclude-lock-20261207",
+          "files": 49,
+          "logicalBytes": 9647678,
+          "subdirectories": 14,
+          "links": 0,
+          "removed": true,
+          "scope": "Verified all hidden entries and absolute paths before native PowerShell deletion. Removed only the task snapshot, downloaded dependency source, probe and local cache; existing .expo/dev/logs, installation and QA/user data retained.",
+          "patchRecheck": {
+            "files": 1,
+            "logicalBytes": 277,
+            "removed": true
+          }
+        },
+        "limitations": "No new public advisory query: prior exact-version scan reused because package inventory and consumers are unchanged. Both glob versions remain needs-review. Four existing exception contents and deadlines unchanged. No application build/export/install, browser run, real provider/Agent request or artifact qualification.",
+        "patchWhitespaceRecheck": "Staged whitespace check identified blank context lines; narrowed the unified diff, verified it applies to the original 239-byte SHA-256-matched source and produces byte-identical tested code. Recheck source and task directory removed."
+      },
+      "glob": {
+        "status": "needs-review",
+        "versions": [
+          "13.0.7",
+          "7.2.3"
+        ],
+        "findings": "The Windows directory fix does not address the absolute-ignore advisory. Package inventory and existing exceptions are unchanged."
+      },
+      "maintenanceContracts": {
+        "passed": 74,
+        "failed": 0,
+        "total": 74
+      }
     }
   ]
 }

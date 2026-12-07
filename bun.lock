@@ -122,6 +122,7 @@
     "deepmerge@4.3.1": "patches/deepmerge@4.3.1.patch",
     "glob@13.0.7": "patches/glob@13.0.7.patch",
     "minimatch@10.2.6": "patches/minimatch@10.2.6.patch",
+    "test-exclude@6.0.0": "patches/test-exclude@6.0.0.patch",
   },
   "overrides": {
     "brace-expansion@^1": {

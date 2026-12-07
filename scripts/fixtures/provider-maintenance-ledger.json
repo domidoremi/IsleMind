@@ -1663,6 +1663,33 @@
         "active": 0,
         "runIdsSha256": "a271ad89932344d0841b852f1d2b17bf65adc2488da9760d4f058f47ca133d31"
       }
+    },
+    "dependencyToolingRevalidation": {
+      "checkedAt": "2026-12-07T07:31:28.601Z",
+      "scope": "Windows test-exclude 6.0.0 literal-directory containment and actual coverage tooling consumers; not glob advisory closure.",
+      "patch": "patches/test-exclude@6.0.0.patch",
+      "patchSha256": "e35844f4778b4fa11a74708365d8b93991e59966bce64ff1f0345707bfd074c3",
+      "status": "scoped-passed",
+      "verification": "Final full dependency-security-tests.js passed with Windows/UNC path boundaries, five literal-directory discovery controls and real Babel execution counters; official-source patch application and installed-entry identity verified.",
+      "details": {
+        "file": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "followupReviewIndex": 2
+      },
+      "cleanup": {
+        "taskRoot": ".expo/dev/test-exclude-lock-20261207",
+        "files": 49,
+        "logicalBytes": 9647678,
+        "subdirectories": 14,
+        "links": 0,
+        "removed": true,
+        "scope": "Verified all hidden entries and absolute paths before native PowerShell deletion. Removed only the task snapshot, downloaded dependency source, probe and local cache; existing .expo/dev/logs, installation and QA/user data retained.",
+        "patchRecheck": {
+          "files": 1,
+          "logicalBytes": 277,
+          "removed": true
+        }
+      },
+      "limitations": "No new public advisory query: prior exact-version scan reused because package inventory and consumers are unchanged. Both glob versions remain needs-review. Four existing exception contents and deadlines unchanged. No application build/export/install, browser run, real provider/Agent request or artifact qualification."
     }
   },
   "security": {
@@ -2670,8 +2697,8 @@
         "owner": "dependency-security-maintainer",
         "status": "needs-review",
         "nextReview": "2026-12-11T00:00:00+09:00",
-        "findings": "Official advisory tested v14.0.4 only. Installed 13.0.7/7.2.3 lack that slashRoot composition; this is not proof of immunity. Nine locked consumer families were reviewed. Expo iOS/Metro relative-ignore controls pass in plain and brace paths; the scope excludes arbitrary absolute rules and artifacts. Parent-supported SDK57 migration resolved only in an isolated candidate (23 dependency changes including xcode 4); project manifest/lock and installed Expo/Jest remain unchanged. test-exclude Windows literal-directory defect is separately reproduced and still unfixed.",
-        "nextAction": "Validate SDK57 parent-supported glob migration and legacy consumers separately; fix the reproducible test-exclude Windows directory-boundary defect without treating it as advisory closure."
+        "findings": "Official advisory tested v14.0.4 only. Installed 13.0.7/7.2.3 lack that slashRoot composition; this is not proof of immunity. Nine locked consumer families were reviewed. Expo iOS/Metro relative-ignore controls pass in plain and brace paths; the scope excludes arbitrary absolute rules and artifacts. Parent-supported SDK57 migration resolved only in an isolated candidate (23 dependency changes including xcode 4); project manifest/lock and installed Expo/Jest remain unchanged. The separate test-exclude Windows literal-directory defect is now patched and passes path/discovery/Babel coverage regressions; this does not resolve the glob advisory.",
+        "nextAction": "Validate SDK57 parent-supported glob migration and legacy consumers separately; retain Windows directory-boundary and actual coverage-consumer regressions without treating them as advisory closure."
       }
     ]
   },

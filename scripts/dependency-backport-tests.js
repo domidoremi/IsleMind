@@ -74,7 +74,98 @@ async function verifyIgnoreBudgets(name, glob, directory) {
   }
 }
 
+async function verifyTestExcludeDirectoryBoundaries() {
+  const { createRequire } = require('node:module')
+  const testExcludeRoot = path.dirname(require.resolve('test-exclude'))
+  const fromTestExclude = createRequire(path.join(testExcludeRoot, 'index.js'))
+  const loaded = { exports: {} }
+  // Exercise the actual Windows entry on every host with Windows path semantics.
+  new Function('require', 'module', 'exports', fs.readFileSync(path.join(testExcludeRoot, 'is-outside-dir-win32.js'), 'utf8'))(
+    name => name === 'path' ? path.win32 : fromTestExclude(name), loaded, loaded.exports)
+  const outside = loaded.exports
+  for (const directory of [String.raw`C:\workspace\plain`, String.raw`C:\workspace\brace-{7,8}`,
+    String.raw`C:\workspace\bracket-[ab]`, String.raw`C:\workspace\ext-@(a|b)`,
+    String.raw`C:\工作空间\bang-!dir`, String.raw`\\server\share\brace-{7,8}`]) {
+    for (const file of ['kept.js', 'nested/kept.js', '.hidden.js', '..cache/kept.js']) {
+      assert.equal(outside(directory, file), false, `Windows directory contains its relative file: ${directory}, ${file}`)
+      assert.equal(outside(directory, path.win32.resolve(directory, file)), false,
+        `Windows directory contains its absolute file: ${directory}, ${file}`)
+    }
+    for (const file of [String.raw`..\escaped.js`, path.win32.join(`${directory}-adjacent`, 'kept.js'),
+      String.raw`D:\other\kept.js`, String.raw`\\other-server\share\kept.js`]) {
+      assert.equal(outside(directory, file), true, `Windows directory excludes an outside path: ${directory}, ${file}`)
+    }
+    assert.equal(outside(directory.toUpperCase(), path.win32.join(directory.toLowerCase(), 'kept.js')), false,
+      'Windows directory containment follows case-insensitive path semantics')
+  }
+  assert.equal(outside('C:\\', String.raw`C:\kept.js`), false, 'A Windows drive root contains a file on that drive')
+  assert.equal(outside('C:\\', String.raw`D:\kept.js`), true, 'A Windows drive root excludes another drive')
+  assert.equal(outside(String.raw`\\server\share`, String.raw`\\server\share-other\kept.js`), true,
+    'A UNC share excludes an adjacent share')
+  console.log('test-exclude Windows literal directory and path boundary checks passed.')
+}
+
+async function verifyTestExcludeConsumers() {
+  const { createRequire } = require('node:module')
+  const fromTestExclude = createRequire(require.resolve('test-exclude'))
+  const prefix = 'islemind-test-exclude-'
+  const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)))
+  try {
+    const TestExclude = require('test-exclude')
+    const legacyGlob = fromTestExclude('glob')
+    const { transformSync } = require('@babel/core')
+    const { runInNewContext } = require('node:vm')
+    const istanbul = require('babel-plugin-istanbul')
+    assert.equal(createRequire(require.resolve('babel-plugin-istanbul')).resolve('test-exclude'),
+      require.resolve('test-exclude'), 'Babel coverage uses the reviewed test-exclude entry')
+    for (const name of ['plain', 'brace-{7,8}', 'bracket-[ab]', 'ext-@(ab)', '中文-!dir']) {
+      const cwd = path.join(temporary, name)
+      fs.mkdirSync(path.join(cwd, 'src/nested'), { recursive: true })
+      for (const file of ['src/kept.js', 'src/excluded.js', 'src/nested/kept.js', 'src/nested/notes.txt']) {
+        fs.writeFileSync(path.join(cwd, file), 'synthetic source fixture', 'utf8')
+      }
+      const expected = ['src/kept.js', 'src/nested/kept.js']
+      assert.deepEqual(legacyGlob.sync('**/*.js', { cwd, ignore: ['**/excluded.js'] }).sort(), expected,
+        'The real legacy glob preserves relative excludes under a literal cwd')
+      const exclude = new TestExclude({ cwd, include: ['src/**'], exclude: ['**/excluded.js'], extension: ['.js'] })
+      assert.deepEqual(exclude.globSync().sort(), expected, `Sync coverage discovery keeps the intended files under ${name}`)
+      assert.deepEqual((await exclude.glob()).sort(), expected, `Async coverage discovery keeps the intended files under ${name}`)
+      assert.equal(exclude.shouldInstrument(path.join(cwd, 'src/kept.js')), true)
+      assert.equal(exclude.shouldInstrument(path.join(cwd, 'src/excluded.js')), false)
+      assert.equal(exclude.shouldInstrument(path.join(temporary, 'outside.js')), false)
+      for (const file of expected.concat('src/excluded.js')) {
+        const filename = path.join(cwd, file)
+        const transformed = transformSync('function fixture(value) { return value + 1 }\nglobalThis.fixtureResult = fixture(2)', {
+          filename, cwd, configFile: false, babelrc: false, sourceType: 'script',
+          plugins: [[istanbul, { cwd, include: ['src/**'], exclude: ['**/excluded.js'], extension: ['.js'] }]],
+        })
+        const context = {}
+        runInNewContext(transformed.code, context, { timeout: 1000 })
+        assert.equal(context.fixtureResult, 3, 'Coverage instrumentation preserves executable behavior')
+        const coverage = Object.values(context.__coverage__ ?? {})
+        assert.equal(coverage.length, expected.includes(file) ? 1 : 0,
+          `Babel coverage includes intended files and retains exclusions under ${name}`)
+        if (coverage.length) {
+          assert.equal(coverage[0].path, filename)
+          assert.ok(Object.values(coverage[0].s).every(count => count > 0), 'Included statements report actual execution')
+        }
+      }
+    }
+  } finally {
+    const resolved = fs.realpathSync(temporary)
+    assert.equal(path.dirname(resolved).toLowerCase(), fs.realpathSync(os.tmpdir()).toLowerCase())
+    assert.ok(path.basename(resolved).startsWith(prefix))
+    for (const entry of fs.readdirSync(resolved, { recursive: true, withFileTypes: true })) {
+      assert.equal(entry.isSymbolicLink(), false, 'Coverage fixtures must not contain links')
+    }
+    fs.rmSync(resolved, { recursive: true, force: true })
+  }
+  console.log('test-exclude real sync/async discovery and Babel execution coverage under literal directories passed.')
+}
+
 async function verifyDependencyBackports() {
+  await verifyTestExcludeDirectoryBoundaries()
+  await verifyTestExcludeConsumers()
   const { pathToFileURL } = require('node:url')
   const globRoot = path.dirname(require.resolve('glob/package.json'))
   assert.equal(JSON.parse(fs.readFileSync(path.join(globRoot, 'package.json'), 'utf8')).version, '13.0.7')
@@ -159,5 +250,5 @@ async function verifyDependencyBackports() {
   }
 }
 
-module.exports = { verifyDependencyBackports }
+module.exports = { verifyDependencyBackports, verifyTestExcludeDirectoryBoundaries, verifyTestExcludeConsumers }
 if (require.main === module) verifyDependencyBackports().catch(error => { console.error(error); process.exitCode = 1 })
