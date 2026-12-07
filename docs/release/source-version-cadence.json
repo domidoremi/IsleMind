@@ -17,19 +17,24 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.45",
-  "sourceAndroidVersionCode": 170,
-  "includedThroughCommit": "22636a6ef398d48716739677929a4f7a2fb319ad",
+  "sourceVersion": "1.1.46",
+  "sourceAndroidVersionCode": 171,
+  "includedThroughCommit": "cfdfdb3a5138135d0a5a0d01138805d0f17ef049",
   "lastUpdate": {
     "date": "2026-12-07",
-    "previousVersion": "1.1.44",
-    "previousVersionTag": "v1.1.44",
-    "previousVersionCommit": "30b2e07bdbb295ac024a55a4754a9f0994b7846e",
-    "previousIncludedThroughCommit": "88885e409b8cfd47ed0ba39708f6d6bb07d19406",
+    "previousVersion": "1.1.45",
+    "previousVersionTag": "v1.1.45",
+    "previousVersionCommit": "12537c85ed47bacda736c4bfbe2cb70fcf9d279c",
+    "previousIncludedThroughCommit": "22636a6ef398d48716739677929a4f7a2fb319ad",
     "verifiedLatestPushes": [
-      "22636a6ef398d48716739677929a4f7a2fb319ad"
+      "1a00f9502dbfabf7985373416c8fd6f2ae2bc471",
+      "f8f636a710d34b560ce294990c36bcba977dd260",
+      "75347ac1cc3858e77921d3428becb8df262dcb14",
+      "472009540166a45cbed9de6e93224fe596c92499",
+      "5459299adcc9b6b937a92d47d68aff0e623be761",
+      "cfdfdb3a5138135d0a5a0d01138805d0f17ef049"
     ],
-    "checkpointReason": "A patch release is warranted by credential retention after failed provider deletion, distinct backup credential identities, exact model preferences, and import/export and configuration-save reliability fixes. The range also covers scene routing copies, usage-query cancellation and concurrent saves, custom-price identities, settings feedback, Web slider keys, Metro defaults and empty-provider management. Each affected path has focused failing-then-passing regressions or consumer checks, with the repository type check passing. Windows RN Web acceptance covered synthetic provider creation/deletion, two-key model discovery and selection, rotation/preference/enablement, custom-price CRUD, slider keys and collapsing management after the last deletion; synthetic data and task helpers were removed. These checks do not qualify real providers, native file/share behavior, visual layout, full application performance or all routes. The connected Android device has no IsleMind installation and Expo Go 54 is incompatible with source Expo 57; native and full acceptance remain open. The complete remote Actions inventory remained unchanged at 41 runs after synchronizing the fixes. No build, export, install, workflow dispatch or PR was used."
+    "checkpointReason": "A patch release is warranted by provider, routing-plan and scene-template concurrency fixes that prevent stale configuration writes, misleading save/deletion success and lost drafts. Full expected scene snapshots also detect restored content with an unchanged ID and revision. The range includes consistent Chinese-comma parsing for access lists and Agent references, and removal of duplicate scene-conflict alerts. Failing-then-passing regressions cover each defect; provider tests passed 9 suites/213 tests, routing tests 8/67, scene tests 7/118, and the final scene feedback change 3/47, with TypeScript passing. Reference parsing and access behavior passed 9 suites/70 selected tests. Windows RN Web covered synthetic configuration edits, external replacement/deletion conflicts, same-revision scene replacement during deletion confirmation, draft recovery, reload persistence, reference lists and loaded offline access rules. Persistence-wait timing remains host-only. Browser data and task helpers were removed and debug services stopped. The Android device has no com.islemind.app installation and Expo Go 54.0.8 is incompatible with source Expo 57; native, screen-reader, visual and full-application acceptance remain open. All 41 remote Actions IDs stayed unchanged after the fixes. No build, export, install, workflow dispatch or PR was used."
   },
   "lastPublication": {
     "date": "2026-12-07",

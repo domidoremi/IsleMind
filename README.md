@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.45` |
-| Source Android versionCode | `170` |
+| Current source version | `1.1.46` |
+| Source Android versionCode | `171` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,12 +61,12 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Provider credentials are retained when deletion fails, and backup import and recovery preserve distinct credential groups.
-- Model selection and scene-template editing preserve the selected connection, model, and saved routing configuration.
-- Usage-query saves, custom prices, file imports, and repeated exports handle conflicts and failures more reliably.
-- Web settings sliders support keyboard adjustment, and the provider management area can still be collapsed after deleting the last connection.
+- Provider and routing-plan save conflicts preserve drafts and detect changes made elsewhere.
+- Scene templates detect restored content even when its version number is unchanged, protecting templates and unsaved edits.
+- Access lists and Agent references accept Chinese commas consistently when saving and counting entries.
+- Scene-template conflicts show one message while keeping reload and save-as-new actions available.
 
-[Full release notes](docs/release/v1.1.45.md) · [GitHub Release](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.45)
+[Full release notes](docs/release/v1.1.46.md) · [GitHub Release](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -240,7 +240,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.45-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.46-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
