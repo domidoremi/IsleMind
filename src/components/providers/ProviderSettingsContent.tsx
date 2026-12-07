@@ -683,12 +683,12 @@ function ProviderSettingsBody({ embedded = false, autoOpenAdd = false, onAutoOpe
     ? <ActivationProgressCard job={activationJob} onDismiss={clearActivationJob} />
     : undefined
   const providerTools = <View style={{ gap: 10 }}>
-    {providers.length ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      <TextInput testID="provider-search" accessibilityLabel={t('providerSettings.searchConnections')}
+    {providers.length || batchActionsOpen ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      {providers.length ? <TextInput testID="provider-search" accessibilityLabel={t('providerSettings.searchConnections')}
         value={modelFilter} onChangeText={setModelFilter} autoCapitalize="none" autoCorrect={false}
         placeholder={t('providerSettings.searchConnections')} placeholderTextColor={colors.textTertiary}
         style={{ flex: 1, minWidth: 0, minHeight: ISLE_MIN_TOUCH_TARGET, paddingHorizontal: 12,
-          borderRadius: 14, backgroundColor: colors.ui.semantic.surface.muted, color: colors.text, fontSize: 14 }} />
+          borderRadius: 14, backgroundColor: colors.ui.semantic.surface.muted, color: colors.text, fontSize: 14 }} /> : null}
       <IslePressable testID="provider-management-toggle" accessibilityRole="button" accessibilityLabel={t('providerSettings.manageConnections')}
         accessibilityState={{ expanded: batchActionsOpen }} onPress={() => { setBatchActionsOpen(value => !value); setBatchMode(false); setSelectedIds(new Set()) }}
         style={{ width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET, alignItems: 'center', justifyContent: 'center' }}>

@@ -124,6 +124,28 @@ async function managementScreen() {
   return screen
 }
 
+it('can close connection management after deleting the last connection', async () => {
+  mockRemove.mockImplementationOnce(async id => {
+    useSettingsStore.setState(state => ({ providers: state.providers.filter(item => item.id !== id) }))
+  })
+  mockConfirm.mockResolvedValueOnce(true)
+  const screen = await managementScreen()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.selectionMode' }))
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'providerSettings.selectProvider shown' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.deleteSelected' }))
+  expect(screen.getByTestId('provider-empty')).toBeTruthy()
+  expect(mockFlush).toHaveBeenCalledTimes(1)
+  expect(screen.queryByLabelText('providerSettings.searchConnections')).toBeNull()
+  const closeManagement = screen.getByRole('button', { name: 'providerSettings.manageConnections' })
+  expect(closeManagement).toBeEnabled()
+  expect(closeManagement.props.accessibilityState).toEqual({ expanded: true })
+  await fireEvent.press(closeManagement)
+  expect(screen.queryByTestId('provider-management-actions')).toBeNull()
+  expect(screen.getByTestId('provider-empty')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'providerSettings.manageConnections' })).toBeNull()
+  await screen.unmount()
+})
+
 it('waits for the requested connection to load, opens its connection tab once, and stays closed after consuming the intent', async () => {
   const consumed = jest.fn()
   const tree = (providerId?: string) => <ProviderSettingsContent embedded
