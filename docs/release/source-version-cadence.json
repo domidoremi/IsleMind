@@ -32,10 +32,10 @@
     "checkpointReason": "A patch release is warranted by credential retention after failed provider deletion, distinct backup credential identities, exact model preferences, and import/export and configuration-save reliability fixes. The range also covers scene routing copies, usage-query cancellation and concurrent saves, custom-price identities, settings feedback, Web slider keys, Metro defaults and empty-provider management. Each affected path has focused failing-then-passing regressions or consumer checks, with the repository type check passing. Windows RN Web acceptance covered synthetic provider creation/deletion, two-key model discovery and selection, rotation/preference/enablement, custom-price CRUD, slider keys and collapsing management after the last deletion; synthetic data and task helpers were removed. These checks do not qualify real providers, native file/share behavior, visual layout, full application performance or all routes. The connected Android device has no IsleMind installation and Expo Go 54 is incompatible with source Expo 57; native and full acceptance remain open. The complete remote Actions inventory remained unchanged at 41 runs after synchronizing the fixes. No build, export, install, workflow dispatch or PR was used."
   },
   "lastPublication": {
-    "date": "2026-12-06",
-    "tag": "v1.1.44",
-    "sourceCommit": "30b2e07bdbb295ac024a55a4754a9f0994b7846e",
-    "publishedAt": "2026-12-06T12:14:28Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.44"
+    "date": "2026-12-07",
+    "tag": "v1.1.45",
+    "sourceCommit": "12537c85ed47bacda736c4bfbe2cb70fcf9d279c",
+    "publishedAt": "2026-12-07T02:06:22Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.45"
   }
 }
