@@ -392,14 +392,14 @@ export function ApiKeyPanel({
   const currentProtocolLabel = providerConfigDraft.isProtocolSelectable ? `${selectedPresetLabel} · ${protocolLabel}` : selectedPresetLabel
   useEffect(() => {
     // A saved edit skipped while the draft was dirty still applies once the draft is reverted.
-    if (dirty || serverBaseline.current === savedEditVersion) return
+    if (dirty || task === 'saving' || serverBaseline.current === savedEditVersion) return
     resetEditor(provider)
     setModelEditing(false)
     setModelEvidenceOpen(false)
     setProviderIdentityOpen(false)
     setCapabilityOverridesOpen(false)
     setCredentialGroupsOpen(false)
-  }, [dirty, savedEditVersion])
+  }, [dirty, savedEditVersion, task])
 
   useEffect(() => { setWorkspaceView(initialView) }, [initialView, provider.id])
   useEffect(() => { setModelFetchFailed(false); setModelFetchConflict(false); setParameterModel(undefined); setParameterSearch(''); setAdvancedConnectionOpen(false) }, [provider.id])
@@ -573,10 +573,11 @@ export function ApiKeyPanel({
     }, { expectedProvider: latest, signal, preserveCredentialHealth: true,
       ...(clearedDeploymentFeedback.length ? { clearDeploymentFeedbackModels: clearedDeploymentFeedback } : {}) })
     // Retrying a failed durable write must not be mistaken for an external edit.
-    serverBaseline.current = providerEditVersion(useSettingsStore.getState().providers.find(item => item.id === provider.id) ?? applied)
+    const committedVersion = providerEditVersion(useSettingsStore.getState().providers.find(item => item.id === provider.id) ?? applied)
+    serverBaseline.current = committedVersion
     await useSettingsStore.getState().flushProviderPersistence()
     if (signal?.aborted) return false
-    resetEditor(useSettingsStore.getState().providers.find(item => item.id === provider.id) ?? applied)
+    resetEditor(assertCurrentDraft(committedVersion))
     setModelEditing(false)
     beforeCloseModelReview?.()
     setModelSelection(null)

@@ -8,7 +8,7 @@ import { getProviderSelectableModels } from '@/utils/providerModels'
 
 const mockToast = jest.fn()
 const mockUpdate = jest.fn()
-const mockFlushProviders = jest.fn(async () => undefined)
+const mockFlushProviders = jest.fn<Promise<void>, []>(async () => undefined)
 jest.mock('expo-clipboard', () => ({ hasStringAsync: async () => false, getStringAsync: async () => '' }))
 jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
@@ -183,6 +183,89 @@ it.each(['label', 'preference', 'name'] as const)('keeps a real concurrent %s ed
   expect(screen.getByDisplayValue('Local draft')).toBeTruthy()
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
   await screen.unmount()
+})
+
+it.each(['name', 'preference'] as const)('retains the draft after a concurrent %s edit while persistence is pending', async field => {
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  mockFlushProviders.mockReturnValueOnce(pending)
+  const screen = await render(<Panel />)
+  try {
+    await fireEvent.changeText(screen.getByDisplayValue('Fixture connection'), 'Local draft')
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+    await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      const current = useSettingsStore.getState().providers[0]
+      await initialState.updateProvider(current.id, field === 'name' ? { name: 'External name' }
+        : { credentialSelection: { strategy: 'balanced', preferredGroupId: 'key-b' } }, { expectedProvider: current })
+    })
+    const latest = useSettingsStore.getState().providers[0]
+    await act(async () => { finish(); await pending })
+
+    expect(useSettingsStore.getState().providers[0]).toEqual(latest)
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerSaved' }))
+    expect(screen.queryByDisplayValue('Local draft')).toBeTruthy()
+    expect(screen.getByTestId('provider-credential-preferred-key-a').props.accessibilityState.selected).toBe(true)
+
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(useSettingsStore.getState().providers[0]).toEqual(latest)
+  } finally {
+    finish()
+    await screen.unmount()
+  }
+})
+
+it('keeps model text entered while persistence is pending', async () => {
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  mockFlushProviders.mockReturnValueOnce(pending)
+  const screen = await render(<Panel initialView="models" />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'common.edit' }))
+    await fireEvent.changeText(screen.getByLabelText('apiKeyPanel.customModels'), 'fixture-model\nsaved-model')
+    await fireEvent.press(within(screen.getByTestId('provider-model-workspace')).getByRole('button', { name: 'common.save' }))
+    await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+    await fireEvent.changeText(screen.getByLabelText('apiKeyPanel.customModels'), 'fixture-model\nsaved-model\nlater-model')
+    await act(async () => { finish(); await pending })
+
+    expect(useSettingsStore.getState().providers[0].manualModels).toEqual(['fixture-model', 'saved-model'])
+    expect(screen.queryByLabelText('apiKeyPanel.customModels')?.props.value).toBe('fixture-model\nsaved-model\nlater-model')
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerSaved' }))
+
+    await fireEvent.press(within(screen.getByTestId('provider-model-workspace')).getByRole('button', { name: 'common.save' }))
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerSaved' })))
+    expect(useSettingsStore.getState().providers[0].manualModels).toEqual(['fixture-model', 'saved-model', 'later-model'])
+  } finally {
+    finish()
+    await screen.unmount()
+  }
+})
+
+it('accepts newer credential health while persistence is pending', async () => {
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  mockFlushProviders.mockReturnValueOnce(pending)
+  const screen = await render(<Panel />)
+  try {
+    await fireEvent.changeText(screen.getByDisplayValue('Fixture connection'), 'Saved name')
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+    await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+    await act(async () => { await initialState.updateProviderCredentialGroupHealth('fixture', 'key-a', false) })
+    const latest = useSettingsStore.getState().providers[0].credentialGroups![0]
+    await act(async () => { finish(); await pending })
+
+    expect(useSettingsStore.getState().providers[0].credentialGroups![0]).toEqual(latest)
+    expect(useSettingsStore.getState().providers[0].name).toBe('Saved name')
+    expect(screen.getByTestId('provider-detail-tabs-models')).toBeSelected()
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerSaved' }))
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  } finally {
+    finish()
+    await screen.unmount()
+  }
 })
 
 it('rebases a reverted local edit to the saved key state before restoring the preferred key', async () => {
