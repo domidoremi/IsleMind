@@ -1,8 +1,8 @@
 {
   "schema": "islemind.provider-maintenance.v1",
-  "reviewedAt": "2026-11-09",
+  "reviewedAt": "2026-12-07",
   "owner": "project-maintainer",
-  "nextReview": "2026-11-14",
+  "nextReview": "2026-12-11",
   "toolchain": {
     "node": "24.21.0",
     "bun": "1.4.2"
@@ -20,62 +20,82 @@
     {
       "id": "openai-responses",
       "url": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
-      "reviewedAt": "2026-10-31",
-      "scope": "completed/failed/incomplete streaming terminal events"
+      "reviewedAt": "2026-12-07",
+      "scope": "completed/failed/incomplete streaming terminal events",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     },
     {
       "id": "anthropic-streaming",
       "url": "https://platform.claude.com/docs/en/build-with-claude/streaming",
-      "reviewedAt": "2026-10-31",
-      "scope": "message_stop, error and usage lifecycle"
+      "reviewedAt": "2026-12-07",
+      "scope": "message_stop, error and usage lifecycle",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     },
     {
       "id": "google-streaming",
       "url": "https://ai.google.dev/api/generate-content",
-      "reviewedAt": "2026-10-31",
-      "scope": "finishReason and blocked responses"
+      "reviewedAt": "2026-12-07",
+      "scope": "finishReason and blocked responses",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     },
     {
       "id": "vertex-openai-parameters",
       "url": "https://cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview",
-      "reviewedAt": "2026-10-31",
-      "scope": "max_completion_tokens is a max_tokens alias; reasoning_effort and response_format"
+      "reviewedAt": "2026-12-07",
+      "scope": "max_completion_tokens is a max_tokens alias; reasoning_effort and response_format",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     },
     {
       "id": "gpt-5-mini",
       "url": "https://developers.openai.com/api/docs/models/gpt-5-mini",
-      "reviewedAt": "2026-10-31",
-      "scope": "standard token rates and Deprecated label; no retirement date inferred"
+      "reviewedAt": "2026-12-07",
+      "scope": "standard token rates and Deprecated label; no retirement date inferred",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     },
     {
       "id": "gpt-5-nano",
       "url": "https://developers.openai.com/api/docs/models/gpt-5-nano",
-      "reviewedAt": "2026-10-31",
-      "scope": "standard token rates and Deprecated label; no retirement date inferred"
+      "reviewedAt": "2026-12-07",
+      "scope": "standard token rates and Deprecated label; no retirement date inferred",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     },
     {
       "id": "registry-advisories",
       "url": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
-      "reviewedAt": "2026-11-09",
-      "scope": "exact locked registry package versions; patches do not erase registry advisories"
+      "reviewedAt": "2026-12-07",
+      "scope": "exact locked registry package versions; patches do not erase registry advisories",
+      "previousReviewedAt": "2026-11-09",
+      "revalidationScope": "Full exact-lock public npm bulk query at 2026-12-07T06:41:36.503Z; 5 advisory identities and 6 version matches; glob remains needs-review."
     },
     {
       "id": "fireworks-reasoning",
       "url": "https://docs.fireworks.ai/api-reference/post-chatcompletions.md",
-      "reviewedAt": "2026-10-31",
-      "scope": "reasoning_effort accepted max value and supplier/model-specific validation; no new model support inferred"
+      "reviewedAt": "2026-12-07",
+      "scope": "reasoning_effort accepted max value and supplier/model-specific validation; no new model support inferred",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     },
     {
       "id": "sambanova-structured-output",
       "url": "https://sambanova-systems.mintlify.dev/docs/api-reference/chat-completions/create-chat-based-completion.md",
-      "reviewedAt": "2026-10-31",
-      "scope": "OpenAPI 1.2.0 response_format JSON schema; conflicting stream terminal descriptions require actual wire evidence"
+      "reviewedAt": "2026-12-07",
+      "scope": "OpenAPI 1.2.0 response_format JSON schema; conflicting stream terminal descriptions require actual wire evidence",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     },
     {
       "id": "xai-reasoning",
       "url": "https://docs.x.ai/developers/model-capabilities/text/reasoning",
-      "reviewedAt": "2026-10-31",
-      "scope": "model-specific effort levels; a generic compatible display label is not supplier request-control evidence"
+      "reviewedAt": "2026-12-07",
+      "scope": "model-specific effort levels; a generic compatible display label is not supplier request-control evidence",
+      "previousReviewedAt": "2026-10-31",
+      "revalidationScope": "Re-read the existing named facet only; no new model, endpoint, live-wire or supplier-wide qualification."
     }
   ],
   "findings": [
@@ -91,9 +111,9 @@
     },
     {
       "id": "F02",
-      "status": "mitigated-with-expiry",
+      "status": "needs-review",
       "owner": "dependency-security-maintainer",
-      "change": "Compatible upgrades for 10 original advisory identities; four registry advisories remain under exact, scoped, expiring reviews.",
+      "change": "Compatible fixes and installed cross-spawn 7.1.1 regressions passed. Four exact-version exceptions retain their original 2026-12-11 expiry. The new glob advisory still matches 13.0.7/7.2.3; no exemption or clean-lock claim.",
       "tests": [
         "scripts/dependency-security-tests.js",
         "scripts/dependency-advisory-audit.js"
@@ -166,9 +186,9 @@
     },
     {
       "id": "G2",
-      "status": "mitigated-with-expiry",
+      "status": "needs-review",
       "owner": "dependency-security-maintainer",
-      "acceptance": "Public isolated audit and security regressions pass with visible exact-version exceptions; no clean-lock claim."
+      "acceptance": "Security behavior regressions pass, but the current exact-lock public scan is not accepted while glob remains unreviewed. Existing four exceptions and deadlines are unchanged."
     },
     {
       "id": "G3",
@@ -190,7 +210,7 @@
     },
     {
       "id": "G6",
-      "status": "local-infrastructure",
+      "status": "scoped-current-revalidation",
       "owner": "test-ci-maintainer",
       "acceptance": "All 62 current offline focuses, retaining the original 58, pass in separate processes; exact 13 SQLite targets, lifecycle/security/maintenance contracts and architecture dependency/transport gates are locally verified and wired into PR/manual CI; remote execution and branch protection remain unverified."
     },
@@ -208,7 +228,7 @@
     },
     {
       "id": "G9",
-      "status": "host-only",
+      "status": "historical-host-only-current-unverified",
       "owner": "runtime-storage-maintainer-and-android-validator",
       "acceptance": "Four real parser/Usage synthetic-host scenarios each retain 30 raw samples, excluded warmups, p50/p95 and observed boundary memory; fixed-device startup/UI/sampled peak-memory receipts remain pending."
     }
@@ -294,7 +314,7 @@
       "./src/modules/documents/adapters/sqliteDocumentRepository.test.ts",
       "./src/modules/providers/adapters/sqliteModelAvailabilityRepository.test.ts"
     ],
-    "verification": "complete-local-provider-validation-with-documented-limits",
+    "verification": "full-initial-review-plus-affected-reruns-with-documented-limits",
     "originalAuditedFocuses": [
       "provider-native-tool-declarations",
       "assistant-provider-tool-turn",
@@ -1524,7 +1544,126 @@
           }
         ]
       }
-    ]
+    ],
+    "currentRevalidation": {
+      "reviewedAt": "2026-12-07T07:10:57.262Z",
+      "baseRevision": "b1375dcd0d15bbefa7e6afdf3e160a60722b73c2",
+      "mode": "offline guard; independent focus processes; no persisted one-off reports",
+      "initialOfflineReview": {
+        "total": 62,
+        "passed": 51,
+        "failed": 11,
+        "sourceStable": true
+      },
+      "affectedOfflineReruns": [
+        {
+          "total": 11,
+          "passed": 10,
+          "failed": 1,
+          "sourceStable": true,
+          "remainingFailure": "upstream-governance: current-credential health precondition missing in old fixture"
+        },
+        {
+          "focuses": [
+            "upstream-governance",
+            "provider-model-discovery",
+            "provider-model-list",
+            "provider-credential-sync"
+          ],
+          "total": 4,
+          "passed": 4,
+          "failed": 0,
+          "sourceStable": true
+        }
+      ],
+      "qualification": "Complete initial run followed by affected reruns, not a second all-62 final-source run. The untouched initial passes are retained only within their unchanged behavior scope.",
+      "repairedBehavior": "Preserve local retired/missing/invalid endpoint diagnostics through both scoped and unscoped model discovery; persist only structured availability evidence. Unsupported discovery still rejects without replacing a saved catalog or dispatching.",
+      "fixtureRepairs": [
+        "10 unsupported-discovery expectations now require models_endpoint_unavailable and zero actual requests.",
+        "Connection reasoning permission is separate from explicit model shapes/levels; negative serialization and conformance checks remain.",
+        "Fallback transport signal is checked by identity at the actual port; cancellation/reason/no-completion and exact selected-route success assertions remain.",
+        "WebSocket interruptions retain classification, partial output, closed transport and no completion.",
+        "Legacy usage import retains the shared persistent marker and atomic repository delegation; runtime and real SQLite behavior remain covered."
+      ],
+      "jest": {
+        "suites": 7,
+        "passed": 104,
+        "failed": 0,
+        "method": "6 suites passed in the first targeted run; only the changed evidence test suite was rerun after fixing its required fixture budgets and all 25 tests passed"
+      },
+      "sqlite": {
+        "targets": 13,
+        "passed": 279,
+        "failed": 0,
+        "assertions": 1857,
+        "reusedUnchangedStorageResult": true
+      },
+      "retainedSelectedJest": {
+        "suites": 10,
+        "passed": 206,
+        "failed": 0,
+        "qualification": "Earlier selected baseline; not a new whole-project Jest run"
+      },
+      "streamLifecycle": {
+        "executorPassed": 31,
+        "bufferedPassed": 3,
+        "reusedUnchangedResult": true
+      },
+      "architecture": {
+        "files": 1974,
+        "groups": 28,
+        "edges": 8634,
+        "cycles": 0,
+        "includeTypeGate": "passed",
+        "typeScript": "passed"
+      },
+      "windowsRuntime": {
+        "currentSource": true,
+        "scope": "3 local configuration-preflight scenarios through the loaded providerRuntime module; no saved fixture",
+        "passed": 3,
+        "settingsAndChatsUnchanged": true,
+        "providerCount": 0,
+        "conversationCount": 0,
+        "externalRequestsAttemptedDuringChecks": 0,
+        "publicCatalogRequestBlockedAtInitialLoad": 1,
+        "runtimeErrors": 0,
+        "visualAcceptance": false
+      },
+      "native": {
+        "qualified": false,
+        "blocker": "Online device has no com.islemind.app; Expo Go 54.0.8 does not run source Expo 57. Builds and installation are prohibited."
+      },
+      "performance": {
+        "currentComparisonPerformed": false,
+        "qualification": "Historical host receipt path is unavailable; no new performance or native qualification."
+      },
+      "cleanup": {
+        "disposableSecurityTreeFiles": 62,
+        "disposableSecurityTreeLogicalBytes": 465334,
+        "disposableSecurityTreeDirectories": 45,
+        "browserScripts": 3,
+        "browserScriptLogicalBytes": 5254,
+        "browserSpaceClosed": true,
+        "expoPort49184Listening": false
+      },
+      "limitations": [
+        "glob advisory remains unresolved; four existing exception deadlines are unchanged",
+        "no real provider/Agent/paid request, app build/export/install, remote Actions execution or full-application qualification"
+      ],
+      "maintenanceContracts": {
+        "passed": 74,
+        "failed": 0,
+        "total": 74
+      },
+      "remotePreflight": {
+        "main": "b1375dcd0d15bbefa7e6afdf3e160a60722b73c2",
+        "workflows": 6,
+        "events": "pull_request/workflow_dispatch only",
+        "actions": 41,
+        "active": 0,
+        "runIdsSha256": "a271ad89932344d0841b852f1d2b17bf65adc2488da9760d4f058f47ca133d31"
+      }
+    }
   },
   "security": {
     "resolvedOriginalAdvisories": [
@@ -2505,7 +2644,7 @@
     "reviewedAt": "2026-12-04T00:00:00+09:00",
     "nextReview": "2026-12-11T00:00:00+09:00",
     "currentRegistryReview": {
-      "checkedAt": "2026-12-07T06:12:33.943Z",
+      "checkedAt": "2026-12-07T06:41:36.503Z",
       "method": "npm public bulk API; exact locked names and versions only; no credentials, dependency installation or lifecycle scripts",
       "lockSha256": "bca8cd04ac7b3e18e4719a29f1f86a64fe3faa44c47db393aa5583cc4eaa2b78",
       "lockedPackages": 984,
@@ -2531,8 +2670,8 @@
         "owner": "dependency-security-maintainer",
         "status": "needs-review",
         "nextReview": "2026-12-11T00:00:00+09:00",
-        "findings": "Installed 13.0.7 and 7.2.3 do not contain the v14 slashRoot composition in the advisory. Windows relative ignore controls exclude the target; root-anchored /skip.log ignores fail on plain and brace paths. Explicit absolute ignores pass on a plain 13.0.7 cwd and fail on a brace cwd; legacy7 fails both. These outcomes do not prove the newly reported mechanism or universal safety.",
-        "nextAction": "Review each tooling consumer and parent-supported migration; do not extend existing exceptions or replace old APIs with glob 14 without compatibility evidence."
+        "findings": "Official advisory tested v14.0.4 only. Installed 13.0.7/7.2.3 lack that slashRoot composition; this is not proof of immunity. Nine locked consumer families were reviewed. Expo iOS/Metro relative-ignore controls pass in plain and brace paths; the scope excludes arbitrary absolute rules and artifacts. Parent-supported SDK57 migration resolved only in an isolated candidate (23 dependency changes including xcode 4); project manifest/lock and installed Expo/Jest remain unchanged. test-exclude Windows literal-directory defect is separately reproduced and still unfixed.",
+        "nextAction": "Validate SDK57 parent-supported glob migration and legacy consumers separately; fix the reproducible test-exclude Windows directory-boundary defect without treating it as advisory closure."
       }
     ]
   },
@@ -2662,13 +2801,23 @@
       "id": "sambanova-chat-terminal-doc-conflict",
       "status": "live-evidence-needed",
       "owner": "provider-runtime-maintainer",
-      "reviewedAt": "2026-10-31",
+      "reviewedAt": "2026-12-07",
       "source": "sambanova-structured-output",
       "observation": "The same current OpenAPI document describes response.completed in the HTTP 200 summary but data: [DONE] in the stream property.",
       "decision": "Do not promote a documentation conflict to live compatibility or weaken protocol completion checks; retain the verified offline fixtures.",
       "nextAction": "Capture the actual Chat Completions terminal marker during an explicitly approved, cost-capped supplier smoke.",
-      "nextReview": "2026-11-07"
+      "nextReview": "2026-12-11",
+      "previousReview": {
+        "reviewedAt": "2026-10-31",
+        "nextReview": "2026-11-07"
+      },
+      "revalidation": "The same OpenAPI 1.2.0 conflict remains: completed in the HTTP response description versus [DONE] in the stream property; no real supplier call is authorized."
     }
   ],
-  "documentation": "docs/release/provider-maintenance-2026-10-31.md"
+  "documentation": "docs/release/provider-maintenance-2026-10-31.md",
+  "previousReview": {
+    "reviewedAt": "2026-11-09",
+    "nextReview": "2026-11-14"
+  },
+  "reviewScope": "Scoped public-document, exact-lock consumer and offline runtime revalidation. Initial full review and affected reruns are distinguished; unresolved glob, historical performance and native/live coverage are not qualified."
 }

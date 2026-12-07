@@ -11,6 +11,8 @@ export interface ProviderModelDiscoveryResult extends Omit<ProviderModelRefreshS
   scope?: ProviderModelScopeIdentity
   operation?: ProviderModelOperation
   failureReason?: 'invalid_configuration' | 'http' | 'timeout' | 'network' | 'malformed' | 'pagination' | 'cancelled'
+  /** Local preflight diagnostic only; excluded from persisted refresh summaries. */
+  configurationIssue?: string
   httpStatus?: number
   retryAfterMs?: number
 }

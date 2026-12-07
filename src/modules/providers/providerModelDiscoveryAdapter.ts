@@ -59,7 +59,11 @@ export function createProviderModelDiscoveryAdapter(
     try {
       throwIfProviderModelDiscoveryAborted(callerSignal)
       const issue = dependencies.configurationIssue(provider)
-      if (issue) { result.failureReason = 'invalid_configuration'; throw new Error(issue) }
+      if (issue) {
+        result.failureReason = 'invalid_configuration'
+        result.configurationIssue = issue
+        throw new Error(issue)
+      }
       if (provider.capabilities?.modelList === false || !dependencies.supportsModelList(provider)) { result.source = 'unsupported'; return { result } }
       const usesAnthropicCompatibleProtocol = provider.type === 'openai-compatible'
         && provider.wireProtocol === 'anthropic-compatible'

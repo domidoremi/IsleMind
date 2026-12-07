@@ -544,6 +544,7 @@ export async function discoverProviderModels(
     // Preserve the legacy operation classifier without putting raw response
     // bodies into the evidence envelope or persisted diagnostics.
     if (result.httpStatus !== undefined) throw new ProviderHttpError(result.httpStatus, '', result.retryAfterMs)
+    if (result.failureReason === 'invalid_configuration' && result.configurationIssue) throw new Error(result.configurationIssue)
     const error = new Error(result.failureReason === 'network' ? 'Network request failed' : `Model discovery failed: ${result.failureReason ?? 'unknown'}`)
     if (result.failureReason === 'timeout') error.name = 'AbortError'
     throw error

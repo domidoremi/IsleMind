@@ -3,7 +3,7 @@ import { st } from '@/i18n/service'
 import { mergeModelConfig } from '@/types/modelCatalog'
 import type { AIProvider } from '@/types/providerContracts'
 import { syncAndTestProvider } from './providerActivationRuntime'
-import { synchronizeProviderCredentials } from './providerRuntime'
+import { discoverProviderModels, discoverProviderModelsDetailed, synchronizeProviderCredentials } from './providerRuntime'
 
 jest.mock('./providerModelAvailabilityRuntime', () => ({
   bindProviderModelAvailabilityOperations: jest.fn(),
@@ -30,6 +30,22 @@ const provider: AIProvider = {
 }
 
 afterEach(() => jest.restoreAllMocks())
+
+it.each([
+  { label: 'retired service', overrides: { baseUrl: 'https://models.github.ai/inference' }, issue: 'providerIssue.githubModelsRetired' },
+  { label: 'invalid endpoint', overrides: { baseUrl: 'file:///synthetic-catalog' }, issue: 'providerIssue.invalidBaseUrl' },
+  { label: 'missing endpoint', overrides: { baseUrl: '' }, issue: 'providerIssue.missingBaseUrl' },
+])('preserves the local $label diagnostic with and without a credential scope', async ({ overrides, issue }) => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected catalog request'))
+  for (const apiKeySource of [undefined, { kind: 'group' as const, groupId: 'key' }]) {
+    const source = { ...provider, ...overrides, apiKey: 'synthetic-config-secret', apiKeySource }
+    await expect(discoverProviderModels(source, 1_000)).rejects.toThrow(issue)
+    const detailed = await discoverProviderModelsDetailed(source, 1_000)
+    expect(detailed).toMatchObject({ status: 'failure', failureReason: 'invalid_configuration', models: [], advertisedModelIds: [] })
+    expect(JSON.stringify(detailed)).not.toContain(source.apiKey)
+  }
+  expect(fetch).not.toHaveBeenCalled()
+})
 
 it.each([
   { has_more: true }, { truncated: true }, { capped: true }, { total: 2 },

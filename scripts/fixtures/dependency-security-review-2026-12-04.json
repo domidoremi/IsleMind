@@ -1158,6 +1158,50 @@
           "physicalSpaceAttribution": "Not attributable: concurrent volume writes and ReFS sharing"
         }
       }
+    },
+    {
+      "checkedAt": "2026-12-07T07:10:57.262Z",
+      "scope": "Installed cross-spawn, exact locked consumers and scoped maintenance follow-up; original review dates and four exception expiries are unchanged.",
+      "decision": "needs-review",
+      "registryScanReusedFrom": "2026-12-07T06:41:36.503Z",
+      "registryMatchedAdvisories": 5,
+      "registryMatchedVersions": 6,
+      "inputs": {
+        "package.json": "3522c8d09f6d7700bc0087d06c7fa21d40c491b063b6d86486622bde5baab0be",
+        "bun.lock": "bca8cd04ac7b3e18e4719a29f1f86a64fe3faa44c47db393aa5583cc4eaa2b78",
+        "scripts/fixtures/provider-maintenance-ledger.json": "6e520b4d4d337be5ded208af657f075ae70004a4dd3ba6a219d542fa7bed2936"
+      },
+      "crossSpawn": {
+        "installedVersion": "7.1.1",
+        "installedVersionUpdated": true,
+        "defaultEntry": "node_modules/cross-spawn/index.js",
+        "sourceIntegrity": "sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==",
+        "verification": "Integrity-verified official source replaced the previously verified unmodified nine-file 7.1.0 tree. Full dependency security, 11 real Windows batch cases and Expo spawn-async/execa exact-argument probes passed using default resolution, without an alias."
+      },
+      "glob": {
+        "status": "needs-review",
+        "versions": [
+          "13.0.7",
+          "7.2.3"
+        ],
+        "findings": "Official advisory tested v14.0.4 only. Installed 13.0.7/7.2.3 lack that slashRoot composition; this is not proof of immunity. Nine locked consumer families were reviewed. Expo iOS/Metro relative-ignore controls pass in plain and brace paths; the scope excludes arbitrary absolute rules and artifacts. Parent-supported SDK57 migration resolved only in an isolated candidate (23 dependency changes including xcode 4); project manifest/lock and installed Expo/Jest remain unchanged. test-exclude Windows literal-directory defect is separately reproduced and still unfixed.",
+        "officialFix": "https://github.com/isaacs/node-glob/commit/17cb20749bc65a64ec44d40de2736cc587564866"
+      },
+      "cleanup": {
+        "disposableSecurityTreeFiles": 62,
+        "disposableSecurityTreeLogicalBytes": 465334,
+        "disposableSecurityTreeDirectories": 45,
+        "browserScripts": 3,
+        "browserScriptLogicalBytes": 5254,
+        "browserSpaceClosed": true,
+        "expoPort49184Listening": false
+      },
+      "limitations": "No dependency migration candidate was adopted; no full native/Web artifact or arbitrary ignore-rule reachability qualification. Historical installedVersion 7.1.0 and previous evidence remain unchanged.",
+      "maintenanceContracts": {
+        "passed": 74,
+        "failed": 0,
+        "total": 74
+      }
     }
   ]
 }

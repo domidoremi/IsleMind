@@ -4339,7 +4339,15 @@ async function assertResponsesWebSocketTransportBehavior() {
       instance.message({ type: 'response.output_text.delta', delta: 'partial' })
       instance.error()
     })
-    assert.equal(midStreamFailure.error?.message, 'websocket_transport_error', 'Responses WebSocket rejects mid-stream failure')
+    assert.equal(midStreamFailure.error?.name, 'ProviderStreamInterruptedError', 'Responses WebSocket classifies a mid-stream failure as interrupted')
+    assert.equal(midStreamFailure.error?.code, 'websocket_transport_error', 'Responses WebSocket retains the transport failure code')
+    assert.equal(midStreamFailure.error?.chatErrorCode, 'network_error', 'Responses WebSocket preserves retry-policy classification')
+    assert.deepEqual(midStreamFailure.error?.streamOutcome, {
+      status: 'interrupted', protocol: 'openai-responses', reason: 'websocket_transport_error',
+    }, 'Responses WebSocket retains its explicit interrupted outcome')
+    assert.equal(midStreamFailure.error?.partialResult?.text, 'partial', 'Responses WebSocket retains partial output on the error')
+    assert.equal(midStreamFailure.done, null, 'Responses WebSocket never completes an interrupted response')
+    assert.equal(midStreamFailure.closed, true, 'Responses WebSocket closes an interrupted socket')
     assert.deepEqual(midStreamFailure.chunks, ['partial'], 'Responses WebSocket mid-stream failure preserves emitted chunks for caller retry policy')
 
     const abortController = new AbortController()
@@ -8731,6 +8739,7 @@ async function assertUpstreamGovernanceBehavior() {
   )
 
   const originalFetch = global.fetch
+  const previousGovernanceCredentials = new Map(secureStorage)
   try {
     const modelDiscoveryRequests = []
     global.fetch = async (url, init = {}) => {
@@ -9151,6 +9160,8 @@ async function assertUpstreamGovernanceBehavior() {
       credentialGroups: [{ id: 'openai-a', label: 'A', apiKey: FAKE_KEY_A, enabled: true, availableModels: ['gpt-5.5', 'gpt-5.5-mini'] }],
       enabled: true,
     }
+    // Health is published only while the dispatched group credential remains current.
+    secureStorage.set(providerCredentialGroupStorageKey(fallbackOpenAI.id, 'openai-a'), FAKE_KEY_A)
     const preAbortedPreparationReason = { code: 'cancel-before-provider-preparation' }
     const preAbortedPreparationSignal = new AbortController()
     preAbortedPreparationSignal.abort(preAbortedPreparationReason)
@@ -9613,21 +9624,32 @@ async function assertUpstreamGovernanceBehavior() {
         headers: { 'content-type': 'application/json' },
       })
     }
-    const fallbackHandle = await streamChat(
-      {
-        provider: fallbackOpenAI,
-        fallbackProviders: [fallbackOpenAI, fallbackAnthropic],
-        model: 'gpt-5.5',
-        messages: [{ role: 'user', content: 'hello' }],
-        settings: { runtimeLogEnabled: true, upstreamMaxRetries: 0, upstreamCircuitBreakerEnabled: false },
-      },
-      (chunk) => fallbackChunks.push(chunk),
-      (result) => { fallbackDone = result },
-      (error) => { fallbackError = error },
-      undefined,
-      (trace) => fallbackTraces.push(trace)
-    )
-    await fallbackHandle.done
+    const fallbackTransportSignals = []
+    const originalFallbackRequest = providerTransport.request
+    providerTransport.request = (input, init, timeoutMs) => {
+      fallbackTransportSignals.push(init?.signal)
+      return originalFallbackRequest(input, init, timeoutMs)
+    }
+    let fallbackHandle
+    try {
+      fallbackHandle = await streamChat(
+        {
+          provider: fallbackOpenAI,
+          fallbackProviders: [fallbackOpenAI, fallbackAnthropic],
+          model: 'gpt-5.5',
+          messages: [{ role: 'user', content: 'hello' }],
+          settings: { runtimeLogEnabled: true, upstreamMaxRetries: 0, upstreamCircuitBreakerEnabled: false },
+        },
+        (chunk) => fallbackChunks.push(chunk),
+        (result) => { fallbackDone = result },
+        (error) => { fallbackError = error },
+        undefined,
+        (trace) => fallbackTraces.push(trace)
+      )
+      await fallbackHandle.done
+    } finally {
+      providerTransport.request = originalFallbackRequest
+    }
     assert.equal(fallbackError, undefined, fallbackError?.message)
     assert.equal(fallbackChunks.join(''), 'fallback OK', 'runtime fallback emits selected provider text')
     assert.equal(fallbackDone.text, 'fallback OK', 'runtime fallback completes with selected provider result')
@@ -9635,10 +9657,9 @@ async function assertUpstreamGovernanceBehavior() {
     assert.equal(fallbackBodies[1].stream, false, 'runtime fallback retry disables streaming')
     assert.equal(fallbackBodies[2].model, 'gpt-5.5-mini', 'runtime fallback retry sends selected model')
     assert.ok(fallbackSignals[2] instanceof AbortSignal, 'buffered runtime fallback reaches the transport with a cancellable request signal')
-    const runtimeFallbackExecutorSource = fs.readFileSync(path.join(root, 'src/bootstrap/providerRuntimeExecutor.ts'), 'utf8')
-    assert.match(
-      runtimeFallbackExecutorSource,
-      /selectedResponse = await input\.transport\.request\([\s\S]*?signal: input\.controller\.signal/,
+    assert.equal(
+      fallbackTransportSignals.at(-1),
+      fallbackHandle.controller.signal,
       'selected runtime fallback forwards the exact request signal to the transport port'
     )
     const fallbackLogText = await readRuntimeLogText(65536)
@@ -9648,7 +9669,9 @@ async function assertUpstreamGovernanceBehavior() {
     const fallbackDecisionEvent = getRuntimeEventHistory().find((event) => event.event === 'provider.fallback.decided')
     assert.ok(fallbackDecisionEvent, 'runtime fallback emits the current typed decision event')
     assert.equal(JSON.stringify(fallbackDecisionEvent).includes(FAKE_KEY_A), false, 'runtime fallback decision evidence omits provider credentials')
-    assert.ok(memoryStorage.get('@islemind/provider-health')?.includes('gpt-5.5-mini'), 'runtime fallback records selected route success')
+    const selectedFallbackHealth = JSON.parse(memoryStorage.get('@islemind/provider-health')).records
+      .find(record => record.providerId === fallbackOpenAI.id && record.model === 'gpt-5.5-mini' && record.credentialGroupId === 'openai-a')
+    assert.equal(selectedFallbackHealth?.successes, 1, 'runtime fallback records exactly one success for the selected route and current key')
     const runtimeGovernanceTrace = fallbackTraces.find((trace) => trace.id.startsWith('runtime-governance-'))
     assert.equal(runtimeGovernanceTrace.status, 'done', 'runtime governance trace completes for allowed upstream requests')
     assert.equal(runtimeGovernanceTrace.metadata.accessAllowed, true, 'runtime governance trace records access allowance')
@@ -10459,6 +10482,8 @@ async function assertUpstreamGovernanceBehavior() {
     assert.ok(compatibleFallbackLogEntries[0].retainedFields.includes('model') && compatibleFallbackLogEntries[0].retainedFields.includes('messages'), 'OpenAI-compatible no-reader fallback logs retained compatible fields')
   } finally {
     global.fetch = originalFetch
+    secureStorage.clear()
+    for (const [key, value] of previousGovernanceCredentials) secureStorage.set(key, value)
   }
 }
 
@@ -13166,38 +13191,41 @@ async function assertExpandedProviderPresetCoverage() {
   assert.equal(getAPIEndpointForTest(mistralPreset), 'https://api.mistral.ai/v1/chat/completions', 'Mistral preset routes chat through the official chat completions endpoint')
 
   const originalFetch = global.fetch
+  let discoveryCalls = 0
   try {
     global.fetch = async () => {
+      discoveryCalls += 1
       throw new Error('provider presets with modelList=false must not call remote discovery')
     }
-    assert.deepEqual(
-      await discoverProviderModels(perplexityPreset, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(perplexityPreset, 1),
+      { code: 'models_endpoint_unavailable' },
       'model discovery skips providers that explicitly disable model-list sync'
     )
-    assert.deepEqual(
-      await discoverProviderModels(dashScopePreset, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(dashScopePreset, 1),
+      { code: 'models_endpoint_unavailable' },
       'DashScope model discovery uses static/manual model ids until generic /models sync has stronger evidence'
     )
-    assert.deepEqual(
-      await discoverProviderModels(miniMaxPreset, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(miniMaxPreset, 1),
+      { code: 'models_endpoint_unavailable' },
       'MiniMax model discovery uses static/manual model ids because the official OpenAPI does not expose /models'
     )
-    assert.deepEqual(
-      await discoverProviderModels(coherePreset, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(coherePreset, 1),
+      { code: 'models_endpoint_unavailable' },
       'Cohere model discovery stays static/manual until native /v1/models has provider-specific sync mapping'
     )
-    assert.deepEqual(
-      await discoverProviderModels({
+    await assert.rejects(
+      discoverProviderModels({
         ...dashScopePreset,
         capabilities: { ...dashScopePreset.capabilities, modelList: true },
       }, 1),
-      [],
+      { code: 'models_endpoint_unavailable' },
       'model discovery blocks /models even when configuration overclaims modelList without contract support'
     )
+    assert.equal(discoveryCalls, 0, 'unsupported preset discovery sends no requests')
   } finally {
     global.fetch = originalFetch
   }
@@ -16599,7 +16627,9 @@ async function assertProviderProbeAndUsageQueryIntegrationBehavior() {
   assert.match(providerRuntimeSource, /const probe = createProviderProbe\(/, 'bootstrap constructs the provider probe')
   assert.match(providerRuntimeSource, /probe:\s*\{\s*async probe\(request\)[\s\S]*?if \(!request\.provider\.apiKeySource\) return probe\.probe\(request\)[\s\S]*?observeProbe\(identity, \(\) => probe\.probe\(request\)\)[\s\S]*?usesResponsesApiForModel:/, 'bootstrap observes the existing non-generating probe without replacing its model-test execution')
   assert.match(diagnosticsIndexSource, /sqliteUsageRecordRepository/, 'Diagnostics publicly exports its SQLite usage repository')
-  assert.match(usageRuntimeSource, /usageRecordRepository\.importOnce\('legacy-conversation-messages:v1'/, 'legacy usage import uses one atomic marker')
+  const { LEGACY_CONVERSATION_USAGE_IMPORT } = require('../src/modules/diagnostics/contracts.ts')
+  assert.equal(LEGACY_CONVERSATION_USAGE_IMPORT, 'legacy-conversation-messages:v1', 'legacy usage import retains its persisted marker identity')
+  assert.match(usageRuntimeSource, /usageRecordRepository\.importOnce\(LEGACY_CONVERSATION_USAGE_IMPORT, records\)/, 'legacy usage import delegates its records and shared marker to the atomic repository operation')
   assert.doesNotMatch(usageRuntimeSource, /conversation\.productMode === ['"]tavern['"]/, 'legacy usage normalization does not restore Tavern as an active operation source')
 }
 
@@ -36586,7 +36616,7 @@ function assertCustomCompatibleProviderBehavior() {
   assert.equal(customOpenAI.capabilities.nativeTools, false, 'custom OpenAI-compatible preset keeps provider-native tools off by default')
   assert.equal(customOpenAI.capabilities.vision, false, 'custom OpenAI-compatible preset keeps vision off by default')
   assert.equal(customOpenAI.capabilities.files, false, 'custom OpenAI-compatible preset keeps files off by default')
-  assert.equal(customOpenAI.capabilities.reasoningEffort, false, 'custom OpenAI-compatible preset keeps reasoning effort off by default')
+  assert.equal(customOpenAI.capabilities.reasoningEffort, true, 'custom OpenAI-compatible connection permits explicitly declared per-model reasoning controls')
   assert.equal(customOpenAI.capabilities.responsesApi, false, 'custom OpenAI-compatible preset keeps Responses routing off by default')
   assert.equal(resolveProviderEndpoint({ provider: customOpenAI, model: 'custom/text-model', stream: true }), 'https://custom.example/v1/chat/completions', 'custom OpenAI-compatible chat routing preserves the configured base URL')
   assert.equal(usesOpenAIResponses({ provider: customOpenAI, model: 'custom/text-model' }), false, 'custom OpenAI-compatible providers do not use Responses without explicit capability declaration')
@@ -36794,7 +36824,7 @@ function assertCustomCompatibleProviderBehavior() {
   assert.equal(customAnthropic.capabilities.nativeSearch, false, 'custom Anthropic-compatible preset keeps native web search off by default')
   assert.equal(customAnthropic.capabilities.vision, false, 'custom Anthropic-compatible preset keeps vision off by default')
   assert.equal(customAnthropic.capabilities.files, false, 'custom Anthropic-compatible preset keeps files off by default')
-  assert.equal(customAnthropic.capabilities.reasoningEffort, false, 'custom Anthropic-compatible preset keeps reasoning effort off by default')
+  assert.equal(customAnthropic.capabilities.reasoningEffort, true, 'custom Anthropic-compatible connection permits explicitly declared per-model reasoning controls')
   assert.equal(resolveProviderEndpoint({ provider: customAnthropic, model: 'custom-claude-compatible', stream: true }), 'https://anthropic-compatible.example/v1/messages', 'custom Anthropic-compatible preset routes Messages through the configured base URL')
   const customAnthropicBody = getBodyForTest({
     provider: customAnthropic,
@@ -37502,15 +37532,18 @@ async function assertBigModelProviderCompatibilityBehavior() {
   assert.equal(getAPIEndpointForTest(glmProvider), 'https://open.bigmodel.cn/api/paas/v4/chat/completions', 'BigModel requests preserve the official chat completions endpoint')
 
   const originalFetch = global.fetch
+  let discoveryCalls = 0
   try {
     global.fetch = async () => {
+      discoveryCalls += 1
       throw new Error('BigModel modelList=false must not call remote /models discovery')
     }
-    assert.deepEqual(
-      await discoverProviderModels(glmProvider, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(glmProvider, 1),
+      { code: 'models_endpoint_unavailable' },
       'BigModel model discovery uses static/manual catalog data instead of probing an undocumented /models endpoint'
     )
+    assert.equal(discoveryCalls, 0, 'unsupported BigModel discovery sends no requests')
   } finally {
     global.fetch = originalFetch
   }
@@ -37926,15 +37959,18 @@ async function assertBaichuanProviderCompatibilityBehavior() {
   assert.equal(getAPIEndpointForTest(baichuanProvider), 'https://api.baichuan-ai.com/v1/chat/completions', 'Baichuan requests preserve the official chat completions endpoint')
 
   const originalFetch = global.fetch
+  let discoveryCalls = 0
   try {
     global.fetch = async () => {
+      discoveryCalls += 1
       throw new Error('Baichuan modelList=false must not call remote /models discovery')
     }
-    assert.deepEqual(
-      await discoverProviderModels(baichuanProvider, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(baichuanProvider, 1),
+      { code: 'models_endpoint_unavailable' },
       'Baichuan model discovery stays static/manual until generic /models sync has source-backed coverage'
     )
+    assert.equal(discoveryCalls, 0, 'unsupported Baichuan discovery sends no requests')
   } finally {
     global.fetch = originalFetch
   }
@@ -38526,15 +38562,18 @@ async function assertDashScopeProviderCompatibilityBehavior() {
   assert.equal(qwenProvider.capabilities.nativeTools, true, 'DashScope preset exposes OpenAI-format provider tools')
 
   const originalFetch = global.fetch
+  let discoveryCalls = 0
   try {
     global.fetch = async () => {
+      discoveryCalls += 1
       throw new Error('DashScope modelList=false must not call remote /models discovery')
     }
-    assert.deepEqual(
-      await discoverProviderModels(qwenProvider, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(qwenProvider, 1),
+      { code: 'models_endpoint_unavailable' },
       'DashScope model discovery stays static/manual until generic /models sync has official or live-key coverage'
     )
+    assert.equal(discoveryCalls, 0, 'unsupported DashScope discovery sends no requests')
   } finally {
     global.fetch = originalFetch
   }
@@ -38692,15 +38731,18 @@ async function assertMiniMaxProviderCompatibilityBehavior() {
   assert.equal(miniMaxProvider.capabilities.nativeTools, true, 'MiniMax preset exposes OpenAI-format provider tools')
 
   const originalFetch = global.fetch
+  let discoveryCalls = 0
   try {
     global.fetch = async () => {
+      discoveryCalls += 1
       throw new Error('MiniMax modelList=false must not call remote /models discovery')
     }
-    assert.deepEqual(
-      await discoverProviderModels(miniMaxProvider, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(miniMaxProvider, 1),
+      { code: 'models_endpoint_unavailable' },
       'MiniMax model discovery stays static/manual because the official OpenAPI exposes chat completions only'
     )
+    assert.equal(discoveryCalls, 0, 'unsupported MiniMax discovery sends no requests')
   } finally {
     global.fetch = originalFetch
   }
@@ -40331,15 +40373,18 @@ async function assertCohereProviderCompatibilityBehavior() {
     global.fetch = originalFetch
   }
 
+  let discoveryCalls = 0
   try {
     global.fetch = async () => {
+      discoveryCalls += 1
       throw new Error('Cohere modelList=false must not call remote /models discovery')
     }
-    assert.deepEqual(
-      await discoverProviderModels(cohereProvider, 1),
-      [],
+    await assert.rejects(
+      discoverProviderModels(cohereProvider, 1),
+      { code: 'models_endpoint_unavailable' },
       'Cohere model discovery stays static/manual until native /v1/models mapping is implemented'
     )
+    assert.equal(discoveryCalls, 0, 'unsupported Cohere discovery sends no requests')
   } finally {
     global.fetch = originalFetch
   }

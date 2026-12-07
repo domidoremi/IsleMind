@@ -10,10 +10,10 @@ import type { ProviderModelDiscoveryOptions } from './providerModelDiscoveryAdap
 
 const provider: AIProvider = { id: 'p', type: 'openai', name: 'Test', enabled: true, apiKey: 'test-only', apiKeySource: { kind: 'primary' }, baseUrl: 'https://api.openai.com/v1', models: [] }
 const options: ProviderModelDiscoveryOptions = { timeoutMs: 1000, scope: { providerId: 'p', credentialSource: { kind: 'primary' }, protocolAdapterId: 'openai-chat', endpointVariant: 'direct' }, operation: { scopeId: 's', epoch: 'e', operationId: 'o', orderToken: 1, startedAt: 1 } }
-function adapter(pages: unknown[], request?: (url: string, signal: AbortSignal) => Promise<Response>) {
+function adapter(pages: unknown[], request?: (url: string, signal: AbortSignal) => Promise<Response>, configurationIssue?: string) {
   const urls: string[] = []
   return { urls, value: createProviderModelDiscoveryAdapter({
-    configurationIssue: () => undefined, supportsModelList: () => true, isOpenAICompatible: () => true,
+    configurationIssue: () => configurationIssue, supportsModelList: () => true, isOpenAICompatible: () => true,
     resolveBaseUrl: (p) => p.baseUrl ?? '', resolveHeaders: () => ({}),
     request: async (url, init) => {
       urls.push(String(url))
@@ -61,6 +61,36 @@ describe('discovered model output-limit evidence', () => {
 })
 
 describe('qualified discovery evidence', () => {
+  it('returns the local preflight diagnostic without persisting it as availability evidence', async () => {
+    const scope = options.scope!
+    const operation = options.operation!
+    const commit = jest.fn<ProviderModelAvailabilityRepository['commit']>(async () => ({ inserted: 1, deleted: false }))
+    const repository: ProviderModelAvailabilityRepository = {
+      ensureScope: async () => ({ ...scope, scopeId: operation.scopeId, epoch: operation.epoch, refreshOrder: 0 }),
+      beginOperation: async () => operation,
+      getScope: async () => undefined, getCurrent: async () => undefined, listCurrent: async () => [],
+      commit, queryHistory: async () => { throw new Error('Unexpected history query') },
+      invalidateProvider: async () => {}, invalidateAll: async () => {}, removeProvider: async () => {}, clear: async () => {},
+      cleanup: async () => ({ removed: 0, hasMore: false }),
+    }
+    const availability = createProviderModelAvailabilityRuntime({
+      repository, refresh: async () => {}, retest: async () => {}, now: () => 2, writeBatchSize: 2, queryPageSize: 2,
+    })
+    const fixture = adapter([], undefined, 'providerIssue.githubModelsRetired')
+    const result = await availability.observeDiscovery(scope, started => fixture.value.discoverDetailed(provider, {
+      ...options, operation: started,
+    }))
+    expect(result).toMatchObject({ status: 'failure', failureReason: 'invalid_configuration', configurationIssue: 'providerIssue.githubModelsRetired' })
+    expect(fixture.urls).toEqual([])
+    expect(canApplyProviderModelDiscoveryAbsence(result)).toBe(false)
+    expect(commit).toHaveBeenCalledTimes(1)
+    expect(commit).toHaveBeenCalledWith(operation, [expect.objectContaining({
+      outcome: 'failure', evidence: { kind: 'operational', reason: 'partial' },
+    })], expect.objectContaining({ status: 'failure', completeness: 'unknown' }))
+    expect(JSON.stringify(commit.mock.calls)).not.toContain('providerIssue.githubModelsRetired')
+    expect(JSON.stringify(commit.mock.calls)).not.toContain(provider.apiKey)
+  })
+
   it('allows absence only for a valid, scoped and exhaustive official response', async () => {
     const result = await adapter([{ object: 'list', data: [] }]).value.discoverDetailed(provider, options)
     expect(canApplyProviderModelDiscoveryAbsence(result)).toBe(true)
