@@ -16,3 +16,15 @@ test('reference parsing is strict and blank numeric inputs do not silently becom
     expect(() => agentDefinitionFromForm({ ...form, ...patch })).toThrow()
   }
 })
+
+test('parses full-width commas consistently across Agent reference lists', () => {
+  const form = agentDefinitionToForm(definition())
+  expect(agentDefinitionFromForm({ ...form,
+    allowedToolIds: 'search，read', knowledgeIds: 'notes， guide\narchive, reference',
+    skillIds: 'summarize，review', delegateAgentIds: 'writer，reviewer',
+  })).toEqual({ ...definition(),
+    allowedToolIds: ['search', 'read'], knowledgeIds: ['notes', 'guide', 'archive', 'reference'],
+    skillIds: ['summarize', 'review'], delegateAgentIds: ['writer', 'reviewer'],
+  })
+  expect(() => agentDefinitionFromForm({ ...form, knowledgeIds: 'same，same' })).toThrow()
+})

@@ -194,9 +194,9 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       <WorkspaceSurface role="support" style={{ gap: 8 }}>
         <Text style={headingStyle}>{t('capabilityExperience.declaredScope')}</Text>
         <Text style={bodyStyle}>{t('capabilityExperience.agentScope', {
-          tools: form.allowedToolIds.split(/[,\n]/).filter(value => value.trim()).length,
-          knowledge: form.knowledgeIds.split(/[,\n]/).filter(value => value.trim()).length,
-          skills: form.skillIds.split(/[,\n]/).filter(value => value.trim()).length,
+          tools: form.allowedToolIds.split(/[,，\n]/).filter(value => value.trim()).length,
+          knowledge: form.knowledgeIds.split(/[,，\n]/).filter(value => value.trim()).length,
+          skills: form.skillIds.split(/[,，\n]/).filter(value => value.trim()).length,
         })}</Text>
         <Text style={bodyStyle}>{t('agents.referencesHint')}</Text>
       </WorkspaceSurface>

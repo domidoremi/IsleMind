@@ -22,7 +22,7 @@ export function agentDefinitionToForm(definition: AgentDefinition): AgentDefinit
 }
 
 export function agentDefinitionFromForm(form: AgentDefinitionForm): AgentDefinition {
-  const ids = (value: string) => value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean)
+  const ids = (value: string) => value.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean)
   const number = (value: string) => {
     if (!/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value.trim())) throw new Error('Invalid number')
     return Number(value)

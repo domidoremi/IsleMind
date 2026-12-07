@@ -19,7 +19,8 @@ function AgentDefinitionsScreen(props: ComponentProps<typeof AgentDefinitionsCon
 }
 import type { AIProvider } from '@/types/providerContracts'
 
-const mockTranslate = (key: string, values?: Record<string, unknown>) => values?.name ? `${key}:${values.name}` : key
+const mockTranslate = (key: string, values?: Record<string, unknown>) => key === 'capabilityExperience.agentScope'
+  ? `${key}:${values?.tools}/${values?.knowledge}/${values?.skills}` : values?.name ? `${key}:${values.name}` : key
 const mockConfirm = jest.fn().mockResolvedValue(true)
 const mockToast = jest.fn()
 const mockDispatch = jest.fn()
@@ -110,6 +111,26 @@ it('imports a preview without saving and disables declared tools for text-only m
   expect(view.getByRole('button', { name: 'settingsReferences.manual agents.fields.allowedToolIds' })).toBeDisabled()
   await waitFor(() => expect(view.getByText('search · agents.unresolved')).toBeTruthy())
   expect(management.save).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it('counts and saves manually entered references with full-width commas as displayed', async () => {
+  const { management } = fixture()
+  const loadReferences = jest.fn().mockResolvedValue({ tools: [], skills: [], agents: [], knowledge: [
+    { value: 'notes', label: 'Saved notes' }, { value: 'guide', label: 'Saved guide' },
+  ] })
+  const view = await render(<AgentDefinitionsScreen management={management} loadReferences={loadReferences} />)
+  await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+  await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.advanced' }))
+  await waitFor(() => expect(loadReferences).toHaveBeenCalled())
+  await fireEvent.press(view.getByRole('button', { name: 'settingsReferences.manual agents.fields.knowledgeIds' }))
+  await fireEvent.changeText(view.getByLabelText('agents.fields.knowledgeIds'), 'notes，guide')
+  expect(view.getByText('Saved notes')).toBeTruthy()
+  expect(view.getByText('Saved guide')).toBeTruthy()
+  expect(view.getByText('capabilityExperience.agentScope:0/2/0')).toBeTruthy()
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ knowledgeIds: ['notes', 'guide'] }), 1, expect.anything())
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved' }))
   await view.unmount()
 })
 

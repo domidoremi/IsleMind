@@ -12,6 +12,7 @@ import { useAutomaticApkUpdateInstall } from '@/components/updates/useAutomaticA
 import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { clearAndroidStatusNotification, updateAndroidStatusNotification } from '@/bootstrap/androidStatusNotification'
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
+import { resolveProviderModelAccess, type ProviderModelAccessSettings } from '@/bootstrap/providerModelAccess'
 import { IsleButton } from '@/components/ui/isle'
 import { createPortableDataApplication, PortableImportRecoveryPendingError, type PortableDataRestorePreview } from '@/modules/data-management'
 import { createAsyncStoragePortableImportRecoveryStore } from '@/platform/storage/portableImportRecoveryStore'
@@ -120,7 +121,8 @@ jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput, View } = require('react-native')
   const React = require('react')
   return {
-    IslePressable: Pressable, IsleSearchField: TextInput, IsleField: ({ label, inputProps }: any) => React.createElement(TextInput, { accessibilityLabel: label, ...inputProps }),
+    IslePressable: Pressable, IsleSearchField: TextInput, IsleInput: TextInput, IsleSelect: () => null,
+    IsleField: ({ label, inputProps }: any) => React.createElement(TextInput, { accessibilityLabel: label, ...inputProps }),
     IsleChip: Text, IsleButton: jest.fn(({ label, ...props }: { label: string }) => React.createElement(Pressable, { accessibilityRole: 'button', ...props }, React.createElement(Text, null, label))),
     IsleProgress: jest.requireActual('@/components/ui/isle/IsleKit').IsleProgress, IsleDisclosure: View, IsleToggle: View,
     ISLE_MIN_TOUCH_TARGET: 44, useIsleDialog: () => mockDialog,
@@ -1121,6 +1123,35 @@ it('opens the workflow shortcut in the controlled governance workspace', async (
   await fireEvent.press(screen.getByTestId('settings-task-workflow'))
   expect(screen.getByTestId('settings-task-editor-workflow')).toBeTruthy()
 })
+
+it.each(['providerAllowlist', 'providerBlocklist', 'modelAllowlist', 'modelBlocklist'] as const)(
+  'saves full-width commas in %s as the displayed access rules', async key => {
+    const original = Object.getOwnPropertyDescriptor(mockState.settings, key)
+    let screen: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      Reflect.deleteProperty(mockState.settings, key)
+      screen = await render(<SystemSettingsPanelContent panel="governance" />)
+      await fireEvent.press(screen.getByTestId('settings-task-accessRules'))
+      await fireEvent.press(screen.getByRole('button', { name: `settingsReferences.manual settings.${key}` }))
+      await fireEvent.changeText(screen.getByLabelText(`settings.${key}`), 'one，two')
+      expect(screen.getByText('one · agents.unresolved')).toBeTruthy()
+      expect(screen.getByText('two · agents.unresolved')).toBeTruthy()
+      await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+      await waitFor(() => expect(mockUpdateSettings).toHaveBeenCalled())
+      const settings = mockUpdateSettings.mock.calls.at(-1)![0] as ProviderModelAccessSettings
+      for (const value of ['one', 'two']) {
+        expect(resolveProviderModelAccess({ provider: { id: value, type: 'openai-compatible' }, model: value, settings }).allowed)
+          .toBe(!key.endsWith('Blocklist'))
+      }
+      expect(mockUpdateSettings).toHaveBeenCalledWith({ [key]: ['one', 'two'] })
+      expect(flushPersistedSettings).toHaveBeenCalledTimes(1)
+    } finally {
+      await screen?.unmount()
+      if (original) Object.defineProperty(mockState.settings, key, original)
+      else Reflect.deleteProperty(mockState.settings, key)
+    }
+  },
+)
 
 it('opens the actual group containing an unsaved field', async () => {
   const screen = await render(<SystemSettingsPanelContent panel="governance" />)

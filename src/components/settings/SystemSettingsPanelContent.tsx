@@ -2372,7 +2372,7 @@ function SegmentedSetting<T extends string>({
 function parseSettingsList(value: string): string[] {
   return Array.from(new Set(
     value
-      .split(/[\n,]/)
+      .split(/[\n,，]/)
       .map((item) => item.trim())
       .filter(Boolean)
   ))
