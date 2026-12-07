@@ -430,8 +430,18 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
         dialog.toast({ title: t('usage.exportCopied'), tone: 'mint' })
         return
       }
-      const uri = `${directory}islemind-usage-${Date.now()}.${format}`
-      await FileSystem.writeAsStringAsync(uri, payload, { encoding: FileSystem.EncodingType.UTF8 })
+      const exportId = Array.from(Crypto.getRandomBytes(16), value => value.toString(16).padStart(2, '0')).join('')
+      const uri = `${directory}islemind-usage-${Date.now()}-${exportId}.${format}`
+      try {
+        await FileSystem.writeAsStringAsync(uri, payload, { encoding: FileSystem.EncodingType.UTF8 })
+      } catch (error) {
+        try {
+          await FileSystem.deleteAsync(uri, { idempotent: true })
+        } catch (cleanupError) {
+          console.warn('Failed to remove an incomplete usage export.', cleanupError)
+        }
+        throw error
+      }
       await Sharing.shareAsync(uri, {
         mimeType: format === 'json' ? 'application/json' : 'text/csv',
         dialogTitle: t('usage.exportTitle'),

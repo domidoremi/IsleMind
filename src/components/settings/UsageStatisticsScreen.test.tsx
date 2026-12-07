@@ -1,5 +1,6 @@
 import { act, render } from '@testing-library/react-native'
 import { router } from 'expo-router'
+import { Platform } from 'react-native'
 import { USAGE_LINK_ID_MAX_LENGTH } from '@/core'
 import type { AIProvider } from '@/types/providerContracts'
 import type { UsagePricingEntry, UsageRecordPageRequest, UsageRequestSummary, UsageStatisticsSnapshot } from '@/modules/diagnostics'
@@ -18,6 +19,7 @@ const mockExport = jest.fn()
 const mockClipboardWrite = jest.fn()
 const mockToast = jest.fn()
 const mockFileWrite = jest.fn()
+const mockFileDelete = jest.fn()
 const mockSharingAvailable = jest.fn()
 const mockShare = jest.fn()
 const mockLoadTitles = jest.fn<Promise<ReadonlyMap<string, string>>, [string[]]>()
@@ -46,6 +48,7 @@ jest.mock('expo-file-system/legacy', () => ({
   get cacheDirectory() { return mockDirectory },
   EncodingType: { UTF8: 'utf8' },
   writeAsStringAsync: (...args: unknown[]) => mockFileWrite(...args),
+  deleteAsync: (...args: unknown[]) => mockFileDelete(...args),
 }))
 jest.mock('expo-sharing', () => ({
   isAvailableAsync: () => mockSharingAvailable(),
@@ -65,6 +68,7 @@ beforeEach(() => {
   mockExport.mockResolvedValue('usage fixture')
   mockClipboardWrite.mockResolvedValue(true)
   mockFileWrite.mockResolvedValue(undefined)
+  mockFileDelete.mockReset().mockResolvedValue(undefined)
   mockSharingAvailable.mockResolvedValue(false)
   mockShare.mockResolvedValue(undefined)
   mockDirectory = undefined
@@ -489,6 +493,7 @@ it('copies on native when sharing is unavailable without depending on a writable
   expect(mockClipboardWrite).toHaveBeenCalledWith('usage fixture')
   expect(mockFileWrite).not.toHaveBeenCalled()
   expect(mockShare).not.toHaveBeenCalled()
+  expect(mockFileDelete).not.toHaveBeenCalled()
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportCopied', tone: 'mint' }))
 })
 
@@ -499,8 +504,28 @@ it('does not create a file or report success when native clipboard fallback is d
   await act(async () => { mockContent.onExport('json') })
   expect(mockFileWrite).not.toHaveBeenCalled()
   expect(mockShare).not.toHaveBeenCalled()
+  expect(mockFileDelete).not.toHaveBeenCalled()
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportFailed', tone: 'danger' }))
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+})
+
+it('keeps the web usage export on the clipboard even when native sharing and a directory are present', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  mockDirectory = 'file:///owned-cache/'
+  mockSharingAvailable.mockResolvedValue(true)
+  try {
+    await render(<UsageStatisticsScreen />)
+    await act(async () => { mockContent.onExport('json') })
+    expect(mockClipboardWrite).toHaveBeenCalledWith('usage fixture')
+    expect(mockSharingAvailable).not.toHaveBeenCalled()
+    expect(mockPricingRandomBytes).not.toHaveBeenCalled()
+    expect(mockFileWrite).not.toHaveBeenCalled()
+    expect(mockFileDelete).not.toHaveBeenCalled()
+    expect(mockShare).not.toHaveBeenCalled()
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'usage.exportCopied', tone: 'mint' }))
+  } finally {
+    platform.restore()
+  }
 })
 
 it('shares the written usage file when native sharing is available', async () => {
@@ -508,10 +533,109 @@ it('shares the written usage file when native sharing is available', async () =>
   mockSharingAvailable.mockResolvedValueOnce(true)
   await render(<UsageStatisticsScreen />)
   await act(async () => { mockContent.onExport('csv') })
-  expect(mockFileWrite).toHaveBeenCalledWith(expect.stringMatching(/^file:\/\/\/owned-cache\/islemind-usage-\d+\.csv$/), 'usage fixture', { encoding: 'utf8' })
+  expect(mockFileWrite).toHaveBeenCalledWith(expect.stringMatching(/^file:\/\/\/owned-cache\/islemind-usage-\d+-[a-f0-9]{32}\.csv$/), 'usage fixture', { encoding: 'utf8' })
   expect(mockShare).toHaveBeenCalledWith(mockFileWrite.mock.calls[0][0], { mimeType: 'text/csv', dialogTitle: 'usage.exportTitle' })
   expect(mockClipboardWrite).not.toHaveBeenCalled()
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+  expect(mockFileDelete).not.toHaveBeenCalled()
+})
+
+it('preserves both native usage exports made at the same timestamp', async () => {
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+  const files = new Map<string, string>()
+  mockDirectory = 'file:///owned-cache/'
+  mockSharingAvailable.mockResolvedValue(true)
+  mockExport.mockResolvedValueOnce('original usage').mockResolvedValueOnce('new usage')
+  mockFileWrite.mockImplementation(async (uri: string, text: string) => { files.set(uri, text) })
+  try {
+    await render(<UsageStatisticsScreen />)
+    await act(async () => { mockContent.onExport('json') })
+    const firstUri = mockFileWrite.mock.calls[0][0]
+    await act(async () => { mockContent.onExport('json') })
+    const secondUri = mockFileWrite.mock.calls[1][0]
+    expect(secondUri).not.toBe(firstUri)
+    expect(files.get(firstUri)).toBe('original usage')
+    expect(files.get(secondUri)).toBe('new usage')
+    expect(mockShare).toHaveBeenNthCalledWith(1, firstUri, expect.any(Object))
+    expect(mockShare).toHaveBeenNthCalledWith(2, secondUri, expect.any(Object))
+    expect(mockFileDelete).not.toHaveBeenCalled()
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it('removes only its incomplete usage write, reports failure and permits a retry', async () => {
+  const previousUri = 'file:///owned-cache/islemind-usage-previous.json'
+  const files = new Map([[previousUri, 'previous export']])
+  mockDirectory = 'file:///owned-cache/'
+  mockSharingAvailable.mockResolvedValue(true)
+  mockFileWrite.mockImplementation(async (uri: string) => {
+    files.set(uri, 'partial write')
+    throw new Error('disk full')
+  })
+  mockFileDelete.mockImplementation(async (uri: string) => { files.delete(uri) })
+  await render(<UsageStatisticsScreen />)
+  await act(async () => { mockContent.onExport('json') })
+  const failedUri = mockFileWrite.mock.calls[0][0]
+  expect(files).toEqual(new Map([[previousUri, 'previous export']]))
+  expect(mockFileDelete).toHaveBeenCalledTimes(1)
+  expect(mockFileDelete).toHaveBeenCalledWith(failedUri, { idempotent: true })
+  expect(mockShare).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'usage.exportFailed', tone: 'danger' }))
+  expect(mockContent.exportingFormat).toBeNull()
+
+  mockFileWrite.mockImplementation(async (uri: string, text: string) => { files.set(uri, text) })
+  await act(async () => { mockContent.onExport('json') })
+  const retryUri = mockFileWrite.mock.calls[1][0]
+  expect(retryUri).not.toBe(failedUri)
+  expect(files.get(retryUri)).toBe('usage fixture')
+  expect(files.get(previousUri)).toBe('previous export')
+  expect(mockShare).toHaveBeenCalledTimes(1)
+  expect(mockContent.exportingFormat).toBeNull()
+})
+
+it.each(['resolved', 'rejected'] as const)('retains the usage share source while pending and after sharing is %s', async outcome => {
+  let resolveShare!: () => void
+  let rejectShare!: (error: Error) => void
+  mockDirectory = 'file:///owned-cache/'
+  mockSharingAvailable.mockResolvedValue(true)
+  mockShare.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+    resolveShare = resolve
+    rejectShare = reject
+  }))
+  await render(<UsageStatisticsScreen />)
+  await act(async () => { mockContent.onExport('json') })
+  expect(mockShare).toHaveBeenCalledTimes(1)
+  expect(mockContent.exportingFormat).toBe('json')
+  expect(mockFileDelete).not.toHaveBeenCalled()
+  await act(async () => {
+    if (outcome === 'resolved') resolveShare()
+    else rejectShare(new Error('share sheet error'))
+  })
+  expect(mockFileDelete).not.toHaveBeenCalled()
+  expect(mockContent.exportingFormat).toBeNull()
+  if (outcome === 'rejected') expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'usage.exportFailed', tone: 'danger' }))
+  else expect(mockToast).not.toHaveBeenCalled()
+})
+
+it('preserves the usage write error and reports when its incomplete file cannot be removed', async () => {
+  const writeError = new Error('disk full')
+  const cleanupError = new Error('file is locked')
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+  mockDirectory = 'file:///owned-cache/'
+  mockSharingAvailable.mockResolvedValue(true)
+  mockFileWrite.mockRejectedValueOnce(writeError)
+  mockFileDelete.mockRejectedValueOnce(cleanupError)
+  try {
+    await render(<UsageStatisticsScreen />)
+    await act(async () => { mockContent.onExport('json') })
+    expect(warn).toHaveBeenCalledWith('Failed to remove an incomplete usage export.', cleanupError)
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'usage.exportFailed', message: expect.stringContaining(writeError.message), tone: 'danger' }))
+    expect(mockShare).not.toHaveBeenCalled()
+    expect(mockContent.exportingFormat).toBeNull()
+  } finally {
+    warn.mockRestore()
+  }
 })
 
 it('checks authoritative pricing again before saving, retains newer entries and rejects deleted or changed baselines', async () => {

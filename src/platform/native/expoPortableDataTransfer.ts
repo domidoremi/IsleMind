@@ -1,4 +1,5 @@
 import * as DocumentPicker from 'expo-document-picker'
+import * as Crypto from 'expo-crypto'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
 import { Platform } from 'react-native'
@@ -69,7 +70,16 @@ export function createExpoPortableDataTransferPort(
       if (!rootDirectory) throw new Error('File storage is unavailable.')
 
       const uri = `${rootDirectory}${filename}`
-      await FileSystem.writeAsStringAsync(uri, json, { encoding: FileSystem.EncodingType.UTF8 })
+      try {
+        await FileSystem.writeAsStringAsync(uri, json, { encoding: FileSystem.EncodingType.UTF8 })
+      } catch (error) {
+        try {
+          await FileSystem.deleteAsync(uri, { idempotent: true })
+        } catch (cleanupError) {
+          console.warn('Failed to remove an incomplete backup export.', cleanupError)
+        }
+        throw error
+      }
       throwIfAborted(signal)
       const publicUri = await publishPortableJsonFileToDownloads(uri, filename)
       throwIfAborted(signal)
@@ -196,7 +206,8 @@ function selectBrowserJsonFile(
 }
 
 function createPortableExportFilename(now: Date): string {
-  return `islemind-export-${now.toISOString().replace(/[:.]/g, '-')}.json`
+  const exportId = Array.from(Crypto.getRandomBytes(16), value => value.toString(16).padStart(2, '0')).join('')
+  return `islemind-export-${now.toISOString().replace(/[:.]/g, '-')}-${exportId}.json`
 }
 
 function cancelledSelection(): ExpoPortableDataTransferSelectionResult {

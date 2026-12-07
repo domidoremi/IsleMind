@@ -1,4 +1,5 @@
 import * as DocumentPicker from 'expo-document-picker'
+import * as Crypto from 'expo-crypto'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
 import { Platform } from 'react-native'
@@ -6,6 +7,7 @@ import { publishPortableJsonFileToDownloads } from './androidDownloadsPublisher'
 import { createExpoPortableDataTransferPort } from './expoPortableDataTransfer'
 
 jest.mock('react-native', () => ({ Platform: { OS: 'web' } }))
+jest.mock('expo-crypto', () => ({ getRandomBytes: jest.fn() }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(), writeAsStringAsync: jest.fn(), deleteAsync: jest.fn(async () => undefined), EncodingType: { UTF8: 'utf8' },
@@ -15,7 +17,12 @@ jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest
 jest.mock('./androidDownloadsPublisher', () => ({ publishPortableJsonFileToDownloads: jest.fn() }))
 
 const port = createExpoPortableDataTransferPort({ maxImportBytes: 64, exportDialogTitle: () => 'Export', now: () => new Date('2026-10-08T00:00:00Z') })
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.mocked(Crypto.getRandomBytes).mockReset()
+    .mockReturnValueOnce(new Uint8Array(16).fill(1))
+    .mockReturnValueOnce(new Uint8Array(16).fill(2))
+})
 
 const createBrowserPickerInput = () => Object.assign(new EventTarget(), {
   files: [] as Pick<File, 'size' | 'text'>[], showPicker: jest.fn(), click: jest.fn(), remove: jest.fn(),
@@ -124,7 +131,7 @@ it('preserves the native picker, bounded read, and temporary-copy cleanup', asyn
 it.each(['unavailable', 'availability error', 'share sheet error'] as const)('preserves the Android Downloads result when sharing is %s', async stage => {
   const platform = jest.replaceProperty(Platform, 'OS', 'android')
   const json = '{"savedDocuments":[{"id":"synthetic-doc","body":"Keep the exact document body."}]}'
-  const filename = 'islemind-export-2026-10-08T00-00-00-000Z.json'
+  const filename = `islemind-export-2026-10-08T00-00-00-000Z-${'01'.repeat(16)}.json`
   const uri = `file:///documents/${filename}`
   const publicUri = `file:///storage/emulated/0/Download/${filename}`
   const failure = new Error('System share is unavailable')
@@ -143,6 +150,7 @@ it.each(['unavailable', 'availability error', 'share sheet error'] as const)('pr
     expect(publishPortableJsonFileToDownloads).toHaveBeenCalledTimes(1)
     expect(publishPortableJsonFileToDownloads).toHaveBeenCalledWith(uri, filename)
     expect(Sharing.shareAsync).toHaveBeenCalledTimes(stage === 'share sheet error' ? 1 : 0)
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   } finally {
     platform.restore()
   }
@@ -156,6 +164,7 @@ it('reports the Android sharing error if no Downloads file was published', async
     jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(true)
     jest.mocked(Sharing.shareAsync).mockRejectedValueOnce(failure)
     await expect(port.exportJsonFile('{}')).rejects.toBe(failure)
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   } finally {
     platform.restore()
   }
@@ -170,6 +179,112 @@ it('does not report an Android export when neither Downloads nor sharing is avai
     await expect(port.exportJsonFile('{}')).rejects.toThrow()
     expect(Sharing.shareAsync).not.toHaveBeenCalled()
   } finally {
+    platform.restore()
+  }
+})
+
+it('preserves both native backups exported at the same injected time', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const files = new Map<string, string>()
+  try {
+    jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async (uri, json) => { files.set(uri, json) })
+    jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValue(null)
+    jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
+    const first = await port.exportJsonFile('{"version":1}')
+    const second = await port.exportJsonFile('{"version":2}')
+    expect(second.uri).not.toBe(first.uri)
+    expect(files.get(first.uri)).toBe('{"version":1}')
+    expect(files.get(second.uri)).toBe('{"version":2}')
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  } finally {
+    jest.mocked(FileSystem.writeAsStringAsync).mockReset()
+    jest.mocked(publishPortableJsonFileToDownloads).mockReset()
+    jest.mocked(Sharing.isAvailableAsync).mockReset()
+    platform.restore()
+  }
+})
+
+it('removes only an incomplete backup write before publication or sharing, then permits a retry', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const previousUri = 'file:///documents/islemind-export-previous.json'
+  const files = new Map([[previousUri, 'previous backup']])
+  const failure = new Error('disk full')
+  try {
+    jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async uri => {
+      files.set(uri, 'partial write')
+      throw failure
+    })
+    jest.mocked(FileSystem.deleteAsync).mockImplementation(async uri => { files.delete(uri) })
+    await expect(port.exportJsonFile('{"version":1}')).rejects.toBe(failure)
+    const failedUri = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][0]
+    expect(files).toEqual(new Map([[previousUri, 'previous backup']]))
+    expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(failedUri, { idempotent: true })
+    expect(publishPortableJsonFileToDownloads).not.toHaveBeenCalled()
+    expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+    expect(Sharing.shareAsync).not.toHaveBeenCalled()
+
+    jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async (uri, json) => { files.set(uri, json) })
+    jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce(null)
+    jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(true)
+    const retry = await port.exportJsonFile('{"version":2}')
+    expect(retry.uri).not.toBe(failedUri)
+    expect(files.get(retry.uri)).toBe('{"version":2}')
+    expect(files.get(previousUri)).toBe('previous backup')
+    expect(Sharing.shareAsync).toHaveBeenCalledTimes(1)
+  } finally {
+    jest.mocked(FileSystem.writeAsStringAsync).mockReset()
+    jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
+    platform.restore()
+  }
+})
+
+it.each(['resolved', 'rejected'] as const)('retains the backup share source while pending and after sharing is %s', async outcome => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  let resolveShare!: () => void
+  let rejectShare!: (error: Error) => void
+  let enteredShare!: () => void
+  const reachedShare = new Promise<void>(resolve => { enteredShare = resolve })
+  const failure = new Error('share sheet error')
+  try {
+    jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce(null)
+    jest.mocked(Sharing.isAvailableAsync).mockResolvedValueOnce(true)
+    jest.mocked(Sharing.shareAsync).mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      resolveShare = resolve
+      rejectShare = reject
+      enteredShare()
+    }))
+    const pending = port.exportJsonFile('{}')
+    const finished = pending.then(value => value, error => error)
+    expect(await Promise.race([reachedShare.then(() => true), finished.then(() => false)])).toBe(true)
+    expect(Sharing.shareAsync).toHaveBeenCalledTimes(1)
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+    if (outcome === 'resolved') resolveShare()
+    else rejectShare(failure)
+    const result = await finished
+    if (outcome === 'resolved') expect(result).toEqual({ uri: jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][0] })
+    else expect(result).toBe(failure)
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  } finally {
+    platform.restore()
+  }
+})
+
+it('preserves the backup write error and reports when its incomplete file cannot be removed', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const writeError = new Error('disk full')
+  const cleanupError = new Error('file is locked')
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    jest.mocked(FileSystem.writeAsStringAsync).mockRejectedValueOnce(writeError)
+    jest.mocked(FileSystem.deleteAsync).mockRejectedValueOnce(cleanupError)
+    await expect(port.exportJsonFile('{}')).rejects.toBe(writeError)
+    expect(warn).toHaveBeenCalledWith('Failed to remove an incomplete backup export.', cleanupError)
+    expect(publishPortableJsonFileToDownloads).not.toHaveBeenCalled()
+    expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+    expect(Sharing.shareAsync).not.toHaveBeenCalled()
+  } finally {
+    warn.mockRestore()
     platform.restore()
   }
 })
@@ -228,11 +343,12 @@ it('exports through a browser download and releases its temporary blob URL', asy
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL })
     await expect(port.exportJsonFile('{"version":1}')).resolves.toEqual({ uri: 'blob:qa-export' })
     expect(createObjectURL).toHaveBeenCalledTimes(1)
-    expect(link.download).toBe('islemind-export-2026-10-08T00-00-00-000Z.json')
+    expect(link.download).toBe(`islemind-export-2026-10-08T00-00-00-000Z-${'01'.repeat(16)}.json`)
     expect(appendChild).toHaveBeenCalledWith(link)
     expect(link.click).toHaveBeenCalledTimes(1)
     expect(link.remove).toHaveBeenCalledTimes(1)
     expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
     jest.advanceTimersByTime(30_000)
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:qa-export')
   } finally {
