@@ -446,6 +446,38 @@ it('saves deployment drafts only on Save, rejects invalid values, and resets the
   expect(mockUpdateSettings).not.toHaveBeenCalled()
 })
 
+it.each(['parameter', 'deployment'] as const)('retains a reserved model %s draft and rejects the whole save until it is reset', async kind => {
+  const original = { ...fixture(), models: ['__proto__', 'ordinary'], manualModels: ['__proto__', 'ordinary'] }
+  useSettingsStore.setState({ providers: [original] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await fireEvent.changeText(screen.getByDisplayValue(original.name), 'Draft with reserved model')
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByTestId('provider-configure-model-__proto__'))
+  if (kind === 'deployment') await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  const field = kind === 'parameter' ? 'provider-parameter-temperature' : 'provider-deployment-contextWindow'
+  const value = kind === 'parameter' ? '0.5' : '12000'
+  await fireEvent.changeText(screen.getByTestId(field), value)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(screen.getByTestId(field)).toHaveProp('value', value)
+  for (const alert of screen.getAllByRole('alert')) {
+    expect(alert).toHaveTextContent(kind === 'parameter' ? 'usage.parameterInvalid' : 'modelDeployment.invalid')
+  }
+  expect(useSettingsStore.getState().providers[0]).toBe(original)
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining('apiKeyPanel.providerSaved') }))
+
+  await fireEvent.press(screen.getByTestId(kind === 'parameter' ? 'provider-parameter-reset' : 'provider-deployment-reset'))
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await fireEvent.changeText(screen.getByDisplayValue('Draft with reserved model'), 'Saved after reset')
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ name: 'Saved after reset',
+    modelParameterOverrides: undefined, modelDeploymentOverrides: undefined })
+})
+
 it('clears outdated server limits only when the model deployment edit is saved', async () => {
   const observation: AIProvider['modelDeploymentObservations'] = { schema: 'islemind.provider-model-observations.v2', models: {
     'fixture-model': [{ contextWindow: 8192, observedAt: 100, credentialGroupId: 'key-a' }, { contextWindow: 16384, observedAt: 100, credentialGroupId: 'key-b' }],

@@ -29,7 +29,7 @@ export function modelParameterDrafts(configuration: AIProvider['modelParameterOv
 }
 
 export function parseModelParameterDrafts(drafts: ProviderModelParameterDrafts): ProviderModelParameterConfiguration | undefined {
-  const models: ProviderModelParameterConfiguration['models'] = {}
+  const models: ProviderModelParameterConfiguration['models'] = Object.create(null)
   for (const [model, fields] of Object.entries(drafts)) {
     const values: Partial<Record<GenerationParameterKey, number>> = {}
     for (const key of parameterKeys) {
@@ -179,7 +179,7 @@ export function ProviderModelParameterEditor({ provider: savedProvider, models, 
             testID: `provider-parameter-${key}`, value: drafts[selected]?.[key] ?? '',
             editable: supported && !disabled, keyboardType: key === 'topK' || key === 'maxTokens' ? 'number-pad' : 'decimal-pad',
             placeholder: t('modelConfiguration.inherit'),
-            onChangeText: text => onChange({ ...drafts, [selected]: { ...drafts[selected], [key]: text } }),
+            onChangeText: text => onChange(Object.fromEntries([...Object.entries(drafts), [selected, { ...drafts[selected], [key]: text }]])),
           }} />
         <View testID={`provider-parameter-preview-${key}`} style={styles.preview}>
           {invalid ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.parameterInvalid')}</Text>
@@ -197,9 +197,7 @@ export function ProviderModelParameterEditor({ provider: savedProvider, models, 
     {unsupported.length ? <IsleButton label={t(showUnsupported ? 'usage.hideUnsupportedParameters' : 'usage.showUnsupportedParameters', { count: unsupported.length })}
       disabled={disabled} onPress={() => setShowUnsupported(value => !value)} /> : null}
     <IsleButton testID="provider-parameter-reset" label={t('usage.restoreModelDefaults')} disabled={disabled || !edited} onPress={() => {
-      const next = { ...drafts }
-      delete next[selected]
-      onChange(next)
+      onChange(Object.fromEntries(Object.entries(drafts).filter(([model]) => model !== selected)))
     }} />
   </View>
 }

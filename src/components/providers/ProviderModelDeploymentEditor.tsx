@@ -20,7 +20,7 @@ export function modelDeploymentDrafts(configuration: AIProvider['modelDeployment
 }
 
 export function parseModelDeploymentDrafts(drafts: ProviderModelDeploymentDrafts): AIProvider['modelDeploymentOverrides'] {
-  const models: Record<string, ModelDeploymentValues> = {}
+  const models: Record<string, ModelDeploymentValues> = Object.create(null)
   for (const [id, fields] of Object.entries(drafts)) {
     const values: Record<string, unknown> = {}
     for (const field of MODEL_DEPLOYMENT_FIELDS) {
@@ -57,7 +57,7 @@ export function ProviderModelDeploymentEditor({ provider, model, drafts, onChang
     effective = getModelConfig(model, provider.type, { ...provider,
       modelDeploymentOverrides: parseModelDeploymentDrafts({ [model]: drafts[model] ?? {} }) })
   } catch { valid = false }
-  const change = (field: ModelDeploymentField, value: string) => onChange({ ...drafts, [model]: { ...drafts[model], [field]: value } })
+  const change = (field: ModelDeploymentField, value: string) => onChange(Object.fromEntries([...Object.entries(drafts), [model, { ...drafts[model], [field]: value }]]))
   const edited = Object.values(drafts[model] ?? {}).some(value => value?.trim())
   const sourceText = (field: ModelDeploymentField) => {
     const evidence = effective.fieldEvidence?.[field]
@@ -103,7 +103,7 @@ export function ProviderModelDeploymentEditor({ provider, model, drafts, onChang
       </View>)}
       {!valid ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('modelDeployment.invalid')}</Text> : null}
       <IsleButton testID="provider-deployment-reset" label={t('modelDeployment.reset')} disabled={disabled || !edited} onPress={() => {
-        const next = { ...drafts }; delete next[model]; onChange(next)
+        onChange(Object.fromEntries(Object.entries(drafts).filter(([id]) => id !== model)))
       }} />
       {provider.modelDeploymentObservations?.models[model] && onClearFeedback ? <View style={{ gap: 6 }}>
         <Text style={body}>{t('modelDeployment.clearFeedbackHint')}</Text>

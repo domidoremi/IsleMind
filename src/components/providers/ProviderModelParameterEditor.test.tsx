@@ -5,7 +5,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { providerRequestSerializer } from '@/bootstrap/providerRequestBinding'
 import { resolveProviderModelParametersForDispatch } from '@/bootstrap/providerModelParameterRuntime'
-import { ProviderModelParameterEditor, type ProviderModelParameterDrafts } from './ProviderModelParameterEditor'
+import { parseModelParameterDrafts, ProviderModelParameterEditor, type ProviderModelParameterDrafts } from './ProviderModelParameterEditor'
 
 let mockTheme: CanonicalThemeId = 'minimal'
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', mockTheme), canonicalThemeId: mockTheme }) }))
@@ -34,6 +34,17 @@ function Editor({ items = models, initialModel = models[0], onSelect }: { items?
 }
 beforeEach(() => { mockTheme = 'minimal' })
 afterEach(() => jest.restoreAllMocks())
+
+it.each(['__proto__', 'constructor', 'prototype'])('rejects a reserved model identity in parameter drafts: %s', model => {
+  const drafts = { [model]: { temperature: '0.5' }, ordinary: { maxTokens: '1024' } }
+  expect(() => parseModelParameterDrafts(drafts)).toThrow('Invalid saved model parameters.')
+  expect(drafts[model]).toEqual({ temperature: '0.5' })
+})
+
+it('retains a valid model identity containing a reserved word in parameter drafts', () => {
+  expect(parseModelParameterDrafts({ '__proto__-model': { temperature: '0.5' }, ordinary: { maxTokens: '1024' } })?.models)
+    .toEqual({ '__proto__-model': { temperature: 0.5 }, ordinary: { maxTokens: 1024 } })
+})
 
 function mockWebPicker() {
   jest.replaceProperty(Platform, 'OS', 'web')

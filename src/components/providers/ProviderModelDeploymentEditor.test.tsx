@@ -19,6 +19,17 @@ function Editor() {
     drafts={{ Writing: { maxTokens: '9999' } }} onChange={() => undefined} deploymentDrafts={drafts} onDeploymentChange={setDrafts} />
 }
 
+it.each(['__proto__', 'constructor', 'prototype'])('rejects a reserved model identity in deployment drafts: %s', model => {
+  const drafts = { [model]: { contextWindow: '12000' }, ordinary: { maxOutputTokens: '1024' } }
+  expect(() => parseModelDeploymentDrafts(drafts)).toThrow('Invalid model deployment configuration.')
+  expect(drafts[model]).toEqual({ contextWindow: '12000' })
+})
+
+it('retains a valid model identity containing a reserved word in deployment drafts', () => {
+  expect(parseModelDeploymentDrafts({ '__proto__-model': { contextWindow: '12000' }, ordinary: { maxOutputTokens: '1024' } })?.models)
+    .toEqual({ '__proto__-model': { contextWindow: 12000 }, ordinary: { maxOutputTokens: 1024 } })
+})
+
 it('previews deployment constraints on real requests and keys alias edits to the actual model', async () => {
   const view = await render(<Editor />)
   await fireEvent.press(view.getByTestId('provider-deployment-toggle'))
