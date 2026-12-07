@@ -111,8 +111,68 @@ function verifyWindowsCommandParsing() {
         assert.throws(() => parse(command, [`a${newline}never-executed`], { env: { PATH: '' } }), TypeError)
       }
     }
+    const plainBatch = parse('islemind-unresolved-review.cmd', args, { env: { PATH: '' } })
+    for (const command of ['"islemind-unresolved-review.cmd"', '"islemind-unresolved-review.cmd',
+      'islemind-unresolved-review.cmd"', 'isle"mind-unresolved-review.cmd']) {
+      assert.deepEqual(parse(command, args, { env: { PATH: '' } }).args, plainBatch.args,
+        'Quotes cannot bypass batch argument escaping on Windows')
+    }
+    for (const separator of [' ', '\t', ',', ';', '=']) {
+      const command = `islemind-unresolved-review${separator}argument`
+      assert.equal(parse(command, [], { env: { PATH: '' } }).args.at(-1), `""${command}""`,
+        'A command remains one quoted program name rather than a shell command with arguments')
+    }
   } finally {
     Object.defineProperty(process, 'platform', descriptor)
+  }
+}
+
+function verifyWindowsBatchInvocation() {
+  if (process.platform !== 'win32') return
+  const os = require('node:os')
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'islemind-windows-command-'))
+  const capture = path.join(directory, 'capture.js')
+  const batch = path.join(directory, 'capture.cmd')
+  try {
+    fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"commonjs"}', 'utf8')
+    fs.writeFileSync(capture, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))', 'utf8')
+    fs.writeFileSync(batch, `@echo off\r\n@"${process.execPath}" "%~dp0capture.js" %*\r\n`, 'utf8')
+    const spawn = require('cross-spawn')
+    const args = ['"&echo ISLEMIND_COMMAND_BOUNDARY', 'two words', '中文',
+      '%ISLEMIND_NEVER_EXPAND%', '!ISLEMIND_NEVER_EXPAND!']
+    for (const command of ['capture.cmd', '"capture.cmd"', '"capture.cmd', 'capture.cmd"', 'cap"ture.cmd']) {
+      const result = spawn.sync(command, args, { cwd: directory, encoding: 'utf8', timeout: 5000, windowsHide: true })
+      assert.equal(result.status, 0, result.stderr)
+      assert.deepEqual(JSON.parse(result.stdout), args, 'Actual cmd.exe preserves each argument literally')
+    }
+    for (const separator of [' ', '\t', ',', ';', '=']) {
+      const result = spawn.sync(`capture.cmd${separator}extra`, args,
+        { cwd: directory, encoding: 'utf8', timeout: 5000, windowsHide: true })
+      assert.notEqual(result.status, 0, 'Command names cannot include a separate argument')
+      assert.equal(result.stdout, '', 'An invalid command cannot run the batch or an injected command')
+    }
+    const parentPathExt = process.env.PATHEXT
+    try {
+      process.env.PATHEXT = '.COM;.EXE'
+      const result = spawn.sync('capture', args, { cwd: directory, env: { ...process.env, PATHEXT: '.COM;.EXE;.CMD' },
+        encoding: 'utf8', timeout: 5000, windowsHide: true })
+      assert.equal(result.status, 0, result.stderr)
+      assert.deepEqual(JSON.parse(result.stdout), args, 'The child PATHEXT selects batch argument escaping')
+    } finally {
+      if (parentPathExt === undefined) delete process.env.PATHEXT
+      else process.env.PATHEXT = parentPathExt
+    }
+  } finally {
+    assert.equal(path.dirname(fs.realpathSync(directory)), fs.realpathSync(os.tmpdir()))
+    assert.equal(fs.lstatSync(directory).isSymbolicLink(), false)
+    const entries = fs.readdirSync(directory)
+    assert.ok(entries.every(name => ['capture.js', 'capture.cmd', 'package.json'].includes(name)))
+    for (const name of entries) {
+      const file = path.join(directory, name)
+      assert.ok(fs.lstatSync(file).isFile() && !fs.lstatSync(file).isSymbolicLink())
+      fs.unlinkSync(file)
+    }
+    fs.rmdirSync(directory)
   }
 }
 
@@ -157,13 +217,14 @@ async function verifyCurrentSecurityFixes() {
   for (const [name, version] of Object.entries({
     'decode-uri-component': '0.5.1', 'markdown-it': '14.3.3', 'shell-quote': '1.11.0',
     compression: '1.8.2', 'source-map-js': '1.2.2', 'node-forge': '1.4.4',
-    'fast-xml-parser': '5.12.1', 'cross-spawn': '7.1.0',
+    'fast-xml-parser': '5.12.1', 'cross-spawn': '7.1.1',
   })) {
     assert.equal(JSON.parse(fs.readFileSync(path.join(packageDirectory(name), 'package.json'), 'utf8')).version, version,
       `${name} runs the reviewed compatible security version`)
   }
   boundedProbe(`(${verifyXmlParserInterop.toString()})().catch(error => { console.error(error); process.exitCode = 1 })`)
   boundedProbe(`(${verifyWindowsCommandParsing.toString()})()`)
+  verifyWindowsBatchInvocation()
   const quote = require('shell-quote').quote
   for (const terminator of ['\n', '\r', '\u2028', '\u2029']) {
     assert.throws(() => quote(['echo', { comment: 'fixture' }, `a${terminator}never-executed;#`]), TypeError)

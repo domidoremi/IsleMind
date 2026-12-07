@@ -273,6 +273,7 @@
     "markdown-it": "14.3.3",
     "shell-quote": "1.11.0",
     "compression": "1.8.2",
+    "cross-spawn": "7.1.1",
     "source-map-js": "1.2.2",
     "node-forge": "1.4.4",
     "brace-expansion@^1": "1.1.21",

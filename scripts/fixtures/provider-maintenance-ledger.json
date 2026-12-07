@@ -2270,6 +2270,41 @@
         "expiresAt": "2026-12-11T00:00:00+09:00",
         "limitations": "Registry still flags 10.2.6. Patch covers escape() leading comment/negation syntax, not every use of glob expressions or prebuilt downstream bundles; Windows noext cannot express ! and safely matches nothing.",
         "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
+      },
+      {
+        "id": "GHSA-w3gc-668g-rf8f",
+        "package": "cross-spawn",
+        "severity": "high",
+        "original": false,
+        "previousVersions": [
+          "7.1.0"
+        ],
+        "currentVersions": [
+          "7.1.1"
+        ],
+        "status": "resolved-by-compatible-upgrade",
+        "owner": "dependency-security-maintainer",
+        "entryPoint": "Expo spawn-async, React Native debugger-shell and execa -> Windows cmd.exe batch invocation",
+        "lockedConsumers": [
+          "@expo/spawn-async@1.8.0",
+          "@react-native/debugger-shell@0.86.3",
+          "eslint@9.39.5",
+          "execa@5.1.1"
+        ],
+        "reachability": {
+          "native": "No direct app/src production import; native artifact reachability is unverified.",
+          "web": "No direct app/src production import; Web artifact reachability is unverified.",
+          "build": "Windows tooling consumer; quoted commands, split arguments and child PATHEXT tested with the official fixed source."
+        },
+        "regressionFiles": [
+          "scripts/dependency-security-tests.js",
+          "scripts/dependency-advisory-audit.js"
+        ],
+        "advisoryUrl": "https://github.com/advisories/GHSA-w3gc-668g-rf8f",
+        "reviewedAt": "2026-12-07T06:12:33.943Z",
+        "nextReview": "2026-12-11T00:00:00+09:00",
+        "limitations": "Source override and lock resolve 7.1.1. Tests used integrity-verified official source through a temporary resolver alias; installed project node_modules still has 7.1.0. No app, native or visual acceptance is claimed.",
+        "reviewEvidence": "scripts/fixtures/dependency-security-review-2026-12-04.json"
       }
     ],
     "reviewHistory": [
@@ -2464,10 +2499,42 @@
       "GHSA-86w9-cpqp-85rv"
     ],
     "resolvedFollowupAdvisories": [
-      "GHSA-3g3m-2fjr-6pw4"
+      "GHSA-3g3m-2fjr-6pw4",
+      "GHSA-w3gc-668g-rf8f"
     ],
     "reviewedAt": "2026-12-04T00:00:00+09:00",
-    "nextReview": "2026-12-11T00:00:00+09:00"
+    "nextReview": "2026-12-11T00:00:00+09:00",
+    "currentRegistryReview": {
+      "checkedAt": "2026-12-07T06:12:33.943Z",
+      "method": "npm public bulk API; exact locked names and versions only; no credentials, dependency installation or lifecycle scripts",
+      "lockSha256": "bca8cd04ac7b3e18e4719a29f1f86a64fe3faa44c47db393aa5583cc4eaa2b78",
+      "lockedPackages": 984,
+      "lockedVersions": 1084,
+      "decision": "needs-review",
+      "registryMatchedAdvisories": 5,
+      "registryMatchedVersions": 6,
+      "issues": [
+        "Unreviewed advisory/version/severity: GHSA-c6wh-w8c3-cv3g:glob@13.0.7",
+        "Unreviewed advisory/version/severity: GHSA-c6wh-w8c3-cv3g:glob@7.2.3"
+      ]
+    },
+    "unresolvedAdvisories": [
+      {
+        "id": "GHSA-c6wh-w8c3-cv3g",
+        "package": "glob",
+        "versions": [
+          "13.0.7",
+          "7.2.3"
+        ],
+        "severity": "moderate",
+        "advisoryUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+        "owner": "dependency-security-maintainer",
+        "status": "needs-review",
+        "nextReview": "2026-12-11T00:00:00+09:00",
+        "findings": "Installed 13.0.7 and 7.2.3 do not contain the v14 slashRoot composition in the advisory. Windows relative ignore controls exclude the target; root-anchored /skip.log ignores fail on plain and brace paths. Explicit absolute ignores pass on a plain 13.0.7 cwd and fail on a brace cwd; legacy7 fails both. These outcomes do not prove the newly reported mechanism or universal safety.",
+        "nextAction": "Review each tooling consumer and parent-supported migration; do not extend existing exceptions or replace old APIs with glob 14 without compatibility evidence."
+      }
+    ]
   },
   "reviewPolicy": {
     "urgentUpstreamTriage": "within one working day",

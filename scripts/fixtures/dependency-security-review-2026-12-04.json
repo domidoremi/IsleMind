@@ -1087,5 +1087,77 @@
         }
       ]
     }
+  ],
+  "followupReviews": [
+    {
+      "checkedAt": "2026-12-07T06:12:33.943Z",
+      "method": "npm public bulk API; exact locked names and versions only; no credentials, dependency installation or lifecycle scripts",
+      "lockSha256": "bca8cd04ac7b3e18e4719a29f1f86a64fe3faa44c47db393aa5583cc4eaa2b78",
+      "lockedPackages": 984,
+      "lockedVersions": 1084,
+      "decision": "needs-review",
+      "registryMatchedAdvisories": 5,
+      "registryMatchedVersions": 6,
+      "issues": [
+        "Unreviewed advisory/version/severity: GHSA-c6wh-w8c3-cv3g:glob@13.0.7",
+        "Unreviewed advisory/version/severity: GHSA-c6wh-w8c3-cv3g:glob@7.2.3"
+      ],
+      "scope": "Current full lock advisory scan and compatible cross-spawn 7.1.1 source fix; existing exceptions and expiry unchanged.",
+      "inputs": {
+        "package.json": "3522c8d09f6d7700bc0087d06c7fa21d40c491b063b6d86486622bde5baab0be",
+        "bun.lock": "bca8cd04ac7b3e18e4719a29f1f86a64fe3faa44c47db393aa5583cc4eaa2b78",
+        "scripts/dependency-security-tests.js": "7b021c84de76297b975bf09e4d6597bb8c20d4fb25b5b19ba7204a809d6b87e5",
+        "scripts/fixtures/provider-maintenance-ledger.json": "7f1c19fb8ccb9958dc3c665f54a1b26ae3ea841af60b014b28eb5a99bf6182c4"
+      },
+      "crossSpawn": {
+        "previousVersion": "7.1.0",
+        "fixedVersion": "7.1.1",
+        "sourceIntegrity": "sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==",
+        "upstreamCommit": "https://github.com/moxystudio/node-cross-spawn/commit/d0ead352a7380492cbb0f6548fa86f19448323c9",
+        "before": "Added quoted-command regression failed with installed 7.1.0 before changing its pinned version.",
+        "after": "Full dependency-security-tests.js passed with the official 7.1.1 source and a temporary resolution alias; 11 real Windows batch invocation cases passed.",
+        "installedVersion": "7.1.0",
+        "installedVersionUpdated": false
+      },
+      "unresolved": [
+        {
+          "id": "GHSA-c6wh-w8c3-cv3g",
+          "package": "glob",
+          "versions": [
+            "13.0.7",
+            "7.2.3"
+          ],
+          "severity": "moderate",
+          "advisoryUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+          "owner": "dependency-security-maintainer",
+          "status": "needs-review",
+          "nextReview": "2026-12-11T00:00:00+09:00",
+          "findings": "Installed 13.0.7 and 7.2.3 do not contain the v14 slashRoot composition in the advisory. Windows relative ignore controls exclude the target; root-anchored /skip.log ignores fail on plain and brace paths. Explicit absolute ignores pass on a plain 13.0.7 cwd and fail on a brace cwd; legacy7 fails both. These outcomes do not prove the newly reported mechanism or universal safety.",
+          "nextAction": "Review each tooling consumer and parent-supported migration; do not extend existing exceptions or replace old APIs with glob 14 without compatibility evidence."
+        }
+      ],
+      "limitations": "A public registry response is time-specific. Source-only dependency verification does not update the installed tree or certify RN Web/native artifacts. Existing four exceptions, all original review evidence and deadlines are retained.",
+      "validation": {
+        "dependencySecurityRegressions": "passed with integrity-verified official cross-spawn 7.1.1 source alias; includes glob/minimatch backports and 11 actual Windows batch cases",
+        "expoSpawnAsync": "passed exact-argument invocation with the same official source alias",
+        "execa": "passed exact-argument invocation with the same official source alias",
+        "maintenanceContracts": {
+          "passed": 73,
+          "failed": 1,
+          "total": 74,
+          "failure": "pre-existing expired ledger.nextReview; unchanged from HEAD",
+          "nextReview": "2026-11-14"
+        },
+        "cleanup": {
+          "files": 63,
+          "logicalBytes": 9838689,
+          "directories": 16,
+          "taskPrefixesRemaining": 0,
+          "driveBeforeAvailableBytes": 719954497536,
+          "driveAfterAvailableBytes": 719939559424,
+          "physicalSpaceAttribution": "Not attributable: concurrent volume writes and ReFS sharing"
+        }
+      }
+    }
   ]
 }
