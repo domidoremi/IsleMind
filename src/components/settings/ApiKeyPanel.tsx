@@ -1244,6 +1244,7 @@ export function ApiKeyPanel({
               <ProviderModelParameterEditor key={provider.id} provider={parameterPreviewProvider} models={parameterModels}
                 initialModel={capabilityModel} selectedModel={parameterModel} onSelectedModelChange={setParameterModel}
                 search={parameterSearch} onSearchChange={setParameterSearch} disabled={isBusy}
+                validationSummary={selectionIssue}
                 drafts={parameterDrafts} onChange={setParameterDrafts} deploymentDrafts={deploymentDrafts} onDeploymentChange={setDeploymentDrafts}
                 onClearDeploymentFeedback={model => setClearedDeploymentFeedback(current => [...new Set([...current, model])])} />
               <IslePressable testID="provider-advanced-connection-toggle" accessibilityRole="button" accessibilityState={{ expanded: advancedConnectionOpen }}

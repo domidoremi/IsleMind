@@ -463,6 +463,7 @@ it.each(['parameter', 'deployment'] as const)('retains a reserved model %s draft
   expect(mockUpdate).not.toHaveBeenCalled()
   expect(mockFlushProviders).not.toHaveBeenCalled()
   expect(screen.getByTestId(field)).toHaveProp('value', value)
+  expect(screen.getAllByRole('alert')).toHaveLength(1)
   for (const alert of screen.getAllByRole('alert')) {
     expect(alert).toHaveTextContent(kind === 'parameter' ? 'usage.parameterInvalid' : 'modelDeployment.invalid')
   }
@@ -476,6 +477,64 @@ it.each(['parameter', 'deployment'] as const)('retains a reserved model %s draft
   await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
   expect(useSettingsStore.getState().providers[0]).toMatchObject({ name: 'Saved after reset',
     modelParameterOverrides: undefined, modelDeploymentOverrides: undefined })
+})
+
+it.each(['parameter', 'deployment'] as const)('keeps one saved %s validation message across tabs, model choices and collapsed fields', async kind => {
+  const original = { ...fixture(), models: ['fixture-model', 'other'], manualModels: ['fixture-model', 'other'] }
+  useSettingsStore.setState({ providers: [original] })
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-configure-model-fixture-model'))
+  await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  const field = kind === 'parameter' ? 'provider-parameter-temperature' : 'provider-deployment-contextWindow'
+  const invalid = kind === 'parameter' ? '2.5' : '-2'
+  const message = kind === 'parameter' ? 'usage.parameterInvalid' : 'modelDeployment.invalid'
+  const otherField = kind === 'parameter' ? 'provider-deployment-contextWindow' : 'provider-parameter-temperature'
+  const otherInvalid = kind === 'parameter' ? '-2' : '2.5'
+  const otherMessage = kind === 'parameter' ? 'modelDeployment.invalid' : 'usage.parameterInvalid'
+  await fireEvent.changeText(screen.getByTestId(field), invalid)
+  expect(screen.getByRole('alert')).toHaveTextContent(message)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(screen.getAllByRole('alert')).toHaveLength(1)
+  expect(screen.getByRole('alert')).toHaveTextContent(message)
+  expect(screen.getByTestId(field)).toHaveProp('value', invalid)
+  expect(useSettingsStore.getState().providers[0]).toBe(original)
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  expect(screen.getByRole('alert')).toHaveTextContent(message)
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  expect(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' })).toBeSelected()
+  expect(screen.getByRole('alert')).toHaveTextContent(message)
+  await fireEvent.press(screen.getByTestId('provider-parameter-choose-model'))
+  await fireEvent.press(screen.getByTestId('provider-parameter-choice-other'))
+  expect(screen.getByRole('alert')).toHaveTextContent(message)
+  await fireEvent.press(screen.getByTestId('provider-parameter-choose-model'))
+  await fireEvent.press(screen.getByTestId('provider-parameter-choice-fixture-model'))
+  expect(screen.getByRole('alert')).toHaveTextContent(message)
+  expect(screen.queryByTestId('provider-deployment-contextWindow')).toBeNull()
+  await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  expect(screen.getByTestId(field)).toHaveProp('value', invalid)
+  await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  expect(screen.queryByTestId('provider-deployment-contextWindow')).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent(message)
+  await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+
+  await fireEvent.changeText(screen.getByTestId(field), kind === 'parameter' ? '0.5' : '12000')
+  await fireEvent.changeText(screen.getByTestId(otherField), otherInvalid)
+  expect(screen.getAllByRole('alert').map(alert => alert.props.children)).toEqual(expect.arrayContaining([message, otherMessage]))
+  expect(screen.getAllByRole('alert')).toHaveLength(2)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  expect(screen.getByRole('alert')).toHaveTextContent(otherMessage)
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await fireEvent.changeText(screen.getByTestId(otherField), kind === 'parameter' ? '12000' : '0.5')
+  await fireEvent.press(screen.getByRole('button', { name: 'common.save' }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({
+    modelParameterOverrides: { models: { 'fixture-model': { temperature: 0.5 } } },
+    modelDeploymentOverrides: { models: { 'fixture-model': { contextWindow: 12000 } } },
+  })
 })
 
 it('clears outdated server limits only when the model deployment edit is saved', async () => {

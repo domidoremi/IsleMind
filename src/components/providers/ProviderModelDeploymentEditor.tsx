@@ -41,9 +41,10 @@ export function parseModelDeploymentDrafts(drafts: ProviderModelDeploymentDrafts
   return parseProviderModelDeploymentConfiguration({ schema: 'islemind.provider-model-deployments.v1', models })
 }
 
-export function ProviderModelDeploymentEditor({ provider, model, drafts, onChange, onClearFeedback, disabled }: {
+export function ProviderModelDeploymentEditor({ provider, model, drafts, onChange, onClearFeedback, disabled, validationSummary }: {
   provider: AIProvider; model: string; drafts: ProviderModelDeploymentDrafts
   onChange(drafts: ProviderModelDeploymentDrafts): void; onClearFeedback?: () => void; disabled?: boolean
+  validationSummary?: string | null
 }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
@@ -101,7 +102,7 @@ export function ProviderModelDeploymentEditor({ provider, model, drafts, onChang
         }} />
         <Text style={body}>{valid ? sourceText(field) : t('modelConfiguration.awaitValid')}</Text>
       </View>)}
-      {!valid ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('modelDeployment.invalid')}</Text> : null}
+      {!valid && validationSummary !== t('modelDeployment.invalid') ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('modelDeployment.invalid')}</Text> : null}
       <IsleButton testID="provider-deployment-reset" label={t('modelDeployment.reset')} disabled={disabled || !edited} onPress={() => {
         onChange(Object.fromEntries(Object.entries(drafts).filter(([id]) => id !== model)))
       }} />

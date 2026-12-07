@@ -43,7 +43,7 @@ export function parseModelParameterDrafts(drafts: ProviderModelParameterDrafts):
   return parseProviderModelParameterConfiguration({ schema: PROVIDER_MODEL_PARAMETERS_SCHEMA, models })
 }
 
-export function ProviderModelParameterEditor({ provider: savedProvider, models, initialModel, selectedModel, onSelectedModelChange, search: controlledSearch, onSearchChange, disabled, drafts, onChange, deploymentDrafts, onDeploymentChange, onClearDeploymentFeedback }: {
+export function ProviderModelParameterEditor({ provider: savedProvider, models, initialModel, selectedModel, onSelectedModelChange, search: controlledSearch, onSearchChange, disabled, drafts, onChange, deploymentDrafts, onDeploymentChange, onClearDeploymentFeedback, validationSummary }: {
   provider: AIProvider
   models: string[]
   initialModel?: string
@@ -57,6 +57,7 @@ export function ProviderModelParameterEditor({ provider: savedProvider, models, 
   deploymentDrafts?: ProviderModelDeploymentDrafts
   onDeploymentChange?: (drafts: ProviderModelDeploymentDrafts) => void
   onClearDeploymentFeedback?: (model: string) => void
+  validationSummary?: string | null
 }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
@@ -162,7 +163,7 @@ export function ProviderModelParameterEditor({ provider: savedProvider, models, 
       })}</Text> : null}
     </View> : null}
     {deploymentDrafts && onDeploymentChange && profile ? <ProviderModelDeploymentEditor provider={provider} model={profile.upstreamModel}
-      drafts={deploymentDrafts} onChange={onDeploymentChange} disabled={disabled}
+      drafts={deploymentDrafts} onChange={onDeploymentChange} disabled={disabled} validationSummary={validationSummary}
       onClearFeedback={onClearDeploymentFeedback ? () => onClearDeploymentFeedback(profile.upstreamModel) : undefined} /> : null}
     {parameterKeys.map(key => {
       const entry = preview?.entries[key]
@@ -182,7 +183,7 @@ export function ProviderModelParameterEditor({ provider: savedProvider, models, 
             onChangeText: text => onChange(Object.fromEntries([...Object.entries(drafts), [selected, { ...drafts[selected], [key]: text }]])),
           }} />
         <View testID={`provider-parameter-preview-${key}`} style={styles.preview}>
-          {invalid ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.parameterInvalid')}</Text>
+          {invalid ? (validationSummary === t('usage.parameterInvalid') ? null : <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.parameterInvalid')}</Text>)
             : <>
               <Text style={[typography.label, { color: colors.text }]}>{t('modelConfiguration.previewValue', {
                 value: !preview ? t('modelConfiguration.awaitValid') : effective ?? t('modelConfiguration.omitted'),
