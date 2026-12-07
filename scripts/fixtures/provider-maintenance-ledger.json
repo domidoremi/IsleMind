@@ -1690,6 +1690,18 @@
         }
       },
       "limitations": "No new public advisory query: prior exact-version scan reused because package inventory and consumers are unchanged. Both glob versions remain needs-review. Four existing exception contents and deadlines unchanged. No application build/export/install, browser run, real provider/Agent request or artifact qualification."
+    },
+    "dependencyMigrationRevalidation": {
+      "checkedAt": "2026-12-07T07:55:53.979Z",
+      "scope": "SDK57 parent-supported tooling migration evaluated in an isolated lock snapshot and seven-package consumer fixture; no application build or install.",
+      "status": "blocked-by-candidate-regression",
+      "candidateAdopted": false,
+      "verification": "Current full dependency-security-tests.js passed, including real sync/async numeric ignores through glob13 public/raw CJS/ESM and glob7 callback API. Candidate probes: 15 groups passed and 8 groups failed; every failure belongs to numeric ignore file walking or reparsing.",
+      "details": {
+        "file": "scripts/fixtures/dependency-security-review-2026-12-04.json",
+        "followupReviewIndex": 3
+      },
+      "limitations": "The 211-package consumer install is not the full 30-entry candidate graph. No browser/native/application qualification; glob advisory remains needs-review and four exception contents and deadlines remain unchanged."
     }
   },
   "security": {
@@ -2697,8 +2709,8 @@
         "owner": "dependency-security-maintainer",
         "status": "needs-review",
         "nextReview": "2026-12-11T00:00:00+09:00",
-        "findings": "Official advisory tested v14.0.4 only. Installed 13.0.7/7.2.3 lack that slashRoot composition; this is not proof of immunity. Nine locked consumer families were reviewed. Expo iOS/Metro relative-ignore controls pass in plain and brace paths; the scope excludes arbitrary absolute rules and artifacts. Parent-supported SDK57 migration resolved only in an isolated candidate (23 dependency changes including xcode 4); project manifest/lock and installed Expo/Jest remain unchanged. The separate test-exclude Windows literal-directory defect is now patched and passes path/discovery/Babel coverage regressions; this does not resolve the glob advisory.",
-        "nextAction": "Validate SDK57 parent-supported glob migration and legacy consumers separately; retain Windows directory-boundary and actual coverage-consumer regressions without treating them as advisory closure."
+        "findings": "Fresh SDK57 parent-supported resolution changes 30 package entries including glob 14.0.8/minimatch 11.0.10 and xcode 4.0.0. The candidate is not adopted: all four glob public/raw CJS/ESM entrypoints leak numeric files for {0..99} and {0..999} ignores in both sync and async walks, while {0..98} passes. Locked 13.0.7 and legacy 7.2.3 pass the same permanent file regressions. Selected candidate Expo iOS/Metro relative exclusions, literal/root-anchored ignores, cancellation and paused streams pass; these do not qualify the full candidate graph or resolve the current glob advisory.",
+        "nextAction": "Re-evaluate a parent-supported candidate after numeric-range Ignore reparsing is fixed and the permanent file, legacy callback, cancellation and stream regressions pass; separately retain the absolute-ignore advisory review. Keep root versions and existing four exception deadlines unchanged."
       }
     ]
   },

@@ -74,6 +74,33 @@ async function verifyIgnoreBudgets(name, glob, directory) {
   }
 }
 
+async function verifyGlobNumericIgnores(name, glob, directory) {
+  const cwd = path.join(directory, 'numeric-ignore')
+  fs.mkdirSync(cwd)
+  try {
+    for (const file of ['0', '98', '99', '100', '999', '1000', 'kept.txt']) {
+      fs.writeFileSync(path.join(cwd, file), 'synthetic numeric-ignore fixture', 'utf8')
+    }
+    for (const [ignore, expected] of [
+      ['{0..98}', ['99', '100', '999', '1000', 'kept.txt']],
+      ['{0..99}', ['100', '999', '1000', 'kept.txt']],
+      ['{0..999}', ['1000', 'kept.txt']],
+    ]) {
+      const options = { cwd, nodir: true, ignore: [ignore] }
+      assert.deepEqual(glob.globSync('*', options).sort(), [...expected].sort(),
+        `${name}: sync walking preserves numeric ignore ${ignore}`)
+      assert.deepEqual((await glob.glob('*', options)).sort(), [...expected].sort(),
+        `${name}: async walking preserves numeric ignore ${ignore}`)
+    }
+  } finally {
+    const resolved = fs.realpathSync(cwd)
+    assert.equal(path.dirname(resolved), fs.realpathSync(directory))
+    assert.equal(path.basename(resolved), 'numeric-ignore')
+    for (const entry of fs.readdirSync(resolved, { withFileTypes: true })) assert.equal(entry.isSymbolicLink(), false)
+    fs.rmSync(resolved, { recursive: true })
+  }
+}
+
 async function verifyTestExcludeDirectoryBoundaries() {
   const { createRequire } = require('node:module')
   const testExcludeRoot = path.dirname(require.resolve('test-exclude'))
@@ -191,6 +218,11 @@ async function verifyDependencyBackports() {
   }
   tree(directory, 5)
   try {
+    const legacyGlob = require(legacyRoot)
+    await verifyGlobNumericIgnores('legacy-callback', {
+      globSync: legacyGlob.sync,
+      glob: require('node:util').promisify(legacyGlob),
+    }, directory)
     const variants = [
       ['public-cjs', require('glob')], ['raw-cjs', require('glob/raw')],
       ['public-esm', await import('glob')], ['raw-esm', await import('glob/raw')],
@@ -201,6 +233,7 @@ async function verifyDependencyBackports() {
       'Public ESM uses the maintained raw implementation and patched external dependencies')
     for (const [name, glob] of variants) {
       await verifyIgnoreBudgets(name, glob, directory)
+      await verifyGlobNumericIgnores(name, glob, directory)
       const patterns = new glob.Glob(Array(30).fill('**/../a/b').join('/'), { cwd: directory, braceExpandMax: 64 })
       assert.equal(patterns.patterns.length, 64, `${name}: minimatch preprocessing is bounded`)
       for (const streaming of [false, true]) {
@@ -241,7 +274,7 @@ async function verifyDependencyBackports() {
       assert.deepEqual(new Set(matches), new Set(glob.globSync('**', { cwd: directory })),
         `${name}: paused streams resume and retain all ordinary matches`)
     }
-    console.log('Dependency regressions passed: glob 13.0.7 public/raw identity, CJS/ESM ignore budgets, cancellation and stream resume, bounded minimatch preprocessing, literal #/! escaping, and legacy matching.')
+    console.log('Dependency regressions passed: glob 13.0.7 public/raw identity, CJS/ESM ignore budgets and numeric-range file exclusions, cancellation and stream resume, bounded minimatch preprocessing, literal #/! escaping, and legacy matching.')
   } finally {
     const resolved = fs.realpathSync(directory)
     assert.equal(path.dirname(resolved).toLowerCase(), fs.realpathSync(os.tmpdir()).toLowerCase())
@@ -250,5 +283,5 @@ async function verifyDependencyBackports() {
   }
 }
 
-module.exports = { verifyDependencyBackports, verifyTestExcludeDirectoryBoundaries, verifyTestExcludeConsumers }
+module.exports = { verifyDependencyBackports, verifyGlobNumericIgnores, verifyTestExcludeDirectoryBoundaries, verifyTestExcludeConsumers }
 if (require.main === module) verifyDependencyBackports().catch(error => { console.error(error); process.exitCode = 1 })

@@ -1274,6 +1274,292 @@
         "failed": 0,
         "total": 74
       }
+    },
+    {
+      "checkedAt": "2026-12-07T07:55:53.979Z",
+      "scope": "Parent-supported SDK57 tooling candidate and permanent numeric-ignore file regressions; rejected candidate, not advisory closure.",
+      "decision": "needs-review",
+      "registryScanReusedFrom": "2026-12-07T06:41:36.503Z",
+      "registryScope": "No new bulk scan: root package inventory, lockfile and consumers are unchanged. Public parent metadata and official glob advisory were separately re-read during this candidate investigation.",
+      "inputs": {
+        "package.json": "566ff4179e6393ad4ed6aebf4dac1c96ea74607d9643a1985db41bea0cbf2d3d",
+        "bun.lock": "e86d318b5d5e7587ab394082fed822c78072cc6b80d7cb2bdf06aa325f7b2117",
+        "scripts/dependency-backport-tests.js": "7bf78c1ec4e4d83331ba16c6174dec5fa12d37239951990d9a3ee594cdb35e9d",
+        "scripts/fixtures/provider-maintenance-ledger.json": "edb11fa39fdfcc02f18e802f2e90f7b5b610ea932ddd8235f884dd3bfecfa300"
+      },
+      "globMigration": {
+        "status": "blocked-by-candidate-regression",
+        "candidateAdopted": false,
+        "advisoryUrl": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
+        "findings": "Fresh SDK57 parent-supported resolution changes 30 package entries including glob 14.0.8/minimatch 11.0.10 and xcode 4.0.0. The candidate is not adopted: all four glob public/raw CJS/ESM entrypoints leak numeric files for {0..99} and {0..999} ignores in both sync and async walks, while {0..98} passes. Locked 13.0.7 and legacy 7.2.3 pass the same permanent file regressions. Selected candidate Expo iOS/Metro relative exclusions, literal/root-anchored ignores, cancellation and paused streams pass; these do not qualify the full candidate graph or resolve the current glob advisory.",
+        "nextAction": "Re-evaluate a parent-supported candidate after numeric-range Ignore reparsing is fixed and the permanent file, legacy callback, cancellation and stream regressions pass; separately retain the absolute-ignore advisory review. Keep root versions and existing four exception deadlines unchanged.",
+        "lockCandidate": {
+          "command": "bun --no-env-file update @expo/cli @expo/config @expo/config-plugins @expo/metro-config @expo/fingerprint --lockfile-only --ignore-scripts --no-progress",
+          "bunVersion": "1.4.2",
+          "manifestByteUnchanged": true,
+          "rootLockUnchanged": true,
+          "snapshotNodeModulesCreated": false,
+          "sha256": "1de35a10b571c7b9a56b1d626a1aeaa4e819ebcdce90e66cf022b059027cb4d8",
+          "changedPackageEntries": 30,
+          "changes": [
+            {
+              "name": "@expo/cli",
+              "before": "@expo/cli@57.0.27",
+              "after": "@expo/cli@57.0.35"
+            },
+            {
+              "name": "@expo/config",
+              "before": "@expo/config@57.0.9",
+              "after": "@expo/config@57.0.12"
+            },
+            {
+              "name": "@expo/config-plugins",
+              "before": "@expo/config-plugins@57.0.9",
+              "after": "@expo/config-plugins@57.0.13"
+            },
+            {
+              "name": "@expo/fingerprint",
+              "before": "@expo/fingerprint@0.20.13",
+              "after": "@expo/fingerprint@0.20.17"
+            },
+            {
+              "name": "@expo/inline-modules",
+              "before": "@expo/inline-modules@0.1.7",
+              "after": "@expo/inline-modules@0.1.10"
+            },
+            {
+              "name": "@expo/metro-config",
+              "before": "@expo/metro-config@57.0.12",
+              "after": "@expo/metro-config@57.0.14"
+            },
+            {
+              "name": "@expo/metro-file-map",
+              "before": "@expo/metro-file-map@57.0.3",
+              "after": "@expo/metro-file-map@57.0.5"
+            },
+            {
+              "name": "@expo/prebuild-config",
+              "before": "@expo/prebuild-config@57.0.16",
+              "after": "@expo/prebuild-config@57.0.21"
+            },
+            {
+              "name": "@expo/require-utils",
+              "before": "@expo/require-utils@57.0.5",
+              "after": "@expo/require-utils@57.0.7"
+            },
+            {
+              "name": "@expo/router-server",
+              "before": "@expo/router-server@57.0.11",
+              "after": "@expo/router-server@57.0.16"
+            },
+            {
+              "name": "agent-cli-detector",
+              "before": "agent-cli-detector@0.1.7",
+              "after": "agent-cli-detector@0.1.8"
+            },
+            {
+              "name": "glob",
+              "before": "glob@13.0.7",
+              "after": "glob@14.0.8"
+            },
+            {
+              "name": "path-scurry",
+              "before": "path-scurry@2.0.2",
+              "after": "path-scurry@3.0.3"
+            },
+            {
+              "name": "uuid",
+              "before": "uuid@11.1.1",
+              "after": null
+            },
+            {
+              "name": "xcode",
+              "before": "xcode@3.0.1",
+              "after": "xcode@4.0.0"
+            },
+            {
+              "name": "glob/minimatch",
+              "before": "minimatch@10.2.6",
+              "after": "minimatch@11.0.10"
+            },
+            {
+              "name": "@isaacs/nonrecursive-glob-match",
+              "before": null,
+              "after": "@isaacs/nonrecursive-glob-match@1.1.0"
+            },
+            {
+              "name": "@expo/cli/@expo/env",
+              "before": null,
+              "after": "@expo/env@2.4.4"
+            },
+            {
+              "name": "@expo/cli/@expo/image-utils",
+              "before": null,
+              "after": "@expo/image-utils@0.11.7"
+            },
+            {
+              "name": "@expo/cli/@expo/log-box",
+              "before": null,
+              "after": "@expo/log-box@57.0.5"
+            },
+            {
+              "name": "@expo/cli/@expo/plist",
+              "before": null,
+              "after": "@expo/plist@0.8.2"
+            },
+            {
+              "name": "@expo/cli/@expo/schema-utils",
+              "before": null,
+              "after": "@expo/schema-utils@57.0.3"
+            },
+            {
+              "name": "@expo/config-plugins/@expo/plist",
+              "before": null,
+              "after": "@expo/plist@0.8.2"
+            },
+            {
+              "name": "@expo/fingerprint/@expo/env",
+              "before": null,
+              "after": "@expo/env@2.6.0"
+            },
+            {
+              "name": "@expo/image-utils/@expo/require-utils",
+              "before": null,
+              "after": "@expo/require-utils@57.0.5"
+            },
+            {
+              "name": "@expo/metro-config/@expo/env",
+              "before": null,
+              "after": "@expo/env@2.4.4"
+            },
+            {
+              "name": "@expo/prebuild-config/@expo/image-utils",
+              "before": null,
+              "after": "@expo/image-utils@0.11.7"
+            },
+            {
+              "name": "@expo/prebuild-config/expo-modules-autolinking",
+              "before": null,
+              "after": "expo-modules-autolinking@57.0.18"
+            },
+            {
+              "name": "expo-modules-autolinking/@expo/require-utils",
+              "before": null,
+              "after": "@expo/require-utils@57.0.5"
+            },
+            {
+              "name": "@expo/prebuild-config/expo-modules-autolinking/commander",
+              "before": null,
+              "after": "commander@7.2.0"
+            }
+          ]
+        },
+        "consumerFixture": {
+          "command": "bun --no-env-file install --ignore-scripts --omit=peer --no-progress",
+          "dependencies": {
+            "@expo/config": "57.0.12",
+            "@expo/config-plugins": "57.0.13",
+            "@expo/metro-config": "57.0.14",
+            "@expo/fingerprint": "0.20.17",
+            "glob": "14.0.8",
+            "minimatch": "11.0.10",
+            "xcode": "4.0.0"
+          },
+          "installReportedPackages": 211,
+          "lockPackageEntries": 227,
+          "completeCandidateGraphVerified": false,
+          "environment": "Empty task-specific profile and public registry config; no project env files, credentials or lifecycle scripts; task-local cache and temporary files. Resolved Bun executable used directly.",
+          "packages": {
+            "glob": {
+              "version": "glob@14.0.8",
+              "integrity": "sha512-w68coPgTFGTQL94gtdcEn5pStLRCySYfa4ixIAjvGPBt5mAsLGc4idY61sWUiy8SO3EfZ10UPzAgcnSikzYh7g=="
+            },
+            "minimatch": {
+              "version": "minimatch@11.0.10",
+              "integrity": "sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw=="
+            },
+            "xcode": {
+              "version": "xcode@4.0.0",
+              "integrity": "sha512-dDaoWzc9EP2fp9FS9PVZUkyvFxY4y1TOV9pcKaKLk++Ei/qb97XDFEVP7GnW7Osii/TzVABJ0jq2F+9/lq0TVA=="
+            }
+          },
+          "sourceSha256": {
+            "glob/dist/commonjs/ignore.js": "4b6bb754221c3ee351730ff87eb6544ed52aa5b268e5632f9b30b51556bcf512",
+            "glob/dist/commonjs/pattern.js": "1608dc63d9a395dfce8ec61e4fb73f459ff213b624c5323e4bfbc8b6e2778c38",
+            "minimatch/dist/commonjs/index.js": "3a1b002635ceba395e129af8cb390d6d85da6ff3009fdec6d6eddc33faa6257d"
+          }
+        },
+        "numericIgnore": {
+          "fixtures": [
+            "0",
+            "98",
+            "99",
+            "100",
+            "999",
+            "1000",
+            "kept.txt"
+          ],
+          "boundaries": [
+            {
+              "ignore": "{0..98}",
+              "candidate": "passed: both walkers exclude 0 and 98"
+            },
+            {
+              "ignore": "{0..99}",
+              "candidate": "failed: both walkers return all seven files, including 0, 98 and 99"
+            },
+            {
+              "ignore": "{0..999}",
+              "candidate": "failed: both walkers return all seven files, including every in-range file"
+            }
+          ],
+          "candidateEntrypoints": [
+            "public-cjs",
+            "raw-cjs",
+            "public-esm",
+            "raw-esm"
+          ],
+          "currentVersions": "13.0.7 four entrypoints and 7.2.3 sync/callback adapter pass every boundary in scripts/dependency-backport-tests.js.",
+          "mechanism": "Ignore.add passes minimatch globParts through Pattern.globString and recompiles them. Minimatch 11 represents numeric ranges of at least 100 values with a Matcher and an internal string marker; that marker is recompiled as literal text. Direct Minimatch still matches the original numeric pattern.",
+          "internalProbe": "new Ignore([\"{0..10000}\"], {}).ignored(...) is false for 0, 9999 and 10000 in public/raw CJS; corresponding direct Minimatch matches 10000."
+        },
+        "candidateValidation": {
+          "passedGroups": 15,
+          "failedGroups": 8,
+          "failed": "Four real-file numeric-ignore groups plus four numeric Ignore reparsing groups; candidate process exit 1. Failure assertions retained.",
+          "literalAndAbsoluteIgnores": "passed four entrypoints, sync/async, five cwd families, relative and root-anchored ignores; posix option and documented Windows native separators checked.",
+          "expansionBudgets": "passed four entrypoints with documented minimatch11 fail-fast RangeError behavior; existing minimatch10 project assertions were not relaxed.",
+          "cancellation": "passed independently for all four entrypoints: promise walk and async stream abort after one directory read, sync stream abort and paused stream resume.",
+          "minimatch": "CJS/ESM bounded child process, ordinary matching and escaped #/! literal checks passed.",
+          "expoConsumers": "Real IOSConfig.Paths PBX discovery and Metro getWatchFolders workspace discovery pass relative Pods/Carthage/node_modules exclusions in plain, brace and bracket fixture roots.",
+          "xcode": "4.0.0 generates 32 unique 24-digit hex IDs; PBX parse/write/reparse and Expo XcodeUtils consumer pass."
+        }
+      },
+      "validation": {
+        "dependencySecurity": "Full current dependency-security-tests.js passed under the offline network guard, including the new legacy callback and four modern entrypoint numeric-file checks.",
+        "maintenanceContracts": {
+          "passed": 74,
+          "failed": 0,
+          "total": 74,
+          "scope": "Host maintenance contracts only; includes a synthetic host performance fixture and does not qualify application performance."
+        },
+        "device": "One ADB device online; pm path com.islemind.app returned exit 1 with no path. No target package available; no device state changed.",
+        "fullAcceptance": false,
+        "nativeVerified": false,
+        "visualAcceptance": false,
+        "loadedRuntimeVerified": false
+      },
+      "cleanup": {
+        "taskRoot": ".expo/dev/glob-sdk57-review-20261207",
+        "files": 13438,
+        "logicalBytes": 119945061,
+        "subdirectories": 1777,
+        "links": 211,
+        "outsideLinks": 0,
+        "removed": true,
+        "scope": "Hidden entries and all absolute paths inspected without traversing links. All 211 cache links resolve inside this task tree. Only isolated source dependencies, cache, snapshot, synthetic fixtures and probe are disposable; existing logs, real installation, user/QA/recovery data are retained."
+      },
+      "limitations": "No candidate upgrade or node_modules edit adopted in the actual project. No full candidate Expo CLI/fingerprint run, candidate bulk advisory scan, application build/export/install, browser run, real provider/Agent request or native/visual qualification. Original four exceptions and 2026-12-11 deadlines unchanged."
     }
   ]
 }
