@@ -224,6 +224,45 @@ it.each(['save', 'delete'] as const)('retains the editor and newer durable templ
   } finally { finish() }
 })
 
+it('keeps the draft and requires a new identity after a same-revision settings replacement', async () => {
+  const view = await screen()
+  await openDraft(view)
+  const replacement = { ...original, name: 'Restored research', configuration: { systemPrompt: 'Restored instructions' } }
+  await act(async () => { await useSettingsStore.getState().updateSettings({ scenePlans: [replacement] }) })
+
+  expect(view.getByTestId('scene-save')).toBeDisabled()
+  expect(view.getByTestId('scene-template-conflict')).toHaveTextContent('scenes.templateConflict')
+  expect(view.getByTestId('scene-name').props.value).toBe('Unpublished research')
+  expect(view.getByTestId('scene-description').props.value).toBe('Unpublished purpose')
+  await fireEvent.press(view.getByTestId('scene-save-as-new'))
+  await fireEvent.press(view.getByTestId('scene-save'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([replacement,
+    expect.objectContaining({ name: 'Unpublished research', description: 'Unpublished purpose', revision: 1 })])
+  expect(useSettingsStore.getState().settings.scenePlans![1].id).not.toBe(original.id)
+})
+
+it('rejects a confirmed deletion after the template was replaced with the same revision', async () => {
+  const view = await screen()
+  await openDraft(view)
+  let confirm!: (value: boolean) => void
+  const confirmation = new Promise<boolean>(resolve => { confirm = resolve })
+  mockConfirm.mockImplementationOnce(() => confirmation)
+  try {
+    await fireEvent.press(view.getByTestId('scene-delete'))
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+    const replacement = { ...original, name: 'Restored research', configuration: { systemPrompt: 'Restored instructions' } }
+    await act(async () => { await useSettingsStore.getState().updateSettings({ scenePlans: [replacement] }) })
+    save.mockClear()
+    await act(async () => { confirm(true); await confirmation })
+
+    await waitFor(() => expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.templateConflict'))
+    expect(view.getByTestId('scene-name').props.value).toBe('Unpublished research')
+    expect(useSettingsStore.getState().settings.scenePlans).toEqual([replacement])
+    expect(save).not.toHaveBeenCalled()
+  } finally { confirm(false) }
+})
+
 it('keeps a capture failure in the overview and exposes a working retry', async () => {
   ;(port.capture as jest.Mock).mockRejectedValueOnce(Error('capture unavailable'))
   const view = await screen({ conversationId: 'capture-source', captureOnOpen: true })

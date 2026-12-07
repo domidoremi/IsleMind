@@ -13,7 +13,7 @@ import { focusedWebPressTarget, useWebRevealFocus } from '@/hooks/useWebRevealFo
 import { useSettingsStore } from '@/store/settingsStore'
 import { useChatStore } from '@/store/chatStore'
 import type { ScenePlan } from '@/core'
-import { SCENE_PLAN_CONFLICT, SCENE_PLAN_LIMIT } from '@/modules/settings'
+import { normalizeScenePlan, scenePlanVersion, SCENE_PLAN_CONFLICT, SCENE_PLAN_LIMIT } from '@/modules/settings'
 import { CONVERSATION_SCENE_PLAN_BUSY, CONVERSATION_SCENE_PLAN_CONFLICT, CONVERSATION_SCENE_PLAN_MISSING,
   type ConversationSummary, type ConversationSummaryReader } from '@/modules/conversations'
 import { ScenePlanEditor } from './ScenePlanEditor'
@@ -43,7 +43,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const threshold = settings.remoteCompactThreshold ?? 0.8
   const [task, setTask] = useState<'edit' | 'apply'>()
   const [form, setForm] = useState<ScenePlanForm>()
-  const [base, setBase] = useState<{ signature: string; revision: number | null }>()
+  const [base, setBase] = useState<{ signature: string; plan: ScenePlan | null }>()
   const [selected, setSelected] = useState<ScenePlan>()
   const [target, setTarget] = useState<ScenePlanTarget>(() => conversationId || currentId
     ? { kind: 'conversation', conversationId: conversationId ?? currentId! } : { kind: 'new' })
@@ -67,10 +67,10 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const dialog = useIsleDialog()
   const leave = useSettingsLeave()
   const signature = JSON.stringify(form)
-  const dirty = !!form && !!base && (base.revision === null || signature !== base.signature)
-  const formConflict = !!form && !!base && (plans.find(plan => plan.id === form.plan.id)?.revision ?? null) !== base.revision
+  const dirty = !!form && !!base && (base.plan === null || signature !== base.signature)
+  const formConflict = !!form && !!base && scenePlanVersion(plans.find(plan => plan.id === form.plan.id)) !== scenePlanVersion(base.plan)
   const valid = form ? scenePlanFromForm(form, catalog) : undefined
-  const stale = previewInvalid || !!preview && plans.find(plan => plan.id === preview.plan.id)?.revision !== preview.plan.revision
+  const stale = previewInvalid || !!preview && scenePlanVersion(plans.find(plan => plan.id === preview.plan.id)) !== scenePlanVersion(preview.plan)
   function clearDraft() { setForm(undefined); setBase(undefined); setFeedback(undefined) }
   useSettingsDraft(dirty, busy, clearDraft, signature)
 
@@ -87,7 +87,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = plan ?? { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration: {} }
     const next = scenePlanToForm(source, threshold)
-    setForm(next); setBase({ signature: JSON.stringify(next), revision: plan?.revision ?? null })
+    setForm(next); setBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
     setTask('edit'); setPreview(undefined); setApplied(undefined); setFeedback(undefined)
   }
   async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string) {
@@ -114,7 +114,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const source: ScenePlan = { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration }
     const next = scenePlanToForm(source, threshold)
-    setForm(next); setBase({ signature: JSON.stringify(next), revision: null }); setTask('edit')
+    setForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setTask('edit')
   }
   useEffect(() => {
     if (!captureOnOpen || !conversationId || capturedRoute.current) return
@@ -183,7 +183,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       <IsleButton testID="scene-save-as-new" label={t('scenes.saveAsNew')} disabled={busy || plans.length >= SCENE_PLAN_LIMIT}
         onPress={() => {
           const next = { ...form, plan: { ...form.plan, id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, revision: 1 } }
-          setForm(next); setBase({ signature: JSON.stringify(next), revision: null }); setFeedback(undefined)
+          setForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setFeedback(undefined)
         }} />
     </View> : null}
     <ScenePlanEditor form={form} catalog={catalog} catalogFailed={catalogFailed} providers={providers}
@@ -194,15 +194,15 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     <View style={styles.actions}>
       <IsleButton testID="scene-save" label={t('common.save')} tone="primary" busy={busy} disabled={!valid || busy || formConflict || !base}
         onPress={() => { if (valid && base) void operation(async signal => {
-          await savePlan(valid, base.revision)
+          await savePlan(valid, base.plan)
           if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.saved', error: false }) }
         }, 'scenes.saveFailed') }} />
       <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => void leave(() => { clearDraft(); setTask(undefined) })} />
-      {base?.revision !== null && base?.revision !== undefined ? <IsleButton testID="scene-delete" label={t('common.delete')} tone="danger" disabled={busy}
+      {base?.plan ? <IsleButton testID="scene-delete" label={t('common.delete')} tone="danger" disabled={busy}
         onPress={() => void operation(async signal => {
           if (!await dialog.confirm({ title: t('scenes.deleteTitle'), message: t('scenes.deleteMessage', { name: form.plan.name }),
             confirmLabel: t('common.delete'), cancelLabel: t('common.cancel'), tone: 'danger', signal }) || signal.aborted) return
-          await removePlan(form.plan.id, base.revision!)
+          await removePlan(form.plan.id, base.plan!)
           if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.deleted', error: false }) }
         }, 'scenes.deleteFailed')} /> : null}
     </View>
@@ -265,7 +265,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
         setTask(id === 'edit' || id === 'apply' ? id : undefined)
         if (!id) { clearDraft(); setSelected(undefined); setPreview(undefined); setApplied(undefined) }
       }}
-      tasks={[{ id: 'edit', title: form ? t(base?.revision === null ? 'scenes.create' : 'scenes.editTemplate') : t('scenes.create'),
+      tasks={[{ id: 'edit', title: form ? t(base?.plan === null ? 'scenes.create' : 'scenes.editTemplate') : t('scenes.create'),
         description: t('scenes.createHint'), icon: 'layers', content: editor },
       ...(selected ? [{ id: 'apply', title: selected.name, description: t('scenes.openHint'), icon: 'layers' as const, content: application }] : [])]}
       overview={overview} />

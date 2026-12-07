@@ -66,7 +66,7 @@ export async function nativeScenePlansEvidence(name: string, input: Record<strin
   if (name === 'scene-conflict') {
     const saved = useSettingsStore.getState().settings.scenePlans?.find(plan => plan.id === 'scene-writing')
     if (!saved) throw new Error('The bounded synthetic plan is missing')
-    await useSettingsStore.getState().saveScenePlan({ ...saved, description: '已由另一项本地操作更新。' }, saved.revision)
+    await useSettingsStore.getState().saveScenePlan({ ...saved, description: '已由另一项本地操作更新。' }, saved)
     return { revision: saved.revision + 1 }
   }
   if (name === 'scene-boundaries') {

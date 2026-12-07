@@ -44,13 +44,69 @@ test('requires the captured version for both saving and deletion, including over
   let collection = [plan]
   const persist = jest.fn(async () => undefined)
   const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist })
-  const first = management.save({ ...plan, name: 'First' }, 1)
-  const second = management.save({ ...plan, name: 'Second' }, 1)
+  const first = management.save({ ...plan, name: 'First' }, plan)
+  const second = management.save({ ...plan, name: 'Second' }, plan)
   await expect(first).resolves.toMatchObject({ name: 'First', revision: 2 })
   await expect(second).rejects.toThrow('scene_plan_conflict')
-  await expect(management.remove(plan.id, 1)).rejects.toThrow('scene_plan_conflict')
+  await expect(management.remove(plan.id, plan)).rejects.toThrow('scene_plan_conflict')
   expect(collection[0].name).toBe('First')
   expect(persist).toHaveBeenCalledTimes(1)
+})
+
+test.each(['save', 'remove'] as const)('rejects %s of a replacement with the same template ID and revision', async operation => {
+  const replacement = { ...plan, name: 'Restored template', configuration: { systemPrompt: 'Restored instructions' } }
+  let collection: ScenePlan[] = [replacement]
+  const persist = jest.fn(async () => undefined)
+  const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist })
+
+  await expect(operation === 'save'
+    ? management.save({ ...plan, name: 'Local draft' }, plan)
+    : management.remove(plan.id, plan)).rejects.toThrow('scene_plan_conflict')
+  expect(collection).toEqual([replacement])
+  expect(persist).not.toHaveBeenCalled()
+})
+
+test.each(['save', 'remove'] as const)('captures the expected template before a queued %s and caller mutation', async operation => {
+  let collection = [plan]
+  let finish!: () => void
+  let entered!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const started = new Promise<void>(resolve => { entered = resolve })
+  const persist = jest.fn().mockImplementationOnce(() => { entered(); return pending }).mockResolvedValue(undefined)
+  const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist })
+  const unrelated = { ...plan, id: 'other-scene' }
+  const first = management.save(unrelated, null)
+  try {
+    await started
+    const expected = normalizeScenePlan(plan)!
+    const replacement = { ...plan, name: 'Restored template' }
+    const queued = (operation === 'save'
+      ? management.save({ ...plan, name: 'Local draft' }, expected)
+      : management.remove(plan.id, expected)).catch(error => error)
+    expected.name = replacement.name
+    collection = collection.map(item => item.id === plan.id ? replacement : item)
+    finish()
+
+    await expect(first).resolves.toEqual(unrelated)
+    expect(await queued).toMatchObject({ message: 'scene_plan_conflict' })
+    expect(collection).toEqual([replacement, unrelated])
+    expect(persist).toHaveBeenCalledTimes(1)
+  } finally { finish() }
+})
+
+test('accepts equivalent template snapshots with reordered object fields and skill variables', async () => {
+  const expected = { ...plan, configuration: { ...plan.configuration, skillIds: ['skill'], skillVariables: { alpha: 'a', beta: 2 } } }
+  let collection: ScenePlan[] = [{ configuration: { skillVariables: { beta: 2, alpha: 'a' }, ...plan.configuration, skillIds: ['skill'] },
+    revision: expected.revision, name: expected.name, schema: expected.schema, id: expected.id }]
+  const persist = jest.fn(async () => undefined)
+  const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist })
+
+  const saved = await management.save({ ...expected, name: 'Renamed' }, expected)
+  expect(saved).toMatchObject({ name: 'Renamed', revision: 2 })
+  expect(expected.configuration.skillVariables).toEqual({ alpha: 'a', beta: 2 })
+  await management.remove(plan.id, { ...saved, configuration: { ...saved.configuration, skillVariables: { beta: 2, alpha: 'a' } } })
+  expect(collection).toEqual([])
+  expect(persist).toHaveBeenCalledTimes(2)
 })
 
 test('restores only its collection after a failed save, queues correction and retains unrelated changes for retry', async () => {
@@ -65,11 +121,11 @@ test('restores only its collection after a failed save, queues correction and re
       if (fail) { fail = false; settings = { ...settings, scenePlans: settings.scenePlans.map(item => ({ ...item })), theme: 'dark' }; throw Error('storage') }
     },
   })
-  await expect(management.save({ ...plan, name: 'Edited' }, 1)).rejects.toThrow('scene_plan_save_failed')
+  await expect(management.save({ ...plan, name: 'Edited' }, plan)).rejects.toThrow('scene_plan_save_failed')
   expect(settings).toEqual({ scenePlans: [plan], theme: 'dark' })
   expect(snapshots).toHaveLength(2)
   expect(snapshots[1]).toEqual(settings)
-  await management.save({ ...plan, name: 'Edited' }, 1)
+  await management.save({ ...plan, name: 'Edited' }, plan)
   expect(settings.scenePlans[0]).toMatchObject({ name: 'Edited', revision: 2 })
 })
 
@@ -77,9 +133,9 @@ test('failed deletion keeps the prior collection and can be retried', async () =
   let collection = [plan]
   const persist = jest.fn().mockRejectedValueOnce(Error('storage')).mockResolvedValue(undefined)
   const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist })
-  await expect(management.remove(plan.id, 1)).rejects.toThrow('scene_plan_save_failed')
+  await expect(management.remove(plan.id, plan)).rejects.toThrow('scene_plan_save_failed')
   expect(collection).toEqual([plan])
-  await management.remove(plan.id, 1)
+  await management.remove(plan.id, plan)
   expect(collection).toEqual([])
 })
 
@@ -89,7 +145,7 @@ test.each(['save', 'remove'] as const)('rejects a stale %s success when the comm
   const pending = new Promise<void>(resolve => { finish = resolve })
   const persist = jest.fn(() => pending)
   const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist })
-  const result = (operation === 'save' ? management.save({ ...plan, name: 'Local edit' }, 1) : management.remove(plan.id, 1)).catch(error => error)
+  const result = (operation === 'save' ? management.save({ ...plan, name: 'Local edit' }, plan) : management.remove(plan.id, plan)).catch(error => error)
   try {
     await Promise.resolve()
     const replacement = { ...plan, name: 'Newer template', revision: 2 }
@@ -107,7 +163,7 @@ test('rejects a stale save success when its committed template is deleted during
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
   const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist: () => pending })
-  const result = management.save({ ...plan, name: 'Local edit' }, 1).catch(error => error)
+  const result = management.save({ ...plan, name: 'Local edit' }, plan).catch(error => error)
   try {
     await Promise.resolve()
     collection = []
@@ -126,7 +182,7 @@ test('rejects deletion success after a settings reset even when the resulting te
   const management = createScenePlanManagement({
     read: () => collection, publish: value => { collection = value }, persist: () => pending, getResetRevision: () => resetRevision,
   })
-  const result = management.remove(plan.id, 1).catch(error => error)
+  const result = management.remove(plan.id, plan).catch(error => error)
   try {
     await Promise.resolve()
     collection = []
@@ -143,7 +199,7 @@ test('accepts a committed template when unrelated templates change during persis
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
   const management = createScenePlanManagement({ read: () => collection, publish: value => { collection = value }, persist: () => pending })
-  const result = management.save({ ...plan, name: 'Local edit' }, 1)
+  const result = management.save({ ...plan, name: 'Local edit' }, plan)
   try {
     await Promise.resolve()
     collection = [{ ...plan, id: 'other' }, { ...collection[0] }]
@@ -168,7 +224,7 @@ test('does not restore the last plan if settings are cleared during a deletion',
     persist,
     getResetRevision: () => resetRevision,
   })
-  await expect(management.remove(plan.id, 1)).rejects.toThrow('scene_plan_save_failed')
+  await expect(management.remove(plan.id, plan)).rejects.toThrow('scene_plan_save_failed')
   expect(collection).toEqual([])
   expect(persist).toHaveBeenCalledTimes(1)
 })

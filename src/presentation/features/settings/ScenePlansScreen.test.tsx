@@ -341,13 +341,14 @@ test.each([
   }
 })
 
-test('changing the selected target clears the old preview; a changed template disables an existing preview', async () => {
+test.each(['revision', 'content'] as const)('changing the target clears the preview; changed template %s disables the old preview', async change => {
   seedPlan()
   const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
   await fireEvent.press(view.getByTestId('scene-saved-research'))
   await fireEvent.press(view.getByTestId('scene-preview'))
   await waitFor(() => expect(view.getByTestId('scene-apply')).toBeTruthy())
-  await act(async () => useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [{ ...plan, revision: 2 }] } })))
+  const replacement = change === 'revision' ? { ...plan, revision: 2 } : { ...plan, configuration: { systemPrompt: 'Restored instructions' } }
+  await act(async () => useSettingsStore.setState(state => ({ settings: { ...state.settings, scenePlans: [replacement] } })))
   expect(view.getByTestId('scene-apply')).toBeDisabled()
   expect(view.getByTestId('scene-preview-stale')).toBeTruthy()
   await fireEvent.press(view.getByLabelText('scenes.target'))

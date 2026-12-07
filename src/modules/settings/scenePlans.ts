@@ -81,6 +81,16 @@ export function normalizeSettingsScenePlans<T extends { scenePlans?: ScenePlan[]
   return scenePlans === undefined || JSON.stringify(scenePlans) === JSON.stringify(settings.scenePlans) ? settings : { ...settings, scenePlans }
 }
 
+export function scenePlanVersion(value: ScenePlan | null | undefined): string {
+  const plan = value == null ? null : normalizeScenePlan(value)
+  if (plan === undefined) throw new TypeError(SCENE_PLAN_INVALID)
+  if (plan?.configuration.skillVariables) {
+    const variables = plan.configuration.skillVariables
+    plan.configuration.skillVariables = Object.fromEntries(Object.keys(variables).sort().map(name => [name, variables[name]]))
+  }
+  return JSON.stringify(plan)
+}
+
 export interface ScenePlanManagementPorts {
   read(): ScenePlan[]
   /** Publishes only this Settings-owned collection, preserving other settings. */
@@ -106,7 +116,7 @@ export function createScenePlanManagement(ports: ScenePlanManagementPorts) {
   }
   async function commit(id: string, next: ScenePlan[], previous: ScenePlan[]) {
     const resetRevision = ports.getResetRevision?.()
-    const committedVersion = JSON.stringify(next.find(plan => plan.id === id) ?? null)
+    const committedVersion = scenePlanVersion(next.find(plan => plan.id === id))
     ports.publish(next)
     try { await ports.persist() }
     catch {
@@ -120,18 +130,19 @@ export function createScenePlanManagement(ports: ScenePlanManagementPorts) {
     }
     const current = ports.read().find(plan => plan.id === id)
     if (ports.getResetRevision?.() !== resetRevision
-      || JSON.stringify(current ? normalizeScenePlan(current) : null) !== committedVersion) {
+      || scenePlanVersion(current) !== committedVersion) {
       throw new Error(SCENE_PLAN_CONFLICT)
     }
   }
   return Object.freeze({
-    save(input: ScenePlan, expectedRevision: number | null): Promise<ScenePlan> {
+    async save(input: ScenePlan, expectedPlan: ScenePlan | null): Promise<ScenePlan> {
       const draft = normalizeScenePlan(input)
-      if (!draft) return Promise.reject(new Error(SCENE_PLAN_INVALID))
+      if (!draft) throw new Error(SCENE_PLAN_INVALID)
+      const expectedVersion = scenePlanVersion(expectedPlan)
       return run(async () => {
         const previous = ports.read()
         const current = previous.find(plan => plan.id === draft.id)
-        if ((current?.revision ?? null) !== expectedRevision) throw new Error(SCENE_PLAN_CONFLICT)
+        if (scenePlanVersion(current) !== expectedVersion) throw new Error(SCENE_PLAN_CONFLICT)
         const revision = current ? current.revision + 1 : 1
         if (!Number.isSafeInteger(revision)) throw new Error(SCENE_PLAN_INVALID)
         const plan = { ...draft, revision }
@@ -141,11 +152,12 @@ export function createScenePlanManagement(ports: ScenePlanManagementPorts) {
         return next.find(item => item.id === plan.id)!
       })
     },
-    remove(id: string, expectedRevision: number): Promise<void> {
+    async remove(id: string, expectedPlan: ScenePlan): Promise<void> {
+      const expectedVersion = scenePlanVersion(expectedPlan)
       return run(async () => {
         const previous = ports.read()
         const current = previous.find(plan => plan.id === id)
-        if (!current || current.revision !== expectedRevision) throw new Error(SCENE_PLAN_CONFLICT)
+        if (!current || scenePlanVersion(current) !== expectedVersion) throw new Error(SCENE_PLAN_CONFLICT)
         await commit(id, previous.filter(plan => plan.id !== id), previous)
       })
     },

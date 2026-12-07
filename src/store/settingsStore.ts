@@ -53,8 +53,8 @@ interface SettingsState {
   setModelFavorite: (providerId: string, modelId: string, favorite: boolean) => Promise<void>
   saveRoutingPlan: (plan: ModelRoutingPlan, expectedPlan?: ModelRoutingPlan | null) => Promise<void>
   removeRoutingPlan: (id: string, expectedPlan?: ModelRoutingPlan) => Promise<void>
-  saveScenePlan: (plan: ScenePlan, expectedRevision: number | null) => Promise<ScenePlan>
-  removeScenePlan: (id: string, expectedRevision: number) => Promise<void>
+  saveScenePlan: (plan: ScenePlan, expectedPlan: ScenePlan | null) => Promise<ScenePlan>
+  removeScenePlan: (id: string, expectedPlan: ScenePlan) => Promise<void>
   setTheme: (theme: ThemeMode) => Promise<void>
   setThemeId: (themeId: ThemeId) => Promise<void>
   setThemeAccent: (themeAccent: string | undefined) => Promise<void>
@@ -736,8 +736,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     await mutateRoutingPlans(id, expectedPlan, state => (state.settings.modelRoutingPlans ?? []).filter(plan => plan.id !== id))
   },
 
-  saveScenePlan: (plan, expectedRevision) => runSettingsEdit(() => scenePlanManagement.save(plan, expectedRevision)),
-  removeScenePlan: (id, expectedRevision) => runSettingsEdit(() => scenePlanManagement.remove(id, expectedRevision)),
+  saveScenePlan: (plan, expectedPlan) => runSettingsEdit(() => scenePlanManagement.save(plan, expectedPlan)),
+  removeScenePlan: (id, expectedPlan) => runSettingsEdit(() => scenePlanManagement.remove(id, expectedPlan)),
 
   updateSettings: (updates: Partial<Settings>) => {
     const conflict = settingsEditConflict()
