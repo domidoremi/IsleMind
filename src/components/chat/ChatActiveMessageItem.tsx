@@ -265,8 +265,10 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
           })
         }}
         onResumePaused={async item => {
+          const signal = getMessageActionSignal()
+          if (signal.aborted) return
           try {
-            if (!await resumePausedConversationMessage(conversationId, item)) {
+            if (!await resumePausedConversationMessage(conversationId, item) && !signal.aborted) {
               dialog.toast({
                 title: t('agentTasks.status.paused'),
                 message: t('messageBubble.resumeUnavailable'),
@@ -275,6 +277,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
               })
             }
           } catch {
+            if (signal.aborted) return
             dialog.toast({
               title: t('agentTasks.status.paused'),
               message: t('messageBubble.resumeFailed'),
@@ -298,9 +301,14 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onConfigure={openAgentWorkflowSettings}
       />
       {answerGroup ? <AnswerVersionNavigator group={answerGroup} displayedMessage={message} busy={answerBusy} disabled={multiSelectActive} hidePreviewReturn={!!linkedMessage}
-        onStop={() => void Promise.resolve(stopConversationMessage(conversationId)).catch(() => {
-          dialog.toast({ title: t('chat.stopFailedMessage'), tone: 'danger' })
-        })}
+        onStop={() => {
+          const signal = getMessageActionSignal()
+          if (signal.aborted) return
+          void Promise.resolve(stopConversationMessage(conversationId)).catch(() => {
+            if (signal.aborted) return
+            dialog.toast({ title: t('chat.stopFailedMessage'), tone: 'danger' })
+          })
+        }}
         onPreviewAttempt={item => {
           onActionMessageChange(null)
           setPreviewAttemptId(item?.id)

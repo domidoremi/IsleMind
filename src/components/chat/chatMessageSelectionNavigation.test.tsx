@@ -13,6 +13,8 @@ import { getWorkflowPendingActionFromMessage } from '@/presentation/features/con
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
 import { workflowDefinitionPolicy } from '@/bootstrap/workflowDefinitions'
 import { createWorkflowSkillSuggestion } from '@/bootstrap/workflowSkills'
+import { getPausedConversationResponseAction } from '@/presentation/features/conversations/pausedConversationResponseAction'
+import { st } from '@/i18n/service'
 import {
   bindConversationStorePersistence,
   releaseConversationStorePersistence,
@@ -62,11 +64,12 @@ jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame
 jest.mock('@/utils/lazyLoad', () => ({ createLazyComponent: () => () => null }))
 jest.mock('@/bootstrap/contentReporting', () => ({ contentReporting: { configuration: null } }))
 jest.mock('@/services/speech', () => ({ speakText: jest.fn() }))
-jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onDelete, onRegenerate, onBranch, onRetry, onSaveWorkflowSkill, isLastAssistant }: {
+jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onDelete, onRegenerate, onBranch, onRetry, onSaveWorkflowSkill, onResumePaused, isLastAssistant }: {
   message: Conversation['messages'][number]; onDelete: (message: Conversation['messages'][number]) => void
   onRegenerate: () => void; onBranch?: (message: Conversation['messages'][number]) => void
   onRetry?: (message: Conversation['messages'][number]) => void; isLastAssistant?: boolean
   onSaveWorkflowSkill?: (message: Conversation['messages'][number]) => void
+  onResumePaused?: (message: Conversation['messages'][number]) => Promise<void>
 }) => {
   const { Pressable, Text } = require('react-native')
   const suggestion = require('@/presentation/features/conversations/workflowSkillSuggestionSelector').getWorkflowSkillSuggestionFromMessage(message)
@@ -83,6 +86,9 @@ jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onDelete, onReg
     {message.role === 'assistant' && message.status === 'done' && suggestion?.ok && suggestion.skill && onSaveWorkflowSkill ?
       <Pressable accessibilityRole="button" accessibilityLabel={'Save skill message ' + message.id}
         onPress={() => onSaveWorkflowSkill(message)}><Text>Save skill</Text></Pressable> : null}
+    {onResumePaused && require('@/presentation/features/conversations/pausedConversationResponseAction').getPausedConversationResponseAction(message) ?
+      <Pressable accessibilityRole="button" accessibilityLabel={'Resume message ' + message.id}
+        onPress={() => void onResumePaused(message)}><Text>Resume</Text></Pressable> : null}
   </>
 } }))
 jest.mock('@shopify/flash-list', () => ({ FlashList: ({ data, renderItem, keyExtractor }: {
@@ -195,6 +201,91 @@ beforeEach(() => {
   jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue(undefined)
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
 })
+
+it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+  (['resume unavailable', 'resume failure', 'stop failure'] as const).map(action => ({ navigation, action })),
+))('retires $action feedback when its actual route is $navigation and returns', async ({ navigation, action }) => {
+  mockSingleMessageActions = true
+  const previous = useChatStore.getState()
+  const source = conversation('source'), next = conversation('next')
+  const stopping = action === 'stop failure'
+  source.messages.push({ id: 'source-answer', role: 'assistant', content: 'Retained completed answer', timestamp: 2, status: 'done' },
+    { id: 'source-attempt', role: 'assistant', content: 'Retained unfinished answer', timestamp: 3, status: 'streaming',
+      answerVersionOf: 'source-answer', ...(!stopping ? { responseLifecycle: {
+        stage: 'paused' as const, startedAt: 2, stageStartedAt: 3,
+        history: [{ stage: 'paused' as const, startedAt: 3, traceId: 'harness-pause-v1:synthetic-run:9' }],
+      } } : {}) })
+  if (!stopping) expect(getPausedConversationResponseAction(source.messages[2])).toEqual({ runId: 'synthetic-run', journalSequence: 9 })
+  const original = JSON.stringify([source, next])
+  const records = new Map([source, next].map(record => [record.id, record]))
+  let finish!: (value: boolean) => void, reject!: (error: Error) => void
+  const pending = new Promise<boolean>((resolve, fail) => { finish = resolve; reject = fail })
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: async id => records.get(id), saveRecord: jest.fn(),
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }), deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+    readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  const runtime: ConversationMessageRuntime = {
+    getLatestResponseRun: stopping ? jest.fn(async () => { throw new Error('Synthetic current stop failure') }) : jest.fn(),
+    cancelResponseRun: jest.fn(), resumePausedResponse: jest.fn(async () => true),
+    startAfterHistoryProjection: jest.fn(), dispatchAfterUserProjection: jest.fn(), startConfirmedWorkflowReply: jest.fn(),
+    listConversationToolManifests: jest.fn(), resolveConversationTool: jest.fn(), saveApprovedWorkflowSkillSuggestion: jest.fn(),
+  }
+  if (stopping) jest.mocked(runtime.getLatestResponseRun).mockImplementationOnce(async () => { await pending; return undefined })
+  else jest.mocked(runtime.resumePausedResponse!).mockImplementationOnce(() => pending)
+  bindConversationStorePersistence(persistence)
+  bindConversationMessageRuntime(runtime)
+  useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    const trigger = stopping ? 'chat.stopGenerating' : 'Resume message source-attempt'
+    await fireEvent.press(view.getByRole('button', { name: trigger }))
+    await waitFor(() => expect(stopping ? runtime.getLatestResponseRun : runtime.resumePausedResponse).toHaveBeenCalledTimes(1))
+    if (stopping) expect(runtime.getLatestResponseRun).toHaveBeenCalledWith(source.id, 'source-attempt')
+    else expect(runtime.resumePausedResponse).toHaveBeenCalledWith(source.id, 'source-attempt', { runId: 'synthetic-run', journalSequence: 9 }, undefined)
+    await act(() => {
+      if (navigation === 'back') router.back()
+      if (navigation === 'covered') router.push('/settings')
+      if (navigation === 'changed conversation') router.setParams({ id: next.id })
+    })
+    if (navigation === 'back') expect(view.getByText('History origin')).toBeVisible()
+    if (navigation === 'covered') expect(view.getByText('Settings destination')).toBeVisible()
+    if (navigation === 'changed conversation') expect(useChatStore.getState().currentId).toBe(next.id)
+    if (navigation === 'back') await act(() => router.push('/chat/source'))
+    if (navigation === 'covered') await act(() => router.back())
+    if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
+    await act(async () => {
+      if (action === 'resume unavailable') finish(false)
+      else reject(new Error('Synthetic delayed control failure'))
+    })
+    const feedback = stopping ? 'chat.stopFailedMessage' : action === 'resume unavailable' ? 'messageBubble.resumeUnavailable' : 'messageBubble.resumeFailed'
+    const staleFeedbackVisible = Boolean(view.queryByText(feedback))
+    expect(useChatStore.getState().error).toBe(stopping ? st('chat.stopFailedMessage') : previous.error)
+    await fireEvent.press(view.getByRole('button', { name: trigger }))
+    await waitFor(() => expect(stopping ? runtime.getLatestResponseRun : runtime.resumePausedResponse).toHaveBeenCalledTimes(2))
+    if (stopping) expect(view.getByText('chat.stopFailedMessage')).toBeVisible()
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    expect(JSON.stringify([...records.values()])).toBe(original)
+    expect(useChatStore.getState().currentId).toBe(source.id)
+    expect(persistence.saveRecord).not.toHaveBeenCalled()
+    expect(persistence.deleteRecord).not.toHaveBeenCalled()
+    expect(persistence.replaceRecords).not.toHaveBeenCalled()
+    expect(runtime.cancelResponseRun).not.toHaveBeenCalled()
+    expect(runtime.dispatchAfterUserProjection).not.toHaveBeenCalled()
+    expect(runtime.startAfterHistoryProjection).not.toHaveBeenCalled()
+    expect(runtime.startConfirmedWorkflowReply).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+    expect(staleFeedbackVisible).toBe(false)
+  } finally {
+    finish(false)
+    await view?.unmount()
+    releaseConversationMessageRuntime(runtime)
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+}, 15000)
 
 it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
   (['resolve', 'reject'] as const).map(outcome => ({ navigation, outcome })),

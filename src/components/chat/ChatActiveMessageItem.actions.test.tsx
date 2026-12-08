@@ -1,6 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
 import { router } from 'expo-router'
-import { regenerateLastConversationAssistant, retryConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
+import { regenerateLastConversationAssistant, retryConversationMessage, resumePausedConversationMessage, stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import type { Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
@@ -9,6 +9,7 @@ const mockChatState = { conversations: [] as Conversation[], draftConversationId
   selectAnswerVersion: jest.fn(async (_conversationId: string, _messageId: string) => {}) }
 let mockBubbleActions: Record<'regenerate' | 'branch' | 'branch retry', () => void>
 let mockSelectAnswer: () => void
+let mockControlActions: Record<'resume' | 'stop', () => void | Promise<void>>
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
@@ -26,24 +27,31 @@ jest.mock('@/presentation/features/conversations/conversationControlCommand', ()
 }))
 jest.mock('@/presentation/features/conversations/conversationMessageActionCommand', () => ({ branchConversationFromMessage: jest.fn(() => 'draft') }))
 jest.mock('./chatMessageBubbleActions', () => ({}))
-jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group, onSelect }: {
-  group: { messages: Conversation['messages'] }; onSelect: (message: Conversation['messages'][number]) => void
+jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group, onSelect, onStop }: {
+  group: { messages: Conversation['messages'] }; onSelect: (message: Conversation['messages'][number]) => void; onStop: () => void
 }) => {
   const { Pressable } = require('react-native')
   mockSelectAnswer = () => onSelect(group.messages[0])
-  return <Pressable accessibilityRole="button" accessibilityLabel="Select saved answer" onPress={mockSelectAnswer} />
+  mockControlActions.stop = onStop
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel="Select saved answer" onPress={mockSelectAnswer} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Stop answer" onPress={onStop} />
+  </>
 } }))
 jest.mock('./ChatMessageFocusNotice', () => ({ ChatMessageFocusNotice: () => null }))
-jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry }: {
+jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry, onResumePaused }: {
   message: Conversation['messages'][number]; onRegenerate: () => void
   onBranch: (message: Conversation['messages'][number]) => void; onRetry: (message: Conversation['messages'][number]) => void
+  onResumePaused: (message: Conversation['messages'][number]) => Promise<void>
 }) => {
   const { Pressable } = require('react-native')
   mockBubbleActions = { regenerate: onRegenerate, branch: () => onBranch(message), 'branch retry': () => onRetry(message) }
+  mockControlActions.resume = () => onResumePaused(message)
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="regenerate" onPress={onRegenerate} />
     <Pressable accessibilityRole="button" accessibilityLabel="branch" onPress={() => onBranch(message)} />
     <Pressable accessibilityRole="button" accessibilityLabel="branch retry" onPress={() => onRetry(message)} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Resume paused answer" onPress={() => { void onResumePaused(message) }} />
   </>
 } }))
 
@@ -77,7 +85,10 @@ function fixture(action: typeof actions[number] | 'latest retry') {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockControlActions = {} as typeof mockControlActions
   jest.mocked(retryConversationMessage).mockResolvedValue(undefined)
+  jest.mocked(resumePausedConversationMessage).mockResolvedValue(true)
+  jest.mocked(stopConversationMessage).mockImplementation(() => undefined)
   mockChatState.selectAnswerVersion.mockResolvedValue(undefined)
 })
 
@@ -91,6 +102,66 @@ function answerSelectionFixture() {
   input.props.answerGroup = { rootId: 'answer', messages: source.messages.slice(1), selected }
   return input
 }
+
+it.each(['resume unavailable', 'resume failure', 'stop failure'] as const)('retires late %s control feedback and old callbacks after returning', async action => {
+  const { props, controller } = answerSelectionFixture()
+  let finish!: (value: boolean) => void, reject!: (error: Error) => void
+  const pending = new Promise<boolean>((resolve, fail) => { finish = resolve; reject = fail })
+  const stopping = action === 'stop failure'
+  if (stopping) jest.mocked(stopConversationMessage).mockReturnValueOnce(pending.then(() => undefined))
+  else jest.mocked(resumePausedConversationMessage).mockReturnValueOnce(pending)
+  const command = stopping ? stopConversationMessage : resumePausedConversationMessage
+  const label = stopping ? 'Stop answer' : 'Resume paused answer'
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    const oldPress = mockControlActions[stopping ? 'stop' : 'resume']
+    await fireEvent.press(view.getByRole('button', { name: label }))
+    expect(command).toHaveBeenCalledTimes(1)
+    controller.abort()
+    const current = new AbortController()
+    await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => current.signal} />)
+    await act(async () => {
+      if (action === 'resume unavailable') finish(false)
+      else reject(new Error('Synthetic late control failure'))
+    })
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+    await act(() => oldPress())
+    expect(command).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByRole('button', { name: label }))
+    expect(command).toHaveBeenCalledTimes(2)
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { finish(false); await view.unmount() }
+})
+
+it.each(['resume', 'stop'] as const)('does not start %s from an expired page', async action => {
+  const { props, controller } = answerSelectionFixture()
+  controller.abort()
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: action === 'stop' ? 'Stop answer' : 'Resume paused answer' }))
+    expect(stopConversationMessage).not.toHaveBeenCalled()
+    expect(resumePausedConversationMessage).not.toHaveBeenCalled()
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each(['resume unavailable', 'resume failure', 'resume success', 'stop failure', 'stop success'] as const)('preserves current control feedback: %s', async outcome => {
+  const { props } = answerSelectionFixture()
+  if (outcome === 'resume unavailable') jest.mocked(resumePausedConversationMessage).mockResolvedValueOnce(false)
+  if (outcome === 'resume failure') jest.mocked(resumePausedConversationMessage).mockRejectedValueOnce(new Error('Synthetic current resume failure'))
+  if (outcome === 'stop failure') jest.mocked(stopConversationMessage).mockRejectedValueOnce(new Error('Synthetic current stop failure'))
+  const stopping = outcome.startsWith('stop')
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: stopping ? 'Stop answer' : 'Resume paused answer' }))
+    expect(stopping ? stopConversationMessage : resumePausedConversationMessage).toHaveBeenCalledTimes(1)
+    expect(stopping ? resumePausedConversationMessage : stopConversationMessage).not.toHaveBeenCalled()
+    expect(props.dialog.toast).toHaveBeenCalledTimes(outcome.endsWith('success') ? 0 : 1)
+    if (!outcome.endsWith('success')) expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining(stopping
+      ? { title: 'chat.stopFailedMessage', tone: 'danger' }
+      : { title: 'agentTasks.status.paused', message: outcome === 'resume unavailable' ? 'messageBubble.resumeUnavailable' : 'messageBubble.resumeFailed' }))
+  } finally { await view.unmount() }
+})
 
 it.each(['resolve', 'reject'] as const)('retires a late answer-selection %s and old callbacks when its page returns', async outcome => {
   const { props, controller } = answerSelectionFixture()
