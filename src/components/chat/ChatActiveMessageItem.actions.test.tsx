@@ -5,8 +5,10 @@ import { branchConversationFromMessage } from '@/presentation/features/conversat
 import type { Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 
-const mockChatState = { conversations: [] as Conversation[], draftConversationIds: new Set<string>() }
+const mockChatState = { conversations: [] as Conversation[], draftConversationIds: new Set<string>(),
+  selectAnswerVersion: jest.fn(async (_conversationId: string, _messageId: string) => {}) }
 let mockBubbleActions: Record<'regenerate' | 'branch' | 'branch retry', () => void>
+let mockSelectAnswer: () => void
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
@@ -24,7 +26,13 @@ jest.mock('@/presentation/features/conversations/conversationControlCommand', ()
 }))
 jest.mock('@/presentation/features/conversations/conversationMessageActionCommand', () => ({ branchConversationFromMessage: jest.fn(() => 'draft') }))
 jest.mock('./chatMessageBubbleActions', () => ({}))
-jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: () => null }))
+jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group, onSelect }: {
+  group: { messages: Conversation['messages'] }; onSelect: (message: Conversation['messages'][number]) => void
+}) => {
+  const { Pressable } = require('react-native')
+  mockSelectAnswer = () => onSelect(group.messages[0])
+  return <Pressable accessibilityRole="button" accessibilityLabel="Select saved answer" onPress={mockSelectAnswer} />
+} }))
 jest.mock('./ChatMessageFocusNotice', () => ({ ChatMessageFocusNotice: () => null }))
 jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry }: {
   message: Conversation['messages'][number]; onRegenerate: () => void
@@ -70,6 +78,75 @@ function fixture(action: typeof actions[number] | 'latest retry') {
 beforeEach(() => {
   jest.clearAllMocks()
   jest.mocked(retryConversationMessage).mockResolvedValue(undefined)
+  mockChatState.selectAnswerVersion.mockResolvedValue(undefined)
+})
+
+function answerSelectionFixture() {
+  const input = fixture('regenerate')
+  const source = mockChatState.conversations[0]
+  source.messages[1].status = 'done'
+  const selected = { ...source.messages[1], id: 'version', answerVersionOf: 'answer', content: 'Second retained answer' }
+  source.messages.push(selected)
+  input.props.message = selected
+  input.props.answerGroup = { rootId: 'answer', messages: source.messages.slice(1), selected }
+  return input
+}
+
+it.each(['resolve', 'reject'] as const)('retires a late answer-selection %s and old callbacks when its page returns', async outcome => {
+  const { props, controller } = answerSelectionFixture()
+  let finish!: () => void, reject!: (error: Error) => void
+  mockChatState.selectAnswerVersion.mockImplementationOnce(() => new Promise<void>((resolve, fail) => { finish = resolve; reject = fail }))
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    const oldSelect = mockSelectAnswer
+    await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' }))
+    expect(mockChatState.selectAnswerVersion).toHaveBeenCalledWith('source', 'answer')
+    controller.abort()
+    const current = new AbortController()
+    await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => current.signal} />)
+    await act(async () => {
+      if (outcome === 'resolve') finish()
+      else reject(new Error('Synthetic late answer selection failure'))
+    })
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+    await act(() => oldSelect())
+    expect(mockChatState.selectAnswerVersion).toHaveBeenCalledTimes(1)
+    expect(props.onActionMessageChange).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' }))
+    expect(mockChatState.selectAnswerVersion.mock.calls).toEqual([['source', 'answer'], ['source', 'answer']])
+    expect(props.onDismissLink).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('does not start answer selection from an expired page', async () => {
+  const { props, controller } = answerSelectionFixture()
+  controller.abort()
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' }))
+    expect(mockChatState.selectAnswerVersion).not.toHaveBeenCalled()
+    expect(props.onActionMessageChange).not.toHaveBeenCalled()
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('keeps the current answer-selection failure visible and allows an explicit retry', async () => {
+  const { props } = answerSelectionFixture()
+  mockChatState.selectAnswerVersion.mockRejectedValueOnce(new Error('Synthetic current answer selection failure'))
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' }))
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledWith({ title: 'answerVersions.saveFailed', tone: 'danger' })
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' }))
+    expect(mockChatState.selectAnswerVersion.mock.calls).toEqual([['source', 'answer'], ['source', 'answer']])
+    expect(props.onDismissLink).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
 })
 
 it.each(actions.flatMap(action => (['accept', 'reject'] as const).map(outcome => ({ action, outcome }))))(

@@ -197,6 +197,93 @@ beforeEach(() => {
 })
 
 it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+  (['resolve', 'reject'] as const).map(outcome => ({ navigation, outcome })),
+))('retires answer-selection feedback after its actual route is $navigation and returns before $outcome', async ({ navigation, outcome }) => {
+  mockSingleMessageActions = true
+  const previous = useChatStore.getState()
+  const source = conversation('source'), next = conversation('next')
+  source.messages.push(
+    { id: 'source-answer', role: 'assistant', content: 'First retained answer', timestamp: 2, status: 'done' },
+    { id: 'source-version', role: 'assistant', content: 'Second retained answer', timestamp: 3, status: 'done', answerVersionOf: 'source-answer' },
+    { id: 'source-attempt', role: 'assistant', content: 'Retained interrupted preview', timestamp: 4, status: 'cancelled',
+      answerVersionOf: 'source-answer', model: 'Synthetic interrupted preview model' },
+  )
+  const original = JSON.stringify([source, next])
+  const records = new Map([source, next].map(record => [record.id, record]))
+  let finish!: () => void, reject!: (error: Error) => void
+  const pending = new Promise<void>((resolve, fail) => { finish = resolve; reject = fail })
+  const saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
+    .mockImplementationOnce(async record => { await pending; records.set(record.id, record) })
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: async id => records.get(id), saveRecord,
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }), deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+    readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  bindConversationStorePersistence(persistence)
+  useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    expect(view.getByText('Second retained answer')).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: 'answerVersions.previous' }))
+    await waitFor(() => expect(saveRecord).toHaveBeenCalledTimes(1))
+    expect(view.getByText('First retained answer')).toBeVisible()
+    expect(JSON.stringify([...records.values()])).toBe(original)
+    await act(() => {
+      if (navigation === 'back') router.back()
+      if (navigation === 'covered') router.push('/settings')
+      if (navigation === 'changed conversation') router.setParams({ id: next.id })
+    })
+    if (navigation === 'back') expect(view.getByText('History origin')).toBeVisible()
+    if (navigation === 'covered') expect(view.getByText('Settings destination')).toBeVisible()
+    if (navigation === 'changed conversation') expect(useChatStore.getState().currentId).toBe(next.id)
+    if (navigation === 'back') await act(() => router.push('/chat/source'))
+    if (navigation === 'covered') await act(() => router.back())
+    if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
+    expect(view.getByText('First retained answer')).toBeVisible()
+    if (outcome === 'resolve') {
+      await fireEvent.press(view.getByText('answerVersions.attempts'))
+      await fireEvent.press(view.getByText('Synthetic interrupted preview model'))
+      expect(view.getByText('Retained interrupted preview')).toBeVisible()
+    }
+    await act(async () => {
+      if (outcome === 'resolve') finish()
+      else reject(new Error('Synthetic delayed answer selection failure'))
+    })
+    const staleFailureVisible = Boolean(view.queryByText('answerVersions.saveFailed'))
+    const stalePreviewCleared = outcome === 'resolve' && !view.queryByText('Retained interrupted preview')
+    expect(useChatStore.getState().currentId).toBe(source.id)
+    if (outcome === 'reject') {
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+      expect(JSON.stringify([...records.values()])).toBe(original)
+      expect(view.getByText('Second retained answer')).toBeVisible()
+      await fireEvent.press(view.getByRole('button', { name: 'answerVersions.previous' }))
+      await waitFor(() => expect(saveRecord).toHaveBeenCalledTimes(2))
+    }
+    if (outcome === 'resolve' && !stalePreviewCleared) {
+      await fireEvent.press(view.getByText('answerVersions.returnToAnswer'))
+    }
+    await waitFor(() => expect(records.get(source.id)?.answerVersionSelections).toEqual({ 'source-answer': 'source-answer' }))
+    expect(view.getByText('First retained answer')).toBeVisible()
+    expect(useChatStore.getState().conversations.find(record => record.id === source.id)?.answerVersionSelections)
+      .toEqual({ 'source-answer': 'source-answer' })
+    expect(records.get(source.id)?.messages).toMatchObject(source.messages)
+    expect(useChatStore.getState().conversations.find(record => record.id === next.id)).toBe(next)
+    expect(records.get(next.id)).toBe(next)
+    expect(persistence.deleteRecord).not.toHaveBeenCalled()
+    expect(persistence.replaceRecords).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+    expect({ staleFailureVisible, stalePreviewCleared }).toEqual({ staleFailureVisible: false, stalePreviewCleared: false })
+  } finally {
+    finish()
+    await view?.unmount()
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+}, 15000)
+
+it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
   (['regenerate', 'branch', 'branch retry', 'save skill'] as const).map(action => ({ navigation, action })),
 ))('retires $action confirmation when its actual conversation route is $navigation', async ({ navigation, action }) => {
   mockSingleMessageActions = true

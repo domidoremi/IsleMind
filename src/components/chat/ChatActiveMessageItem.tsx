@@ -125,12 +125,16 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   })
 
   async function selectAnswer(item: Message) {
+    const signal = getMessageActionSignal()
+    if (signal.aborted) return
     onActionMessageChange(null)
     try {
       await useChatStore.getState().selectAnswerVersion(conversationId, item.id)
+      if (signal.aborted) return
       setPreviewAttemptId(undefined)
       onDismissLink?.()
     } catch {
+      if (signal.aborted) return
       dialog.toast({ title: t('answerVersions.saveFailed'), tone: 'danger' })
     }
   }
