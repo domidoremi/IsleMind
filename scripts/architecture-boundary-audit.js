@@ -4402,6 +4402,15 @@ const chatWorkspaceExtractionContracts = [
       'copyChatMessageProcessTrace',
       'copyChatMessageText',
       'copyChatMessageWorkArtifact',
+      'prepareAndroidUndoDraft',
+      'saveWorkflowSkillFromMessage',
+    ],
+    localDefinitionHelpers: [
+      'continueChatAgentWorkflow',
+      'continueChatMessageWorkArtifact',
+      'copyChatMessageProcessTrace',
+      'copyChatMessageText',
+      'copyChatMessageWorkArtifact',
       'deleteChatMessageWithConfirmation',
       'prepareAndroidUndoDraft',
       'saveWorkflowSkillFromMessage',
@@ -4416,6 +4425,7 @@ const chatWorkspaceExtractionContracts = [
     localDefinitionLabel: 'ChatWorkspace',
     exportedHelpers: [
       'confirmActionForMessage',
+      'deleteChatMessageWithConfirmation',
       'repairAgentEvidenceDraft',
     ],
   },
@@ -10523,6 +10533,17 @@ function runArchitectureBoundaryAuditSelfTest() {
     fs.rmSync(retiredToolchainContractPath)
     const chatWorkspaceExtractionCheck = result.checks.find((check) => check.id === 'chat-workspace-extraction-boundary')
     assert.equal(chatWorkspaceExtractionCheck?.status, 'passed', 'architecture audit self-test keeps ChatWorkspace extracted helper imports complete')
+    const messageActionsPath = path.join(tempRoot, 'src/components/chat/chatActiveWorkspaceActions.ts')
+    const messageActionsText = fs.readFileSync(messageActionsPath, 'utf8')
+    fs.writeFileSync(messageActionsPath, messageActionsText.replace('confirmActionForMessage, deleteChatMessageWithConfirmation, repairAgentEvidenceDraft',
+      'confirmActionForMessage, repairAgentEvidenceDraft'), 'utf8')
+    const missingDeleteActionResult = collectArchitectureBoundaryAudit(tempRoot)
+    assert.ok(
+      missingDeleteActionResult.blockingIssues.some((item) => item.checkId === 'chat-workspace-extraction-boundary'
+        && item.issue === 'chatActiveWorkspaceActions must import deleteChatMessageWithConfirmation from ./chatMessageBubbleActions.'),
+      'architecture audit self-test requires single-message deletion at its workspace lifetime boundary'
+    )
+    fs.writeFileSync(messageActionsPath, messageActionsText, 'utf8')
     assert.ok(
       result.blockingIssues.some((item) => item.checkId === 'network-adapter-containment' && /src\/components\/BadNetwork\.tsx:1/.test(item.issue)),
       'architecture audit self-test blocks fetch outside adapter files'
@@ -11716,7 +11737,7 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
       'src/components/chat/ChatActiveMessageItem.tsx',
       [
         "import { MessageBubble } from './MessageBubble'",
-        "import { continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation, prepareAndroidUndoDraft, saveWorkflowSkillFromMessage } from './chatMessageBubbleActions'",
+        "import { continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact, prepareAndroidUndoDraft, saveWorkflowSkillFromMessage } from './chatMessageBubbleActions'",
         'export interface ChatActiveMessageItemProps {}',
         'export function ChatActiveMessageItem() {',
         '  copyChatMessageText({ dialog, message, t })',
@@ -11726,7 +11747,6 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
         '  continueChatAgentWorkflow({ dialog, message, onApplyStarter, t })',
         '  prepareAndroidUndoDraft({ dialog, message, onApplyStarter, t })',
         '  saveWorkflowSkillFromMessage({ conversationId: conversation.id, dialog, message, refreshSkills, t })',
-        '  deleteChatMessageWithConfirmation({ conversationId: conversation.id, dialog, message, removeMessage, t })',
         '  return <MessageBubble onConfigure={openAgentWorkflowSettings} onSaveWorkflowSkill={() => undefined} />',
         '}',
       ].join('\n'),
@@ -12028,7 +12048,7 @@ function writeArchitectureBoundarySelfTestFixture(projectRoot) {
       [
         "import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'",
         "import { confirmConversationModelSwitch, testConversationHeaderModel, testConversationMessageModel } from './chatModelActions'",
-        "import { confirmActionForMessage, repairAgentEvidenceDraft } from './chatMessageBubbleActions'",
+        "import { confirmActionForMessage, deleteChatMessageWithConfirmation, repairAgentEvidenceDraft } from './chatMessageBubbleActions'",
         'export interface ChatActiveWorkspaceActions {}',
         'export function useChatActiveWorkspaceActions() {',
         '  stopConversationMessage(conversation.id)',
