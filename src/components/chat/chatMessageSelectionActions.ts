@@ -6,6 +6,7 @@ import * as Linking from 'expo-linking'
 import * as Sharing from 'expo-sharing'
 
 import { buildConversationDeepLink } from '@/presentation/app-shell/conversationDeepLink'
+import { getConversationStoreRestoreRevision, isConversationStoreRestoreBlocked } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Conversation, Message } from '@/types/chatContracts'
 
 import { buildSelectedMessagesExportFileName, formatSelectedMessagesForExport } from './messageSelectionFormatting'
@@ -142,6 +143,8 @@ export async function deleteSelectedMessagesWithConfirmation({
   t: TFunction
   removeMessages: (id: string, messageIds: ReadonlySet<string>) => number
 }): Promise<number> {
+  const restoreRevision = getConversationStoreRestoreRevision()
+  if (isConversationStoreRestoreBlocked()) return 0
   const selected = new Set(selectedMessages.map((message) => message.id))
   if (!selected.size) {
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
@@ -154,7 +157,7 @@ export async function deleteSelectedMessagesWithConfirmation({
     cancelLabel: t('common.cancel'),
     tone: 'danger',
   })
-  if (!confirmed) return 0
+  if (!confirmed || isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return 0
 
   const removed = removeMessages(conversationId, selected)
   if (!removed) {
