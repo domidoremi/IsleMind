@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import { createContext } from 'react'
 import { router } from 'expo-router'
 import { Platform } from 'react-native'
+import type { Conversation } from '@/types/chatContracts'
 import { ConversationRow } from './ConversationRow'
+import { toConversationRowData } from './conversationRowData'
 
 const mockRename = jest.fn<Promise<boolean>, [string, string]>()
 const mockDelete = jest.fn<Promise<boolean>, [string]>()
@@ -94,7 +96,7 @@ it('keeps the stored ID for selection when opening a standalone row with a liter
   expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'chat%252Fpart', returnTo: 'history' } })
 })
 
-it.each([-8_640_000_000_000_001, 8_640_000_000_000_001])('keeps a legacy history row with an invalid date %s readable and openable', async updatedAt => {
+it.each([Number.NaN, -8_640_000_000_000_001, 8_640_000_000_000_001])('keeps a legacy history row with an invalid date %s readable and openable', async updatedAt => {
   const imported = { ...conversation, updatedAt }
   const before = JSON.stringify(imported)
   const onOpen = jest.fn()
@@ -120,6 +122,53 @@ it.each([
   expect(screen.getByText(label)).toBeVisible()
   await view.rerender(<ConversationRow conversation={{ ...imported }} index={0} themeId="minimal" now={60_001} onOpen={onOpen} />)
   expect(screen.getByText(label)).toBeVisible()
+  expect(JSON.stringify(imported)).toBe(before)
+})
+
+it.each([false, true])('shows a restored Unix epoch in the app language and accessible description (loaded=%s)', async loaded => {
+  mockShowDateValues = true
+  const restored: Conversation = { id: conversation.id, title: conversation.title, updatedAt: 0,
+    createdAt: new Date(2026, 4, 16, 12).getTime(), providerId: null, model: null,
+    systemPrompt: '', temperature: 1, maxTokens: 128,
+    messages: [{ id: 'retained-message', role: 'user', status: 'done', content: conversation.preview, timestamp: new Date(2026, 4, 17, 12).getTime() }] }
+  const restoredBefore = JSON.stringify(restored)
+  const imported = loaded ? toConversationRowData(restored) : { ...conversation, updatedAt: restored.updatedAt }
+  const before = JSON.stringify(imported)
+  const onOpen = jest.fn()
+  const page = (language: string) => <mockRowLanguageContext.Provider value={language}><ConversationRow conversation={imported}
+    index={0} themeId="minimal" now={new Date(2026, 4, 26, 12).getTime()} onOpen={onOpen} /></mockRowLanguageContext.Provider>
+  const view = await render(page('zh-CN'))
+  const entry = button(imported.title)
+  for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+    await view.rerender(page(language))
+    const meta = `conversation.updatedDate: ${new Date(0).toLocaleDateString(language)}`
+    expect(screen.getByText(meta)).toBeVisible()
+    expect(button(imported.title)).toBe(entry)
+    expect(entry.props.accessibilityValue.text).toBe(`${imported.preview}. ${meta}.`)
+    expect(screen.queryByText('conversation.updatedUnknown')).toBeNull()
+  }
+  await fireEvent.press(entry)
+  expect(onOpen).toHaveBeenCalledWith(imported.id)
+  expect(mockRename).not.toHaveBeenCalled()
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(JSON.stringify(imported)).toBe(before)
+  expect(JSON.stringify(restored)).toBe(restoredBefore)
+})
+
+it('updates the relative time of a known epoch when the history clock advances', async () => {
+  mockShowDateValues = true
+  const imported = { ...conversation, updatedAt: 0 }
+  const before = JSON.stringify(imported)
+  const onOpen = jest.fn()
+  const view = await render(<ConversationRow conversation={imported} index={0} themeId="minimal" now={1} onOpen={onOpen} />)
+  const entry = button(imported.title)
+  await view.rerender(<ConversationRow conversation={{ ...imported }} index={0} themeId="minimal" now={60_001} onOpen={onOpen} />)
+  expect(screen.getByText('conversation.updatedMinutesAgo')).toBeVisible()
+  expect(button(imported.title)).toBe(entry)
+  expect(entry.props.accessibilityValue.text).toBe(`${imported.preview}. conversation.updatedMinutesAgo.`)
+  expect(onOpen).not.toHaveBeenCalled()
+  expect(mockRename).not.toHaveBeenCalled()
+  expect(mockDelete).not.toHaveBeenCalled()
   expect(JSON.stringify(imported)).toBe(before)
 })
 

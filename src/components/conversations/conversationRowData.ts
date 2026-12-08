@@ -18,7 +18,7 @@ export function toConversationRowData(conversation: Conversation, matchPreview?:
   return {
     id: conversation.id,
     title: conversation.title,
-    updatedAt: conversation.updatedAt || lastMessage?.timestamp || conversation.createdAt,
+    updatedAt: conversation.updatedAt ?? lastMessage?.timestamp ?? conversation.createdAt,
     preview: matchPreview ?? previewMessage(lastMessage),
     status: lastMessage?.status,
   }

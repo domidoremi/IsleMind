@@ -451,7 +451,7 @@ function areConversationRowConversationsEqual(previous: ConversationRowData, nex
 }
 
 function getRelativeTimeRenderToken(timestamp: number | undefined, now: number): string {
-  if (!timestamp || !Number.isFinite(timestamp) || Math.abs(timestamp) > MAX_ROW_TIMESTAMP) return 'unknown'
+  if (timestamp === undefined || !Number.isFinite(timestamp) || Math.abs(timestamp) > MAX_ROW_TIMESTAMP) return 'unknown'
   const elapsed = Math.max(0, now - timestamp)
   if (elapsed < ROW_MINUTE_MS) return 'just-now'
   if (elapsed < ROW_HOUR_MS) return `minute:${Math.max(1, Math.floor(elapsed / ROW_MINUTE_MS))}`
@@ -502,7 +502,7 @@ function conversationRowStatusTone(status: ConversationRowData['status']): 'warn
 }
 
 function formatConversationUpdatedAt(timestamp: number | undefined, now: number, language: string, t: TFunction): string {
-  if (!timestamp || !Number.isFinite(timestamp) || Math.abs(timestamp) > MAX_ROW_TIMESTAMP) return t('conversation.updatedUnknown')
+  if (timestamp === undefined || !Number.isFinite(timestamp) || Math.abs(timestamp) > MAX_ROW_TIMESTAMP) return t('conversation.updatedUnknown')
   const elapsed = Math.max(0, now - timestamp)
   if (elapsed < ROW_MINUTE_MS) return t('conversation.updatedJustNow')
   if (elapsed < ROW_HOUR_MS) return t('conversation.updatedMinutesAgo', { count: Math.max(1, Math.floor(elapsed / ROW_MINUTE_MS)) })
