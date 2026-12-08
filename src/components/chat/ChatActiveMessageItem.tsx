@@ -317,4 +317,16 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onSelect={item => void selectAnswer(item)} /> : null}
     </MotiView>
   )
+}, (previous, next) => {
+  const keys = Object.keys(previous) as (keyof ChatActiveMessageItemProps)[]
+  if (keys.length !== Object.keys(next).length) return false
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(next, key)) return false
+    if (key !== 'selectedMessageIds' && !Object.is(previous[key], next[key])) return false
+  }
+  if (previous.selectedMessageIds === next.selectedMessageIds) return true
+  // Selection in another row must not invalidate this row's message content.
+  // Retain every version and linked preview that this row can display.
+  return [previous.message, previous.linkedMessage, ...(previous.answerGroup?.messages ?? [])]
+    .every(item => !item || previous.selectedMessageIds.has(item.id) === next.selectedMessageIds.has(item.id))
 })

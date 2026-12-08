@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { Text } from 'react-native'
 import { ExpoRoot, router, Stack } from 'expo-router'
 import { getMockContext } from 'expo-router/testing-library'
@@ -34,6 +34,8 @@ let mockEditing: Promise<void> | undefined
 let mockMotion: 'none' | 'full' = 'none'
 let mockSingleMessageActions = false
 let mockActualMessageBubble = false
+const mockMessageContentRenders = new Map<string, number>()
+const mockTranslate = (key: string) => key
 const mockApplyStarter = jest.fn()
 let mockDialog: ReturnType<typeof useIsleDialog>
 
@@ -58,7 +60,7 @@ jest.mock('react-native-safe-area-context', () => ({
   ...jest.requireActual('react-native-safe-area-context'),
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: 'en' } }) }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('react-native-gesture-handler', () => {
@@ -67,7 +69,10 @@ jest.mock('react-native-gesture-handler', () => {
 })
 jest.mock('./MessageContent', () => {
   const { Text } = require('react-native')
-  return { MessageContent: ({ content }: { content: string }) => <Text>{content}</Text> }
+  return { MessageContent: ({ content }: { content: string }) => {
+    if (mockActualMessageBubble) mockMessageContentRenders.set(content, (mockMessageContentRenders.get(content) ?? 0) + 1)
+    return <Text>{content}</Text>
+  } }
 })
 jest.mock('./theme-surfaces/ChatThemeSurfaces', () => ({ MessageBubbleThemeSurface: ({ children }: any) => children }))
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: any) => children }))
@@ -124,6 +129,8 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
   const { useIsleDialog } = require('@/components/ui/isle/Dialog')
   const { useChatStore } = require('@/store/chatStore')
   const { Pressable, Text } = require('react-native')
+  const noop = () => {}
+  const refreshSkills = async () => {}
   return { ChatWorkspace: ({ active, conversation }: { active: boolean; conversation: Conversation }) => {
     const controllers = useChatActiveWorkspaceControllers({
       active, conversation, dialog: useIsleDialog(), onApplyStarter: mockApplyStarter,
@@ -136,10 +143,10 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
       regenerableAssistantId: conversation.messages.findLast(message => message.role === 'assistant')?.id,
       conversationTasks: [], viewportHeight: 800, messageListBottomPadding: 0,
       visualTopInset: 0, listRef: { current: null },
-      dialog: useIsleDialog(), onApplyStarter: mockApplyStarter, refreshSkills: async () => {},
-      openAgentWorkflowSettings: () => {},
-      goProviders: () => {}, goMemoryReview: () => {}, setComposerPanel: () => {},
-      activeActionMessageId: null, setActiveActionMessageId: () => {},
+      dialog: useIsleDialog(), onApplyStarter: mockApplyStarter, refreshSkills,
+      openAgentWorkflowSettings: noop,
+      goProviders: noop, goMemoryReview: noop, setComposerPanel: noop,
+      activeActionMessageId: null, setActiveActionMessageId: noop,
       messageSelectionController: selection, messageListController: controllers.messageListController,
       activeActions: controllers.activeActions, layoutState: {
         closeOptionsFromBackground: () => {}, conversationHeaderTopPadding: 0, emptyConversationTopPadding: 0,
@@ -210,6 +217,7 @@ beforeEach(() => {
   mockMotion = 'none'
   mockSingleMessageActions = false
   mockActualMessageBubble = false
+  mockMessageContentRenders.clear()
   jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
   jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
   jest.mocked(Sharing.shareAsync).mockResolvedValue(undefined)
@@ -217,6 +225,85 @@ beforeEach(() => {
   jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue(undefined)
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
 })
+
+it.each(['selected answer', 'interrupted preview'] as const)('rerenders only changed message content when actual multi-selection is toggled from %s', async mode => {
+  mockSingleMessageActions = true
+  mockActualMessageBubble = true
+  const previous = useChatStore.getState()
+  const source = conversation('source')
+  source.messages.push(
+    { id: 'old-answer', role: 'assistant', content: 'Earlier retained answer', timestamp: 2, status: 'cancelled' },
+    { id: 'selected-answer', role: 'assistant', content: 'Selected retained answer', timestamp: 3, status: 'done', answerVersionOf: 'old-answer' },
+    { id: 'follow-up', role: 'user', content: 'Retained follow-up', timestamp: 4, status: 'done' },
+    { id: 'last-answer', role: 'assistant', content: 'Last retained answer', timestamp: 5, status: 'done' },
+  )
+  const original = JSON.stringify([source])
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: jest.fn(async () => source), saveRecord: jest.fn(),
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }), deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+    readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  bindConversationStorePersistence(persistence)
+  useChatStore.setState({ conversations: [source], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    if (mode === 'interrupted preview') {
+      await fireEvent.press(view.getByText('answerVersions.attempts'))
+      await fireEvent.press(view.getByText(/^answerVersions.attempt ·/))
+    }
+    await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+    expect(view.getByTestId('selected-message-count').props.children).toBe(1)
+    const answer = source.messages[mode === 'interrupted preview' ? 1 : 2]
+    const hidden = source.messages[mode === 'interrupted preview' ? 2 : 1]
+    expect(view.queryByText(hidden.content)).toBeNull()
+    expect(view.getByText(answer.content)).toBeVisible()
+    const unchanged = [source.messages[0], answer, source.messages[3]]
+    const renders = new Map(mockMessageContentRenders)
+    const last = source.messages[4]
+    let lastRenders = renders.get(last.content)!
+    expect(lastRenders).toBeGreaterThan(0)
+    for (const selected of [true, false, true, false]) {
+      const toggle = within(view.getByTestId('chat-message-' + last.id)).getByRole('checkbox')
+      await fireEvent.press(toggle)
+      expect(toggle.props.accessibilityState.checked).toBe(selected)
+      expect(view.getByTestId('selected-message-count').props.children).toBe(selected ? 2 : 1)
+      expect(mockMessageContentRenders.get(last.content)).toBe(++lastRenders)
+      expect(unchanged.map(item => [item.id, mockMessageContentRenders.get(item.content)]))
+        .toEqual(unchanged.map(item => [item.id, renders.get(item.content)]))
+      expect(within(view.getByTestId('chat-message-source-message')).getByRole('checkbox').props.accessibilityState.checked).toBe(true)
+      expect(within(view.getByTestId('chat-message-' + answer.id)).getByRole('checkbox').props.accessibilityState.checked).toBe(false)
+    }
+    let answerRenders = renders.get(answer.content)!
+    for (const selected of [true, false]) {
+      const toggle = within(view.getByTestId('chat-message-' + answer.id)).getByRole('checkbox')
+      await fireEvent.press(toggle)
+      expect(toggle.props.accessibilityState.checked).toBe(selected)
+      expect(view.getByTestId('selected-message-count').props.children).toBe(selected ? 2 : 1)
+      expect(mockMessageContentRenders.get(answer.content)).toBe(++answerRenders)
+      for (const item of [source.messages[0], source.messages[3]]) {
+        expect(mockMessageContentRenders.get(item.content)).toBe(renders.get(item.content))
+      }
+      expect(mockMessageContentRenders.get(last.content)).toBe(lastRenders)
+      expect(view.queryByText(hidden.content)).toBeNull()
+    }
+    await fireEvent.press(within(view.getByTestId('chat-message-source-message')).getByRole('checkbox'))
+    expect(view.getByTestId('selected-message-count').props.children).toBe(0)
+    expect(view.queryAllByRole('checkbox')).toHaveLength(0)
+    expect(view.getByText(answer.content)).toBeVisible()
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    expect(JSON.stringify([source])).toBe(original)
+    expect(persistence.saveRecord).not.toHaveBeenCalled()
+    expect(persistence.deleteRecord).not.toHaveBeenCalled()
+    expect(persistence.replaceRecords).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+}, 15000)
 
 it.each(['unavailable', 'failure'] as const)('retains the actual continuation lock across route coverage and releases after late %s', async outcome => {
   mockSingleMessageActions = true
