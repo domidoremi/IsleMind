@@ -1,5 +1,5 @@
 import { formatReportedTokens, reportedTotalTokens, reportedCacheTokens } from '@/presentation/features/settings/usageTokenPresentation'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Platform, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { ModelEnvironmentNavigation } from '@/presentation/features/settings/ModelEnvironmentNavigation'
@@ -36,7 +36,7 @@ import { useSettingsStore } from '@/store/settingsStore'
 import { getProviderSelectableModels } from '@/utils/providerModels'
 import { subscribeConversationRecordRemoval } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { buildUsageRecordFilter, DEFAULT_USAGE_FILTERS, encodeUsageRouteSnapshot, usageRouteSnapshot } from '@/presentation/features/settings/usageNavigation'
-import { usageCostSources, usageKnownCost, usageCount, usageDuration } from '@/presentation/features/settings/usageExecutionPresentation'
+import { usageCostSources, usageKnownCost, usageCount, usageDateTime, usageDuration } from '@/presentation/features/settings/usageExecutionPresentation'
 
 import { resolveChatModelDisplayName } from '../chat/chatIdentityPresentation'
 import {
@@ -75,6 +75,8 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
 } = {}) {
   const { t, i18n } = useTranslation()
   const dialog = useIsleDialog()
+  const pricingDeleteFeedbackKey = useId()
+  const historyClearFeedbackKey = useId()
   const insets = useSafeAreaInsets()
   const providers = useSettingsStore((state) => state.providers)
   const modelDisplayAliases = useSettingsStore((state) => state.settings.modelDisplayAliases)
@@ -82,21 +84,22 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const [activeTab, setActiveTab] = useState<UsageStatisticsTab>(initialView)
   const [offset, setOffset] = useState(initialOffset)
   const runtimeFilter = useMemo(() => buildUsageRecordFilter(filters), [filters])
+  const filterKey = JSON.stringify(runtimeFilter)
   const queryKey = JSON.stringify([runtimeFilter, offset])
-  const [result, setResult] = useState<{ queryKey: string; snapshot: UsageStatisticsSnapshot | null }>()
+  const [result, setResult] = useState<{ queryKey: string; filterKey: string; snapshot: UsageStatisticsSnapshot | null }>()
   const [loadError, setLoadError] = useState<{ queryKey: string; message: string }>()
   const errorMessage = loadError?.queryKey === queryKey ? loadError.message : undefined
   const screenState = errorMessage !== undefined ? 'error' : result?.queryKey === queryKey ? 'ready' : 'loading'
   const snapshot = result?.queryKey === queryKey ? result.snapshot : null
+  const filterSnapshot = result?.filterKey === filterKey ? result.snapshot : null
   const [titleRevision, setTitleRevision] = useState(0)
+  const titleGroups = activeTab === 'conversations' ? snapshot?.conversations : undefined
   const conversationTitleScope = useMemo(() => {
     const ids = new Set<string>()
     if (filters.conversation) ids.add(filters.conversation)
-    if (activeTab === 'conversations') {
-      for (const group of snapshot?.conversations ?? []) ids.add(group.conversationId)
-    }
+    for (const group of titleGroups ?? []) ids.add(group.conversationId)
     return { ids, revision: titleRevision }
-  }, [activeTab, filters.conversation, snapshot, titleRevision])
+  }, [filters.conversation, titleGroups, titleRevision])
   const [conversationTitles, setConversationTitles] = useState<{
     scope: typeof conversationTitleScope
     byId?: ReadonlyMap<string, string>
@@ -109,7 +112,10 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const [clearing, setClearing] = useState(false)
   const [exportingFormat, setExportingFormat] = useState<UsageExportFormat | null>(null)
   const exportLock = useRef(false)
+  const clearLock = useRef(false)
   const [savingPricingOverrideId, setSavingPricingOverrideId] = useState<string | 'new' | null>(null)
+  const pendingPricingDeletes = useRef(new Set<string>())
+  const [deletingPricingOverrideIds, setDeletingPricingOverrideIds] = useState<ReadonlySet<string>>(() => new Set())
   const [requestDetail, setRequestDetail] = useState<UsageRequestDetailState>(null)
   const loadSequence = useRef(0)
   const pricingLoadSequence = useRef(0)
@@ -135,14 +141,14 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     try {
       const nextSnapshot = await loadUsageStatistics({ filter: runtimeFilter, limit: 100, offset })
       if (loadSequence.current !== sequence) return
-      setResult({ queryKey, snapshot: nextSnapshot })
+      setResult({ queryKey, filterKey, snapshot: nextSnapshot })
     } catch (error) {
       if (loadSequence.current !== sequence) return
       setLoadError({ queryKey, message: describeUserFacingError(error, t, { headlineKey: 'usage.loadFailed' }) })
     } finally {
       if (loadSequence.current === sequence) setRefreshing(false)
     }
-  }, [runtimeFilter, offset, queryKey, result, t])
+  }, [runtimeFilter, offset, queryKey, filterKey, result, t])
 
   const refreshPricing = useCallback(async (knownEntries?: readonly UsagePricingEntry[]) => {
     const sequence = ++pricingLoadSequence.current
@@ -198,19 +204,23 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
 
   const filterOptions = useMemo(() => {
     const providerOptionsById = new Map(providers.map(provider => [provider.id, resolveProviderDisplayName(provider, t('providerSettings.customProvider'))]))
-    for (const group of result?.snapshot?.providers ?? []) {
+    for (const group of filterSnapshot?.providers ?? []) {
       if (!providerOptionsById.has(group.key)) providerOptionsById.set(group.key, group.label || group.key)
     }
-    if (filters.provider !== 'all' && !providerOptionsById.has(filters.provider)) {
+    if (filters.provider !== undefined && !providerOptionsById.has(filters.provider)) {
       providerOptionsById.set(filters.provider, filters.provider)
     }
     const modelOptionsById = new Map<string, string>()
     for (const provider of providers) {
+      if (filters.provider !== undefined && provider.id !== filters.provider) continue
       for (const model of getProviderSelectableModels(provider)) {
-        modelOptionsById.set(model, resolveChatModelDisplayName(provider, model, modelDisplayAliases))
+        const label = resolveChatModelDisplayName(provider, model, modelDisplayAliases)
+        const existing = modelOptionsById.get(model)
+        modelOptionsById.set(model, existing === undefined || existing === label
+          ? label : resolveChatModelDisplayName(undefined, model, undefined))
       }
     }
-    for (const group of result?.snapshot?.models ?? []) {
+    for (const group of filterSnapshot?.models ?? []) {
       if (!modelOptionsById.has(group.key)) modelOptionsById.set(group.key, group.label || group.key)
     }
     if (filters.model !== undefined && !modelOptionsById.has(filters.model)) {
@@ -225,12 +235,12 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
         { value: 'all', label: t('usage.allTime') },
       ],
       providers: [
-        { value: 'all', label: t('usage.allProviders') },
+        { value: undefined, label: t('usage.allProviders') },
         ...[...providerOptionsById].map(([value, label]) => ({ value, label })),
       ],
       models: [
         { value: undefined, label: t('usage.allModels') },
-        ...[...modelOptionsById.entries()].sort((left, right) => left[1].localeCompare(right[1])).map(([value, label]) => ({ value, label })),
+        ...[...modelOptionsById.entries()].sort((left, right) => left[1].localeCompare(right[1], i18n.language)).map(([value, label]) => ({ value, label })),
       ],
       statuses: [
         { value: 'all', label: t('usage.allStatuses') },
@@ -241,7 +251,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
         ...SOURCE_VALUES.map((value) => ({ value, label: usageSourceLabel(value, t) })),
       ],
     }
-  }, [filters.model, filters.provider, modelDisplayAliases, providers, result?.snapshot?.models, result?.snapshot?.providers, t])
+  }, [filters.model, filters.provider, i18n.language, modelDisplayAliases, providers, filterSnapshot?.models, filterSnapshot?.providers, t])
 
   const requestRows = useMemo<UsageRequestRow[]>(() => (snapshot?.requests?.requests ?? []).map(request => ({
     id: `${request.reference.kind}:${request.reference.id}`,
@@ -408,14 +418,23 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     }
   }
 
-  async function deletePricingOverride(overrideId: string) {
+  async function deletePricingOverride(overrideId: string, expectedRevision?: string) {
+    if (pendingPricingDeletes.current.has(overrideId)) return
+    pendingPricingDeletes.current.add(overrideId)
+    setDeletingPricingOverrideIds(new Set(pendingPricingDeletes.current))
+    const replaceKey = JSON.stringify([pricingDeleteFeedbackKey, overrideId])
     try {
-      await deleteUsagePricingEntry(overrideId)
-    } catch {
-      dialog.toast({ title: t('usage.deletePricingFailed'), tone: 'danger' })
-      return
+      await deleteUsagePricingEntry(overrideId, expectedRevision)
+      dialog.toast({ title: t('usage.pricingDeleted'), tone: 'mint', replaceKey, dedupeKey: replaceKey })
+      await refreshCurrent.current?.pricing()
+    } catch (error) {
+      const conflict = error instanceof Error && error.message === USAGE_PRICING_CONFLICT
+      if (conflict) await refreshCurrent.current?.pricing()
+      dialog.toast({ title: t(conflict ? 'settingsWorkspace.conflict' : 'usage.deletePricingFailed'), tone: conflict ? 'amber' : 'danger', replaceKey, dedupeKey: replaceKey })
+    } finally {
+      pendingPricingDeletes.current.delete(overrideId)
+      setDeletingPricingOverrideIds(new Set(pendingPricingDeletes.current))
     }
-    await refreshCurrent.current?.pricing()
   }
 
   async function exportUsage(format: UsageExportFormat) {
@@ -455,18 +474,22 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   }
 
   async function clearStatistics() {
+    if (clearLock.current) return
+    clearLock.current = true
     setClearing(true)
     try {
       try {
         await clearUsageStatistics()
       } catch {
-        dialog.toast({ title: t('usage.clearFailed'), tone: 'danger' })
+        dialog.toast({ title: t('usage.clearFailed'), tone: 'danger', replaceKey: historyClearFeedbackKey, dedupeKey: historyClearFeedbackKey })
         return
       }
       setResult(undefined)
       setRequestDetail(null)
+      dialog.toast({ title: t('usage.historyCleared'), tone: 'mint', replaceKey: historyClearFeedbackKey, dedupeKey: historyClearFeedbackKey })
       await refreshCurrent.current?.usage(true)
     } finally {
+      clearLock.current = false
       setClearing(false)
     }
   }
@@ -508,13 +531,15 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
           pricingProviderOptions={pricingProviderOptions}
           pricingModelOptions={pricingModelOptions}
           onSavePricingOverride={savePricingOverride}
-          onDeletePricingOverride={(id) => void deletePricingOverride(id)}
+          onDeletePricingOverride={(id, expectedRevision) => void deletePricingOverride(id, expectedRevision)}
           savingPricingOverrideId={savingPricingOverrideId}
+          deletingPricingOverrideIds={deletingPricingOverrideIds}
           onExport={(format) => void exportUsage(format)}
           exportingFormat={exportingFormat}
           onClear={() => void clearStatistics()}
           clearing={clearing}
           onRefresh={() => {
+            setTitleRevision(value => value + 1)
             updateNavigation({ ...filters, startAt: undefined, endAt: undefined }, activeTab, 0)
             void refreshPricing()
           }}
@@ -718,7 +743,8 @@ function formatMilliseconds(value: number | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '-'
   if (value < 1000) return `${Math.round(value)} ms`
   if (value < 60_000) return `${Math.round(value / 100) / 10} s`
-  return `${Math.floor(value / 60_000)}m ${Math.round((value % 60_000) / 1000)}s`
+  const seconds = Math.round(value / 1000)
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
 function formatInteger(value: number | undefined): string {
@@ -745,8 +771,8 @@ function formatRatioPercent(value: number | undefined): string {
 
 function formatTimestamp(value: number, language: string): string {
   try {
-    return new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
+    return usageDateTime(value, language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
   } catch {
-    return new Date(value).toLocaleString()
+    return usageDateTime(value)
   }
 }

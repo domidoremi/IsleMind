@@ -33,7 +33,7 @@ void NativeModal
 function props(): UsageStatisticsContentProps {
   return {
     summary: { requests: '0', inputTokens: '0', outputTokens: '0', averageLatency: '-', errorRate: '-' }, trends: [],
-    filters: { dateRange: '30d', provider: 'all', status: 'all', requestSource: 'all', includeEstimates: false },
+    filters: { dateRange: '30d', provider: undefined, status: 'all', requestSource: 'all', includeEstimates: false },
     filterOptions: { dateRanges: [], providers: [], models: [], statuses: [], requestSources: [] },
     onFiltersChange: jest.fn(), activeTab: 'requests', onTabChange: jest.fn(), requests: [], providers: [], models: [], onRequestPress: jest.fn(), onCloseRequestDetail: jest.fn(),
     pricingOverrides: [], pricingProviderOptions: [{ value: 'p', label: 'Provider' }], pricingModelOptions: [{ providerId: 'p', value: 'm', label: 'Model' }],
@@ -114,6 +114,26 @@ it('offers distinct controls for the upstream model all and the unfiltered model
   expect(screen.getByRole('radio', { name: 'all', checked: true })).toBeTruthy()
   await fireEvent.press(screen.getByRole('radio', { name: 'All models', checked: false }))
   expect(value.onFiltersChange).toHaveBeenLastCalledWith({ ...value.filters, model: undefined })
+})
+
+it('keeps all connections and a connection whose ID is all mutually exclusive', async () => {
+  const value = props()
+  value.filters.provider = undefined
+  value.filterOptions.providers = [{ value: undefined, label: 'All connections' }, { value: 'all', label: 'Restored connection' }]
+  const screen = await render(page(value))
+  await fireEvent.press(screen.getByTestId('usage-filters-toggle'))
+  await fireEvent.press(screen.getByLabelText('Provider. All connections'))
+  expect(screen.getByRole('radio', { name: 'All connections', checked: true })).toBeTruthy()
+  expect(screen.getByRole('radio', { name: 'Restored connection', checked: false })).toBeTruthy()
+  await fireEvent.press(screen.getByRole('radio', { name: 'Restored connection' }))
+  expect(value.onFiltersChange).toHaveBeenLastCalledWith({ ...value.filters, provider: 'all' })
+
+  await screen.rerender(page({ ...value, filters: { ...value.filters, provider: 'all' } }))
+  await fireEvent.press(screen.getByLabelText('Provider. Restored connection'))
+  expect(screen.getByRole('radio', { name: 'All connections', checked: false })).toBeTruthy()
+  expect(screen.getByRole('radio', { name: 'Restored connection', checked: true })).toBeTruthy()
+  await fireEvent.press(screen.getByRole('radio', { name: 'All connections' }))
+  expect(value.onFiltersChange).toHaveBeenLastCalledWith({ ...value.filters, provider: undefined })
 })
 
 it('keeps unknown prices distinct from an empty list and offers a price-only retry', async () => {
@@ -407,6 +427,64 @@ it('blocks repeat submits, editing and cancellation until the save settles; fail
   await fireEvent.press(screen.getByRole('button', { name: 'Save override' }))
   expect(screen.queryByLabelText(inputLabel)).toBeNull()
   expect(value.onSavePricingOverride).toHaveBeenCalledTimes(2)
+})
+
+it('deletes the exact displayed pricing revision', async () => {
+  const value = props()
+  value.pricingOverrides = [{ id: 'price', providerId: 'p', providerLabel: 'Provider', modelId: 'm', modelLabel: 'Model',
+    inputPricePerMillion: '1', outputPricePerMillion: '2', currencyLabel: 'USD', sourceRevision: 'displayed-price' }]
+  const screen = await render(page(value))
+  await fireEvent.press(screen.getByRole('button', { name: 'Delete override' }))
+  expect(value.onDeletePricingOverride).toHaveBeenCalledWith('price', 'displayed-price')
+  expect(value.onSavePricingOverride).not.toHaveBeenCalled()
+})
+
+it('requires a history clear confirmation, supports cancellation and shows a disabled pending action', async () => {
+  const value = props()
+  const screen = await render(page(value))
+  await fireEvent.press(screen.getByRole('button', { name: 'Clear' }))
+  expect(value.onClear).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'Cancel' }))
+  expect(value.onClear).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'Clear' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'Clear usage' }))
+  expect(value.onClear).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: 'Clear usage' })).toBeNull()
+  await screen.rerender(page({ ...value, clearing: true }))
+  const pending = screen.getByRole('button', { name: 'Clearing' })
+  expect(pending).toBeDisabled()
+  expect(pending.props.busy).toBe(true)
+  expect(pending.props.feedbackPhase).toBe('pending')
+  await fireEvent.press(pending)
+  expect(value.onClear).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: 'Clear usage' })).toBeNull()
+  await screen.rerender(page(value))
+  await fireEvent.press(screen.getByRole('button', { name: 'Clear' }))
+  expect(screen.getByRole('button', { name: 'Clear usage' })).not.toBeDisabled()
+})
+
+it('disables the deleting price actions while leaving other prices available', async () => {
+  const value = props()
+  const price = { id: 'price', providerId: 'p', providerLabel: 'Provider', modelId: 'm', modelLabel: 'Model',
+    inputPricePerMillion: '1', outputPricePerMillion: '2', currencyLabel: 'USD', sourceRevision: 'displayed-price' }
+  value.pricingOverrides = [price, { ...price, id: 'other-price', modelId: 'other-model', sourceRevision: 'other-revision' }]
+  const screen = await render(page({ ...value, deletingPricingOverrideIds: new Set(['price']) }))
+  const remove = screen.getAllByRole('button', { name: 'Delete override' })
+  const edit = screen.getAllByRole('button', { name: 'Edit override' })
+  expect(remove[0]).toBeDisabled()
+  expect(remove[0].props.feedbackPhase).toBe('pending')
+  expect(edit[0]).toBeDisabled()
+  await fireEvent.press(remove[0])
+  await fireEvent.press(edit[0])
+  expect(value.onDeletePricingOverride).not.toHaveBeenCalled()
+  expect(screen.queryByLabelText(inputLabel)).toBeNull()
+  expect(remove[1]).not.toBeDisabled()
+  expect(edit[1]).not.toBeDisabled()
+  await fireEvent.press(remove[1])
+  expect(value.onDeletePricingOverride).toHaveBeenCalledWith('other-price', 'other-revision')
+  await screen.rerender(page(value))
+  await fireEvent.press(screen.getAllByRole('button', { name: 'Delete override' })[0])
+  expect(value.onDeletePricingOverride).toHaveBeenLastCalledWith('price', 'displayed-price')
 })
 
 it('preserves dirty values after an external revision, blocks overwriting it and offers reload', async () => {

@@ -120,7 +120,7 @@ export function createUsageStatisticsService(
       return [...builtInPricing, ...await repository.listPricingEntries()]
     },
     savePricingEntry: (entry, expectedRevision) => repository.savePricingEntry(entry, expectedRevision),
-    deletePricingEntry: (id) => repository.deletePricingEntry(id),
+    deletePricingEntry: (id, expectedRevision) => repository.deletePricingEntry(id, expectedRevision),
     async export(filter, format) {
       const [rawRecords, rollups] = await Promise.all([
         repository.listAll(filter),
@@ -339,7 +339,7 @@ function usageRecordsToCsv(
   const rows = records.map((record) => [
     'attempt',
     1,
-    new Date(record.occurredAt).toISOString(),
+    csvTimestamp(record.occurredAt),
     record.providerName,
     record.upstreamModel,
     record.tokens.inputTokens,
@@ -383,7 +383,7 @@ function usageRecordsToCsv(
   const rollupRows = rollups.map((rollup) => [
     'daily_rollup',
     rollup.requestCount,
-    new Date(rollup.dayStart).toISOString(),
+    csvTimestamp(rollup.dayStart),
     rollup.providerName,
     rollup.upstreamModel,
     rollup.measurements?.tokens.inputTokens,
@@ -427,6 +427,12 @@ function cacheReadTokens(record: UsageRecord): number | undefined {
     0,
     record.tokens.cachedInputTokens - (record.tokens.cacheCreationInputTokens ?? 0),
   )
+}
+
+function csvTimestamp(value: number): string | number {
+  const date = new Date(value)
+  // Preserve accepted millisecond metadata even when Date cannot represent it.
+  return Number.isFinite(date.getTime()) ? date.toISOString() : value
 }
 
 function csvCell(value: unknown): string {

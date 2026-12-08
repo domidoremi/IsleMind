@@ -11,7 +11,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { usageRouteIdentity } from '@/presentation/features/settings/usageNavigation'
-import { mapUsageExecutionRequest, usageAttemptFields, usageCount, usageCredentialGroupName, usageDuration, usagePresentationStatus, usageResultLabel } from '@/presentation/features/settings/usageExecutionPresentation'
+import { mapUsageExecutionRequest, usageAttemptFields, usageCount, usageCredentialGroupName, usageDateTime, usageDuration, usagePresentationStatus, usageResultLabel } from '@/presentation/features/settings/usageExecutionPresentation'
 import { useSettingsStore } from '@/store/settingsStore'
 import { UsageRequestDetail } from './UsageRequestDetail'
 
@@ -35,7 +35,7 @@ export function UsageExecutionRequestCard({ request, attempts, onNavigate }: {
   return <WorkspaceSurface role="task" testID={`usage-request-${identity}`} style={styles.card}>
     <View style={styles.line}>
       <Text accessibilityRole="header" style={[typography.label, { color: statusColor }]}>{usageResultLabel(request.status, t)}</Text>
-      <Text style={[typography.caption, { color: colors.textSecondary }]}>{new Date(request.occurredAt).toLocaleString(i18n.language)}</Text>
+      <Text style={[typography.caption, { color: colors.textSecondary }]}>{usageDateTime(request.occurredAt, i18n.language)}</Text>
     </View>
     <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('usage.originalModel')}</Text>
     <Text selectable style={[typography.title, { color: colors.text }]}>{redactSensitiveText(request.originalModel)}</Text>

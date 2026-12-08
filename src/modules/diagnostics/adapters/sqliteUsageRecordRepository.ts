@@ -626,8 +626,19 @@ export function createSqliteUsageRecordRepository(
       })
     },
 
-    async deletePricingEntry(id) {
-      await (await database()).run('DELETE FROM usage_pricing_entries WHERE id = ?', [normalizeId(id)])
+    async deletePricingEntry(id, expectedRevision) {
+      const normalizedId = normalizeId(id)
+      const db = await database()
+      const remove = (executor: SqliteExecutor) => executor.run('DELETE FROM usage_pricing_entries WHERE id = ?', [normalizedId])
+      if (expectedRevision === undefined) { await remove(db); return }
+      await db.transaction(async transaction => {
+        const row = await transaction.getFirst<UsagePricingEntryRow>(
+          'SELECT id, providerId, modelPattern, effectiveFrom, source, entryJson FROM usage_pricing_entries WHERE id = ?', [normalizedId],
+        )
+        if (!row) return
+        if (JSON.stringify(parsePersistedPricingEntry(row)) !== expectedRevision) throw new Error(USAGE_PRICING_CONFLICT)
+        await remove(transaction)
+      })
     },
 
     async compactBefore(cutoff) {

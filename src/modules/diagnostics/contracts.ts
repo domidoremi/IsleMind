@@ -318,7 +318,7 @@ export interface UsageRecordRepository {
   latestByRequest(logicalRequestIds: readonly string[]): Promise<readonly UsageRecord[]>
   listPricingEntries(): Promise<readonly UsagePricingEntry[]>
   savePricingEntry(entry: UsagePricingEntry, expectedRevision?: string): Promise<void>
-  deletePricingEntry(id: string): Promise<void>
+  deletePricingEntry(id: string, expectedRevision?: string): Promise<void>
   compactBefore(cutoff: number): Promise<void>
   /** Optionally seal a legacy import in the same transaction as the deletion. */
   clear(legacyImportMarkerId?: string): Promise<void>
@@ -351,7 +351,7 @@ export interface UsageStatisticsService {
   recentProviders(providerIds: readonly string[]): Promise<readonly UsageRecord[]>
   listPricingEntries(): Promise<readonly UsagePricingEntry[]>
   savePricingEntry(entry: UsagePricingEntry, expectedRevision?: string): Promise<void>
-  deletePricingEntry(id: string): Promise<void>
+  deletePricingEntry(id: string, expectedRevision?: string): Promise<void>
   export(filter: UsageRecordFilter | undefined, format: 'csv' | 'json'): Promise<string>
   runRetention(now?: number): Promise<void>
   clear(legacyImportMarkerId?: string): Promise<void>

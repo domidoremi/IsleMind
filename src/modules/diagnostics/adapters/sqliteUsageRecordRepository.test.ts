@@ -747,6 +747,67 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
 })
 
 describeWithBunSqlite('SQLite usage portable snapshots', () => {
+  it.each(['record', 'rollup'] as const)('preserves restored %s timestamp metadata through CSV and JSON export', async field => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      const service = createUsageStatisticsService(createSqliteUsageRecordRepository(fixture.provider))
+      for (const [time, csvTime] of [
+        [0, '1970-01-01T00:00:00.000Z'],
+        [8_640_000_000_000_000, "'+275760-09-13T00:00:00.000Z"],
+        [8_640_000_000_000_001, '8640000000000001'],
+        [Number.MAX_SAFE_INTEGER, '9007199254740991'],
+      ] as const) {
+        const incoming: UsagePortableSnapshot = { ...snapshot,
+          records: [{ ...snapshot.records[0], ...(field === 'record' ? { occurredAt: time, completedAt: time } : {}) }],
+          dailyRollups: [{ ...snapshot.dailyRollups[0], ...(field === 'rollup' ? { dayStart: time } : {}) }] }
+        const incomingBefore = JSON.stringify(incoming)
+        await portable.replace(incoming)
+        const restored = await portable.load()
+        expect(restored.records).toEqual(incoming.records)
+        expect(restored.dailyRollups).toEqual(incoming.dailyRollups)
+        const exported = JSON.parse(await service.export({ includeEstimated: true }, 'json'))
+        expect(exported.records).toEqual(incoming.records)
+        expect(exported.dailyRollups).toEqual(incoming.dailyRollups)
+        const rows = (await service.export({ includeEstimated: true }, 'csv')).split('\n').map(row => row.split(','))
+        expect(rows).toHaveLength(3)
+        expect(rows[0][2]).toBe('time')
+        expect(rows.find(row => row[0] === (field === 'record' ? 'attempt' : 'daily_rollup'))?.[2]).toBe(csvTime)
+        expect(rows.find(row => row[0] === (field === 'record' ? 'daily_rollup' : 'attempt'))?.[2])
+          .toBe(field === 'record' ? '1970-01-01T00:00:00.000Z' : '1970-01-01T00:00:00.100Z')
+        expect(rows.find(row => row[0] === 'attempt')?.slice(3, 7)).toEqual(['Provider 1', 'model-1', '5', '2'])
+        expect(await portable.load()).toEqual(restored)
+        expect(JSON.stringify(incoming)).toBe(incomingBefore)
+      }
+    } finally { fixture.close() }
+  })
+
+  it('preserves a restored price after a stale delete and removes only the displayed revision atomically', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const original = snapshot.pricingEntries[0]
+      const other = { ...original, id: 'unrelated-price', modelPattern: 'other-model' }
+      await repository.savePricingEntry(original)
+      await repository.savePricingEntry(other)
+      const baseline = JSON.stringify((await repository.listPricingEntries()).find(entry => entry.id === original.id))
+      const imported = { ...original, rates: { ...original.rates, inputNanodollarsPerMillionTokens: 9 } }
+      await createSqliteUsagePortableSnapshotRepository(fixture.provider).replace({ ...snapshot, pricingEntries: [imported, other] })
+      const deleteDisplayed = createUsageStatisticsService(repository).deletePricingEntry
+      await expect(deleteDisplayed(original.id, baseline)).rejects.toThrow('usage_pricing_conflict')
+      expect(await repository.listPricingEntries()).toEqual(expect.arrayContaining([imported, other]))
+      const latest = JSON.stringify((await repository.listPricingEntries()).find(entry => entry.id === original.id))
+      await fixture.database.exec("CREATE TRIGGER fail_pricing_delete BEFORE DELETE ON usage_pricing_entries BEGIN SELECT RAISE(ABORT, 'disk failure'); END")
+      await expect(deleteDisplayed(original.id, latest)).rejects.toThrow('disk failure')
+      expect(await repository.listPricingEntries()).toEqual(expect.arrayContaining([imported, other]))
+      await fixture.database.exec('DROP TRIGGER fail_pricing_delete')
+      await deleteDisplayed(original.id, latest)
+      expect(await repository.listPricingEntries()).toEqual([other])
+      await deleteDisplayed(original.id, latest)
+      expect(await repository.listPricingEntries()).toEqual([other])
+    } finally { fixture.close() }
+  })
+
   it('saves a matching pricing revision atomically and rejects stale, imported or deleted baselines', async () => {
     const fixture = createBunSqliteFixture()
     try {

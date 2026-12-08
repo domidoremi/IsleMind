@@ -8,6 +8,11 @@ export function usageCount(value: number | undefined, locale?: string): string {
   return value === undefined ? '—' : value.toLocaleString(locale)
 }
 
+export function usageDateTime(value: number, locale?: string, options?: Intl.DateTimeFormatOptions): string {
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(locale, options) : '—'
+}
+
 export function usageDuration(value: number | undefined): string {
   return value === undefined ? '—' : value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(2)} s`
 }
@@ -45,7 +50,7 @@ export function mapUsageExecutionRequest(
   return {
     requestId: request.reference.id,
     title: t(request.reference.kind === 'attempt' ? 'usage.historicalAttempt' : 'usage.requestDetail'),
-    subtitle: new Date(request.occurredAt).toLocaleString(locale),
+    subtitle: usageDateTime(request.occurredAt, locale),
     status: usagePresentationStatus(request.status),
     statusLabel: usageResultLabel(request.status, t),
     fields: [
@@ -92,8 +97,8 @@ export function usageAttemptFields(record: UsageRecord, t: TFunction, locale: st
     { id: 'provider', label: t('usage.executionConnection'), value: safe(record.providerName) },
     ...(record.credentialGroupId ? [{ id: 'credential-group', label: t('usage.executionCredentialGroup'),
       value: credentialGroupName ? safe(credentialGroupName) : t('usage.credentialGroupNameUnavailable') }] : []),
-    { id: 'start', label: t('usage.startedAt'), value: new Date(record.occurredAt).toLocaleString(locale) },
-    { id: 'end', label: t('usage.completedAt'), value: new Date(record.completedAt).toLocaleString(locale) },
+    { id: 'start', label: t('usage.startedAt'), value: usageDateTime(record.occurredAt, locale) },
+    { id: 'end', label: t('usage.completedAt'), value: usageDateTime(record.completedAt, locale) },
     { id: 'latency', label: t('usage.attemptDuration'), value: usageDuration(record.durationMs) },
     { id: 'first-token', label: t('usage.attemptFirstText'), value: usageDuration(record.firstTokenMs) },
     { id: 'measurement', label: t('usage.measurementSource'), value: t(`usage.measurement.${record.measurementSource}`) },

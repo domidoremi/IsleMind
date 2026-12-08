@@ -8,7 +8,7 @@ export type ProviderDetailTab = 'connection' | 'models' | 'usage' | 'advanced'
 export const USAGE_STATUSES: UsageRecordStatus[] = ['success', 'failed', 'cancelled', 'limited', 'partial']
 export const USAGE_SOURCES: UsageOperationSource[] = ['chat', 'agent', 'tavern', 'tool-continuation', 'memory', 'context', 'knowledge', 'embedding', 'transcription', 'speech', 'media', 'other']
 export const DEFAULT_USAGE_FILTERS: UsageStatisticsFilters = {
-  dateRange: '30d', provider: 'all', model: undefined, status: 'all', requestSource: 'all', includeEstimates: false,
+  dateRange: '30d', provider: undefined, model: undefined, status: 'all', requestSource: 'all', includeEstimates: false,
 }
 
 export function routeValue(value: string | string[] | undefined): string | undefined {
@@ -46,7 +46,7 @@ export function parseUsageRoute(params: UsageRouteParams): { filters: UsageStati
     filters: {
       ...DEFAULT_USAGE_FILTERS,
       dateRange: dateRange && ['24h', '7d', '30d', '90d', 'all'].includes(dateRange) ? dateRange : '30d',
-      provider: usageRouteIdentity(params.providerId) ?? 'all',
+      provider: usageRouteIdentity(params.providerId),
       model: usageRouteIdentity(params.modelId) ?? (legacyModel === 'all' ? undefined : legacyModel),
       status: status && USAGE_STATUSES.includes(status as UsageRecordStatus) ? status : 'all',
       requestSource: source && USAGE_SOURCES.includes(source as UsageOperationSource) ? source : 'all',
@@ -67,7 +67,7 @@ export function buildUsageRecordFilter(filters: UsageStatisticsFilters, now = Da
   return {
     ...(startAt === undefined ? {} : { startAt }),
     endAt,
-    ...(filters.provider === 'all' ? {} : { providerIds: [filters.provider] }),
+    ...(filters.provider === undefined ? {} : { providerIds: [filters.provider] }),
     ...(filters.model === undefined ? {} : { models: [filters.model] }),
     ...(filters.status === 'all' ? {} : { statuses: [filters.status as UsageRecordStatus] }),
     ...(filters.requestSource === 'all' ? {} : { operationSources: [filters.requestSource as UsageOperationSource] }),
@@ -80,7 +80,7 @@ export function usageRouteSnapshot(filters: UsageStatisticsFilters, view: UsageS
   return {
     range: filters.dateRange,
     view,
-    providerId: filters.provider === 'all' ? undefined : filters.provider,
+    providerId: filters.provider,
     modelId: filters.model,
     conversationId: filters.conversation,
     status: filters.status === 'all' ? undefined : filters.status,

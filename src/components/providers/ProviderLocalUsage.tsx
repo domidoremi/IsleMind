@@ -1,14 +1,14 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
-import { useEffect, useState } from 'react'
-import { View } from 'react-native'
-import { router } from 'expo-router'
+import { useCallback, useRef, useState } from 'react'
+import { Platform, View, type GestureResponderEvent } from 'react-native'
+import { router, useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useSettingsLeave } from '@/components/settings/SettingsEditBoundary'
 import type { UsageStatisticsSnapshot } from '@/modules/diagnostics'
-import { usageKnownCost, usageResultLabel } from '@/presentation/features/settings/usageExecutionPresentation'
+import { usageDateTime, usageKnownCost, usageResultLabel } from '@/presentation/features/settings/usageExecutionPresentation'
 
 /** Local diagnostics only. Supplier balances are queried by the separate, explicit quota action. */
 export function ProviderLocalUsage({ providerId, active }: { providerId: string; active: boolean }) {
@@ -18,7 +18,8 @@ export function ProviderLocalUsage({ providerId, active }: { providerId: string;
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [snapshot, setSnapshot] = useState<UsageStatisticsSnapshot>()
   const [refresh, setRefresh] = useState(0)
-  useEffect(() => {
+  const titleRef = useRef<View>(null)
+  useFocusEffect(useCallback(() => {
     if (!active) return
     let current = true
     setState('loading')
@@ -29,13 +30,26 @@ export function ProviderLocalUsage({ providerId, active }: { providerId: string;
       if (current) { setSnapshot(result); setState('ready') }
     }, () => { if (current) setState('error') })
     return () => { current = false }
-  }, [providerId, active, refresh])
+  }, [providerId, active, refresh]))
+  function retry(event: GestureResponderEvent) {
+    if (Platform.OS === 'web') {
+      const trigger = event?.currentTarget as unknown as HTMLElement | undefined
+      if (trigger && trigger.ownerDocument?.activeElement === trigger) {
+        (titleRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+      }
+    }
+    setRefresh(value => value + 1)
+  }
   const typography = colors.design!.semantic.typography
   return <View testID="provider-local-usage" style={{ gap: 12, paddingVertical: 12 }}>
-    <Text accessibilityRole="header" style={[typography.title, { color: colors.text }]}>{t('usage.connectionLocalUsage')}</Text>
+    <View ref={titleRef} accessible accessibilityRole="header" tabIndex={-1}>
+      <Text style={[typography.title, { color: colors.text }]}>{t('usage.connectionLocalUsage')}</Text>
+    </View>
     <Text style={[typography.body, { color: colors.textSecondary }]}>{t('usage.localUsageHint')}</Text>
-    {state === 'loading' ? <AppLoadingIndicator color={colors.textSecondary} /> : state === 'error' ?
-      <IsleButton label={t('common.retry')} onPress={() => setRefresh(value => value + 1)} /> : snapshot ?
+    {state === 'loading' ? <AppLoadingIndicator color={colors.textSecondary} /> : state === 'error' ? <>
+      <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.loadFailed')}</Text>
+      <IsleButton label={t('common.retry')} onPress={retry} />
+    </> : snapshot ?
       <View style={{ gap: 8 }}>
         <Text style={[typography.body, { color: colors.text }]}>{t('usage.executionCounts', {
           requests: snapshot.summary.logicalRequestCount, attempts: snapshot.summary.requestCount, historical: snapshot.summary.legacyAttemptCount,
@@ -50,7 +64,7 @@ export function ProviderLocalUsage({ providerId, active }: { providerId: string;
             },
           }))} style={{ minHeight: 44, paddingVertical: 10, gap: 4 }}>
           <Text style={[typography.label, { color: colors.text }]}>{request.requestedModel} · {usageResultLabel(request.status, t)}</Text>
-          <Text style={[typography.body, { color: colors.textSecondary }]}>{new Date(request.occurredAt).toLocaleString(i18n.language)} · {usageKnownCost(request.summary, t)}</Text>
+          <Text style={[typography.body, { color: colors.textSecondary }]}>{usageDateTime(request.occurredAt, i18n.language)} · {usageKnownCost(request.summary, t)}</Text>
         </IslePressable>)}
       </View> : null}
     <IsleButton testID="provider-open-usage" label={t('usage.viewConnectionUsage')} onPress={() => void leave(() => router.push({

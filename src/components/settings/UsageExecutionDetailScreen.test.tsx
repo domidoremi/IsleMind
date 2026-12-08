@@ -100,6 +100,41 @@ it('shows recorded attempts and failure reasons before details, and opens the ex
   expect(loader).toHaveBeenCalledTimes(1)
 })
 
+it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001])('shows usable request and attempt dates for stored timestamp %s without changing the ledger', async time => {
+  const { projectUsageRequests } = require('@/modules/diagnostics/application/usageRequests')
+  const { summarizeUsageRecords } = require('@/modules/diagnostics/application/usageSummary')
+  const attempts = [attempt('dated', { occurredAt: time, completedAt: time,
+    execution: { schema: 'islemind.request-execution.v1', logicalRequestId: 'request', requestStartedAt: time } })]
+  const value: UsageExecutionDetail = { reference: { kind: 'request', id: 'request' }, attempts,
+    requests: projectUsageRequests(attempts), summary: summarizeUsageRecords(attempts), truncated: false }
+  const before = JSON.stringify(value)
+  const expected = time > 8_640_000_000_000_000 ? '—' : new Date(time).toLocaleString('en')
+  const loader = jest.fn(async () => value)
+  const view = await render(<UsageExecutionDetailScreen reference={value.reference} params={{}} loadDetail={loader} />)
+  try {
+    const card = await view.findByTestId('usage-request-request-request')
+    expect(within(card).getAllByText(expected).length).toBeGreaterThan(0)
+    expect(view.queryByText('Invalid Date')).toBeNull()
+    const disclosure = view.getByTestId('usage-request-details-request-request')
+    await fireEvent.press(disclosure)
+    const requestDetails = view.getByTestId('usage-request-detail')
+    expect(within(requestDetails).getAllByText(expected).length).toBeGreaterThan(0)
+    expect(within(requestDetails).queryByText('Invalid Date')).toBeNull()
+    await fireEvent.press(view.getByTestId('usage-attempt-1'))
+    const attemptFields = within(view.getByTestId('usage-attempt-record-dated'))
+    expect(attemptFields.getByTestId('usage-detail-value-start')).toHaveTextContent(expected)
+    expect(attemptFields.getByTestId('usage-detail-value-end')).toHaveTextContent(expected)
+    expect(disclosure.props.accessibilityState.expanded).toBe(true)
+    expect(view.queryAllByText('Invalid Date')).toHaveLength(0)
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(loader).toHaveBeenCalledWith({ kind: 'request', id: 'request' })
+    expect(JSON.stringify(value)).toBe(before)
+    expect(mockPush).not.toHaveBeenCalled()
+    expect(mockReplace).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it('identifies each recorded group on the same connection without guessing from the current preferred key', async () => {
   const secret = 'synthetic-key-value-for-local-test'
   useSettingsStore.setState({ providers: [{ id: 'original', type: 'openai', name: 'Same connection', apiKey: '', enabled: true, models: ['upstream'],

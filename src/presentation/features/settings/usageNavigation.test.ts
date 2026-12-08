@@ -58,3 +58,23 @@ it.each<[UsageRouteParams, string | undefined]>([
   expect(snapshot.modelId).toBe(model)
   expect(parseUsageRoute(snapshot).filters.model).toBe(model)
 })
+
+it('keeps an exact connection ID of all through the usage filter and detail return link', () => {
+  const selected = parseUsageRoute({ providerId: 'all', view: 'requests' })
+  const filter = buildUsageRecordFilter(selected.filters, cutoff)
+
+  expect(filter.providerIds).toEqual(['all'])
+  const snapshot = usageRouteSnapshot(selected.filters, selected.view, selected.offset, filter)
+  expect(snapshot.providerId).toBe('all')
+  expect(buildUsageRecordFilter(parseUsageRoute(snapshot).filters, later)).toEqual(filter)
+})
+
+it.each<UsageRouteParams>([
+  {}, { providerId: ['all', 'backup'] }, { providerId: ' invalid ' }, { providerId: '' },
+])('keeps absent or invalid connection links unfiltered in %j', params => {
+  const selected = parseUsageRoute(params)
+  const filter = buildUsageRecordFilter(selected.filters, cutoff)
+
+  expect(filter.providerIds).toBeUndefined()
+  expect(usageRouteSnapshot(selected.filters, selected.view, selected.offset, filter).providerId).toBeUndefined()
+})

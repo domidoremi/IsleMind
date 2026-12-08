@@ -25,7 +25,7 @@ jest.mock('@/components/ui/isle', () => {
 it.each(CANONICAL_THEME_IDS)('themes the request detail overlay in %s without replacing its contents', async family => {
   const value: UsageStatisticsContentProps = {
     summary: { requests: '0', inputTokens: '0', outputTokens: '0', averageLatency: '-', errorRate: '-' }, trends: [],
-    filters: { dateRange: '30d', provider: 'all', status: 'all', requestSource: 'all', includeEstimates: false },
+    filters: { dateRange: '30d', provider: undefined, status: 'all', requestSource: 'all', includeEstimates: false },
     filterOptions: { dateRanges: [], providers: [], models: [], statuses: [], requestSources: [] },
     onFiltersChange: jest.fn(), activeTab: 'requests', onTabChange: jest.fn(), requests: [], providers: [], models: [],
     onRequestPress: jest.fn(), onCloseRequestDetail: jest.fn(), pricingOverrides: [], pricingProviderOptions: [], pricingModelOptions: [],

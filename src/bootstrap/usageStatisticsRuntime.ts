@@ -243,8 +243,8 @@ export function saveUsagePricingEntry(entry: UsagePricingEntry, expectedRevision
   return usageStatisticsService.savePricingEntry(entry, expectedRevision)
 }
 
-export function deleteUsagePricingEntry(id: string): Promise<void> {
-  return usageStatisticsService.deletePricingEntry(id)
+export function deleteUsagePricingEntry(id: string, expectedRevision?: string): Promise<void> {
+  return usageStatisticsService.deletePricingEntry(id, expectedRevision)
 }
 
 export async function clearUsageStatistics(): Promise<void> {

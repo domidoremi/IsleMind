@@ -37,7 +37,7 @@ export interface UsageFilterOption<Value = string> {
 
 export interface UsageStatisticsFilters {
   dateRange: string
-  provider: string
+  provider?: string
   model?: string
   status: string
   requestSource: string
@@ -49,7 +49,7 @@ export interface UsageStatisticsFilters {
 
 export interface UsageStatisticsFilterOptions {
   dateRanges: UsageFilterOption[]
-  providers: UsageFilterOption[]
+  providers: UsageFilterOption<string | undefined>[]
   models: UsageFilterOption<string | undefined>[]
   statuses: UsageFilterOption[]
   requestSources: UsageFilterOption[]
@@ -248,8 +248,9 @@ export interface UsageStatisticsContentProps {
   pricingProviderOptions: UsageFilterOption[]
   pricingModelOptions: UsagePricingModelOption[]
   onSavePricingOverride: (draft: UsagePricingOverrideDraft, expectedRevision?: string) => void | Promise<void>
-  onDeletePricingOverride: (overrideId: string) => void
+  onDeletePricingOverride: (overrideId: string, expectedRevision?: string) => void
   savingPricingOverrideId?: string | 'new' | null
+  deletingPricingOverrideIds?: ReadonlySet<string>
   onExport: (format: UsageExportFormat) => void
   exportingFormat?: UsageExportFormat | null
   onClear: () => void
@@ -373,6 +374,7 @@ export function UsageStatisticsContent({
   onSavePricingOverride,
   onDeletePricingOverride,
   savingPricingOverrideId = null,
+  deletingPricingOverrideIds,
   onExport,
   exportingFormat = null,
   onClear,
@@ -787,8 +789,8 @@ export function UsageStatisticsContent({
                   <Text style={[styles.rowMeta, { color: colors.textTertiary }]}>{item.currencyLabel} · {copy.perMillionTokens}</Text>
                 </View>
                 <View style={[styles.rowActions, compact && styles.rowActionsCompact]}>
-                  <IsleButton compact label={copy.editOverride} icon={foreground => <AppIcon name="edit" color={foreground} size={14} />} onPress={() => openExistingPricingOverride(item)} />
-                  <IsleButton compact tone="danger" label={copy.deleteOverride} icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => onDeletePricingOverride(item.id)} />
+                  <IsleButton compact label={copy.editOverride} disabled={deletingPricingOverrideIds?.has(item.id)} icon={foreground => <AppIcon name="edit" color={foreground} size={14} />} onPress={() => openExistingPricingOverride(item)} />
+                  <IsleButton compact tone="danger" label={copy.deleteOverride} disabled={deletingPricingOverrideIds?.has(item.id)} feedbackPhase={deletingPricingOverrideIds?.has(item.id) ? 'pending' : 'idle'} icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => onDeletePricingOverride(item.id, item.sourceRevision)} />
                 </View>
               </View>
             ))}
@@ -828,6 +830,8 @@ export function UsageStatisticsContent({
           compact
           tone="danger"
           label={clearing ? copy.clearing : copy.clear}
+          busy={clearing}
+          feedbackPhase={clearing ? 'pending' : 'idle'}
           icon={foreground => <AppIcon name="delete" color={foreground} size={14} />}
           disabled={clearing}
           onPress={() => setClearConfirmationOpen(true)}
@@ -870,6 +874,8 @@ export function UsageStatisticsContent({
           <IsleButton
             tone="danger"
             label={clearing ? copy.clearing : copy.confirmClear}
+            busy={clearing}
+            feedbackPhase={clearing ? 'pending' : 'idle'}
             icon={foreground => <AppIcon name="delete" color={foreground} size={15} />}
             disabled={clearing}
             onPress={() => {
