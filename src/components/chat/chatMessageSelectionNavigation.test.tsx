@@ -5,6 +5,10 @@ import { getMockContext } from 'expo-router/testing-library'
 import * as Clipboard from 'expo-clipboard'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
+import { createInstance } from 'i18next'
+import en from '@/i18n/resources/en.json'
+import ja from '@/i18n/resources/ja.json'
+import zhCN from '@/i18n/resources/zh-CN.json'
 import { createResponseLifecycle, type ConversationStorePersistencePort } from '@/modules/conversations'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { Conversation } from '@/types/chatContracts'
@@ -37,6 +41,7 @@ let mockSingleMessageActions = false
 let mockActualMessageBubble = false
 const mockMessageContentRenders = new Map<string, number>()
 const mockTranslate = (key: string) => key
+let mockTranslationInstance: ReturnType<typeof createInstance> | undefined
 const mockApplyStarter = jest.fn()
 let mockDialog: ReturnType<typeof useIsleDialog>
 
@@ -61,7 +66,9 @@ jest.mock('react-native-safe-area-context', () => ({
   ...jest.requireActual('react-native-safe-area-context'),
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: 'en' } }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => mockTranslationInstance
+  ? jest.requireActual('react-i18next').useTranslation(undefined, { i18n: mockTranslationInstance })
+  : { t: mockTranslate, i18n: { language: 'en' } } }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('react-native-gesture-handler', () => {
@@ -220,6 +227,7 @@ function pendingReviewFixture() {
 beforeEach(() => {
   jest.clearAllMocks()
   mockCopying = undefined
+  mockTranslationInstance = undefined
   mockMotion = 'none'
   mockSingleMessageActions = false
   mockActualMessageBubble = false
@@ -324,6 +332,58 @@ it.each([
     await view?.unmount()
     releaseConversationStorePersistence(persistence)
     useChatStore.setState(previous, true)
+  }
+}, 15000)
+
+it.each((['copy', 'export'] as const).flatMap(action =>
+  (['en', 'ja', 'zh-CN'] as const).map(language => ({ action, language })),
+))('uses the application date language for $action starting with $language and after a language change', async ({ action, language }) => {
+  mockTranslationInstance = createInstance()
+  await mockTranslationInstance.init({ lng: language, fallbackLng: 'en', resources: {
+    en: { translation: en }, ja: { translation: ja }, 'zh-CN': { translation: zhCN },
+  } })
+  const previous = useChatStore.getState()
+  const source = conversation('source')
+  source.messages[0].timestamp = new Date('2026-09-08T16:21:40Z').getTime()
+  const original = JSON.stringify(source)
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: async () => source, saveRecord: jest.fn(), loadHistoryPage: async () => ({ rows: [], hasMore: false }),
+    deleteRecord: jest.fn(), replaceRecords: jest.fn(), readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  bindConversationStorePersistence(persistence)
+  useChatStore.setState({ conversations: [source], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+    const languages = ['en', 'ja', 'zh-CN']
+    const nextLanguage = languages[(languages.indexOf(language) + 1) % languages.length]
+    for (const currentLanguage of [language, nextLanguage]) {
+      await act(async () => { await mockTranslationInstance!.changeLanguage(currentLanguage) })
+      expect(view.getByTestId('selected-message-count').props.children).toBe(1)
+      await fireEvent.press(view.getByRole('button', { name: action === 'copy' ? 'Copy selected messages' : 'Export selected messages' }))
+      await act(async () => { await (action === 'copy' ? mockCopying : mockExporting) })
+      const timestamp = new Date(source.messages[0].timestamp).toLocaleString(currentLanguage)
+      const expected = `## 1. ${mockTranslationInstance.t('messageBubble.roleUser')} · ${timestamp}\n\n${source.messages[0].content}`
+      expect(jest.mocked(Clipboard.setStringAsync).mock.calls.at(-1)?.[0]).toBe(expected)
+      if (action === 'export') {
+        expect(FileSystem.writeAsStringAsync).toHaveBeenLastCalledWith(expect.stringMatching(/\/Synthetic-source-messages\.md$/), expected, { encoding: 'utf8' })
+        expect(Sharing.shareAsync).toHaveBeenCalledTimes(jest.mocked(Clipboard.setStringAsync).mock.calls.length)
+      }
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(`[${original}]`)
+      expect(JSON.stringify(source)).toBe(original)
+      expect(persistence.saveRecord).not.toHaveBeenCalled()
+      expect(persistence.deleteRecord).not.toHaveBeenCalled()
+      expect(persistence.replaceRecords).not.toHaveBeenCalled()
+      expect(mockApplyStarter).not.toHaveBeenCalled()
+    }
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+  } finally {
+    await view?.unmount()
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+    mockTranslationInstance = undefined
   }
 }, 15000)
 

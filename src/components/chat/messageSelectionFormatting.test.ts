@@ -63,6 +63,15 @@ it('keeps ordinary Copy formatting, response precedence and empty-response behav
   expect(formatSelectedMessagesForExport([], t, { includeSources: true })).toBe('')
 })
 
+it.each(['en', 'ja', 'zh-CN'])('formats selected-message dates in the requested %s application language', language => {
+  const before = JSON.stringify(message)
+  const translate = i18n.getFixedT(language)
+  const options = { language }
+  const expected = `## 1. ${translate('messageBubble.roleAssistant')} · ${new Date(message.timestamp).toLocaleString(language)}\n\nAnswer [1].`
+  expect(formatSelectedMessagesForExport([message], translate, options)).toBe(expected)
+  expect(JSON.stringify(message)).toBe(before)
+})
+
 it('quotes the public assistant answer but keeps protocol code written by the user verbatim', () => {
   const internal = '<THINK>Private outer <think>Private inner</THINK> Private tail</think>'
   const assistant = { ...message, responseText: `${internal}\nAnswer [1].` }

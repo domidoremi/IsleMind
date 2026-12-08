@@ -39,7 +39,7 @@ export function useChatActiveWorkspaceControllers({
   setPagerGestureLocked,
   modelAccessSettings,
 }: ChatActiveWorkspaceProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const messageFocus = useChatMessageFocus(activeConversation, focusMessageId, onDismissMessageFocus)
   const displayMessages = useMemo(() => selectConversationDisplayMessages(activeConversation), [activeConversation.messages, activeConversation.answerVersionSelections])
   const { width: activeWindowWidth, height: activeWindowHeight, fontScale: activeFontScale } = useWorkspaceViewport()
@@ -69,6 +69,7 @@ export function useChatActiveWorkspaceControllers({
     active,
     conversation: activeConversation,
     dialog,
+    language: i18n.language,
     onApplyStarter,
     safeStopMessage: activeActions.safeStopMessage,
     setActiveActionMessageId,

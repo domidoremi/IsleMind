@@ -50,11 +50,13 @@ export async function copySelectedMessagesToClipboard({
   selectedMessages,
   dialog,
   t,
+  language,
   signal,
 }: {
   selectedMessages: Message[]
   dialog: MessageActionDialog
   t: TFunction
+  language?: string
   signal?: AbortSignal
 }): Promise<boolean> {
   if (signal?.aborted) return false
@@ -62,7 +64,7 @@ export async function copySelectedMessagesToClipboard({
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
     return false
   }
-  const text = formatSelectedMessagesForExport(selectedMessages, t)
+  const text = formatSelectedMessagesForExport(selectedMessages, t, { language })
   const copied = await Clipboard.setStringAsync(text).catch(() => false)
   if (signal?.aborted) return false
   if (!copied) {
@@ -78,12 +80,14 @@ export async function exportSelectedMessagesMarkdown({
   selectedMessages,
   dialog,
   t,
+  language,
   signal,
 }: {
   conversation: Conversation
   selectedMessages: Message[]
   dialog: MessageActionDialog
   t: TFunction
+  language?: string
   signal?: AbortSignal
 }): Promise<boolean> {
   if (signal?.aborted) return false
@@ -92,7 +96,7 @@ export async function exportSelectedMessagesMarkdown({
     return false
   }
 
-  const text = formatSelectedMessagesForExport(selectedMessages, t, { includeSources: true })
+  const text = formatSelectedMessagesForExport(selectedMessages, t, { includeSources: true, language })
   if (selectedMessages.some((message) => message.citations?.length)) {
     const confirmed = await dialog.confirm({
       title: t('messageBubble.exportSourcesConfirmTitle'),

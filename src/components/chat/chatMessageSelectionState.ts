@@ -28,6 +28,7 @@ export function useChatMessageSelectionController({
   active = true,
   conversation,
   dialog,
+  language,
   onApplyStarter,
   safeStopMessage,
   setActiveActionMessageId,
@@ -37,6 +38,7 @@ export function useChatMessageSelectionController({
   active?: boolean
   conversation: Conversation
   dialog: MessageActionDialog
+  language?: string
   onApplyStarter: (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
   safeStopMessage: (conversationId: string) => Promise<boolean>
   setActiveActionMessageId: Dispatch<SetStateAction<string | null>>
@@ -134,12 +136,12 @@ export function useChatMessageSelectionController({
   }, [])
 
   const copySelectedMessages = useCallback(async () => {
-    return copySelectedMessagesToClipboard({ selectedMessages, dialog, t, signal: selectionLifetime.controller.signal })
-  }, [dialog, selectedMessages, selectionLifetime, t])
+    return copySelectedMessagesToClipboard({ selectedMessages, dialog, t, language, signal: selectionLifetime.controller.signal })
+  }, [dialog, language, selectedMessages, selectionLifetime, t])
 
   const exportSelectedMessages = useCallback(async () => {
-    return exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, signal: selectionLifetime.controller.signal })
-  }, [conversation, dialog, selectedMessages, selectionLifetime, t])
+    return exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, language, signal: selectionLifetime.controller.signal })
+  }, [conversation, dialog, language, selectedMessages, selectionLifetime, t])
 
   const deleteSelectedMessages = useCallback(async () => {
     const signal = selectionLifetime.controller.signal

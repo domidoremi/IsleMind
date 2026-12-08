@@ -72,11 +72,11 @@ function formatMessageSources(message: Message, t: TFunction): string {
 export function formatSelectedMessagesForExport(
   messages: Message[],
   t: TFunction,
-  { includeSources = false }: { includeSources?: boolean } = {},
+  { includeSources = false, language }: { includeSources?: boolean; language?: string } = {},
 ): string {
   return messages.map((message, index) => {
     const role = messageRoleLabel(message, t)
-    const timestamp = new Date(message.timestamp).toLocaleString()
+    const timestamp = new Date(message.timestamp).toLocaleString(language)
     const body = readVisibleChatMessageText(message, t).trim() || t('messageBubble.emptyResponse')
     return `## ${index + 1}. ${role} · ${timestamp}\n\n${body}${includeSources ? formatMessageSources(message, t) : ''}`
   }).join('\n\n---\n\n')
