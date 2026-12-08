@@ -52,6 +52,7 @@ export function useChatActiveWorkspaceControllers({
   const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)
 
   const activeActions = useChatActiveWorkspaceActions({
+    active,
     activeConversation,
     dialog,
     modelAccessSettings,

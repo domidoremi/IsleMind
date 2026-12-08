@@ -91,3 +91,48 @@ it('does not revive an old callback when navigating back to the same conversatio
   expect(confirmActionForMessage).toHaveBeenCalledTimes(1)
   await view.unmount()
 })
+
+it('retires a covered route confirmation without reviving saved callbacks on return', async () => {
+  jest.mocked(confirmConversationModelSwitch).mockReturnValue(true)
+  const options = { active: true, activeConversation: { id: 'conversation' }, t: (key: string) => key } as Parameters<typeof useChatActiveWorkspaceActions>[0]
+  const view = await renderHook((props: typeof options) => useChatActiveWorkspaceActions(props), { initialProps: options })
+  try {
+    const oldConfirm = view.result.current.confirmActionFromMessage
+    const oldSwitch = view.result.current.confirmSwitchModel
+    const message = { id: 'response' } as Message
+    oldConfirm(message)
+    const first = jest.mocked(confirmActionForMessage).mock.calls[0][0]
+    await view.rerender({ ...options, active: false })
+    expect(first.signal?.aborted).toBe(true)
+    oldConfirm(message)
+    view.result.current.confirmActionFromMessage(message)
+    expect(oldSwitch({ id: 'next' } as never, 'model')).toBe(false)
+    expect(view.result.current.confirmSwitchModel({ id: 'next' } as never, 'model')).toBe(false)
+    expect(confirmActionForMessage).toHaveBeenCalledTimes(1)
+    expect(confirmConversationModelSwitch).not.toHaveBeenCalled()
+    await view.rerender(options)
+    oldConfirm(message)
+    expect(oldSwitch({ id: 'next' } as never, 'model')).toBe(false)
+    expect(confirmActionForMessage).toHaveBeenCalledTimes(1)
+    view.result.current.confirmActionFromMessage(message)
+    expect(view.result.current.confirmSwitchModel({ id: 'next' } as never, 'model')).toBe(true)
+    const current = jest.mocked(confirmActionForMessage).mock.calls[1][0]
+    expect(current.signal?.aborted).toBe(false)
+    expect(current.signal).not.toBe(first.signal)
+  } finally {
+    await view.unmount()
+  }
+})
+
+it('does not start a confirmation or model switch from an initially inactive route', async () => {
+  const options = { active: false, activeConversation: { id: 'conversation' }, t: (key: string) => key } as Parameters<typeof useChatActiveWorkspaceActions>[0]
+  const view = await renderHook(() => useChatActiveWorkspaceActions(options))
+  try {
+    view.result.current.confirmActionFromMessage({ id: 'response' } as Message)
+    expect(view.result.current.confirmSwitchModel({ id: 'next' } as never, 'model')).toBe(false)
+    expect(confirmActionForMessage).not.toHaveBeenCalled()
+    expect(confirmConversationModelSwitch).not.toHaveBeenCalled()
+  } finally {
+    await view.unmount()
+  }
+})

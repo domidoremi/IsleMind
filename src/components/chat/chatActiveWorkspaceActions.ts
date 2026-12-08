@@ -19,6 +19,7 @@ type ChatActionDialog = ReturnType<typeof useIsleDialog>
 type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
 
 interface ChatActiveWorkspaceActionOptions {
+  active?: boolean
   activeConversation: Conversation
   dialog: ChatActionDialog
   modelAccessSettings: ModelAccessSettings
@@ -38,6 +39,7 @@ export interface ChatActiveWorkspaceActions {
 }
 
 export function useChatActiveWorkspaceActions({
+  active = true,
   activeConversation,
   dialog,
   modelAccessSettings,
@@ -47,13 +49,14 @@ export function useChatActiveWorkspaceActions({
   t,
   updateConversation,
 }: ChatActiveWorkspaceActionOptions): ChatActiveWorkspaceActions {
-  const lifetime = useMemo(() => ({ controller: new AbortController() }), [activeConversation.id])
+  const lifetime = useMemo(() => ({ controller: new AbortController() }), [active, activeConversation.id])
   useEffect(() => {
     const controller = new AbortController()
     lifetime.controller.abort()
     lifetime.controller = controller
+    if (!active) controller.abort()
     return () => controller.abort()
-  }, [lifetime])
+  }, [active, lifetime])
 
   const safeStopMessage = useCallback(async (conversationId: string) => {
     if (isConversationLocked(conversationId)) return false
