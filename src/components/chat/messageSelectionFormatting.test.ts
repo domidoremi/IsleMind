@@ -72,6 +72,15 @@ it.each(['en', 'ja', 'zh-CN'])('formats selected-message dates in the requested 
   expect(JSON.stringify(message)).toBe(before)
 })
 
+it.each([8_640_000_000_000_001, -8_640_000_000_000_001])('keeps readable copy and export text for a historical out-of-range timestamp %s', timestamp => {
+  const retained = { ...message, timestamp, citations: undefined }
+  const original = JSON.stringify(retained)
+  const expected = '## 1. Assistant · —\n\nAnswer [1].'
+  expect(formatSelectedMessagesForExport([retained], t, { language: 'en' })).toBe(expected)
+  expect(formatSelectedMessagesForExport([retained], t, { language: 'en', includeSources: true })).toBe(expected)
+  expect(JSON.stringify(retained)).toBe(original)
+})
+
 it('quotes the public assistant answer but keeps protocol code written by the user verbatim', () => {
   const internal = '<THINK>Private outer <think>Private inner</THINK> Private tail</think>'
   const assistant = { ...message, responseText: `${internal}\nAnswer [1].` }

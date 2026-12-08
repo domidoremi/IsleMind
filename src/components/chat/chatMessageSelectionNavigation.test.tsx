@@ -335,6 +335,59 @@ it.each([
   }
 }, 15000)
 
+it.each([
+  { name: 'above the date range', timestamp: 8_640_000_000_000_001, valid: false },
+  { name: 'below the date range', timestamp: -8_640_000_000_000_001, valid: false },
+  { name: 'the epoch', timestamp: 0, valid: true },
+  { name: 'the maximum valid date', timestamp: 8_640_000_000_000_000, valid: true },
+  { name: 'the minimum valid date', timestamp: -8_640_000_000_000_000, valid: true },
+])('shows and exports a retained message date safely for $name', async ({ timestamp, valid }) => {
+  mockSingleMessageActions = true
+  mockActualMessageBubble = true
+  const previous = useChatStore.getState()
+  const source = conversation('source')
+  source.messages[0].timestamp = timestamp
+  const original = JSON.stringify(source)
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: async () => source, saveRecord: jest.fn(), loadHistoryPage: async () => ({ rows: [], hasMore: false }),
+    deleteRecord: jest.fn(), replaceRecords: jest.fn(), readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  bindConversationStorePersistence(persistence)
+  useChatStore.setState({ conversations: [source], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    expect(view.getByText(source.messages[0].content)).toBeVisible()
+    const time = valid ? new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit' }).format(new Date(timestamp)) : '—'
+    expect(view.getByLabelText(time)).toHaveTextContent(time)
+    expect(view.queryByText('NaN:NaN')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+    const date = valid ? new Date(timestamp).toLocaleString('en') : '—'
+    const expected = `## 1. messageBubble.roleUser · ${date}\n\n${source.messages[0].content}`
+    await fireEvent.press(view.getByRole('button', { name: 'Copy selected messages' }))
+    await act(async () => { await mockCopying })
+    expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(expected)
+    await fireEvent.press(view.getByRole('button', { name: 'Export selected messages' }))
+    await act(async () => { await mockExporting })
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(expected)
+    const uri = 'file://synthetic-export/message-export-00000000-0000-4000-8000-000000000001/Synthetic-source-messages.md'
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(uri, expected, { encoding: 'utf8' })
+    expect(Sharing.shareAsync).toHaveBeenCalledWith(uri, expect.objectContaining({ mimeType: 'text/markdown' }))
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(`[${original}]`)
+    expect(JSON.stringify(source)).toBe(original)
+    expect(persistence.saveRecord).not.toHaveBeenCalled()
+    expect(persistence.deleteRecord).not.toHaveBeenCalled()
+    expect(persistence.replaceRecords).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+}, 15000)
+
 it.each((['copy', 'export'] as const).flatMap(action =>
   (['en', 'ja', 'zh-CN'] as const).map(language => ({ action, language })),
 ))('uses the application date language for $action starting with $language and after a language change', async ({ action, language }) => {

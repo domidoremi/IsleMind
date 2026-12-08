@@ -641,10 +641,11 @@ function MessageInlineRetry({ motion, onPress }: { motion: MotionIntensity; onPr
 }
 
 function formatMessageTimestamp(timestamp: number, locale?: string): string {
+  const date = new Date(timestamp)
+  if (!Number.isFinite(date.getTime())) return '—'
   try {
-    return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(timestamp))
+    return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(date)
   } catch {
-    const date = new Date(timestamp)
     return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`
   }
 }

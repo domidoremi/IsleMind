@@ -20,6 +20,23 @@ import { captureConversationTextAttachments } from '../application/conversationT
 import { ConversationSearchChangedError } from '../contracts'
 import { createSqliteConversationRepository } from './sqliteConversationRepository'
 
+it.each([8_640_000_000_000_001, -8_640_000_000_000_001, 0, 8_640_000_000_000_000, -8_640_000_000_000_000])(
+  'preserves historical finite message timestamp %s through SQLite read and reopen', async timestamp => {
+    const { native, repository, provider } = referenceDatabase()
+    const record = referenceRecord('historical-message-time')
+    record.messages[0].timestamp = timestamp
+    const original = JSON.stringify(record)
+    try {
+      await repository.save(record)
+      const reopened = createSqliteConversationRepository(provider)
+      const loaded = await reopened.loadRecord(record.id)
+      expect(JSON.stringify(loaded)).toBe(original)
+      expect(loaded?.messages[0].timestamp).toBe(timestamp)
+      expect(JSON.stringify(record)).toBe(original)
+    } finally { native.close() }
+  },
+)
+
 it('keeps document snapshot text through real SQLite reads and rejects uncaptured handles and invalid snapshots', async () => {
   const { native, repository } = referenceDatabase()
   try {

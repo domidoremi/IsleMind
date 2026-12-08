@@ -76,7 +76,8 @@ export function formatSelectedMessagesForExport(
 ): string {
   return messages.map((message, index) => {
     const role = messageRoleLabel(message, t)
-    const timestamp = new Date(message.timestamp).toLocaleString(language)
+    const date = new Date(message.timestamp)
+    const timestamp = Number.isFinite(date.getTime()) ? date.toLocaleString(language) : '—'
     const body = readVisibleChatMessageText(message, t).trim() || t('messageBubble.emptyResponse')
     return `## ${index + 1}. ${role} · ${timestamp}\n\n${body}${includeSources ? formatMessageSources(message, t) : ''}`
   }).join('\n\n---\n\n')
