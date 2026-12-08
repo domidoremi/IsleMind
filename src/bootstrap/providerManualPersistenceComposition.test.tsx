@@ -2,9 +2,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
-import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
+import { router } from 'expo-router'
+import { act, fireEvent, render, renderHook, waitFor, within } from '@testing-library/react-native'
 import { ProviderSettingsContent } from '@/components/providers/ProviderSettingsContent'
 import { ProviderUsageQueryEditor } from '@/components/providers/ProviderUsageQueryEditor'
+import { useRoutingCredentialCounts } from '@/components/providers/useRoutingCredentialCounts'
+import { useChatWorkspaceProviderHealthState } from '@/components/chat/chatWorkspaceProviderHealthState'
+import { ApiKeyPanel } from '@/components/settings/ApiKeyPanel'
 import { IsleDialogProvider } from '@/components/ui/isle'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
 import { chooseCredentialForModel, countProviderCredentialsForModel, createProviderUsageQueryConfiguration, getProviderApiEndpoint, getProviderRequestHeaders } from '@/modules/providers'
@@ -15,14 +19,24 @@ import {
   releaseSettingsStorePersistence,
 } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import type { AIProvider } from '@/types/providerContracts'
+import type { Conversation } from '@/types/chatContracts'
+import type { TFunction } from 'i18next'
+import type { UsageRecord, UsageRecordPageRequest, UsageStatisticsSnapshot } from '@/modules/diagnostics'
+import { projectUsageRequests } from '@/modules/diagnostics/application/usageRequests'
+import { summarizeUsageRecords } from '@/modules/diagnostics/application/usageSummary'
 import { APPLICATION_DATA_STORAGE_KEYS } from './applicationDataRecords'
 import { getPolicyAllowedProviderModels } from './providerModelAccess'
 import { providerRequestSerializer } from './providerRequestBinding'
 import { settingsStorePersistence } from './settingsStorePersistence'
+import { subscribeProviderCredentialChanges } from './secureCredentialStorage'
+import { maskSecret } from './providerRegistry'
 
 const mockAvailabilityChange = jest.fn(async (_ids: readonly string[], mutation: () => Promise<unknown>) => mutation())
 const mockActivation = jest.fn()
 const mockDiscovery = jest.fn()
+const mockQueryUsage = jest.fn()
+let expectedUsageQueries = 0
+const mockLocalUsage = jest.fn<Promise<UsageStatisticsSnapshot>, [UsageRecordPageRequest]>()
 jest.mock('expo-router', () => ({
   useNavigation: jest.fn(),
   useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
@@ -52,7 +66,13 @@ jest.mock('@/bootstrap/providerModelAvailabilityRuntime', () => ({
   providerModelAvailabilityRuntime: { invalidateAll: jest.fn(async () => undefined) },
 }))
 jest.mock('@/bootstrap/runtimeDiagnostics', () => ({ buildRuntimeDiagnosticsSummary: jest.fn(async () => ({ providerDetails: [] })) }))
-jest.mock('@/bootstrap/providerUsageRuntime', () => ({ invalidateProviderUsage: jest.fn() }))
+jest.mock('@/bootstrap/providerUsageRuntime', () => ({
+  invalidateProviderUsage: jest.fn(),
+  queryProviderUsage: (...args: unknown[]) => mockQueryUsage(...args),
+}))
+jest.mock('@/bootstrap/usageStatisticsRuntime', () => ({
+  loadUsageStatistics: (request: UsageRecordPageRequest) => mockLocalUsage(request),
+}))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
   EncodingType: { UTF8: 'utf8' },
@@ -80,6 +100,27 @@ const existingProvider: AIProvider = {
   apiKey: '', enabled: false, models: ['saved-model'], manualModels: ['saved-model'],
   modelAliases: [{ alias: 'saved-alias', model: 'saved-model' }],
 }
+const localReceiptId = 'saved-receipt%2Fpart'
+const localUsageDestinations = [
+  ['full usage', 'provider-open-usage', { pathname: '/settings/usage', params: {
+    providerId: existingProvider.id, view: 'requests', returnTo: 'settings',
+  } }],
+  ['receipt', `provider-recent-request-${localReceiptId}`, { pathname: '/request/[id]', params: {
+    id: 'saved-receipt%252Fpart', kind: 'attempt', returnTo: 'provider', providerId: existingProvider.id,
+  } }],
+] as const
+
+function localUsageSnapshot(): UsageStatisticsSnapshot {
+  const usageRecords: UsageRecord[] = [{
+    schema: 'islemind.usage-record.v1', id: localReceiptId, occurredAt: Date.now() - 1000, completedAt: Date.now(),
+    providerId: existingProvider.id, providerName: existingProvider.name, requestedModel: 'saved-model', upstreamModel: 'saved-model',
+    operationSource: 'chat', dataSource: 'legacy-message', measurementSource: 'unavailable', status: 'success',
+    durationMs: 1000, attempt: 0, attemptReason: 'initial', tokens: {}, costProvenance: 'unavailable',
+  }]
+  return { summary: summarizeUsageRecords(usageRecords), trends: [], providers: [], models: [], conversations: [],
+    records: { records: usageRecords, hasMore: false, total: 1 },
+    requests: { requests: projectUsageRequests(usageRecords), hasMore: false, total: 1 } }
+}
 const credential = 'synthetic-manual-only'
 const textEncoderDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'TextEncoder')
 const fileDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'File')
@@ -99,6 +140,8 @@ afterAll(() => {
 
 beforeEach(async () => {
   jest.clearAllMocks()
+  expectedUsageQueries = 0
+  mockLocalUsage.mockReset().mockResolvedValue(localUsageSnapshot())
   records.clear(); secureRecords.clear(); writeFailures.clear()
   jest.mocked(AsyncStorage.getItem).mockImplementation(async key => records.get(key) ?? null)
   jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
@@ -136,6 +179,7 @@ afterEach(async () => {
   useSettingsStore.setState(initial, true)
   expect(mockActivation).not.toHaveBeenCalled()
   expect(mockDiscovery).not.toHaveBeenCalled()
+  expect(mockQueryUsage).toHaveBeenCalledTimes(expectedUsageQueries)
 })
 
 function managementScreen() {
@@ -166,6 +210,378 @@ function SavedUsageEditor() {
   return <ProviderUsageQueryEditor provider={provider} />
 }
 
+function SavedConnectionEditor() {
+  const provider = useSettingsStore(state => state.providers.find(item => item.id === existingProvider.id)!)
+  return <IsleThemeProvider><IsleDialogProvider><ApiKeyPanel provider={provider} expanded hideHeader initialView="connection" /></IsleDialogProvider></IsleThemeProvider>
+}
+
+const chatHealthTranslation = ((key: string) => key) as TFunction
+const chatHealthSettings = {}
+function useSavedChatHealth(conversation: Conversation, active = true) {
+  const providers = useSettingsStore(state => state.providers)
+  const hydrateProviderKey = useSettingsStore(state => state.hydrateProviderKey)
+  return useChatWorkspaceProviderHealthState({ active, conversationId: conversation.id, runtimeConversation: conversation,
+    providers, provider: providers.find(provider => provider.id === conversation.providerId), hydrateProviderKey,
+    modelAccessSettings: chatHealthSettings, t: chatHealthTranslation })
+}
+
+it.each(['primary', 'group'] as const)('refreshes chat health after an actual %s key is cleared and restored without metadata changes', async slot => {
+  await initial.updateProvider(existingProvider.id, { enabled: true,
+    ...(slot === 'group' ? { credentialGroups: [{ id: 'chat-key', label: 'Chat key', enabled: true }] } : {}),
+  })
+  const replace = (value: string) => slot === 'primary'
+    ? initial.setProviderApiKey(existingProvider.id, value)
+    : initial.setProviderCredentialGroupKey(existingProvider.id, 'chat-key', value)
+  await replace('synthetic-chat-before')
+  const providersBefore = useSettingsStore.getState().providers
+  const conversation = { id: 'saved-health-chat', providerId: existingProvider.id, model: 'saved-model', providerModelMode: 'manual' } as Conversation
+  const view = await renderHook(() => useSavedChatHealth(conversation))
+  await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: null, providerId: existingProvider.id }))
+
+  await act(() => replace(''))
+  expect(useSettingsStore.getState().providers).toBe(providersBefore)
+  await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: 'missing_key', providerId: existingProvider.id }))
+
+  await act(() => replace('synthetic-chat-after'))
+  expect(useSettingsStore.getState().providers).toBe(providersBefore)
+  await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: null, providerId: existingProvider.id }))
+  expect(JSON.stringify(view.result.current.providerHealth)).not.toContain('synthetic-chat')
+  await view.unmount()
+})
+
+it('refreshes group chat health when a different member gains and loses its actual key', async () => {
+  await initial.updateProvider(existingProvider.id, { enabled: true })
+  const second = { ...existingProvider, id: 'saved-health-second', name: 'Second health provider', enabled: true }
+  await initial.addProvider(second)
+  await initial.setProviderApiKey(existingProvider.id, 'synthetic-chat-primary')
+  const primary = { providerId: existingProvider.id, model: 'saved-model' }
+  const conversation = { id: 'saved-group-health-chat', ...primary, providerModelMode: 'manual',
+    routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'saved-health-plan', name: 'Saved health plan', mode: 'group',
+      primary, crossProvider: 'ask', group: { model: 'saved-model', strategy: 'priority', members: [primary, { providerId: second.id, model: 'saved-model' }] } },
+  } as Conversation
+  const providersBefore = useSettingsStore.getState().providers
+  const view = await renderHook(() => useSavedChatHealth(conversation))
+  await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: null, providerId: existingProvider.id }))
+
+  await act(() => initial.setProviderApiKey(existingProvider.id, ''))
+  await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: 'missing_key' }))
+  await act(() => initial.setProviderApiKey(second.id, 'synthetic-chat-member'))
+  await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: null, providerId: second.id }))
+  await act(() => initial.setProviderApiKey(second.id, ''))
+  await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: 'missing_key' }))
+  expect(useSettingsStore.getState().providers).toBe(providersBefore)
+  await view.unmount()
+})
+
+it('keeps chat health reads stable for a same-value write or an unrelated provider key', async () => {
+  await initial.updateProvider(existingProvider.id, { enabled: true })
+  await initial.setProviderApiKey(existingProvider.id, 'synthetic-chat-stable')
+  const hydrate = jest.fn(initial.hydrateProviderKey)
+  useSettingsStore.setState({ hydrateProviderKey: hydrate })
+  const conversation = { id: 'saved-stable-health-chat', providerId: existingProvider.id, model: 'saved-model', providerModelMode: 'manual' } as Conversation
+  const view = await renderHook(() => useSavedChatHealth(conversation))
+  await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: null }))
+  expect(hydrate).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    await initial.setProviderApiKey(existingProvider.id, 'synthetic-chat-stable')
+    await initial.setProviderApiKey('other-chat-provider', 'synthetic-unrelated-chat')
+  })
+
+  expect(hydrate).toHaveBeenCalledTimes(1)
+  expect(view.result.current.providerHealth).toMatchObject({ code: null })
+  await view.unmount()
+})
+
+it.each(['disabled', 'another model'] as const)('uses model-eligible credentials for chat health when the cached key belongs to %s', async reason => {
+  await initial.updateProvider(existingProvider.id, { enabled: true, credentialGroups: [
+    { id: 'model-owner', label: 'Model owner', enabled: reason !== 'disabled', availableModels: ['saved-model'], modelCatalogKnown: true },
+    ...(reason === 'another model' ? [{ id: 'other-owner', label: 'Other owner', enabled: true,
+      availableModels: ['other-model'], modelCatalogKnown: true }] : []),
+  ] })
+  if (reason === 'disabled') {
+    await initial.setProviderApiKey(existingProvider.id, 'synthetic-cached-primary')
+    await initial.setProviderCredentialGroupKey(existingProvider.id, 'model-owner', 'synthetic-disabled-owner')
+  } else {
+    await initial.setProviderCredentialGroupKey(existingProvider.id, 'other-owner', 'synthetic-other-owner')
+  }
+  const hydrated = (await initial.hydrateProviderKey(existingProvider.id))!
+  expect(hydrated.apiKey).not.toBe('')
+  expect(chooseCredentialForModel(hydrated, 'saved-model').apiKey).toBe('')
+  const conversation = { id: 'saved-model-owner-health-chat', providerId: existingProvider.id, model: 'saved-model', providerModelMode: 'manual' } as Conversation
+  const view = await renderHook(() => useSavedChatHealth(conversation))
+  try {
+    await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: 'missing_key', providerId: existingProvider.id }))
+    await act(async () => {
+      if (reason === 'disabled') await initial.updateProvider(existingProvider.id, {
+        credentialGroups: useSettingsStore.getState().providers.find(provider => provider.id === existingProvider.id)!.credentialGroups!.map(group => ({ ...group, enabled: true })),
+      })
+      else await initial.setProviderCredentialGroupKey(existingProvider.id, 'model-owner', 'synthetic-restored-owner')
+    })
+    await waitFor(() => expect(view.result.current.providerHealth).toMatchObject({ code: null, providerId: existingProvider.id }))
+  } finally {
+    await view.unmount()
+  }
+})
+
+it.each(['primary', 'group'] as const)('refreshes connection status after an actual %s key is cleared and restored without metadata changes', async slot => {
+  if (slot === 'group') await initial.updateProvider(existingProvider.id, {
+    credentialGroups: [{ id: 'status-key', label: 'Status key', enabled: true }],
+  })
+  const replace = (value: string) => slot === 'primary'
+    ? initial.setProviderApiKey(existingProvider.id, value)
+    : initial.setProviderCredentialGroupKey(existingProvider.id, 'status-key', value)
+  const originalKey = 'synthetic-status-before'
+  const restoredKey = 'synthetic-status-after'
+  await replace(originalKey)
+  const providersBefore = useSettingsStore.getState().providers
+  const screen = await render(<SavedConnectionEditor />)
+  await waitFor(() => expect(screen.queryByText(/^settingsSubsystem.connectionReady · /)).toBeOnTheScreen())
+  expect(screen.getByText(maskSecret(originalKey))).toBeOnTheScreen()
+  expect(screen.queryByText('apiKeyPanel.noCredentialGroups')).toBeNull()
+
+  await act(() => replace(''))
+  expect(useSettingsStore.getState().providers).toBe(providersBefore)
+  await waitFor(() => expect(screen.queryByText(/^settingsSubsystem.connectionMissing · /)).toBeOnTheScreen())
+  expect(screen.queryByText(/^settingsSubsystem.connectionReady · /)).toBeNull()
+  expect(screen.queryByText(maskSecret(originalKey))).toBeNull()
+
+  await act(() => replace(restoredKey))
+  expect(useSettingsStore.getState().providers).toBe(providersBefore)
+  await waitFor(() => expect(screen.queryByText(/^settingsSubsystem.connectionReady · /)).toBeOnTheScreen())
+  expect(screen.getByText(maskSecret(restoredKey))).toBeOnTheScreen()
+  expect(screen.queryByDisplayValue(originalKey)).toBeNull()
+  expect(screen.queryByDisplayValue(restoredKey)).toBeNull()
+  await screen.unmount()
+})
+
+it('refreshes a replaced group key summary while preserving an unsaved connection draft', async () => {
+  await initial.updateProvider(existingProvider.id, { credentialGroups: [{ id: 'status-key', label: 'Status key', enabled: true }] })
+  await initial.setProviderCredentialGroupKey(existingProvider.id, 'status-key', 'synthetic-status-before')
+  const providersBefore = useSettingsStore.getState().providers
+  const screen = await render(<SavedConnectionEditor />)
+  await waitFor(() => expect(screen.queryByText(maskSecret('synthetic-status-before'))).toBeOnTheScreen())
+  await fireEvent.changeText(screen.getByDisplayValue('Status key'), 'Unsaved status name')
+
+  await act(() => initial.setProviderCredentialGroupKey(existingProvider.id, 'status-key', 'synthetic-status-after'))
+
+  expect(useSettingsStore.getState().providers).toBe(providersBefore)
+  await waitFor(() => expect(screen.queryByText(maskSecret('synthetic-status-after'))).toBeOnTheScreen())
+  expect(screen.queryByText(maskSecret('synthetic-status-before'))).toBeNull()
+  expect(screen.getByDisplayValue('Unsaved status name')).toBeOnTheScreen()
+  expect(useSettingsStore.getState().providers[0].credentialGroups![0].label).toBe('Status key')
+  expect(screen.getByText(/^settingsWorkspace.unsaved · /)).toBeOnTheScreen()
+  await screen.unmount()
+})
+
+it('keeps connection status reads stable for the same key or an unrelated provider change', async () => {
+  await initial.setProviderApiKey(existingProvider.id, 'synthetic-status-stable')
+  const hydrate = jest.fn(initial.hydrateProviderKey)
+  useSettingsStore.setState({ hydrateProviderKey: hydrate })
+  const screen = await render(<SavedConnectionEditor />)
+  await waitFor(() => expect(screen.queryByText(/^settingsSubsystem.connectionReady · /)).toBeOnTheScreen())
+  expect(hydrate).toHaveBeenCalledTimes(1)
+  const signal = hydrate.mock.calls[0][1]!.signal!
+
+  await act(async () => {
+    await initial.setProviderApiKey(existingProvider.id, 'synthetic-status-stable')
+    await initial.setProviderApiKey('other-status-provider', 'synthetic-unrelated-status')
+  })
+
+  expect(hydrate).toHaveBeenCalledTimes(1)
+  expect(signal.aborted).toBe(false)
+  expect(screen.getByText(/^settingsSubsystem.connectionReady · /)).toBeOnTheScreen()
+  await screen.unmount()
+  expect(signal.aborted).toBe(true)
+})
+
+it.each(['primary', 'group'] as const)('refreshes routing key counts after an actual %s key is cleared and restored without metadata changes', async slot => {
+  await initial.updateProvider(existingProvider.id, { enabled: true,
+    ...(slot === 'group' ? { credentialGroups: [{ id: 'route-key', label: 'Route key', enabled: true }] } : {}),
+  })
+  const replace = (value: string) => slot === 'primary'
+    ? initial.setProviderApiKey(existingProvider.id, value)
+    : initial.setProviderCredentialGroupKey(existingProvider.id, 'route-key', value)
+  await replace('synthetic-route-before')
+  const providersBefore = useSettingsStore.getState().providers
+  const targets = [{ providerId: existingProvider.id, model: 'saved-model' }]
+  const view = await renderHook(() => useRoutingCredentialCounts(useSettingsStore(state => state.providers), targets))
+  await waitFor(() => expect(view.result.current.counts[existingProvider.id]).toEqual({ status: 'ready', count: 1 }))
+
+  await act(() => replace(''))
+  expect(useSettingsStore.getState().providers).toBe(providersBefore)
+  await waitFor(() => expect(view.result.current.counts[existingProvider.id]).toEqual({ status: 'ready', count: 0 }))
+
+  await act(() => replace('synthetic-route-after'))
+  expect(useSettingsStore.getState().providers).toBe(providersBefore)
+  await waitFor(() => expect(view.result.current.counts[existingProvider.id]).toEqual({ status: 'ready', count: 1 }))
+  expect(JSON.stringify(view.result.current.counts)).not.toContain('synthetic-route')
+  await view.unmount()
+})
+
+it('retains routing counts and local reads for a same-value write or an unrelated provider key', async () => {
+  await initial.updateProvider(existingProvider.id, { enabled: true })
+  await initial.setProviderApiKey(existingProvider.id, 'synthetic-route-before')
+  const hydrate = jest.fn(initial.hydrateProviderKey)
+  useSettingsStore.setState({ hydrateProviderKey: hydrate })
+  const targets = [{ providerId: existingProvider.id, model: 'saved-model' }]
+  const view = await renderHook(() => useRoutingCredentialCounts(useSettingsStore(state => state.providers), targets))
+  await waitFor(() => expect(view.result.current.counts[existingProvider.id]).toEqual({ status: 'ready', count: 1 }))
+  expect(hydrate).toHaveBeenCalledTimes(1)
+  const signal = hydrate.mock.calls[0][1]!.signal!
+
+  await act(async () => {
+    await initial.setProviderApiKey(existingProvider.id, 'synthetic-route-before')
+    await initial.setProviderApiKey('other-route-provider', 'synthetic-unrelated-key')
+  })
+
+  expect(view.result.current.counts[existingProvider.id]).toEqual({ status: 'ready', count: 1 })
+  expect(hydrate).toHaveBeenCalledTimes(1)
+  expect(signal.aborted).toBe(false)
+  await view.unmount()
+})
+
+it.each([
+  ['pending', false], ['completed', false], ['pending', true], ['completed', true],
+] as const)('preserves a %s explicit usage query through an actual model inventory save with groups=%s', async (phase, grouped) => {
+  const configuration = createProviderUsageQueryConfiguration(true, [{
+    schema: 'islemind.provider-usage-query-recipe.v1', method: 'GET', path: '/local-usage', extract: { remaining: '/remaining' },
+  }])
+  await initial.updateProvider(existingProvider.id, { enabled: true, usageQueryConfiguration: configuration,
+    ...(grouped ? { credentialGroups: [{ id: 'usage-key', label: 'Usage key', enabled: true,
+      availableModels: ['saved-model'], modelCatalogKnown: true }] } : {}),
+  })
+  await useSettingsStore.getState().flushProviderPersistence()
+  const before = useSettingsStore.getState().providers.find(item => item.id === existingProvider.id)!
+  let finish!: (value: { endpoint: string; status: number; remaining: number }) => void
+  mockQueryUsage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const screen = await render(<IsleThemeProvider><IsleDialogProvider><SavedUsageEditor /></IsleDialogProvider></IsleThemeProvider>)
+  await fireEvent.press(screen.getByTestId('provider-usage-query-refresh'))
+  expectedUsageQueries = 1
+  const signal = mockQueryUsage.mock.calls[0][1].signal as AbortSignal
+  const result = { endpoint: 'https://saved-fixture.invalid/local-usage', status: 200, remaining: 12.5 }
+  if (phase === 'completed') {
+    await act(() => finish(result))
+    await screen.findByTestId('provider-usage-result')
+  }
+  await act(async () => {
+    await initial.updateProvider(existingProvider.id, { models: [...before.models, 'later-local-model'], manualModels: [...before.manualModels!, 'later-local-model'] })
+    await useSettingsStore.getState().flushProviderPersistence()
+  })
+  const after = useSettingsStore.getState().providers.find(item => item.id === existingProvider.id)!
+  expect(after.credentialGroups).not.toBe(before.credentialGroups)
+  expect(after.credentialGroups).toEqual(before.credentialGroups)
+  expect(savedProviders().find(item => item.id === existingProvider.id)?.models).toContain('later-local-model')
+  expect(signal.aborted).toBe(false)
+  if (phase === 'pending') {
+    expect(screen.getByTestId('provider-usage-query-refresh').props.accessibilityState).toMatchObject({ busy: true })
+    await act(() => finish(result))
+  }
+  await screen.findByTestId('provider-usage-result')
+  expect(within(screen.getByTestId('provider-usage-result')).getByText('providerSettings.usageQueryRefreshDone')).toBeTruthy()
+  expect(screen.getByTestId('provider-usage-query-refresh')).toBeEnabled()
+  expect(mockQueryUsage).toHaveBeenCalledTimes(1)
+  expect(secureRecords.size).toBe(0)
+  await screen.unmount()
+})
+
+it.each([
+  ['primary', 'pending'], ['primary', 'completed'],
+  ['group', 'pending'], ['group', 'completed'],
+] as const)('retires a %s usage query after an actual key replacement while %s', async (slot, phase) => {
+  await initial.updateProvider(existingProvider.id, { enabled: true,
+    usageQueryConfiguration: createProviderUsageQueryConfiguration(true, [{
+      schema: 'islemind.provider-usage-query-recipe.v1', method: 'GET', path: '/local-usage', extract: { remaining: '/remaining' },
+    }]),
+    ...(slot === 'group' ? { credentialGroups: [{ id: 'usage-key', label: 'Usage key', enabled: true }] } : {}),
+  })
+  const replace = (value: string) => slot === 'primary'
+    ? initial.setProviderApiKey(existingProvider.id, value)
+    : initial.setProviderCredentialGroupKey(existingProvider.id, 'usage-key', value)
+  await replace('synthetic-usage-before')
+  const before = useSettingsStore.getState().providers.find(item => item.id === existingProvider.id)!
+  let finish!: (value: { endpoint: string; status: number; remaining: number }) => void
+  mockQueryUsage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const screen = await render(<IsleThemeProvider><IsleDialogProvider><SavedUsageEditor /></IsleDialogProvider></IsleThemeProvider>)
+  await fireEvent.press(screen.getByTestId('provider-usage-query-refresh'))
+  expectedUsageQueries = 1
+  const signal = mockQueryUsage.mock.calls[0][1].signal as AbortSignal
+  const result = { endpoint: 'https://saved-fixture.invalid/local-usage', status: 200, remaining: 12.5 }
+  if (phase === 'completed') {
+    await act(() => finish(result))
+    await screen.findByTestId('provider-usage-result')
+  }
+  await act(() => replace('synthetic-usage-after'))
+  expect(useSettingsStore.getState().providers.find(item => item.id === existingProvider.id)).toBe(before)
+  if (phase === 'pending') {
+    expect(signal.aborted).toBe(true)
+    await act(() => finish(result))
+  }
+  expect(screen.queryByTestId('provider-usage-result')).toBeNull()
+  expect(screen.getByTestId('provider-usage-query-refresh')).toBeEnabled()
+  expect(mockQueryUsage).toHaveBeenCalledTimes(1)
+  await screen.unmount()
+})
+
+it.each(['same primary key', 'same group key', 'other provider key', 'runtime health'] as const)(
+  'preserves an active usage query while saving the %s', async mutation => {
+  await initial.updateProvider(existingProvider.id, { enabled: true,
+    credentialGroups: [{ id: 'usage-key', label: 'Usage key', enabled: true }],
+    usageQueryConfiguration: createProviderUsageQueryConfiguration(true, [{
+      schema: 'islemind.provider-usage-query-recipe.v1', method: 'GET', path: '/local-usage', extract: { remaining: '/remaining' },
+    }]),
+  })
+  await initial.setProviderApiKey(existingProvider.id, 'synthetic-usage-before')
+  await initial.setProviderCredentialGroupKey(existingProvider.id, 'usage-key', 'synthetic-usage-before')
+  let finish!: (value: { endpoint: string; status: number; remaining: number }) => void
+  mockQueryUsage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const screen = await render(<IsleThemeProvider><IsleDialogProvider><SavedUsageEditor /></IsleDialogProvider></IsleThemeProvider>)
+  await fireEvent.press(screen.getByTestId('provider-usage-query-refresh'))
+  expectedUsageQueries = 1
+  const signal = mockQueryUsage.mock.calls[0][1].signal as AbortSignal
+  await act(async () => {
+    if (mutation === 'same primary key') await initial.setProviderApiKey(existingProvider.id, 'synthetic-usage-before')
+    else if (mutation === 'same group key') await initial.setProviderCredentialGroupKey(existingProvider.id, 'usage-key', 'synthetic-usage-before')
+    else if (mutation === 'runtime health') await initial.updateProviderCredentialGroupHealth(existingProvider.id, 'usage-key', false)
+    else await initial.setProviderApiKey('other-provider', 'synthetic-usage-after')
+  })
+  expect(signal.aborted).toBe(false)
+  expect(screen.getByTestId('provider-usage-query-refresh').props.accessibilityState).toMatchObject({ busy: true })
+  await act(() => finish({ endpoint: 'https://saved-fixture.invalid/local-usage', status: 200, remaining: 12.5 }))
+  await screen.findByTestId('provider-usage-result')
+  expect(mockQueryUsage).toHaveBeenCalledTimes(1)
+  await screen.unmount()
+})
+
+it('keeps secure mutations authoritative and releases usage change observers', async () => {
+  const failingObserver = jest.fn(() => { throw new Error('Synthetic view failure') })
+  const observer = jest.fn()
+  const stopFailing = subscribeProviderCredentialChanges(existingProvider.id, failingObserver)
+  const stop = subscribeProviderCredentialChanges(existingProvider.id, observer)
+  let stopReplacement: (() => void) | undefined
+  try {
+    await initial.setProviderApiKey(existingProvider.id, 'synthetic-usage-before')
+    expect(await initial.getSecureApiKey(existingProvider.id)).toBe('synthetic-usage-before')
+    expect(observer).toHaveBeenCalledTimes(1)
+    expect(failingObserver).toHaveBeenCalledTimes(1)
+    stopFailing()
+    stop()
+    stopReplacement = subscribeProviderCredentialChanges(existingProvider.id, observer)
+    stop()
+    await initial.setProviderApiKey(existingProvider.id, 'synthetic-usage-after')
+    expect(await initial.getSecureApiKey(existingProvider.id)).toBe('synthetic-usage-after')
+    expect(observer).toHaveBeenCalledTimes(2)
+    expect(failingObserver).toHaveBeenCalledTimes(1)
+    stopReplacement()
+    await initial.setProviderApiKey(existingProvider.id, 'synthetic-usage-final')
+    expect(observer).toHaveBeenCalledTimes(2)
+  } finally {
+    stopFailing()
+    stop()
+    stopReplacement?.()
+  }
+})
+
 const usageDraftRecipe = {
   schema: 'islemind.provider-usage-query-recipe.v1' as const,
   method: 'GET' as const,
@@ -181,6 +597,154 @@ async function usageEditorDraft() {
   await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
   return screen
 }
+
+function savedProviderManagementScreen(tab: 'usage' | 'connection' = 'usage') {
+  return render(<IsleThemeProvider><IsleDialogProvider>
+    <ProviderSettingsContent embedded autoOpenProviderId={existingProvider.id} autoOpenProviderTab={tab} />
+  </IsleDialogProvider></IsleThemeProvider>)
+}
+
+it.each(localUsageDestinations.flatMap(([entry, testId, destination]) =>
+  (['keep editing', 'discard'] as const).map(decision => [entry, decision, testId, destination] as const),
+))('protects both actual configuration drafts before opening %s with %s', async (_entry, decision, testId, destination) => {
+  const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
+  const beforeProviders = records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)
+  const screen = await savedProviderManagementScreen()
+  await screen.findByTestId(`provider-recent-request-${localReceiptId}`)
+  const editor = within(screen.getByTestId('provider-usage-query-editor-' + existingProvider.id))
+  await fireEvent.press(editor.getByRole('switch'))
+  const baselineText = editor.getByTestId('provider-usage-query-json-input').props.value
+  const draftText = JSON.stringify(usageDraftRecipe)
+  await fireEvent.changeText(editor.getByTestId('provider-usage-query-json-input'), draftText)
+  await fireEvent.press(screen.getByTestId('provider-detail-tabs-connection'))
+  await fireEvent.changeText(screen.getByTestId('provider-connection-name'), 'Unsaved connection name')
+  await fireEvent.press(screen.getByTestId(testId))
+  await screen.findByRole('button', { name: 'settingsWorkspace.keepEditing' })
+  expect(router.push).not.toHaveBeenCalled()
+  if (decision === 'keep editing') {
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.keepEditing' }))
+    expect(router.push).not.toHaveBeenCalled()
+    expect(screen.getByTestId('provider-connection-name').props.value).toBe('Unsaved connection name')
+    expect(editor.getByTestId('provider-usage-query-json-input', { includeHiddenElements: true }).props.value).toBe(draftText)
+    expect(editor.getByRole('switch', { includeHiddenElements: true })).toBeChecked()
+  } else {
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.discard' }))
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith(destination))
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('provider-connection-name').props.value).toBe(existingProvider.name)
+    expect(editor.getByRole('switch', { includeHiddenElements: true })).not.toBeChecked()
+    expect(editor.queryByTestId('provider-usage-query-json-input', { includeHiddenElements: true })).toBeNull()
+    await fireEvent.press(screen.getByTestId('provider-detail-tabs-usage'))
+    await fireEvent.press(editor.getByRole('switch'))
+    expect(editor.getByTestId('provider-usage-query-json-input').props.value).toBe(baselineText)
+  }
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).toBe(beforeProviders)
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)).toBe(beforeSettings)
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled()
+  expect(secureRecords.size).toBe(0)
+  await screen.unmount()
+})
+
+it.each(localUsageDestinations.flatMap(([entry, testId, destination]) =>
+  (['connection', 'usage'] as const).map(save => [entry, save, testId, destination] as const),
+))('blocks %s navigation until the actual %s configuration save settles', async (_entry, save, testId, destination) => {
+  const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
+  const beforeProviders = records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)
+  const screen = await savedProviderManagementScreen(save)
+  await screen.findByTestId(`provider-recent-request-${localReceiptId}`)
+  const configuration = createProviderUsageQueryConfiguration(true, [usageDraftRecipe])
+  if (save === 'connection') {
+    await fireEvent.changeText(screen.getByTestId('provider-connection-name'), 'Saved before navigation')
+  } else {
+    const editor = within(screen.getByTestId('provider-usage-query-editor-' + existingProvider.id))
+    await fireEvent.press(editor.getByRole('switch'))
+    await fireEvent.changeText(editor.getByTestId('provider-usage-query-json-input'), JSON.stringify(usageDraftRecipe))
+  }
+  const gate = holdProviderWrite()
+  try {
+    await fireEvent.press(save === 'connection'
+      ? screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }) : screen.getByTestId('provider-usage-query-save'))
+    await waitFor(() => expect(gate.started()).toBe(true))
+    await fireEvent.press(screen.getByTestId(testId))
+    expect(router.push).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'settingsWorkspace.discard' })).toBeNull()
+    expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).toBe(beforeProviders)
+  } finally {
+    await act(async () => { gate.resolve(); await useSettingsStore.getState().flushProviderPersistence() })
+  }
+
+  if (save === 'connection') {
+    await waitFor(() => expect(screen.getByTestId('provider-detail-tabs-models')).toBeSelected())
+    await fireEvent.press(screen.getByTestId('provider-detail-tabs-connection'))
+    await screen.findByTestId(`provider-recent-request-${localReceiptId}`)
+    expect(savedProviders()[0].name).toBe('Saved before navigation')
+  } else {
+    await waitFor(() => expect(screen.getByTestId('provider-usage-query-save')).toBeDisabled())
+    expect(savedProviders()[0].usageQueryConfiguration).toEqual(configuration)
+  }
+  const writesBeforeLeave = jest.mocked(AsyncStorage.setItem).mock.calls.length
+  await fireEvent.press(screen.getByTestId(testId))
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith(destination))
+  expect(router.push).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: 'settingsWorkspace.discard' })).toBeNull()
+  expect(AsyncStorage.setItem).toHaveBeenCalledTimes(writesBeforeLeave)
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)).toBe(beforeSettings)
+  expect(secureRecords.size).toBe(0)
+  await screen.unmount()
+  useSettingsStore.setState({ providers: [] })
+  await useSettingsStore.getState().load()
+  expect(useSettingsStore.getState().providers[0]).toMatchObject(save === 'connection'
+    ? { name: 'Saved before navigation' } : { usageQueryConfiguration: configuration })
+})
+
+it('saves and cancels usage configuration through the provider management entry without a query', async () => {
+  const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
+  const screen = await savedProviderManagementScreen()
+  await waitFor(() => expect(screen.getByTestId('provider-detail-tabs-usage').props.accessibilityState.selected).toBe(true))
+  const editor = within(screen.getByTestId('provider-usage-query-editor-' + existingProvider.id))
+  await fireEvent.press(editor.getByRole('switch'))
+  await fireEvent.changeText(editor.getByTestId('provider-usage-query-json-input'), JSON.stringify(usageDraftRecipe))
+  expect(savedProviders()[0].usageQueryConfiguration).toBeUndefined()
+  await fireEvent.press(editor.getByTestId('provider-usage-query-save'))
+  const configuration = createProviderUsageQueryConfiguration(true, [usageDraftRecipe])
+  await waitFor(() => expect(editor.getByTestId('provider-usage-query-save')).toBeDisabled())
+  await act(async () => { await useSettingsStore.getState().flushProviderPersistence() })
+  expect(savedProviders()[0].usageQueryConfiguration).toEqual(configuration)
+  const feedback = screen.getAllByTestId('page-feedback-indicator')
+    .find(indicator => within(indicator).queryByRole('button', { name: 'providerSettings.usageQuerySaved. providerSettings.savedWithoutRequest' }))
+  expect(feedback).toBeDefined()
+  expect(editor.getByTestId('provider-usage-query-refresh')).toBeDisabled()
+
+  await fireEvent.changeText(editor.getByTestId('provider-usage-query-json-input'), JSON.stringify({ ...usageDraftRecipe, path: '/cancelled-usage' }))
+  expect(editor.getByTestId('provider-usage-query-save')).toBeEnabled()
+  await fireEvent.press(editor.getByRole('button', { name: 'common.cancel' }))
+  expect(editor.getByTestId('provider-usage-query-json-input').props.value).toBe(JSON.stringify(usageDraftRecipe, null, 2))
+  expect(editor.getByTestId('provider-usage-query-save')).toBeDisabled()
+  expect(savedProviders()[0].usageQueryConfiguration).toEqual(configuration)
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)).toBe(beforeSettings)
+  expect(secureRecords.size).toBe(0)
+  await screen.unmount()
+})
+
+it('reopens persisted usage configuration through the provider management entry after a fresh store load', async () => {
+  const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
+  const configuration = createProviderUsageQueryConfiguration(true, [usageDraftRecipe])
+  await initial.updateProvider(existingProvider.id, { usageQueryConfiguration: configuration })
+  await useSettingsStore.getState().flushProviderPersistence()
+  useSettingsStore.setState({ providers: [] })
+  await useSettingsStore.getState().load()
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ ...existingProvider, usageQueryConfiguration: configuration })
+  const reopened = await savedProviderManagementScreen()
+  const editor = within(reopened.getByTestId('provider-usage-query-editor-' + existingProvider.id))
+  expect(reopened.getByTestId('provider-detail-tabs-usage').props.accessibilityState.selected).toBe(true)
+  expect(editor.getByRole('switch').props.accessibilityState.checked).toBe(true)
+  expect(editor.getByTestId('provider-usage-query-json-input').props.value).toBe(JSON.stringify(usageDraftRecipe, null, 2))
+  expect(editor.getByTestId('provider-usage-query-save')).toBeDisabled()
+  expect(editor.getByTestId('provider-usage-query-refresh')).toBeDisabled()
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)).toBe(beforeSettings)
+  expect(secureRecords.size).toBe(0)
+  await reopened.unmount()
+})
 
 it('preserves a concurrent usage configuration committed ahead of an actual queued editor save', async () => {
   const screen = await usageEditorDraft()
@@ -214,8 +778,7 @@ it('preserves a concurrent usage configuration committed ahead of an actual queu
   expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(concurrentConfiguration)
   expect(savedProviders()[0].usageQueryConfiguration).toEqual(concurrentConfiguration)
   expect(saveOutcome).toMatchObject({ name: 'ProviderConfigurationConflictError' })
-  expect(screen.getByText('providerSettings.usageQuerySaving')).toBeTruthy()
-  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(screen.queryByText('providerSettings.usageQuerySaving')).toBeNull()
   expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy()
   expect(screen.getByTestId('provider-usage-query-json-input').props.value).toBe(JSON.stringify(usageDraftRecipe))
   expect(screen.getByTestId('provider-usage-query-save')).toBeEnabled()
@@ -366,6 +929,109 @@ function holdProviderWrite() {
   return { ...gate, started: () => started }
 }
 
+it('keeps actual usage configuration failures retryable and reloads the committed retry without a query', async () => {
+  const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
+  const beforeProviders = records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)
+  const screen = await usageEditorDraft()
+  const failure = 'synthetic usage persistence error must stay private'
+  writeFailures.set(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS, new Error(failure))
+  const providerWrites = () => jest.mocked(AsyncStorage.setItem).mock.calls
+    .filter(([key]) => key === APPLICATION_DATA_STORAGE_KEYS.PROVIDERS).length
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const writesBefore = providerWrites()
+    await fireEvent.press(screen.getByTestId('provider-usage-query-save'))
+    await waitFor(() => expect(screen.getByText('providerSettings.usageQuerySaveFailed')).toBeTruthy())
+    expect(providerWrites()).toBeGreaterThan(writesBefore)
+    expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).toBe(beforeProviders)
+    expect(screen.getByTestId('provider-usage-query-json-input').props.value).toBe(JSON.stringify(usageDraftRecipe))
+    expect(screen.queryByText(failure)).toBeNull()
+    expect(screen.queryByText('providerSettings.usageQuerySaved')).toBeNull()
+    await fireEvent.press(screen.getByRole('button', { name: 'dialog.ok' }))
+    expect(screen.getByTestId('provider-usage-query-save')).toBeEnabled()
+  }
+
+  writeFailures.clear()
+  await fireEvent.press(screen.getByTestId('provider-usage-query-save'))
+  await waitFor(() => expect(screen.getByTestId('provider-usage-query-save')).toBeDisabled())
+  await act(async () => { await useSettingsStore.getState().flushProviderPersistence() })
+  const configuration = createProviderUsageQueryConfiguration(true, [usageDraftRecipe])
+  expect(savedProviders()[0].usageQueryConfiguration).toEqual(configuration)
+  expect(screen.getByText('providerSettings.usageQuerySaved')).toBeTruthy()
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)).toBe(beforeSettings)
+  expect(secureRecords.size).toBe(0)
+  await screen.unmount()
+  useSettingsStore.setState({ providers: [] })
+  await useSettingsStore.getState().load()
+  expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(configuration)
+})
+
+it('preserves an actual concurrent connection enablement and reports the superseded disable operation', async () => {
+  const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
+  await initial.updateProvider(existingProvider.id, { enabled: true })
+  await useSettingsStore.getState().flushProviderPersistence()
+  const screen = await savedProviderManagementScreen('connection')
+  const gate = holdProviderWrite()
+  try {
+    await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
+    await waitFor(() => expect(gate.started()).toBe(true))
+    expect(useSettingsStore.getState().providers[0].enabled).toBe(false)
+    expect(screen.getByRole('switch', { name: /settingsUx.useConnection/ })).toBeDisabled()
+    await act(async () => { await initial.updateProvider(existingProvider.id, { enabled: true }) })
+  } finally {
+    await act(async () => { gate.resolve(); await useSettingsStore.getState().flushProviderPersistence() })
+  }
+
+  expect(useSettingsStore.getState().providers[0].enabled).toBe(true)
+  expect(savedProviders()[0].enabled).toBe(true)
+  expect(screen.queryByText('apiKeyPanel.providerDisabled')).toBeNull()
+  expect(screen.getByText('settingsWorkspace.conflict')).toBeTruthy()
+  expect(screen.getByRole('switch', { name: /settingsUx.useConnection/ })).toBeEnabled()
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)).toBe(beforeSettings)
+  expect(secureRecords.size).toBe(0)
+  await screen.unmount()
+  useSettingsStore.setState({ providers: [] })
+  await useSettingsStore.getState().load()
+  expect(useSettingsStore.getState().providers[0].enabled).toBe(true)
+})
+
+it.each(['save', 'disable'] as const)('replaces failed actual connection %s feedback after the configuration retry is durable', async operation => {
+  if (operation === 'disable') {
+    await initial.updateProvider(existingProvider.id, { enabled: true })
+    await useSettingsStore.getState().flushProviderPersistence()
+  }
+  const beforeSettings = records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)
+  const beforeProviders = records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)
+  const screen = await savedProviderManagementScreen('connection')
+  const name = operation === 'save' ? 'Retried connection' : existingProvider.name
+  const rawError = 'synthetic connection persistence error must stay private'
+  writeFailures.set(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS, new Error(rawError))
+  if (operation === 'save') {
+    await fireEvent.changeText(screen.getByTestId('provider-connection-name'), name)
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  } else {
+    await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
+  }
+  await waitFor(() => expect(screen.getByText('settingsWorkspace.saveFailed')).toBeTruthy())
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.PROVIDERS)).toBe(beforeProviders)
+  expect(screen.getByTestId('provider-connection-name').props.value).toBe(name)
+  expect(screen.queryByText(rawError)).toBeNull()
+
+  writeFailures.clear()
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(screen.getByTestId('provider-detail-tabs-models')).toBeSelected())
+  expect(savedProviders()[0]).toMatchObject({ name, enabled: false })
+  expect(screen.queryByText('settingsWorkspace.saveFailed')).toBeNull()
+  expect(screen.queryByText('dialog.pendingFeedback')).toBeNull()
+  expect(screen.getByRole('button', { name: 'apiKeyPanel.providerSaved. apiKeyPanel.savedConfig' })).toBeTruthy()
+  expect(records.get(APPLICATION_DATA_STORAGE_KEYS.SETTINGS)).toBe(beforeSettings)
+  expect(secureRecords.size).toBe(0)
+  await screen.unmount()
+  useSettingsStore.setState({ providers: [] })
+  await useSettingsStore.getState().load()
+  expect(useSettingsStore.getState().providers[0]).toMatchObject({ name, enabled: false })
+})
+
 it('retains the usage draft when a new configuration arrives during actual persistence', async () => {
   const screen = await usageEditorDraft()
   const gate = holdProviderWrite()
@@ -390,8 +1056,7 @@ it('retains the usage draft when a new configuration arrives during actual persi
   expect(useSettingsStore.getState().providers[0].usageQueryConfiguration).toEqual(concurrentConfiguration)
   expect(screen.getByTestId('provider-usage-query-json-input').props.value).toBe(JSON.stringify(usageDraftRecipe))
   expect(screen.getByTestId('provider-usage-query-save')).toBeEnabled()
-  expect(screen.getByText('providerSettings.usageQuerySaving')).toBeTruthy()
-  await fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  expect(screen.queryByText('providerSettings.usageQuerySaving')).toBeNull()
   expect(screen.queryByText('settingsWorkspace.conflict')).not.toBeNull()
   expect(screen.queryByText('providerSettings.usageQuerySaved')).toBeNull()
   await screen.unmount()

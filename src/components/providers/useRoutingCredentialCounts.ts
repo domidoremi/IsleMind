@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { countProviderCredentialsForModel } from '@/modules/providers'
+import { subscribeProviderCredentialChanges } from '@/bootstrap/secureCredentialStorage'
 import { useSettingsStore } from '@/store/settingsStore'
 import type { ModelRouteTarget } from '@/core/modelRoutingPlan'
 import type { AIProvider } from '@/types/providerContracts'
@@ -24,6 +25,8 @@ export function useRoutingCredentialCounts(providers: readonly AIProvider[], tar
   const [result, setResult] = useState<{ requests: typeof requests; revision: number; entries: Record<string, CountResult> }>()
   useEffect(() => {
     const controller = new AbortController()
+    const unsubscribe = [...new Set(requests.map(({ provider }) => provider.id))]
+      .map(providerId => subscribeProviderCredentialChanges(providerId, () => setRevision(value => value + 1)))
     let cursor = 0
     setResult({ requests, revision, entries: {} })
     async function worker() {
@@ -40,7 +43,10 @@ export function useRoutingCredentialCounts(providers: readonly AIProvider[], tar
       }
     }
     for (let i = 0; i < Math.min(3, requests.length); i++) void worker()
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      unsubscribe.forEach(stop => stop())
+    }
   }, [hydrate, requests, revision])
   return { counts: result?.requests === requests && result.revision === revision ? result.entries : {}, retry: () => setRevision(value => value + 1) }
 }

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { router } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import type { ProviderConnectionReferences as ReferenceReport } from '@/core'
@@ -12,11 +12,12 @@ import type { ProviderConnectionReferencePort } from '@/presentation/features/se
 import { providerConnectionReferenceCoverage, providerConnectionReferenceDestination } from '@/presentation/features/settings/providerConnectionReferencePresentation'
 
 export function ProviderConnectionReferences({ providerId, port }: { providerId: string; port: ProviderConnectionReferencePort }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
   const providers = useSettingsStore(state => state.providers)
   const leave = useSettingsLeave()
+  const disclosureRef = useRef<View>(null)
   const [open, setOpen] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [report, setReport] = useState<ReferenceReport>()
@@ -35,8 +36,17 @@ export function ProviderConnectionReferences({ providerId, port }: { providerId:
   }, [open, providerId, port, refresh])
   const current = report?.providerIds.length === 1 && report.providerIds[0] === providerId ? report : undefined
   const secondary = [typography.body, { color: colors.textSecondary }]
+  function refreshReferences(event: GestureResponderEvent) {
+    if (Platform.OS === 'web') {
+      const trigger = event?.currentTarget as unknown as HTMLElement | undefined
+      if (trigger && trigger.ownerDocument?.activeElement === trigger) {
+        (disclosureRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+      }
+    }
+    setRefresh(value => value + 1)
+  }
   return <View testID="provider-connection-references" style={styles.root}>
-    <IslePressable testID="provider-references-toggle" accessibilityRole="button" accessibilityLabel={t('connectionReferences.title')}
+    <IslePressable ref={disclosureRef} testID="provider-references-toggle" accessibilityRole="button" accessibilityLabel={t('connectionReferences.title')}
       accessibilityState={{ expanded: open }} onPress={() => setOpen(value => !value)}
       style={[styles.disclosure, { borderColor: colors.ui.section.divider }]}>
       <Text style={[typography.label, { color: colors.text, flex: 1 }]}>{t('connectionReferences.title')}</Text>
@@ -47,7 +57,7 @@ export function ProviderConnectionReferences({ providerId, port }: { providerId:
       {busy ? <Text accessibilityLiveRegion="polite" style={secondary}>{t('common.loading')}</Text> : null}
       {failed ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('connectionReferences.loadFailed')}</Text> : null}
       {current ? <>
-        <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('connectionReferences.captured', { time: new Date(current.capturedAt).toLocaleString() })}</Text>
+        <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('connectionReferences.captured', { time: new Date(current.capturedAt).toLocaleString(i18n.language) })}</Text>
         {current.groups.filter(group => group.total).map(group => {
           const all = expanded.includes(group.kind)
           return <View key={group.kind} testID={`provider-references-${group.kind}`} style={styles.group}>
@@ -83,7 +93,7 @@ export function ProviderConnectionReferences({ providerId, port }: { providerId:
           label={t('connectionReferences.manageModels')} onPress={() => void leave(() => router.push('/settings/category/models'))} /> : null}
       </> : null}
       <IsleButton testID="provider-references-refresh" label={t(failed ? 'common.retry' : 'connectionReferences.refresh')}
-        busy={busy} disabled={busy} onPress={() => setRefresh(value => value + 1)} />
+        busy={busy} disabled={busy} onPress={refreshReferences} />
     </View> : null}
   </View>
 }

@@ -85,11 +85,9 @@ async function resolveTargetHealth(
   if (!keyedProvider) {
     return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t)
   }
-  let apiKey = keyedProvider.apiKey
-  if (groupModel !== undefined) {
-    try { apiKey = chooseCredentialForModel(keyedProvider, target.model).apiKey }
-    catch { return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t) }
-  }
+  let apiKey: string
+  try { apiKey = chooseCredentialForModel(keyedProvider, target.model).apiKey }
+  catch { return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t) }
   if (!apiKey.trim()) {
     return health('missing_key', inheritedExpired, provider.id, providerDisplayName, t('chat.providerMissingKey'), t)
   }

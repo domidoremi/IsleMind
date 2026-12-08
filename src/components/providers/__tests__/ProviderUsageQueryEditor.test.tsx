@@ -1,7 +1,8 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import type { AIProvider } from '@/types/providerContracts'
 import { useSettingsStore } from '@/store/settingsStore'
 import { createProviderUsageQueryConfiguration, type ProviderUsageQueryResult } from '@/modules/providers'
+import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast } from '@/components/ui/appFeedbackState'
 import { ProviderUsageQueryEditor } from '../ProviderUsageQueryEditor'
 
 const mockQueryProviderUsage = jest.fn()
@@ -92,6 +93,11 @@ describe('ProviderUsageQueryEditor', () => {
   })
 
   it('saves locally without a request and queries only after an explicit refresh', async () => {
+    let feedback = EMPTY_APP_TOAST_QUEUE
+    let sequence = 0
+    mockToast.mockImplementation(options => {
+      feedback = enqueueAppToast(feedback, { ...options, id: ++sequence, occurrences: 1 })
+    })
     const update = deferred<void>()
     const refresh = deferred<null>()
     const updateProvider = jest.fn((id: string, updates: Partial<AIProvider>) => update.promise.then(() => applyProviderPatch(id, updates)))
@@ -119,11 +125,14 @@ describe('ProviderUsageQueryEditor', () => {
     expect(mockQueryProviderUsage).not.toHaveBeenCalled()
     expect(mockFlushProviderPersistence).toHaveBeenCalledTimes(1)
     expect(view.getByTestId('provider-usage-query-save').props.accessibilityState?.busy).not.toBe(true)
+    expect(feedback.active?.title).toBe('providerSettings.usageQuerySaved')
     await fireEvent.press(view.getByTestId('provider-usage-query-refresh'))
     await fireEvent.press(view.getByTestId('provider-usage-query-refresh'))
     expect(mockQueryProviderUsage).toHaveBeenCalledTimes(1)
     expect(mockQueryProviderUsage.mock.calls[0][1]).toMatchObject({ maxAttempts: 1, forceRefresh: true })
     expect(view.getByTestId('provider-usage-query-save').props.accessibilityState).toMatchObject({ busy: true })
+    const toggleDisabledDuringRefresh = view.getByRole('switch').props.accessibilityState.disabled
+    const titleDuringRefresh = feedback.active?.title
 
     await act(async () => {
       refresh.resolve(null)
@@ -133,6 +142,9 @@ describe('ProviderUsageQueryEditor', () => {
     await waitFor(() => {
       expect(view.getByTestId('provider-usage-query-save').props.accessibilityState?.busy).not.toBe(true)
     })
+    expect(toggleDisabledDuringRefresh).toBe(true)
+    expect(titleDuringRefresh).toBe('providerSettings.usageQueryRefreshing')
+    expect(view.getByRole('switch')).toBeEnabled()
   })
 
   it('does not refresh an old provider after the editor switches provider', async () => {
@@ -207,6 +219,99 @@ describe('ProviderUsageQueryEditor', () => {
     expect(mockQueryProviderUsage).not.toHaveBeenCalled()
   })
 
+  it.each(['recipe text', 'enabled state'] as const)('loads the latest saved configuration after reverting the local %s', async field => {
+    const configured = provider(createProviderUsageQueryConfiguration(true, [savedRecipe]))
+    const updateProvider = jest.fn(applyProviderPatch)
+    useSettingsStore.setState({ providers: [configured], updateProvider })
+    const view = await render(<ProviderUsageQueryEditor provider={configured} />)
+    const originalText = view.getByTestId('provider-usage-query-json-input').props.value
+    const draftText = JSON.stringify({ ...savedRecipe, path: '/draft-usage' })
+
+    if (field === 'recipe text') await fireEvent.changeText(view.getByTestId('provider-usage-query-json-input'), draftText)
+    else await fireEvent.press(view.getByRole('switch'))
+
+    const currentRecipe = { ...savedRecipe, path: '/current-usage' }
+    const current = provider(createProviderUsageQueryConfiguration(true, [currentRecipe]))
+    useSettingsStore.setState({ providers: [current] })
+    await view.rerender(<ProviderUsageQueryEditor provider={current} />)
+    if (field === 'recipe text') {
+      expect(view.getByTestId('provider-usage-query-json-input').props.value).toBe(draftText)
+      await fireEvent.changeText(view.getByTestId('provider-usage-query-json-input'), originalText)
+    } else {
+      expect(view.getByRole('switch').props.accessibilityState.checked).toBe(false)
+      await fireEvent.press(view.getByRole('switch'))
+    }
+
+    expect(view.getByTestId('provider-usage-query-json-input').props.value).toBe(JSON.stringify(currentRecipe, null, 2))
+    expect(view.getByTestId('provider-usage-query-save')).toBeDisabled()
+    expect(view.queryByRole('button', { name: 'common.cancel' })).toBeNull()
+    expect(useSettingsStore.getState().providers[0]).toEqual(current)
+    expect(updateProvider).not.toHaveBeenCalled()
+    expect(mockFlushProviderPersistence).not.toHaveBeenCalled()
+    expect(mockQueryProviderUsage).not.toHaveBeenCalled()
+  })
+
+  it.each(['saved', 'conflict'] as const)('replaces earlier configuration feedback with the %s result', async outcome => {
+    let feedback = EMPTY_APP_TOAST_QUEUE
+    let sequence = 0
+    mockToast.mockImplementation(options => {
+      feedback = enqueueAppToast(feedback, { ...options, id: ++sequence, occurrences: 1 })
+    })
+    const configured = provider(createProviderUsageQueryConfiguration(false, []))
+    const updateProvider = jest.fn(applyProviderPatch)
+    useSettingsStore.setState({ providers: [configured], updateProvider })
+    const view = await render(<ProviderUsageQueryEditor provider={configured} />)
+    await fireEvent.press(view.getByRole('switch'))
+    if (outcome === 'conflict') {
+      useSettingsStore.setState({ providers: [provider(createProviderUsageQueryConfiguration(true, [savedRecipe]))] })
+    }
+
+    await fireEvent.press(view.getByTestId('provider-usage-query-save'))
+    const title = outcome === 'saved' ? 'providerSettings.usageQuerySaved' : 'settingsWorkspace.conflict'
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title })))
+    expect(feedback.active?.title).toBe(title)
+    expect(feedback.pending).toHaveLength(0)
+    expect(updateProvider).toHaveBeenCalledTimes(outcome === 'saved' ? 1 : 0)
+    expect(mockQueryProviderUsage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['success', 'providerSettings.usageQueryRefreshDone'],
+    ['unavailable', 'providerSettings.usageQueryRefreshUnavailable'],
+    ['failure', 'providerSettings.usageQueryRefreshFailed'],
+  ] as const)('replaces refresh progress with the %s outcome', async (outcome, title) => {
+    let feedback = EMPTY_APP_TOAST_QUEUE
+    let sequence = 0
+    mockToast.mockImplementation(options => {
+      feedback = enqueueAppToast(feedback, { ...options, id: ++sequence, occurrences: 1 })
+    })
+    const configured = provider(createProviderUsageQueryConfiguration(true, [savedRecipe]))
+    const refresh = deferred<ProviderUsageQueryResult | null>()
+    mockQueryProviderUsage.mockReturnValue(refresh.promise)
+    const view = await render(<ProviderUsageQueryEditor provider={configured} />)
+
+    await fireEvent.press(view.getByTestId('provider-usage-query-refresh'))
+    expect(feedback.active?.title).toBe('providerSettings.usageQueryRefreshing')
+    await act(async () => {
+      if (outcome === 'failure') {
+        refresh.reject(new Error('fixture query failed'))
+        await refresh.promise.catch(() => undefined)
+      } else {
+        refresh.resolve(outcome === 'success'
+          ? { endpoint: 'https://example.test/saved-usage', status: 200, remaining: 12.5 }
+          : null)
+        await refresh.promise
+      }
+    })
+
+    expect(within(view.getByTestId('provider-usage-result')).getByText(title)).toBeTruthy()
+    expect(view.getByTestId('provider-usage-query-refresh')).toBeEnabled()
+    expect(feedback.active?.title).toBe(title)
+    expect(feedback.pending).toHaveLength(0)
+    expect(mockQueryProviderUsage).toHaveBeenCalledTimes(1)
+    expect(mockFlushProviderPersistence).not.toHaveBeenCalled()
+  })
+
   it.each<[string, Partial<AIProvider>]>([
     ['endpoint', { baseUrl: 'https://other.example.test/v1' }],
     ['enabled state', { enabled: false }],
@@ -246,6 +351,7 @@ describe('ProviderUsageQueryEditor', () => {
     await fireEvent.press(view.getByTestId('provider-usage-query-refresh'))
     expect(mockQueryProviderUsage).toHaveBeenCalledTimes(2)
     expect(mockQueryProviderUsage.mock.calls[1][0]).toBe(changed)
+    const feedbackCount = mockToast.mock.calls.length
 
     await act(async () => {
       if (outcome === 'resolve') {
@@ -257,6 +363,7 @@ describe('ProviderUsageQueryEditor', () => {
       }
     })
     expect(view.queryByTestId('provider-usage-result')).toBeNull()
+    expect(mockToast).toHaveBeenCalledTimes(feedbackCount)
     expect(view.getByTestId('provider-usage-query-refresh').props.accessibilityState).toMatchObject({ busy: true })
     await fireEvent.press(view.getByTestId('provider-usage-query-refresh'))
     expect(mockQueryProviderUsage).toHaveBeenCalledTimes(2)
@@ -334,6 +441,7 @@ describe('ProviderUsageQueryEditor', () => {
     useSettingsStore.setState({ providers: [next] })
     await view.rerender(<ProviderUsageQueryEditor provider={next} />)
     const busyBeforePersistence = view.getByTestId('provider-usage-query-save').props.accessibilityState?.busy
+    const toggleDisabledBeforePersistence = view.getByRole('switch').props.accessibilityState.disabled
 
     await act(async () => {
       persistence.resolve()
@@ -341,7 +449,9 @@ describe('ProviderUsageQueryEditor', () => {
     })
 
     expect(busyBeforePersistence).toBe(true)
+    expect(toggleDisabledBeforePersistence).toBe(true)
     expect(view.getByTestId('provider-usage-query-save').props.accessibilityState?.busy).not.toBe(true)
+    expect(view.getByRole('switch')).toBeEnabled()
     expect(mockQueryProviderUsage).not.toHaveBeenCalled()
   })
 

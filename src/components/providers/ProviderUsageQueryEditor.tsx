@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text, TextInput } from '@/components/ui/AppText'
@@ -20,6 +20,7 @@ import {
   type ProviderUsageQueryResult,
 } from '@/modules/providers'
 import { invalidateProviderUsage, queryProviderUsage } from '@/bootstrap/providerUsageRuntime'
+import { subscribeProviderCredentialChanges } from '@/bootstrap/secureCredentialStorage'
 import { resolveProviderDisplayName } from '@/presentation/features/settings/providerPresentation'
 import { useSettingsDraft, useSettingsLifetime } from '@/components/settings/SettingsEditBoundary'
 
@@ -29,7 +30,9 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
   const { colors } = useAppTheme()
   const { t } = useTranslation()
   const dialog = useIsleDialog()
+  const feedbackKey = useId()
   const updateProvider = useSettingsStore((state) => state.updateProvider)
+  const credentialGroupsKey = JSON.stringify(provider.credentialGroups?.map(group => [group.id, group.enabled]) ?? [])
   const configurationFingerprint = providerUsageQueryConfigurationFingerprint(provider.usageQueryConfiguration)
   const configuration = useMemo(
     () => normalizeProviderUsageQueryConfiguration(provider.usageQueryConfiguration),
@@ -61,7 +64,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
 
   useEffect(() => {
     if (!dirtyRef.current && !saveLock.current) resetDraft()
-  }, [baselineText, configuration.enabled, provider.id])
+  }, [baselineText, configuration.enabled, provider.id, dirty])
 
   useEffect(() => {
     activeProviderId.current = provider.id
@@ -69,16 +72,23 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
   }, [provider.id, configurationFingerprint])
 
   useEffect(() => {
-    // A changed connection ends its query, not an in-flight configuration save.
-    setTask(current => current === 'refreshing' ? 'idle' : current)
-    setUsageResult(null)
-    setUsageFeedback(null)
+    const resetQuery = () => {
+      refreshController.current?.abort()
+      refreshController.current = null
+      // A changed connection ends its query, not an in-flight configuration save.
+      setTask(current => current === 'refreshing' ? 'idle' : current)
+      setUsageResult(null)
+      setUsageFeedback(null)
+    }
+    resetQuery()
+    const unsubscribe = subscribeProviderCredentialChanges(provider.id, resetQuery)
     return () => {
+      unsubscribe()
       refreshController.current?.abort()
       refreshController.current = null
     }
   }, [
-    provider.id, provider.enabled, provider.baseUrl, provider.apiKey, provider.credentialGroups,
+    provider.id, provider.enabled, provider.baseUrl, provider.apiKey, credentialGroupsKey,
     provider.type, provider.wireProtocol, provider.presetId, provider.detectedPresetId,
     provider.name, provider.clientCompatibilityProfile, configurationFingerprint,
   ])
@@ -109,6 +119,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
       message: t('providerSettings.usageQuerySaveRequired'),
       tone: next ? 'mint' : 'amber',
       durationMs: 1600,
+      replaceKey: feedbackKey,
     })
   }
 
@@ -119,6 +130,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
       title: t('providerSettings.usageQueryChangesDiscarded'),
       message: providerDisplayName,
       tone: 'amber',
+      replaceKey: feedbackKey,
     })
   }
 
@@ -129,6 +141,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
       title: t('providerSettings.usageQueryExampleApplied'),
       message: t('providerSettings.usageQuerySaveRequired'),
       tone: 'mint',
+      replaceKey: feedbackKey,
     })
   }
 
@@ -137,7 +150,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
     if (signal?.aborted || busy || saveLock.current || !dirty) return
     const latest = useSettingsStore.getState().providers.find(item => item.id === provider.id)
     if (!latest || providerUsageQueryConfigurationFingerprint(latest.usageQueryConfiguration) !== baseline.current.fingerprint) {
-      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
+      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber', replaceKey: feedbackKey })
       return
     }
     let recipes: readonly ProviderUsageQueryRecipe[]
@@ -165,6 +178,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
       message: providerDisplayName,
       tone: 'mint',
       durationMs: 1400,
+      replaceKey: feedbackKey,
     })
     try {
       await updateProvider(provider.id, { usageQueryConfiguration: nextConfiguration }, {
@@ -185,12 +199,12 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
       setUsageResult(null)
       setUsageFeedback(null)
       setTask('idle')
-      dialog.toast({ title: t('providerSettings.usageQuerySaved'), message: t('providerSettings.savedWithoutRequest'), tone: 'mint' })
+      dialog.toast({ title: t('providerSettings.usageQuerySaved'), message: t('providerSettings.savedWithoutRequest'), tone: 'mint', replaceKey: feedbackKey })
     } catch (error) {
       if (!isCurrent()) return
       setTask('idle')
       if (error instanceof ProviderConfigurationConflictError) {
-        dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
+        dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber', replaceKey: feedbackKey })
         return
       }
       dialog.notice({
@@ -213,6 +227,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
       message: t('providerSettings.usageQueryRefreshingDetail'),
       tone: 'mint',
       durationMs: 1400,
+      replaceKey: feedbackKey,
     })
     try {
       const result = await queryProviderUsage(
@@ -220,14 +235,13 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
         { forceRefresh: true, signal: controller.signal, maxAttempts: 1 },
       )
       if (controller.signal.aborted || activeProviderId.current !== provider.id) return
+      const resultFeedback = t(result ? 'providerSettings.usageQueryRefreshDone' : 'providerSettings.usageQueryRefreshUnavailable')
       setUsageResult(result)
-      setUsageFeedback(t(result ? 'providerSettings.usageQueryRefreshDone' : 'providerSettings.usageQueryRefreshUnavailable'))
+      setUsageFeedback(resultFeedback)
       dialog.toast({
-        title: t('providerSettings.usageQueryRefreshing'),
-        message: result
-          ? t('providerSettings.usageQueryRefreshDone')
-          : t('providerSettings.usageQueryRefreshUnavailable'),
+        title: resultFeedback,
         tone: result ? 'mint' : 'amber',
+        replaceKey: feedbackKey,
       })
     } catch {
       if (!controller.signal.aborted && activeProviderId.current === provider.id) {
@@ -235,8 +249,8 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
         setUsageFeedback(t('providerSettings.usageQueryRefreshFailed'))
         dialog.toast({
           title: t('providerSettings.usageQueryRefreshFailed'),
-          message: t('providerSettings.usageQueryRefreshFailed'),
           tone: 'amber',
+          replaceKey: feedbackKey,
         })
       }
     } finally {
@@ -274,6 +288,7 @@ export function ProviderUsageQueryEditor({ provider, onDirtyChange }: { provider
         title={t('providerSettings.usageQueryToggle')}
         description={t('providerSettings.usageQueryToggleDetail')}
         active={enabled}
+        disabled={busy}
         icon={foreground => <AppIcon name="code" color={foreground} size={15} />}
         onPress={toggleEnabled}
       />

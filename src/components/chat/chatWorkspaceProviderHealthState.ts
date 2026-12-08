@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
 
+import { subscribeProviderCredentialChanges } from '@/bootstrap/secureCredentialStorage'
+import { isModelRoutingPlanTarget, normalizeModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { hasConversationModelPreference } from '@/modules/conversations'
+import type { ProviderSelectionOptions } from '@/store/settingsStore'
 import type { Conversation } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 
@@ -14,7 +18,7 @@ import {
 interface ChatWorkspaceProviderHealthStateOptions {
   active: boolean
   conversationId?: string
-  hydrateProviderKey: (id: string) => Promise<AIProvider | null>
+  hydrateProviderKey: (id: string, options?: ProviderSelectionOptions) => Promise<AIProvider | null>
   modelAccessSettings: ModelAccessSettings
   provider?: AIProvider
   providers: AIProvider[]
@@ -70,24 +74,38 @@ export function useChatWorkspaceProviderHealthState({
 
   useEffect(() => {
     if (!active) return
-    let mounted = true
-    setProviderHealth(null)
-    void resolveConversationHealth(runtimeConversation, providers, hydrateProviderKey, t, modelAccessSettings)
-      .then((health) => {
-        if (mounted) setProviderHealth(health)
-      })
-      .catch(() => {
-        if (!mounted) return
-        setProviderHealth({
-          code: 'unknown',
-          title: t('chat.conversationConfigIssue'),
-          description: t('chat.sendMessageUnavailableAccessibilityHint'),
-          inheritedExpired: false,
-          providerId: provider?.id ?? runtimeConversation?.providerId ?? undefined,
+    let controller: AbortController | undefined
+    const refresh = () => {
+      controller?.abort()
+      const current = new AbortController()
+      controller = current
+      setProviderHealth(null)
+      void resolveConversationHealth(runtimeConversation, providers,
+        id => hydrateProviderKey(id, { providers, signal: current.signal }), t, modelAccessSettings)
+        .then((health) => {
+          if (!current.signal.aborted) setProviderHealth(health)
         })
-      })
+        .catch(() => {
+          if (current.signal.aborted) return
+          setProviderHealth({
+            code: 'unknown',
+            title: t('chat.conversationConfigIssue'),
+            description: t('chat.sendMessageUnavailableAccessibilityHint'),
+            inheritedExpired: false,
+            providerId: provider?.id ?? runtimeConversation?.providerId ?? undefined,
+          })
+        })
+    }
+    const plan = normalizeModelRoutingPlan(runtimeConversation?.routingPlan)
+    const targetIds = !runtimeConversation || runtimeConversation.providerId === 'local-setup' || !hasConversationModelPreference(runtimeConversation) ? []
+      : plan?.mode === 'group' && plan.group && isModelRoutingPlanTarget(plan, runtimeConversation)
+        ? [runtimeConversation.providerId, ...plan.group.members.map(member => member.providerId)]
+        : [runtimeConversation.providerId]
+    const unsubscribe = [...new Set(targetIds)].map(id => subscribeProviderCredentialChanges(id, refresh))
+    refresh()
     return () => {
-      mounted = false
+      controller?.abort()
+      unsubscribe.forEach(stop => stop())
     }
   }, [
     active,

@@ -64,7 +64,8 @@ jest.mock('@/bootstrap/secureCredentialStorage', () => {
     setItem: async (key: string, value: string) => { values.set(key, value) },
     removeItem: async (key: string) => { values.delete(key) },
   }
-  return { secureKeyValueStorage, providerCredentialStorage: jest.requireActual('@/modules/providers').createProviderCredentialStorage(secureKeyValueStorage) }
+  return { secureKeyValueStorage, providerCredentialStorage: jest.requireActual('@/modules/providers').createProviderCredentialStorage(secureKeyValueStorage),
+    subscribeProviderCredentialChanges: () => () => undefined }
 })
 
 beforeEach(() => {

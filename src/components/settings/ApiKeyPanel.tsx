@@ -1,6 +1,6 @@
 import { ProviderModelSelectionRow } from '@/components/providers/ProviderModelSelectionRow'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
 import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native'
 import { Text, TextInput } from '@/components/ui/AppText'
 import * as Clipboard from 'expo-clipboard'
@@ -17,6 +17,7 @@ import { applyProviderPreset, detectProviderPreset, getProviderPreset, looksLike
 import { DEFAULT_PROVIDER_PRESET_ID, PROVIDER_WIRE_PROTOCOL_OPTIONS, hasCredentialModelCatalog, ProviderConfigurationConflictError, withoutProviderCredentialHealth, getCompatibleProviderClientCompatibilityModes, inferProviderWireProtocolFromBaseUrl, initialProviderPresetId, initialProviderWireProtocol, normalizeProviderClientCompatibilityMode, resolveImportedProviderManualModels, snapshotProviderConfiguration, type ProviderClientCompatibilityMode } from '@/modules/providers'
 import { resolveProviderConfigDraft } from '@/bootstrap/providerPolicies'
 import { syncAndTestProvider } from '@/bootstrap/providerActivationRuntime'
+import { subscribeProviderCredentialChanges } from '@/bootstrap/secureCredentialStorage'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { focusedWebPressTarget } from '@/hooks/useWebRevealFocus'
@@ -188,6 +189,7 @@ export function ApiKeyPanel({
   const motion = useMotionPreference(true)
   const { t } = useTranslation()
   const dialog = useIsleDialog()
+  const configurationFeedbackKey = useId()
   const { width, fontScale } = useWindowDimensions()
   const compact = width / fontScale < 430
   const updateProvider = useSettingsStore((state) => state.updateProvider)
@@ -260,6 +262,7 @@ export function ApiKeyPanel({
   const [readCredentialLabels, setReadCredentialLabels] = useState<{
     providerId: string
     sourceGroups: AIProvider['credentialGroups']
+    primaryMask?: string
     byId: Record<string, { mask: string; safeName: string }>
   }>()
   const [storedCredentialReadState, setCredentialReadState] = useState<'idle' | 'loading' | 'ready' | 'disabled' | 'missing' | 'failed'>('idle')
@@ -271,6 +274,7 @@ export function ApiKeyPanel({
   const readLabelsForProvider = readCredentialLabels?.providerId === provider.id ? readCredentialLabels : undefined
   const groupKeyDisplay = readLabelsForProvider && readLabelsForProvider.sourceGroups === provider.credentialGroups
     ? readLabelsForProvider.byId : undefined
+  const primaryKeyMask = groupKeyDisplay ? readLabelsForProvider?.primaryMask : undefined
   // Catalog writes can replace the groups without changing any keys. The next explicit refresh verifies them again.
   const credentialReadState = workspaceView === 'models' && storedCredentialReadState === 'ready'
     && readLabelsForProvider && !groupKeyDisplay ? 'idle' : storedCredentialReadState
@@ -420,31 +424,41 @@ export function ApiKeyPanel({
   }, [provider.id])
 
   useEffect(() => {
-    if (!expanded || workspaceView !== 'connection') {
+    if (!expanded) {
       setCredentialReadState(state => state === 'loading' ? 'idle' : state)
       return
     }
-    let cancelled = false
+    const controller = new AbortController()
+    const unsubscribe = subscribeProviderCredentialChanges(provider.id, () => {
+      controller.abort()
+      setReadCredentialLabels(undefined)
+      setCredentialReadState('idle')
+      setCredentialReadRequest(value => value + 1)
+    })
+    const cleanup = () => { controller.abort(); unsubscribe() }
+    if (workspaceView !== 'connection') {
+      setCredentialReadState(state => state === 'loading' ? 'idle' : state)
+      return cleanup
+    }
     setReadCredentialLabels(undefined)
     setCredentialReadState('loading')
-    void hydrateProviderKey(provider.id).then((keyed) => {
-      if (cancelled) return
+    void hydrateProviderKey(provider.id, { signal: controller.signal }).then((keyed) => {
+      if (controller.signal.aborted) return
       const byId = Object.fromEntries((keyed?.credentialGroups ?? []).map((group) => {
         const mask = maskSecret(group.apiKey ?? '')
         return [group.id, { mask, safeName: credentialDisplayNameForActions(group, mask) }]
       }))
-      setReadCredentialLabels({ providerId: provider.id, sourceGroups: provider.credentialGroups, byId })
+      setReadCredentialLabels({ providerId: provider.id, sourceGroups: provider.credentialGroups, byId,
+        primaryMask: provider.credentialGroups?.length ? undefined : maskSecret(keyed?.apiKey ?? '') })
       const hasEnabledKey = keyed?.credentialGroups?.length
         ? keyed.credentialGroups.some(group => group.enabled && group.apiKey?.trim()) : !!keyed?.apiKey.trim()
       const hasStoredKey = keyed?.credentialGroups?.length
         ? keyed.credentialGroups.some(group => group.apiKey?.trim()) : !!keyed?.apiKey.trim()
       setCredentialReadState(hasEnabledKey ? 'ready' : hasStoredKey ? 'disabled' : 'missing')
     }).catch(() => {
-      if (!cancelled) setCredentialReadState('failed')
+      if (!controller.signal.aborted) setCredentialReadState('failed')
     })
-    return () => {
-      cancelled = true
-    }
+    return cleanup
   }, [expanded, workspaceView, hydrateProviderKey, provider.id, provider.credentialGroups, credentialReadRequest])
 
   function assertCurrentDraft(expectedVersion: string): AIProvider {
@@ -461,7 +475,7 @@ export function ApiKeyPanel({
     const expectedVersion = serverBaseline.current
     const latest = useSettingsStore.getState().providers.find(item => item.id === provider.id)
     if (!latest || expectedVersion !== providerEditVersion(latest)) {
-      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
+      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber', replaceKey: configurationFeedbackKey })
       return false
     }
     Keyboard.dismiss()
@@ -583,11 +597,11 @@ export function ApiKeyPanel({
     setModelSelection(null)
     if (showNotice) {
       const message = pastedGroups.length ? t('apiKeyPanel.savedGroups', { count: credentialGroups.length }) : t('apiKeyPanel.savedConfig')
-      dialog.toast({ title: t('apiKeyPanel.providerSaved', { name: resolveProviderDisplayName(applied, t('providerSettings.customProvider')) }), message, tone: 'mint' })
+      dialog.toast({ title: t('apiKeyPanel.providerSaved', { name: resolveProviderDisplayName(applied, t('providerSettings.customProvider')) }), message, tone: 'mint', replaceKey: configurationFeedbackKey })
     }
     return true
     } catch (error) {
-      if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
+      if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: configurationFeedbackKey })
       return false
     } finally { saveLock.current = null; if (!signal?.aborted) setTask('idle') }
   }
@@ -600,14 +614,17 @@ export function ApiKeyPanel({
   async function applyLocalProviderChange(updates: Partial<AIProvider>, success?: { title: string; message?: string; tone: 'mint' }, expectedProvider = provider): Promise<void> {
     const signal = lifetime.current?.signal
     if (signal?.aborted || saveLock.current || isBusy || isActivationRunning) return
+    const expected = snapshotProviderConfiguration({ ...expectedProvider, ...updates })
     saveLock.current = 'saving'
     setTask('saving')
     try {
       await updateProvider(provider.id, updates, { expectedProvider, signal })
       await useSettingsStore.getState().flushProviderPersistence()
-      if (!signal?.aborted && success) dialog.toast(success)
+      if (signal?.aborted) return
+      assertProviderSelectionConfiguration(useSettingsStore.getState().providers.find(item => item.id === provider.id), expected)
+      if (success) dialog.toast({ ...success, replaceKey: configurationFeedbackKey })
     } catch (error) {
-      if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
+      if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: configurationFeedbackKey })
     } finally {
       saveLock.current = null
       if (!signal?.aborted) setTask('idle')
@@ -887,7 +904,7 @@ export function ApiKeyPanel({
     if (signal?.aborted) return
     const savedProvider = useSettingsStore.getState().providers.find(item => item.id === provider.id)
     if (!savedProvider || serverBaseline.current !== providerEditVersion(savedProvider)) {
-      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'danger' })
+      dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'danger', replaceKey: configurationFeedbackKey })
       return
     }
     await applyLocalProviderChange({ enabled: true }, { title: t('providerSettings.configurationSaved'), tone: 'mint' }, savedProvider)
@@ -953,13 +970,13 @@ export function ApiKeyPanel({
       const finalPreference = useSettingsStore.getState().settings
       if (finalPreference.defaultProvider !== provider.id || finalPreference.lastPreferredModel?.providerId !== provider.id
         || finalPreference.lastPreferredModel?.model !== model) throw new ProviderConfigurationConflictError()
-      dialog.toast({ title: t('providerSettings.modelSelected'), message: model, tone: 'mint' })
+      dialog.toast({ title: t('providerSettings.modelSelected'), message: model, tone: 'mint', replaceKey: configurationFeedbackKey })
       onUse?.()
     } catch (error) {
       if (!signal?.aborted) {
         const key = error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'
         setSelectionIssue(t(key))
-        dialog.toast({ title: t(key), tone: 'danger' })
+        dialog.toast({ title: t(key), tone: 'danger', replaceKey: configurationFeedbackKey })
       }
     } finally { saveLock.current = null; if (!signal?.aborted) setTask('idle') }
   }
@@ -1187,7 +1204,7 @@ export function ApiKeyPanel({
           {workspaceView !== 'connection' && workspaceView !== 'advanced' && providerSettingsEndpointOrigin(provider) ? <Text testID="provider-detail-origin"
             style={[colors.design!.semantic.typography.caption, { color: colors.textSecondary }]}>{providerSettingsEndpointOrigin(provider)}</Text> : null}
           {workspaceView === 'connection' ? <IsleToggle title={t('settingsUx.useConnection')} description={t('settingsUx.localOnly')}
-            active={provider.enabled} onPress={() => void toggleProviderEnabled()} /> : null}
+            active={provider.enabled} disabled={isBusy || isActivationRunning} onPress={() => void toggleProviderEnabled()} /> : null}
           {workspaceView === 'connection' && connectionReferencesPort ? <ProviderConnectionReferences
             providerId={provider.id} port={connectionReferencesPort} /> : null}
           <View accessibilityLiveRegion="polite" style={{ gap: 4 }}>
@@ -1414,9 +1431,9 @@ export function ApiKeyPanel({
                   </Text>
                 ) : null}
               </View>
-            ) : (
-              <ApiKeyEmptyRow icon={<AppIcon name="key" color={colors.textTertiary} size={15} />} label={t('apiKeyPanel.noCredentialGroups')} />
-            )}
+            ) : credentialReadState === 'ready' || credentialReadState === 'disabled' || credentialReadState === 'missing' ? (
+              <ApiKeyEmptyRow icon={<AppIcon name="key" color={colors.textTertiary} size={15} />} label={primaryKeyMask || t('apiKeyPanel.noCredentialGroups')} />
+            ) : null}
             <IslePressable
               haptic
               testID="provider-add-tokens"

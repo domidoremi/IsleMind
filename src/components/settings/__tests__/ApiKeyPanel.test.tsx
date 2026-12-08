@@ -9,6 +9,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
 import { DEFAULT_PROVIDER_PRESET_ID } from '@/modules/providers'
 import { getProviderPreset, maskSecret } from '@/bootstrap/providerRegistry'
+import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
 
 const mockToast = jest.fn()
 const mockSync = jest.fn()
@@ -86,6 +87,7 @@ function BrowseSession({ providerId = 'fixture', open = true }: { providerId?: s
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockToast.mockReset()
   mockConfirm.mockReset().mockResolvedValue(false)
   mockRemove.mockReset().mockResolvedValue(undefined)
   mockProbe.mockReset().mockResolvedValue({ presetId: DEFAULT_PROVIDER_PRESET_ID, confidence: 'low', reason: 'local fixture', ok: false })
@@ -141,6 +143,51 @@ it('saves key preference and selection strategy only on Save and retains them af
   await waitFor(() => expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull())
   expect(useSettingsStore.getState().providers[0].credentialSelection).toEqual({ strategy: 'least-recently-used', preferredGroupId: 'key-b' })
   expect(mockUpdateSettings).not.toHaveBeenCalled()
+})
+
+it.each(['save', 'enable', 'disable', 'use-model'] as const)('replaces a configuration failure with the durable %s result after retry', async operation => {
+  let feedback = EMPTY_APP_TOAST_QUEUE
+  let sequence = 0
+  mockToast.mockImplementation((options: AppFeedbackOptions) => {
+    feedback = enqueueAppToast(feedback, { ...options, id: ++sequence, occurrences: 1 })
+  })
+  useSettingsStore.setState({ providers: [{ ...fixture(), enabled: operation === 'disable' }] })
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByTestId('provider-connection-name'), 'Retried fixture')
+  mockFlushProviders.mockRejectedValueOnce(new Error('synthetic persistence failure'))
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+  await waitFor(() => expect(feedback.active?.title).toBe('settingsWorkspace.saveFailed'))
+
+  let durable!: () => void
+  mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
+  let feedbackDuringPersistence: string | undefined
+  let usesBeforePersistence = 0
+  try {
+    if (operation === 'use-model') {
+      await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+      await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
+    } else if (operation === 'save') {
+      await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
+    } else {
+      await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
+    }
+    await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(2))
+    feedbackDuringPersistence = feedback.active?.title
+    usesBeforePersistence = onUse.mock.calls.length
+  } finally {
+    await act(() => durable())
+  }
+  expect(feedbackDuringPersistence).toBe('settingsWorkspace.saveFailed')
+  expect(usesBeforePersistence).toBe(0)
+
+  const title = operation === 'save' ? 'apiKeyPanel.providerSaved:Retried fixture'
+    : operation === 'enable' ? 'providerSettings.configurationSaved'
+      : operation === 'disable' ? 'apiKeyPanel.providerDisabled' : 'providerSettings.modelSelected'
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title })))
+  expect(feedback.active?.title).toBe(title)
+  expect(feedback.pending).toHaveLength(0)
+  expect(useSettingsStore.getState().providers[0].name).toBe('Retried fixture')
+  expect(useSettingsStore.getState().providers[0].enabled).toBe(operation === 'enable' || operation === 'use-model')
 })
 
 it('keeps the tab opened with the keyboard while a connection save finishes', async () => {
@@ -1065,8 +1112,57 @@ it('does not acknowledge a disabled connection before its provider metadata is d
   await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
   expect(mockUpdate).toHaveBeenCalledWith('fixture', { enabled: false }, { expectedProvider: shown, signal: expect.any(AbortSignal) })
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerDisabled' }))
+  const toggleDisabledDuringPersistence = screen.getByRole('switch', { name: /settingsUx.useConnection/ }).props.accessibilityState.disabled
   await act(() => durable())
+  expect(toggleDisabledDuringPersistence).toBe(true)
+  expect(screen.getByRole('switch', { name: /settingsUx.useConnection/ })).toBeEnabled()
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerDisabled' }))
+  expect(mockProbe).not.toHaveBeenCalled()
+})
+
+it.each([
+  [true, 'enabled'], [true, 'name'],
+  [false, 'enabled'], [false, 'name'],
+] as const)('reports a conflict when toggling from enabled=%s is superseded by a saved %s change', async (enabled, changed) => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), enabled }] })
+  let durable!: () => void
+  if (!enabled) mockFlushProviders.mockResolvedValueOnce(undefined)
+  mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
+  const screen = await render(<Panel initialView="connection" />)
+  const successTitle = enabled ? 'apiKeyPanel.providerDisabled' : 'providerSettings.configurationSaved'
+  await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(enabled ? 1 : 2))
+  expect(useSettingsStore.getState().providers[0].enabled).toBe(!enabled)
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: successTitle }))
+  await act(() => useSettingsStore.setState(state => ({ providers: state.providers.map(provider => ({ ...provider,
+    ...(changed === 'enabled' ? { enabled } : { name: 'Newer connection name' }),
+  })) })))
+  const concurrent = useSettingsStore.getState().providers[0]
+  await act(() => durable())
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: successTitle }))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(useSettingsStore.getState().providers[0]).toEqual(concurrent)
+  expect(mockUpdate).toHaveBeenCalledTimes(enabled ? 1 : 2)
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+  expect(mockProbe).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('accepts newer runtime health while toggling from enabled=%s waits for persistence', async enabled => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), enabled }] })
+  let durable!: () => void
+  if (!enabled) mockFlushProviders.mockResolvedValueOnce(undefined)
+  mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(enabled ? 1 : 2))
+  await act(() => useSettingsStore.setState(state => ({ providers: state.providers.map(provider => ({ ...provider,
+    credentialGroups: provider.credentialGroups?.map(group => ({ ...group, lastUsedAt: 20, lastFailureAt: 20, failureCount: 1 })),
+  })) })))
+  await act(() => durable())
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: enabled ? 'apiKeyPanel.providerDisabled' : 'providerSettings.configurationSaved' }))
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(useSettingsStore.getState().providers[0].credentialGroups?.[0]).toMatchObject({ lastUsedAt: 20, failureCount: 1 })
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
   expect(mockProbe).not.toHaveBeenCalled()
 })
 

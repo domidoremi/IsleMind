@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
-import { Pressable, Text } from 'react-native'
+import { Platform, Pressable, Text } from 'react-native'
 import { router, Stack } from 'expo-router'
 import { renderRouter } from 'expo-router/testing-library'
 import RoutingPlansRoute from '../../../app/settings/routing'
@@ -14,13 +14,15 @@ import type { ProviderConnectionReferencePort } from '@/presentation/features/se
 
 let mockTheme: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
+let mockReferenceDisclosure: { focus: (options?: unknown) => void } | undefined
+let mockReferenceRefreshFocus: { ownerDocument: { body: object; activeElement: object }; trigger: object } | undefined
 const mockPush = jest.fn()
 const mockLeave = jest.fn(async (action: () => void) => action())
 jest.mock('expo-router', () => {
   const actual = jest.requireActual<typeof import('expo-router')>('expo-router')
   return { ...actual, router: { ...actual.router, push: (...args: unknown[]) => mockPush(...args) } }
 })
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { count?: number }) => options?.count === undefined ? key : `${key} ${options.count}` }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { count?: number }) => options?.count === undefined ? key : `${key} ${options.count}`, i18n: { language: 'en' } }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: jest.requireActual('@/theme/colors').getColors(mockMode, mockTheme) }) }))
 jest.mock('@/components/settings/SettingsEditBoundary', () => ({
   ...jest.requireActual('@/components/settings/SettingsEditBoundary'), useSettingsLeave: () => mockLeave,
@@ -57,11 +59,21 @@ jest.mock('@/components/chat/ChatWorkspace', () => ({ ChatWorkspace: ({ conversa
   return <Pressable testID="return-from-reference-conversation" onPress={onHistory}><Text>{conversation.title}</Text></Pressable>
 } }))
 jest.mock('@/components/ui/isle', () => {
-  const { Pressable: MockPressable, Text, TextInput } = jest.requireActual('react-native')
-  return { IslePressable: MockPressable, IsleEmptyState: () => null, useIsleDialog: () => ({ confirm: async () => false }),
+  const { Platform, Pressable: MockPressable, Text, TextInput } = jest.requireActual('react-native')
+  const { useImperativeHandle, useLayoutEffect } = jest.requireActual('react')
+  return { IslePressable: ({ ref, ...props }: any) => {
+    useImperativeHandle(ref, () => props.testID === 'provider-references-toggle' ? mockReferenceDisclosure ?? null : null)
+    return <MockPressable {...props} />
+  }, IsleEmptyState: () => null, useIsleDialog: () => ({ confirm: async () => false }),
     IsleInput: ({ label, inputStyle, ...props }: any) => <TextInput {...props} style={inputStyle} />,
-    IsleButton: ({ label, busy, disabled, ...props }: any) =>
-    <MockPressable {...props} disabled={disabled || busy} accessibilityRole="button" accessibilityLabel={label}><Text>{label}</Text></MockPressable> }
+    IsleButton: ({ label, busy, disabled, ...props }: any) => {
+      useLayoutEffect(() => {
+        const focus = mockReferenceRefreshFocus
+        if (focus && Platform.OS === 'web' && (busy || disabled) && props.testID === 'provider-references-refresh'
+          && focus.ownerDocument.activeElement === focus.trigger) focus.ownerDocument.activeElement = focus.ownerDocument.body
+      }, [busy, disabled, props.testID])
+      return <MockPressable {...props} disabled={disabled || busy} accessibilityRole="button" accessibilityLabel={label}><Text>{label}</Text></MockPressable>
+    } }
 })
 const initial = useSettingsStore.getState()
 const report: Report = {
@@ -74,11 +86,12 @@ let port: ProviderConnectionReferencePort
 beforeEach(() => {
   jest.clearAllMocks()
   mockMode = 'light'; mockTheme = 'minimal'
+  mockReferenceDisclosure = undefined; mockReferenceRefreshFocus = undefined
   mockLeave.mockImplementation(async action => action())
   port = { load: jest.fn(async () => report) }
   useSettingsStore.setState({ ...initial, providers: [{ id: 'A', name: 'Exact connection', type: 'openai', enabled: false, apiKey: '', models: [] }] }, true)
 })
-afterEach(() => useSettingsStore.setState(initial, true))
+afterEach(() => { useSettingsStore.setState(initial, true); jest.restoreAllMocks() })
 
 it.each(CANONICAL_THEME_IDS)('loads %s references only on demand and retains expansion when light changes to dark', async theme => {
   mockTheme = theme
@@ -180,4 +193,90 @@ it('discards a late result from the old connection and aborts its read', async (
   expect(signal.aborted).toBe(true)
   expect(view.queryByText('Route work')).toBeNull()
   await waitFor(() => expect(view.getByText('connectionReferences.none')).toBeTruthy())
+})
+
+it.each([
+  { initialRead: 'ready', result: 'ready', os: 'web', focus: 'trigger' },
+  { initialRead: 'ready', result: 'error', os: 'web', focus: 'trigger' },
+  { initialRead: 'ready', result: 'empty', os: 'web', focus: 'trigger' },
+  { initialRead: 'ready', result: 'ready', os: 'web', focus: 'move later' },
+  { initialRead: 'ready', result: 'ready', os: 'web', focus: 'other' },
+  { initialRead: 'ready', result: 'ready', os: 'android', focus: 'trigger' },
+  { initialRead: 'error', result: 'ready', os: 'web', focus: 'trigger' },
+  { initialRead: 'error', result: 'error', os: 'web', focus: 'trigger' },
+] as const)('keeps reference refresh focus from $initialRead to $result on $os with $focus focus', async ({ initialRead, result, os, focus }) => {
+  jest.replaceProperty(Platform, 'OS', os)
+  const body = {}, other = {}
+  const ownerDocument = { body, activeElement: body }
+  const trigger = { ownerDocument }
+  const disclosure = { focus: jest.fn(() => { ownerDocument.activeElement = disclosure }) }
+  mockReferenceDisclosure = disclosure
+  mockReferenceRefreshFocus = { ownerDocument, trigger }
+  const saved: Report = { ...report, groups: [{ ...report.groups[0], total: 4,
+    items: Array.from({ length: 4 }, (_, index) => ({ ...report.groups[0].items[0], id: `route-${index}`, label: `Saved route ${index}` })) }] }
+  const updated: Report = { ...saved, capturedAt: 456 }
+  const savedBefore = JSON.stringify(saved)
+  const settingsBefore = JSON.stringify(useSettingsStore.getState().settings)
+  const providersBefore = JSON.stringify(useSettingsStore.getState().providers)
+  let resolve!: (value: Report) => void, reject!: (error: Error) => void
+  const pending = new Promise<Report>((complete, fail) => { resolve = complete; reject = fail })
+  const load = jest.fn<ReturnType<ProviderConnectionReferencePort['load']>, Parameters<ProviderConnectionReferencePort['load']>>()
+  if (initialRead === 'ready') load.mockResolvedValueOnce(saved)
+  else load.mockRejectedValueOnce(Error('Synthetic initial reference failure'))
+  let focusAtRead: object | undefined
+  load.mockImplementationOnce(() => { focusAtRead = ownerDocument.activeElement; return pending })
+  port = { load }
+  const view = await render(<ProviderConnectionReferences providerId="A" port={port} />)
+  try {
+    const toggle = view.getByTestId('provider-references-toggle')
+    await fireEvent.press(toggle)
+    await waitFor(() => expect(view.getByTestId('provider-references-refresh')).not.toBeDisabled())
+    if (initialRead === 'ready') {
+      await fireEvent.press(view.getByRole('button', { name: 'connectionReferences.showMore' }))
+      expect(view.getByText('Saved route 3')).toBeVisible()
+    } else expect(view.getByRole('alert')).toHaveTextContent('connectionReferences.loadFailed')
+    const panel = view.getByTestId('provider-references-report')
+    const refresh = view.getByTestId('provider-references-refresh')
+    ownerDocument.activeElement = focus === 'other' ? other : trigger
+    await fireEvent(refresh, 'press', { currentTarget: trigger })
+    const transfer = os === 'web' && focus !== 'other'
+    expect(disclosure.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
+    if (transfer) expect(disclosure.focus).toHaveBeenCalledWith({ preventScroll: true })
+    const parked = transfer ? disclosure : focus === 'other' ? other : trigger
+    expect(focusAtRead).toBe(parked)
+    expect(ownerDocument.activeElement).toBe(parked)
+    expect(refresh).toBeDisabled()
+    expect(view.getByText('common.loading')).toBeVisible()
+    expect(view.queryByRole('alert')).toBeNull()
+    if (focus === 'move later') ownerDocument.activeElement = other
+    const retained = ownerDocument.activeElement
+    await act(() => result === 'error' ? reject(Error('Synthetic reference refresh failure'))
+      : resolve(result === 'empty' ? { ...updated, groups: [] } : updated))
+    expect(view.getByTestId('provider-references-refresh')).not.toBeDisabled()
+    expect(view.getByTestId('provider-references-toggle')).toBe(toggle)
+    expect(toggle.props.accessibilityState.expanded).toBe(true)
+    expect(view.getByTestId('provider-references-report')).toBe(panel)
+    expect(ownerDocument.activeElement).toBe(retained)
+    expect(disclosure.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
+    if (result === 'error') expect(view.getByRole('alert')).toHaveTextContent('connectionReferences.loadFailed')
+    else expect(view.queryByRole('alert')).toBeNull()
+    if (initialRead === 'ready' && result !== 'empty') {
+      expect(view.getByText('Saved route 3')).toBeVisible()
+      expect(view.getByRole('button', { name: 'connectionReferences.showLess' })).toBeTruthy()
+    } else if (result === 'ready') {
+      expect(view.getByText('Saved route 0')).toBeVisible()
+      expect(view.queryByText('Saved route 3')).toBeNull()
+    } else if (result === 'empty') expect(view.getByText('connectionReferences.none')).toBeVisible()
+    expect(load.mock.calls.map(([ids]) => ids)).toEqual([['A'], ['A']])
+    expect(load.mock.calls[0][1]?.aborted).toBe(true)
+    expect(load.mock.calls[1][1]?.aborted).toBe(false)
+    expect(mockPush).not.toHaveBeenCalled()
+    expect(mockLeave).not.toHaveBeenCalled()
+    expect(JSON.stringify(saved)).toBe(savedBefore)
+    expect(JSON.stringify(useSettingsStore.getState().settings)).toBe(settingsBefore)
+    expect(JSON.stringify(useSettingsStore.getState().providers)).toBe(providersBefore)
+  } finally {
+    await view.unmount()
+    await act(() => resolve(updated))
+  }
 })

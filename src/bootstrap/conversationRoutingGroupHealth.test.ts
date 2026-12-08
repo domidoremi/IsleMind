@@ -102,3 +102,31 @@ it.each(['fixed', 'fallback'] as const)('retains the selected-provider issue for
   f.conversation.routingPlan = { ...f.plan, mode, group: undefined, backup: { providerId: 'a', model } }
   await expect(resolveConversationHealth(f.conversation, f.providers, f.hydrate, t)).resolves.toMatchObject({ code: 'disabled_provider', providerId: 'b' })
 })
+
+it.each(['plain', 'fixed', 'fallback'] as const)('rejects a cached key when every model key is disabled for a %s target', async mode => {
+  const f = fixture()
+  f.providers[0].manualModels = [model]
+  f.providers[0].credentialGroups!.forEach(key => { key.enabled = false })
+  f.conversation.routingPlan = mode === 'plain' ? undefined
+    : { ...f.plan, mode, group: undefined, backup: { providerId: 'a', model } }
+  const before = JSON.stringify(f.providers)
+  await expect(resolveConversationHealth(f.conversation, f.providers, f.hydrate, t)).resolves.toMatchObject({ code: 'missing_key', providerId: 'b' })
+  expect(f.hydrate).toHaveBeenCalledTimes(1)
+  expect(JSON.stringify(f.providers)).toBe(before)
+})
+
+it.each(['plain', 'alias'] as const)('accepts another eligible key without advancing selection for a %s target', async target => {
+  const f = fixture()
+  f.conversation.routingPlan = undefined
+  f.providers[0].apiKey = ''
+  f.providers[0].credentialGroups![1].enabled = false
+  if (target === 'alias') {
+    f.conversation.model = 'owned-health-alias'
+    f.providers[0].modelAliases = [{ alias: 'owned-health-alias', model }]
+    f.providers[0].enabledModels = ['owned-health-alias']
+  }
+  const before = JSON.stringify(f.providers)
+  await expect(resolveConversationHealth(f.conversation, f.providers, f.hydrate, t)).resolves.toMatchObject({ code: null, providerId: 'b' })
+  expect(f.hydrate).toHaveBeenCalledTimes(1)
+  expect(JSON.stringify(f.providers)).toBe(before)
+})

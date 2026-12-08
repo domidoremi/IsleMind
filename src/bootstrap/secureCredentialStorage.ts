@@ -14,12 +14,29 @@ export const OBSERVABILITY_SINK_API_KEY = 'islemind.key.observability-sink'
 const rawSecureKeyValueStorage = createExpoSecureKeyValueStoragePort()
 
 export const secureKeyValueStorage = createVerifiedSecureKeyValueStorage(rawSecureKeyValueStorage)
+const providerCredentialListeners = new Map<string, Set<() => void>>()
+
+/** Views observe key changes without receiving key values or persisted revisions. */
+export function subscribeProviderCredentialChanges(providerId: string, listener: () => void): () => void {
+  const listeners = providerCredentialListeners.get(providerId) ?? new Set<() => void>()
+  providerCredentialListeners.set(providerId, listeners)
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (!listeners.size && providerCredentialListeners.get(providerId) === listeners) providerCredentialListeners.delete(providerId)
+  }
+}
+
 export const providerCredentialStorage = createProviderCredentialStorage(secureKeyValueStorage, {
   async withMutation(providerIds, mutate, changed) {
     const [{ withProviderModelAvailabilityChanges }, { providerHealthRepository }] = await Promise.all([
       import('./providerModelAvailabilityRuntime'), import('./providerHealthRepository'),
     ])
     await withProviderModelAvailabilityChanges(providerIds, async () => {
+      for (const providerId of providerIds) for (const listener of [...(providerCredentialListeners.get(providerId) ?? [])]) {
+        // An observational view cannot interrupt the verified secure write.
+        try { listener() } catch { /* Keep the storage mutation authoritative. */ }
+      }
       await mutate()
       retireProviderCredentialRateLimits(changed)
       // A health-storage fault must not report a completed secure write as failed.

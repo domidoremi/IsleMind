@@ -1,8 +1,8 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { ApiKeyPanel } from '../ApiKeyPanel'
 import { useSettingsStore } from '@/store/settingsStore'
-import { getProviderPreset } from '@/bootstrap/providerRegistry'
-import { DEFAULT_PROVIDER_PRESET_ID } from '@/modules/providers'
+import { getProviderPreset, maskSecret } from '@/bootstrap/providerRegistry'
+import { DEFAULT_PROVIDER_PRESET_ID, normalizeProviderCredentialGroups } from '@/modules/providers'
 import type { AIProvider, ProviderCredentialGroup } from '@/types/providerContracts'
 
 let mockLanguage = 'zh-CN'
@@ -11,6 +11,19 @@ const mockUpdate = jest.fn()
 const mockSync = jest.fn()
 const mockProbe = jest.fn()
 const mockActivate = jest.fn()
+const mockCredentialListeners = new Map<string, Set<() => void>>()
+jest.mock('@/bootstrap/secureCredentialStorage', () => ({
+  ...jest.requireActual('@/bootstrap/secureCredentialStorage'),
+  subscribeProviderCredentialChanges: (providerId: string, listener: () => void) => {
+    const listeners = mockCredentialListeners.get(providerId) ?? new Set<() => void>()
+    mockCredentialListeners.set(providerId, listeners)
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (!listeners.size) mockCredentialListeners.delete(providerId)
+    }
+  },
+}))
 jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('expo-clipboard', () => ({ hasStringAsync: async () => false, getStringAsync: jest.fn() }))
@@ -56,6 +69,7 @@ const resource = (key: string) => {
 const disabledText = '已保存密钥均已停用'
 beforeEach(() => {
   jest.clearAllMocks()
+  mockCredentialListeners.clear()
   mockLanguage = 'zh-CN'
   mockHydrate.mockReset().mockImplementation(async () => ({
     ...useSettingsStore.getState().providers[0],
@@ -133,6 +147,44 @@ it('keeps legacy connections with a stored key ready', async () => {
   expect(screen.queryByText(new RegExp(disabledText))).toBeNull()
 })
 
+it.each(['zh-CN', 'en', 'ja'])('shows a stored primary key summary in %s without an empty-key message or exposed input', async language => {
+  mockLanguage = language
+  const primaryKey = 'synthetic-legacy-primary-summary'
+  const current = { ...provider(), credentialGroups: undefined }
+  useSettingsStore.setState({ providers: [current] })
+  mockHydrate.mockResolvedValueOnce(normalizeProviderCredentialGroups({ ...current, apiKey: primaryKey }))
+  const screen = await render(<Panel />)
+
+  await waitFor(() => expect(screen.getByText(new RegExp(resource('settingsSubsystem.connectionReady')))).toBeOnTheScreen())
+
+  expect(screen.queryByText(resource('apiKeyPanel.noCredentialGroups'))).toBeNull()
+  expect(screen.getByText(maskSecret(primaryKey))).toBeOnTheScreen()
+  expect(screen.queryByDisplayValue(primaryKey)).toBeNull()
+  expect(screen.queryByText(primaryKey)).toBeNull()
+})
+
+it('does not present a primary key read that is loading or failed as an empty connection', async () => {
+  useSettingsStore.setState({ providers: [{ ...provider(), credentialGroups: [] }] })
+  let reject!: (error: Error) => void
+  mockHydrate.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+  const screen = await render(<Panel />)
+  expect(screen.queryByText(resource('apiKeyPanel.noCredentialGroups'))).toBeNull()
+
+  await act(() => reject(Error('Synthetic primary read failure')))
+
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(new RegExp(resource('settingsSubsystem.loadFailed'))))
+  expect(screen.queryByText(resource('apiKeyPanel.noCredentialGroups'))).toBeNull()
+})
+
+it.each([undefined, []])('keeps the empty primary connection message for metadata groups %j', async credentialGroups => {
+  const current = { ...provider(), credentialGroups }
+  useSettingsStore.setState({ providers: [current] })
+  mockHydrate.mockResolvedValueOnce(current)
+  const screen = await render(<Panel />)
+  await waitFor(() => expect(screen.getByText(new RegExp(`^${resource('settingsSubsystem.connectionMissing')} · `))).toBeOnTheScreen())
+  expect(screen.getByText(resource('apiKeyPanel.noCredentialGroups'))).toBeOnTheScreen()
+})
+
 it('retains a secure read failure and can retry into the saved-disabled state without probing', async () => {
   mockHydrate.mockRejectedValueOnce(Error('synthetic secure-storage failure'))
   const screen = await render(<Panel />)
@@ -151,6 +203,51 @@ it('ignores a late disabled-credential read after leaving the connection tab', a
   await act(() => finish(provider([group(false, 'synthetic-disabled-credential')])))
   expect(screen.queryByText(new RegExp(disabledText))).toBeNull()
   expect(screen.getByText(new RegExp(resource('settingsSubsystem.savedNotVerified')))).toBeTruthy()
+})
+
+it.each(['success', 'failure'] as const)('retires a late %s after a key change notification and releases its observers', async outcome => {
+  const current = provider([group(true)])
+  useSettingsStore.setState({ providers: [current] })
+  let finish!: (value: AIProvider) => void
+  let fail!: (error: Error) => void
+  mockHydrate.mockImplementationOnce(() => new Promise<AIProvider>((resolve, reject) => { finish = resolve; fail = reject }))
+    .mockResolvedValue(current)
+  const screen = await render(<Panel />)
+  const previousSignal = mockHydrate.mock.calls[0][1]?.signal as AbortSignal
+  await act(() => { for (const listener of [...mockCredentialListeners.get(current.id)!]) listener() })
+  expect(previousSignal.aborted).toBe(true)
+  await waitFor(() => expect(screen.getByText(new RegExp(`^${resource('settingsSubsystem.connectionMissing')} · `))).toBeOnTheScreen())
+
+  await act(() => outcome === 'success' ? finish(provider([group(true, 'synthetic-obsolete-key')])) : fail(Error('Synthetic obsolete read')))
+
+  expect(screen.getByText(new RegExp(`^${resource('settingsSubsystem.connectionMissing')} · `))).toBeOnTheScreen()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByText(maskSecret('synthetic-obsolete-key'))).toBeNull()
+  expect(mockHydrate).toHaveBeenCalledTimes(2)
+  const currentSignal = mockHydrate.mock.calls[1][1].signal as AbortSignal
+  await screen.unmount()
+  expect(currentSignal.aborted).toBe(true)
+  expect(mockCredentialListeners.size).toBe(0)
+})
+
+it('invalidates a saved status on another tab without reading credentials until the connection tab opens', async () => {
+  mockHydrate.mockResolvedValueOnce(provider([group(true, 'synthetic-stored-key')]))
+  const screen = await render(<Panel />)
+  await waitFor(() => expect(screen.getByText(new RegExp(resource('settingsSubsystem.connectionReady')))).toBeOnTheScreen())
+  await fireEvent.press(screen.getByRole('tab', { name: resource('apiKeyPanel.workspaceModels') }))
+  expect(mockHydrate).toHaveBeenCalledTimes(1)
+
+  await act(() => { for (const listener of [...mockCredentialListeners.get(provider().id)!]) listener() })
+
+  expect(mockHydrate).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText(new RegExp(resource('settingsSubsystem.connectionReady')))).toBeNull()
+  expect(screen.getByText(new RegExp(resource('settingsSubsystem.savedNotVerified')))).toBeOnTheScreen()
+  mockHydrate.mockResolvedValueOnce(provider([group(true)]))
+  await fireEvent.press(screen.getByRole('tab', { name: resource('apiKeyPanel.workspaceConnection') }))
+  await waitFor(() => expect(screen.getByText(new RegExp(`^${resource('settingsSubsystem.connectionMissing')} · `))).toBeOnTheScreen())
+  expect(mockHydrate).toHaveBeenCalledTimes(2)
+  await screen.unmount()
+  expect(mockCredentialListeners.size).toBe(0)
 })
 
 it.each([
