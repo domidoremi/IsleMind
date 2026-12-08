@@ -1,5 +1,7 @@
-import { Linking, Platform, Text } from 'react-native'
+import { useEffect } from 'react'
+import { Linking, Platform, Text, type PressableProps } from 'react-native'
 import { act, render } from '@testing-library/react-native'
+import * as Clipboard from 'expo-clipboard'
 import { ExpoRoot, router, Stack, useLocalSearchParams } from 'expo-router'
 import { fireEvent, getMockContext, renderRouter } from 'expo-router/testing-library'
 import Markdown from 'react-native-markdown-display'
@@ -19,7 +21,8 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
 } }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = require('react-native')
-  const Button = ({ label, onPress }: { label: string; onPress: () => void }) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} />
+  const Button = ({ label, onPress, ...props }: { label: string; onPress: () => void } & PressableProps) =>
+    <Pressable {...props} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} />
   return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: Pressable, IslePanel: View, IsleChip: Text,
     IsleButton: Button, IsleIconButton: Button, useIsleDialog: () => ({ toast: jest.fn() }) }
 })
@@ -27,9 +30,10 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke
 jest.mock('@/components/ui/RenderGuard', () => ({ RenderGuard: ({ children }: { children: React.ReactNode }) => children }))
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => {
   const { Pressable } = require('react-native')
-  return { ThemeDetailFrame: ({ children, backLabel, onBack }: {
-    children: React.ReactNode; backLabel: string; onBack: () => void
+  return { ThemeDetailFrame: ({ children, actions, backLabel, onBack }: {
+    children: React.ReactNode; actions?: React.ReactNode; backLabel: string; onBack: () => void
   }) => <>
+    {actions}
     <Pressable accessibilityRole="button" accessibilityLabel={backLabel} onPress={onBack} />
     {children}
   </> }
@@ -81,7 +85,7 @@ const routes = {
   },
 }
 
-beforeEach(() => { jest.clearAllMocks() })
+beforeEach(() => { jest.clearAllMocks(); jest.mocked(Clipboard.setStringAsync).mockReset() })
 afterEach(() => { jest.restoreAllMocks() })
 
 it('opens the exact captured citation and can switch back to it from another source', async () => {
@@ -174,4 +178,81 @@ it('returns to the exact conversation and answer with no source-route back stack
   expect(router.canGoBack()).toBe(false)
   await fireEvent.press(view.getByRole('button', { name: 'source.backToChat' }))
   expect(await view.findByTestId('opened-citation-conversation')).toHaveTextContent(JSON.stringify([conversationId, messageId]))
+})
+
+function deferredCopy() {
+  let resolve!: (value: boolean) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<boolean>((success, failure) => { resolve = success; reject = failure })
+  return { promise, resolve, reject }
+}
+
+it.each((['success', 'false', 'rejection'] as const).flatMap(outcome =>
+  (['while covered', 'after return'] as const).map(timing => ({ outcome, timing })),
+))('ignores a retained source copy $outcome result $timing', async ({ outcome, timing }) => {
+  const pending = deferredCopy()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)
+  const mounted = jest.fn()
+  const unmounted = jest.fn()
+  function SourceRoute() {
+    useEffect(() => { mounted(); return () => { unmounted() } }, [])
+    return <SourceDetailScreen readLocalSource={readLocalSource} />
+  }
+  const original = JSON.stringify(mockConversations)
+  const query = new URLSearchParams({ conversationId: encodeURIComponent(conversationId), messageId: encodeURIComponent(messageId), citationId: encodeURIComponent(selected.id) })
+  const view = await renderRouter({ ...routes, source: SourceRoute, covered: () => <Text>Covering source</Text> }, { initialUrl: `/source?${query}` })
+  const body = await view.findByText(selected.excerpt)
+  expect(mounted).toHaveBeenCalledTimes(1)
+  await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+  expect(write).toHaveBeenCalledWith(`${selected.title}\n\n${selected.excerpt}`)
+  expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+  await act(() => router.push('/covered'))
+  expect(view.getByText('Covering source')).toBeOnTheScreen()
+  expect(unmounted).not.toHaveBeenCalled()
+  const settle = () => act(async () => {
+    if (outcome === 'rejection') pending.reject(new Error('Synthetic clipboard failure'))
+    else pending.resolve(outcome === 'success')
+    await pending.promise.catch(() => undefined)
+  })
+  if (timing === 'while covered') await settle()
+  await act(() => router.back())
+  expect(await view.findByText(selected.excerpt)).toBe(body)
+  expect(mounted).toHaveBeenCalledTimes(1)
+  expect(unmounted).not.toHaveBeenCalled()
+  if (timing === 'after return') await settle()
+  expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+  expect(view.queryByText('source.clipboardUnavailable')).toBeNull()
+  expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+  expect(view.getByRole('button', { name: 'common.copied' })).toBeOnTheScreen()
+  expect(write).toHaveBeenCalledTimes(2)
+  expect(write).toHaveBeenLastCalledWith(`${selected.title}\n\n${selected.excerpt}`)
+  expect(JSON.stringify(mockConversations)).toBe(original)
+  await view.unmount()
+  expect(unmounted).toHaveBeenCalledTimes(1)
+})
+
+it('allows a new source copy after returning while the previous system operation is pending', async () => {
+  const previous = deferredCopy()
+  const current = deferredCopy()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+  const original = JSON.stringify(mockConversations)
+  const query = new URLSearchParams({ conversationId: encodeURIComponent(conversationId), messageId: encodeURIComponent(messageId), citationId: encodeURIComponent(selected.id) })
+  const view = await renderRouter({ ...routes, covered: () => <Text>Covering source</Text> }, { initialUrl: `/source?${query}` })
+  const body = await view.findByText(selected.excerpt)
+  await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+  await act(() => router.push('/covered'))
+  await act(() => router.back())
+  expect(await view.findByText(selected.excerpt)).toBe(body)
+  expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+  expect(write).toHaveBeenCalledTimes(2)
+  await act(async () => { previous.resolve(false); await previous.promise })
+  expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+  expect(view.queryByText('source.clipboardUnavailable')).toBeNull()
+  await act(async () => { current.resolve(true); await current.promise })
+  expect(view.getByRole('button', { name: 'common.copied' })).toBeOnTheScreen()
+  expect(write.mock.calls).toEqual([[`${selected.title}\n\n${selected.excerpt}`], [`${selected.title}\n\n${selected.excerpt}`]])
+  expect(JSON.stringify(mockConversations)).toBe(original)
+  await view.unmount()
 })

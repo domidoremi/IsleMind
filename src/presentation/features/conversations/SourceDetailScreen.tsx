@@ -82,14 +82,14 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
     if (mode === 'process') return buildSourceProcessTraceCopyText(traces)
     return [citation?.title, citation?.url, citation?.excerpt].filter(text => text?.trim()).join('\n\n') || webUrl || ''
   }, [citation, mode, traces, waitingForConversation, webUrl])
-  const copyIdentity = useMemo(() => [conversationId, messageId, selectedCitationId, mode, copyText], [conversationId, messageId, selectedCitationId, mode, copyText])
+  const focused = useIsFocused()
+  const copyIdentity = useMemo(() => [conversationId, messageId, selectedCitationId, mode, copyText, focused], [conversationId, messageId, selectedCitationId, mode, copyText, focused])
   const copyFeedback = useActionFeedback(copyIdentity)
   // A new target or Refresh needs fresh state and callback ownership, not just a new WebView URI.
   const webReaderKey = JSON.stringify([conversationId, messageId, citation?.id, webUrl, webKey])
   const readingIdentity = JSON.stringify([conversationId, messageId, selectedCitationId, requestedSectionId, mode, webUrl, webKey])
   const { chrome: readingChrome, session: reading } = useSourceReadingSession(readingIdentity)
   const externalUrl = webUrl ?? (mode === 'source' && citation ? safeHttpUrl(citation.url) ?? safeHttpUrl(citation.sourceUri) : undefined)
-  const focused = useIsFocused()
   // Returning to the same address starts a new visit; old checks must stay canceled.
   const externalTarget = useMemo(() => focused && externalUrl ? { url: externalUrl } : undefined, [conversationId, externalUrl, focused, messageId, selectedCitationId])
   const committedExternalTarget = useRef<typeof externalTarget>(undefined)
