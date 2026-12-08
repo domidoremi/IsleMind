@@ -55,8 +55,17 @@ export function useChatMessageSelectionController({
     const controller = new AbortController()
     selectionLifetime.controller.abort()
     selectionLifetime.controller = controller
-    if (!active) controller.abort()
-    return () => controller.abort()
+    if (!active) {
+      controller.abort()
+      setRewindingMessageIds(new Set())
+    }
+    return () => {
+      controller.abort()
+      if (editTimerRef.current !== null) {
+        clearTimeout(editTimerRef.current)
+        editTimerRef.current = null
+      }
+    }
   }, [active, selectionLifetime])
 
   const selectedMessageSignature = useMemo(() => Array.from(selectedMessageIds).sort().join('|'), [selectedMessageIds])
@@ -78,7 +87,8 @@ export function useChatMessageSelectionController({
   }, [dialog, onApplyStarter, setActiveActionMessageId, t])
 
   const editUserMessage = useCallback(async (message: Message) => {
-    if (isConversationStoreRestoreBlocked() || message.role !== 'user' || !conversation.messages.includes(message)) return
+    const signal = selectionLifetime.controller.signal
+    if (signal.aborted || isConversationStoreRestoreBlocked() || message.role !== 'user' || !conversation.messages.includes(message)) return
     const restoreRevision = getConversationStoreRestoreRevision()
     const request = ++editRequestRef.current
     if (editTimerRef.current !== null) {
@@ -86,7 +96,7 @@ export function useChatMessageSelectionController({
       editTimerRef.current = null
       setRewindingMessageIds(new Set())
     }
-    if (!await safeStopMessage(conversation.id) || request !== editRequestRef.current
+    if (!await safeStopMessage(conversation.id) || signal.aborted || request !== editRequestRef.current
       || isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return
     editTimerRef.current = editUserChatMessageDraft({
       conversation,
@@ -111,7 +121,7 @@ export function useChatMessageSelectionController({
         setRewindingMessageIds(new Set())
       },
     }) ?? null
-  }, [conversation, dialog, motion, onApplyStarter, safeStopMessage, setActiveActionMessageId, t, updateConversation])
+  }, [conversation, dialog, motion, onApplyStarter, safeStopMessage, selectionLifetime, setActiveActionMessageId, t, updateConversation])
 
   const startMessageMultiSelect = useCallback((message: Message) => {
     startChatMessageMultiSelect({ message, setActiveActionMessageId, setMultiSelectActive, setSelectedMessageIds })
@@ -148,16 +158,7 @@ export function useChatMessageSelectionController({
     clearMessageSelection()
     setActiveActionMessageId(null)
     setRewindingMessageIds(new Set())
-    if (editTimerRef.current) {
-      clearTimeout(editTimerRef.current)
-      editTimerRef.current = null
-    }
   }, [clearMessageSelection, conversation.id, setActiveActionMessageId])
-
-  useEffect(() => () => {
-    editRequestRef.current += 1
-    if (editTimerRef.current) clearTimeout(editTimerRef.current)
-  }, [])
 
   useEffect(() => {
     if (multiSelectActive && selectedMessageIds.size === 0) setMultiSelectActive(false)

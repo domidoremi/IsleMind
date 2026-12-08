@@ -471,3 +471,57 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
     }
   },
 )
+
+it.each((['covered', 'changed conversation', 'unmounted'] as const).flatMap(departure =>
+  (['rewinding', 'waiting for stop'] as const).map(phase => ({ departure, phase })),
+))(
+  'abandons an edit $phase and rejects its saved callback after $departure', async ({ departure, phase }) => {
+    let finishStop!: () => void
+    const stopping = new Promise<boolean>(resolve => { finishStop = () => resolve(true) })
+    const safeStopMessage = jest.fn(() => phase === 'rewinding' ? Promise.resolve(true) : stopping)
+    const dialog = { toast: jest.fn() }, onApplyStarter = jest.fn(), updateConversation = jest.fn()
+    const options = {
+      active: true, conversation: mockConversation, dialog, onApplyStarter, safeStopMessage,
+      setActiveActionMessageId: jest.fn(), updateConversation, t: (key: string) => key,
+    } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+    const original = JSON.stringify(useChatStore.getState().conversations)
+    const { editUserChatMessageDraft } = jest.requireActual<typeof import('./chatMessageDraftActions')>('./chatMessageDraftActions')
+    mockEdit.mockImplementation(editUserChatMessageDraft)
+    jest.useFakeTimers()
+    const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+    let editing: Promise<void> | undefined, staleEdit: Promise<void> | undefined, hiddenEdit: Promise<void> | undefined
+    try {
+      const oldEdit = view.result.current.editUserMessage
+      await act(() => { editing = oldEdit(mockUser) })
+      if (phase === 'rewinding') {
+        await editing
+        expect(view.result.current.rewindingMessageIds).toEqual(new Set([mockUser.id]))
+      } else expect(mockEdit).not.toHaveBeenCalled()
+
+      if (departure === 'unmounted') await view.unmount()
+      else {
+        await view.rerender(departure === 'covered'
+          ? { ...options, active: false }
+          : { ...options, conversation: { ...mockConversation, id: 'next' } })
+        if (departure === 'covered') hiddenEdit = view.result.current.editUserMessage(mockUser)
+        await view.rerender(options)
+      }
+      staleEdit = oldEdit(mockUser)
+      expect(safeStopMessage).toHaveBeenCalledTimes(1)
+      await act(async () => { finishStop(); await Promise.all([editing, staleEdit, hiddenEdit]) })
+      await act(() => jest.runOnlyPendingTimers())
+      expect(mockEdit).toHaveBeenCalledTimes(phase === 'rewinding' ? 1 : 0)
+      expect(onApplyStarter).not.toHaveBeenCalled()
+      expect(updateConversation).not.toHaveBeenCalled()
+      expect(dialog.toast).not.toHaveBeenCalled()
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+      if (departure !== 'unmounted') expect(view.result.current.rewindingMessageIds.size).toBe(0)
+    } finally {
+      finishStop()
+      await Promise.all([editing, staleEdit, hiddenEdit])
+      if (departure !== 'unmounted') await view.unmount()
+      mockEdit.mockReset()
+      jest.useRealTimers()
+    }
+  },
+)

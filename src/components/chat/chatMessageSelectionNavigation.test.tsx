@@ -12,11 +12,19 @@ import {
   releaseConversationStorePersistence,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
+import {
+  bindConversationMessageRuntime,
+  releaseConversationMessageRuntime,
+  type ConversationMessageRuntime,
+} from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
 import { IsleDialogProvider, useIsleDialog } from '@/components/ui/isle/Dialog'
 import ConversationDeepLinkScreen from '../../../app/chat/[id]'
 
 let mockDeleting: Promise<number> | undefined
 let mockExporting: Promise<boolean> | undefined
+let mockEditing: Promise<void> | undefined
+let mockMotion: 'none' | 'full' = 'none'
+const mockApplyStarter = jest.fn()
 let mockDialog: ReturnType<typeof useIsleDialog>
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
@@ -34,7 +42,7 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   const colors = require('@/theme/colors').getColors('light', 'minimal')
   return { colors, design: colors.design, canonicalThemeId: 'minimal', isDark: false }
 } }))
-jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
+jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => mockMotion }))
 jest.mock('@/hooks/useTransparencyPreference', () => ({ useTransparencyPreference: () => false }))
 jest.mock('react-native-safe-area-context', () => ({
   ...jest.requireActual('react-native-safe-area-context'),
@@ -55,19 +63,22 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
   const { Pressable, Text } = require('react-native')
   return { ChatWorkspace: ({ active, conversation }: { active: boolean; conversation: Conversation }) => {
     const controllers = useChatActiveWorkspaceControllers({
-      active, conversation, dialog: useIsleDialog(), onApplyStarter: jest.fn(),
+      active, conversation, dialog: useIsleDialog(), onApplyStarter: mockApplyStarter,
       updateConversation: useChatStore.getState().updateConversation, modelAccessSettings: {},
     })
     const selection = controllers.messageSelectionController
     return <>
       <Text testID="selection-route-active">{String(active)}</Text>
       <Text testID="selected-message-count">{selection.selectedMessages.length}</Text>
+      <Text testID="rewinding-message-count">{selection.rewindingMessageIds.size}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Select first message"
         onPress={() => selection.startMessageMultiSelect(conversation.messages[0])}><Text>Select</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Delete selected messages"
         onPress={() => { mockDeleting = selection.deleteSelectedMessages() }}><Text>Delete selected</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Export selected messages"
         onPress={() => { mockExporting = selection.exportSelectedMessages() }}><Text>Export selected</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Edit first message"
+        onPress={() => { mockEditing = selection.editUserMessage(conversation.messages[0]) }}><Text>Edit first</Text></Pressable>
     </>
   } }
 })
@@ -94,6 +105,7 @@ function conversation(id: string): Conversation {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockMotion = 'none'
   jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
   jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
   jest.mocked(Sharing.shareAsync).mockResolvedValue(undefined)
@@ -174,6 +186,117 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
     } finally {
       await view?.unmount()
       await mockDeleting
+      releaseConversationStorePersistence(persistence)
+      useChatStore.setState(previous, true)
+    }
+  }, 15000,
+)
+
+it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+  (['rewinding', 'waiting for stop'] as const).map(phase => ({ navigation, phase })),
+))(
+  'abandons an edit $phase when its actual conversation route is $navigation', async ({ navigation, phase }) => {
+    const previous = useChatStore.getState()
+    const source = conversation('source'), next = conversation('next')
+    source.messages.push({ id: 'source-reply', role: 'assistant', content: 'Preserved answer', timestamp: 2, status: 'done' })
+    if (phase === 'waiting for stop') source.messages[1].status = 'streaming'
+    const original = JSON.stringify([source, next])
+    const records = new Map([source, next].map(record => [record.id, record]))
+    const saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
+    const persistence: ConversationStorePersistencePort = {
+      loadRecord: async id => records.get(id), saveRecord,
+      loadHistoryPage: async () => ({ rows: [], hasMore: false }),
+      deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+      readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+    }
+    bindConversationStorePersistence(persistence)
+    let releaseStop!: () => void
+    const stopping = new Promise<undefined>(resolve => { releaseStop = () => resolve(undefined) })
+    const getLatestResponseRun = jest.fn(async () => undefined)
+    if (phase === 'waiting for stop') getLatestResponseRun.mockReturnValueOnce(stopping)
+    const runtime: ConversationMessageRuntime = {
+      getLatestResponseRun, dispatchAfterUserProjection: jest.fn(), startAfterHistoryProjection: jest.fn(),
+      startConfirmedWorkflowReply: jest.fn(), cancelResponseRun: jest.fn(), listConversationToolManifests: jest.fn(),
+      resolveConversationTool: jest.fn(), saveApprovedWorkflowSkillSuggestion: jest.fn(),
+    }
+    bindConversationMessageRuntime(runtime)
+    useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+    mockEditing = undefined
+    mockMotion = 'full'
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+      await act(() => router.push('/chat/source'))
+      expect(await view.findByTestId('selection-route-active')).toHaveTextContent(/^true$/)
+      jest.useFakeTimers()
+      await fireEvent.press(view.getByRole('button', { name: 'Edit first message' }))
+      if (phase === 'rewinding') {
+        await mockEditing
+        expect(view.getByTestId('rewinding-message-count')).toHaveTextContent(/^2$/)
+      } else {
+        expect(getLatestResponseRun).toHaveBeenCalledWith(source.id, source.messages[1].id)
+        expect(view.getByTestId('rewinding-message-count')).toHaveTextContent(/^0$/)
+      }
+      expect(saveRecord).not.toHaveBeenCalled()
+      expect(mockApplyStarter).not.toHaveBeenCalled()
+
+      await act(() => {
+        if (navigation === 'back') router.back()
+        if (navigation === 'covered') router.push('/settings')
+        if (navigation === 'changed conversation') router.setParams({ id: next.id })
+      })
+      if (navigation === 'back') expect(view.getByText('History origin')).toBeVisible()
+      if (navigation === 'covered') {
+        expect(view.getByText('Settings destination')).toBeVisible()
+        expect(view.getByTestId('selection-route-active', { includeHiddenElements: true })).toHaveTextContent(/^false$/)
+      }
+      if (navigation === 'changed conversation') expect(useChatStore.getState().currentId).toBe(next.id)
+      await act(async () => { releaseStop(); await mockEditing })
+      await act(() => jest.advanceTimersByTime(180))
+      if (phase === 'rewinding') {
+        expect({ stateUnchanged: JSON.stringify(useChatStore.getState().conversations) === original,
+          persistedUnchanged: JSON.stringify([...records.values()]) === original,
+          writes: saveRecord.mock.calls.length, drafts: mockApplyStarter.mock.calls.length })
+          .toEqual({ stateUnchanged: true, persistedUnchanged: true, writes: 0, drafts: 0 })
+      } else {
+        const rows = (record?: Conversation) => record?.messages.map(({ id, content, status }) => ({ id, content, status }))
+        const expectedRows = [source.messages[0], { ...source.messages[1], status: 'cancelled' }]
+          .map(({ id, content, status }) => ({ id, content, status }))
+        expect({ messages: rows(useChatStore.getState().conversations.find(record => record.id === source.id)),
+          persisted: rows(records.get(source.id)), drafts: mockApplyStarter.mock.calls.length,
+          trimmedWrites: saveRecord.mock.calls.filter(([record]) => record.messages.length < 2).length })
+          .toEqual({ messages: expectedRows, persisted: expectedRows, drafts: 0, trimmedWrites: 0 })
+        expect(JSON.stringify(records.get(source.id))).toBe(JSON.stringify(useChatStore.getState().conversations.find(record => record.id === source.id)))
+        expect(getLatestResponseRun).toHaveBeenCalledTimes(2)
+      }
+      expect(records.get(next.id)).toEqual(next)
+      expect(runtime.cancelResponseRun).not.toHaveBeenCalled()
+      expect(runtime.dispatchAfterUserProjection).not.toHaveBeenCalled()
+      expect(runtime.startAfterHistoryProjection).not.toHaveBeenCalled()
+      expect(runtime.startConfirmedWorkflowReply).not.toHaveBeenCalled()
+      expect(view.queryByText('messageBubble.editInserted')).toBeNull()
+      saveRecord.mockClear()
+
+      if (navigation === 'back') await act(() => router.push('/chat/source'))
+      if (navigation === 'covered') await act(() => router.back())
+      if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
+      expect(view.getByTestId('selection-route-active')).toHaveTextContent(/^true$/)
+      expect(view.getByTestId('rewinding-message-count')).toHaveTextContent(/^0$/)
+      await fireEvent.press(view.getByRole('button', { name: 'Edit first message' }))
+      await mockEditing
+      await act(() => jest.advanceTimersByTime(180))
+      expect(mockApplyStarter).toHaveBeenCalledTimes(1)
+      expect(mockApplyStarter).toHaveBeenCalledWith(source.messages[0].content, undefined, false)
+      expect(useChatStore.getState().conversations.find(record => record.id === source.id)?.messages).toEqual([])
+      expect(records.get(source.id)?.messages).toEqual([])
+      expect(records.get(next.id)).toEqual(next)
+      expect(saveRecord).toHaveBeenCalledTimes(1)
+    } finally {
+      releaseStop()
+      await mockEditing
+      await view?.unmount()
+      jest.useRealTimers()
+      releaseConversationMessageRuntime(runtime)
       releaseConversationStorePersistence(persistence)
       useChatStore.setState(previous, true)
     }
