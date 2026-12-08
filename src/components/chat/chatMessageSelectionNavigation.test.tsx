@@ -5,7 +5,7 @@ import { getMockContext } from 'expo-router/testing-library'
 import * as Clipboard from 'expo-clipboard'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
-import type { ConversationStorePersistencePort } from '@/modules/conversations'
+import { createResponseLifecycle, type ConversationStorePersistencePort } from '@/modules/conversations'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { Conversation } from '@/types/chatContracts'
 import * as messageActionCommand from '@/presentation/features/conversations/conversationMessageActionCommand'
@@ -295,6 +295,79 @@ it.each(['selected answer', 'interrupted preview'] as const)('rerenders only cha
     expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
     expect(JSON.stringify([source])).toBe(original)
     expect(persistence.saveRecord).not.toHaveBeenCalled()
+    expect(persistence.deleteRecord).not.toHaveBeenCalled()
+    expect(persistence.replaceRecords).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+}, 15000)
+
+it('keeps historical message content unchanged when the latest answer projection updates', async () => {
+  mockSingleMessageActions = true
+  mockActualMessageBubble = true
+  const previous = useChatStore.getState()
+  const source = conversation('source')
+  source.messages.push(
+    { id: 'old-answer', role: 'assistant', content: 'Earlier retained answer', timestamp: 2, status: 'done' },
+    { id: 'selected-answer', role: 'assistant', content: 'Selected retained answer', timestamp: 3, status: 'done', answerVersionOf: 'old-answer' },
+    { id: 'follow-up', role: 'user', content: 'Retained follow-up', timestamp: 4, status: 'done' },
+    { id: 'last-answer', role: 'assistant', content: 'Latest retained answer', timestamp: 5, status: 'done' },
+  )
+  source.messages = source.messages.map(message => message.role === 'assistant'
+    ? { ...message, responseLifecycle: createResponseLifecycle(message.timestamp, 'completed') } : message)
+  const original = JSON.stringify(source)
+  let stored = original
+  const saveRecord = jest.fn(async (record: Conversation) => { stored = JSON.stringify(record) })
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: jest.fn(async () => source), saveRecord,
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }), deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+    readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  bindConversationStorePersistence(persistence)
+  useChatStore.setState({ conversations: [source], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    const unchanged = [source.messages[0], source.messages[2], source.messages[3]]
+    const renders = new Map(mockMessageContentRenders)
+    let saves = 0
+    for (const content of ['Latest updated answer', 'Latest complete answer']) {
+      await act(() => useChatStore.getState().updateMessage(source.id, 'last-answer', { content }))
+      saves += 1
+      await waitFor(() => expect(saveRecord).toHaveBeenCalledTimes(saves))
+      expect(view.getByText(content)).toBeVisible()
+      expect(mockMessageContentRenders.get(content)).toBe(1)
+      expect(unchanged.map(item => [item.id, mockMessageContentRenders.get(item.content)]))
+        .toEqual(unchanged.map(item => [item.id, renders.get(item.content)]))
+      const current = useChatStore.getState().conversations.find(item => item.id === source.id)!
+      expect(stored).toBe(JSON.stringify(current))
+      expect(current.messages.slice(0, -1)).toEqual(source.messages.slice(0, -1))
+      expect(current.messages.at(-1)).toEqual({ ...source.messages.at(-1), content })
+      expect(view.queryByText('Earlier retained answer')).toBeNull()
+    }
+    await fireEvent.press(view.getByRole('button', { name: 'answerVersions.previous' }))
+    expect(view.getByText('Earlier retained answer')).toBeVisible()
+    expect(view.queryByText('Selected retained answer')).toBeNull()
+    expect(saveRecord).toHaveBeenCalledTimes(3)
+    const selectedContent = 'Updated retained answer version'
+    await act(() => useChatStore.getState().updateMessage(source.id, 'selected-answer', { content: selectedContent }))
+    await waitFor(() => expect(saveRecord).toHaveBeenCalledTimes(4))
+    expect(view.getByText('Earlier retained answer')).toBeVisible()
+    expect(view.queryByText(selectedContent)).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'answerVersions.next' }))
+    expect(view.getByText(selectedContent)).toBeVisible()
+    expect(view.queryByText('Earlier retained answer')).toBeNull()
+    expect(saveRecord).toHaveBeenCalledTimes(5)
+    expect(stored).toBe(JSON.stringify(useChatStore.getState().conversations.find(item => item.id === source.id)))
+    for (const item of [source.messages[0], source.messages[3]]) {
+      expect(mockMessageContentRenders.get(item.content)).toBe(renders.get(item.content))
+    }
+    expect(mockMessageContentRenders.get('Latest complete answer')).toBe(1)
+    expect(JSON.stringify(source)).toBe(original)
     expect(persistence.deleteRecord).not.toHaveBeenCalled()
     expect(persistence.replaceRecords).not.toHaveBeenCalled()
     expect(mockApplyStarter).not.toHaveBeenCalled()

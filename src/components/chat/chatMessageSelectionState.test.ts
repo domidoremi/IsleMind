@@ -89,6 +89,55 @@ it.each(['success', 'failure', 'unmounted', 'restored'] as const)('does not trim
   if (outcome === 'success') expect(mockEdit).toHaveBeenCalledWith(expect.objectContaining({ conversation: mockConversation, message: mockUser }))
 })
 
+it.each([false, true])('uses the transcript at invocation for a retained edit while protecting later arrivals (new arrival during Stop: %s)', async newArrival => {
+  jest.useFakeTimers()
+  const reply: Message = { id: 'reply', role: 'assistant', content: 'Initial answer', timestamp: 2, status: 'done' }
+  const initial = { ...mockConversation, messages: [mockUser, reply] }
+  const latest = { ...initial, messages: [mockUser, { ...reply, content: 'Updated answer' },
+    { ...mockUser, id: 'follow-up', content: 'New follow-up', timestamp: 3 }] }
+  const original = JSON.stringify({ initial, latest })
+  useChatStore.setState({ conversations: [initial] })
+  let finishStop!: (success: boolean) => void
+  const stopping = new Promise<boolean>(resolve => { finishStop = resolve })
+  const safeStopMessage = jest.fn(() => stopping), onApplyStarter = jest.fn(), updateConversation = jest.fn()
+  const options = { conversation: initial, safeStopMessage, onApplyStarter, updateConversation,
+    dialog: { toast: jest.fn() }, setActiveActionMessageId: jest.fn(), t: (key: string) => key,
+  } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  const { editUserChatMessageDraft } = jest.requireActual<typeof import('./chatMessageDraftActions')>('./chatMessageDraftActions')
+  mockEdit.mockImplementation(editUserChatMessageDraft)
+  const view = await renderHook((conversation: Conversation) => useChatMessageSelectionController({ ...options, conversation }), { initialProps: initial })
+  let editing: Promise<void> | undefined
+  try {
+    const retainedEdit = view.result.current.editUserMessage
+    await act(() => useChatStore.setState({ conversations: [latest] }))
+    await view.rerender(latest)
+    await act(() => { editing = retainedEdit(mockUser) })
+    expect(safeStopMessage).toHaveBeenCalledTimes(1)
+    expect(mockEdit).not.toHaveBeenCalled()
+    if (newArrival) {
+      const arriving = { ...latest, messages: [...latest.messages, { ...reply, id: 'new-arrival', content: 'Arrived during Stop', timestamp: 4 }] }
+      await act(() => useChatStore.setState({ conversations: [arriving] }))
+      await view.rerender(arriving)
+    }
+    await act(async () => { finishStop(true); await editing })
+    await act(() => jest.runOnlyPendingTimers())
+    expect(onApplyStarter).toHaveBeenCalledTimes(newArrival ? 0 : 1)
+    expect(updateConversation).toHaveBeenCalledTimes(newArrival ? 0 : 1)
+    if (!newArrival) {
+      expect(onApplyStarter).toHaveBeenCalledWith(mockUser.content, undefined, false)
+      expect(updateConversation).toHaveBeenCalledWith(initial.id, expect.objectContaining({ messages: [] }))
+    }
+    expect(view.result.current.rewindingMessageIds.size).toBe(0)
+    expect(JSON.stringify({ initial, latest })).toBe(original)
+  } finally {
+    finishStop(false)
+    await editing
+    await view.unmount()
+    mockEdit.mockReset()
+    jest.useRealTimers()
+  }
+})
+
 it.each([false, true])('settles the rewind animation without committing an outdated edit (restore: %s)', async restored => {
   jest.useFakeTimers()
   try {
