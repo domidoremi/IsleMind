@@ -1,5 +1,5 @@
-import type { Dispatch } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { useRef, type Dispatch } from 'react'
+import { Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { AppIcon, type AppIconName } from '@/components/ui/AppIcon'
@@ -30,13 +30,24 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
+  const toolRefs = useRef<Record<string, View | null>>({})
   const originOpen = view.panel === 'sources' && view.sourceTab === 'origin'
   const reviewOpen = view.panel === 'sources' && view.sourceTab === 'review'
   const selectSource = (tab: 'origin' | 'review') => dispatch(
     view.panel === 'sources' && view.sourceTab === tab ? { type: 'close-panel' } : { type: 'source-tab', tab },
   )
+  function closeContext(event: GestureResponderEvent) {
+    if (Platform.OS === 'web') {
+      const trigger = event?.currentTarget as unknown as HTMLElement | undefined
+      if (trigger && trigger.ownerDocument?.activeElement === trigger) {
+        const tool = view.panel === 'sources' ? view.sourceTab : view.panel === 'details' ? 'storage' : view.panel
+        if (tool) (toolRefs.current[`document-${tool}-toggle`] as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+      }
+    }
+    dispatch({ type: 'close-panel' })
+  }
   const tool = (id: string, label: string, visibleLabel: string, icon: AppIconName, selected: boolean, onPress: () => void) =>
-    <IslePressable key={id} testID={id} accessibilityRole="button" accessibilityLabel={label}
+    <IslePressable key={id} ref={node => { toolRefs.current[id] = node }} testID={id} accessibilityRole="button" accessibilityLabel={label}
       accessibilityState={{ expanded: selected }} haptic onPress={onPress}
       style={[styles.tool, { backgroundColor: selected ? colors.ui.icon.accentBackground : 'transparent', borderRadius: colors.design!.semantic.radius.medium }]}>
       <AppIcon name={icon} size={18} color={selected ? colors.ui.icon.accentForeground : colors.textSecondary} />
@@ -55,7 +66,7 @@ export function DocumentWorkspaceContext({ draft, saved, busy, view, dispatch, r
       <View style={styles.panelHeader}>
         <Text accessibilityRole="header" style={[typography.label, { flex: 1, color: colors.text }]}>{t(view.panel === 'sources' ? 'taskWorkspace.sources' : view.panel === 'revision' ? 'taskWorkspace.revision' : 'documents.storage')}</Text>
         <IslePressable testID="document-context-close" accessibilityRole="button" accessibilityLabel={t('common.close')}
-          onPress={() => dispatch({ type: 'close-panel' })} style={styles.close}>
+          onPress={closeContext} style={styles.close}>
           <AppIcon name="close" size={18} color={colors.textSecondary} />
         </IslePressable>
       </View>

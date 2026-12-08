@@ -13,6 +13,8 @@ import { registerConversationDraftAppender } from './conversationComposerDraftCo
 
 let mockSourceFocused = true
 const mockSourceExcerptPress: { current?: () => void } = {}
+let mockSourceTitle: { focus(): void } | undefined
+let mockRetryFocus: { ownerDocument: { body: object; activeElement: object }; trigger: object } | undefined
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }))
@@ -35,6 +37,10 @@ jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = jest.requireActual('react-native')
   const Button = ({ label, onPress, ...props }: { label: string; onPress: () => void; testID?: string }) => {
     if (props.testID === 'source-excerpt-add') mockSourceExcerptPress.current = onPress
+    require('react').useLayoutEffect(() => () => {
+      const focus = mockRetryFocus
+      if (label === 'common.retry' && focus && focus.ownerDocument.activeElement === focus.trigger) focus.ownerDocument.activeElement = focus.ownerDocument.body
+    }, [])
     return <Pressable {...props} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}><Text>{label}</Text></Pressable>
   }
   return {
@@ -46,7 +52,10 @@ jest.mock('@/components/ui/isle', () => {
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/components/ui/RenderGuard', () => ({ RenderGuard: ({ children }: { children: ReactNode }) => children }))
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({
-  ThemeDetailFrame: jest.fn(({ children, actions }: { children: ReactNode; actions: ReactNode }) => <>{actions}{children}</>),
+  ThemeDetailFrame: jest.fn(({ children, actions, titleRef }: { children: ReactNode; actions: ReactNode; titleRef?: React.Ref<import('react-native').View> }) => {
+    require('react').useImperativeHandle(titleRef, () => mockSourceTitle ?? null)
+    return <>{actions}{children}</>
+  }),
 }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: jest.fn() }))
 jest.mock('react-native-webview', () => ({ WebView: jest.fn(() => null) }))
@@ -241,6 +250,8 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
   let toolCalls: ProcessTrace[] | undefined
   beforeEach(() => {
     mockSourceFocused = true
+    mockSourceTitle = undefined
+    mockRetryFocus = undefined
     citations = [citation]
     content = 'Current answer 日本語 😀'
     responseText = undefined
@@ -309,6 +320,65 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(load).toHaveBeenLastCalledWith('conversation-b', expect.any(AbortSignal))
     await act(() => pending.resolve())
     expect(view.queryByText('conversation.loadFailed')).toBeNull()
+  })
+
+  it.each([
+    { name: 'source success', kind: 'source', platform: 'web', focused: true, outcome: 'success', moveLater: false },
+    { name: 'source read failure', kind: 'source', platform: 'web', focused: true, outcome: 'failure', moveLater: true },
+    { name: 'missing conversation', kind: 'source', platform: 'web', focused: true, outcome: 'missing', moveLater: false },
+    { name: 'process success', kind: 'process', platform: 'web', focused: true, outcome: 'success', moveLater: false },
+    { name: 'process read failure', kind: 'process', platform: 'web', focused: true, outcome: 'failure', moveLater: true },
+    { name: 'another focused control', kind: 'source', platform: 'web', focused: false, outcome: 'success', moveLater: false },
+    { name: 'focus moved while reading', kind: 'source', platform: 'web', focused: true, outcome: 'success', moveLater: true },
+    { name: 'native source', kind: 'source', platform: 'android', focused: true, outcome: 'success', moveLater: false },
+  ] as const)('keeps conversation retry focus through $name', async ({ kind, platform, focused, outcome, moveLater }) => {
+    jest.replaceProperty(Platform, 'OS', platform)
+    const body = {}, other = {}
+    const ownerDocument = { body, activeElement: body }
+    const trigger = { ownerDocument }
+    const title = { focus: jest.fn(() => { ownerDocument.activeElement = title }) }
+    mockSourceTitle = title
+    mockRetryFocus = { ownerDocument, trigger }
+    const pending = deferred<void>()
+    let loaded = false
+    const retryLoad = jest.fn(async (_id: string, _signal?: AbortSignal) => {
+      await pending.promise
+      if (outcome === 'failure') throw new Error('Synthetic retry failure')
+      loaded = outcome === 'success'
+    }).mockRejectedValueOnce(new Error('Synthetic first read failure'))
+    const conversation = { id: 'conversation-a', messages: [{ id: 'message-a', role: 'assistant', timestamp: 1_500, status: 'done', content, citations }] }
+    const originalConversation = JSON.stringify(conversation)
+    useLocalSearchParams.mockReturnValue({ conversationId: conversation.id, messageId: 'message-a', citationId: citation.id, kind })
+    useChatStore.mockImplementation((select: (state: unknown) => unknown) => select({ ensureLoaded: retryLoad, conversations: loaded ? [conversation] : [] }))
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(documentSource())
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      view = await render(<SourceDetailScreen readLocalSource={read} />)
+      expect(view.getByText('conversation.loadFailed')).toBeTruthy()
+      ownerDocument.activeElement = focused ? trigger : other
+      await fireEvent(view.getByRole('button', { name: 'common.retry' }), 'press', { currentTarget: trigger })
+      const transfer = platform === 'web' && focused
+      expect(ownerDocument.activeElement).toBe(transfer ? title : focused ? body : other)
+      expect(view.getByText('common.loading')).toBeTruthy()
+      expect(view.queryByRole('button', { name: 'common.retry' })).toBeNull()
+      expect(read).not.toHaveBeenCalled()
+      if (moveLater) ownerDocument.activeElement = other
+      await act(() => pending.resolve())
+      expect(title.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
+      expect(ownerDocument.activeElement).toBe(moveLater ? other : transfer ? title : focused ? body : other)
+      expect(retryLoad).toHaveBeenCalledTimes(2)
+      expect(retryLoad.mock.calls.every(([id]) => id === 'conversation-a')).toBe(true)
+      if (outcome === 'failure') expect(view.getByRole('button', { name: 'common.retry' })).toBeTruthy()
+      else expect(view.queryByText('conversation.loadFailed')).toBeNull()
+      if (outcome === 'success' && kind === 'source') {
+        expect(view.getByText(citation.excerpt!)).toBeTruthy()
+        expect(read).toHaveBeenCalledWith({ type: 'knowledge', documentId: citation.documentId }, expect.anything())
+      } else expect(read).not.toHaveBeenCalled()
+      expect(JSON.stringify(conversation)).toBe(originalConversation)
+    } finally {
+      await view?.unmount()
+      await act(() => pending.resolve())
+    }
   })
 
   it('releases Android back ownership while a different page covers the reader', async () => {

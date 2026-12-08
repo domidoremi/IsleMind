@@ -13,8 +13,13 @@ import { usePreventRemove } from 'expo-router/react-navigation'
 import { registerBrowserLeaveGuard } from '@/presentation/app-shell/browserLeaveGuards'
 import { installNavigationApiBrowserHistory } from '@/presentation/app-shell/navigationApiBrowserHistory'
 import { useDocumentEditorController } from './useDocumentEditorController'
+import { DocumentSourceContext } from './DocumentSourceContext'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 
 let mockFamily: CanonicalThemeId = 'minimal'
+let mockDocumentLanguage: string | undefined
+let mockEditorTitle: { focus(): void } | undefined
+let mockRetryFocus: { ownerDocument: { body: object; activeElement: object }; trigger: object } | undefined
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
@@ -41,12 +46,16 @@ jest.mock('expo-router', () => ({
 }))
 jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => jest.requireActual('@/presentation/app-shell/useBrowserLeaveGuard.web'))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, values?: { time?: string }) => mockDocumentLanguage && values?.time ? `${key}: ${values.time}` : key,
+  i18n: { language: mockDocumentLanguage ?? 'en' },
+}) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
   colors: jest.requireActual('@/theme/colors').getColors('light', mockFamily), canonicalThemeId: mockFamily,
 }) }))
-jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, actions, onBack }: { children: ReactNode; actions: ReactNode; onBack: () => void }) => {
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, actions, onBack, titleRef }: { children: ReactNode; actions: ReactNode; onBack: () => void; titleRef?: React.Ref<import('react-native').View> }) => {
   const Pressable = require('react-native').Pressable
+  require('react').useImperativeHandle(titleRef, () => mockEditorTitle ?? null)
   return <><Pressable testID="document-back" onPress={onBack} />{actions}{children}</>
 } }))
 jest.mock('react-native-markdown-display', () => ({ children }: { children: ReactNode }) => {
@@ -58,12 +67,18 @@ jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ conve
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput, View } = jest.requireActual('react-native')
   const { FeedbackAnnouncement, FeedbackGlyph } = jest.requireActual('@/components/ui/FeedbackGlyph')
-  const Button = ({ label, accessibilityLabel, onPress, disabled, busy, feedbackPhase, feedbackLabel, testID }: IsleButtonProps) => <Pressable testID={testID} accessibilityRole="button"
+  const Button = ({ label, accessibilityLabel, onPress, disabled, busy, feedbackPhase, feedbackLabel, testID }: IsleButtonProps) => {
+    require('react').useLayoutEffect(() => () => {
+      const focus = mockRetryFocus
+      if (label === 'common.retry' && focus && focus.ownerDocument.activeElement === focus.trigger) focus.ownerDocument.activeElement = focus.ownerDocument.body
+    }, [])
+    return <Pressable testID={testID} accessibilityRole="button"
     accessibilityLabel={feedbackPhase === 'success' && feedbackLabel ? `${accessibilityLabel ?? label}. ${feedbackLabel}` : accessibilityLabel ?? label}
     disabled={disabled || busy || feedbackPhase === 'pending'} onPress={onPress}>
     <Text>{label}</Text>{feedbackPhase !== undefined ? <FeedbackGlyph phase={feedbackPhase} announce={false} testID={testID ? `${testID}-status` : undefined} /> : null}
     {feedbackPhase !== undefined ? <FeedbackAnnouncement message={feedbackPhase === 'success' ? feedbackLabel : undefined} testID={testID ? `${testID}-announcement` : undefined} /> : null}
-  </Pressable>
+    </Pressable>
+  }
   return {
     IsleButton: Button,
     IslePressable: Pressable,
@@ -153,6 +168,9 @@ beforeEach(() => {
   mockEditorFocused = true
   mockNavigationStack = mockDocumentStack
   mockFamily = 'minimal'
+  mockDocumentLanguage = undefined
+  mockEditorTitle = undefined
+  mockRetryFocus = undefined
   mockConversations = []
   mockRoute.id = 'saved'
   delete mockRoute.conversationId
@@ -495,6 +513,74 @@ it('retries an initial read in place and clears the error after the exact docume
   expect(view.queryByText('documents.loadFailed')).toBeNull()
   expect(view.getByTestId('document-body').props.value).toBe('Before body')
   expect(f.save).not.toHaveBeenCalled()
+})
+
+it.each([
+  { name: 'read success', recovery: false, platform: 'web', focused: true, outcome: 'success' },
+  { name: 'read failure', recovery: false, platform: 'web', focused: true, outcome: 'failure' },
+  { name: 'recovery success', recovery: true, platform: 'web', focused: true, outcome: 'success' },
+  { name: 'recovery failure', recovery: true, platform: 'web', focused: true, outcome: 'failure' },
+  { name: 'other focus during read', recovery: false, platform: 'web', focused: false, outcome: 'success' },
+  { name: 'other focus during recovery', recovery: true, platform: 'web', focused: false, outcome: 'success' },
+  { name: 'native read', recovery: false, platform: 'android', focused: true, outcome: 'success' },
+  { name: 'native recovery', recovery: true, platform: 'android', focused: true, outcome: 'success' },
+] as const)('keeps editor retry focus and document bytes through $name', async ({ recovery, platform, focused, outcome }) => {
+  const originalPlatform = jest.replaceProperty(Platform, 'OS', platform)
+  const browser = platform === 'web' ? installTestBrowser() : undefined
+  const body = {}, other = {}
+  const ownerDocument = { body, activeElement: body }
+  const trigger = { ownerDocument }
+  const title = { focus: jest.fn(() => { ownerDocument.activeElement = title }) }
+  mockEditorTitle = title
+  mockRetryFocus = { ownerDocument, trigger }
+  const f = fixture()
+  const gate = deferred<void>()
+  const pendingRead = deferred<SavedDocument>()
+  const store = recovery ? enableRecovery(f) : undefined
+  let view: View | undefined
+  try {
+    if (!recovery) f.get.mockRejectedValueOnce(new Error('Synthetic read failure')).mockReturnValueOnce(pendingRead.promise)
+    view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+    if (store) {
+      store.write.mockRejectedValueOnce(new Error('Synthetic recovery failure'))
+      await fireEvent.changeText(view.getByTestId('document-body'), 'Latest unsaved document bytes')
+      const writeRecovery = store.write.getMockImplementation()!
+      store.write.mockImplementationOnce(async (cursor, content) => { await gate.promise; await writeRecovery(cursor, content) })
+    }
+    const retry = view.getByRole('button', { name: 'common.retry' })
+    ownerDocument.activeElement = focused ? trigger : other
+    await fireEvent(retry, 'press', { currentTarget: trigger })
+    const transfer = platform === 'web' && focused
+    if (transfer && recovery) expect([trigger, title]).toContain(ownerDocument.activeElement)
+    else expect(ownerDocument.activeElement).toBe(transfer ? title : focused && !recovery ? body : focused ? trigger : other)
+    const focusCalls = title.focus.mock.calls.length
+    if (recovery) expect(view.getByTestId('document-body').props.value).toBe('Latest unsaved document bytes')
+    else expect(view.queryByTestId('document-body')).toBeNull()
+    if (outcome === 'failure') ownerDocument.activeElement = other
+    await act(() => {
+      if (outcome === 'failure') (recovery ? gate : pendingRead).reject(new Error('Synthetic retry failure'))
+      else if (recovery) gate.resolve()
+      else pendingRead.resolve(f.durable())
+    })
+    if (outcome === 'failure') {
+      expect(title.focus).toHaveBeenCalledTimes(focusCalls)
+      expect(ownerDocument.activeElement).toBe(other)
+    } else {
+      expect(title.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
+      expect(ownerDocument.activeElement).toBe(transfer ? title : focused ? body : other)
+    }
+    if (outcome === 'failure') expect(view.getByRole('button', { name: 'common.retry' })).toBeTruthy()
+    else expect(view.queryByRole('alert')).toBeNull()
+    if (recovery || outcome === 'success') expect(view.getByTestId('document-body').props.value).toBe(recovery ? 'Latest unsaved document bytes' : 'Before body')
+    if (store && outcome === 'success') expect((await store.read()).content?.draft.body).toBe('Latest unsaved document bytes')
+    expect(f.durable().body).toBe('Before body')
+    expect(f.save).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    await act(() => { gate.resolve(); pendingRead.resolve(f.durable()) })
+    browser?.restore()
+    originalPlatform.restore()
+  }
 })
 
 it('aborts a retried initial read when the route identity changes and ignores its late result', async () => {
@@ -1446,6 +1532,158 @@ it('explicitly retains exact selection order with the accepted proposal through 
   await fireEvent.press(reopened.getByRole('button', { name: 'common.save' }))
   expect(f.durable().reviewContext).toBeUndefined()
   expect(f.durable().body).toBe('Later human edit')
+})
+
+it.each([
+  { name: 'remove with origin', origin: true, confirmed: true },
+  { name: 'remove without origin', origin: false, confirmed: true },
+  { name: 'cancel with origin', origin: true, confirmed: false },
+  { name: 'cancel without origin', origin: false, confirmed: false },
+])('keeps the review context available only while its draft exists: $name', async ({ origin, confirmed }) => {
+  const f = fixture()
+  if (!origin) delete f.durable().origin
+  f.durable().reviewContext = { acceptedAt: 20, title: 'Report', body: 'Before body', sources: [f.source] }
+  const durableBefore = JSON.stringify(f.durable())
+  mockConfirm.mockResolvedValueOnce(confirmed)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const body = view.getByTestId('document-body')
+  await fireEvent.press(view.getByTestId('document-review-toggle'))
+  expect(view.getByTestId('document-review-context')).toBeVisible()
+  await fireEvent.press(view.getByRole('button', { name: 'documents.review.remove' }))
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'documents.review.remove' }))
+  if (confirmed) {
+    expect(view.queryByTestId('document-review-toggle')).toBeNull()
+    expect(view.getByTestId('document-context-panel', { includeHiddenElements: true })).toHaveStyle({ display: 'none' })
+    expect(view.queryByTestId('document-origin')).toBeNull()
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.unsaved')
+  } else {
+    expect(view.getByTestId('document-review-context')).toBeVisible()
+    expect(view.getByTestId('document-review-toggle').props.accessibilityState.expanded).toBe(true)
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  }
+  expect(view.getByTestId('document-body')).toBe(body)
+  expect(body.props.value).toBe('Before body')
+  expect(JSON.stringify(f.durable())).toBe(durableBefore)
+  expect(f.save).not.toHaveBeenCalled()
+  expect(f.port.readSource).not.toHaveBeenCalled()
+  expect(f.port.propose).not.toHaveBeenCalled()
+})
+
+it.each([
+  { name: 'review', trigger: 'document-review-toggle' },
+  { name: 'origin', trigger: 'document-origin-toggle' },
+  { name: 'revision', trigger: 'document-revision-toggle' },
+  { name: 'details', trigger: 'document-storage-toggle' },
+])('reconciles only the unavailable review context after reload while $name is open', async ({ name, trigger }) => {
+  const f = fixture()
+  f.durable().reviewContext = { acceptedAt: 20, title: 'Report', body: 'Before body', sources: [f.source] }
+  const originBefore = JSON.stringify(f.durable().origin)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await fireEvent.press(view.getByTestId(trigger))
+  await fireEvent.changeText(view.getByTestId('document-body'), 'Unsaved writing before reload')
+  f.replace()
+  delete f.durable().reviewContext
+  f.save.mockRejectedValueOnce(new DocumentConflictError())
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(view.getByRole('alert')).toHaveTextContent('documents.conflict')
+  await fireEvent.press(view.getByRole('button', { name: 'documents.reload' }))
+  expect(view.getByTestId('document-body').props.value).toBe('Newer durable body')
+  expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  expect(view.queryByTestId('document-review-toggle')).toBeNull()
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(name !== 'review')
+  if (name === 'review') {
+    expect(view.getByTestId('document-context-panel', { includeHiddenElements: true })).toHaveStyle({ display: 'none' })
+    expect(view.queryByTestId('document-origin')).toBeNull()
+  } else {
+    expect(view.getByTestId('document-context-panel')).toBeVisible()
+    expect(view.getByTestId(trigger).props.accessibilityState.expanded).toBe(true)
+  }
+  expect(f.get).toHaveBeenCalledTimes(2)
+  expect(f.save).toHaveBeenCalledTimes(1)
+  expect(JSON.stringify(f.durable().origin)).toBe(originBefore)
+  expect(f.port.readSource).not.toHaveBeenCalled()
+  expect(f.port.propose).not.toHaveBeenCalled()
+})
+
+it.each(['origin', 'review'] as const)('shows only the requested %s source context when no retained review exists', async tab => {
+  const f = fixture()
+  const view = await render(<DocumentSourceContext draft={f.durable()} tab={tab} busy={false} onRemoveReview={jest.fn()} />)
+  if (tab === 'origin') expect(view.getByTestId('document-origin')).toBeVisible()
+  else expect(view.queryByTestId('document-origin')).toBeNull()
+  expect(view.queryByTestId('document-review-context')).toBeNull()
+  expect(f.port.readSource).not.toHaveBeenCalled()
+})
+
+it.each(['origin', 'accepted review', 'review source', 'current source'] as const)('formats the %s timestamp in the selected app language without changing document bytes', async kind => {
+  const f = fixture()
+  const origin = f.durable().origin!
+  origin.messageTimestamp = 1_700_000_000_000
+  f.source.updatedAt = origin.messageTimestamp + 7_200_000
+  const review = { acceptedAt: origin.messageTimestamp + 86_400_000, title: f.durable().title, body: f.durable().body, sources: [{ ...f.source }] }
+  f.durable().reviewContext = review
+  const before = JSON.stringify(f.durable())
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  mockDocumentLanguage = 'zh-CN'
+  const view = await render(element())
+  if (kind === 'origin') await fireEvent.press(view.getByTestId('document-origin-toggle'))
+  else if (kind === 'current source') {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+  } else await fireEvent.press(view.getByTestId('document-review-toggle'))
+  const title = view.getByTestId('document-title'), body = view.getByTestId('document-body')
+  const timestamp = kind === 'origin' ? origin.messageTimestamp : kind === 'accepted review' ? review.acceptedAt : f.source.updatedAt
+  for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+    mockDocumentLanguage = language
+    await view.rerender(element())
+    const formatted = new Date(timestamp).toLocaleString(language)
+    const expected = kind === 'origin' ? `${origin.conversationTitle} · ${formatted}`
+      : `${kind === 'accepted review' ? 'documents.review.acceptedAt' : kind === 'review source' ? 'documents.review.sourceVersion' : 'documents.revision.currentSource'}: ${formatted}`
+    expect(view.queryByText(expected)).not.toBeNull()
+    expect(view.getByTestId('document-title')).toBe(title)
+    expect(view.getByTestId('document-body')).toBe(body)
+    expect(body).toHaveProp('value', 'Before body')
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+  }
+  expect(JSON.stringify(f.durable())).toBe(before)
+  expect(f.save).not.toHaveBeenCalled()
+  expect(f.port.propose).not.toHaveBeenCalled()
+  expect(f.port.readSource).toHaveBeenCalledTimes(kind === 'current source' ? 1 : 0)
+})
+
+it.each((['origin', 'accepted review', 'review source', 'current source'] as const).flatMap(kind =>
+  [0, 8_640_000_000_000_000, Number.MAX_SAFE_INTEGER].map(time => ({ kind, time }))))('shows a usable $kind date for accepted timestamp $time without changing the document', async ({ kind, time }) => {
+  const f = fixture()
+  f.durable().origin!.messageTimestamp = time
+  f.source.updatedAt = time
+  f.durable().reviewContext = { acceptedAt: time, title: f.durable().title, body: f.durable().body, sources: [{ ...f.source }] }
+  expect(parseSavedDocument(f.durable())).toEqual(f.durable())
+  const before = JSON.stringify({ document: f.durable(), source: f.source })
+  mockDocumentLanguage = 'en'
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    const title = view.getByTestId('document-title'), body = view.getByTestId('document-body')
+    if (kind === 'origin') await fireEvent.press(view.getByTestId('document-origin-toggle'))
+    else if (kind === 'current source') {
+      await openRevision(view)
+      await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    } else await fireEvent.press(view.getByTestId('document-review-toggle'))
+    const formatted = time === Number.MAX_SAFE_INTEGER ? '—' : new Date(time).toLocaleString('en')
+    const expected = kind === 'origin' ? `Chat · ${formatted}`
+      : `${kind === 'accepted review' ? 'documents.review.acceptedAt' : kind === 'review source' ? 'documents.review.sourceVersion' : 'documents.revision.currentSource'}: ${formatted}`
+    expect(view.queryByText(expected)).not.toBeNull()
+    expect(view.queryByText(/Invalid Date/)).toBeNull()
+    expect(view.getByTestId('document-title')).toBe(title)
+    expect(view.getByTestId('document-body')).toBe(body)
+    expect(title).toHaveProp('value', 'Report')
+    expect(body).toHaveProp('value', 'Before body')
+    expect(view.getByTestId('document-save-status')).toHaveTextContent('documents.saved')
+    expect(f.get).toHaveBeenCalledTimes(1)
+    expect(f.save).not.toHaveBeenCalled()
+    expect(f.remove).not.toHaveBeenCalled()
+    expect(f.port.propose).not.toHaveBeenCalled()
+    expect(f.port.readSource).toHaveBeenCalledTimes(kind === 'current source' ? 1 : 0)
+    expect(JSON.stringify({ document: f.durable(), source: f.source })).toBe(before)
+  } finally { await view.unmount() }
 })
 
 it('keeps an opted-in review only in the draft when Save fails, then retries without losing the reviewed bytes', async () => {

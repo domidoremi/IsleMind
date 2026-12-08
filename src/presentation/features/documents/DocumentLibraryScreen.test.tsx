@@ -2,8 +2,9 @@ import { act, fireEvent, render, within } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import { useImperativeHandle, useLayoutEffect, type Ref } from 'react'
 import type { DocumentRepository, DocumentSummary } from '@/modules/documents'
+import { parseSavedDocument } from '@/modules/documents'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
-import { FlatList, Platform, type TextInput, type View, type ViewProps } from 'react-native'
+import { AppState, FlatList, Platform, type AppStateStatus, type TextInput, type View, type ViewProps } from 'react-native'
 import DocumentLibraryScreen from './DocumentLibraryScreen'
 import * as presentation from './documentLibraryPresentation'
 
@@ -15,6 +16,8 @@ let mockSortTrigger: View | undefined
 let mockSearchInput: TextInput | undefined
 let mockPageTitle: View | undefined
 let mockUseActualSearch = false
+let mockRetryFocus: { ownerDocument: { body: object; activeElement: object }; trigger: object } | undefined
+const mockInitialAppState = AppState.currentState
 jest.mock('expo-router', () => ({
   router: { push: jest.fn(), canGoBack: () => false, replace: jest.fn() },
   useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => {
@@ -28,8 +31,9 @@ jest.mock('expo-router', () => ({
     }
   }, [effect, mockFocused]),
 }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { number: number }) =>
-  key === 'documents.sameTimeNumber' ? `第 ${options?.number} 份` : key, i18n: { language: mockLanguage } }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { number?: number; time?: string }) =>
+  key === 'documents.sameTimeNumber' ? `第 ${options?.number} 份`
+    : key === 'documents.updated' ? `${key}: ${options?.time}` : key, i18n: { language: mockLanguage } }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
   colors: require('@/theme/colors').getColors('light', mockFamily), canonicalThemeId: mockFamily,
 }) }))
@@ -55,23 +59,49 @@ jest.mock('@/components/ui/isle', () => {
     IsleSearchField: ({ inputRef, ...props }: import('@/components/ui/isle/SearchField').IsleSearchFieldProps) => {
       useImperativeHandle(inputRef, () => mockSearchInput!)
       if (mockUseActualSearch) {
-        const { IsleSearchField } = jest.requireActual('@/components/ui/isle/SearchField') as typeof import('@/components/ui/isle/SearchField')
+        const { IsleSearchField } = mockActualSearch
         return <IsleSearchField {...props} />
       }
       return <TextInput {...props} />
     },
-    IsleButton: ({ label, ...props }: any) => <Pressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></Pressable>,
+    IsleButton: ({ label, ...props }: any) => {
+      require('react').useLayoutEffect(() => () => {
+        const focus = mockRetryFocus
+        if (label === 'common.retry' && focus && focus.ownerDocument.activeElement === focus.trigger) focus.ownerDocument.activeElement = focus.ownerDocument.body
+      }, [])
+      return <Pressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></Pressable>
+    },
   }
 })
+
+// Load the real dependency graph before each timed test.
+const mockActualSearch = jest.requireActual('@/components/ui/isle/SearchField') as typeof import('@/components/ui/isle/SearchField')
 
 function repository(list: jest.Mock) { return { list } as unknown as DocumentRepository }
 function summaries(): DocumentSummary[] {
   return [{ id: 'first', title: 'First idea', updatedAt: 10 }, { id: 'second', title: 'Second idea', updatedAt: 20 }] as DocumentSummary[]
 }
+function watchAppActivity(initial: AppStateStatus = 'active') {
+  AppState.currentState = initial
+  const listeners = new Set<(state: AppStateStatus) => void>()
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+    listeners.add(listener)
+    return { remove: () => { listeners.delete(listener) } }
+  })
+  return {
+    listeners,
+    change: (state: AppStateStatus) => {
+      AppState.currentState = state
+      listeners.forEach(listener => listener(state))
+    },
+  }
+}
 beforeEach(() => {
   jest.clearAllMocks(); mockFamily = 'minimal'; mockFocused = true; mockLanguage = 'zh-CN'
   mockSortTrigger = undefined; mockSearchInput = undefined; mockPageTitle = undefined; mockUseActualSearch = false
+  mockRetryFocus = undefined
 })
+afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); AppState.currentState = mockInitialAppState })
 
 it('explicitly centers the empty-catalog action across theme button implementations', async () => {
   const view = await render(<DocumentLibraryScreen repository={repository(jest.fn().mockResolvedValue([]))} />)
@@ -95,6 +125,89 @@ it('opens the exact same-title document by its distinct accessible name even aft
   await fireEvent.press(view.getByTestId('document-sort-title'))
   await fireEvent.press(view.getByRole('button', { name: latestName }))
   expect(router.push).toHaveBeenLastCalledWith({ pathname: '/documents/edit', params: { id: 'internal-second' } })
+})
+
+it.each([0, 8_640_000_000_000_000, Number.MAX_SAFE_INTEGER].flatMap(time =>
+  [false, true].map(sameTitle => ({ time, sameTitle }))))('shows a usable stored document date at $time with same-title peers $sameTitle', async ({ time, sameTitle }) => {
+  const values: DocumentSummary[] = [{ id: 'dated-a', title: 'Boundary note', createdAt: 0, updatedAt: time },
+    { id: 'dated-b', title: sameTitle ? 'Boundary note' : 'Another note', createdAt: 0, updatedAt: time }]
+  const before = JSON.stringify(values)
+  const list = jest.fn().mockResolvedValue(values)
+  const repo = repository(list)
+  const tree = () => <DocumentLibraryScreen repository={repo} />
+  const view = await render(tree())
+  try {
+    const row = await view.findByTestId('document-row-dated-a')
+    const search = view.getByLabelText('documents.search')
+    await fireEvent.press(view.getByTestId('document-sort-toggle'))
+    await fireEvent.press(view.getByTestId('document-sort-title'))
+    await fireEvent.changeText(search, 'Boundary')
+    for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+      mockLanguage = language
+      await view.rerender(tree())
+      const full = time === Number.MAX_SAFE_INTEGER ? '—' : new Date(time).toLocaleString(language)
+      const date = time === Number.MAX_SAFE_INTEGER ? '—' : new Date(time).toLocaleDateString(language)
+      const description = sameTitle ? `${full} · 第 1 份` : date
+      expect(within(row).queryByText(description)).not.toBeNull()
+      expect(row).toHaveProp('accessibilityLabel', sameTitle ? `Boundary note · ${description}` : 'Boundary note')
+      if (sameTitle) expect(view.getByTestId('document-row-dated-b')).toHaveProp('accessibilityLabel', `Boundary note · ${full} · 第 2 份`)
+      else expect(row).toHaveProp('accessibilityValue', { text: `documents.updated: ${date}` })
+      expect(view.queryByText('Invalid Date')).toBeNull()
+      expect(view.getByTestId('document-row-dated-a')).toBe(row)
+      expect(view.getByLabelText('documents.search')).toBe(search)
+      expect(search).toHaveProp('value', 'Boundary')
+      expect(view.getByTestId('document-sort-toggle')).toHaveProp('accessibilityValue', { text: 'documents.sortTitle' })
+    }
+    await fireEvent.press(row)
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/documents/edit', params: { id: 'dated-a' } })
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(values)).toBe(before)
+  } finally { await view.unmount() }
+})
+
+it('keeps accepted dates with no calendar representation out of Today while preserving catalog actions', async () => {
+  const now = new Date(2026, 11, 8, 12).getTime()
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+  const values = [Number.MAX_SAFE_INTEGER, 8_640_000_000_000_001, 8_640_000_000_000_000, 0].map((updatedAt, index) => parseSavedDocument({
+    schema: 'islemind.saved-document.v2', id: `boundary%2F:${index}`, revision: 'stored-revision',
+    title: `Note ${index}`, body: `Unchanged document ${index}`, createdAt: 0, updatedAt,
+  }))
+  const original = JSON.stringify(values)
+  const list = jest.fn().mockResolvedValue(values)
+  const repo = repository(list)
+  const tree = () => <DocumentLibraryScreen repository={repo} />
+  const view = await render(tree())
+  try {
+    const row = await view.findByTestId(`document-row-${values[0].id}`)
+    const search = view.getByLabelText('documents.search')
+    const items = () => view.getByTestId('document-library-list').props.data as presentation.DocumentCatalogRow[]
+    const headings = () => items().filter(item => item.kind === 'heading').map(item => item.labelKey)
+    for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+      mockLanguage = language
+      await view.rerender(tree())
+      expect(view.queryByRole('header', { name: 'taskWorkspace.catalog.unknownTime' })).not.toBeNull()
+      expect(headings()).toEqual(['taskWorkspace.catalog.unknownTime', 'taskWorkspace.catalog.today', 'taskWorkspace.catalog.earlier'])
+      expect(items().filter(item => item.kind === 'document').map(item => item.document.id)).toEqual(values.map(item => item.id))
+      expect(within(row).getByText('—')).toBeVisible()
+      expect(view.getByTestId(`document-row-${values[0].id}`)).toBe(row)
+      expect(view.getByLabelText('documents.search')).toBe(search)
+    }
+    await fireEvent.changeText(search, values[0].title)
+    expect(headings()).toEqual(['taskWorkspace.catalog.unknownTime'])
+    expect(view.queryByText('taskWorkspace.catalog.today')).toBeNull()
+    expect(view.queryByText('taskWorkspace.catalog.earlier')).toBeNull()
+    expect(view.getByTestId(`document-row-${values[0].id}`)).toBe(row)
+    await fireEvent.press(view.getByTestId('document-sort-toggle'))
+    await fireEvent.press(view.getByTestId('document-sort-title'))
+    expect(items().filter(item => item.kind === 'heading').map(item => item.label)).toEqual(['N'])
+    expect(view.queryByText('taskWorkspace.catalog.unknownTime')).toBeNull()
+    await fireEvent.press(row)
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenLastCalledWith({ pathname: '/documents/edit', params: { id: encodeURIComponent(values[0].id) } })
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(values)).toBe(original)
+  } finally { await view.unmount(); clock.mockRestore() }
 })
 
 it('uses a busy list placeholder on the first read instead of claiming the library is empty', async () => {
@@ -139,6 +252,51 @@ it('retains the loaded catalog and search on refresh failure, then searches the 
   expect(list).toHaveBeenCalledTimes(3)
 })
 
+it.each([
+  { name: 'initial read success', retained: false, platform: 'web', focused: true, outcome: 'success' },
+  { name: 'initial read failure', retained: false, platform: 'web', focused: true, outcome: 'failure' },
+  { name: 'catalog refresh success', retained: true, platform: 'web', focused: true, outcome: 'success' },
+  { name: 'catalog refresh failure', retained: true, platform: 'web', focused: true, outcome: 'failure' },
+  { name: 'other control focused', retained: true, platform: 'web', focused: false, outcome: 'success' },
+  { name: 'native retry', retained: false, platform: 'android', focused: true, outcome: 'success' },
+] as const)('keeps document-library retry focus through $name', async ({ retained, platform, focused, outcome }) => {
+  const originalPlatform = jest.replaceProperty(Platform, 'OS', platform)
+  const body = {}, other = {}
+  const ownerDocument = { body, activeElement: body }
+  const trigger = { ownerDocument }
+  const title = { focus: jest.fn(() => { ownerDocument.activeElement = title }) }
+  mockPageTitle = title as unknown as View
+  mockRetryFocus = { ownerDocument, trigger }
+  let finish!: (rows: DocumentSummary[]) => void
+  let fail!: (reason: Error) => void
+  const list = jest.fn()
+  if (retained) list.mockResolvedValueOnce(summaries())
+  list.mockRejectedValueOnce(new Error('Synthetic read failure'))
+    .mockImplementationOnce(() => new Promise<DocumentSummary[]>((resolve, reject) => { finish = resolve; fail = reject }))
+  const repo = repository(list)
+  try {
+    const view = await render(<DocumentLibraryScreen repository={repo} />)
+    if (retained) await act(async () => { mockFocusEvents!.blur(); mockFocusEvents!.focus() })
+    const retry = await view.findByRole('button', { name: 'common.retry' })
+    ownerDocument.activeElement = focused ? trigger : other
+    await fireEvent(retry, 'press', { currentTarget: trigger })
+    expect(view.queryByRole('button', { name: 'common.retry' })).toBeNull()
+    const transfer = platform === 'web' && focused
+    expect(title.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
+    expect(ownerDocument.activeElement).toBe(transfer ? title : focused ? body : other)
+    if (retained) expect(view.getByTestId('document-row-first')).toBeTruthy()
+    ownerDocument.activeElement = other
+    await act(() => outcome === 'success' ? finish(summaries()) : fail(new Error('Synthetic retry failure')))
+    if (outcome === 'failure') expect(view.getByRole('button', { name: 'common.retry' })).toBeTruthy()
+    else expect(view.queryByRole('alert')).toBeNull()
+    expect(title.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
+    expect(ownerDocument.activeElement).toBe(other)
+    expect(list).toHaveBeenCalledTimes(retained ? 3 : 2)
+  } finally {
+    originalPlatform.restore()
+  }
+})
+
 it('keeps unchanged rows on same-day focus and updates recency after local midnight without a route render', async () => {
   const firstDay = new Date(2026, 11, 6, 12).getTime()
   const clock = jest.spyOn(Date, 'now').mockReturnValue(firstDay)
@@ -171,6 +329,159 @@ it('keeps unchanged rows on same-day focus and updates recency after local midni
     buildRows.mockRestore()
     clock.mockRestore()
   }
+})
+
+it.each(['web', 'android'] as const)('updates catalog recency at midnight while the %s route remains focused', async platform => {
+  const now = new Date(2026, 11, 6, 23, 59, 59, 500).getTime()
+  jest.useFakeTimers({ now })
+  jest.replaceProperty(Platform, 'OS', platform)
+  watchAppActivity()
+  const document = { id: 'plan', title: 'Plan', createdAt: now, updatedAt: now }
+  const original = JSON.stringify(document)
+  const list = jest.fn().mockResolvedValue([document])
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => undefined)
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  const search = view.getByLabelText('documents.search')
+  await fireEvent.changeText(search, 'Plan')
+  await fireEvent.scroll(view.getByTestId('document-library-list'), { nativeEvent: { contentOffset: { x: 0, y: 240 } } })
+  const row = view.getByTestId('document-row-plan')
+  scroll.mockClear()
+  expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
+
+  await act(async () => { await jest.advanceTimersByTimeAsync(499) })
+  expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
+  await act(async () => { await jest.advanceTimersByTimeAsync(1) })
+  expect(view.queryByText('taskWorkspace.catalog.today')).toBeNull()
+  expect(view.getByText('taskWorkspace.catalog.week')).toBeTruthy()
+  expect(view.getByTestId('document-row-plan')).toBe(row)
+  expect(view.getByLabelText('documents.search')).toBe(search)
+  expect(search.props.value).toBe('Plan')
+  expect(scroll).not.toHaveBeenCalled()
+  expect(list).toHaveBeenCalledTimes(1)
+  expect(JSON.stringify(document)).toBe(original)
+  await view.unmount()
+})
+
+it.each(['web', 'android'] as const)('updates catalog recency when the %s app resumes across days without route focus', async platform => {
+  const now = new Date(2026, 11, 6, 12).getTime()
+  jest.useFakeTimers({ now })
+  jest.replaceProperty(Platform, 'OS', platform)
+  const activity = watchAppActivity()
+  const buildRows = jest.spyOn(presentation, 'buildDocumentCatalogRows')
+  const document = { id: 'plan', title: 'Plan', createdAt: now, updatedAt: now }
+  const list = jest.fn().mockResolvedValue([document])
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  const row = view.getByTestId('document-row-plan')
+  const initialBuilds = buildRows.mock.calls.length
+  await act(() => activity.change('active'))
+  expect(buildRows).toHaveBeenCalledTimes(initialBuilds)
+  await act(() => activity.change('background'))
+  jest.setSystemTime(new Date(2026, 11, 14, 9))
+  await act(async () => { await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000) })
+  expect(buildRows).toHaveBeenCalledTimes(initialBuilds)
+  expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
+
+  await act(() => activity.change('active'))
+  expect(view.queryByText('taskWorkspace.catalog.today')).toBeNull()
+  expect(view.getByText('taskWorkspace.catalog.earlier')).toBeTruthy()
+  expect(view.getByTestId('document-row-plan')).toBe(row)
+  expect(list).toHaveBeenCalledTimes(1)
+  const resumedBuilds = buildRows.mock.calls.length
+  // A backwards system-clock change is also reconciled on foreground.
+  await act(() => activity.change('inactive'))
+  jest.setSystemTime(now)
+  await act(() => activity.change('active'))
+  expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
+  expect(buildRows).toHaveBeenCalledTimes(resumedBuilds + 1)
+  await view.unmount()
+  expect(activity.listeners.size).toBe(0)
+})
+
+it('updates catalog recency at the next local midnight after a skipped-midnight day', async () => {
+  // America/Santiago skips 00:00 on this date; the following day starts at 00:00.
+  const now = new Date(2026, 8, 6, 12).getTime()
+  jest.useFakeTimers({ now })
+  watchAppActivity()
+  const list = jest.fn().mockResolvedValue([{ id: 'plan', title: 'Plan', createdAt: now, updatedAt: now }])
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  const untilMidnight = new Date(2026, 8, 7, 0).getTime() - now
+  await act(async () => { await jest.advanceTimersByTimeAsync(untilMidnight - 1) })
+  expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
+  await act(async () => { await jest.advanceTimersByTimeAsync(1) })
+  expect(view.queryByText('taskWorkspace.catalog.today')).toBeNull()
+  expect(view.getByText('taskWorkspace.catalog.week')).toBeTruthy()
+  expect(list).toHaveBeenCalledTimes(1)
+  await view.unmount()
+})
+
+it('keeps catalog calendar changes from rebuilding title groups or rereading documents', async () => {
+  const now = new Date(2026, 11, 6, 23, 59, 59, 500).getTime()
+  jest.useFakeTimers({ now })
+  const activity = watchAppActivity()
+  const buildRows = jest.spyOn(presentation, 'buildDocumentCatalogRows')
+  const list = jest.fn().mockResolvedValue([{ id: 'plan', title: 'Plan', createdAt: now, updatedAt: now }])
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  await fireEvent.press(view.getByTestId('document-sort-toggle'))
+  await fireEvent.press(view.getByTestId('document-sort-title'))
+  const row = view.getByTestId('document-row-plan')
+  const initialBuilds = buildRows.mock.calls.length
+  await act(async () => { await jest.advanceTimersByTimeAsync(500) })
+  await act(() => activity.change('background'))
+  jest.setSystemTime(new Date(2026, 11, 14, 9))
+  await act(() => activity.change('active'))
+  expect(view.getByText('P')).toBeTruthy()
+  expect(view.getByTestId('document-row-plan')).toBe(row)
+  expect(buildRows).toHaveBeenCalledTimes(initialBuilds)
+  expect(list).toHaveBeenCalledTimes(1)
+  await view.unmount()
+  expect(activity.listeners.size).toBe(0)
+})
+
+it('suspends catalog calendar work on route blur and releases it on unmount', async () => {
+  const now = new Date(2026, 11, 6, 23, 59, 59, 500).getTime()
+  jest.useFakeTimers({ now })
+  const activity = watchAppActivity()
+  const buildRows = jest.spyOn(presentation, 'buildDocumentCatalogRows')
+  const list = jest.fn().mockResolvedValue([{ id: 'plan', title: 'Plan', createdAt: now, updatedAt: now }])
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  const initialBuilds = buildRows.mock.calls.length
+  await act(() => mockFocusEvents!.blur())
+  await act(async () => { await jest.advanceTimersByTimeAsync(500) })
+  await act(() => activity.change('active'))
+  expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
+  expect(buildRows).toHaveBeenCalledTimes(initialBuilds)
+  expect(activity.listeners.size).toBe(0)
+  await act(async () => { mockFocusEvents!.focus(); await Promise.resolve() })
+  expect(view.getByText('taskWorkspace.catalog.week')).toBeTruthy()
+  expect(list).toHaveBeenCalledTimes(2)
+  await view.unmount()
+  const finalBuilds = buildRows.mock.calls.length
+  await act(async () => { await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000) })
+  await act(() => activity.change('active'))
+  expect(buildRows).toHaveBeenCalledTimes(finalBuilds)
+  expect(activity.listeners.size).toBe(0)
+})
+
+it('waits for foreground before starting catalog calendar work and schedules the following midnight', async () => {
+  const now = new Date(2026, 11, 6, 23, 59, 59, 500).getTime()
+  jest.useFakeTimers({ now })
+  const activity = watchAppActivity('background')
+  const buildRows = jest.spyOn(presentation, 'buildDocumentCatalogRows')
+  const list = jest.fn().mockResolvedValue([{ id: 'plan', title: 'Plan', createdAt: now, updatedAt: now }])
+  const view = await render(<DocumentLibraryScreen repository={repository(list)} />)
+  const initialBuilds = buildRows.mock.calls.length
+  await act(async () => { await jest.advanceTimersByTimeAsync(500) })
+  expect(view.getByText('taskWorkspace.catalog.today')).toBeTruthy()
+  expect(buildRows).toHaveBeenCalledTimes(initialBuilds)
+  await act(() => activity.change('active'))
+  expect(view.getByText('taskWorkspace.catalog.week')).toBeTruthy()
+  const resumedBuilds = buildRows.mock.calls.length
+  await act(async () => { await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000) })
+  expect(buildRows).toHaveBeenCalledTimes(resumedBuilds + 1)
+  expect(view.getByText('taskWorkspace.catalog.week')).toBeTruthy()
+  expect(list).toHaveBeenCalledTimes(1)
+  await view.unmount()
+  expect(activity.listeners.size).toBe(0)
 })
 
 it('restores the catalog and query after route replacement, then retains the new view through failure and retry', async () => {

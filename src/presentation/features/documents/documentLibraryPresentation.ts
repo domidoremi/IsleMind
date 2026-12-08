@@ -1,5 +1,6 @@
 import { normalizeDocumentTitleForSearch, type DocumentSummary } from '@/modules/documents'
 import type { DocumentLibrarySort } from './useDocumentLibraryViewState'
+import { documentDateLabel } from './documentDatePresentation'
 
 /** Use the full catalog so the label is independent of filtering and row order. */
 export function describeSameTitleDocuments(documents: readonly DocumentSummary[], language: string, numberLabel: (number: number) => string) {
@@ -15,7 +16,7 @@ export function describeSameTitleDocuments(documents: readonly DocumentSummary[]
     if (peers.length < 2) continue
     const byTime = new Map<string, DocumentSummary[]>()
     for (const document of peers) {
-      const time = new Date(document.updatedAt).toLocaleString(language)
+      const time = documentDateLabel(document.updatedAt, language)
       const matches = byTime.get(time)
       if (matches) matches.push(document)
       else byTime.set(time, [document])
@@ -60,7 +61,8 @@ export function buildDocumentCatalogRows(documents: readonly DocumentSummary[], 
   for (const document of documents) {
     const first = sort === 'title' ? document.title.trim().slice(0, 1).toLocaleUpperCase(language) : ''
     const group = sort === 'title' ? (/^[A-Z0-9]$/.test(first) ? first : '#')
-      : document.updatedAt >= today.getTime() ? 'today'
+      : !Number.isFinite(new Date(document.updatedAt).getTime()) ? 'unknownTime'
+        : document.updatedAt >= today.getTime() ? 'today'
         : document.updatedAt >= week.getTime() ? 'week' : 'earlier'
     if (group !== previousGroup) {
       rows.push({

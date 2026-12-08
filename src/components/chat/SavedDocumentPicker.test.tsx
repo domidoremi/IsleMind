@@ -1,7 +1,7 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { createRequire } from 'node:module'
-import type { ReactNode } from 'react'
-import { AppState, Keyboard, Platform, TextInput, type AppStateStatus } from 'react-native'
+import { useImperativeHandle, type ReactNode } from 'react'
+import { AppState, Keyboard, Platform, TextInput, type AppStateStatus, type Text, type TextProps, type View, type ViewProps } from 'react-native'
 import { SavedDocumentPicker } from './SavedDocumentPicker'
 import { captureConversationTextAttachments, createConversationComposerDraftPersistence } from '@/modules/conversations'
 import { createSqliteDocumentRepository, parseSavedDocument, readSavedDocumentAttachment, type DocumentRepository, type SavedDocument } from '@/modules/documents'
@@ -14,6 +14,7 @@ import { CANONICAL_THEME_IDS } from '@/types/settingsContracts'
 let mockThemeId: string = 'minimal'
 let mockTopInset = 0
 let mockCaptureAddDocument: ((onPress: () => void) => void) | undefined
+let mockRetryFocus: { ownerDocument: { body: object; activeElement: object }; trigger: object } | undefined
 jest.mock('@/bootstrap/documentLibrary', () => ({ documentLibrary: {} }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { number: number }) =>
   key === 'documents.sameTimeNumber' ? `Document ${options?.number}` : key, i18n: { language: 'en' } }) }))
@@ -30,7 +31,14 @@ jest.mock('@/components/ui/AppModal', () => {
 jest.mock('@/components/ui/AppBackdrop', () => ({ AppBackdrop: () => null }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text } = jest.requireActual('react-native')
+  const { useLayoutEffect } = jest.requireActual('react')
   return { IslePressable: Pressable, IsleButton: ({ label, busy, disabled, ...props }: any) => {
+    useLayoutEffect(() => () => {
+      const focus = mockRetryFocus
+      if (label === 'common.retry' && focus && focus.ownerDocument.activeElement === focus.trigger) {
+        focus.ownerDocument.activeElement = focus.ownerDocument.body
+      }
+    }, [label])
     if (props.testID === 'saved-document-attach' && !busy && !disabled) mockCaptureAddDocument?.(props.onPress)
     return <Pressable {...props} disabled={disabled || busy} accessibilityRole="button" accessibilityLabel={label}><Text>{label}</Text></Pressable>
   } }
@@ -82,6 +90,32 @@ it.each(CANONICAL_THEME_IDS)('selects exact saved identity under %s without copy
   expect(view.onSelect.mock.calls[0][0].textSnapshot).toBeUndefined()
   expect(view.repository.get).toHaveBeenCalledWith('b', expect.objectContaining({ signal: expect.anything() }))
 })
+
+it.each([0, 8_640_000_000_000_000, Number.MAX_SAFE_INTEGER].flatMap(time =>
+  (['list', 'preview'] as const).map(phase => ({ time, phase }))))('shows a usable saved-document $phase date for accepted timestamp $time and attaches its exact identity', async ({ time, phase }) => {
+  const document = parseSavedDocument({ ...doc('literal%2F:boundary'), title: 'Boundary note', createdAt: 0, updatedAt: time })
+  const before = JSON.stringify(document)
+  const list = jest.fn(async () => [document]), get = jest.fn(async () => document)
+  const view = await setup({ list, get })
+  try {
+    const choice = await view.findByTestId(`saved-document-choice-${document.id}`)
+    const formatted = time === Number.MAX_SAFE_INTEGER ? '—' : new Date(time).toLocaleString('en')
+    if (phase === 'list') expect(within(choice).queryByText(formatted)).not.toBeNull()
+    await fireEvent.press(choice)
+    expect(await view.findByTestId('saved-document-preview')).toHaveTextContent(document.body)
+    expect(view.queryAllByText(formatted).length).toBeGreaterThan(0)
+    expect(view.queryByText('Invalid Date')).toBeNull()
+    await fireEvent.press(view.getByTestId('saved-document-attach'))
+    expect(view.onSelect).toHaveBeenCalledTimes(1)
+    expect(view.onSelect).toHaveBeenCalledWith(expect.objectContaining({ savedDocumentId: document.id, name: document.title }))
+    expect(view.onSelect.mock.calls[0][0].textSnapshot).toBeUndefined()
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenLastCalledWith(document.id, expect.objectContaining({ signal: expect.anything() }))
+    expect(JSON.stringify(document)).toBe(before)
+  } finally { await view.unmount() }
+})
+
 it('exposes the attached document as selected when reopening the Android picker', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'android')
   try {
@@ -528,6 +562,104 @@ it.each([241, 512])('finds, previews, reopens and captures the exact %i-code-uni
     expect(captured).toMatchObject({ id: attachmentId, textSnapshot: { documentId, revision: 'r2', text: 'Latest committed body' } })
   } finally {
     globalThis.AbortController = previousController
+    platform.restore()
+  }
+})
+it.each((['list', 'preview'] as const).flatMap(phase => [
+  { phase, name: 'keyboard success', focused: true, outcome: 'success', moveDuringRead: false, event: { type: 'keyup' } },
+  { phase, name: 'assistive click failure', focused: true, outcome: 'failure', moveDuringRead: false, event: { type: 'click', detail: 0 } },
+  { phase, name: 'another control focused', focused: false, outcome: 'success', moveDuringRead: false, event: { type: 'click', detail: 1 } },
+  { phase, name: 'focus moved during read', focused: true, outcome: 'failure', moveDuringRead: true, event: { type: 'keyup' } },
+]))('keeps Web $phase retry focus with the user: $name', async ({ phase, focused, outcome, moveDuringRead, event }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const restore = jest.mocked(restoreAccessibilityFocus).mockClear()
+  const body = {}, otherControl = {}
+  const ownerDocument = { body, activeElement: body }
+  const trigger = { ownerDocument }
+  mockRetryFocus = { ownerDocument, trigger }
+  const title = { ownerDocument, focus: jest.fn(() => { ownerDocument.activeElement = title }) }
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalText = native.Text
+  function Heading({ ref, ...props }: TextProps & { ref?: React.Ref<Text> }) {
+    useImperativeHandle(ref, () => title as unknown as Text)
+    return <OriginalText {...props} />
+  }
+  const headingHost = jest.spyOn(native, 'Text', 'get').mockReturnValue(function FocusHost(props: TextProps & { ref?: React.Ref<Text> }) {
+    return props.accessibilityRole === 'header' ? <Heading {...props} /> : <OriginalText {...props} />
+  } as unknown as typeof Text)
+  const back = { focus: jest.fn(() => { ownerDocument.activeElement = back }) }
+  const actionContainer = { querySelector: jest.fn(() => back) }
+  const OriginalView = native.View
+  function HeaderAction({ ref, ...props }: ViewProps & { ref?: React.Ref<View> }) {
+    useImperativeHandle(ref, () => actionContainer as unknown as View)
+    return <OriginalView {...props} />
+  }
+  const actionHost = jest.spyOn(native, 'View', 'get').mockReturnValue(function FocusHost(props: ViewProps & { ref?: React.Ref<View> }) {
+    return props.ref ? <HeaderAction {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof View)
+  const note = { ...doc('literal%2F:focus'), title: 'Focus note' }
+  const sibling = { ...doc('sibling'), title: 'Other note' }
+  const original = JSON.stringify([note, sibling])
+  const list = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>().mockResolvedValue([note, sibling])
+  const get = jest.fn<ReturnType<DocumentRepository['get']>, Parameters<DocumentRepository['get']>>().mockResolvedValue(note)
+  let resolveRetry!: () => void
+  let rejectRetry!: (error: Error) => void
+  if (phase === 'list') list.mockRejectedValueOnce(new Error('Synthetic list failure')).mockImplementationOnce(() =>
+    new Promise((resolve, reject) => { resolveRetry = () => resolve([note, sibling]); rejectRetry = reject }))
+  else get.mockRejectedValueOnce(new Error('Synthetic preview failure')).mockImplementationOnce(() =>
+    new Promise((resolve, reject) => { resolveRetry = () => resolve(note); rejectRetry = reject }))
+  let view: Awaited<ReturnType<typeof setup>> | undefined
+  try {
+    const screen = view = await setup({ list, get })
+    if (phase === 'preview') await screen.findByTestId(`saved-document-choice-${note.id}`)
+    await fireEvent.changeText(screen.getByTestId('saved-document-search'), 'Focus')
+    if (phase === 'preview') await fireEvent.press(screen.getByTestId(`saved-document-choice-${note.id}`))
+    const retry = await screen.findByRole('button', { name: 'common.retry' })
+    const heading = screen.getByRole('header', { name: 'chat.savedDocuments.title' })
+    expect(back.focus).toHaveBeenCalledTimes(phase === 'preview' ? 1 : 0)
+    ownerDocument.activeElement = focused ? trigger : otherControl
+
+    await fireEvent(retry, 'press', { currentTarget: trigger, nativeEvent: event })
+
+    expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('progressbar', { name: 'common.loading' })).toBeTruthy()
+    expect(title.focus).toHaveBeenCalledTimes(focused ? 1 : 0)
+    expect(ownerDocument.activeElement).toBe(focused ? title : otherControl)
+    if (focused) expect(heading).toHaveProp('tabIndex', -1)
+    expect(list).toHaveBeenCalledTimes(phase === 'list' ? 2 : 1)
+    expect(get).toHaveBeenCalledTimes(phase === 'preview' ? 2 : 0)
+    if (phase === 'preview') {
+      expect(get).toHaveBeenLastCalledWith(note.id, expect.objectContaining({ signal: expect.anything() }))
+      expect(screen.getByTestId('saved-document-attach')).toBeDisabled()
+    } else expect(screen.getByTestId('saved-document-search')).toHaveProp('value', 'Focus')
+    if (moveDuringRead) ownerDocument.activeElement = otherControl
+
+    await act(() => outcome === 'success' ? resolveRetry() : rejectRetry(new Error('Synthetic retry failure')))
+
+    expect(ownerDocument.activeElement).toBe(moveDuringRead || !focused ? otherControl : title)
+    expect(title.focus).toHaveBeenCalledTimes(focused ? 1 : 0)
+    expect(screen.getByRole('header', { name: 'chat.savedDocuments.title' })).toBe(heading)
+    expect(restore).not.toHaveBeenCalled()
+    expect(screen.onSelect).not.toHaveBeenCalled()
+    expect(screen.onClose).not.toHaveBeenCalled()
+    if (outcome === 'failure') {
+      expect(screen.getByRole('alert')).toHaveTextContent('chat.savedDocuments.readFailed')
+      expect(screen.getByRole('button', { name: 'common.retry' })).toBeEnabled()
+    } else if (phase === 'preview') {
+      expect(screen.getByTestId('saved-document-preview')).toHaveTextContent(note.body)
+      expect(screen.getByTestId('saved-document-attach')).toBeEnabled()
+    } else {
+      expect(screen.getByTestId(`saved-document-choice-${note.id}`)).toBeEnabled()
+      expect(screen.queryByTestId(`saved-document-choice-${sibling.id}`)).toBeNull()
+      expect(screen.getByTestId('saved-document-search')).toHaveProp('value', 'Focus')
+    }
+    expect(JSON.stringify([note, sibling])).toBe(original)
+  } finally {
+    await view?.unmount()
+    mockRetryFocus = undefined
+    headingHost.mockRestore()
+    actionHost.mockRestore()
     platform.restore()
   }
 })

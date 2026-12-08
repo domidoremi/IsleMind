@@ -18,6 +18,7 @@ import type { Attachment } from '@/types/chatContracts'
 import type { SavedDocumentTextSnapshot } from '@/core'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { describeSameTitleDocuments } from '@/presentation/features/documents/documentLibraryPresentation'
+import { documentDateLabel } from '@/presentation/features/documents/documentDatePresentation'
 
 /** A disposable local read. Selection retains identity only; Send captures the committed revision. */
 export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repository = documentLibrary }: {
@@ -55,6 +56,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
   const { restore } = useAccessibilityFocus()
   const web = Platform.OS === 'web'
   const android = Platform.OS === 'android'
+  const headingWebProps = web ? { tabIndex: -1 as const } : undefined
   const availableHeight = Math.max(0, height - insets.top)
   // In a short reading viewport, reserve fixed space only for returning or closing.
   const shortAndroid = android && (availableHeight - Math.max(16, insets.bottom)) / Math.max(1, fontScale) < 240
@@ -184,7 +186,14 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
     previewReader.current?.dispose()
     setSelection(undefined)
   }
-  const retry = (read: 'list' | 'preview') => {
+  const retry = (read: 'list' | 'preview', event: GestureResponderEvent) => {
+    // Move focus before the activated button disappears; preserve another control's focus.
+    if (web) {
+      const trigger = event?.currentTarget as unknown as HTMLElement | undefined
+      if (trigger && trigger.ownerDocument?.activeElement === trigger) {
+        (heading.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+      }
+    }
     const setAttempt = read === 'list' ? setListRetry : setPreviewRetry
     setAttempt(value => value + 1)
     // Retry disappears during the read. Keep screen-reader focus inside the picker.
@@ -199,7 +208,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
     accessibilityRole="alert" accessibilityLiveRegion={android ? undefined : 'polite'}
     style={[typography.body, { color: colors.text }]}>{t('chat.savedDocuments.previewChanged')}</Text> : null
   const focusPreviewError = android && previewError?.duringAttach
-  const retryPreview = previewError ? <IsleButton label={t('common.retry')} onPress={() => retry('preview')} /> : null
+  const retryPreview = previewError ? <IsleButton label={t('common.retry')} onPress={event => retry('preview', event)} /> : null
   const attach = <IsleButton testID="saved-document-attach" label={t('chat.savedDocuments.attach')}
     busy={checkingAttach} disabled={!preview || (selection !== undefined && selectedIds.includes(selection))} onPress={select} />
   const searchInput = <TextInput ref={search} testID="saved-document-search" value={query} onChangeText={setQuery} editable={!listObscured}
@@ -208,7 +217,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
       borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: colors.ui.radius.field, paddingHorizontal: 12 }]} />
   const listStatus = loading ? <AppLoadingIndicator accessibilityLabel={t('common.loading')} /> : failed ? <>
     <Text accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t('chat.savedDocuments.readFailed')}</Text>
-    <IsleButton label={t('common.retry')} onPress={() => retry('list')} />
+    <IsleButton label={t('common.retry')} onPress={event => retry('list', event)} />
   </> : null
   // React Native Web only traps focus and handles Escape after its fade completes.
   return <Modal visible transparent accessibilityLabel={t('chat.savedDocuments.title')}
@@ -222,7 +231,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
         <WorkspaceSurface role="reading" style={{ width: '100%', maxWidth: 760, height: shortAndroid ? availableHeight : Math.max(160, availableHeight - 32),
           maxHeight: '100%', backgroundColor: colors.ui.semantic.surface.base, padding: 16, paddingBottom: Math.max(16, insets.bottom), gap: 12 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text ref={android ? heading : undefined} accessible={android || undefined} accessibilityRole="header"
+            <Text {...headingWebProps} ref={android || web ? heading : undefined} accessible={android || undefined} accessibilityRole="header"
               style={[typography.title, { flex: 1, color: colors.text }]}>{t('chat.savedDocuments.title')}</Text>
             <View ref={headerAction}>
               <IsleButton compact label={t(selection ? 'common.back' : 'common.close')} onPress={close} />
@@ -237,7 +246,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
                   <Text selectable style={[typography.headline, { color: colors.text }]}>{preview.title}</Text>
                   {shortAndroid ? attach : null}
                   <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>
-                    {distinctions.get(preview.documentId) ?? new Date(preview.updatedAt).toLocaleString(i18n.language)}
+                    {distinctions.get(preview.documentId) ?? documentDateLabel(preview.updatedAt, i18n.language)}
                   </Text>
                   {shortAndroid ? hint : null}
                   <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('chat.savedDocuments.preview', { count: preview.text.length })}</Text>
@@ -273,7 +282,7 @@ export function SavedDocumentPicker({ onClose, onSelect, selectedIds = [], repos
                     style={{ minHeight: 64, paddingVertical: 12, gap: 4, opacity: selected ? 0.5 : 1,
                       borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border }}>
                     <Text numberOfLines={2} style={[typography.label, { color: colors.text }]}>{item.title}</Text>
-                    <Text style={[typography.caption, { color: colors.textSecondary }]}>{distinction ?? new Date(item.updatedAt).toLocaleString(i18n.language)}</Text>
+                    <Text style={[typography.caption, { color: colors.textSecondary }]}>{distinction ?? documentDateLabel(item.updatedAt, i18n.language)}</Text>
                   </IslePressable>
                 }} />
             </View> : null}

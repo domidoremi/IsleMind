@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BackHandler, Linking, Platform, View } from 'react-native'
+import { BackHandler, Linking, Platform, View, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
 import type { WebViewProps } from 'react-native-webview'
@@ -53,6 +53,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   const ensureConversationLoaded = useChatStore((state) => state.ensureLoaded)
   const [conversationRead, setConversationRead] = useState<{ id?: string; status: 'loading' | 'missing' | 'failed' }>({ status: 'loading' })
   const [readRetry, setReadRetry] = useState(0)
+  const titleRef = useRef<View>(null)
   const messageId = firstParam(params.messageId)
   const citationId = firstParam(params.citationId)
   const message = conversation?.messages.find((item) => item.id === messageId)
@@ -155,6 +156,16 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
     return () => subscription.remove()
   }, [returnToConversation]))
 
+  function retryConversation(event: GestureResponderEvent) {
+    if (Platform.OS === 'web') {
+      const trigger = event?.currentTarget as unknown as HTMLElement | undefined
+      if (trigger && trigger.ownerDocument?.activeElement === trigger) {
+        (titleRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+      }
+    }
+    setReadRetry(value => value + 1)
+  }
+
   async function copyCurrent() {
     if (copyText) await copyFeedback.run(() => Clipboard.setStringAsync(copyText))
   }
@@ -184,6 +195,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
     <ThemeDetailFrame
       kind="source"
       title={title}
+      titleRef={titleRef}
       subtitle={subtitle}
       onBack={returnToConversation}
       backLabel={t('source.backToChat')}
@@ -226,7 +238,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
           {waitingForConversation ? (
             <View style={{ padding: 24, gap: 12 }}>
               <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>{t(conversationRead.id === conversationId && conversationRead.status === 'failed' ? 'conversation.loadFailed' : 'common.loading')}</Text>
-              {conversationRead.id === conversationId && conversationRead.status === 'failed' ? <IsleButton label={t('common.retry')} onPress={() => setReadRetry(value => value + 1)} /> : null}
+              {conversationRead.id === conversationId && conversationRead.status === 'failed' ? <IsleButton label={t('common.retry')} onPress={retryConversation} /> : null}
             </View>
           ) : mode === 'process' ? (
             <ProcessReader key={readingIdentity} traces={traces} reading={reading} />

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
-import type { FlatList } from 'react-native'
+import { AppState, type FlatList } from 'react-native'
 import type { DocumentRepository } from '@/modules/documents'
 import { buildDocumentCatalogRows, createDocumentSummarySelector, type DocumentCatalogRow } from './documentLibraryPresentation'
 import { useDocumentLibraryViewState } from './useDocumentLibraryViewState'
@@ -31,8 +31,24 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
   useEffect(() => { restoreOffset.current = getScrollOffset() }, [repository, getScrollOffset])
   useFocusEffect(useCallback(() => {
     const controller = new AbortController()
+    let foreground = AppState.currentState !== 'background' && AppState.currentState !== 'inactive'
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const refreshCalendar = () => {
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      if (!foreground) return
+      const now = Date.now()
+      const nextDay = new Date(now)
+      setCalendarDay(nextDay.setHours(0, 0, 0, 0))
+      // Use the next local midnight so daylight-saving days need no fixed 24h interval.
+      nextDay.setHours(24, 0, 0, 0)
+      timer = setTimeout(refreshCalendar, nextDay.getTime() - now)
+    }
+    const activity = AppState.addEventListener('change', value => {
+      foreground = value === 'active'
+      refreshCalendar()
+    })
     // A fast, unchanged refresh can batch loading and ready without a render.
-    setCalendarDay(currentLocalDay())
+    refreshCalendar()
     setStatus('loading')
     void repository.list({ signal: controller.signal }).then(values => {
       if (controller.signal.aborted) return
@@ -43,7 +59,11 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
       setCalendarDay(currentLocalDay())
       setStatus('error')
     })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (timer !== undefined) clearTimeout(timer)
+      activity.remove()
+    }
   }, [repository, attempt, setDocuments]))
 
   function resetScroll() {

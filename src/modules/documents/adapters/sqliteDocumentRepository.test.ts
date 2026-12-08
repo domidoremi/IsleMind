@@ -302,6 +302,49 @@ describe('saved document ownership and persistence (host SQLite)', () => {
     } finally { f.close() }
   })
 
+  it.each([
+    { time: 0, firstTime: 10, secondTime: 11 },
+    { time: 8_640_000_000_000_000, firstTime: 8_640_000_000_000_001, secondTime: 8_640_000_000_000_002 },
+    { time: Number.MAX_SAFE_INTEGER - 1, firstTime: Number.MAX_SAFE_INTEGER, secondTime: Number.MAX_SAFE_INTEGER },
+    { time: Number.MAX_SAFE_INTEGER, firstTime: Number.MAX_SAFE_INTEGER, secondTime: Number.MAX_SAFE_INTEGER },
+  ])('keeps a restored document editable at timestamp $time and fences stale writes by revision', async ({ time, firstTime, secondTime }) => {
+    const f = fixture()
+    try {
+      const repo = f.repository()
+      const saved = await repo.create({ ...documentDraftFromMessage({ id: 'chat', title: 'Source' }, source), reviewContext: review })
+      const other = await repo.create({ title: 'Unrelated note', body: 'Keep this note intact.' })
+      const initial = await repo.loadSnapshot()
+      const restored = parseSavedDocument({ ...saved, revision: 'restored-revision', createdAt: 0, updatedAt: time })
+      const target = [restored, other]
+      const before = JSON.stringify(target)
+      await repo.replaceSnapshot(target, [initial, target])
+      expect(await repo.get(saved.id)).toEqual(restored)
+      expect(await repo.loadSnapshot()).toEqual(target)
+      const key = documentRecoveryKey({ id: saved.id })
+      const store = repo.draftRecovery!
+      const { cursor } = await store.load(key)
+      await store.write(cursor, { initialDraft: restored, saved: restored, draft: { ...restored, body: 'First edit after restore.' } })
+
+      const first = await repo.save(restored.id, restored.revision, { title: 'First edit', body: 'First edit after restore.' }, cursor)
+      expect(first).toEqual({ ...restored, revision: expect.any(String), title: 'First edit', body: 'First edit after restore.', updatedAt: firstTime })
+      expect(first.revision).not.toBe(restored.revision)
+      expect((await store.load(key)).content).toBeNull()
+      const second = await repo.save(first.id, first.revision, { title: 'Second edit', body: 'Second edit after restore.\n' })
+      expect(second).toEqual({ ...first, revision: expect.any(String), title: 'Second edit', body: 'Second edit after restore.\n', updatedAt: secondTime })
+      expect(second.revision).not.toBe(first.revision)
+      await expect(repo.save(first.id, first.revision, { title: 'Stale edit', body: 'Do not overwrite.' })).rejects.toBeInstanceOf(DocumentConflictError)
+      await expect(repo.remove(first.id, first.revision)).rejects.toBeInstanceOf(DocumentConflictError)
+      await expect(repo.replaceSnapshot(target, [target])).rejects.toBeInstanceOf(DocumentConflictError)
+      const reopened = f.repository()
+      expect(await reopened.get(saved.id)).toEqual(second)
+      expect(await reopened.loadSnapshot()).toEqual([second, other])
+      expect(await reopened.list()).toContainEqual({ id: second.id, title: second.title, createdAt: 0, updatedAt: secondTime })
+      expect(JSON.stringify(target)).toBe(before)
+      await reopened.remove(second.id, second.revision)
+      expect(await reopened.loadSnapshot()).toEqual([other])
+    } finally { f.close() }
+  })
+
   it('retries and rolls back a restore with distinct IDs that collate equally', async () => {
     const f = fixture()
     try {

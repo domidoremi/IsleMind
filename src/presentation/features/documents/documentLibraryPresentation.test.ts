@@ -56,6 +56,20 @@ it('groups recent summary rows by local-day boundaries and preserves their order
   expect(rows.filter(row => row.kind === 'document')[0].document).toBe(values[0])
 })
 
+it.each([
+  { updatedAt: 0, expectedGroup: 'earlier' },
+  { updatedAt: 8_640_000_000_000_000, expectedGroup: 'today' },
+  { updatedAt: 8_640_000_000_000_001, expectedGroup: 'unknownTime' },
+  { updatedAt: Number.MAX_SAFE_INTEGER, expectedGroup: 'unknownTime' },
+])('groups accepted document time $updatedAt without describing an unrepresentable date as today', ({ updatedAt, expectedGroup }) => {
+  const document = { ...documents[0], updatedAt }
+  const original = JSON.stringify(document)
+  const rows = buildDocumentCatalogRows([document], 'updated', 'en', new Date(2026, 11, 8, 12).getTime())
+  expect(rows[0]).toEqual(expect.objectContaining({ kind: 'heading', labelKey: `taskWorkspace.catalog.${expectedGroup}` }))
+  expect(rows[1]).toEqual({ kind: 'document', id: `document:${document.id}`, document })
+  expect(JSON.stringify(document)).toBe(original)
+})
+
 it('keeps keys unique for mixed-script headings and document identifiers', () => {
   const values = ['# note', 'Alpha', 'idea', 'Report', '! idea'].map((title, index) => ({
     ...documents[0], id: index === 1 ? 'group:#' : String(index), title,

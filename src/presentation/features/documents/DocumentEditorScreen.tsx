@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { useRef, useState } from 'react'
+import { Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -34,13 +34,24 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
   const routeKey = JSON.stringify([editor.id, editor.conversationId, editor.messageId])
   const keyboardViewport = useKeyboardScrollViewport(routeKey)
   const readingChrome = useReadingChrome(routeKey + ':' + preview)
+  const titleRef = useRef<View>(null)
   const [titleHeight, setTitleHeight] = useState(typography.headline.lineHeight)
   const readingHeight = Math.max(240, Math.min(760, height * (layout.wide ? 0.64 : 0.52)))
   const editorHeight = keyboardViewport.keyboardVisible && keyboardViewport.visibleHeight > 0
     ? Math.min(readingHeight, Math.max(44, keyboardViewport.visibleHeight - 32))
     : readingHeight
 
-  return <ThemeDetailFrame kind="documents" title={t('documents.title')}
+  function retry(event: GestureResponderEvent, command: () => void) {
+    if (Platform.OS === 'web') {
+      const trigger = event?.currentTarget as unknown as HTMLElement | undefined
+      if (trigger && trigger.ownerDocument?.activeElement === trigger) {
+        (titleRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+      }
+    }
+    command()
+  }
+
+  return <ThemeDetailFrame kind="documents" title={t('documents.title')} titleRef={titleRef}
     headerMaxWidth={contextWide ? layout.maxWidth : 840}
     scrolled={readingChrome.scrolled} readingProgress={preview ? readingChrome.progress : 0}
     backLabel={t(editor.conversationId && editor.messageId ? 'common.backToChat' : 'documents.title')} onBack={editor.returnFromEditor}
@@ -67,10 +78,10 @@ export default function DocumentEditorScreen({ repository, revision }: { reposit
         {visibleError ? <WorkspaceSurface role="support" testID="document-editor-error" style={{ gap: 12 }}>
           <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text }]}>{t(`documents.${visibleError}`)}</Text>
           {!draft ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {visibleError === 'loadFailed' || visibleError === 'recoveryLoadFailed' ? <IsleButton label={t('common.retry')} onPress={editor.retryRead} /> : null}
+            {visibleError === 'loadFailed' || visibleError === 'recoveryLoadFailed' ? <IsleButton label={t('common.retry')} onPress={event => retry(event, editor.retryRead)} /> : null}
             <IsleButton label={t('documents.openLibrary')} onPress={openLibrary} />
           </View> : null}
-          {draft && recoveryError === 'recoverySaveFailed' ? <IsleButton label={t('common.retry')} disabled={busy} onPress={editor.retryRecovery} /> : null}
+          {draft && recoveryError === 'recoverySaveFailed' ? <IsleButton label={t('common.retry')} disabled={busy} onPress={event => retry(event, editor.retryRecovery)} /> : null}
           {draft && recoveryError === 'recoveryConflict' ? <IsleButton label={t('documents.saveCopy')} busy={operation === 'saveCopy'}
             disabled={busy || !draft.title.trim()} onPress={() => void editor.save(true)} /> : null}
           {draft && saved && !recoveryError ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>

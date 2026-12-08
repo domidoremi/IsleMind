@@ -126,6 +126,10 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const { dirty, canSave, status: saveStatus } = resolveDocumentDraftState({ draft, saved, initialDraft })
   useAppUpdateBlocker(loading || dirty || busy || view.panel !== null, 'document-edit')
 
+  useEffect(() => {
+    if (view.panel === 'sources' && view.sourceTab === 'review' && !draft?.reviewContext) dispatchView({ type: 'close-panel' })
+  }, [draft?.reviewContext, view.panel, view.sourceTab])
+
   useLayoutEffect(() => {
     const session: EditorSession = { scope, lifetime: new AbortController(), confirming: false, allowLeave: false }
     sessionRef.current = session

@@ -9,7 +9,7 @@ import { DocumentSourceContext } from './DocumentSourceContext'
 import { useDocumentEditorController } from './useDocumentEditorController'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
 const mockConfirm = jest.fn<Promise<boolean>, [{ title: string }]>()
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, TextInput, View } = require('react-native')

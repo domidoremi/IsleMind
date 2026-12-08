@@ -158,9 +158,10 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
         const row = await tx.getFirst<DocumentRow>('SELECT id, revision, payloadJson FROM saved_documents WHERE id = ?', [id])
         if (!row || row.revision !== revision) throw new DocumentConflictError()
         const previous = decode(row)
+        // Restored times can reach the safe integer limit; revisions still distinguish edits.
         const document = parseSavedDocument({ ...previous, ...value,
           reviewContext: reviewContext === undefined ? previous.reviewContext : reviewContext ?? undefined,
-          revision: createId(), updatedAt: Math.max(now(), previous.updatedAt + 1) })
+          revision: createId(), updatedAt: Math.max(now(), Math.min(Number.MAX_SAFE_INTEGER, previous.updatedAt + 1)) })
         const result = await tx.run('UPDATE saved_documents SET revision = ?, title = ?, updatedAt = ?, payloadJson = ? WHERE id = ? AND revision = ?',
           [document.revision, document.title, document.updatedAt, JSON.stringify(document), id, revision])
         if (result.changes !== 1) throw new DocumentConflictError()

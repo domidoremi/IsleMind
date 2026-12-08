@@ -5,6 +5,7 @@ import { IslePressable } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { DocumentSummary } from '@/modules/documents'
+import { documentDateLabel } from './documentDatePresentation'
 
 export function DocumentCatalogItem({ document, selected, language, distinction, onOpen }: {
   document: DocumentSummary
@@ -16,7 +17,7 @@ export function DocumentCatalogItem({ document, selected, language, distinction,
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
-  const date = new Date(document.updatedAt).toLocaleDateString(language)
+  const date = documentDateLabel(document.updatedAt, language, 'date')
   return <IslePressable testID={`document-row-${document.id}`} haptic accessibilityRole="button"
     accessibilityLabel={distinction ? `${document.title} · ${distinction}` : document.title}
     accessibilityHint={t('documents.openHint')} accessibilityState={{ selected }}

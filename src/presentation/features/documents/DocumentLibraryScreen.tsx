@@ -43,6 +43,16 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
     controller.changeQuery('')
   }
 
+  function retryRead(event: GestureResponderEvent) {
+    if (Platform.OS === 'web') {
+      const trigger = event?.currentTarget as unknown as HTMLElement | undefined
+      if (trigger && trigger.ownerDocument?.activeElement === trigger) {
+        (titleRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+      }
+    }
+    controller.retry()
+  }
+
   return <ThemeDetailFrame kind="documents" navigationMode="workspace" title={t('documents.title')} titleRef={titleRef} backLabel={t('common.back')}
     onBack={() => router.canGoBack() ? router.back() : router.replace('/conversations')}
     actions={!emptyCatalog ? <IsleButton testID="document-new" label={t('documents.new')} compact tone="primary"
@@ -56,7 +66,7 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
           <Text selectable accessibilityRole="alert" style={[typography.body, { color: colors.text, flex: 1 }]}>
             {t(retainingRows ? 'documents.refreshFailed' : 'documents.loadFailed')}
           </Text>
-          <IsleButton compact label={t('common.retry')} onPress={controller.retry} />
+          <IsleButton compact label={t('common.retry')} onPress={retryRead} />
         </View> : null}
       </View> : null}
       <View testID="document-library-reading" style={styles.reading}>
