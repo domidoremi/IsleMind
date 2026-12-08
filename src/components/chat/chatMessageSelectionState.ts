@@ -79,8 +79,8 @@ export function useChatMessageSelectionController({
   }, [])
 
   const copyConversationLink = useCallback(async () => {
-    await copyConversationLinkToClipboard({ conversationId: conversation.id, dialog, t })
-  }, [conversation.id, dialog, t])
+    await copyConversationLinkToClipboard({ conversationId: conversation.id, dialog, t, signal: selectionLifetime.controller.signal })
+  }, [conversation.id, dialog, selectionLifetime, t])
 
   const quoteMessage = useCallback((message: Message) => {
     quoteChatMessageDraft({ dialog, message, onApplyStarter, setActiveActionMessageId, setMultiSelectActive, setSelectedMessageIds, t })
@@ -134,8 +134,8 @@ export function useChatMessageSelectionController({
   }, [])
 
   const copySelectedMessages = useCallback(async () => {
-    return copySelectedMessagesToClipboard({ selectedMessages, dialog, t })
-  }, [dialog, selectedMessages, t])
+    return copySelectedMessagesToClipboard({ selectedMessages, dialog, t, signal: selectionLifetime.controller.signal })
+  }, [dialog, selectedMessages, selectionLifetime, t])
 
   const exportSelectedMessages = useCallback(async () => {
     return exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, signal: selectionLifetime.controller.signal })

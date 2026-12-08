@@ -27,13 +27,17 @@ export async function copyConversationLinkToClipboard({
   conversationId,
   dialog,
   t,
+  signal,
 }: {
   conversationId: string
   dialog: MessageActionDialog
   t: TFunction
+  signal?: AbortSignal
 }) {
+  if (signal?.aborted) return false
   const url = buildConversationDeepLink(Linking.createURL('/chat'), conversationId)
   const copied = await Clipboard.setStringAsync(url).catch(() => false)
+  if (signal?.aborted) return false
   if (!copied) {
     dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'amber' })
     return false
@@ -46,17 +50,21 @@ export async function copySelectedMessagesToClipboard({
   selectedMessages,
   dialog,
   t,
+  signal,
 }: {
   selectedMessages: Message[]
   dialog: MessageActionDialog
   t: TFunction
+  signal?: AbortSignal
 }): Promise<boolean> {
+  if (signal?.aborted) return false
   if (!selectedMessages.length) {
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
     return false
   }
   const text = formatSelectedMessagesForExport(selectedMessages, t)
   const copied = await Clipboard.setStringAsync(text).catch(() => false)
+  if (signal?.aborted) return false
   if (!copied) {
     dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'amber' })
     return false
@@ -98,13 +106,16 @@ export async function exportSelectedMessagesMarkdown({
   }
 
   const copied = await Clipboard.setStringAsync(text).catch(() => false)
+  if (signal?.aborted) return false
   if (!copied) {
     dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), message: t('chat.clipboardUnavailable'), tone: 'amber' })
     return false
   }
   const exportFileName = buildSelectedMessagesExportFileName(conversation.title, conversation.id)
   const exportDirectory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory
-  if (!exportDirectory || !(await Sharing.isAvailableAsync().catch(() => false))) {
+  const sharingAvailable = exportDirectory && await Sharing.isAvailableAsync().catch(() => false)
+  if (signal?.aborted) return false
+  if (!sharingAvailable) {
     dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'mint' })
     return true
   }
@@ -115,17 +126,21 @@ export async function exportSelectedMessagesMarkdown({
     const directory = `${exportDirectory}message-export-${randomUUID()}/`
     await FileSystem.makeDirectoryAsync(directory)
     ownedDirectory = directory
+    if (signal?.aborted) return false
     const uri = `${directory}${exportFileName}`
     await FileSystem.writeAsStringAsync(uri, text, { encoding: FileSystem.EncodingType.UTF8 })
     fileWritten = true
+    if (signal?.aborted) return false
     await Sharing.shareAsync(uri, {
       mimeType: 'text/markdown',
       dialogTitle: exportFileName,
       UTI: 'net.daringfireball.markdown',
     })
+    if (signal?.aborted) return false
     dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectShareClosed', { count: selectedMessages.length }), tone: 'mint' })
     return true
   } catch {
+    if (signal?.aborted) return false
     // The clipboard copy succeeded, but opening a share target is not a save.
     dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' })
     return true

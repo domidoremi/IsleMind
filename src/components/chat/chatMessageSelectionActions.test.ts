@@ -82,6 +82,66 @@ it.each(['false', 'rejection'])('does not claim a copied conversation link when 
   expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: t('chat.clipboardUnavailable'), tone: 'amber' }))
 })
 
+it.each(['messages', 'link'] as const)('does not start copying %s for an inactive owner', async action => {
+  const controller = new AbortController()
+  controller.abort()
+  const options = { conversationId: conversation.id, selectedMessages: [message], dialog, t, signal: controller.signal }
+  const copied = await (action === 'messages' ? copySelectedMessagesToClipboard(options) : copyConversationLinkToClipboard(options))
+  expect({ copied, copies: jest.mocked(Clipboard.setStringAsync).mock.calls.length, feedback: dialog.toast.mock.calls.length })
+    .toEqual({ copied: false, copies: 0, feedback: 0 })
+})
+
+it.each((['messages', 'link'] as const).flatMap(action =>
+  (['success', 'false', 'rejection'] as const).map(outcome => ({ action, outcome })),
+))('silences late $outcome feedback when copying $action after departure', async ({ action, outcome }) => {
+  let resolve!: (copied: boolean) => void, reject!: (reason: Error) => void
+  jest.mocked(Clipboard.setStringAsync).mockImplementationOnce(() => new Promise<boolean>((settle, fail) => { resolve = settle; reject = fail }))
+  const controller = new AbortController()
+  const options = { conversationId: conversation.id, selectedMessages: [message], dialog, t, signal: controller.signal }
+  const copying = action === 'messages' ? copySelectedMessagesToClipboard(options) : copyConversationLinkToClipboard(options)
+  expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+  controller.abort()
+  if (outcome === 'rejection') reject(new Error('Clipboard unavailable'))
+  else resolve(outcome === 'success')
+  expect({ copied: await copying, feedback: dialog.toast.mock.calls.length }).toEqual({ copied: false, feedback: 0 })
+  expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+})
+
+it.each(['clipboard', 'availability', 'directory', 'write', 'share'] as const)(
+  'does not continue or report a late export failure from %s after departure', async phase => {
+    const files = new Map<string, string>()
+    jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async (uri, text) => { files.set(uri, text) })
+    jest.mocked(FileSystem.deleteAsync).mockImplementation(async uri => {
+      for (const path of files.keys()) if (path.startsWith(uri)) files.delete(path)
+    })
+    let reject!: (reason: Error) => void, entered!: () => void
+    const reached = new Promise<void>(resolve => { entered = resolve })
+    const waiting = new Promise<never>((_resolve, fail) => { reject = fail })
+    const checkpoint = phase === 'clipboard' ? Clipboard.setStringAsync : phase === 'availability' ? Sharing.isAvailableAsync
+      : phase === 'directory' ? FileSystem.makeDirectoryAsync : phase === 'write' ? FileSystem.writeAsStringAsync : Sharing.shareAsync
+    jest.mocked(checkpoint).mockImplementationOnce(() => { entered(); return waiting })
+    const controller = new AbortController()
+    const before = JSON.stringify(conversation)
+    const exporting = exportSelectedMessagesMarkdown({ conversation, selectedMessages: [{ ...message, citations: undefined }], dialog, t, signal: controller.signal })
+    try {
+      expect(await Promise.race([reached.then(() => true), exporting.then(() => false)])).toBe(true)
+      controller.abort()
+      reject(new Error('Synthetic port failure'))
+      expect({ exported: await exporting, feedback: dialog.toast.mock.calls.length }).toEqual({ exported: false, feedback: 0 })
+      expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual(phase === 'write' ? [[exportDirectory, { idempotent: true }]] : [])
+      expect(Sharing.shareAsync).toHaveBeenCalledTimes(phase === 'share' ? 1 : 0)
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(['write', 'share'].includes(phase) ? 1 : 0)
+      expect(FileSystem.makeDirectoryAsync).toHaveBeenCalledTimes(['directory', 'write', 'share'].includes(phase) ? 1 : 0)
+      expect(files.size).toBe(phase === 'share' ? 1 : 0)
+      if (phase === 'share') expect(files.get(`${exportDirectory}Atlas-messages.md`)).toBe(jest.mocked(Clipboard.setStringAsync).mock.calls[0][0])
+      expect(JSON.stringify(conversation)).toBe(before)
+    } finally {
+      reject(new Error('Synthetic port settled during cleanup'))
+      await exporting
+    }
+  },
+)
+
 it('waits for source-disclosure consent and cancellation has no clipboard or file effect', async () => {
   let settle!: (confirmed: boolean) => void
   dialog.confirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => { settle = resolve }))

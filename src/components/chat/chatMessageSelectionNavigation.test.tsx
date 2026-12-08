@@ -30,6 +30,7 @@ import ConversationDeepLinkScreen from '../../../app/chat/[id]'
 
 let mockDeleting: Promise<number> | undefined
 let mockExporting: Promise<boolean> | undefined
+let mockCopying: Promise<unknown> | undefined
 let mockEditing: Promise<void> | undefined
 let mockMotion: 'none' | 'full' = 'none'
 let mockSingleMessageActions = false
@@ -164,6 +165,10 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
         onPress={() => { mockDeleting = selection.deleteSelectedMessages() }}><Text>Delete selected</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Export selected messages"
         onPress={() => { mockExporting = selection.exportSelectedMessages() }}><Text>Export selected</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Copy selected messages"
+        onPress={() => { mockCopying = selection.copySelectedMessages() }}><Text>Copy selected</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Copy conversation link"
+        onPress={() => { mockCopying = selection.copyConversationLink() }}><Text>Copy link</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Edit first message"
         onPress={() => { mockEditing = selection.editUserMessage(conversation.messages[0]) }}><Text>Edit first</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Review pending action"
@@ -214,6 +219,7 @@ function pendingReviewFixture() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockCopying = undefined
   mockMotion = 'none'
   mockSingleMessageActions = false
   mockActualMessageBubble = false
@@ -225,6 +231,101 @@ beforeEach(() => {
   jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue(undefined)
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
 })
+
+it.each([
+  ...(['copy messages', 'copy link', 'export'] as const).flatMap(action =>
+    (['back', 'covered', 'changed conversation'] as const).map(navigation => ({ action, phase: 'clipboard' as const, navigation }))),
+  ...(['availability', 'directory', 'write', 'share'] as const).map(phase =>
+    ({ action: 'export' as const, phase, navigation: 'covered' as const })),
+])('stops departed $action after $phase when the actual route is $navigation', async ({ action, phase, navigation }) => {
+  const previous = useChatStore.getState()
+  const source = conversation('source'), next = conversation('next')
+  const original = JSON.stringify([source, next])
+  const records = new Map([source, next].map(record => [record.id, record]))
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: async id => records.get(id), saveRecord: jest.fn(async record => { records.set(record.id, record) }),
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }), deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+    readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  bindConversationStorePersistence(persistence)
+  useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+  let finish!: () => void
+  const waiting = new Promise<void>(resolve => { finish = resolve })
+  if (phase === 'clipboard') jest.mocked(Clipboard.setStringAsync).mockImplementationOnce(async () => { await waiting; return true })
+  if (phase === 'availability') jest.mocked(Sharing.isAvailableAsync).mockImplementationOnce(async () => { await waiting; return true })
+  if (phase === 'directory') jest.mocked(FileSystem.makeDirectoryAsync).mockImplementationOnce(() => waiting)
+  if (phase === 'write') jest.mocked(FileSystem.writeAsStringAsync).mockImplementationOnce(() => waiting)
+  if (phase === 'share') jest.mocked(Sharing.shareAsync).mockImplementationOnce(() => waiting)
+  const entry = action === 'copy messages' ? 'Copy selected messages' : action === 'copy link' ? 'Copy conversation link' : 'Export selected messages'
+  const checkpoint = phase === 'clipboard' ? Clipboard.setStringAsync : phase === 'availability' ? Sharing.isAvailableAsync
+    : phase === 'directory' ? FileSystem.makeDirectoryAsync : phase === 'write' ? FileSystem.writeAsStringAsync : Sharing.shareAsync
+  const directory = 'file://synthetic-export/message-export-00000000-0000-4000-8000-000000000001/'
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  let pending: Promise<unknown> | undefined
+  let toast: jest.SpyInstance | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    toast = jest.spyOn(mockDialog, 'toast')
+    await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+    await fireEvent.press(view.getByRole('button', { name: entry }))
+    pending = action === 'export' ? mockExporting : mockCopying
+    expect(pending).toBeDefined()
+    expect(checkpoint).toHaveBeenCalledTimes(1)
+    expect(toast).not.toHaveBeenCalled()
+    await act(() => {
+      if (navigation === 'back') router.back()
+      if (navigation === 'covered') router.push('/settings')
+      if (navigation === 'changed conversation') router.setParams({ id: next.id })
+    })
+    if (navigation === 'back') expect(await view.findByText('History origin')).toBeVisible()
+    if (navigation === 'covered') {
+      expect(await view.findByText('Settings destination')).toBeVisible()
+      expect(view.getByTestId('selection-route-active', { includeHiddenElements: true })).toHaveTextContent(/^false$/)
+    }
+    if (navigation === 'changed conversation') await waitFor(() => expect(useChatStore.getState().currentId).toBe(next.id))
+    await act(async () => { finish(); await pending })
+    expect({ feedback: toast.mock.calls.length, copies: jest.mocked(Clipboard.setStringAsync).mock.calls.length,
+      availability: jest.mocked(Sharing.isAvailableAsync).mock.calls.length,
+      directories: jest.mocked(FileSystem.makeDirectoryAsync).mock.calls.length,
+      files: jest.mocked(FileSystem.writeAsStringAsync).mock.calls.length, shares: jest.mocked(Sharing.shareAsync).mock.calls.length })
+      .toEqual({ feedback: 0, copies: 1, availability: phase === 'clipboard' ? 0 : 1,
+        directories: ['directory', 'write', 'share'].includes(phase) ? 1 : 0,
+        files: ['write', 'share'].includes(phase) ? 1 : 0, shares: phase === 'share' ? 1 : 0 })
+    expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual(phase === 'directory' ? [[directory, { idempotent: true }]] : [])
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    expect(JSON.stringify([...records.values()])).toBe(original)
+    expect(persistence.saveRecord).not.toHaveBeenCalled()
+    expect(persistence.deleteRecord).not.toHaveBeenCalled()
+    expect(persistence.replaceRecords).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+
+    if (navigation === 'back') await act(() => router.push('/chat/source'))
+    if (navigation === 'covered') await act(() => router.back())
+    if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
+    expect(await view.findByTestId('selection-route-active')).toHaveTextContent(/^true$/)
+    await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+    await fireEvent.press(view.getByRole('button', { name: entry }))
+    await act(async () => { await (action === 'export' ? mockExporting : mockCopying) })
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: action === 'copy link' ? 'chat.linkCopied' : 'common.copied', tone: 'mint' }))
+    if (action === 'export') {
+      expect(Sharing.shareAsync).toHaveBeenCalledTimes(phase === 'share' ? 2 : 1)
+      expect(Sharing.shareAsync).toHaveBeenLastCalledWith(`${directory}Synthetic-source-messages.md`, expect.objectContaining({ mimeType: 'text/markdown' }))
+    }
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    expect(JSON.stringify([...records.values()])).toBe(original)
+    expect(persistence.saveRecord).not.toHaveBeenCalled()
+  } finally {
+    finish()
+    await pending
+    toast?.mockRestore()
+    await view?.unmount()
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+}, 15000)
 
 it.each(['selected answer', 'interrupted preview'] as const)('rerenders only changed message content when actual multi-selection is toggled from %s', async mode => {
   mockSingleMessageActions = true

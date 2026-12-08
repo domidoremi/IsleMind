@@ -21,6 +21,7 @@ jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => 
 jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({ cancelAllConversationAssistantDetachedWork: jest.fn() }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
+jest.mock('expo-linking', () => ({ createURL: () => 'islemind://chat' }))
 jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({ makeDirectoryAsync: jest.fn(), writeAsStringAsync: jest.fn(), deleteAsync: jest.fn() }))
 jest.mock('./chatMessageDraftActions', () => ({
@@ -520,6 +521,46 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
     }
   },
 )
+
+it.each((['messages', 'link'] as const).flatMap(action =>
+  (['covered', 'changed conversation', 'unmounted'] as const).map(departure => ({ action, departure })),
+))('rejects a saved copy $action callback after $departure, including after returning', async ({ action, departure }) => {
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+  const dialog = { toast: jest.fn(), confirm: jest.fn() }
+  const options = {
+    active: true, conversation: mockConversation, dialog, onApplyStarter: jest.fn(), safeStopMessage: jest.fn(),
+    setActiveActionMessageId: jest.fn(), updateConversation: jest.fn(), t: (key: string) => key,
+  } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+  const original = JSON.stringify(useChatStore.getState().conversations)
+  try {
+    await act(() => view.result.current.startMessageMultiSelect(mockUser))
+    const oldCopy = action === 'messages' ? view.result.current.copySelectedMessages : view.result.current.copyConversationLink
+    if (departure === 'unmounted') await view.unmount()
+    else {
+      await view.rerender(departure === 'covered' ? { ...options, active: false } : { ...options, conversation: { ...mockConversation, id: 'next' } })
+      if (departure === 'covered') {
+        await (action === 'messages' ? view.result.current.copySelectedMessages() : view.result.current.copyConversationLink())
+        expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+      }
+      await view.rerender(options)
+    }
+    await oldCopy()
+    expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+    expect(dialog.toast).not.toHaveBeenCalled()
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    expect(options.updateConversation).not.toHaveBeenCalled()
+    expect(options.onApplyStarter).not.toHaveBeenCalled()
+    if (departure !== 'unmounted') {
+      await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      await act(async () => { await (action === 'messages' ? view.result.current.copySelectedMessages() : view.result.current.copyConversationLink()) })
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).toHaveBeenCalledTimes(1)
+    }
+  } finally {
+    if (departure !== 'unmounted') await view.unmount()
+  }
+})
 
 it.each((['covered', 'changed conversation', 'unmounted'] as const).flatMap(departure =>
   (['rewinding', 'waiting for stop'] as const).map(phase => ({ departure, phase })),
