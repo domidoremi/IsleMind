@@ -25,7 +25,8 @@ jest.mock('expo-router', () => ({
   router: { setParams: jest.fn(), canGoBack: () => false, replace: jest.fn() },
 }))
 jest.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({ t: (key: string, values?: { date?: string }) => key === 'source.savedUpdatedAt' ? `${key}:${values?.date}` : key,
+    i18n: { language: 'en' } }),
 }))
 jest.mock('@/hooks/useAppTheme', () => ({
   useAppTheme: () => {
@@ -264,6 +265,42 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     }))
   })
   afterEach(() => jest.restoreAllMocks())
+
+  it.each((['knowledge', 'memory'] as const).flatMap(kind =>
+    [0, 8_640_000_000_000_000, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER].map(updatedAt => ({ kind, updatedAt })),
+  ))('shows retained source metadata date for $kind time $updatedAt', async ({ kind, updatedAt }) => {
+    const source: KnowledgeLocalSource = kind === 'knowledge' ? documentSource() : { type: 'memory', memory: {
+      schema: 'islemind.knowledge-memory-record.v1', id: 'memory-a', content: 'Complete retained memory 日本語 😀', status: 'disabled',
+      scope: { kind: 'conversation', id: 'conversation-a' }, sensitivity: 'normal', sourceMessageIds: [],
+      sourceKind: 'manual', createdAt: 0, updatedAt,
+    } }
+    if (source.type === 'knowledge') source.document.updatedAt = updatedAt
+    const selectedCitation: MessageCitation = kind === 'knowledge' ? citation : { ...citation, id: 'memory-a', type: 'memory' }
+    citations = [selectedCitation]
+    useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: selectedCitation.id })
+    const original = JSON.stringify(source)
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>().mockResolvedValue(source)
+    const view = await render(<SourceDetailScreen readLocalSource={read} />)
+    const text = source.type === 'knowledge' ? source.chunks[1].content : source.memory.content
+    const originalBody = view.getByText(text)
+    expect(originalBody.props.selectable).toBe(true)
+    expect(view.getByText(selectedCitation.excerpt!)).toBeTruthy()
+    expect(view.queryByTestId('source-reader-metadata')).toBeNull()
+    await fireEvent.press(view.getByTestId('source-reader-details'))
+    const date = updatedAt <= 8_640_000_000_000_000 ? new Date(updatedAt).toLocaleString('en') : '-'
+    expect(within(view.getByTestId('source-reader-metadata')).queryByText(`source.savedUpdatedAt:${date}`)).not.toBeNull()
+    expect(view.queryByText(/Invalid Date/)).toBeNull()
+    expect(view.getByText(text)).toBe(originalBody)
+    await fireEvent.press(view.getByTestId('source-reader-details'))
+    expect(view.queryByTestId('source-reader-metadata')).toBeNull()
+    expect(view.getByText(text)).toBe(originalBody)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read.mock.calls[0][0]).toEqual(kind === 'knowledge' ? { type: 'knowledge', documentId: 'document-a' }
+      : { type: 'memory', memoryId: 'memory-a', conversationId: 'conversation-a' })
+    expect(load).not.toHaveBeenCalled()
+    expect(JSON.stringify(source)).toBe(original)
+    await view.unmount()
+  })
 
   it('reopens an excerpt in its exact saved section and discloses changed or removed source text', async () => {
     const source = documentSource()

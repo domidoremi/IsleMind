@@ -8,6 +8,7 @@ import { IsleChip, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import type { MessageCitation } from '@/types/contextContracts'
+import { formatMemoryTime } from '@/services/contextAssetFormatters'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import { useCanonicalSourceController } from './useCanonicalSourceController'
@@ -84,7 +85,7 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
           {detailsOpen ? <View testID="source-reader-metadata" style={{ gap: 8 }}>
             <Text style={captionStyle}>{t('source.currentSavedSourceNotice')}</Text>
             {updatedAt !== undefined ? <Text style={captionStyle}>
-              {t('source.savedUpdatedAt', { date: new Date(updatedAt).toLocaleString(i18n.language) })}
+              {t('source.savedUpdatedAt', { date: formatMemoryTime(updatedAt, i18n.language) })}
             </Text> : null}
           </View> : null}
             {updatedAt !== undefined && updatedAt > messageTimestamp ? (

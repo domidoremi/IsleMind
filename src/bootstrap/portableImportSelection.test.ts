@@ -13,7 +13,7 @@ import {
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA, USAGE_RECORD_SCHEMA, type UsagePortableSnapshot, type UsagePortableSnapshotRepository, type UsageRecord,
 } from '@/modules/diagnostics'
 import { createSqliteDocumentRepository, DocumentConflictError, SAVED_DOCUMENT_SCHEMA, type DocumentRepository, type SavedDocument } from '@/modules/documents'
-import { createPortableKnowledgeSnapshotService, createSqliteKnowledgeHybridIndex, createSqliteKnowledgeRepository, KNOWLEDGE_CHUNK_RECORD_SCHEMA, KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, KnowledgeSnapshotConflictError, type KnowledgeMemoryWrite } from '@/modules/knowledge'
+import { createPortableKnowledgeSnapshotService, createSqliteKnowledgeHybridIndex, createSqliteKnowledgeRepository, KNOWLEDGE_CHUNK_RECORD_SCHEMA, KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, KnowledgeSnapshotConflictError, type KnowledgeChunkRecord, type KnowledgeDocumentRecord, type KnowledgeMemoryWrite } from '@/modules/knowledge'
 import {
   createProviderCompactStateRepository, createProviderCompactUsageStore, createProviderHealthRepository,
   PROVIDER_HEALTH_STORAGE_KEY, providerRetryAfterRemainingMs, recordProviderFailure, retireProviderEndpointRetryState,
@@ -658,6 +658,30 @@ function openKnowledgeDateFixture() {
     fixture.close()
   } }
 }
+
+it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER])(
+  'reads retained local source date %s through reopened SQLite without rewriting it', async updatedAt => {
+    const fixture = openSqliteImportFixture()
+    const repository = createSqliteKnowledgeRepository(fixture.provider, { clock: { now: () => 40 } })
+    const document: KnowledgeDocumentRecord = { schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: 'retained-source-document', title: 'Retained date source',
+      mimeType: 'text/plain', size: 128, chunkCount: 1, status: 'ready' as const, createdAt: 0, updatedAt }
+    const chunks: KnowledgeChunkRecord[] = [{ schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: 'retained-source-chunk', documentId: document.id,
+      title: document.title, content: 'Retained source text 日本語 😀', ordinal: 0, createdAt: 0 }]
+    const original = JSON.stringify({ document, chunks })
+    try {
+      await repository.saveDocument(document, chunks)
+      const memory = await repository.saveMemory({ id: 'retained-source-memory', content: 'Retained source memory 日本語 😀',
+        status: 'active', scope: { kind: 'conversation', id: 'retained-source-conversation' }, sourceKind: 'manual', createdAt: 0, updatedAt })
+      const before = JSON.stringify(await repository.loadSnapshot())
+      const reopened = createSqliteKnowledgeRepository(fixture.provider, { clock: { now: () => 41 } })
+      expect(await reopened.readLocalSource({ type: 'knowledge', documentId: document.id })).toEqual({ type: 'knowledge', document, chunks })
+      expect(await reopened.readLocalSource({ type: 'memory', memoryId: memory.id, conversationId: 'retained-source-conversation' }))
+        .toEqual({ type: 'memory', memory })
+      expect(JSON.stringify(await reopened.loadSnapshot())).toBe(before)
+      expect(JSON.stringify({ document, chunks })).toBe(original)
+    } finally { fixture.close() }
+  },
+)
 
 const importedMemoryDateCases: { kind: 'Mem0' | 'knowledge backup'; value: number | string; expected: number; isoFallback?: string }[] = [
   { kind: 'Mem0', value: 8_640_000_000_000_001, expected: 40 },
