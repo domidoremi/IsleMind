@@ -102,6 +102,19 @@ it('sanitizes the published schema and revalidates persisted data without accept
   expect(() => parseModelsDevCatalog({}, stamp)).toThrow()
 })
 
+it('rejects oversized persisted provider catalogs before rebuilding model entries', () => {
+  const models = Object.fromEntries(Array.from({ length: 4097 }, (_, index) => [
+    `model-${index}`,
+    { id: `model-${index}`, values: { contextWindow: 65536 } },
+  ]))
+
+  expect(parseModelsDevCache({
+    schema: 'islemind.models-dev-catalog.v1',
+    fetchedAt: stamp,
+    providers: { openai: models },
+  })).toBeUndefined()
+})
+
 it('publishes catalog changes to previews without changing provider records', () => {
   const listener = jest.fn()
   const unsubscribe = subscribeModelsDevCatalog(listener)

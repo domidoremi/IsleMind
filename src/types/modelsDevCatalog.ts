@@ -4,6 +4,7 @@ import { MODEL_REASONING_EFFORTS } from './modelDeployment'
 
 export const MODELS_DEV_API_URL = 'https://models.dev/api.json'
 export const MODELS_DEV_CACHE_SCHEMA = 'islemind.models-dev-catalog.v1'
+const MAX_MODELS_PER_PROVIDER = 4096
 
 // Endpoint identity is intentional: presets, names and model-family prefixes
 // cannot identify a self-hosted deployment. Regions and plans stay separate.
@@ -84,7 +85,7 @@ export function parseModelsDevCatalog(value: unknown, fetchedAt: number): Models
     const entry = value[providerId]
     if (!record(entry) || entry.id !== providerId || !record(entry.models)) continue
     const models: Record<string, ModelsDevModelReference> = {}
-    if (Object.keys(entry.models).length > 4096) throw new Error('models.dev provider catalog is too large.')
+    if (Object.keys(entry.models).length > MAX_MODELS_PER_PROVIDER) throw new Error('models.dev provider catalog is too large.')
     for (const [id, model] of Object.entries(entry.models)) {
       if (!safeId(id) || !record(model) || model.id !== id) continue
       if (model.type !== undefined && model.type !== 'text') continue
@@ -129,7 +130,7 @@ export function parseModelsDevCache(value: unknown): ModelsDevCatalog | undefine
   const raw: Record<string, unknown> = {}
   for (const providerId of Object.keys(routes)) {
     const models = value.providers[providerId]
-    if (!record(models)) continue
+    if (!record(models) || Object.keys(models).length > MAX_MODELS_PER_PROVIDER) continue
     raw[providerId] = { id: providerId, models: Object.fromEntries(Object.entries(models).map(([id, item]) => {
       if (!record(item) || !record(item.values)) return [id, null]
       const fields = item.values
