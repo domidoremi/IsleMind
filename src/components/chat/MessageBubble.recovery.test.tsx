@@ -1,4 +1,4 @@
-import { act, fireEvent, render } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import * as Clipboard from 'expo-clipboard'
 import { router, Stack, useLocalSearchParams } from 'expo-router'
 import { renderRouter } from 'expo-router/testing-library'
@@ -14,7 +14,7 @@ import { useDocumentEditorController } from '@/presentation/features/documents/u
 import { speakText } from '@/services/speech'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import type { Conversation, Message } from '@/types/chatContracts'
-import { ChatActiveMessageItem } from './ChatActiveMessageItem'
+import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 import { ContextCapacitySheet } from './ContextCapacitySheet'
 import { MessageBubble } from './MessageBubble'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
@@ -222,7 +222,11 @@ it('keeps recorded activity open but drops the generation row when live text bec
   }
 })
 
-function ActiveMessageFixture({ answer, conversationId = props.conversationId }: { answer: Message; conversationId?: string }) {
+function ActiveMessageFixture({ answer, conversationId = props.conversationId, navigation }: {
+  answer: Message
+  conversationId?: string
+  navigation?: Partial<Pick<ChatActiveMessageItemProps, 'answerGroup' | 'linkedMessage' | 'onDismissLink' | 'multiSelectActive' | 'selectedMessageIds' | 'answerBusy'>>
+}) {
   const [activeActionMessageId, setActiveActionMessageId] = useState<string | null>(null)
   const noop = () => undefined
   return <ChatActiveMessageItem {...props} conversationId={conversationId} message={answer} provider={undefined} modelId="synthetic"
@@ -232,8 +236,76 @@ function ActiveMessageFixture({ answer, conversationId = props.conversationId }:
       hasPendingDialogs: () => false, subscribeDialogs: () => noop }}
     onApplyStarter={noop} refreshSkills={async () => {}} removeMessage={noop} openAgentWorkflowSettings={noop}
     repairAgentEvidenceFromMessage={noop} confirmActionFromMessage={noop} quoteMessage={noop} editUserMessage={noop}
-    startMessageMultiSelect={noop} />
+    startMessageMultiSelect={noop} {...navigation} />
 }
+
+it.each(['selected preview', 'selected current', 'busy preview'] as const)('keeps linked preview selection visible before returning (%s)', async mode => {
+  const preview: Message = { ...message, id: 'old-answer', status: 'done', content: 'Earlier synthetic answer.' }
+  const answer: Message = { ...preview, id: 'current-answer', answerVersionOf: preview.id, content: 'Current synthetic answer.', timestamp: 2 }
+  const original = JSON.stringify([preview, answer])
+  const onDismissLink = jest.fn()
+  const multiSelectActive = mode !== 'busy preview'
+  const linkedMessage = mode === 'selected current' ? answer : preview
+  const navigation = { answerGroup: { rootId: preview.id, messages: [preview, answer], selected: answer }, linkedMessage,
+    onDismissLink, multiSelectActive, selectedMessageIds: new Set(multiSelectActive ? [linkedMessage.id] : []), answerBusy: mode === 'busy preview' }
+  const label = mode === 'selected current' ? 'messageFocus.dismiss' : 'messageFocus.returnToSelected'
+  const view = await render(<ActiveMessageFixture answer={answer} navigation={navigation} />)
+  try {
+    expect(view.getByText(linkedMessage.content)).toBeTruthy()
+    await fireEvent.press(view.getByRole('button', { name: label }))
+    expect(onDismissLink).toHaveBeenCalledTimes(mode === 'selected preview' ? 0 : 1)
+    if (multiSelectActive) expect(view.getByRole('checkbox', { name: 'messageBubble.toggleMessageSelection' })).toHaveProp('accessibilityState', { checked: true })
+    if (mode === 'selected preview') {
+      expect(view.getByRole('button', { name: label })).toBeDisabled()
+      await view.rerender(<ActiveMessageFixture answer={answer} navigation={{ ...navigation, multiSelectActive: false, selectedMessageIds: new Set() }} />)
+      expect(view.getByRole('button', { name: label })).toBeEnabled()
+      await fireEvent.press(view.getByRole('button', { name: label }))
+      expect(onDismissLink).toHaveBeenCalledTimes(1)
+    }
+    expect(JSON.stringify([preview, answer])).toBe(original)
+  } finally { await view.unmount() }
+})
+
+it.each([[false, true, true], [true, true, true], [true, false, true], [true, true, false], [true, false, false]] as const)('keeps a selected answer visible (multi-select: %s, completed: %s, preview: %s)', async (multiSelectActive, completed, previewing) => {
+  const { conversationAnswerGroups } = jest.requireActual<typeof import('@/modules/conversations/domain/conversationAnswerVersions')>('@/modules/conversations/domain/conversationAnswerVersions')
+  const { appendConversationAnswerAttempt } = jest.requireActual<typeof import('@/modules/conversations/application/conversationAnswerVersions')>('@/modules/conversations/application/conversationAnswerVersions')
+  const question: Message = { ...message, id: 'question', role: 'user', content: 'Synthetic question.', status: 'done' }
+  const answer: Message = { ...message, id: 'first-answer', content: 'First synthetic answer.', status: 'done' }
+  const preview: Message = { ...message, answerVersionOf: answer.id, model: 'Interrupted model', content: 'Selected interrupted answer.' }
+  const running: Message = { ...answer, id: 'running-answer', content: 'Completed synthetic answer.', status: 'streaming', timestamp: 3 }
+  let conversation = { id: 'preview-chat', messages: [question, answer, preview] } as Conversation
+  const original = JSON.stringify(conversation)
+  conversation = { ...conversation, ...appendConversationAnswerAttempt(conversation, running, preview.id) }
+  let group = conversationAnswerGroups(conversation).at(-1)!
+  const navigation = { answerGroup: group, multiSelectActive: false, answerBusy: true, selectedMessageIds: new Set<string>() }
+  const view = await render(<ActiveMessageFixture answer={group.selected} navigation={navigation} />)
+  try {
+    if (previewing) {
+      await fireEvent.press(view.getByText('answerVersions.attempts'))
+      await fireEvent.press(view.getByText(preview.model!))
+    }
+    const displayed = previewing ? preview : answer
+    expect(view.getByText(displayed.content)).toBeTruthy()
+    const selectedMessageIds = new Set(multiSelectActive ? [displayed.id] : [])
+    await view.rerender(<ActiveMessageFixture answer={group.selected} navigation={{ ...navigation, multiSelectActive, selectedMessageIds }} />)
+    if (completed) conversation = { ...conversation, messages: conversation.messages.map(value => value.id === running.id ? { ...value, status: 'done' as const } : value) }
+    group = conversationAnswerGroups(conversation).at(-1)!
+    expect(group.selected.id).toBe(completed ? running.id : answer.id)
+    await view.rerender(<ActiveMessageFixture answer={group.selected} navigation={{ ...navigation, answerGroup: group, answerBusy: !completed, multiSelectActive, selectedMessageIds }} />)
+    expect(view.getByText(multiSelectActive ? displayed.content : running.content)).toBeTruthy()
+    if (multiSelectActive) {
+      expect(view.getByRole('checkbox', { name: 'messageBubble.toggleMessageSelection' })).toHaveProp('accessibilityState', { checked: true })
+      if (!previewing) {
+        await view.rerender(<ActiveMessageFixture answer={group.selected} navigation={{ ...navigation, answerGroup: group, answerBusy: !completed, multiSelectActive, selectedMessageIds: new Set() }} />)
+        expect(view.getByText(group.selected.content)).toBeTruthy()
+        expect(view.getByRole('checkbox', { name: 'messageBubble.toggleMessageSelection' })).toHaveProp('accessibilityState', { checked: false })
+      }
+      await view.rerender(<ActiveMessageFixture answer={group.selected} navigation={{ ...navigation, answerGroup: group, answerBusy: !completed }} />)
+      expect(view.getByText(completed ? running.content : displayed.content)).toBeTruthy()
+    }
+    expect(JSON.stringify({ id: 'preview-chat', messages: [question, answer, preview] })).toBe(original)
+  } finally { await view.unmount() }
+})
 
 it.each(['quick action', 'menu action'] as const)('reads only the displayed reply from the %s', async action => {
   jest.mocked(speakText).mockClear()
@@ -412,6 +484,44 @@ it.each([
   })
 })
 
+function localUsageSnapshot(providerId: string, requestId?: string): UsageStatisticsSnapshot {
+  const records: UsageRecord[] = requestId ? [{
+    schema: 'islemind.usage-record.v1', id: requestId, occurredAt: 100, completedAt: 200,
+    providerId, providerName: 'Synthetic local connection', requestedModel: requestId, upstreamModel: requestId,
+    operationSource: 'chat', dataSource: 'legacy-message', measurementSource: 'unavailable', status: 'success',
+    durationMs: 100, attempt: 0, attemptReason: 'initial', tokens: {}, costProvenance: 'unavailable',
+  }] : []
+  const requests = projectUsageRequests(records)
+  return { summary: summarizeUsageRecords(records), trends: [], providers: [], models: [], conversations: [],
+    records: { records, hasMore: false, total: records.length }, requests: { requests, hasMore: false, total: requests.length } }
+}
+
+it('explains a failed local usage read and retries the same connection until saved usage is available', async () => {
+  const providerId = 'connection%2Fpart'
+  const rawError = 'synthetic local usage read failure'
+  const emptySnapshot = { summary: summarizeUsageRecords([]), trends: [], providers: [], models: [], conversations: [],
+    records: { records: [], hasMore: false, total: 0 }, requests: { requests: [], hasMore: false, total: 0 } }
+  mockUsageStatistics.mockRejectedValueOnce(new Error(rawError)).mockRejectedValueOnce(new Error(rawError))
+    .mockResolvedValueOnce(emptySnapshot)
+  const view = await renderRouter({ index: () => <ProviderLocalUsage providerId={providerId} active /> })
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const retry = await view.findByRole('button', { name: 'common.retry' })
+    await waitFor(() => expect(mockUsageStatistics).toHaveBeenCalledTimes(attempt))
+    expect(view.getByRole('alert')).toHaveTextContent('usage.loadFailed')
+    expect(view.queryByText(rawError)).toBeNull()
+    expect(view.queryByText('usage.emptyTitle')).toBeNull()
+    expect(mockUsageStatistics).toHaveBeenLastCalledWith(expect.objectContaining({
+      filter: expect.objectContaining({ providerIds: [providerId], includeEstimated: true }), limit: 5,
+    }))
+    await fireEvent.press(retry)
+  }
+  await view.findByText('usage.emptyTitle')
+  expect(mockUsageStatistics).toHaveBeenCalledTimes(3)
+  expect(view.queryByRole('alert')).toBeNull()
+  expect(view.queryByRole('button', { name: 'common.retry' })).toBeNull()
+  expect(view.getByRole('button', { name: 'usage.viewConnectionUsage' })).toBeTruthy()
+})
+
 it('preserves the connection ID when opening full usage from the local usage panel', async () => {
   const providerId = 'connection%2Fpart'
   mockUsageStatistics.mockResolvedValue({ summary: summarizeUsageRecords([]), trends: [], providers: [], models: [], conversations: [],
@@ -426,6 +536,84 @@ it('preserves the connection ID when opening full usage from the local usage pan
   await view.findByTestId('usage-filters-toggle')
   expect(mockUsageStatistics).toHaveBeenLastCalledWith(expect.objectContaining({
     filter: expect.objectContaining({ providerIds: [providerId] }), limit: 100, offset: 0,
+  }))
+})
+
+it('reloads local connection usage after returning from full usage', async () => {
+  const providerId = 'connection%2Fpart'
+  mockUsageStatistics.mockResolvedValueOnce(localUsageSnapshot(providerId, 'previous-local-request'))
+    .mockResolvedValue(localUsageSnapshot(providerId))
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'settings/providers': () => <ProviderLocalUsage providerId={providerId} active />,
+    'settings/usage': UsageStatisticsRoute,
+  }, { initialUrl: '/settings/providers' })
+  await view.findByTestId('provider-recent-request-previous-local-request')
+  await fireEvent.press(view.getByRole('button', { name: 'usage.viewConnectionUsage' }))
+  await view.findByTestId('usage-filters-toggle')
+  await fireEvent.press(view.getByRole('button', { name: 'common.back' }))
+  await view.findByTestId('provider-local-usage')
+  expect(await view.findByText('usage.emptyTitle')).toBeTruthy()
+  expect(view.queryByTestId('provider-recent-request-previous-local-request')).toBeNull()
+  expect(mockUsageStatistics.mock.calls.filter(([request]) => request.limit === 5)).toHaveLength(2)
+  expect(mockUsageStatistics).toHaveBeenLastCalledWith(expect.objectContaining({
+    filter: expect.objectContaining({ providerIds: [providerId], includeEstimated: true }), limit: 5,
+  }))
+})
+
+it.each(['success', 'failure'] as const)('ignores the previous local usage read ending in %s after returning', async outcome => {
+  const providerId = 'connection%2Fpart'
+  let resolvePrevious!: (snapshot: UsageStatisticsSnapshot) => void
+  let rejectPrevious!: (error: Error) => void
+  let resolveCurrent!: (snapshot: UsageStatisticsSnapshot) => void
+  const previous = new Promise<UsageStatisticsSnapshot>((resolve, reject) => { resolvePrevious = resolve; rejectPrevious = reject })
+  const current = new Promise<UsageStatisticsSnapshot>(resolve => { resolveCurrent = resolve })
+  let localReads = 0
+  mockUsageStatistics.mockImplementation(request => request.limit === 5
+    ? (++localReads === 1 ? previous : current) : Promise.resolve(localUsageSnapshot(providerId)))
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'settings/providers': () => <ProviderLocalUsage providerId={providerId} active />,
+    'settings/usage': UsageStatisticsRoute,
+  }, { initialUrl: '/settings/providers' })
+  await waitFor(() => expect(localReads).toBe(1))
+  await fireEvent.press(view.getByRole('button', { name: 'usage.viewConnectionUsage' }))
+  await view.findByTestId('usage-filters-toggle')
+  await fireEvent.press(view.getByRole('button', { name: 'common.back' }))
+  await waitFor(() => expect(localReads).toBe(2))
+  await act(() => resolveCurrent(localUsageSnapshot(providerId, 'current-local-request')))
+  await view.findByTestId('provider-recent-request-current-local-request')
+  await act(() => outcome === 'success'
+    ? resolvePrevious(localUsageSnapshot(providerId, 'previous-local-request')) : rejectPrevious(new Error('Synthetic previous local read failure')))
+  expect(view.getByTestId('provider-recent-request-current-local-request')).toBeTruthy()
+  expect(view.queryByTestId('provider-recent-request-previous-local-request')).toBeNull()
+  expect(view.queryByRole('alert')).toBeNull()
+})
+
+it.each(['success', 'failure'] as const)('ignores a local usage read ending in %s after switching connections', async outcome => {
+  const providerId = 'connection%2Fpart', nextProviderId = 'connection/part'
+  let resolvePrevious!: (snapshot: UsageStatisticsSnapshot) => void
+  let rejectPrevious!: (error: Error) => void
+  mockUsageStatistics.mockReturnValueOnce(new Promise<UsageStatisticsSnapshot>((resolve, reject) => { resolvePrevious = resolve; rejectPrevious = reject }))
+    .mockResolvedValueOnce(localUsageSnapshot(nextProviderId, 'current-local-request'))
+  const view = await renderRouter({ index: function ConnectionUsage() {
+    const [selectedId, selectId] = useState(providerId)
+    return <>
+      <Text accessibilityRole="button" onPress={() => selectId(nextProviderId)}>Switch connection</Text>
+      <ProviderLocalUsage providerId={selectedId} active />
+    </>
+  } })
+  await waitFor(() => expect(mockUsageStatistics).toHaveBeenCalledTimes(1))
+  await fireEvent.press(view.getByRole('button', { name: 'Switch connection' }))
+  await view.findByTestId('provider-recent-request-current-local-request')
+  await act(() => outcome === 'success'
+    ? resolvePrevious(localUsageSnapshot(providerId, 'previous-local-request')) : rejectPrevious(new Error('Synthetic previous connection read failure')))
+  expect(view.getByTestId('provider-recent-request-current-local-request')).toBeTruthy()
+  expect(view.queryByTestId('provider-recent-request-previous-local-request')).toBeNull()
+  expect(view.queryByRole('alert')).toBeNull()
+  expect(mockUsageStatistics).toHaveBeenCalledTimes(2)
+  expect(mockUsageStatistics).toHaveBeenLastCalledWith(expect.objectContaining({
+    filter: expect.objectContaining({ providerIds: [nextProviderId], includeEstimated: true }), limit: 5,
   }))
 })
 

@@ -457,12 +457,14 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       if (!root) throw new Error('File storage is unavailable')
       const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
       const uri = `${root}${safeName}-${suffix}.isleskill`
+      let handedToSharing = false
       try {
         await FileSystem.writeAsStringAsync(uri, raw, { encoding: FileSystem.EncodingType.UTF8 })
         if (signal?.aborted) return
         const sharingAvailable = await Sharing.isAvailableAsync()
         if (signal?.aborted) return
         if (sharingAvailable) {
+          handedToSharing = true
           await Sharing.shareAsync(uri, {
             mimeType: 'application/json',
             dialogTitle: `${skill.name}.isleskill`,
@@ -472,7 +474,8 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
         } else if (copied === true) receiptKey = 'skills.exported'
         else throw new Error(t('chat.clipboardUnavailable'))
       } finally {
-        await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined)
+        // The share receiver can still be reading after its sheet closes.
+        if (!handedToSharing) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined)
       }
     }
     if (signal?.aborted) return

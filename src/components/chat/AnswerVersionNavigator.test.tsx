@@ -76,3 +76,24 @@ it('lets a paused attempt be previewed without advertising an active generation'
   await fireEvent.press(row)
   expect(onPreviewAttempt).toHaveBeenCalledWith(paused)
 })
+
+it.each([false, true])('keeps the viewed attempt while message selection disables version navigation (completed answer: %s)', async completed => {
+  const selected: Message = { id: 'selected', role: 'assistant', content: 'Selected answer', status: completed ? 'done' : 'cancelled', timestamp: 1 }
+  const preview: Message = { ...selected, id: 'preview', answerVersionOf: selected.id, content: 'Viewed attempt', status: 'cancelled' }
+  const onPreviewAttempt = jest.fn(), onSelect = jest.fn()
+  const input = { group: { rootId: selected.id, messages: [selected, preview], selected }, displayedMessage: preview,
+    busy: false, disabled: false, onSelect, onPreviewAttempt }
+  const label = completed ? 'answerVersions.returnToAnswer' : 'answerVersions.returnToAttempt'
+  const view = await render(<AnswerVersionNavigator {...input} />)
+  try {
+    expect(view.getByRole('button', { name: label })).toBeEnabled()
+    await view.rerender(<AnswerVersionNavigator {...input} disabled />)
+    await fireEvent.press(view.getByRole('button', { name: label }))
+    expect(onPreviewAttempt).not.toHaveBeenCalled()
+    expect(view.getByRole('button', { name: label })).toBeDisabled()
+    await view.rerender(<AnswerVersionNavigator {...input} />)
+    await fireEvent.press(view.getByRole('button', { name: label }))
+    expect(onPreviewAttempt.mock.calls).toEqual([[]])
+    expect(onSelect).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})

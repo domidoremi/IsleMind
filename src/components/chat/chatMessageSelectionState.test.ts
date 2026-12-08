@@ -28,6 +28,39 @@ beforeEach(() => {
   useChatStore.setState({ conversations: [mockConversation], draftConversationIds: new Set(), currentId: mockConversation.id })
 })
 
+it.each(['user', 'assistant'] as const)('inserts a well-formed long %s quote without changing the saved transcript', async role => {
+  const prefix = '中'.repeat(5999)
+  const body = `${prefix}\u{1F30A}tail`
+  const message: Message = { ...mockUser, role, content: body, responseText: role === 'assistant' ? body : undefined }
+  const conversation = { ...mockConversation, messages: [message] }
+  const original = JSON.stringify(conversation)
+  useChatStore.setState({ conversations: [conversation] })
+  const onApplyStarter = jest.fn(), updateConversation = jest.fn(), safeStopMessage = jest.fn()
+  const setActiveActionMessageId = jest.fn(), toast = jest.fn()
+  const options = { conversation, onApplyStarter, updateConversation, safeStopMessage, setActiveActionMessageId,
+    dialog: { toast }, t: (key: string) => key,
+  } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  const view = await renderHook(() => useChatMessageSelectionController(options))
+  try {
+    await act(() => view.result.current.startMessageMultiSelect(message))
+    expect(view.result.current.selectedMessages).toEqual([message])
+    await act(() => view.result.current.quoteMessage(message))
+    expect(onApplyStarter).toHaveBeenCalledTimes(1)
+    const [draft, attachments, restoreIfEmpty] = onApplyStarter.mock.calls[0]
+    const expected = `messageBubble.quoteDraftHeader\n> ${prefix}\n> \n> …\n\n`
+    expect({ matches: draft === expected, length: draft.length, tail: draft.slice(-18), attachments, restoreIfEmpty })
+      .toEqual({ matches: true, length: expected.length, tail: expected.slice(-18), attachments: undefined, restoreIfEmpty: false })
+    expect(view.result.current.multiSelectActive).toBe(false)
+    expect(view.result.current.selectedMessages).toEqual([])
+    expect(setActiveActionMessageId).toHaveBeenLastCalledWith(null)
+    expect(toast).toHaveBeenCalledWith({ title: 'messageBubble.quoteInserted', tone: 'mint' })
+    expect(updateConversation).not.toHaveBeenCalled()
+    expect(safeStopMessage).not.toHaveBeenCalled()
+    expect(JSON.stringify(conversation)).toBe(original)
+    expect(JSON.stringify(useChatStore.getState().conversations[0])).toBe(original)
+  } finally { await view.unmount() }
+})
+
 it.each(['success', 'failure', 'unmounted', 'restored'] as const)('does not trim history before Stop or after an abandoned edit (%s)', async outcome => {
   let finish!: (success: boolean) => void
   const stopping = new Promise<boolean>(resolve => { finish = resolve })

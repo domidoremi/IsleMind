@@ -44,6 +44,8 @@ export function ChatActiveNavigationRail({
     assistantNavigationJumping,
     assistantNavigationItems,
     assistantNavigationVisible,
+    handleAssistantNavigationBlur,
+    handleAssistantNavigationFocus,
     handleAssistantNavigationInteractionEnd,
     handleAssistantNavigationInteractionStart,
     messageListAwayFromBottom,
@@ -81,6 +83,8 @@ export function ChatActiveNavigationRail({
             onJumpToLatest={scrollToMessageListBottom}
             onInteractionStart={handleAssistantNavigationInteractionStart}
             onInteractionEnd={handleAssistantNavigationInteractionEnd}
+            onFocus={handleAssistantNavigationFocus}
+            onBlur={handleAssistantNavigationBlur}
           />
         ) : null}
       </AnimatePresence>

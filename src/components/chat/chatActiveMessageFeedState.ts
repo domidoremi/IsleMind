@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { MotionIntensity } from '@/theme/themeMotion'
 import type { ConversationTaskActivityRecord } from '@/modules/tasks'
 import type { Conversation } from '@/types/chatContracts'
+import { selectConversationDisplayMessages } from '@/modules/conversations'
 
 import {
   buildMessageListAccessibility,
@@ -71,6 +72,8 @@ export function useChatActiveMessageFeedState({
     requestMessageLayoutScroll,
   } = messageListController
   const messageListDrawDistance = resolveMessageListDrawDistance(Platform.OS, viewportHeight)
+  const displayedMessageCount = useMemo(() => selectConversationDisplayMessages(conversation).length,
+    [conversation.messages, conversation.answerVersionSelections])
   const messageListMotion = resolveMessageListMotion(conversation.messages.length, motion)
   const messageListExtraData = useMemo(() => buildMessageListExtraData({
     activeActionMessageId,
@@ -85,9 +88,9 @@ export function useChatActiveMessageFeedState({
   const messageListAccessibility = useMemo(() => buildMessageListAccessibility({
     activityLabel,
     isStreaming,
-    messageCount: conversation.messages.length,
+    messageCount: displayedMessageCount,
     t,
-  }), [activityLabel, conversation.messages.length, isStreaming, t])
+  }), [activityLabel, displayedMessageCount, isStreaming, t])
 
   return {
     editUserMessage,

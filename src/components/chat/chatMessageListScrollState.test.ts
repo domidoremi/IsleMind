@@ -1,7 +1,9 @@
 import { act, renderHook } from '@testing-library/react-native'
 import type { FlashListRef } from '@shopify/flash-list'
+import { useRecyclerViewController } from '@shopify/flash-list/dist/recyclerview/hooks/useRecyclerViewController'
 import { Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
-import type { Message } from '@/types/chatContracts'
+import type { Conversation, Message } from '@/types/chatContracts'
+import { appendConversationAnswerAttempt, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
 import { useChatMessageListScrollController } from './chatMessageListScrollState'
 
 function fixture() {
@@ -46,6 +48,40 @@ const scrollEvent = (y: number, height: number) => ({ nativeEvent: {
 function longFeed(message: Message) {
   return Array.from({ length: 80 }, (_, index) => ({ ...message, id: `reply-${index}` }))
 }
+
+it.each((['covered', 'conversation', 'single-answer'] as const).flatMap(change =>
+  (['focus', 'gesture'] as const).map(owner => ({ change, owner })),
+))('releases navigation $owner ownership when $change removes the rail', async ({ change, owner }) => {
+  const { props } = fixture()
+  props.messages = longFeed(props.messages[0]).slice(0, 3)
+  const original = JSON.stringify(props.messages)
+  const { result, rerender, unmount } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  try {
+    await act(() => {
+      result.current.handleAssistantNavigationInteractionStart()
+      if (owner === 'focus') {
+        result.current.handleAssistantNavigationInteractionEnd()
+        result.current.handleAssistantNavigationFocus()
+      }
+    })
+    await advance(2_300)
+    expect(result.current.assistantNavigationFloatingVisible).toBe(true)
+    const nextProps = change === 'covered' ? { ...props, active: false }
+      : change === 'conversation' ? { ...props, conversationId: 'second' }
+        : { ...props, messages: props.messages.slice(0, 1) }
+    await rerender(nextProps)
+    expect(result.current.assistantNavigationFloatingVisible).toBe(false)
+    const restoredProps = change === 'conversation' ? nextProps : props
+    await rerender(restoredProps)
+    await act(() => {
+      result.current.handleListScrollBeginDrag()
+      result.current.handleListScrollEndDrag()
+    })
+    await advance(2_200)
+    expect(result.current.assistantNavigationFloatingVisible).toBe(false)
+    expect(JSON.stringify(props.messages)).toBe(original)
+  } finally { await unmount() }
+})
 
 it.each(['load-first', 'layout-first'] as const)('starts an ordinary long feed at the measured bottom (%s)', async order => {
   const { props, scroll } = fixture()
@@ -196,7 +232,7 @@ it('restores the retained reading anchor after a covered chat is remeasured', as
 })
 
 it('does not let the initial bottom correction override an early jump to an older reply', async () => {
-  const { props, scroll, scrollToIndex } = fixture()
+  const { props, scroll, scrollToOffset, scrollToIndex } = fixture()
   props.messages = longFeed(props.messages[0])
   const { result } = await renderHook(useChatMessageListScrollController, { initialProps: props })
   await act(() => {
@@ -207,12 +243,146 @@ it('does not let the initial bottom correction override an early jump to an olde
   expect(scroll).toHaveBeenCalled()
   const calls = scroll.mock.calls.length
   await act(() => result.current.scrollToAssistantNavigationItem(result.current.assistantNavigationItems[0], { animated: false }))
-  expect(scrollToIndex).toHaveBeenCalledWith({ index: 0, animated: false, viewPosition: 0, viewOffset: 80 })
+  expect(scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false, skipFirstItemOffset: true })
+  expect(scrollToIndex).not.toHaveBeenCalled()
   await act(() => result.current.handleListContentSizeChange(360, 8_300))
   await advance(1_500)
 
   expect(scroll).toHaveBeenCalledTimes(calls)
   expect(props.autoStickToBottom.current).toBe(false)
+})
+
+it.each(['finish', 'drag', 'cover', 'unmount'] as const)('owns an older-answer jump through actual FlashList layout steps (%s)', async action => {
+  const { props } = fixture()
+  props.messages = longFeed(props.messages[0])
+  const scrollTo = jest.fn()
+  const native = { current: { scrollTo } } as unknown as Parameters<typeof useRecyclerViewController<Message>>[2]
+  const anchor = { current: null } as unknown as Parameters<typeof useRecyclerViewController<Message>>[3]
+  // Synthetic measurements; the installed FlashList owns the real async scroll loop.
+  const layout = (index: number) => ({ x: 0, y: index * 100, width: 360, height: 100 })
+  const manager = {
+    props: { data: props.messages }, firstItemOffset: 80,
+    getDataLength: () => props.messages.length,
+    getWindowSize: () => ({ width: 360, height: viewportHeight }),
+    getLayout: layout, tryGetLayout: layout,
+    getAbsoluteLastScrollOffset: () => 4_000,
+    getMaxScrollOffset: () => 8_080 - viewportHeight,
+    getIsFirstLayoutComplete: () => true,
+    hasStableDataKeys: () => false,
+    computeVisibleIndices: () => ({ startIndex: 40, endIndex: 46 }),
+    setOffsetProjectionEnabled: jest.fn(), setScrollDirection: jest.fn(),
+    updateScrollOffset: jest.fn((offset: number) => offset),
+  } as unknown as Parameters<typeof useRecyclerViewController<Message>>[0]
+  const view = await renderHook((input: typeof props) => {
+    const flashList = useRecyclerViewController<Message>(manager, input.listRef, native, anchor)
+    return { flashList, controller: useChatMessageListScrollController(input) }
+  }, { initialProps: props })
+  try {
+    await act(() => {
+      view.result.current.controller.handleListLayout(listLayout)
+      view.result.current.controller.handleListContentSizeChange(360, 8_080)
+      view.result.current.controller.handleListScrollBeginDrag()
+      view.result.current.controller.handleListScroll(scrollEvent(4_000, 8_080))
+      view.result.current.controller.handleListLoad()
+    })
+    const item = view.result.current.controller.assistantNavigationItems[12]
+    await act(() => view.result.current.controller.scrollToAssistantNavigationItem(item, { animated: false }))
+    if (action === 'drag') await act(view.result.current.controller.handleListScrollBeginDrag)
+    if (action === 'cover') await view.rerender({ ...props, active: false })
+    if (action === 'unmount') await view.unmount()
+    const calls = scrollTo.mock.calls.length
+    // FlashList normally releases these callbacks on its following layouts.
+    for (let step = 0; step < 6; step++) await act(view.result.current.flashList.applyOffsetCorrection)
+    await advance()
+    if (action === 'finish') {
+      expect(scrollTo).toHaveBeenLastCalledWith({ x: 0, y: 1_200, animated: false })
+    } else {
+      expect(scrollTo).toHaveBeenCalledTimes(calls)
+    }
+  } finally { if (action !== 'unmount') await view.unmount() }
+})
+
+it('waits for an older answer measurement and follows row and header changes until settled', async () => {
+  const { props, scrollToOffset } = fixture()
+  props.messages = longFeed(props.messages[0])
+  let rowY: number | undefined
+  props.listRef.current!.getLayout = () => rowY === undefined ? undefined : { x: 0, y: rowY, width: 360, height: 100 }
+  const view = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  try {
+    await act(() => view.result.current.scrollToAssistantNavigationItem(view.result.current.assistantNavigationItems[12]))
+    expect(scrollToOffset).not.toHaveBeenCalled()
+    rowY = 1_200
+    await advance(80)
+    expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 1_200, animated: true, skipFirstItemOffset: true })
+    rowY = 1_400
+    await advance(80)
+    expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 1_400, animated: false, skipFirstItemOffset: true })
+    await view.rerender({ ...props, messageListTopInset: 104 })
+    await advance(80)
+    expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 1_376, animated: false, skipFirstItemOffset: true })
+    await advance(200)
+    const settledCalls = scrollToOffset.mock.calls.length
+    rowY = 1_600
+    await advance()
+    expect(scrollToOffset).toHaveBeenCalledTimes(settledCalls)
+  } finally { await view.unmount() }
+})
+
+it.each(['touch', 'conversation change', 'target deletion'] as const)('cancels older-answer corrections after %s', async action => {
+  const { props, scrollToOffset } = fixture()
+  props.messages = longFeed(props.messages[0])
+  let rowY = 1_200
+  props.listRef.current!.getLayout = () => ({ x: 0, y: rowY, width: 360, height: 100 })
+  const view = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  try {
+    const item = view.result.current.assistantNavigationItems[12]
+    await act(() => view.result.current.scrollToAssistantNavigationItem(item, { animated: false }))
+    expect(scrollToOffset).toHaveBeenCalledTimes(1)
+    if (action === 'touch') await act(view.result.current.handleListTouchStart)
+    if (action === 'conversation change') await view.rerender({ ...props, conversationId: 'second' })
+    if (action === 'target deletion') await view.rerender({ ...props, messages: props.messages.filter(message => message.id !== item.messageId) })
+    rowY = 1_600
+    await advance()
+    expect(scrollToOffset).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('replaces an older jump by message identity and lets an explicit latest action cancel the replacement', async () => {
+  const { props, scrollToOffset, scroll } = fixture()
+  props.messages = longFeed(props.messages[0])
+  props.listRef.current!.getLayout = index => ({ x: 0, y: index * 100, width: 360, height: 100 })
+  const view = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  try {
+    await act(() => view.result.current.scrollToAssistantNavigationItem(view.result.current.assistantNavigationItems[12], { animated: false }))
+    await act(() => view.result.current.scrollToAssistantNavigationItem(view.result.current.assistantNavigationItems[24], { animated: false }))
+    expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 2_400, animated: false, skipFirstItemOffset: true })
+    // An earlier row disappears; the selected message now has a different index.
+    await view.rerender({ ...props, messages: props.messages.slice(1) })
+    await advance(80)
+    expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 2_300, animated: false, skipFirstItemOffset: true })
+    const calls = scrollToOffset.mock.calls.length
+    await act(view.result.current.scrollToMessageListBottom)
+    await advance()
+    expect(scrollToOffset).toHaveBeenCalledTimes(calls)
+    expect(scroll).toHaveBeenCalledWith({ animated: true })
+  } finally { await view.unmount() }
+})
+
+it.each(['unmeasured', 'unstable'] as const)('bounds older-answer corrections for an %s layout', async state => {
+  const { props, scrollToOffset } = fixture()
+  props.messages = longFeed(props.messages[0])
+  let rowY = 1_200
+  const layout = jest.fn(() => state === 'unmeasured' ? undefined : { x: 0, y: rowY += 100, width: 360, height: 100 })
+  props.listRef.current!.getLayout = layout
+  const view = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  try {
+    await act(() => view.result.current.scrollToAssistantNavigationItem(view.result.current.assistantNavigationItems[12], { animated: false }))
+    await advance()
+    expect(layout).toHaveBeenCalledTimes(10)
+    expect(scrollToOffset).toHaveBeenCalledTimes(state === 'unmeasured' ? 0 : 10)
+    await advance()
+    expect(layout).toHaveBeenCalledTimes(10)
+  } finally { await view.unmount() }
 })
 
 it('does not offer a latest message when the empty welcome content scrolls', async () => {
@@ -241,6 +411,123 @@ it('removes the latest-message action immediately when the last messages are del
   await rerender({ ...props, messages: [] })
   expect(result.current.messageListAwayFromBottom).toBe(false)
   expect(result.current.unreadMessageCount).toBe(0)
+})
+
+it.each(['unread', 'read', 'tail'] as const)('keeps only surviving unread messages after removing the %s records', async removed => {
+  const { props, scroll, scrollToOffset } = fixture()
+  const initial = ['question', 'read-answer'].map((id, index): Message => ({
+    id, role: index === 0 ? 'user' : 'assistant', content: id, timestamp: index, status: 'done',
+  }))
+  const incoming = ['new|answer', 'next-answer'].map((id, index): Message => ({
+    id, role: 'assistant', content: id, timestamp: index + 2, status: 'done',
+  }))
+  let conversation: Conversation = { id: props.conversationId, title: 'Synthetic unread test', providerId: 'unused', model: 'unused',
+    systemPrompt: '', temperature: 0.7, maxTokens: 100, createdAt: 0, updatedAt: 0, messages: initial }
+  const original = JSON.stringify([initial, incoming])
+  const input = () => ({ ...props, messages: selectConversationDisplayMessages(conversation), allMessages: conversation.messages })
+  const view = await renderHook(useChatMessageListScrollController, { initialProps: input() })
+  try {
+    await advance()
+    await act(view.result.current.handleListScrollBeginDrag)
+    await act(() => view.result.current.handleListScroll(scrollEvent(80, 1_200)))
+    expect(view.result.current.messageListAwayFromBottom).toBe(true)
+    conversation = { ...conversation, messages: [...initial, ...incoming] }
+    await view.rerender(input())
+    expect(view.result.current.unreadMessageCount).toBe(2)
+    const omitted = new Set(removed === 'unread' ? [incoming[0].id] : removed === 'read' ? [initial[1].id] : incoming.map(item => item.id))
+    conversation = { ...conversation, ...retainConversationMessages(conversation, conversation.messages.filter(item => !omitted.has(item.id))) }
+    await view.rerender(input())
+    const expected = removed === 'unread' ? 1 : removed === 'read' ? 2 : 0
+    expect(view.result.current.unreadMessageCount).toBe(expected)
+    expect(view.result.current.messageListAwayFromBottom).toBe(true)
+    const scrollCalls = scroll.mock.calls.length, offsetCalls = scrollToOffset.mock.calls.length
+    await view.rerender(input())
+    expect(view.result.current.unreadMessageCount).toBe(expected)
+    expect(scroll).toHaveBeenCalledTimes(scrollCalls)
+    expect(scrollToOffset).toHaveBeenCalledTimes(offsetCalls)
+    expect(JSON.stringify([initial, incoming])).toBe(original)
+    await act(view.result.current.scrollToMessageListBottom)
+    expect(view.result.current.unreadMessageCount).toBe(0)
+    const another: Message = { ...incoming[0], id: 'after-clear' }
+    conversation = { ...conversation, messages: [...conversation.messages, another] }
+    await view.rerender(input())
+    expect(view.result.current.unreadMessageCount).toBe(1)
+  } finally { await view.unmount() }
+})
+
+it.each(['browse old version', 'delete hidden new version', 'delete original version'] as const)('keeps unread arrivals accurate after a regenerated answer completes: %s', async action => {
+  const { props } = fixture()
+  const question: Message = { id: 'question', role: 'user', content: 'Question', timestamp: 0, status: 'done' }
+  const original: Message = { id: 'original|answer', role: 'assistant', content: 'Original answer', timestamp: 1, status: 'done' }
+  const attempt: Message = { id: 'new-answer', role: 'assistant', content: 'New answer', timestamp: 2, status: 'streaming' }
+  let conversation: Conversation = { id: props.conversationId, title: 'Synthetic versions test', providerId: 'unused', model: 'unused',
+    systemPrompt: '', temperature: 0.7, maxTokens: 100, createdAt: 0, updatedAt: 0, messages: [question, original] }
+  const source = JSON.stringify([question, original, attempt])
+  const input = () => ({ ...props, messages: selectConversationDisplayMessages(conversation), allMessages: conversation.messages })
+  const view = await renderHook(useChatMessageListScrollController, { initialProps: input() })
+  try {
+    await advance()
+    await act(view.result.current.handleListScrollBeginDrag)
+    await act(() => view.result.current.handleListScroll(scrollEvent(80, 1_200)))
+    conversation = { ...conversation, ...appendConversationAnswerAttempt(conversation, attempt, original.id) }
+    await view.rerender(input())
+    expect(view.result.current.unreadMessageCount).toBe(1)
+    conversation = { ...conversation, messages: conversation.messages.map(item => item.id === attempt.id ? { ...item, status: 'done' } : item) }
+    await view.rerender(input())
+    expect(view.result.current.unreadMessageCount).toBe(1)
+    if (action !== 'delete original version') {
+      conversation = selectConversationAnswerVersion(conversation, original.id)
+      await view.rerender(input())
+      expect(view.result.current.unreadMessageCount).toBe(1)
+    }
+    if (action !== 'browse old version') {
+      const removed = action === 'delete hidden new version' ? attempt.id : original.id
+      conversation = { ...conversation, ...retainConversationMessages(conversation, conversation.messages.filter(item => item.id !== removed)) }
+      await view.rerender(input())
+    }
+    expect(view.result.current.unreadMessageCount).toBe(action === 'delete hidden new version' ? 0 : 1)
+    expect(JSON.stringify([question, original, attempt])).toBe(source)
+  } finally { await view.unmount() }
+})
+
+it.each(['latest action', 'reaching bottom', 'conversation change'] as const)('does not revive cleared arrivals when the root answer is deleted (%s)', async clearedBy => {
+  const { props } = fixture()
+  const question: Message = { id: 'question', role: 'user', content: 'Question', timestamp: 0, status: 'done' }
+  const original: Message = { id: 'original', role: 'assistant', content: 'Original answer', timestamp: 1, status: 'done' }
+  const attempt: Message = { id: 'attempt', role: 'assistant', content: 'New answer', timestamp: 2, status: 'streaming' }
+  let conversation: Conversation = { id: props.conversationId, title: 'Synthetic read versions', providerId: 'unused', model: 'unused',
+    systemPrompt: '', temperature: 0.7, maxTokens: 100, createdAt: 0, updatedAt: 0, messages: [question, original] }
+  const source = JSON.stringify([question, original, attempt])
+  const input = () => ({ ...props, conversationId: conversation.id, messages: selectConversationDisplayMessages(conversation), allMessages: conversation.messages })
+  const view = await renderHook(useChatMessageListScrollController, { initialProps: input() })
+  try {
+    await advance()
+    await act(view.result.current.handleListScrollBeginDrag)
+    await act(() => view.result.current.handleListScroll(scrollEvent(80, 1_200)))
+    conversation = { ...conversation, ...appendConversationAnswerAttempt(conversation, attempt, original.id) }
+    await view.rerender(input())
+    expect(view.result.current.unreadMessageCount).toBe(1)
+    conversation = { ...conversation, messages: conversation.messages.map(item => item.id === attempt.id ? { ...item, status: 'done' } : item) }
+    await view.rerender(input())
+    if (clearedBy === 'latest action') await act(view.result.current.scrollToMessageListBottom)
+    if (clearedBy === 'reaching bottom') await act(() => view.result.current.handleListScroll(scrollEvent(1_200 - viewportHeight, 1_200)))
+    if (clearedBy === 'conversation change') {
+      conversation = { ...conversation, id: 'second' }
+      await view.rerender(input())
+    }
+    expect(view.result.current.unreadMessageCount).toBe(0)
+    await act(view.result.current.handleListScrollBeginDrag)
+    await act(() => view.result.current.handleListScroll(scrollEvent(80, 1_200)))
+    conversation = { ...conversation, ...retainConversationMessages(conversation, conversation.messages.filter(item => item.id !== original.id)) }
+    await view.rerender(input())
+    expect(view.result.current.unreadMessageCount).toBe(0)
+    expect(props.lastScrollOffset.current).toBe(80)
+    const next: Message = { ...attempt, id: 'after-clear' }
+    conversation = { ...conversation, ...appendConversationAnswerAttempt(conversation, next, attempt.id) }
+    await view.rerender(input())
+    expect(view.result.current.unreadMessageCount).toBe(1)
+    expect(JSON.stringify([question, original, attempt])).toBe(source)
+  } finally { await view.unmount() }
 })
 
 it('can leave a conversation during the initial bottom scroll without a late access to its unmounted list', async () => {

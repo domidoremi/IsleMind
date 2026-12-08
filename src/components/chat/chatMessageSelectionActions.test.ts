@@ -112,12 +112,31 @@ it('exports identical public Markdown to clipboard and file with consent, withou
   expect(FileSystem.makeDirectoryAsync).toHaveBeenCalledWith(exportDirectory)
   expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(`${exportDirectory}Atlas-messages.md`, text, { encoding: 'utf8' })
   expect(Sharing.shareAsync).toHaveBeenCalledWith(`${exportDirectory}Atlas-messages.md`, expect.objectContaining({ mimeType: 'text/markdown' }))
-  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(exportDirectory, { idempotent: true })
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   expect(dialog.toast).toHaveBeenLastCalledWith({ title: t('common.copied'), message: t('messageBubble.multiSelectShareClosed', { count: 2 }), tone: 'mint' })
   expect(JSON.stringify(selectionConversation)).toBe(before)
 })
 
-it('preserves the first share file while a second export with the same filename is rejected by sharing', async () => {
+it.each(['title', 'id'] as const)('shares the complete message when a restored conversation has a long %s', async field => {
+  const longPart = 'Archived-notes-'.repeat(30)
+  const restored = { ...conversation, title: field === 'title' ? longPart : '会话', id: field === 'id' ? longPart : conversation.id }
+  const original = JSON.stringify(restored)
+  jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async uri => {
+    if (uri.slice(uri.lastIndexOf('/') + 1).length > 255) throw new Error('Filename component is too long')
+  })
+
+  expect(await exportSelectedMessagesMarkdown({ conversation: restored, selectedMessages: [message], dialog, t })).toBe(true)
+  expect(Sharing.shareAsync).toHaveBeenCalledTimes(1)
+  const [[uri]] = jest.mocked(Sharing.shareAsync).mock.calls
+  const [[text]] = jest.mocked(Clipboard.setStringAsync).mock.calls
+  expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(uri, text, { encoding: 'utf8' })
+  expect(text).toContain(message.content)
+  expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ message: t('messageBubble.multiSelectShareClosed', { count: 1 }), tone: 'mint' }))
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  expect(JSON.stringify(restored)).toBe(original)
+})
+
+it('keeps separate complete share files when a second export with the same filename is rejected by sharing', async () => {
   const files = new Map<string, string>()
   jest.mocked(Crypto.randomUUID).mockReturnValueOnce('00000000-0000-4000-8000-000000000001')
     .mockReturnValueOnce('00000000-0000-4000-8000-000000000002')
@@ -140,12 +159,66 @@ it('preserves the first share file while a second export with the same filename 
     await expect(second).resolves.toBe(true)
     expect(files.get(firstUri)).toContain('First selected text')
     expect(files.get(firstUri)).not.toContain('Different selected text')
-    expect(files.size).toBe(1)
+    expect(files.size).toBe(2)
   } finally {
     dismiss()
     await first
   }
-  expect(files.size).toBe(0)
+  expect(files.size).toBe(2)
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+})
+
+it.each(['resolved', 'rejected'] as const)('keeps the complete Markdown source readable after the share sheet is %s', async outcome => {
+  const files = new Map<string, string>()
+  const before = JSON.stringify(conversation)
+  const selected = [{ ...message, citations: undefined }]
+  jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async (uri, text) => { files.set(uri, text) })
+  jest.mocked(FileSystem.deleteAsync).mockImplementation(async uri => {
+    for (const path of files.keys()) if (path.startsWith(uri)) files.delete(path)
+  })
+  let resolveShare!: () => void, rejectShare!: (error: Error) => void, enteredShare!: (uri: string) => void
+  const reachedShare = new Promise<string>(resolve => { enteredShare = resolve })
+  jest.mocked(Sharing.shareAsync).mockImplementationOnce(uri => new Promise<void>((resolve, reject) => {
+    resolveShare = resolve
+    rejectShare = reject
+    enteredShare(uri)
+  }))
+  const pending = exportMessages(selected)
+  const result = pending.then(value => value)
+  const uri = await Promise.race([reachedShare, result.then(() => undefined)])
+  expect(uri).toBe(`${exportDirectory}Atlas-messages.md`)
+  const text = jest.mocked(Clipboard.setStringAsync).mock.calls[0][0]
+  expect(files.get(uri!)).toBe(text)
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  if (outcome === 'resolved') resolveShare()
+  else rejectShare(new Error('Share closed with an error'))
+  expect(await result).toBe(true)
+  expect(files.get(uri!)).toBe(text)
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ tone: outcome === 'resolved' ? 'mint' : 'amber' }))
+  expect(JSON.stringify(conversation)).toBe(before)
+})
+
+it('removes only an incomplete later export while preserving an already shared file', async () => {
+  const files = new Map<string, string>()
+  jest.mocked(Crypto.randomUUID).mockReturnValueOnce('00000000-0000-4000-8000-000000000001')
+    .mockReturnValueOnce('00000000-0000-4000-8000-000000000002')
+  jest.mocked(FileSystem.writeAsStringAsync).mockImplementationOnce(async (uri, text) => { files.set(uri, text) })
+    .mockImplementationOnce(async uri => { files.set(uri, 'Partial file'); throw new Error('Disk full') })
+  jest.mocked(FileSystem.deleteAsync).mockImplementation(async uri => {
+    for (const path of files.keys()) if (path.startsWith(uri)) files.delete(path)
+  })
+  expect(await exportMessages([{ ...message, citations: undefined }])).toBe(true)
+  const firstUri = `${exportDirectory}Atlas-messages.md`
+  const firstText = files.get(firstUri)
+  expect(firstText).toContain(message.content)
+  expect(await exportMessages([{ ...message, content: 'Later selection', citations: undefined }])).toBe(true)
+  const incompleteDirectory = exportDirectory.replace('000000000001', '000000000002')
+  expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual([[incompleteDirectory, { idempotent: true }]])
+  expect(files.size).toBe(1)
+  expect(files.get(firstUri)).toBe(firstText)
+  expect(Sharing.shareAsync).toHaveBeenCalledTimes(1)
+  expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' }))
 })
 
 it('keeps the clipboard fallback when creating a private export directory fails', async () => {
@@ -204,12 +277,13 @@ it.each([false, true])('honors the installed Expo Web legacy clipboard result %s
   }
 })
 
-it.each(['write', 'share'])('retains clipboard success but does not claim sharing after a %s failure, with best-effort cleanup', async (failure) => {
+it.each(['write', 'share'])('retains clipboard success after a %s failure and cleans only incomplete files', async (failure) => {
   if (failure === 'write') jest.mocked(FileSystem.writeAsStringAsync).mockRejectedValueOnce(new Error('Disk full'))
   else jest.mocked(Sharing.shareAsync).mockRejectedValueOnce(new Error('Share failed'))
   jest.mocked(FileSystem.deleteAsync).mockRejectedValueOnce(new Error('Cleanup unavailable'))
   expect(await exportMessages()).toBe(true)
-  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(failure === 'write' ? 1 : 0)
+  if (failure === 'write') expect(FileSystem.deleteAsync).toHaveBeenCalledWith(exportDirectory, { idempotent: true })
   expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' }))
 })
 

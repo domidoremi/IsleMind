@@ -104,12 +104,14 @@ export async function exportSelectedMessagesMarkdown({
   }
 
   let ownedDirectory: string | undefined
+  let fileWritten = false
   try {
     const directory = `${exportDirectory}message-export-${randomUUID()}/`
     await FileSystem.makeDirectoryAsync(directory)
     ownedDirectory = directory
     const uri = `${directory}${exportFileName}`
     await FileSystem.writeAsStringAsync(uri, text, { encoding: FileSystem.EncodingType.UTF8 })
+    fileWritten = true
     await Sharing.shareAsync(uri, {
       mimeType: 'text/markdown',
       dialogTitle: exportFileName,
@@ -122,7 +124,8 @@ export async function exportSelectedMessagesMarkdown({
     dialog.toast({ title: t('common.copied'), message: t('messageBubble.multiSelectExportClipboardFallback'), tone: 'amber' })
     return true
   } finally {
-    if (ownedDirectory) await FileSystem.deleteAsync(ownedDirectory, { idempotent: true }).catch(() => undefined)
+    // Closing the share sheet does not establish that its receiver finished reading.
+    if (ownedDirectory && !fileWritten) await FileSystem.deleteAsync(ownedDirectory, { idempotent: true }).catch(() => undefined)
   }
 }
 

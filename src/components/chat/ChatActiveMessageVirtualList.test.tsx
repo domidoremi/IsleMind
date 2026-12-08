@@ -1,19 +1,28 @@
 import { render } from '@testing-library/react-native'
+import { createInstance } from 'i18next'
+import { I18nextProvider } from 'react-i18next'
+import en from '@/i18n/resources/en.json'
 import type { Conversation, Message } from '@/types/chatContracts'
+import { appendConversationAnswerAttempt, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
 import { ChatActiveMessageVirtualList, type ChatActiveMessageVirtualListProps } from './ChatActiveMessageVirtualList'
 import { resolveChatMessageFocus } from './chatMessageFocus'
+import { useChatActiveMessageFeedState } from './chatActiveMessageFeedState'
 
 const mockRowRenders = new Map<string, number>()
 
-jest.mock('@/modules/conversations', () => jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'))
+jest.mock('@/modules/conversations', () => ({
+  ...jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'),
+  ...jest.requireActual('@/modules/conversations/application/conversationAnswerVersions'),
+}))
 jest.mock('@shopify/flash-list', () => ({
-  FlashList: ({ data, renderItem, keyExtractor, initialScrollIndex }: {
+  FlashList: ({ data, renderItem, keyExtractor, initialScrollIndex, accessibilityRole, accessibilityLabel, accessibilityValue, accessibilityState }: {
     data: Message[]; renderItem: (info: { item: Message; index: number }) => unknown
     keyExtractor: (item: Message) => string
     initialScrollIndex?: number
+    accessibilityRole?: string; accessibilityLabel?: string; accessibilityValue?: object; accessibilityState?: object
   }) => {
     const React = require('react'), { View } = require('react-native')
-    return React.createElement(View, { testID: 'virtual-list', initialScrollIndex }, data.map((item, index) =>
+    return React.createElement(View, { testID: 'virtual-list', initialScrollIndex, accessibilityRole, accessibilityLabel, accessibilityValue, accessibilityState }, data.map((item, index) =>
       React.createElement(React.Fragment, { key: keyExtractor(item) }, renderItem({ item, index }))))
   },
 }))
@@ -128,4 +137,60 @@ it('moves the menu to another answer without rerendering unrelated question rows
   await screen.rerender(<ChatActiveMessageVirtualList {...props} activeActionMessageId="deleted-answer" />)
   expect(screen.getByTestId('menu-selected-answer').props.children).toBe('closed')
   expect(screen.getByTestId('menu-last-answer').props.children).toBe('closed')
+})
+
+it.each([false, true])('announces the displayed message count across answer versions (generating: %s)', async generating => {
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } })
+  const props = fixture()
+  let conversation = props.conversation
+  const original = JSON.stringify(conversation)
+  const activityLabel = 'Synthetic generation'
+  const noop = jest.fn()
+  function Owner() {
+    const feedState = useChatActiveMessageFeedState({
+      conversation, activityLabel, isStreaming: generating, activeActionMessageId: null,
+      conversationTasks: [], motion: 'none', viewportHeight: 600,
+      messageListController: {} as Parameters<typeof useChatActiveMessageFeedState>[0]['messageListController'],
+      messageSelectionController: { selectedMessageIds: new Set(), rewindingMessageIds: new Set(), selectedMessageSignature: '',
+        multiSelectActive: false, editUserMessage: noop, quoteMessage: noop, startMessageMultiSelect: noop, toggleSelectedMessage: noop,
+        clearMessageSelection: noop, copyConversationLink: noop, copySelectedMessages: noop,
+        deleteSelectedMessages: noop, exportSelectedMessages: noop, selectedMessages: [],
+      } as Parameters<typeof useChatActiveMessageFeedState>[0]['messageSelectionController'],
+    })
+    return <ChatActiveMessageVirtualList {...props} conversation={conversation} feedState={feedState} />
+  }
+  const tree = () => <I18nextProvider i18n={i18n}><Owner /></I18nextProvider>
+  const view = await render(tree())
+  try {
+    const list = view.getByTestId('virtual-list'), question = view.getByTestId('row-question')
+    function expectCount(count: number) {
+      const countText = i18n.t(count === 1 ? 'conversation.messageCountOne' : 'conversation.messageCountOther', { count })
+      expect(list).toHaveProp('accessibilityValue', { text: i18n.t(generating ? 'chat.messageListGeneratingAccessibilityValue' : 'chat.messageListAccessibilityValue', { messageCount: countText, activity: activityLabel }) })
+      expect(list).toHaveProp('accessibilityState', { busy: generating })
+      expect(view.getByTestId('virtual-list')).toBe(list)
+      expect(view.getByTestId('row-question')).toBe(question)
+      expect(selectConversationDisplayMessages(conversation)).toHaveLength(count)
+    }
+    expectCount(4)
+    expect(view.queryByTestId('row-first-answer')).toBeNull()
+    expect(view.queryByTestId('row-stopped-answer')).toBeNull()
+    conversation = selectConversationAnswerVersion(conversation, 'first-answer')
+    await view.rerender(tree())
+    expectCount(4)
+    expect(view.getByTestId('row-first-answer')).toBeVisible()
+    const running = message('running-answer', { status: 'streaming' })
+    conversation = { ...conversation, ...appendConversationAnswerAttempt(conversation, running, 'last-answer') }
+    await view.rerender(tree())
+    expectCount(5)
+    expect(view.getByTestId('row-running-answer')).toBeVisible()
+    conversation = { ...conversation, messages: conversation.messages.map(value => value.id === running.id ? { ...value, status: 'done' as const } : value) }
+    await view.rerender(tree())
+    expectCount(4)
+    conversation = { ...conversation, ...retainConversationMessages(conversation, conversation.messages.slice(0, 1)) }
+    await view.rerender(tree())
+    expectCount(1)
+    expect(noop).not.toHaveBeenCalled()
+    expect(JSON.stringify(props.conversation)).toBe(original)
+  } finally { await view.unmount() }
 })

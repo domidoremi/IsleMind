@@ -364,6 +364,67 @@ it('reports native sharing separately from a clipboard copy that did not succeed
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.exported' }))
 })
 
+it.each(['resolved', 'rejected', 'unmounted resolved', 'unmounted rejected'] as const)('retains the skill file handed to sharing after %s', async outcome => {
+  const files = new Map<string, string>()
+  const original = JSON.stringify(mockSkills)
+  let resolveShare!: () => void, rejectShare!: (error: Error) => void
+  const sharing = new Promise<void>((resolve, reject) => { resolveShare = resolve; rejectShare = reject })
+  mockShare.mockReturnValueOnce(sharing)
+  mockFileWrite.mockImplementationOnce(async (uri: string, text: string) => { files.set(uri, text) })
+  mockFileDelete.mockImplementation(async (uri: string) => { files.delete(uri) })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  const unmounted = outcome.startsWith('unmounted')
+  try {
+    await fireEvent.press(screen.getByTestId('settings-task-saved'))
+    await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+    await fireEvent.press(screen.getByLabelText('common.share'))
+    expect(mockShare).toHaveBeenCalledTimes(1)
+    const uri = mockShare.mock.calls[0][0]
+    expect(files.get(uri)).toBe('portable skill')
+    expect(mockFileDelete).not.toHaveBeenCalled()
+    if (unmounted) await screen.unmount()
+    await act(async () => {
+      if (outcome.endsWith('rejected')) rejectShare(new Error('Share sheet error'))
+      else resolveShare()
+      await sharing.catch(() => undefined)
+    })
+    expect(files.get(uri)).toBe('portable skill')
+    expect(mockFileDelete).not.toHaveBeenCalled()
+    expect(JSON.stringify(mockSkills)).toBe(original)
+    if (unmounted) expect(mockToast).not.toHaveBeenCalled()
+    else if (outcome === 'resolved') expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.exportSharePrepared', tone: 'mint' }))
+    else {
+      expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+      expect(screen.getByText('skills.exportFailed')).toBeTruthy()
+    }
+  } finally {
+    await act(async () => { resolveShare(); await sharing.catch(() => undefined) })
+    if (!unmounted) await screen.unmount()
+    mockFileDelete.mockReset().mockResolvedValue(undefined)
+  }
+})
+
+it('removes its partial skill export after a write failure and leaves saved skills available', async () => {
+  const files = new Map<string, string>()
+  const original = JSON.stringify(mockSkills)
+  mockFileWrite.mockImplementationOnce(async (uri: string) => { files.set(uri, 'Partial file'); throw new Error('Disk full') })
+  mockFileDelete.mockImplementationOnce(async (uri: string) => { files.delete(uri) })
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  try {
+    await fireEvent.press(screen.getByTestId('settings-task-saved'))
+    await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+    await fireEvent.press(screen.getByLabelText('common.share'))
+    const uri = mockFileWrite.mock.calls[0][0]
+    expect(mockFileDelete.mock.calls).toEqual([[uri, { idempotent: true }]])
+    expect(files.size).toBe(0)
+    expect(mockShare).not.toHaveBeenCalled()
+    expect(screen.getByText('skills.exportFailed')).toBeTruthy()
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+    expect(JSON.stringify(mockSkills)).toBe(original)
+    expect(screen.getByText('Saved skill')).toBeTruthy()
+  } finally { await screen.unmount() }
+})
+
 it('cleans its bounded temporary export and never opens sharing after a cancelled file write', async () => {
   let resolve!: () => void
   mockFileWrite.mockImplementationOnce(() => new Promise<void>(settle => { resolve = settle }))
@@ -458,7 +519,8 @@ it('does not export outside its owned directory when an imported skill has an un
   const uri = mockFileWrite.mock.calls[0][0]
   expect(uri).toMatch(/^file:\/\/\/owned-cache\/[\w.-]+\.isleskill$/)
   expect(uri).not.toContain('../')
-  expect(mockFileDelete).toHaveBeenCalledWith(uri, { idempotent: true })
+  expect(mockShare).toHaveBeenCalledWith(uri, expect.objectContaining({ mimeType: 'application/json' }))
+  expect(mockFileDelete).not.toHaveBeenCalled()
 })
 
 it.each([['a', 'alpha.example:8443'], ['b', 'beta.example:8443']])('saves the selected same-name connection and its own model: %s', async (id, host) => {

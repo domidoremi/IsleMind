@@ -20,7 +20,7 @@ export function toggleSelectedMessageIds(current: ReadonlySet<string>, messageId
 
 export function buildSelectedMessagesExportFileName(conversationTitle: string | undefined, conversationId: string): string {
   const filenamePart = (value: string) => value.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '')
-  const safeTitle = filenamePart(conversationTitle ?? '') || filenamePart(conversationId) || 'conversation'
+  const safeTitle = (filenamePart(conversationTitle ?? '') || filenamePart(conversationId) || 'conversation').slice(0, 80)
   return `${safeTitle}-messages.md`
 }
 
@@ -32,7 +32,7 @@ function messageRoleLabel(message: Message, t: TFunction): string {
 
 function limitMessageTextForDraft(text: string, limit: number): string {
   if (text.length <= limit) return text
-  return `${text.slice(0, limit).trimEnd()}\n\n…`
+  return `${text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}\n\n…`
 }
 
 export function buildQuotedMessageDraft(message: Message, t: TFunction): string {

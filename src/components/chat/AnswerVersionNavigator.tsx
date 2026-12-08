@@ -56,7 +56,7 @@ export function AnswerVersionNavigator({ group, displayedMessage, busy, disabled
         <AppIcon name="collapse" size={14} color={colors.textTertiary} />
       </IslePressable> : null}
     </View>
-    {!hidePreviewReturn && displayedMessage.id !== group.selected.id ? <IslePressable accessibilityRole="button" onPress={() => onPreviewAttempt()}
+    {!hidePreviewReturn && displayedMessage.id !== group.selected.id ? <IslePressable accessibilityRole="button" disabled={disabled} onPress={() => onPreviewAttempt()}
       style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 10 }}>
       <Text style={{ color: colors.primary, fontSize: 12 }}>{t(completed.length ? 'answerVersions.returnToAnswer' : 'answerVersions.returnToAttempt')}</Text>
     </IslePressable> : null}

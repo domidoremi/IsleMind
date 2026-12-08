@@ -5,11 +5,12 @@ import { AppIcon } from '@/components/ui/AppIcon'
 import { IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 
-export function ChatMessageFocusNotice({ missing = false, preview = false, canSelect = false, disabled = false, onDismiss, onSelect }: {
+export function ChatMessageFocusNotice({ missing = false, preview = false, canSelect = false, disabled = false, dismissDisabled = false, onDismiss, onSelect }: {
   missing?: boolean
   preview?: boolean
   canSelect?: boolean
   disabled?: boolean
+  dismissDisabled?: boolean
   onDismiss: () => void
   onSelect?: () => void
 }) {
@@ -29,7 +30,7 @@ export function ChatMessageFocusNotice({ missing = false, preview = false, canSe
         style={{ minHeight: 44, paddingHorizontal: 8, justifyContent: 'center', opacity: disabled ? 0.4 : 1 }}>
         <Text style={{ color: colors.primary, fontSize: 12 }}>{t('messageFocus.useVersion')}</Text>
       </IslePressable> : null}
-      <IslePressable accessibilityRole="button" onPress={onDismiss}
+      <IslePressable accessibilityRole="button" disabled={dismissDisabled} onPress={onDismiss}
         style={{ minHeight: 44, paddingHorizontal: 8, justifyContent: 'center' }}>
         <Text style={{ color: colors.textSecondary, fontSize: 12 }}>{t(preview ? 'messageFocus.returnToSelected' : 'messageFocus.dismiss')}</Text>
       </IslePressable>

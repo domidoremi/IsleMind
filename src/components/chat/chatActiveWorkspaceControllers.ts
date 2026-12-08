@@ -103,6 +103,7 @@ export function useChatActiveWorkspaceControllers({
     messageListBottomPadding,
     messageListTopInset: layoutState.messageListTopInset,
     messages: displayMessages,
+    allMessages: activeConversation.messages,
     onCloseOverlays: layoutState.closeOptionsFromBackground,
     pagerGesturePersistentlyLocked: workspaceOverlayLocked,
     setActiveActionMessageId,

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
-import { StyleSheet, View, type AccessibilityActionEvent, type GestureResponderEvent, type ViewStyle } from 'react-native'
+import { useCallback, useEffect, useMemo, useRef, type FocusEvent, type ReactNode } from 'react'
+import { Platform, StyleSheet, View, type AccessibilityActionEvent, type GestureResponderEvent, type ViewStyle } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
@@ -9,6 +9,7 @@ import { ISLE_MIN_TOUCH_TARGET, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { useWebRevealFocus } from '@/hooks/useWebRevealFocus'
 import { resolveProductConversationNavigationCompact } from '@/presentation/layout/productMobileLayout'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
@@ -62,6 +63,8 @@ export function ConversationNavigationRail({
   onHeight,
   onInteractionStart,
   onInteractionEnd,
+  onFocus,
+  onBlur,
 }: {
   items: AssistantNavigationItem[]
   activeIndex: number
@@ -77,11 +80,14 @@ export function ConversationNavigationRail({
   onHeight?: (height: number) => void
   onInteractionStart: () => void
   onInteractionEnd: () => void
+  onFocus?: () => void
+  onBlur?: () => void
 }) {
   const { width: windowWidth, height: windowHeight, fontScale } = useWorkspaceViewport()
   const { canonicalThemeId, design, colors } = useAppTheme()
   const { t } = useTranslation()
   const motion = useMotionPreference(true)
+  const navigationRevealFocus = useWebRevealFocus()
   const compact = resolveProductConversationNavigationCompact(windowWidth, windowHeight, fontScale)
   const navigationTokens = design.component.navigation
   // This control lives inside the glass sampling target. Liquid Glass therefore
@@ -212,14 +218,12 @@ export function ConversationNavigationRail({
   }, [compact, items.length, markerTravelInset, markerTravelLength, selectIndex, touchPadding])
 
   const handleAccessibilityAction = useCallback((event: AccessibilityActionEvent) => {
-    onInteractionStart()
     if (event.nativeEvent.actionName === 'increment') {
-      selectIndex(safeActiveIndex + 1, { animated: true, settle: true })
+      selectAdjacent(safeActiveIndex + 1)
     } else if (event.nativeEvent.actionName === 'decrement') {
-      selectIndex(safeActiveIndex - 1, { animated: true, settle: true })
+      selectAdjacent(safeActiveIndex - 1)
     }
-    onInteractionEnd()
-  }, [onInteractionEnd, onInteractionStart, safeActiveIndex, selectIndex])
+  }, [safeActiveIndex, selectAdjacent])
 
   if (!item) return null
 
@@ -239,11 +243,19 @@ export function ConversationNavigationRail({
     ? t('chat.scrollToBottomWithUnread', { count: unreadCount })
     : t('chat.scrollToBottom')
   const unreadBadgeText = unreadCount > 99 ? '99+' : unreadCount > 0 ? String(unreadCount) : undefined
-  const changeExpanded = (nextExpanded: boolean) => {
+  const changeExpanded = (nextExpanded: boolean, event: GestureResponderEvent) => {
+    navigationRevealFocus.focusAfterReveal(event, nextExpanded ? 'track' : 'trigger')
     onInteractionStart()
     onExpandedChange?.(nextExpanded)
     onInteractionEnd()
   }
+  const webFocusProps = Platform.OS === 'web' ? {
+    onFocus,
+    onBlur: (event: unknown) => {
+      const webEvent = event as FocusEvent<HTMLElement>
+      if (!webEvent.currentTarget.contains(webEvent.relatedTarget)) onBlur?.()
+    },
+  } : {}
 
   if (compact && !expanded) {
     return (
@@ -259,6 +271,7 @@ export function ConversationNavigationRail({
         ]}
       >
         <MotiView
+          {...webFocusProps}
           pointerEvents="auto"
           testID={`chat-conversation-navigation-${canonicalThemeId}`}
           onLayout={compact ? event => onHeight?.(Math.ceil(event.nativeEvent.layout.height)) : undefined}
@@ -281,6 +294,7 @@ export function ConversationNavigationRail({
           }}
         >
           <IslePressable
+            ref={navigationRevealFocus.targetRef}
             haptic
             testID="chat-conversation-navigation-trigger"
             accessibilityRole="button"
@@ -288,7 +302,7 @@ export function ConversationNavigationRail({
             accessibilityHint={t('common.expand')}
             accessibilityState={{ expanded: false }}
             hitSlop={CONVERSATION_NAVIGATION_TRIGGER_HIT_SLOP}
-            onPress={() => changeExpanded(true)}
+            onPress={event => changeExpanded(true, event)}
             style={styles.compactTrigger}
           >
             <AppIcon
@@ -374,12 +388,13 @@ export function ConversationNavigationRail({
       compact
       radius={visual.buttonRadius}
       foreground={navigationTokens.foreground}
-      onPress={() => changeExpanded(false)}
+      onPress={event => changeExpanded(false, event)}
       testID="chat-conversation-navigation-collapse"
     />
   ) : null
   const trackControl = (
     <NavigationTrack
+      focusRef={navigationRevealFocus.targetRef}
       items={items}
       markerIndices={markerIndices}
       activeIndex={safeActiveIndex}
@@ -401,6 +416,7 @@ export function ConversationNavigationRail({
       onInteractionStart={onInteractionStart}
       onInteractionEnd={onInteractionEnd}
       onSelect={selectFromGesture}
+      onSelectIndex={selectAdjacent}
       positionText={positionText}
       accessibilityLabel={accessibilityLabel}
       hint={t('chat.conversationNavigationTrackHint')}
@@ -432,6 +448,7 @@ export function ConversationNavigationRail({
           }}
     >
       <MotiView
+        {...webFocusProps}
         pointerEvents="auto"
         testID={`chat-conversation-navigation-${canonicalThemeId}`}
           onLayout={compact ? event => onHeight?.(Math.ceil(event.nativeEvent.layout.height)) : undefined}
@@ -639,7 +656,7 @@ function NavigationButton({
   badgeText?: string
   badgeBackground?: string
   badgeForeground?: string
-  onPress: () => void
+  onPress: (event: GestureResponderEvent) => void
   testID: string
 }) {
   const controlSize = compact ? CONVERSATION_NAVIGATION_COMPACT_CONTROL_SIZE : ISLE_MIN_TOUCH_TARGET
@@ -675,6 +692,7 @@ function NavigationButton({
 }
 
 function NavigationTrack({
+  focusRef,
   items,
   markerIndices,
   activeIndex,
@@ -696,10 +714,12 @@ function NavigationTrack({
   onInteractionStart,
   onInteractionEnd,
   onSelect,
+  onSelectIndex,
   positionText,
   accessibilityLabel,
   hint,
 }: {
+  focusRef: (target: View | null) => void
   items: AssistantNavigationItem[]
   markerIndices: number[]
   activeIndex: number
@@ -721,6 +741,7 @@ function NavigationTrack({
   onInteractionStart: () => void
   onInteractionEnd: () => void
   onSelect: (event: GestureResponderEvent, options?: AssistantNavigationScrollOptions) => void
+  onSelectIndex: (index: number) => void
   positionText: string
   accessibilityLabel: string
   hint: string
@@ -734,9 +755,34 @@ function NavigationTrack({
   const activeTrackStyle = compact
     ? { left: touchPadding, width: Math.max(visual.trackThickness, progressPosition - markerTravelInset), top: (trackStyle.height - visual.trackThickness) / 2, height: visual.trackThickness }
     : { top: touchPadding, height: Math.max(visual.trackThickness, progressPosition - markerTravelInset), left: (trackStyle.width - visual.trackThickness) / 2, width: visual.trackThickness }
+  const webAccessibilityProps = Platform.OS === 'web' ? {
+    tabIndex: 0 as const,
+    'aria-valuemin': 1,
+    'aria-valuemax': items.length,
+    'aria-valuenow': activeIndex + 1,
+    'aria-valuetext': positionText,
+    'aria-orientation': compact ? 'horizontal' as const : 'vertical' as const,
+    onKeyDown: (event: {
+      key: string; defaultPrevented?: boolean
+      altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean
+      nativeEvent?: { isComposing?: boolean }
+      preventDefault(): void; stopPropagation(): void
+    }) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent?.isComposing) return
+      const direction = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1
+          : event.key === 'PageUp' ? 10 : event.key === 'PageDown' ? -10 : 0
+      if (!direction && event.key !== 'Home' && event.key !== 'End') return
+      event.preventDefault()
+      event.stopPropagation()
+      onSelectIndex(direction ? activeIndex + direction : event.key === 'Home' ? 0 : items.length - 1)
+    },
+  } : {}
 
   return (
     <View
+      ref={focusRef}
+      {...webAccessibilityProps}
       testID="chat-conversation-navigation-track"
       accessible
       accessibilityRole="adjustable"
@@ -747,7 +793,7 @@ function NavigationTrack({
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={hint}
       accessibilityState={{ busy: jumping }}
-      accessibilityValue={{ text: positionText }}
+      accessibilityValue={{ min: 1, max: items.length, now: activeIndex + 1, text: positionText }}
       onAccessibilityAction={onAccessibilityAction}
       onStartShouldSetResponder={() => true}
       onMoveShouldSetResponder={() => true}
@@ -760,10 +806,7 @@ function NavigationTrack({
         onSelect(event, { animated: false, settle: true })
         onInteractionEnd()
       }}
-      onResponderTerminate={(event) => {
-        onSelect(event, { animated: false, settle: true })
-        onInteractionEnd()
-      }}
+      onResponderTerminate={onInteractionEnd}
       style={[styles.trackTouchTarget, trackStyle]}
     >
       <View pointerEvents="none" style={[styles.track, baseTrackStyle, { backgroundColor: trackColor, borderRadius: visual.trackRadius, opacity: 0.62 }]} />

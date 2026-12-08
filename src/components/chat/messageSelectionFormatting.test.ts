@@ -24,9 +24,35 @@ beforeAll(async () => {
   t = await i18n.init({ lng: 'en', resources: { en: { translation: en }, ja: { translation: ja }, 'zh-CN': { translation: zhCN } } })
 })
 
+it.each((['user', 'assistant'] as const).flatMap(role => [
+  { role, name: 'pair crosses the cut', prefixLength: 5999, tail: '\u{1F30A}tail', includeEmoji: false, truncated: true },
+  { role, name: 'pair fits before the cut', prefixLength: 5998, tail: '\u{1F30A}tail', includeEmoji: true, truncated: true },
+  { role, name: 'pair follows the cut', prefixLength: 6000, tail: '\u{1F30A}tail', includeEmoji: false, truncated: true },
+  { role, name: 'pair ends the exact limit', prefixLength: 5998, tail: '\u{1F30A}', includeEmoji: true, truncated: false },
+]))('quotes intact Unicode within the existing draft limit for $role when $name', ({ role, prefixLength, tail, includeEmoji, truncated }) => {
+  const prefix = '中'.repeat(prefixLength)
+  const body = prefix + tail
+  const original: Message = { ...message, role, content: body, responseText: role === 'assistant' ? body : undefined, citations: undefined }
+  const before = JSON.stringify(original)
+  const roleLabel = t(role === 'user' ? 'messageBubble.roleUser' : 'messageBubble.roleAssistant')
+  const quoted = `> ${prefix}${includeEmoji ? '\u{1F30A}' : ''}${truncated ? '\n> \n> …' : ''}`
+  const expected = `${t('messageBubble.quoteDraftHeader', { role: roleLabel })}\n${quoted}\n\n`
+  const actual = buildQuotedMessageDraft(original, t)
+  expect({ matches: actual === expected, length: actual.length, tail: actual.slice(-18) })
+    .toEqual({ matches: true, length: expected.length, tail: expected.slice(-18) })
+  expect(JSON.stringify(original)).toBe(before)
+})
+
 it('keeps the export filename within its directory when a restored conversation ID is used', () => {
   expect(buildSelectedMessagesExportFileName('会话', 'imported/2026')).toBe('imported-2026-messages.md')
   expect(buildSelectedMessagesExportFileName(undefined, '::::::::')).toBe('conversation-messages.md')
+})
+
+it.each(['title', 'id'] as const)('keeps a long restored conversation %s within the filename component limit', field => {
+  const longPart = 'Archived-notes-'.repeat(30)
+  const name = buildSelectedMessagesExportFileName(field === 'title' ? longPart : '会话', field === 'id' ? longPart : 'chat')
+  expect(name.length).toBeLessThanOrEqual(255)
+  expect(name).toMatch(/^Archived-notes-.*-messages\.md$/)
 })
 
 it('keeps ordinary Copy formatting, response precedence and empty-response behavior unchanged', () => {
