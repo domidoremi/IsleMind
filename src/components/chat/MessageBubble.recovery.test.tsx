@@ -234,7 +234,7 @@ function ActiveMessageFixture({ answer, conversationId = props.conversationId, n
     multiSelectActive={false} selectedMessageIds={new Set()} onToggleSelected={noop} onLayoutChangeRequest={noop}
     dialog={{ confirm: async () => false, notice: noop, toast: noop, banner: () => '', dismissBanner: noop,
       hasPendingDialogs: () => false, subscribeDialogs: () => noop }}
-    onApplyStarter={noop} refreshSkills={async () => {}} removeMessage={noop} openAgentWorkflowSettings={noop}
+    onApplyStarter={noop} refreshSkills={async () => {}} deleteMessage={noop} openAgentWorkflowSettings={noop}
     repairAgentEvidenceFromMessage={noop} confirmActionFromMessage={noop} quoteMessage={noop} editUserMessage={noop}
     startMessageMultiSelect={noop} {...navigation} />
 }

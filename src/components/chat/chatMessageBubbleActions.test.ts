@@ -8,7 +8,7 @@ import { formatProcessTraceForCopy } from './tracePresentation'
 import { confirmConversationAction } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
 import type { AssistantRun } from '@/modules/assistant-runtime'
-import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact } from './chatMessageBubbleActions'
+import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation } from './chatMessageBubbleActions'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -29,6 +29,29 @@ const message: Message = {
 }
 
 beforeEach(() => jest.resetAllMocks())
+
+it('does not open single-message deletion from an expired lifetime', () => {
+  const controller = new AbortController(), removeMessage = jest.fn()
+  dialog.confirm.mockResolvedValueOnce(false)
+  controller.abort()
+  deleteChatMessageWithConfirmation({ conversationId: 'qa', dialog, message, removeMessage, t, signal: controller.signal })
+  expect(dialog.confirm).not.toHaveBeenCalled()
+  expect(removeMessage).not.toHaveBeenCalled()
+})
+
+it('does not delete a message when a departed confirmation adapter accepts late', async () => {
+  const controller = new AbortController(), removeMessage = jest.fn()
+  let settle!: (confirmed: boolean) => void
+  const confirming = new Promise<boolean>(resolve => { settle = resolve })
+  dialog.confirm.mockReturnValueOnce(confirming)
+  deleteChatMessageWithConfirmation({ conversationId: 'qa', dialog, message, removeMessage, t, signal: controller.signal })
+  controller.abort()
+  settle(true)
+  await confirming
+  expect(removeMessage).not.toHaveBeenCalled()
+  expect(dialog.toast).not.toHaveBeenCalled()
+  expect(dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
+})
 
 describe.each([
   ['final text', copyChatMessageText, () => message.responseText!],

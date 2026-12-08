@@ -275,20 +275,24 @@ export function deleteChatMessageWithConfirmation({
   message,
   removeMessage,
   t,
+  signal,
 }: {
   conversationId: string
   dialog: ChatMessageActionDialog
   message: Message
   removeMessage: (conversationId: string, messageId: string) => void
   t: TFunction
+  signal?: AbortSignal
 }) {
+  if (signal?.aborted) return
   void dialog.confirm({
     title: t('messageBubble.deleteConfirmTitle'),
     message: t('messageBubble.deleteConfirmMessage'),
     confirmLabel: t('common.delete'),
     cancelLabel: t('common.cancel'),
     tone: 'danger',
+    signal,
   }).then((confirmed) => {
-    if (confirmed) removeMessage(conversationId, message.id)
+    if (confirmed && !signal?.aborted) removeMessage(conversationId, message.id)
   }).catch(() => {})
 }

@@ -17,7 +17,6 @@ export function buildChatActiveMessageListProps({
   openAgentWorkflowSettings,
   onApplyStarter,
   refreshSkills,
-  removeMessage,
   dialog,
   listRef,
   setComposerPanel,
@@ -28,6 +27,7 @@ export function buildChatActiveMessageListProps({
   activeActionMessageId,
   activeActions: {
     confirmActionFromMessage,
+    deleteMessage,
     repairAgentEvidenceFromMessage,
   },
   layoutState: {
@@ -69,7 +69,7 @@ export function buildChatActiveMessageListProps({
     dialog,
     onApplyStarter,
     refreshSkills,
-    removeMessage,
+    deleteMessage,
     openAgentWorkflowSettings,
     goProviders,
     goMemoryReview,

@@ -32,7 +32,6 @@ import {
   copyChatMessageProcessTrace,
   copyChatMessageText,
   copyChatMessageWorkArtifact,
-  deleteChatMessageWithConfirmation,
   prepareAndroidUndoDraft,
   saveWorkflowSkillFromMessage,
 } from './chatMessageBubbleActions'
@@ -61,7 +60,7 @@ export interface ChatActiveMessageItemProps {
   dialog: ReturnType<typeof useIsleDialog>
   onApplyStarter: ApplyStarterDraft
   refreshSkills: () => Promise<void>
-  removeMessage: (convId: string, msgId: string) => void
+  deleteMessage: ChatActiveWorkspaceActions['deleteMessage']
   openAgentWorkflowSettings: (message: Message) => void
   repairAgentEvidenceFromMessage: ChatActiveWorkspaceActions['repairAgentEvidenceFromMessage']
   confirmActionFromMessage: ChatActiveWorkspaceActions['confirmActionFromMessage']
@@ -93,7 +92,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   dialog,
   onApplyStarter,
   refreshSkills,
-  removeMessage,
+  deleteMessage,
   openAgentWorkflowSettings,
   repairAgentEvidenceFromMessage,
   confirmActionFromMessage,
@@ -271,7 +270,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         })}
         onEdit={editUserMessage}
         onStartMultiSelect={startMessageMultiSelect}
-        onDelete={(item) => deleteChatMessageWithConfirmation({ conversationId, dialog, message: item, removeMessage, t })}
+        onDelete={deleteMessage}
         onConfigure={openAgentWorkflowSettings}
       />
       {answerGroup ? <AnswerVersionNavigator group={answerGroup} displayedMessage={message} busy={answerBusy} disabled={multiSelectActive} hidePreviewReturn={!!linkedMessage}

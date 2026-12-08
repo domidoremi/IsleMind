@@ -12,6 +12,7 @@ import type { ModelAccessSettings } from './chatModelSelection'
 import { confirmConversationModelSwitch } from './chatModelActions'
 import {
   confirmActionForMessage,
+  deleteChatMessageWithConfirmation,
   repairAgentEvidenceDraft,
 } from './chatMessageBubbleActions'
 
@@ -24,6 +25,7 @@ interface ChatActiveWorkspaceActionOptions {
   dialog: ChatActionDialog
   modelAccessSettings: ModelAccessSettings
   onApplyStarter: ApplyStarterDraft
+  removeMessage: (conversationId: string, messageId: string) => void
   setShowOptions: Dispatch<SetStateAction<boolean>>
   switchConversationModel: (id: string, providerId: string, model: string, options?: { routingPlan?: Conversation['routingPlan'] }) => boolean
   t: TFunction
@@ -32,6 +34,7 @@ interface ChatActiveWorkspaceActionOptions {
 
 export interface ChatActiveWorkspaceActions {
   confirmActionFromMessage: (item: Message) => void
+  deleteMessage: (item: Message) => void
   confirmSwitchModel: (nextProvider: AIProvider, nextModel: string, routingPlan?: Conversation['routingPlan'], intent?: 'routing-preference') => boolean
   rememberCommandReference: (reference: CommandReference) => void
   repairAgentEvidenceFromMessage: (item: Message) => void
@@ -44,6 +47,7 @@ export function useChatActiveWorkspaceActions({
   dialog,
   modelAccessSettings,
   onApplyStarter,
+  removeMessage,
   setShowOptions,
   switchConversationModel,
   t,
@@ -98,8 +102,14 @@ export function useChatActiveWorkspaceActions({
     confirmActionForMessage({ conversationId: activeConversation.id, dialog, message: item, t, signal: lifetime.controller.signal })
   }, [activeConversation.id, dialog, lifetime, t])
 
+  const deleteMessage = useCallback((item: Message) => {
+    if (lifetime.controller.signal.aborted) return
+    deleteChatMessageWithConfirmation({ conversationId: activeConversation.id, dialog, message: item, removeMessage, t, signal: lifetime.controller.signal })
+  }, [activeConversation.id, dialog, lifetime, removeMessage, t])
+
   return {
     confirmActionFromMessage,
+    deleteMessage,
     confirmSwitchModel,
     rememberCommandReference,
     repairAgentEvidenceFromMessage,

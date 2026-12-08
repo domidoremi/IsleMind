@@ -44,7 +44,7 @@ export interface ChatActiveMessageFeedProps {
   dialog: ReturnType<typeof useIsleDialog>
   onApplyStarter: ApplyStarterDraft
   refreshSkills: () => Promise<void>
-  removeMessage: (convId: string, msgId: string) => void
+  deleteMessage: ChatActiveWorkspaceActions['deleteMessage']
   openAgentWorkflowSettings: (message: Message) => void
   goProviders: () => void
   goMemoryReview: () => void
@@ -79,7 +79,7 @@ export function ChatActiveMessageFeed({
   dialog,
   onApplyStarter,
   refreshSkills,
-  removeMessage,
+  deleteMessage,
   openAgentWorkflowSettings,
   goProviders,
   goMemoryReview,
@@ -124,7 +124,7 @@ export function ChatActiveMessageFeed({
       dialog={dialog}
       onApplyStarter={onApplyStarter}
       refreshSkills={refreshSkills}
-      removeMessage={removeMessage}
+      deleteMessage={deleteMessage}
       openAgentWorkflowSettings={openAgentWorkflowSettings}
       goProviders={goProviders}
       goMemoryReview={goMemoryReview}

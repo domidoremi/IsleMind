@@ -42,7 +42,7 @@ export interface ChatActiveMessageVirtualListProps {
   dialog: ReturnType<typeof useIsleDialog>
   onApplyStarter: ApplyStarterDraft
   refreshSkills: () => Promise<void>
-  removeMessage: (convId: string, msgId: string) => void
+  deleteMessage: ChatActiveWorkspaceActions['deleteMessage']
   openAgentWorkflowSettings: (message: Message) => void
   goProviders: () => void
   goMemoryReview: () => void
@@ -72,7 +72,7 @@ export function ChatActiveMessageVirtualList({
   dialog,
   onApplyStarter,
   refreshSkills,
-  removeMessage,
+  deleteMessage,
   openAgentWorkflowSettings,
   goProviders,
   goMemoryReview,
@@ -215,7 +215,7 @@ export function ChatActiveMessageVirtualList({
           dialog={dialog}
           onApplyStarter={onApplyStarter}
           refreshSkills={refreshSkills}
-          removeMessage={removeMessage}
+          deleteMessage={deleteMessage}
           openAgentWorkflowSettings={openAgentWorkflowSettings}
           repairAgentEvidenceFromMessage={repairAgentEvidenceFromMessage}
           confirmActionFromMessage={confirmActionFromMessage}

@@ -27,6 +27,7 @@ let mockDeleting: Promise<number> | undefined
 let mockExporting: Promise<boolean> | undefined
 let mockEditing: Promise<void> | undefined
 let mockMotion: 'none' | 'full' = 'none'
+let mockSingleMessageActions = false
 const mockApplyStarter = jest.fn()
 let mockDialog: ReturnType<typeof useIsleDialog>
 
@@ -56,22 +57,57 @@ jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresen
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: any) => children }))
 jest.mock('@/utils/lazyLoad', () => ({ createLazyComponent: () => () => null }))
+jest.mock('@/bootstrap/contentReporting', () => ({ contentReporting: { configuration: null } }))
+jest.mock('@/services/speech', () => ({ speakText: jest.fn() }))
+jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onDelete }: {
+  message: Conversation['messages'][number]; onDelete: (message: Conversation['messages'][number]) => void
+}) => {
+  const { Pressable, Text } = require('react-native')
+  return <Pressable accessibilityRole="button" accessibilityLabel={'Delete message ' + message.id}
+    onPress={() => onDelete(message)}><Text>{message.content}</Text></Pressable>
+} }))
+jest.mock('@shopify/flash-list', () => ({ FlashList: ({ data, renderItem, keyExtractor }: {
+  data: Conversation['messages']; renderItem: (info: { item: Conversation['messages'][number]; index: number }) => unknown
+  keyExtractor: (message: Conversation['messages'][number]) => string
+}) => {
+  const React = require('react')
+  return data.map((item, index) => <React.Fragment key={keyExtractor(item)}>{renderItem({ item, index })}</React.Fragment>)
+} }))
+jest.mock('./ChatReplyFallbackNotice', () => ({ ChatReplyFallbackNotice: () => null }))
 jest.mock('./chatActiveWorkspaceLayoutState', () => ({ useChatActiveWorkspaceLayoutState: () => ({}) }))
 jest.mock('./chatMessageListScrollState', () => ({ useChatMessageListScrollController: () => ({}) }))
 jest.mock('@/presentation/layout/WorkspaceViewport', () => ({ useWorkspaceViewport: () => ({ width: 400, height: 800, fontScale: 1 }) }))
 jest.mock('@/components/chat/ChatWorkspace', () => {
   const { useChatActiveWorkspaceControllers } = require('./chatActiveWorkspaceControllers')
+  const { ChatActiveMessageFeed } = require('./ChatActiveMessageFeed')
+  const { buildChatActiveMessageListProps } = require('./chatActiveWorkspaceMessageListProps')
   const { useIsleDialog } = require('@/components/ui/isle/Dialog')
   const { useChatStore } = require('@/store/chatStore')
   const { Pressable, Text } = require('react-native')
   return { ChatWorkspace: ({ active, conversation }: { active: boolean; conversation: Conversation }) => {
     const controllers = useChatActiveWorkspaceControllers({
       active, conversation, dialog: useIsleDialog(), onApplyStarter: mockApplyStarter,
-      updateConversation: useChatStore.getState().updateConversation, modelAccessSettings: {},
+      updateConversation: useChatStore.getState().updateConversation, removeMessage: useChatStore.getState().removeMessage, modelAccessSettings: {},
     })
     const selection = controllers.messageSelectionController
+    const feed = buildChatActiveMessageListProps({
+      active, conversation, provider: undefined, multimodalPolicy: {}, memoryStatus: {},
+      modeEmptyTitle: '', modeEmptyDescription: '', activityLabel: '', isStreaming: false, motion: mockMotion,
+      conversationTasks: [], viewportHeight: 800, messageListBottomPadding: 0,
+      visualTopInset: 0, listRef: { current: null },
+      dialog: useIsleDialog(), onApplyStarter: mockApplyStarter, refreshSkills: async () => {},
+      openAgentWorkflowSettings: () => {},
+      goProviders: () => {}, goMemoryReview: () => {}, setComposerPanel: () => {},
+      activeActionMessageId: null, setActiveActionMessageId: () => {},
+      messageSelectionController: selection, messageListController: controllers.messageListController,
+      activeActions: controllers.activeActions, layoutState: {
+        closeOptionsFromBackground: () => {}, conversationHeaderTopPadding: 0, emptyConversationTopPadding: 0,
+        messageListLayout: { readingColumnMaxWidth: 400, horizontalPadding: 12 }, messageListTopInset: 0, messageListClipTop: 0,
+      },
+    })
     return <>
       <Text testID="selection-route-active">{String(active)}</Text>
+      {mockSingleMessageActions ? <ChatActiveMessageFeed {...feed} /> : null}
       <Text testID="selected-message-count">{selection.selectedMessages.length}</Text>
       <Text testID="rewinding-message-count">{selection.rewindingMessageIds.size}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Select first message"
@@ -131,6 +167,7 @@ function pendingReviewFixture() {
 beforeEach(() => {
   jest.clearAllMocks()
   mockMotion = 'none'
+  mockSingleMessageActions = false
   jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
   jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
   jest.mocked(Sharing.shareAsync).mockResolvedValue(undefined)
@@ -138,6 +175,69 @@ beforeEach(() => {
   jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue(undefined)
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
 })
+
+it.each(['back', 'covered', 'changed conversation'] as const)(
+  'retires a single-message deletion when its actual conversation route is %s', async navigation => {
+    mockSingleMessageActions = true
+    const previous = useChatStore.getState()
+    const source = conversation('source'), next = conversation('next')
+    const original = JSON.stringify([source, next])
+    const records = new Map([source, next].map(record => [record.id, record]))
+    const saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
+    const persistence: ConversationStorePersistencePort = {
+      loadRecord: async id => records.get(id), saveRecord,
+      loadHistoryPage: async () => ({ rows: [], hasMore: false }),
+      deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+      readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+    }
+    bindConversationStorePersistence(persistence)
+    useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+      await act(() => router.push('/chat/source'))
+      await fireEvent.press(view.getByRole('button', { name: 'Delete message source-message' }))
+      expect(view.getByText('messageBubble.deleteConfirmTitle')).toBeVisible()
+      const activateOldConfirmation = view.getByRole('button', { name: 'common.delete' }).props.onClick
+
+      await act(() => {
+        if (navigation === 'back') router.back()
+        if (navigation === 'covered') router.push('/settings')
+        if (navigation === 'changed conversation') router.setParams({ id: next.id })
+      })
+      if (navigation === 'back') expect(view.getByText('History origin')).toBeVisible()
+      if (navigation === 'covered') expect(view.getByText('Settings destination')).toBeVisible()
+      if (navigation === 'changed conversation') expect(useChatStore.getState().currentId).toBe(next.id)
+      const staleDialogVisible = Boolean(view.queryByText('messageBubble.deleteConfirmTitle'))
+      let unrelated!: Promise<boolean>
+      await act(async () => {
+        unrelated = mockDialog.confirm({ title: 'Unrelated message approval', confirmLabel: 'Approve unrelated message' })
+        activateOldConfirmation({ nativeEvent: {} })
+        await Promise.resolve()
+      })
+      expect({ staleDialogVisible, state: JSON.stringify(useChatStore.getState().conversations),
+        persisted: JSON.stringify([...records.values()]), writes: saveRecord.mock.calls.length })
+        .toEqual({ staleDialogVisible: false, state: original, persisted: original, writes: 0 })
+      expect(view.getByText('Unrelated message approval')).toBeVisible()
+      await fireEvent.press(view.getByRole('button', { name: 'Approve unrelated message' }))
+      expect(await unrelated).toBe(true)
+
+      if (navigation === 'back') await act(() => router.push('/chat/source'))
+      if (navigation === 'covered') await act(() => router.back())
+      if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
+      await fireEvent.press(view.getByRole('button', { name: 'Delete message source-message' }))
+      await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
+      await waitFor(() => expect(saveRecord).toHaveBeenCalledTimes(1))
+      expect(useChatStore.getState().conversations.find(record => record.id === source.id)?.messages).toEqual([])
+      expect(records.get(source.id)?.messages).toEqual([])
+      expect(records.get(next.id)).toEqual(next)
+    } finally {
+      await view?.unmount()
+      releaseConversationStorePersistence(persistence)
+      useChatStore.setState(previous, true)
+    }
+  }, 15000,
+)
 
 it.each(['back', 'covered', 'changed conversation'] as const)(
   'retires a deletion confirmation when its actual conversation route is %s', async navigation => {

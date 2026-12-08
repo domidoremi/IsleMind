@@ -1,6 +1,6 @@
 import { renderHook } from '@testing-library/react-native'
 import { useChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
-import { confirmActionForMessage } from './chatMessageBubbleActions'
+import { confirmActionForMessage, deleteChatMessageWithConfirmation } from './chatMessageBubbleActions'
 import { confirmConversationModelSwitch } from './chatModelActions'
 import type { Message } from '@/types/chatContracts'
 
@@ -11,9 +11,57 @@ jest.mock('@/presentation/features/conversations/conversationControlCommand', ()
 }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ setError: mockError }) } }))
 jest.mock('./chatModelActions', () => ({ confirmConversationModelSwitch: jest.fn() }))
-jest.mock('./chatMessageBubbleActions', () => ({ confirmActionForMessage: jest.fn(), repairAgentEvidenceDraft: jest.fn() }))
+jest.mock('./chatMessageBubbleActions', () => ({ confirmActionForMessage: jest.fn(), deleteChatMessageWithConfirmation: jest.fn(), repairAgentEvidenceDraft: jest.fn() }))
 
 beforeEach(() => jest.clearAllMocks())
+
+it.each(['covered', 'changed conversation', 'unmounted'] as const)(
+  'retires single-message deletion and saved callbacks when its workspace is %s', async navigation => {
+    const options: Parameters<typeof useChatActiveWorkspaceActions>[0] = {
+      active: true, activeConversation: { id: 'conversation', title: 'Fixture', providerId: 'fixture', model: 'fixture',
+        systemPrompt: '', temperature: 0, maxTokens: 128, generationParameterOverrides: {}, messages: [], createdAt: 1, updatedAt: 1 },
+      removeMessage: jest.fn(), dialog: {} as Parameters<typeof useChatActiveWorkspaceActions>[0]['dialog'], modelAccessSettings: {},
+      onApplyStarter: jest.fn(), setShowOptions: jest.fn(), switchConversationModel: jest.fn(), updateConversation: jest.fn(),
+      t: ((key: string) => key) as Parameters<typeof useChatActiveWorkspaceActions>[0]['t'],
+    }
+    const view = await renderHook((props: typeof options) => useChatActiveWorkspaceActions(props), { initialProps: options })
+    const message = { id: 'message' } as Message
+    try {
+      const oldDelete = view.result.current.deleteMessage
+      oldDelete(message)
+      const initial = jest.mocked(deleteChatMessageWithConfirmation).mock.calls[0][0]
+      expect(initial).toEqual(expect.objectContaining({ conversationId: 'conversation', message, removeMessage: options.removeMessage, signal: expect.any(AbortSignal) }))
+      expect(initial.signal?.aborted).toBe(false)
+      if (navigation === 'unmounted') await view.unmount()
+      else await view.rerender({ ...options, active: navigation !== 'covered',
+        activeConversation: { ...options.activeConversation, id: navigation === 'changed conversation' ? 'other' : 'conversation' } })
+      expect(initial.signal?.aborted).toBe(true)
+      oldDelete(message)
+      expect(deleteChatMessageWithConfirmation).toHaveBeenCalledTimes(1)
+      if (navigation === 'unmounted') return
+      if (navigation === 'covered') {
+        view.result.current.deleteMessage(message)
+        expect(deleteChatMessageWithConfirmation).toHaveBeenCalledTimes(1)
+      }
+      await view.rerender(options)
+      oldDelete(message)
+      expect(deleteChatMessageWithConfirmation).toHaveBeenCalledTimes(1)
+      view.result.current.deleteMessage(message)
+      const current = jest.mocked(deleteChatMessageWithConfirmation).mock.calls[1][0]
+      expect(current.signal?.aborted).toBe(false)
+      expect(current.signal).not.toBe(initial.signal)
+    } finally { await view.unmount() }
+  },
+)
+
+it('does not start single-message deletion from an initially inactive workspace', async () => {
+  const options = { active: false, activeConversation: { id: 'conversation' }, t: (key: string) => key } as Parameters<typeof useChatActiveWorkspaceActions>[0]
+  const view = await renderHook(() => useChatActiveWorkspaceActions(options))
+  try {
+    view.result.current.deleteMessage({ id: 'message' } as Message)
+    expect(deleteChatMessageWithConfirmation).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
 
 it.each([true, false])('returns the actual model-selection outcome to callers (%s)', async success => {
   jest.mocked(confirmConversationModelSwitch).mockReturnValue(success)
