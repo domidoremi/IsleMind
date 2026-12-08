@@ -137,7 +137,7 @@ export function ChatSetupWorkspace({
   const hideSetupContent = compactEditing || (keyboardVisible &&
     setupViewportHeight - composerBottomInset - keyboardLift - setupContentTopPadding < 112)
   const chatSystemPromptPlaceholder = t(CHAT_PRESENTATION_CATALOG.systemPromptPlaceholderKey)
-  const setupModelTitle = setupState.setupConversation.routingPlan?.name ?? getProviderDisplayModel(setupState.homeProvider, setupState.setupConversation.model)
+  const setupModelTitle = setupState.setupConversation.routingPlan?.name ?? setupState.emptyHeaderSubtitle ?? getProviderDisplayModel(setupState.homeProvider, setupState.setupConversation.model)
   const openAiConfiguration = () => {
     collapseQuickTools()
     setupState.openSetupAiConfiguration()

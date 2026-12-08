@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
+import { PanResponder } from 'react-native'
 import { PreferenceSettingsContent } from './PreferenceSettingsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { SettingsSectionContext } from './SettingsSection'
@@ -70,6 +71,78 @@ it('keeps exact numeric input on blur, rejects incomplete values, and saves only
   expect(screen.getByTestId('settings-field-defaultTemperature-status').props.accessibilityLabel).toBe('settingsWorkspace.saved')
   expect(screen.getByTestId('settings-field-defaultTemperature-status')).toHaveStyle({ width: 18, height: 18 })
   expect(mockToast).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['defaultTemperature', 'chat.temperature', 0, '−'],
+  ['defaultTemperature', 'chat.temperature', 2, '+'],
+  ['defaultMaxTokens', 'chat.maxTokens', 128, '−'],
+  ['defaultMaxTokens', 'chat.maxTokens', 131072, '+'],
+] as const)('does not resave %s at the %s boundary %s with %s', async (settingKey, label, value, direction) => {
+  mockSettings[settingKey] = value
+  const screen = await render(<Page />)
+  await fireEvent.press(screen.getByRole('button', { name: `${label} ${direction}` }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('allows a custom minimum to be chosen before a numeric value has been configured', async () => {
+  mockSettings.defaultTemperature = undefined
+  const screen = await render(<Page />)
+  await fireEvent.press(screen.getAllByRole('radio')[1])
+  await fireEvent.press(screen.getByRole('button', { name: 'chat.temperature −' }))
+  expect(mockUpdate).toHaveBeenCalledTimes(1)
+  expect(mockUpdate).toHaveBeenCalledWith({ defaultTemperature: 0 })
+})
+
+it.each([
+  ['defaultTemperature', 'chat.temperature', 0.7, 0.8],
+  ['defaultMaxTokens', 'chat.maxTokens', 1024, 1280],
+] as const)('persists an effective increment for %s', async (settingKey, label, value, next) => {
+  mockSettings[settingKey] = value
+  const screen = await render(<Page />)
+  await fireEvent.press(screen.getByRole('button', { name: `${label} +` }))
+  expect(mockUpdate).toHaveBeenCalledTimes(1)
+  expect(mockUpdate).toHaveBeenCalledWith({ [settingKey]: next })
+})
+
+it('retries an explicit numeric save when its optimistic value already matches the draft', async () => {
+  const screen = await render(<Page />)
+  const input = screen.getAllByLabelText('chat.temperature').find(node => node.props.onChangeText)!
+  await fireEvent.changeText(input, '1.2')
+  mockFlush.mockRejectedValueOnce(new Error('storage unavailable'))
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+  expect(screen.getByText('settingsWorkspace.saveFailed')).toBeTruthy()
+  expect(mockSettings.defaultTemperature).toBe(1.2)
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+  expect(mockUpdate.mock.calls).toEqual([[{ defaultTemperature: 1.2 }], [{ defaultTemperature: 1.2 }]])
+  expect(mockFlush).toHaveBeenCalledTimes(2)
+  expect(screen.queryByText('settingsWorkspace.saveFailed')).toBeNull()
+  expect(screen.getByTestId('settings-field-defaultTemperature-status').props.accessibilityLabel).toBe('settingsWorkspace.saved')
+})
+
+it.each(['unchanged press', 'returned drag', 'changed drag', 'unconfigured minimum'] as const)('persists a slider value only when the setting changes after %s', async gesture => {
+  mockSettings.defaultTemperature = gesture === 'unconfigured minimum' ? undefined : 1
+  const capture = jest.spyOn(PanResponder, 'create')
+  const screen = await render(<Page />)
+  if (gesture === 'unconfigured minimum') await fireEvent.press(screen.getAllByRole('radio')[1])
+  const control = screen.getByTestId('settings-slider-chat.temperature')
+  const callbacks = capture.mock.calls.at(-1)![0]
+  await fireEvent(control, 'layout', { nativeEvent: { layout: { width: 200 } } })
+  await act(() => {
+    const position = gesture === 'unconfigured minimum' ? 0 : 100
+    callbacks.onPanResponderGrant?.({ nativeEvent: { pageX: position, locationX: position } } as any, {} as any)
+    if (gesture === 'returned drag' || gesture === 'changed drag') {
+      callbacks.onPanResponderMove?.({ nativeEvent: { pageX: 150 } } as any, {} as any)
+      if (gesture === 'returned drag') callbacks.onPanResponderMove?.({ nativeEvent: { pageX: 100 } } as any, {} as any)
+    }
+  })
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await act(() => callbacks.onPanResponderRelease?.({} as any, {} as any))
+  if (gesture === 'unchanged press' || gesture === 'returned drag') expect(mockUpdate).not.toHaveBeenCalled()
+  else {
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith({ defaultTemperature: gesture === 'changed drag' ? 1.5 : 0 })
+  }
 })
 
 it('guards task navigation and clears discarded workflow input without committing', async () => {

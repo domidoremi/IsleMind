@@ -36,7 +36,7 @@ import { st } from '@/i18n/service'
 import { getSystemLanguage, setServiceLanguage } from '@/i18n/service'
 import { clearLanguagePreferenceSource, loadLanguagePreferenceSource, resolveEffectiveLanguage, saveLanguagePreferenceSource } from '@/i18n/languagePreference'
 import { normalizeThemeId } from '@/theme/colors'
-import { normalizeSettingsBackgroundIntensity, normalizeSettingsBackgroundMotion, normalizeSettingsBackgroundVariation, normalizeSettingsIdentityPreferences, normalizeSettingsLastPreferredModel, normalizeSettingsThemeAccent, normalizeSettingsThemeFamily, normalizeSettingsThemeMode, normalizeSettingsUpdateReminders, removeSettingsModelFavoritesForProviders, sanitizeSettingsUrlFields, setSettingsModelFavorite } from '@/modules/settings'
+import { getSettingsModelDisplayAlias, normalizeSettingsBackgroundIntensity, normalizeSettingsBackgroundMotion, normalizeSettingsBackgroundVariation, normalizeSettingsIdentityPreferences, normalizeSettingsLastPreferredModel, normalizeSettingsThemeAccent, normalizeSettingsThemeFamily, normalizeSettingsThemeMode, normalizeSettingsUpdateReminders, removeSettingsModelFavoritesForProviders, sanitizeSettingsUrlFields, setSettingsModelFavorite, SettingsModelDisplayAliasConflictError, upsertSettingsModelDisplayAlias } from '@/modules/settings'
 import { removeProviderHealthRecordsByProviderId, clearProviderHealthSnapshot } from '@/bootstrap/providerHealthRepository'
 import { invalidateAllCompactStates, invalidateCompactStatesByProvider } from '@/bootstrap/providerCompactStateRepository'
 import { hasCredentialModelCatalog, newProviderImports, providerModelScopeConfigurationChanged, retireProviderEndpointRetryState, withReportedModelDeploymentLimits } from '@/modules/providers'
@@ -51,6 +51,7 @@ interface SettingsState {
   updateSettings: (updates: Partial<Settings>) => Promise<void>
   rememberPreferredModel: (providerId: string, model: string) => Promise<void>
   setModelFavorite: (providerId: string, modelId: string, favorite: boolean) => Promise<void>
+  setModelDisplayAlias: (providerId: string, modelId: string, displayName: string, expectedAlias: string | undefined) => Promise<void>
   saveRoutingPlan: (plan: ModelRoutingPlan, expectedPlan?: ModelRoutingPlan | null) => Promise<void>
   removeRoutingPlan: (id: string, expectedPlan?: ModelRoutingPlan) => Promise<void>
   saveScenePlan: (plan: ScenePlan, expectedPlan: ScenePlan | null) => Promise<ScenePlan>
@@ -719,6 +720,28 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     // A retry writes the latest settings snapshot even when the optimistic
     // favorite already has the requested value.
     await savePersistedSettings(settings)
+  },
+
+  setModelDisplayAlias: async (providerId, modelId, displayName, expectedAlias) => {
+    const conflict = settingsEditConflict()
+    if (conflict) throw conflict
+    const resetRevision = getSettingsResetRevision()
+    const assertCurrent = (expected: string | undefined) => {
+      if (!get().providers.some(provider => provider.id === providerId)) throw new SettingsModelDisplayAliasConflictError('connection')
+      if (resetRevision !== getSettingsResetRevision()
+        || getSettingsModelDisplayAlias(get().settings.modelDisplayAliases, providerId, modelId) !== expected) {
+        throw new SettingsModelDisplayAliasConflictError('changed')
+      }
+    }
+    assertCurrent(expectedAlias)
+    const modelDisplayAliases = upsertSettingsModelDisplayAlias(get().settings.modelDisplayAliases, { providerId, modelId, displayName })
+    const committedAlias = getSettingsModelDisplayAlias(modelDisplayAliases, providerId, modelId)
+    const settings = { ...get().settings, modelDisplayAliases }
+    const saved = savePersistedSettings(settings)
+    set({ settings })
+    try { await saved }
+    catch (error) { assertCurrent(committedAlias); throw error }
+    assertCurrent(committedAlias)
   },
 
   saveRoutingPlan: async (plan, expectedPlan) => {

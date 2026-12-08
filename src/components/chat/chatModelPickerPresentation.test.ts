@@ -96,15 +96,29 @@ it('favorites filter by the connection and requested ID, preserving aliases and 
   expect(filterChatModelPickerCandidates({ candidates, scope: { kind: 'favorites' }, query: 'no-match', favorites })).toEqual([])
 })
 
-it('searches normalized display aliases while retaining exact Unicode requested IDs for favorites', () => {
+it('searches normalized display names on the exact saved Unicode identity in favorites', () => {
   const requested = 'cafe\u0301'
   const candidates = build([provider('p', { models: [requested], manualModels: [requested], modelAliases: [], modelConfigs: [] })], {
-    displayAliases: [{ providerId: 'p', modelId: 'café', displayName: 'Friendly alias' }],
+    displayAliases: [{ providerId: 'p', modelId: requested, displayName: 'Friendly cafe\u0301' }],
   })
   const matches = filterChatModelPickerCandidates({
-    candidates, scope: { kind: 'favorites' }, query: 'friendly alias', favorites: [{ providerId: 'p', modelId: requested }],
+    candidates, scope: { kind: 'favorites' }, query: 'friendly café', favorites: [{ providerId: 'p', modelId: requested }],
   })
   expect(matches.map((item) => item.id)).toEqual([requested])
+})
+
+it.each(['provider', 'model'] as const)('searches each display name only on its exact Unicode %s identity', field => {
+  const first = { providerId: field === 'provider' ? 'cafe\u0301' : 'p', modelId: field === 'model' ? 'cafe\u0301' : 'model', displayName: 'Distinct first label' }
+  const second = { providerId: field === 'provider' ? 'café' : 'p', modelId: field === 'model' ? 'café' : 'model', displayName: 'Distinct second label' }
+  const providers = [...new Set([first.providerId, second.providerId])].map(id => {
+    const models = [first, second].filter(item => item.providerId === id).map(item => item.modelId)
+    return provider(id, { baseUrl: 'https://unicode-search.example.invalid/v1', models, manualModels: models, modelAliases: [], modelConfigs: [] })
+  })
+  const candidates = build(providers, { displayAliases: [first, second] })
+  for (const alias of [first, second]) {
+    const matches = filterChatModelPickerCandidates({ candidates, scope: { kind: 'all' }, query: alias.displayName })
+    expect(matches.map(item => [item.provider.id, item.id])).toEqual([[alias.providerId, alias.modelId]])
+  }
 })
 
 it('scopes a source filter to its connection and clears it for all/favorites results', () => {

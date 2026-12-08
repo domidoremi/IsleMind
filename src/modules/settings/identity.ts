@@ -8,6 +8,27 @@ export const SETTINGS_IDENTITY_ID_MAX_LENGTH = 200
 export const SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT = 128
 export const SETTINGS_MODEL_FAVORITE_LIMIT = 128
 
+export class SettingsModelDisplayAliasIdentityError extends Error {
+  constructor() {
+    super('A supported model display name identity is required.')
+    this.name = 'SettingsModelDisplayAliasIdentityError'
+  }
+}
+
+export class SettingsModelDisplayAliasLimitError extends Error {
+  constructor() {
+    super('The model display name limit has been reached.')
+    this.name = 'SettingsModelDisplayAliasLimitError'
+  }
+}
+
+export class SettingsModelDisplayAliasConflictError extends Error {
+  constructor(readonly reason: 'changed' | 'connection') {
+    super('The model display name or its connection has changed.')
+    this.name = 'SettingsModelDisplayAliasConflictError'
+  }
+}
+
 export class SettingsModelFavoriteLimitError extends Error {
   constructor() {
     super('The model favorite limit has been reached.')
@@ -151,13 +172,13 @@ export function upsertSettingsModelDisplayAlias(
 ): SettingsModelDisplayAlias[] | undefined {
   const providerId = normalizeIdentityId(input.providerId)
   const modelId = normalizeIdentityId(input.modelId)
-  if (!providerId || !modelId) return normalizeSettingsModelDisplayAliases(aliases)
+  if (!providerId || !modelId) throw new SettingsModelDisplayAliasIdentityError()
 
   const current = normalizeSettingsModelDisplayAliases(aliases) ?? []
   const remaining = current.filter((alias) => alias.providerId !== providerId || alias.modelId !== modelId)
   const displayName = normalizeSettingsIdentityDisplayName(input.displayName)
   if (!displayName) return remaining.length ? remaining : undefined
-  if (remaining.length >= SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT) return current
+  if (remaining.length >= SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT) throw new SettingsModelDisplayAliasLimitError()
   return [...remaining, { providerId, modelId, displayName }]
 }
 

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react-native'
+import { createContext } from 'react'
 import { Dimensions, Linking, Platform, Pressable, ScrollView, Text, View } from 'react-native'
 import Constants from 'expo-constants'
 import { router } from 'expo-router'
@@ -43,11 +44,14 @@ jest.mock('@/platform/native/runtimeLog', () => ({
 jest.mock('@/bootstrap/pluginManifest', () => ({ loadPluginManifestCatalogSnapshot: () => mockLoadCatalog(), emitPluginManifestCatalogSnapshotEvent: jest.fn() }))
 jest.mock('@/bootstrap/runtimeDiagnostics', () => ({ buildRuntimeDiagnosticsSummary: (...args: unknown[]) => mockBuildDiagnostics(...args) }))
 jest.mock('@/components/conversations/DeleteAllConversationsButton', () => ({ DeleteAllConversationsButton: () => null }))
-const mockTranslate = (key: string) => key
+const mockAppLanguageContext = createContext('zh-CN')
+let mockShowLocalizedTime = false
+const mockTranslate = (key: string, values?: { time?: string }) => mockShowLocalizedTime && values?.time ? `${key}: ${values.time}` : key
 const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilitySinkApiKey: mockReadObservabilityKey, setObservabilitySinkApiKey: mockWriteObservabilityKey, settings: {
   theme: 'dark', themeId: 'material', language: 'zh-CN', backgroundMotion: undefined as ThemeBackgroundMotion | undefined,
-  neverRemindUpdates: false, ignoredApkUpdate: undefined as ApkUpdateIgnoreState | undefined,
+  neverRemindUpdates: false, ignoredApkUpdate: undefined as ApkUpdateIgnoreState | undefined, autoUpdateCheckEnabled: true,
   autoApkDownloadEnabled: false, apkUpdateBannerEnabled: true,
+  lastApkUpdateCheckAt: undefined as number | undefined,
   apkUpdateChannel: 'stable' as 'stable' | 'every-release',
 } }
 let mockMotion = 'full'
@@ -94,7 +98,7 @@ jest.mock('@/core', () => ({ userFacingErrorDetail: String }))
 jest.mock('@/i18n', () => ({ changeAppLanguage: jest.fn() }))
 jest.mock('@/modules/integrations', () => ({ resolveSearchProvider: () => 'off' }))
 jest.mock('@/presentation/features/settings/portableDataCommand', () => ({ clearPortableApplicationData: () => mockClearData(), exportPortableDataToJsonFile: (...args: unknown[]) => mockExportData(...args), importPortableDataFromJsonFile: (...args: unknown[]) => mockImportData(...args) }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: require('react').useContext(mockAppLanguageContext) } }) }))
 jest.mock('expo-router', () => ({ router: { push: jest.fn(), replace: jest.fn() } }))
 jest.mock('expo-application', () => ({ nativeApplicationVersion: '1.0.0', nativeBuildVersion: '1' }))
 jest.mock('expo-constants', () => ({ expoConfig: {} }))
@@ -154,13 +158,16 @@ beforeEach(() => {
   mockLoadCatalog.mockReset().mockResolvedValue({})
   mockClearLog.mockReset().mockResolvedValue(undefined)
   mockMotion = 'full'
+  mockShowLocalizedTime = false
   mockState.settings.themeId = 'material'
   mockState.settings.backgroundMotion = undefined
   mockState.settings.neverRemindUpdates = false
+  mockState.settings.autoUpdateCheckEnabled = true
   mockState.settings.ignoredApkUpdate = undefined
   mockState.settings.autoApkDownloadEnabled = false
   mockState.settings.apkUpdateBannerEnabled = true
   mockState.settings.apkUpdateChannel = 'stable'
+  mockState.settings.lastApkUpdateCheckAt = undefined
   mockSettingsListeners.clear()
   appUpdateActivity.setForeground(true)
   mockUpdateSettings.mockImplementation((patch) => {
@@ -203,25 +210,24 @@ it('persists the ignored target with the actual native installed baseline withou
   expect(prepareApkRelease).not.toHaveBeenCalled()
 })
 
-it('saves the independent never-remind switch', async () => {
+it.each([false, true])('lets shared save feedback report the persisted reminder state from %s', async disabled => {
+  mockState.settings.neverRemindUpdates = disabled
   const screen = await render(<UpdateRoot panel="updates" />)
   const toggle = screen.container.queryAll(node => node.props.title === 'settings.neverRemindUpdates')[0]
-  expect(toggle.props.active).toBe(false)
+  expect(toggle.props.active).toBe(disabled)
   await fireEvent.press(toggle)
-  expect(mockUpdateSettings).toHaveBeenCalledWith({ neverRemindUpdates: true }, { reportFailure: false })
-  expect(flushPersistedSettings).toHaveBeenCalled()
-  expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'updates.remindersDisabled', tone: 'amber' })
+  expect(mockUpdateSettings).toHaveBeenCalledWith({ neverRemindUpdates: !disabled }, { savedTitle: disabled ? 'updates.remindersEnabled' : 'updates.remindersDisabled' })
+  expect(flushPersistedSettings).not.toHaveBeenCalled()
+  expect(mockDialog.toast).not.toHaveBeenCalled()
 })
 
-it('shows the persisted enabled switch and reports a failed reminder-setting save', async () => {
-  mockState.settings.neverRemindUpdates = true
+it.each([false, true])('lets shared save feedback report the persisted automatic-check state from %s', async enabled => {
+  mockState.settings.autoUpdateCheckEnabled = enabled
   const screen = await render(<UpdateRoot panel="updates" />)
-  const enabledToggle = screen.container.queryAll(node => node.props.title === 'settings.neverRemindUpdates')[0]
-  expect(enabledToggle.props.active).toBe(true)
-  jest.mocked(flushPersistedSettings).mockRejectedValueOnce(new Error('storage unavailable'))
-  await fireEvent.press(enabledToggle)
-  expect(mockUpdateSettings).toHaveBeenCalledWith({ neverRemindUpdates: false }, { reportFailure: false })
-  expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settingsWorkspace.saveFailed', tone: 'danger' })
+  const toggle = screen.container.queryAll(node => node.props.title === 'settings.autoCheck')[0]
+  await fireEvent.press(toggle)
+  expect(mockUpdateSettings).toHaveBeenCalledWith({ autoUpdateCheckEnabled: !enabled }, { savedTitle: enabled ? 'settings.autoCheckOff' : 'settings.autoCheckOn' })
+  expect(mockDialog.toast).not.toHaveBeenCalled()
 })
 
 it.each(CANONICAL_THEME_IDS)('names actual %s APK progress, retires a percentage during verification and ignores cancelled callbacks', async family => {
@@ -983,6 +989,34 @@ it('labels an earlier diagnostic snapshot when refresh fails', async () => {
   await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' }))
   expect(screen.getByText('maintenanceExperience.diagnosticsStale')).toBeTruthy()
   expect(screen.getByText('settings.runtimeLogState')).toBeTruthy()
+})
+
+it.each(['updates', 'diagnostics'] as const)('formats the %s check time in the app language without repeating its operation', async panel => {
+  const checkedAt = new Date(2026, 4, 17, 13, 42, 18).getTime()
+  jest.spyOn(Date, 'now').mockReturnValue(checkedAt)
+  mockShowLocalizedTime = true
+  mockState.settings.lastApkUpdateCheckAt = checkedAt
+  const settingsBefore = JSON.stringify(mockState.settings)
+  const diagnostics = { timeline: { repairPlan: { tasks: [] } }, log: { size: 100, maxBytes: 500, path: 'synthetic-log' } }
+  const diagnosticsBefore = JSON.stringify(diagnostics)
+  mockBuildDiagnostics.mockResolvedValueOnce(diagnostics)
+  const page = (language: string) => <mockAppLanguageContext.Provider value={language}><SystemSettingsPanelContent panel={panel} /></mockAppLanguageContext.Provider>
+  const screen = await render(page('zh-CN'))
+  if (panel === 'diagnostics') await fireEvent.press(screen.getByTestId('settings-diagnostics-run'))
+  const button = screen.getByRole('button', { name: panel === 'updates' ? 'settings.checkApk' : 'settings.runtimeDiagnosticsRefresh' })
+  for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+    await screen.rerender(page(language))
+    const time = new Date(checkedAt).toLocaleString(language)
+    expect(screen.getByText(panel === 'updates' ? time : `maintenanceExperience.checkedAt: ${time}`)).toBeVisible()
+    expect(screen.getByRole('button', { name: panel === 'updates' ? 'settings.checkApk' : 'settings.runtimeDiagnosticsRefresh' })).toBe(button)
+  }
+  expect(mockBuildDiagnostics).toHaveBeenCalledTimes(panel === 'diagnostics' ? 1 : 0)
+  expect(mockLoadCatalog).toHaveBeenCalledTimes(panel === 'diagnostics' ? 1 : 0)
+  expect(checkLatestApkRelease).not.toHaveBeenCalled()
+  expect(prepareApkRelease).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+  expect(JSON.stringify(mockState.settings)).toBe(settingsBefore)
+  expect(JSON.stringify(diagnostics)).toBe(diagnosticsBefore)
 })
 
 it('opens a runtime repair for an older saved chat by exact route ID without selecting from the cache', async () => {

@@ -13,7 +13,12 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
 jest.mock('@/components/ui/ProviderBrandIcon', () => ({
   ProviderBrandIcon: () => null, resolveProviderBrand: () => 'generic',
 }))
-jest.mock('./ChatPersistentHeader', () => ({ ChatPersistentHeader: () => null }))
+jest.mock('./ChatPersistentHeader', () => ({
+  ChatPersistentHeader: (props: any) => {
+    const { View } = require('react-native')
+    return <View testID="setup-header-delegate" {...props} />
+  },
+}))
 jest.mock('./ChatStatusBanners', () => ({ CompressionBanner: () => null }))
 jest.mock('./chatScreenFrame', () => ({
   ChatScreenFrame: ({ children }: any) => <>{children}</>,
@@ -72,6 +77,46 @@ function props(): Props {
 }
 
 afterEach(() => jest.restoreAllMocks())
+
+it.each(['Distinct first label', 'Distinct second label'])('shows the selected model display name in the setup header: %s', async displayName => {
+  const input = props()
+  input.setupState.hasAvailableModel = true
+  input.setupState.hasEnabledProvider = true
+  input.setupState.homeProvider = { id: 'connection', name: 'Connection', type: 'openai', apiKey: '', enabled: true, models: ['catalog-model'] }
+  input.setupState.setupConversation = { ...input.setupState.setupConversation, providerId: 'connection', model: 'catalog-model' }
+  input.setupState.emptyHeaderSubtitle = displayName
+  const screen = await render(<ChatSetupWorkspace {...input} />)
+  const header = screen.getByTestId('setup-header-delegate')
+  expect(header.props.title).toBe(displayName)
+  expect(header.props.modelAccessibilityLabel).toBe(`chat.model: ${displayName}`)
+  await fireEvent(header, 'modelPress')
+  expect(input.setupState.openSetupAiConfiguration).toHaveBeenCalledTimes(1)
+  expect(input.setupState.submitSetup).not.toHaveBeenCalled()
+})
+
+it('keeps the routing plan name above the selected model display name in the setup header', async () => {
+  const input = props()
+  input.setupState.hasAvailableModel = true
+  input.setupState.emptyHeaderSubtitle = 'Custom model label'
+  input.setupState.setupConversation.routingPlan = {
+    schema: 'islemind.model-routing-plan.v1', id: 'fixed-plan', name: 'Named routing plan', mode: 'fixed',
+    primary: { providerId: 'connection', model: 'catalog-model' }, crossProvider: 'ask',
+  }
+  const screen = await render(<ChatSetupWorkspace {...input} />)
+  const header = screen.getByTestId('setup-header-delegate')
+  expect(header.props.title).toBe('Named routing plan')
+  expect(header.props.modelAccessibilityLabel).toBe('chat.model: Named routing plan')
+})
+
+it('retains the catalog model name when the setup state has no resolved display name', async () => {
+  const input = props()
+  input.setupState.hasAvailableModel = true
+  input.setupState.setupConversation.model = 'catalog-model'
+  const screen = await render(<ChatSetupWorkspace {...input} />)
+  const header = screen.getByTestId('setup-header-delegate')
+  expect(header.props.title).toBe('Catalog Model')
+  expect(header.props.modelAccessibilityLabel).toBe('chat.model: Catalog Model')
+})
 
 it('conceals an unusably short entry viewport while keeping the original workspace and draft mounted', async () => {
   const input = props()

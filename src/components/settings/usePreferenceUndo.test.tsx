@@ -54,10 +54,8 @@ it('exposes undo only after persistence succeeds, and removes it on save failure
   expect(hook.result.current.canUndo).toBe(false)
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'danger' }))
 })
-it.each([
-  ['appearance', { themeId: 'monet' }],
-  ['reminder switch', { neverRemindUpdates: true }],
-] as const)('lets an explicit %s save own its failure and retry feedback', async (_setting, patch) => {
+it('lets appearance selection own its failure and retry feedback', async () => {
+  const patch = { themeId: 'monet' } as const
   mockSave.mockRejectedValueOnce(new Error('storage unavailable'))
   const hook = await renderHook(usePreferenceUndo)
   await act(() => hook.result.current.updateSettings(patch, { reportFailure: false }))
@@ -70,6 +68,7 @@ it.each([
 it.each([
   ['workflow permission', { agentWorkflowAllowReadOnlyTools: false }],
   ['update checks', { autoUpdateCheckEnabled: false }],
+  ['update reminders', { neverRemindUpdates: true }],
   ['diagnostic consent', { observabilitySinkUserOptIn: false }],
 ] as const)('reports a failed %s save and its successful retry without offering undo', async (_setting, patch) => {
   const hook = await renderHook(usePreferenceUndo)
@@ -84,6 +83,59 @@ it.each([
   expect(storedSettings).toMatchObject(patch)
   expect(hook.result.current.canUndo).toBe(false)
   expect(mockToast).toHaveBeenLastCalledWith({ title: 'settingsWorkspace.saved', tone: 'mint', replaceKey: failure.replaceKey })
+})
+it.each([
+  ['automatic check off', { autoUpdateCheckEnabled: false }, 'settings.autoCheckOff'],
+  ['automatic check on', { autoUpdateCheckEnabled: true }, 'settings.autoCheckOn'],
+  ['reminders off', { neverRemindUpdates: true }, 'updates.remindersDisabled'],
+  ['reminders on', { neverRemindUpdates: false }, 'updates.remindersEnabled'],
+] as const)('reports %s only after its save succeeds', async (_setting, patch, savedTitle) => {
+  let resolve!: () => void
+  mockSave.mockImplementationOnce(() => new Promise<void>(done => { resolve = done }))
+  const hook = await renderHook(usePreferenceUndo)
+  await act(() => hook.result.current.updateSettings(patch, { savedTitle }))
+  try {
+    expect(mockSettings).toMatchObject(patch)
+    expect(storedSettings).toEqual(defaults)
+    expect(mockToast).not.toHaveBeenCalled()
+  } finally { await act(() => resolve()) }
+  expect(storedSettings).toMatchObject(patch)
+  expect(hook.result.current.canUndo).toBe(false)
+  expect(mockToast).toHaveBeenCalledTimes(1)
+  expect(mockToast).toHaveBeenLastCalledWith({ title: savedTitle, tone: 'mint', replaceKey: expect.any(String) })
+})
+it.each([
+  [{ autoUpdateCheckEnabled: false }, 'settings.autoCheckOff', { autoUpdateCheckEnabled: true }, 'settings.autoCheckOn'],
+  [{ neverRemindUpdates: true }, 'updates.remindersDisabled', { neverRemindUpdates: false }, 'updates.remindersEnabled'],
+] as const)('replaces a failed setting save (%s) with its successful saved state', async (failedPatch, failedTitle, savedPatch, savedTitle) => {
+  const hook = await renderHook(usePreferenceUndo)
+  mockSave.mockRejectedValueOnce(new Error('disk unavailable'))
+  await act(() => hook.result.current.updateSettings(failedPatch, { savedTitle: failedTitle }))
+  expect(storedSettings).toEqual(defaults)
+  expect(mockToast).toHaveBeenCalledTimes(1)
+  const failure = mockToast.mock.calls[0][0]
+  expect(failure).toEqual({ title: 'settingsWorkspace.saveFailed', tone: 'danger', replaceKey: expect.any(String) })
+  await act(() => hook.result.current.updateSettings(savedPatch, { savedTitle }))
+  expect(storedSettings).toMatchObject(savedPatch)
+  expect(mockToast).toHaveBeenCalledTimes(2)
+  expect(mockToast).toHaveBeenLastCalledWith({ title: savedTitle, tone: 'mint', replaceKey: failure.replaceKey })
+  expect(hook.result.current.canUndo).toBe(false)
+})
+it.each(['superseded', 'unmounted'])('ignores a late automatic-check success after it is %s', async lifecycle => {
+  let resolve!: () => void
+  mockSave.mockImplementationOnce(() => new Promise<void>(done => { resolve = done }))
+  const hook = await renderHook(usePreferenceUndo)
+  await act(() => hook.result.current.updateSettings({ autoUpdateCheckEnabled: false }, { savedTitle: 'settings.autoCheckOff' }))
+  try {
+    if (lifecycle === 'superseded') await act(() => hook.result.current.updateSettings({ autoUpdateCheckEnabled: true }, { savedTitle: 'settings.autoCheckOn' }))
+    else await hook.unmount()
+  } finally { await act(() => resolve()) }
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.autoCheckOff' }))
+  if (lifecycle === 'superseded') {
+    expect(mockToast).toHaveBeenCalledTimes(1)
+    expect(mockToast).toHaveBeenLastCalledWith({ title: 'settings.autoCheckOn', tone: 'mint', replaceKey: expect.any(String) })
+    expect(storedSettings.autoUpdateCheckEnabled).toBe(true)
+  } else expect(mockToast).not.toHaveBeenCalled()
 })
 it('undoes a retried save to the value committed before the failure', async () => {
   const hook = await renderHook(usePreferenceUndo)
@@ -137,9 +189,46 @@ it.each(['first try', 'retry'] as const)('undoes untouched fields only after %s,
   }
   await act(() => hook.result.current.updateSettings({ hapticsEnabled: false, commandPaletteEnabled: false }))
   await act(() => { mockUpdate({ hapticsEnabled: true }); mockUpdate({ hapticsEnabled: false }) })
+  expect(hook.result.current.canUndo).toBe(true)
   await act(() => hook.result.current.undo())
+  expect(hook.result.current.canUndo).toBe(false)
   expect(storedSettings).toMatchObject({ hapticsEnabled: false, commandPaletteEnabled: true })
 })
+it.each(['after save', 'during save'] as const)('removes an undo with no surviving fields after an external edit %s', async timing => {
+  let finish: (() => void) | undefined
+  if (timing === 'during save') mockSave.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+  const hook = await renderHook(usePreferenceUndo)
+  try {
+    await act(() => hook.result.current.updateSettings({ hapticsEnabled: false }))
+    expect(hook.result.current.canUndo).toBe(timing === 'after save')
+    await act(() => { mockUpdate({ hapticsEnabled: true }); mockUpdate({ hapticsEnabled: false }) })
+  } finally {
+    if (finish) await act(() => finish!())
+  }
+  try {
+    expect(hook.result.current.canUndo).toBe(false)
+    const writes = mockUpdate.mock.calls.length
+    await act(() => hook.result.current.undo())
+    expect(mockUpdate).toHaveBeenCalledTimes(writes)
+    expect(storedSettings.hapticsEnabled).toBe(false)
+  } finally {
+    await hook.unmount()
+  }
+})
+
+it.each([{ hapticsEnabled: false }, { commandPaletteEnabled: false }])('retains the available undo after an unrelated or same-value edit %s', async patch => {
+  const hook = await renderHook(usePreferenceUndo)
+  try {
+    await act(() => hook.result.current.updateSettings({ hapticsEnabled: false }))
+    await act(() => mockUpdate(patch))
+    expect(hook.result.current.canUndo).toBe(true)
+    await act(() => hook.result.current.undo())
+    expect(storedSettings).toMatchObject({ hapticsEnabled: true, commandPaletteEnabled: patch.commandPaletteEnabled ?? true })
+  } finally {
+    await hook.unmount()
+  }
+})
+
 it('never offers generic undo for permissions or after unmounting a pending operation', async () => {
   const hook = await renderHook(usePreferenceUndo)
   await act(() => hook.result.current.updateSettings({ mcpEnabled: false }))

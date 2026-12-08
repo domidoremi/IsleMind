@@ -225,7 +225,8 @@ function assertSourceIntegration() {
   assert.ok(providerSettingsSource.includes('PROVIDER_IMPORT_LIVE_DETECTION_CHAR_LIMIT'), 'provider import modal bounds live detection parsing')
   assert.ok(providerSettingsSource.includes('countLogicalTextLines'), 'provider import modal counts large pasted text without line-array allocation')
   assert.match(providerSettingsSource, /const providerAttention = providerModelAccessHasRules \? <SettingsSummaryStrip/, 'provider overview only adds a policy notice when access rules actually apply')
-  assert.match(providerSettingsSource, /providers\.length \? <View[\s\S]*?testID="provider-search"/, 'provider search is absent when no connection exists')
+  assert.match(providerSettingsSource, /providers\.length \? <TextInput testID="provider-search"[\s\S]*?\/> : null\}/, 'provider search is absent when no connection exists')
+  assert.match(providerSettingsSource, /providers\.length \|\| batchActionsOpen \? <View[\s\S]*?<IslePressable testID="provider-management-toggle"/, 'open management retains its closing control after the last connection is deleted')
   assert.match(providerSettingsSource, /batchActionsOpen \? <View testID="provider-management-actions"[\s\S]*?batchMode \? <>/, 'sort and batch operations mount only after opening management and selection controls')
   const backdropSource = fs.readFileSync(path.join(root, 'src/components/ui/AppBackdrop.tsx'), 'utf8')
   assert.match(backdropSource, /Platform\.OS === 'web'[\s\S]*?const webPointer = \{ onClick: disabled \? undefined : onPress \}[\s\S]*?return <View aria-hidden[^\n]*\{\.\.\.webPointer\}/, 'shared Web backdrops dismiss on click after pointer focus changes and respect disabled state')
@@ -378,7 +379,7 @@ function assertSourceIntegration() {
   const chatOptionsSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatOptionsPanel.tsx'), 'utf8')
   assert.ok(chatOptionsSource.includes('showTemperatureControl') && chatOptionsSource.includes('showTopKControl'), 'chat options hide controls through capability-driven flags')
   assert.match(chatOptionsSource, /'aria-pressed': selectedReasoningControlValue === effort/, 'reasoning toggle buttons expose their selected state on Web, where accessibilityState alone is ignored')
-  assert.ok(chatOptionsSource.includes('upsertSettingsModelDisplayAlias') && chatOptionsSource.includes('conversation.model'), 'chat options persist model display aliases against stable provider and model identity')
+  assert.ok(chatOptionsSource.includes('setModelDisplayAlias') && chatOptionsSource.includes('conversation.model'), 'chat options persist model display aliases against stable provider and model identity')
 
   const chatWorkspaceSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatWorkspace.tsx'), 'utf8')
   const chatSetupWorkspaceSource = fs.readFileSync(path.join(root, 'src/components/chat/ChatSetupWorkspace.tsx'), 'utf8')

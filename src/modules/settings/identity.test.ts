@@ -3,6 +3,8 @@ import {
   normalizeSettingsIdentityPreferences,
   normalizeSettingsLastPreferredModel,
   normalizeSettingsModelDisplayAliases,
+  SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT,
+  SettingsModelDisplayAliasLimitError,
   upsertSettingsModelDisplayAlias,
 } from './identity'
 import { createSettingsPersistence } from './application/settingsPersistence'
@@ -49,4 +51,40 @@ it('keeps Unicode display identities distinct while normalizing their visible na
   expect(upsertSettingsModelDisplayAlias(aliases, { ...first, displayName: '  Cafe\u0301   team  ' })).toEqual([
     second, { ...first, displayName: 'Café team' },
   ])
+})
+
+it('rejects a new display alias at capacity without evicting an existing identity', () => {
+  const full = Array.from({ length: SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT }, (_, index) => ({
+    providerId: 'saved', modelId: `model-${index}`, displayName: `Name ${index}`,
+  }))
+  const original = JSON.stringify(full)
+  expect(() => upsertSettingsModelDisplayAlias(full, { providerId: 'new', modelId: 'model', displayName: 'New name' })).toThrow(SettingsModelDisplayAliasLimitError)
+  expect(JSON.stringify(full)).toBe(original)
+})
+
+it('allows updating and clearing an existing display alias at capacity', () => {
+  const full = Array.from({ length: SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT }, (_, index) => ({
+    providerId: 'saved', modelId: `model-${index}`, displayName: `Name ${index}`,
+  }))
+  const updated = upsertSettingsModelDisplayAlias(full, { ...full[0], displayName: 'Updated name' })!
+  expect(updated).toHaveLength(SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT)
+  expect(getSettingsModelDisplayAlias(updated, full[0].providerId, full[0].modelId)).toBe('Updated name')
+  expect(upsertSettingsModelDisplayAlias(full, { ...full[0], displayName: '' })).toEqual(full.slice(1))
+})
+
+it.each(['providerId', 'modelId'] as const)('rejects an unsupported display alias %s without returning an unchanged list as success', field => {
+  const saved = [{ providerId: 'saved', modelId: 'model', displayName: 'Saved name' }]
+  for (const id of ['', 'bad\u0000id', 'x'.repeat(201)]) {
+    expect(() => upsertSettingsModelDisplayAlias(saved, { providerId: 'provider', modelId: 'model', [field]: id, displayName: 'New name' })).toThrow()
+  }
+  expect(saved).toEqual([{ providerId: 'saved', modelId: 'model', displayName: 'Saved name' }])
+})
+
+it('preserves both display alias identifiers at the code point boundary through persistence', async () => {
+  const input = { providerId: '😀'.repeat(200), modelId: 'e\u0301'.repeat(100), displayName: 'Boundary name' }
+  const aliases = upsertSettingsModelDisplayAlias(undefined, input)
+  let record: Settings | null = null
+  const persistence = createSettingsPersistence({ read: async () => record, write: async settings => { record = JSON.parse(JSON.stringify(settings)) } })
+  await persistence.save({ modelDisplayAliases: aliases } as Settings)
+  expect((await persistence.load())?.modelDisplayAliases).toEqual([input])
 })

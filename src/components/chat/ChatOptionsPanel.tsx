@@ -14,7 +14,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
-import { getSettingsModelDisplayAlias, getSettingsModelIdentityKey, SETTINGS_IDENTITY_DISPLAY_NAME_MAX_LENGTH, SETTINGS_MODEL_FAVORITE_LIMIT, SettingsModelFavoriteLimitError, upsertSettingsModelDisplayAlias } from '@/modules/settings'
+import { getSettingsModelDisplayAlias, getSettingsModelIdentityKey, normalizeSettingsIdentityDisplayName, SETTINGS_IDENTITY_DISPLAY_NAME_MAX_LENGTH, SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT, SETTINGS_MODEL_FAVORITE_LIMIT, SettingsModelDisplayAliasConflictError, SettingsModelDisplayAliasIdentityError, SettingsModelDisplayAliasLimitError, SettingsModelFavoriteLimitError } from '@/modules/settings'
 import { getModelConfig } from '@/types/modelCatalog'
 import { useModelsDevCatalog } from '@/hooks/useModelsDevCatalog'
 import type { Conversation } from '@/types/chatContracts'
@@ -97,7 +97,6 @@ export function ChatOptionsPanel({
   const modelDisplayAliases = useSettingsStore((state) => state.settings.modelDisplayAliases)
   const modelFavorites = useSettingsStore((state) => state.settings.modelFavorites)
   const setModelFavorite = useSettingsStore((state) => state.setModelFavorite)
-  const updateSettings = useSettingsStore((state) => state.updateSettings)
   const configuredProviders = useSettingsStore((state) => state.providers)
   const network = useNetworkState()
   const [availabilitySnapshot, setAvailabilitySnapshot] = useState<{ request: object | null; rows: readonly ProviderModelCurrent[]; failedKeys: ReadonlySet<string> }>(() => ({ request: null, rows: [], failedKeys: new Set() }))
@@ -114,7 +113,7 @@ export function ChatOptionsPanel({
   const currentModelAlias = currentProvider
     ? getSettingsModelDisplayAlias(modelDisplayAliases, currentProvider.id, conversation.model)
     : undefined
-  const [modelAliasDraft, setModelAliasDraft] = useState(currentModelAlias ?? '')
+  const modelAlias = useModelDisplayNameDraft(conversation.id, currentProvider?.id, conversation.model, currentModelAlias)
   const normalizedQuery = normalizeSearchText(modelPickerQuery)
   const providerFallbackName = t('providerSettings.customProvider')
   const currentProviderDisplayName = currentProvider
@@ -132,8 +131,8 @@ export function ChatOptionsPanel({
     [configuredProviders, provider, switchableProviders]
   )
   const orderedProviders = useMemo(
-    () => sortChatModelPickerProviders(policySwitchableProviders, conversation.providerId),
-    [conversation.providerId, policySwitchableProviders]
+    () => sortChatModelPickerProviders(policySwitchableProviders, conversation.providerId, i18n.language),
+    [conversation.providerId, policySwitchableProviders, i18n.language]
   )
   const selectedProvider = modelPickerScope.kind === 'provider'
     ? orderedProviders.find((item) => item.id === modelPickerScope.providerId)
@@ -162,9 +161,14 @@ export function ChatOptionsPanel({
   useEffect(() => {
     if (modelSourceId !== null && !modelSources.some(source => source.id === modelSourceId)) setModelSourceId(null)
   }, [modelSourceId, modelSources, setModelSourceId])
-  const availabilityTargetsKey = JSON.stringify([...new Map(pageModelCandidates.map((item) => [
+  const availabilityTargets = [...new Map(pageModelCandidates.map((item) => [
     getSettingsModelIdentityKey(item.provider.id, item.upstreamModel), [item.provider.id, item.upstreamModel],
-  ])).values()])
+  ])).values()]
+  // Presentation ordering (including a locale change) must not reload the same status targets.
+  availabilityTargets.sort(([leftProvider, leftModel], [rightProvider, rightModel]) =>
+    leftProvider < rightProvider ? -1 : leftProvider > rightProvider ? 1
+      : leftModel < rightModel ? -1 : leftModel > rightModel ? 1 : 0)
+  const availabilityTargetsKey = JSON.stringify(availabilityTargets)
   const availabilityRequest = useMemo(() => ({
     targets: JSON.parse(availabilityTargetsKey) as [string, string][],
   }), [availabilityTargetsKey, configuredProviders, switchableProviders, provider])
@@ -311,10 +315,6 @@ export function ChatOptionsPanel({
   const subtleBorderWidth = isMonet ? 1 : StyleSheet.hairlineWidth
 
   useEffect(() => {
-    setModelAliasDraft(currentModelAlias ?? '')
-  }, [conversation.model, currentModelAlias, currentProvider?.id])
-
-  useEffect(() => {
     if (modelPickerScope.kind === 'provider' && !selectedProvider) selectPickerScope({ kind: 'all' })
   }, [modelPickerScope, selectedProvider])
 
@@ -373,16 +373,6 @@ export function ChatOptionsPanel({
 
   function resetGenerationParameter(parameter: GenerationParameterKey) {
     patchConversation({ generationParameterOverrides: { [parameter]: false } })
-  }
-
-  function commitModelAlias() {
-    if (!currentProvider || !conversation.model) return
-    const nextAliases = upsertSettingsModelDisplayAlias(modelDisplayAliases, {
-      providerId: currentProvider.id,
-      modelId: conversation.model,
-      displayName: modelAliasDraft,
-    })
-    updateSettings({ modelDisplayAliases: nextAliases })
   }
 
   return (
@@ -550,10 +540,10 @@ export function ChatOptionsPanel({
             <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '800', marginBottom: 5 }}>{t('chat.modelDisplayName')}</Text>
             <View style={{ minHeight: 46, borderRadius: fieldRadius, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.ui.input.background, borderWidth: subtleBorderWidth, borderColor: colors.ui.input.border }}>
               <TextInput
-                value={modelAliasDraft}
-                onChangeText={setModelAliasDraft}
-                onBlur={commitModelAlias}
-                onSubmitEditing={commitModelAlias}
+                value={modelAlias.draft}
+                onChangeText={modelAlias.change}
+                onBlur={() => { void modelAlias.save() }}
+                onSubmitEditing={() => { void modelAlias.save() }}
                 maxLength={SETTINGS_IDENTITY_DISPLAY_NAME_MAX_LENGTH * 2}
                 placeholder={getChatModelCanonicalDisplayName(currentProvider, conversation.model)}
                 placeholderTextColor={colors.textTertiary}
@@ -564,14 +554,8 @@ export function ChatOptionsPanel({
               {currentModelAlias ? (
                 <IslePressable
                   onPress={() => {
-                    setModelAliasDraft('')
-                    updateSettings({
-                      modelDisplayAliases: upsertSettingsModelDisplayAlias(modelDisplayAliases, {
-                        providerId: currentProvider.id,
-                        modelId: conversation.model ?? '',
-                        displayName: '',
-                      }),
-                    })
+                    modelAlias.change('')
+                    void modelAlias.save()
                   }}
                   accessibilityRole="button"
                   accessibilityLabel={t('chat.resetModelDisplayName')}
@@ -583,6 +567,23 @@ export function ChatOptionsPanel({
               ) : null}
             </View>
             <Text numberOfLines={1} style={{ color: colors.textTertiary, fontSize: 10, lineHeight: 13, marginTop: 4 }}>{currentProviderDisplayName} · {conversation.model}</Text>
+            {modelAlias.error ? <View style={{ gap: 4 }}>
+              <Text accessibilityRole="alert" style={{ color: colors.textSecondary, fontSize: 12 }}>
+                {t({ identity: 'chat.modelDisplayNameIdentityUnsupported', limit: 'chat.modelDisplayNameLimit', storage: 'chat.modelDisplayNameSaveFailed',
+                  conflict: 'chat.modelDisplayNameConflict', connection: 'chat.modelDisplayNameConnectionRemoved' }[modelAlias.error], { count: SETTINGS_MODEL_DISPLAY_ALIAS_LIMIT })}
+              </Text>
+              {modelAlias.error === 'storage' ? <IslePressable accessibilityRole="button" accessibilityLabel={t('chat.retryModelDisplayNameSave')}
+                disabled={modelAlias.pending} accessibilityState={{ disabled: modelAlias.pending }}
+                onPress={() => { void modelAlias.save(true) }}
+                style={{ minHeight: ISLE_MIN_TOUCH_TARGET, alignSelf: 'flex-start', justifyContent: 'center', paddingHorizontal: 8 }}>
+                <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>{t('chat.retryModelDisplayNameSave')}</Text>
+              </IslePressable> : null}
+              {modelAlias.error === 'conflict' ? <IslePressable accessibilityRole="button" accessibilityLabel={t('chat.reloadModelDisplayName')}
+                disabled={modelAlias.pending} accessibilityState={{ disabled: modelAlias.pending }} onPress={modelAlias.reload}
+                style={{ minHeight: ISLE_MIN_TOUCH_TARGET, alignSelf: 'flex-start', justifyContent: 'center', paddingHorizontal: 8 }}>
+                <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>{t('chat.reloadModelDisplayName')}</Text>
+              </IslePressable> : null}
+            </View> : null}
           </View>
         ) : null}
         {showAdvancedControls && onCopyLink ? (
@@ -707,6 +708,94 @@ function matrixParameterSendable(
 }
 
 const MODEL_MENU_ACTION_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 }
+
+function useModelDisplayNameDraft(conversationId: string, providerId: string | undefined, modelId: string | null, currentAlias: string | undefined) {
+  const setModelDisplayAlias = useSettingsStore(state => state.setModelDisplayAlias)
+  const editor = useMemo(() => ({
+    draft: currentAlias ?? '', expectedAlias: currentAlias, dirty: false, revision: 0, failedRevision: -1, active: true,
+    conflict: null as 'conflict' | 'connection' | null,
+    inFlight: null as { draft: string; revision: number } | null,
+  }), [conversationId, providerId, modelId])
+  const [draft, setDraft] = useState(editor.draft)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<'storage' | 'limit' | 'identity' | 'conflict' | 'connection' | null>(null)
+  useLayoutEffect(() => {
+    editor.active = true
+    setDraft(editor.draft)
+    setPending(false)
+    setError(null)
+    return () => { editor.active = false }
+  }, [editor])
+  useEffect(() => {
+    if (editor.dirty || editor.inFlight) return
+    editor.expectedAlias = currentAlias
+    editor.draft = currentAlias ?? ''
+    setDraft(editor.draft)
+  }, [currentAlias, editor])
+
+  function change(value: string) {
+    editor.draft = value
+    editor.dirty = true
+    editor.revision += 1
+    setDraft(value)
+    setError(editor.conflict)
+  }
+
+  async function save(retry = false) {
+    if (!providerId || !modelId || !editor.active || !editor.dirty || editor.conflict) return
+    if (editor.inFlight?.revision === editor.revision) return
+    if (!retry && editor.failedRevision === editor.revision) return
+    const submission = { draft: editor.draft, revision: editor.revision }
+    editor.inFlight = submission
+    setPending(true)
+    setError(null)
+    try {
+      // The store serializes writes; a later reset or edit must still be admitted.
+      const committedAlias = normalizeSettingsIdentityDisplayName(submission.draft)
+      const write = setModelDisplayAlias(providerId, modelId, submission.draft, editor.expectedAlias)
+      if (getSettingsModelDisplayAlias(useSettingsStore.getState().settings.modelDisplayAliases, providerId, modelId) === committedAlias) {
+        editor.expectedAlias = committedAlias
+      }
+      await write
+      if (editor.active && editor.inFlight === submission && editor.revision === submission.revision) {
+        editor.dirty = false
+        editor.draft = committedAlias ?? ''
+        setDraft(editor.draft)
+      }
+    } catch (failure) {
+      if (editor.active && editor.inFlight === submission) {
+        if (failure instanceof SettingsModelDisplayAliasConflictError) {
+          editor.conflict = failure.reason === 'connection' ? 'connection' : 'conflict'
+          setError(editor.conflict)
+        } else if (editor.revision === submission.revision) {
+          if (!(failure instanceof SettingsModelDisplayAliasIdentityError) && !(failure instanceof SettingsModelDisplayAliasLimitError)) {
+            editor.failedRevision = submission.revision
+          }
+          setError(failure instanceof SettingsModelDisplayAliasIdentityError ? 'identity'
+            : failure instanceof SettingsModelDisplayAliasLimitError ? 'limit' : 'storage')
+        }
+      }
+    } finally {
+      if (editor.inFlight === submission) {
+        editor.inFlight = null
+        if (editor.active) setPending(false)
+      }
+    }
+  }
+
+  function reload() {
+    if (!providerId || !modelId || !editor.active || editor.inFlight) return
+    editor.expectedAlias = getSettingsModelDisplayAlias(useSettingsStore.getState().settings.modelDisplayAliases, providerId, modelId)
+    editor.draft = editor.expectedAlias ?? ''
+    editor.dirty = false
+    editor.conflict = null
+    editor.revision += 1
+    setDraft(editor.draft)
+    setError(null)
+  }
+
+  return { draft, change, save, reload, pending, error }
+}
 const pickerStyles = StyleSheet.create({
   iconAction: { width: ISLE_MIN_TOUCH_TARGET, height: ISLE_MIN_TOUCH_TARGET, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   optionsAction: { minHeight: ISLE_MIN_TOUCH_TARGET, paddingHorizontal: 8, maxWidth: '50%', flexDirection: 'row', alignItems: 'center', gap: 6 },

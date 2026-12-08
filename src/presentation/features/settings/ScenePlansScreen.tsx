@@ -68,7 +68,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const leave = useSettingsLeave()
   const signature = JSON.stringify(form)
   const dirty = !!form && !!base && (base.plan === null || signature !== base.signature)
-  const formConflict = !!form && !!base && scenePlanVersion(plans.find(plan => plan.id === form.plan.id)) !== scenePlanVersion(base.plan)
+  const formConflict = !busy && !!form && !!base && scenePlanVersion(plans.find(plan => plan.id === form.plan.id)) !== scenePlanVersion(base.plan)
   const valid = form ? scenePlanFromForm(form, catalog) : undefined
   const stale = previewInvalid || !!preview && scenePlanVersion(plans.find(plan => plan.id === preview.plan.id)) !== scenePlanVersion(preview.plan)
   function clearDraft() { setForm(undefined); setBase(undefined); setFeedback(undefined) }

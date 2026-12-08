@@ -193,6 +193,32 @@ it('retains failed deletion feedback for retry and keeps the successful deletion
   expect(useSettingsStore.getState().settings.scenePlans).toEqual([])
 })
 
+it.each(['create', 'save', 'delete'] as const)('waits for %s persistence without showing an optimistic template change as a conflict', async operation => {
+  const view = await screen()
+  if (operation === 'create') {
+    await fireEvent.press(view.getByTestId('settings-task-edit'))
+    await fireEvent.changeText(view.getByTestId('scene-name'), 'New research')
+  } else await openDraft(view)
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  save.mockImplementationOnce(() => pending)
+  try {
+    await fireEvent.press(view.getByTestId(operation === 'delete' ? 'scene-delete' : 'scene-save'))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(view.getByTestId('scene-name').props.value).toBe(operation === 'create' ? 'New research' : 'Unpublished research')
+    expect(view.getByTestId('scene-name').props.editable).toBe(false)
+    expect(view.getByTestId('scene-save')).toBeDisabled()
+    expect(view.queryByTestId('scene-template-conflict')).toBeNull()
+    expect(view.queryByTestId('scene-save-as-new')).toBeNull()
+    expect(view.queryByTestId('scene-feedback')).toBeNull()
+    expect(view.queryAllByRole('alert')).toHaveLength(0)
+    await act(async () => { finish(); await pending; await flushPersistedSettings() })
+    await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+    expect(view.getByTestId('scene-feedback')).toHaveTextContent(operation === 'delete' ? 'scenes.deleted' : 'scenes.saved')
+    expect(view.queryAllByRole('alert')).toHaveLength(0)
+  } finally { finish() }
+})
+
 it.each(['save', 'delete'] as const)('retains the editor and newer durable template when %s persistence completes after a concurrent replacement', async operation => {
   const view = await screen()
   await openDraft(view)

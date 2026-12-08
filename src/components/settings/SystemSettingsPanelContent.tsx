@@ -164,10 +164,10 @@ function getSettingsVersionSnapshot(): { appVersion: string; buildVersion: strin
   }
 }
 
-function formatSettingsUpdateCheckTime(value: number | undefined, t: ReturnType<typeof useTranslation>['t']): string {
+function formatSettingsUpdateCheckTime(value: number | undefined, language: string, t: ReturnType<typeof useTranslation>['t']): string {
   if (!value) return t('updates.never')
   try {
-    return new Date(value).toLocaleString()
+    return new Date(value).toLocaleString(language)
   } catch {
     return t('updates.unknown')
   }
@@ -316,7 +316,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   // Animal's primary button keeps its native paper face, including dark mode.
   const sectionMotion = useThemeMotion('section', { readable: true, direction: 'forward' })
   const motion = sectionMotion.intensity
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const dialog = useIsleDialog()
   const promptApkUpdate = useApkUpdatePrompt()
   const { width, fontScale } = useWorkspaceViewport()
@@ -888,19 +888,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
 
   function toggleAutoCheck() {
     const next = !(settings.autoUpdateCheckEnabled ?? true)
-    updateSettings({ autoUpdateCheckEnabled: next })
-    dialog.toast({ title: next ? t('settings.autoCheckOn') : t('settings.autoCheckOff'), tone: next ? 'mint' : 'amber' })
+    updateSettings({ autoUpdateCheckEnabled: next }, { savedTitle: t(next ? 'settings.autoCheckOn' : 'settings.autoCheckOff') })
   }
 
-  async function toggleNeverRemindUpdates() {
+  function toggleNeverRemindUpdates() {
     const next = settings.neverRemindUpdates !== true
-    updateSettings({ neverRemindUpdates: next }, { reportFailure: false })
-    try {
-      await flushPersistedSettings()
-      dialog.toast({ title: t(next ? 'updates.remindersDisabled' : 'updates.remindersEnabled'), tone: next ? 'amber' : 'mint' })
-    } catch {
-      dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger' })
-    }
+    updateSettings({ neverRemindUpdates: next }, { savedTitle: t(next ? 'updates.remindersDisabled' : 'updates.remindersEnabled') })
   }
 
   async function toggleSystemStatusNotifications() {
@@ -1461,7 +1454,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           >
             <SettingsCapabilityCard title={t('maintenanceExperience.diagnosticsTitle')} description={t('maintenanceExperience.diagnosticsHint')}
               metadata={<IsleChip tone={diagnosticsOperation.failed ? 'amber' : 'default'}>{t(refreshingDiagnostics ? 'settings.runtimeDiagnosticsRefreshing' : diagnostics ? 'settings.runtimeDiagnosticsReady' : 'settings.runtimeDiagnosticsIdle')}</IsleChip>}>
-              {diagnosticsCheckedAt ? <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 21 }}>{t('maintenanceExperience.checkedAt', { time: new Date(diagnosticsCheckedAt).toLocaleString() })}</Text> : null}
+              {diagnosticsCheckedAt ? <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 21 }}>{t('maintenanceExperience.checkedAt', { time: new Date(diagnosticsCheckedAt).toLocaleString(i18n.language) })}</Text> : null}
               {diagnosticsOperation.failed ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground, fontSize: 14, lineHeight: 22 }}>{t(diagnostics ? 'maintenanceExperience.diagnosticsStale' : 'settings.runtimeDiagnosticsRefreshFailed')}</Text> : null}
               <IsleButton testID="settings-diagnostics-run" label={t(refreshingDiagnostics ? 'settings.runtimeDiagnosticsRefreshing' : diagnostics ? 'settings.runtimeDiagnosticsRefresh' : 'settings.runtimeDiagnosticsRun')}
                 busy={refreshingDiagnostics} disabled={refreshingDiagnostics || logOperation.busy} onPress={() => void refreshRuntimeDiagnostics()}
@@ -1854,7 +1847,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           >
             <WorkspaceSurface role="support" style={{ gap: 10 }}>
               <VersionRow label={t('settings.appVersion')} value={`${version.appVersion} (${version.buildVersion})`} />
-              {!googlePlayDistribution ? <VersionRow label={t('settings.lastCheck')} value={formatSettingsUpdateCheckTime(settings.lastApkUpdateCheckAt, t)} /> : null}
+              {!googlePlayDistribution ? <VersionRow label={t('settings.lastCheck')} value={formatSettingsUpdateCheckTime(settings.lastApkUpdateCheckAt, i18n.language, t)} /> : null}
             </WorkspaceSurface>
             {googlePlayDistribution ? (
               <>

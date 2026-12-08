@@ -18,10 +18,10 @@ export function usePreferenceUndo() {
   const dialog = useIsleDialog()
   const feedbackKey = useId()
   const failedFeedback = useRef(false)
-  function reportSaved(operation: number) {
-    if (operation !== sequence.current || !failedFeedback.current) return
+  function reportSaved(operation: number, savedTitle?: string) {
+    if (operation !== sequence.current || (!failedFeedback.current && !savedTitle)) return
     failedFeedback.current = false
-    dialog.toast({ title: t('settingsWorkspace.saved'), tone: 'mint', replaceKey: feedbackKey })
+    dialog.toast({ title: savedTitle ?? t('settingsWorkspace.saved'), tone: 'mint', replaceKey: feedbackKey })
   }
   function reportFailed(operation: number) {
     if (operation !== sequence.current) return
@@ -29,10 +29,15 @@ export function usePreferenceUndo() {
     dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: feedbackKey })
   }
   useEffect(() => useSettingsStore.subscribe((next, previous) => {
-    for (const key of reversible) if (!Object.is(next.settings[key], previous.settings[key])) revisions.current.set(key, (revisions.current.get(key) ?? 0) + 1)
+    let changed = false
+    for (const key of reversible) if (!Object.is(next.settings[key], previous.settings[key])) {
+      revisions.current.set(key, (revisions.current.get(key) ?? 0) + 1)
+      changed = true
+    }
+    if (changed) setPending(current => current && [...current.versions].some(([key, version]) => (revisions.current.get(key) ?? 0) === version) ? current : null)
   }), [])
   useEffect(() => () => { sequence.current += 1 }, [])
-  function updateSettings(patch: Partial<Settings>, options?: { reportFailure?: boolean }) {
+  function updateSettings(patch: Partial<Settings>, options?: { reportFailure?: boolean; savedTitle?: string }) {
     const operation = ++sequence.current
     setPending(null)
     const store = useSettingsStore.getState()
@@ -52,8 +57,8 @@ export function usePreferenceUndo() {
     const versions = new Map(undoKeys.filter(key => !Object.is(previous[key], optimistic[key]))
       .map(key => [key, revisions.current.get(key) ?? 0]))
     void write.then(() => {
-      if (operation === sequence.current && versions.size) setPending({ previous, versions })
-      if (options?.reportFailure !== false) reportSaved(operation)
+      if (operation === sequence.current && [...versions].some(([key, version]) => (revisions.current.get(key) ?? 0) === version)) setPending({ previous, versions })
+      if (options?.reportFailure !== false) reportSaved(operation, options?.savedTitle)
     }, () => {
       if (operation === sequence.current && versions.size) failedSave.current = { patch: intent, previous, optimistic, write }
       if (options?.reportFailure !== false) reportFailed(operation)

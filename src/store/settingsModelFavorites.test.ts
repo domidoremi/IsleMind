@@ -7,6 +7,8 @@ import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsSt
 import type { Settings } from '@/types/settingsContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { ModelRoutingPlan } from '@/core/modelRoutingPlan'
+import { createProviderRegistry } from '@/modules/providers'
+import { getProviderSelectableModels } from '@/utils/providerModels'
 
 const mockInvalidateAll = jest.fn(async () => undefined)
 const mockAvailabilityFence = jest.fn(async (_ids: readonly string[], mutate: () => Promise<unknown>) => mutate())
@@ -407,6 +409,74 @@ it('surfaces write failure and retries the latest preferences instead of resurre
   await flushPersistedSettings()
   await useSettingsStore.getState().setModelFavorite('b', 'routing-alias', true)
   expect(savedSettings()).toMatchObject({ fontSize: 21, modelFavorites: [{ providerId: 'b', modelId: 'routing-alias' }] })
+})
+
+it('retries the same display name against its optimistic value while preserving unrelated durable preferences', async () => {
+  failSettingsWrite = true
+  await expect(useSettingsStore.getState().setModelDisplayAlias('a', 'routing-alias', 'Local name', 'Friendly')).rejects.toThrow()
+  expect(savedSettings().modelDisplayAliases?.[0].displayName).toBe('Friendly')
+  expect(useSettingsStore.getState().settings.modelDisplayAliases?.[0].displayName).toBe('Local name')
+  failSettingsWrite = false
+  await useSettingsStore.getState().updateSettings({ fontSize: 23 })
+  await useSettingsStore.getState().setModelDisplayAlias('a', 'routing-alias', 'Local name', 'Local name')
+  await useSettingsStore.getState().load()
+  expect(useSettingsStore.getState().settings).toMatchObject({
+    fontSize: 23, modelDisplayAliases: [{ providerId: 'a', modelId: 'routing-alias', displayName: 'Local name' }],
+  })
+})
+
+it('rejects an imported selectable long model display name before publishing or writing settings', async () => {
+  const model = 'gateway/' + 'x'.repeat(200)
+  const registry = createProviderRegistry({ translate: (_key, _variables, fallback) => fallback ?? 'fixture',
+    configurationIssue: () => null, resolveModelAccess: () => ({ allowed: true }), fetch: jest.fn() as unknown as typeof fetch })
+  const imported = registry.parseProviderImportText(JSON.stringify({ name: 'Long model fixture',
+    baseUrl: 'https://long-model.example.invalid/v1', apiKey: 'synthetic-import-key', models: [model] })).providers[0]
+  expect(imported.models).toEqual([model])
+  await useSettingsStore.getState().addProvider(imported)
+  await useSettingsStore.getState().flushProviderPersistence()
+  await flushPersistedSettings()
+  const live = useSettingsStore.getState().providers.find(item => item.id === imported.id)!
+  expect(getProviderSelectableModels(live)).toContain(model)
+  const before = useSettingsStore.getState().settings
+  const writes = jest.mocked(AsyncStorage.setItem).mock.calls.length
+  await expect(useSettingsStore.getState().setModelDisplayAlias(imported.id, model, 'Local name', undefined)).rejects.toMatchObject({
+    name: 'SettingsModelDisplayAliasIdentityError',
+  })
+  expect(useSettingsStore.getState().settings).toBe(before)
+  expect(savedSettings()).toEqual(before)
+  expect(AsyncStorage.setItem).toHaveBeenCalledTimes(writes)
+})
+
+it('rejects a stale display name edit before publishing or writing another settings snapshot', async () => {
+  await useSettingsStore.getState().updateSettings({ modelDisplayAliases: [
+    { providerId: 'a', modelId: 'routing-alias', displayName: 'Newer name' },
+  ], fontSize: 25 })
+  const before = useSettingsStore.getState().settings
+  const writes = jest.mocked(AsyncStorage.setItem).mock.calls.length
+  await expect(useSettingsStore.getState().setModelDisplayAlias('a', 'routing-alias', 'Old draft', 'Friendly')).rejects.toMatchObject({
+    name: 'SettingsModelDisplayAliasConflictError', reason: 'changed',
+  })
+  expect(useSettingsStore.getState().settings).toEqual(before)
+  expect(savedSettings()).toEqual(before)
+  expect(AsyncStorage.setItem).toHaveBeenCalledTimes(writes)
+})
+
+it('rejects a display name retry after the actual connection deletion without recreating a preference', async () => {
+  failSettingsWrite = true
+  await expect(useSettingsStore.getState().setModelDisplayAlias('a', 'routing-alias', 'Local name', 'Friendly')).rejects.toThrow()
+  failSettingsWrite = false
+  await useSettingsStore.getState().removeProvider('a')
+  await flushPersistedSettings()
+  await useSettingsStore.getState().flushProviderPersistence()
+  const before = useSettingsStore.getState().settings
+  const writes = jest.mocked(AsyncStorage.setItem).mock.calls.length
+  await expect(useSettingsStore.getState().setModelDisplayAlias('a', 'routing-alias', 'Local name', 'Local name')).rejects.toMatchObject({
+    name: 'SettingsModelDisplayAliasConflictError', reason: 'connection',
+  })
+  expect(useSettingsStore.getState().providers.map(item => item.id)).toEqual(['b'])
+  expect(useSettingsStore.getState().settings).toEqual(before)
+  expect(savedSettings()).toEqual(before)
+  expect(AsyncStorage.setItem).toHaveBeenCalledTimes(writes)
 })
 
 it('does not bypass a failed provider-scope prerequisite when saving favorites', async () => {

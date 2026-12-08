@@ -48,7 +48,7 @@ export function buildChatModelPickerCandidates(input: {
     const providerSearchText = `${resolveProviderDisplayName(provider, input.providerFallbackName)} ${provider.name} ${provider.id} ${provider.baseUrl ?? ''}`
     for (const id of modelIds) {
       const key = getSettingsModelIdentityKey(provider.id, id)
-      const displayAliasKey = getSettingsModelIdentityKey(provider.id.normalize('NFC').trim(), id.normalize('NFC').trim())
+      const displayAliasKey = getSettingsModelIdentityKey(provider.id.trim(), id.trim())
       if (seen.has(key)) continue
       seen.add(key)
       const upstreamModel = resolveAlias(id)
@@ -84,11 +84,11 @@ export function filterChatModelPickerCandidates(input: {
   })
 }
 
-export function sortChatModelPickerProviders(providers: readonly AIProvider[], currentProviderId: string | null): AIProvider[] {
+export function sortChatModelPickerProviders(providers: readonly AIProvider[], currentProviderId: string | null, language?: string): AIProvider[] {
   return [...providers].sort((left, right) => {
     if (left.id === currentProviderId && right.id !== currentProviderId) return -1
     if (right.id === currentProviderId && left.id !== currentProviderId) return 1
     if (left.enabled !== right.enabled) return left.enabled ? -1 : 1
-    return left.name.localeCompare(right.name) || left.id.localeCompare(right.id)
+    return left.name.localeCompare(right.name, language) || left.id.localeCompare(right.id)
   })
 }

@@ -271,10 +271,11 @@ function PreferenceNumericField({ session, settingKey, label, note, value, range
   const parsed = commitNumericDraft(draft, range, kind)
   const invalid = Boolean(entry) && parsed === undefined
   function apply(next: number) { onCommit(normalize ? normalize(next) : next) }
+  function adjust(next: number) { if (next !== value) apply(next) }
   function step(direction: number) {
     const amount = kind === 'decimal' ? 0.1 : range.max > 1000 ? 256 : 1
     const next = commitNumericDraft(String(Math.round(((value ?? range.min) + direction * amount) * 10) / 10), range, kind)
-    if (next !== undefined) apply(next)
+    if (next !== undefined) adjust(next)
   }
   const locked = session.busy || Boolean(entry)
   return <View style={[style, { gap: 8 }]}>
@@ -294,7 +295,7 @@ function PreferenceNumericField({ session, settingKey, label, note, value, range
     </> : null}
     {custom ? <>
       {onReset && value === undefined && !entry ? <Text style={{ fontSize: 14, color: colors.textSecondary }}>{t('settingsWorkspace.chooseValue')}</Text> : null}
-      {onReset && !locked ? <SettingsValueSlider label={label} value={value ?? range.min} min={range.min} max={range.max} step={kind === 'decimal' ? 0.1 : 1} logarithmic={kind === 'integer' && range.min > 0} onCommit={apply} /> : null}
+      {onReset && !locked ? <SettingsValueSlider label={label} value={value ?? range.min} min={range.min} max={range.max} step={kind === 'decimal' ? 0.1 : 1} logarithmic={kind === 'integer' && range.min > 0} onCommit={adjust} /> : null}
       {note ? <Text style={[colors.design!.semantic.typography.caption, { color: colors.textSecondary }]}>{note}</Text> : null}
       <IsleField label={onReset ? '' : label} labelAccessory={onReset ? undefined : <SettingsFieldReceipt session={session} settingKey={settingKey} />} inputProps={{ accessibilityLabel: label, value: draft, editable: !session.busy, onChangeText: next => {
         const accepted = acceptNumericDraft(draft, next, kind)
