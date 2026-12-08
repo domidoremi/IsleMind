@@ -2,6 +2,9 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { Text } from 'react-native'
 import { ExpoRoot, router, Stack } from 'expo-router'
 import { getMockContext } from 'expo-router/testing-library'
+import * as Clipboard from 'expo-clipboard'
+import * as FileSystem from 'expo-file-system/legacy'
+import * as Sharing from 'expo-sharing'
 import type { ConversationStorePersistencePort } from '@/modules/conversations'
 import type { Conversation } from '@/types/chatContracts'
 import {
@@ -13,8 +16,16 @@ import { IsleDialogProvider, useIsleDialog } from '@/components/ui/isle/Dialog'
 import ConversationDeepLinkScreen from '../../../app/chat/[id]'
 
 let mockDeleting: Promise<number> | undefined
+let mockExporting: Promise<boolean> | undefined
 let mockDialog: ReturnType<typeof useIsleDialog>
 
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
+jest.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }))
+jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest.fn() }))
+jest.mock('expo-file-system/legacy', () => ({
+  cacheDirectory: 'file://synthetic-export/', documentDirectory: null, EncodingType: { UTF8: 'utf8' },
+  makeDirectoryAsync: jest.fn(), writeAsStringAsync: jest.fn(), deleteAsync: jest.fn(),
+}))
 jest.mock('@/store/settingsStore', () => {
   const state = { settings: { hapticsEnabled: false }, providers: [] }
   return { useSettingsStore: Object.assign((selector: (value: typeof state) => unknown) => selector(state), { getState: () => state }) }
@@ -55,6 +66,8 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
         onPress={() => selection.startMessageMultiSelect(conversation.messages[0])}><Text>Select</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Delete selected messages"
         onPress={() => { mockDeleting = selection.deleteSelectedMessages() }}><Text>Delete selected</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Export selected messages"
+        onPress={() => { mockExporting = selection.exportSelectedMessages() }}><Text>Export selected</Text></Pressable>
     </>
   } }
 })
@@ -78,6 +91,16 @@ function conversation(id: string): Conversation {
     messages: [{ id: `${id}-message`, role: 'user', content: `Retained ${id} text`, timestamp: 1, status: 'done' }],
   }
 }
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+  jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
+  jest.mocked(Sharing.shareAsync).mockResolvedValue(undefined)
+  jest.mocked(FileSystem.makeDirectoryAsync).mockResolvedValue(undefined)
+  jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue(undefined)
+  jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
+})
 
 it.each(['back', 'covered', 'changed conversation'] as const)(
   'retires a deletion confirmation when its actual conversation route is %s', async navigation => {
@@ -151,6 +174,104 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
     } finally {
       await view?.unmount()
       await mockDeleting
+      releaseConversationStorePersistence(persistence)
+      useChatStore.setState(previous, true)
+    }
+  }, 15000,
+)
+
+it.each(['back', 'covered', 'changed conversation'] as const)(
+  'retires source-disclosure consent when its actual conversation route is %s', async navigation => {
+    const previous = useChatStore.getState()
+    const source = conversation('source'), next = conversation('next')
+    source.messages[0] = {
+      ...source.messages[0], role: 'assistant',
+      citations: [{ id: 'synthetic-source', type: 'knowledge', title: 'Synthetic reference', excerpt: 'Retained source excerpt' }],
+    }
+    const original = JSON.stringify([source, next])
+    const records = new Map([source, next].map(record => [record.id, record]))
+    const saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
+    const persistence: ConversationStorePersistencePort = {
+      loadRecord: async id => records.get(id), saveRecord,
+      loadHistoryPage: async () => ({ rows: [], hasMore: false }),
+      deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+      readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+    }
+    bindConversationStorePersistence(persistence)
+    useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+    mockExporting = undefined
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+      await act(() => router.push('/chat/source'))
+      expect(await view.findByTestId('selection-route-active')).toHaveTextContent(/^true$/)
+      await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+      await fireEvent.press(view.getByRole('button', { name: 'Export selected messages' }))
+      expect(view.getByText('messageBubble.exportSourcesConfirmTitle')).toBeVisible()
+      const activateOldConfirmation = view.getByRole('button', { name: 'messageBubble.export' }).props.onClick
+      const exporting = mockExporting!
+      expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+
+      await act(() => {
+        if (navigation === 'back') router.back()
+        if (navigation === 'covered') router.push('/settings')
+        if (navigation === 'changed conversation') router.setParams({ id: next.id })
+      })
+      if (navigation === 'back') expect(await view.findByText('History origin')).toBeVisible()
+      if (navigation === 'covered') {
+        expect(await view.findByText('Settings destination')).toBeVisible()
+        expect(view.getByTestId('selection-route-active', { includeHiddenElements: true })).toHaveTextContent(/^false$/)
+      }
+      if (navigation === 'changed conversation') await waitFor(() => expect(useChatStore.getState().currentId).toBe(next.id))
+      const staleDialogVisible = Boolean(view.queryByText('messageBubble.exportSourcesConfirmTitle'))
+      let unrelated!: Promise<boolean>
+      await act(() => {
+        unrelated = mockDialog.confirm({ title: 'Unrelated export approval', confirmLabel: 'Approve unrelated export' })
+        activateOldConfirmation({ nativeEvent: {} })
+      })
+      const exported = await exporting
+      expect({ staleDialogVisible, exported, copies: jest.mocked(Clipboard.setStringAsync).mock.calls.length,
+        directories: jest.mocked(FileSystem.makeDirectoryAsync).mock.calls.length,
+        files: jest.mocked(FileSystem.writeAsStringAsync).mock.calls.length,
+        shares: jest.mocked(Sharing.shareAsync).mock.calls.length })
+        .toEqual({ staleDialogVisible: false, exported: false, copies: 0, directories: 0, files: 0, shares: 0 })
+      expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+      expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+      expect(view.queryByText('messageBubble.multiSelectShareClosed')).toBeNull()
+      expect(view.getByText('Unrelated export approval')).toBeVisible()
+      await fireEvent.press(view.getByRole('button', { name: 'Approve unrelated export' }))
+      expect(await unrelated).toBe(true)
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+      expect(JSON.stringify([...records.values()])).toBe(original)
+      expect(saveRecord).not.toHaveBeenCalled()
+
+      if (navigation === 'back') await act(() => router.push('/chat/source'))
+      if (navigation === 'covered') await act(() => router.back())
+      if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
+      expect(await view.findByTestId('selection-route-active')).toHaveTextContent(/^true$/)
+      await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+      await fireEvent.press(view.getByRole('button', { name: 'Export selected messages' }))
+      const currentExport = mockExporting!
+      await fireEvent.press(view.getByRole('button', { name: 'messageBubble.export' }))
+      expect(await currentExport).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      const [[text]] = jest.mocked(Clipboard.setStringAsync).mock.calls
+      expect(text).toContain(source.messages[0].content)
+      expect(text).toContain('Synthetic reference')
+      expect(text).not.toContain('Retained source excerpt')
+      expect(text).not.toContain(next.messages[0].content)
+      const uri = 'file://synthetic-export/message-export-00000000-0000-4000-8000-000000000001/Synthetic-source-messages.md'
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(uri, text, { encoding: 'utf8' })
+      expect(Sharing.shareAsync).toHaveBeenCalledTimes(1)
+      expect(Sharing.shareAsync).toHaveBeenCalledWith(uri, expect.objectContaining({ mimeType: 'text/markdown' }))
+      expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+      expect(JSON.stringify([...records.values()])).toBe(original)
+      expect(saveRecord).not.toHaveBeenCalled()
+    } finally {
+      await view?.unmount()
+      await mockExporting
       releaseConversationStorePersistence(persistence)
       useChatStore.setState(previous, true)
     }

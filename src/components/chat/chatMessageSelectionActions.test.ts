@@ -97,6 +97,45 @@ it('waits for source-disclosure consent and cancellation has no clipboard or fil
   expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
 })
 
+it.each([false, true])('does not start an export from an inactive owner (sources: %s)', async includeSources => {
+  const controller = new AbortController()
+  controller.abort()
+  const original = JSON.stringify(conversation)
+  expect(await exportSelectedMessagesMarkdown({
+    conversation, selectedMessages: [{ ...message, citations: includeSources ? message.citations : undefined }],
+    dialog, t, signal: controller.signal,
+  })).toBe(false)
+  expect(dialog.confirm).not.toHaveBeenCalled()
+  expect(dialog.toast).not.toHaveBeenCalled()
+  expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+  expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+  expect(FileSystem.makeDirectoryAsync).not.toHaveBeenCalled()
+  expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+  expect(Sharing.shareAsync).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  expect(JSON.stringify(conversation)).toBe(original)
+})
+
+it('rejects late source consent after the export owner has departed', async () => {
+  let settle!: (confirmed: boolean) => void
+  dialog.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { settle = resolve }))
+  const controller = new AbortController()
+  const original = JSON.stringify(conversation)
+  const exporting = exportSelectedMessagesMarkdown({ conversation, selectedMessages: [message], dialog, t, signal: controller.signal })
+  expect(dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
+  controller.abort()
+  settle(true)
+  expect(await exporting).toBe(false)
+  expect(dialog.toast).not.toHaveBeenCalled()
+  expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+  expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+  expect(FileSystem.makeDirectoryAsync).not.toHaveBeenCalled()
+  expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+  expect(Sharing.shareAsync).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  expect(JSON.stringify(conversation)).toBe(original)
+})
+
 it('exports identical public Markdown to clipboard and file with consent, without changing the conversation', async () => {
   const selectionConversation = { ...conversation, messages: selectedMessages }
   const before = JSON.stringify(selectionConversation)

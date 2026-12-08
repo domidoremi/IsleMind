@@ -1,4 +1,7 @@
 import { act, renderHook } from '@testing-library/react-native'
+import * as Clipboard from 'expo-clipboard'
+import * as FileSystem from 'expo-file-system/legacy'
+import * as Sharing from 'expo-sharing'
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { ConversationStorePersistencePort } from '@/modules/conversations'
 import {
@@ -17,7 +20,9 @@ const mockConversation = { id: 'conversation', messages: [mockUser] } as Convers
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {}, providers: [] }) } }))
 jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({ cancelAllConversationAssistantDetachedWork: jest.fn() }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
-jest.mock('expo-file-system/legacy', () => ({}))
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
+jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest.fn() }))
+jest.mock('expo-file-system/legacy', () => ({ makeDirectoryAsync: jest.fn(), writeAsStringAsync: jest.fn(), deleteAsync: jest.fn() }))
 jest.mock('./chatMessageDraftActions', () => ({
   ...jest.requireActual('./chatMessageDraftActions'),
   editUserChatMessageDraft: (...args: unknown[]) => mockEdit(...args),
@@ -410,6 +415,58 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
     } finally {
       confirm?.(false)
       await deleting
+      if (departure !== 'unmounted') await view.unmount()
+    }
+  },
+)
+
+it.each(['covered', 'changed conversation', 'unmounted'] as const)(
+  'rejects late export consent and a saved callback after its owner is %s', async departure => {
+    let confirm!: (accepted: boolean) => void
+    const dialog = { toast: jest.fn(), confirm: jest.fn((_options: { signal?: AbortSignal }) => new Promise<boolean>(resolve => { confirm = resolve })) }
+    const message = { ...mockUser, citations: [{ id: 'source', type: 'knowledge' as const, title: 'Synthetic source' }] }
+    const conversation = { ...mockConversation, messages: [message] }
+    useChatStore.setState({ conversations: [conversation] })
+    const options = {
+      active: true, conversation, dialog, onApplyStarter: jest.fn(), safeStopMessage: jest.fn(),
+      setActiveActionMessageId: jest.fn(), updateConversation: useChatStore.getState().updateConversation, t: (key: string) => key,
+    } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+    const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+    const original = JSON.stringify(useChatStore.getState().conversations)
+    let exporting: Promise<boolean> | undefined
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(message))
+      const oldExport = view.result.current.exportSelectedMessages
+      exporting = oldExport()
+      const signal = dialog.confirm.mock.calls[0][0].signal as AbortSignal
+      expect(signal.aborted).toBe(false)
+      if (departure === 'unmounted') await view.unmount()
+      else {
+        const changed = departure === 'covered'
+          ? { ...options, active: false }
+          : { ...options, conversation: { ...conversation, id: 'next' } }
+        await view.rerender(changed)
+        if (departure === 'covered') {
+          expect(await view.result.current.exportSelectedMessages()).toBe(false)
+          expect(dialog.confirm).toHaveBeenCalledTimes(1)
+        }
+        await view.rerender(options)
+      }
+      expect(signal.aborted).toBe(true)
+      expect(await oldExport()).toBe(false)
+      expect(dialog.confirm).toHaveBeenCalledTimes(1)
+      await act(async () => { confirm(true); expect(await exporting).toBe(false) })
+      expect(dialog.toast).not.toHaveBeenCalled()
+      expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+      expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+      expect(FileSystem.makeDirectoryAsync).not.toHaveBeenCalled()
+      expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+      expect(Sharing.shareAsync).not.toHaveBeenCalled()
+      expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    } finally {
+      confirm?.(false)
+      await exporting
       if (departure !== 'unmounted') await view.unmount()
     }
   },

@@ -70,12 +70,15 @@ export async function exportSelectedMessagesMarkdown({
   selectedMessages,
   dialog,
   t,
+  signal,
 }: {
   conversation: Conversation
   selectedMessages: Message[]
   dialog: MessageActionDialog
   t: TFunction
+  signal?: AbortSignal
 }): Promise<boolean> {
+  if (signal?.aborted) return false
   if (!selectedMessages.length) {
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
     return false
@@ -89,8 +92,9 @@ export async function exportSelectedMessagesMarkdown({
       confirmLabel: t('messageBubble.export'),
       cancelLabel: t('common.cancel'),
       tone: 'mint',
+      signal,
     })
-    if (!confirmed) return false
+    if (!confirmed || signal?.aborted) return false
   }
 
   const copied = await Clipboard.setStringAsync(text).catch(() => false)
