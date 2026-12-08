@@ -33,6 +33,7 @@ let mockExporting: Promise<boolean> | undefined
 let mockEditing: Promise<void> | undefined
 let mockMotion: 'none' | 'full' = 'none'
 let mockSingleMessageActions = false
+let mockActualMessageBubble = false
 const mockApplyStarter = jest.fn()
 let mockDialog: ReturnType<typeof useIsleDialog>
 
@@ -57,20 +58,34 @@ jest.mock('react-native-safe-area-context', () => ({
   ...jest.requireActual('react-native-safe-area-context'),
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
+jest.mock('react-native-gesture-handler', () => {
+  const gesture = () => { const chain: any = {}; for (const key of ['runOnJS', 'enabled', 'maxDuration', 'minDuration', 'maxDistance', 'onEnd']) chain[key] = () => chain; return chain }
+  return { Gesture: { Tap: gesture, LongPress: gesture, Exclusive: jest.fn() }, GestureDetector: ({ children }: any) => children }
+})
+jest.mock('./MessageContent', () => {
+  const { Text } = require('react-native')
+  return { MessageContent: ({ content }: { content: string }) => <Text>{content}</Text> }
+})
+jest.mock('./theme-surfaces/ChatThemeSurfaces', () => ({ MessageBubbleThemeSurface: ({ children }: any) => children }))
 jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children }: any) => children }))
 jest.mock('@/utils/lazyLoad', () => ({ createLazyComponent: () => () => null }))
 jest.mock('@/bootstrap/contentReporting', () => ({ contentReporting: { configuration: null } }))
 jest.mock('@/services/speech', () => ({ speakText: jest.fn() }))
-jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onDelete, onRegenerate, onBranch, onRetry, onSaveWorkflowSkill, onResumePaused, isLastAssistant }: {
+jest.mock('./MessageBubble', () => ({ MessageBubble: (props: {
   message: Conversation['messages'][number]; onDelete: (message: Conversation['messages'][number]) => void
   onRegenerate: () => void; onBranch?: (message: Conversation['messages'][number]) => void
   onRetry?: (message: Conversation['messages'][number]) => void; isLastAssistant?: boolean
   onSaveWorkflowSkill?: (message: Conversation['messages'][number]) => void
   onResumePaused?: (message: Conversation['messages'][number]) => Promise<void>
 }) => {
+  if (mockActualMessageBubble) {
+    const { MessageBubble } = jest.requireActual('./MessageBubble')
+    return <MessageBubble {...props} />
+  }
+  const { message, onDelete, onRegenerate, onBranch, onRetry, onSaveWorkflowSkill, onResumePaused, isLastAssistant } = props
   const { Pressable, Text } = require('react-native')
   const suggestion = require('@/presentation/features/conversations/workflowSkillSuggestionSelector').getWorkflowSkillSuggestionFromMessage(message)
   return <>
@@ -194,6 +209,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockMotion = 'none'
   mockSingleMessageActions = false
+  mockActualMessageBubble = false
   jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
   jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
   jest.mocked(Sharing.shareAsync).mockResolvedValue(undefined)
@@ -201,6 +217,76 @@ beforeEach(() => {
   jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue(undefined)
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
 })
+
+it.each(['unavailable', 'failure'] as const)('retains the actual continuation lock across route coverage and releases after late %s', async outcome => {
+  mockSingleMessageActions = true
+  mockActualMessageBubble = true
+  const previous = useChatStore.getState()
+  const source = conversation('source')
+  source.messages.push({ id: 'source-paused', role: 'assistant', content: 'Retained paused answer', timestamp: 2, status: 'streaming',
+    responseLifecycle: { stage: 'paused', startedAt: 2, stageStartedAt: 3,
+      history: [{ stage: 'paused', startedAt: 3, traceId: 'harness-pause-v1:synthetic-run:9' }] } })
+  const original = JSON.stringify([source])
+  let finish!: (value: boolean) => void, reject!: (error: Error) => void
+  const pending = new Promise<boolean>((resolve, fail) => { finish = resolve; reject = fail })
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: jest.fn(async () => source), saveRecord: jest.fn(),
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }), deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+    readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  const runtime: ConversationMessageRuntime = {
+    getLatestResponseRun: jest.fn(), cancelResponseRun: jest.fn(), resumePausedResponse: jest.fn(async () => false),
+    startAfterHistoryProjection: jest.fn(), dispatchAfterUserProjection: jest.fn(), startConfirmedWorkflowReply: jest.fn(),
+    listConversationToolManifests: jest.fn(), resolveConversationTool: jest.fn(), saveApprovedWorkflowSkillSuggestion: jest.fn(),
+  }
+  jest.mocked(runtime.resumePausedResponse!).mockImplementationOnce(() => pending)
+  bindConversationStorePersistence(persistence)
+  bindConversationMessageRuntime(runtime)
+  useChatStore.setState({ conversations: [source], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    expect(runtime.resumePausedResponse).toHaveBeenCalledTimes(1)
+    expect(view.getByRole('button', { name: 'messageBubble.resumePending' })).toBeDisabled()
+    await act(() => router.push('/settings'))
+    expect(view.getByText('Settings destination')).toBeVisible()
+    await act(() => router.back())
+    const checking = view.getByRole('button', { name: 'messageBubble.resumePending' })
+    expect(checking.props.accessibilityState).toEqual({ disabled: true, busy: true })
+    await fireEvent.press(checking)
+    expect(runtime.resumePausedResponse).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      if (outcome === 'unavailable') finish(false)
+      else reject(new Error('Synthetic late continuation failure'))
+    })
+    expect(view.queryByText('messageBubble.resumeUnavailable')).toBeNull()
+    expect(view.queryByText('messageBubble.resumeFailed')).toBeNull()
+    expect(view.getByRole('button', { name: 'messageBubble.resumePaused' })).toBeEnabled()
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.resumePaused' }))
+    expect(runtime.resumePausedResponse).toHaveBeenCalledTimes(2)
+    expect(runtime.resumePausedResponse).toHaveBeenLastCalledWith(source.id, 'source-paused', { runId: 'synthetic-run', journalSequence: 9 }, undefined)
+    expect(view.getByText('messageBubble.resumeUnavailable')).toBeVisible()
+    expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    expect(JSON.stringify([source])).toBe(original)
+    expect(persistence.saveRecord).not.toHaveBeenCalled()
+    expect(persistence.deleteRecord).not.toHaveBeenCalled()
+    expect(persistence.replaceRecords).not.toHaveBeenCalled()
+    expect(runtime.cancelResponseRun).not.toHaveBeenCalled()
+    expect(runtime.dispatchAfterUserProjection).not.toHaveBeenCalled()
+    expect(runtime.startAfterHistoryProjection).not.toHaveBeenCalled()
+    expect(runtime.startConfirmedWorkflowReply).not.toHaveBeenCalled()
+    expect(runtime.resolveConversationTool).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+  } finally {
+    finish(false)
+    await view?.unmount()
+    releaseConversationMessageRuntime(runtime)
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+}, 15000)
 
 it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
   (['resume unavailable', 'resume failure', 'stop failure'] as const).map(action => ({ navigation, action })),
