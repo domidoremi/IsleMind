@@ -83,7 +83,7 @@ export function createConversationActionConfirmationController<
     TRunLimits
   >,
 ): ConversationActionConfirmationController {
-  const confirming = new Set<string>()
+  const confirming = new Map<string, { signal?: AbortSignal }>()
 
   function readTarget(conversation: Conversation, assistantMessageId: string): ConfirmationTarget<TRequest, TPendingAction> | undefined {
     const assistantIndex = conversation.messages.findIndex((message) => message.id === assistantMessageId)
@@ -119,8 +119,10 @@ export function createConversationActionConfirmationController<
 
   return {
     async confirm(conversationId, assistantMessageId, signal) {
-      if (signal?.aborted || confirming.has(conversationId)) return false
-      confirming.add(conversationId)
+      const previous = confirming.get(conversationId)
+      if (signal?.aborted || (previous && !previous.signal?.aborted)) return false
+      const attempt = { signal }
+      confirming.set(conversationId, attempt)
       try {
         const initialConversation = dependencies.getConversation(conversationId)
         if (!initialConversation) return false
@@ -162,7 +164,7 @@ export function createConversationActionConfirmationController<
         })
         return true
       } finally {
-        confirming.delete(conversationId)
+        if (confirming.get(conversationId) === attempt) confirming.delete(conversationId)
       }
     },
   }

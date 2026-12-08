@@ -108,6 +108,26 @@ function conversation(id: string): Conversation {
   }
 }
 
+function pendingReviewFixture() {
+  const source = conversation('source'), next = conversation('next')
+  source.messages.push({ id: 'source-pending', role: 'assistant', content: 'Pending synthetic review', timestamp: 2, status: 'done',
+    reasoning: [{ id: 'pending-review', type: 'system', title: 'Agent workflow', content: '', status: 'pending', startedAt: 2,
+      metadata: { pendingModelOperationRunId: 'synthetic-run', pendingAction: {
+        id: 'synthetic-call', reason: 'permission_required', title: 'Confirm operation', summary: 'Review synthetic operation',
+        toolName: 'synthetic-review', toolId: 'synthetic-review', source: 'builtin', permission: 'destructive', confirmable: true,
+        resumeToolRequest: { toolId: 'synthetic-review', name: 'synthetic-review', source: 'builtin', arguments: {} }, createdAt: Date.now(),
+      } } }] })
+  expect(getWorkflowPendingActionFromMessage(source.messages[1])).toEqual(expect.objectContaining({
+    confirmable: true, resumeToolRequest: expect.objectContaining({ toolId: 'synthetic-review' }),
+  }))
+  const run = { id: 'synthetic-run', conversationId: source.id, responseMessageId: 'source-pending', status: 'awaiting-confirmation',
+    pendingModelOperation: { operationId: 'synthetic-review', requestedAt: Date.now(),
+      continuationToken: 'synthetic-token', continuationDigest: 'synthetic-digest',
+      continuationState: { call: { operationId: 'synthetic-review', arguments: {} } } },
+  } as unknown as AssistantRun
+  return { source, next, run }
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
   mockMotion = 'none'
@@ -202,17 +222,7 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
 ))(
   'retires a pending-message operation confirmation $phase when its actual conversation route is $navigation', async ({ navigation, phase }) => {
     const previous = useChatStore.getState()
-    const source = conversation('source'), next = conversation('next')
-    source.messages.push({ id: 'source-pending', role: 'assistant', content: 'Pending synthetic review', timestamp: 2, status: 'done',
-      reasoning: [{ id: 'pending-review', type: 'system', title: 'Agent workflow', content: '', status: 'pending', startedAt: 2,
-        metadata: { pendingModelOperationRunId: 'synthetic-run', pendingAction: {
-          id: 'synthetic-call', reason: 'permission_required', title: 'Confirm operation', summary: 'Review synthetic operation',
-          toolName: 'synthetic-review', toolId: 'synthetic-review', source: 'builtin', permission: 'destructive', confirmable: true,
-          resumeToolRequest: { toolId: 'synthetic-review', name: 'synthetic-review', source: 'builtin', arguments: {} }, createdAt: Date.now(),
-        } } }] })
-    expect(getWorkflowPendingActionFromMessage(source.messages[1])).toEqual(expect.objectContaining({
-      confirmable: true, resumeToolRequest: expect.objectContaining({ toolId: 'synthetic-review' }),
-    }))
+    const { source, next, run } = pendingReviewFixture()
     const original = JSON.stringify([source, next])
     const records = new Map([source, next].map(record => [record.id, record]))
     const saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
@@ -222,11 +232,6 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
       deleteRecord: jest.fn(), replaceRecords: jest.fn(),
       readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
     }
-    const run = { id: 'synthetic-run', conversationId: source.id, responseMessageId: 'source-pending', status: 'awaiting-confirmation',
-      pendingModelOperation: { operationId: 'synthetic-review', requestedAt: Date.now(),
-        continuationToken: 'synthetic-token', continuationDigest: 'synthetic-digest',
-        continuationState: { call: { operationId: 'synthetic-review', arguments: {} } } },
-    } as unknown as AssistantRun
     let finishLookup!: () => void
     const lookup = new Promise<AssistantRun>(resolve => { finishLookup = () => resolve(run) })
     const getLatestResponseRun = jest.fn(async () => run)
@@ -307,6 +312,93 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
       expect(runtime.startConfirmedWorkflowReply).not.toHaveBeenCalled()
     } finally {
       finishLookup()
+      await view?.unmount()
+      await Promise.all(confirming.mock.results.filter(result => result.type === 'return').map(result => result.value))
+      confirming.mockRestore()
+      releaseConversationMessageRuntime(runtime)
+      releaseConversationStorePersistence(persistence)
+      useChatStore.setState(previous, true)
+    }
+  }, 15000,
+)
+
+it.each(['back', 'covered', 'changed conversation'] as const)(
+  'allows a fresh review after its actual route is %s and returned before the old lookup settles', async navigation => {
+    const previous = useChatStore.getState()
+    const { source, next, run } = pendingReviewFixture()
+    const original = JSON.stringify([source, next])
+    const records = new Map([source, next].map(record => [record.id, record]))
+    const saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
+    const persistence: ConversationStorePersistencePort = {
+      loadRecord: async id => records.get(id), saveRecord,
+      loadHistoryPage: async () => ({ rows: [], hasMore: false }),
+      deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+      readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+    }
+    let finishOldLookup!: () => void, finishNewLookup!: () => void
+    const oldLookup = new Promise<AssistantRun>(resolve => { finishOldLookup = () => resolve(run) })
+    const newLookup = new Promise<AssistantRun>(resolve => { finishNewLookup = () => resolve(run) })
+    const getLatestResponseRun = jest.fn(async () => run).mockReturnValueOnce(oldLookup).mockReturnValueOnce(newLookup)
+    const runtime: ConversationMessageRuntime = {
+      getLatestResponseRun, resumePendingModelOperation: jest.fn(async () => true),
+      dispatchAfterUserProjection: jest.fn(), startAfterHistoryProjection: jest.fn(),
+      startConfirmedWorkflowReply: jest.fn(), cancelResponseRun: jest.fn(), listConversationToolManifests: jest.fn(),
+      resolveConversationTool: jest.fn(), saveApprovedWorkflowSkillSuggestion: jest.fn(),
+    }
+    bindConversationStorePersistence(persistence)
+    bindConversationMessageRuntime(runtime)
+    useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+    const confirming = jest.spyOn(messageActionCommand, 'confirmConversationAction')
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+      await act(() => router.push('/chat/source'))
+      expect(await view.findByTestId('selection-route-active')).toHaveTextContent(/^true$/)
+      await fireEvent.press(view.getByRole('button', { name: 'Review pending action' }))
+      const oldReview = confirming.mock.results[0].value
+      expect(getLatestResponseRun).toHaveBeenCalledTimes(1)
+      expect(view.queryByText('agentTasks.confirmation')).toBeNull()
+
+      await act(() => {
+        if (navigation === 'back') router.back()
+        if (navigation === 'covered') router.push('/settings')
+        if (navigation === 'changed conversation') router.setParams({ id: next.id })
+      })
+      if (navigation === 'back') expect(view.getByText('History origin')).toBeVisible()
+      if (navigation === 'covered') expect(view.getByText('Settings destination')).toBeVisible()
+      if (navigation === 'changed conversation') expect(useChatStore.getState().currentId).toBe(next.id)
+      if (navigation === 'back') await act(() => router.push('/chat/source'))
+      if (navigation === 'covered') await act(() => router.back())
+      if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
+      expect(view.getByTestId('selection-route-active')).toHaveTextContent(/^true$/)
+      await fireEvent.press(view.getByRole('button', { name: 'Review pending action' }))
+      expect(getLatestResponseRun).toHaveBeenCalledTimes(2)
+      const newReview = confirming.mock.results[1].value
+
+      await act(async () => { finishOldLookup(); expect(await oldReview).toBe(false) })
+      expect(view.queryByText('agentTasks.confirmation')).toBeNull()
+      expect(view.queryByText('messageBubble.confirmAgentActionUnavailable')).toBeNull()
+      await fireEvent.press(view.getByRole('button', { name: 'Review pending action' }))
+      expect(getLatestResponseRun).toHaveBeenCalledTimes(2)
+      expect(confirming).toHaveBeenCalledTimes(2)
+      await act(async () => { finishNewLookup(); await Promise.resolve() })
+      expect(await view.findByText('agentTasks.confirmation')).toBeVisible()
+      await fireEvent.press(view.getByRole('button', { name: 'agentTasks.approve' }))
+      expect(await newReview).toBe(true)
+      expect(runtime.resumePendingModelOperation).toHaveBeenCalledTimes(1)
+      expect(runtime.resumePendingModelOperation).toHaveBeenCalledWith(source.id, 'source-pending', run.id, true,
+        { continuationToken: 'synthetic-token', continuationDigest: 'synthetic-digest' }, expect.any(AbortSignal))
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+      expect(JSON.stringify([...records.values()])).toBe(original)
+      expect(saveRecord).not.toHaveBeenCalled()
+      expect(mockApplyStarter).not.toHaveBeenCalled()
+      expect(runtime.cancelResponseRun).not.toHaveBeenCalled()
+      expect(runtime.dispatchAfterUserProjection).not.toHaveBeenCalled()
+      expect(runtime.startAfterHistoryProjection).not.toHaveBeenCalled()
+      expect(runtime.startConfirmedWorkflowReply).not.toHaveBeenCalled()
+    } finally {
+      finishOldLookup()
+      finishNewLookup()
       await view?.unmount()
       await Promise.all(confirming.mock.results.filter(result => result.type === 'return').map(result => result.value))
       confirming.mockRestore()

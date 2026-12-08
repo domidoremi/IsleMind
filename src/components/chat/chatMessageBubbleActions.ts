@@ -40,7 +40,7 @@ type ChatMessageActionDialog = {
 }
 
 type ApplyStarterDraft = (draft: string) => void
-const reviewingActions = new Set<string>()
+const reviewingActions = new Map<string, { signal?: AbortSignal }>()
 
 export function copyChatMessageText({
   message,
@@ -163,8 +163,10 @@ export function confirmActionForMessage({
   signal?: AbortSignal
 }) {
   const key = conversationId + ':' + message.id
-  if (signal?.aborted || reviewingActions.has(key)) return
-  reviewingActions.add(key)
+  const previous = reviewingActions.get(key)
+  if (signal?.aborted || (previous && !previous.signal?.aborted)) return
+  const attempt = { signal }
+  reviewingActions.set(key, attempt)
   let decision: boolean | 'decline' | undefined
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -219,7 +221,7 @@ export function confirmActionForMessage({
     .finally(() => {
       signal?.removeEventListener('abort', abort)
       controller.abort()
-      reviewingActions.delete(key)
+      if (reviewingActions.get(key) === attempt) reviewingActions.delete(key)
     })
 }
 

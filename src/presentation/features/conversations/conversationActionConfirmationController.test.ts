@@ -66,6 +66,54 @@ function pending(conversation: Conversation): Pending {
   return (conversation.messages[1] as PendingMessage).pendingAction!
 }
 
+it.each((['catalog', 'stop'] as const).flatMap(boundary =>
+  (['resolved', 'rejected'] as const).map(outcome => ({ boundary, outcome })),
+))('keeps a fresh confirmation owned after an aborted $boundary is $outcome', async ({ boundary, outcome }) => {
+  const test = fixture()
+  const previous = new AbortController(), current = new AbortController()
+  const oldCatalog = deferred<{ id: string }[]>(), currentCatalog = deferred<{ id: string }[]>(), oldStop = deferred<void>()
+  const manifests = [{ id: 'fixture.read' }], failure = new Error('Old confirmation failed')
+  if (boundary === 'catalog') test.discover.mockReturnValueOnce(oldCatalog.promise)
+  else {
+    test.discover.mockResolvedValueOnce(manifests)
+    test.stop.mockReturnValueOnce(oldStop.promise)
+  }
+  test.discover.mockReturnValueOnce(currentCatalog.promise)
+  const oldConfirmation = test.controller.confirm('conversation', 'response', previous.signal)
+  const oldOutcome = oldConfirmation.catch(error => error)
+  let currentConfirmation: Promise<boolean> | undefined
+  try {
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(test.stop).toHaveBeenCalledTimes(boundary === 'stop' ? 1 : 0)
+    previous.abort()
+    currentConfirmation = test.controller.confirm('conversation', 'response', current.signal)
+    expect(test.discover).toHaveBeenCalledTimes(2)
+    if (boundary === 'catalog') {
+      if (outcome === 'resolved') oldCatalog.resolve(manifests)
+      else oldCatalog.reject(failure)
+    } else if (outcome === 'resolved') oldStop.resolve()
+    else oldStop.reject(failure)
+    expect(await oldOutcome).toBe(outcome === 'resolved' ? false : failure)
+    expect(test.remove).not.toHaveBeenCalled()
+    expect(test.start).not.toHaveBeenCalled()
+    await expect(test.controller.confirm('conversation', 'response', current.signal)).resolves.toBe(false)
+    expect(test.discover).toHaveBeenCalledTimes(2)
+    currentCatalog.resolve(manifests)
+    expect(await currentConfirmation).toBe(true)
+    expect(test.stop).toHaveBeenCalledTimes(boundary === 'stop' ? 2 : 1)
+    expect(test.remove).toHaveBeenCalledTimes(1)
+    expect(test.start).toHaveBeenCalledTimes(1)
+  } finally {
+    previous.abort()
+    current.abort()
+    oldCatalog.resolve(manifests)
+    oldStop.resolve()
+    currentCatalog.resolve(manifests)
+    await Promise.allSettled([oldConfirmation, currentConfirmation])
+  }
+})
+
 const mutations: [string, (conversation: Conversation) => void][] = [
   ['pending identity', conversation => { pending(conversation).id = 'replacement' }],
   ['tool permission', conversation => { pending(conversation).permission = 'write' }],

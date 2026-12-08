@@ -127,6 +127,47 @@ it.each(['lookup', 'review'] as const)('does not resume after lifetime cancellat
   expect(mockResume).not.toHaveBeenCalled()
 })
 
+it.each(['resolved', 'rejected'] as const)('lets a fresh lifetime review while an aborted lookup remains %s later', async outcome => {
+  const previous = new AbortController(), current = new AbortController()
+  const failure = new Error('Old lookup failed')
+  let finishOld!: () => void, failOld!: () => void, finishCurrent!: () => void
+  const oldLookup = new Promise<AssistantRun>((resolve, reject) => {
+    finishOld = () => resolve(run)
+    failOld = () => reject(failure)
+  })
+  const currentLookup = new Promise<AssistantRun>(resolve => { finishCurrent = () => resolve(run) })
+  mockLatest.mockReturnValueOnce(oldLookup).mockReturnValueOnce(currentLookup)
+  const review = jest.fn(async () => true)
+  const oldConfirmation = confirmConversationAction('conversation', 'response', review, previous.signal)
+  const oldOutcome = oldConfirmation.catch(error => error)
+  let currentConfirmation: Promise<boolean> | undefined
+  try {
+    expect(mockLatest).toHaveBeenCalledTimes(1)
+    previous.abort()
+    currentConfirmation = confirmConversationAction('conversation', 'response', review, current.signal)
+    expect(mockLatest).toHaveBeenCalledTimes(2)
+    if (outcome === 'resolved') finishOld()
+    else failOld()
+    expect(await oldOutcome).toBe(outcome === 'resolved' ? false : failure)
+    expect(review).not.toHaveBeenCalled()
+    expect(mockResume).not.toHaveBeenCalled()
+    await expect(confirmConversationAction('conversation', 'response', review, current.signal)).resolves.toBe(false)
+    expect(mockLatest).toHaveBeenCalledTimes(2)
+    finishCurrent()
+    expect(await currentConfirmation).toBe(true)
+    expect(review).toHaveBeenCalledTimes(1)
+    expect(mockResume).toHaveBeenCalledTimes(1)
+    expect(mockResume).toHaveBeenCalledWith('conversation', 'response', 'run', true,
+      { continuationToken: 'reviewed-token', continuationDigest: 'reviewed-digest' }, current.signal)
+  } finally {
+    previous.abort()
+    current.abort()
+    finishOld()
+    finishCurrent()
+    await Promise.allSettled([oldConfirmation, currentConfirmation])
+  }
+})
+
 it.each([true, 'decline'] as const)('retains the chat lifetime, not the explicit-decline dialog signal (%s)', async decision => {
   const lifetime = new AbortController()
   await expect(confirmConversationAction('conversation', 'response', async () => decision, lifetime.signal)).resolves.toBe(true)

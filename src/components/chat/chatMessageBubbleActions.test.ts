@@ -204,6 +204,43 @@ it('does not enter confirmation from an expired chat lifetime', () => {
   expect(dialog.confirm).not.toHaveBeenCalled()
 })
 
+it.each(['resolved', 'rejected'] as const)('keeps a fresh review occupied after an aborted review is %s', async outcome => {
+  const previous = new AbortController(), current = new AbortController()
+  let finishOld!: () => void, failOld!: () => void, finishCurrent!: () => void
+  const oldCommand = new Promise<boolean>((resolve, reject) => {
+    finishOld = () => resolve(true)
+    failOld = () => reject(new Error('Old review failed'))
+  })
+  const currentCommand = new Promise<boolean>(resolve => { finishCurrent = () => resolve(false) })
+  jest.mocked(confirmConversationAction).mockReturnValueOnce(oldCommand).mockReturnValueOnce(currentCommand)
+  const target = { ...message, id: 'returned-review-' + outcome }
+  try {
+    confirmActionForMessage({ conversationId: 'qa', dialog, message: target, t, signal: previous.signal })
+    previous.abort()
+    confirmActionForMessage({ conversationId: 'qa', dialog, message: target, t, signal: current.signal })
+    expect(confirmConversationAction).toHaveBeenCalledTimes(2)
+    if (outcome === 'resolved') finishOld()
+    else failOld()
+    await oldCommand.catch(() => undefined)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(dialog.toast).not.toHaveBeenCalled()
+    confirmActionForMessage({ conversationId: 'qa', dialog, message: target, t, signal: current.signal })
+    expect(confirmConversationAction).toHaveBeenCalledTimes(2)
+    finishCurrent()
+    await waitFor(() => expect(dialog.toast).toHaveBeenCalledTimes(1))
+    expect(dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.confirmAgentActionUnavailable', tone: 'amber' })
+  } finally {
+    previous.abort()
+    current.abort()
+    finishOld()
+    finishCurrent()
+    await Promise.allSettled([oldCommand, currentCommand])
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+})
+
 it.each(['success', 'rejection'] as const)('ignores a late workspace preview %s after leaving the chat', async outcome => {
   const lifetime = new AbortController()
   let finish!: (diff: string) => void

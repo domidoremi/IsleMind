@@ -106,7 +106,7 @@ export function branchConversationFromMessage(conversationId: string, messageId:
   return useChatStore.getState().createBranchDraft(conversationId, messageId)
 }
 
-const reviewingOperations = new Set<string>()
+const reviewingOperations = new Map<string, { signal?: AbortSignal }>()
 
 export async function confirmConversationAction(
   conversationId: string,
@@ -114,8 +114,10 @@ export async function confirmConversationAction(
   review?: (run: AssistantRun) => Promise<boolean | 'decline'>,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (signal?.aborted || reviewingOperations.has(conversationId)) return false
-  reviewingOperations.add(conversationId)
+  const previous = reviewingOperations.get(conversationId)
+  if (signal?.aborted || (previous && !previous.signal?.aborted)) return false
+  const attempt = { signal }
+  reviewingOperations.set(conversationId, attempt)
   try {
     const conversation = useChatStore.getState().conversations.find(item => item.id === conversationId)
     const message = conversation?.messages.find((item) => item.id === assistantMessageId)
@@ -147,7 +149,7 @@ export async function confirmConversationAction(
     }
     return await actionConfirmationController.confirm(conversationId, assistantMessageId, signal)
   } finally {
-    reviewingOperations.delete(conversationId)
+    if (reviewingOperations.get(conversationId) === attempt) reviewingOperations.delete(conversationId)
   }
 }
 
