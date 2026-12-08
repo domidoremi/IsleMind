@@ -370,3 +370,47 @@ it('does not open a deletion confirmation while a conversation restore is active
     expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
   } finally { await view.unmount() }
 })
+
+it.each(['covered', 'changed conversation', 'unmounted'] as const)(
+  'rejects a late deletion result and saved callback after its owner is %s', async departure => {
+    let confirm!: (accepted: boolean) => void
+    const dialog = { toast: jest.fn(), confirm: jest.fn((_options: { signal?: AbortSignal }) => new Promise<boolean>(resolve => { confirm = resolve })) }
+    const options = {
+      active: true, conversation: mockConversation, dialog, onApplyStarter: jest.fn(), safeStopMessage: jest.fn(),
+      setActiveActionMessageId: jest.fn(), updateConversation: useChatStore.getState().updateConversation, t: (key: string) => key,
+    } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+    const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+    const original = JSON.stringify(useChatStore.getState().conversations)
+    let deleting: Promise<number> | undefined
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      const oldDelete = view.result.current.deleteSelectedMessages
+      deleting = oldDelete()
+      const signal = dialog.confirm.mock.calls[0][0].signal as AbortSignal
+      expect(signal.aborted).toBe(false)
+      if (departure === 'unmounted') await view.unmount()
+      else {
+        const changed = departure === 'covered'
+          ? { ...options, active: false }
+          : { ...options, conversation: { ...mockConversation, id: 'next' } }
+        await view.rerender(changed)
+        if (departure === 'covered') {
+          expect(await view.result.current.deleteSelectedMessages()).toBe(0)
+          expect(dialog.confirm).toHaveBeenCalledTimes(1)
+        }
+        await view.rerender(options)
+      }
+      expect(signal.aborted).toBe(true)
+      expect(await oldDelete()).toBe(0)
+      expect(dialog.confirm).toHaveBeenCalledTimes(1)
+      // The owner check also rejects adapters that return true after cancellation.
+      await act(async () => { confirm(true); expect(await deleting).toBe(0) })
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+      expect(dialog.toast).not.toHaveBeenCalled()
+    } finally {
+      confirm?.(false)
+      await deleting
+      if (departure !== 'unmounted') await view.unmount()
+    }
+  },
+)

@@ -25,6 +25,7 @@ import {
 import { useChatStore } from '@/store/chatStore'
 
 export function useChatMessageSelectionController({
+  active = true,
   conversation,
   dialog,
   onApplyStarter,
@@ -33,6 +34,7 @@ export function useChatMessageSelectionController({
   t,
   updateConversation,
 }: {
+  active?: boolean
   conversation: Conversation
   dialog: MessageActionDialog
   onApplyStarter: (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
@@ -47,6 +49,15 @@ export function useChatMessageSelectionController({
   const [multiSelectActive, setMultiSelectActive] = useState(false)
   const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(() => new Set())
   const [rewindingMessageIds, setRewindingMessageIds] = useState<Set<string>>(() => new Set())
+  const deletionLifetime = useMemo(() => ({ controller: new AbortController() }), [active, conversation.id])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    deletionLifetime.controller.abort()
+    deletionLifetime.controller = controller
+    if (!active) controller.abort()
+    return () => controller.abort()
+  }, [active, deletionLifetime])
 
   const selectedMessageSignature = useMemo(() => Array.from(selectedMessageIds).sort().join('|'), [selectedMessageIds])
   const selectedMessages = useMemo(
@@ -119,16 +130,18 @@ export function useChatMessageSelectionController({
   }, [conversation, dialog, selectedMessages, t])
 
   const deleteSelectedMessages = useCallback(async () => {
+    const signal = deletionLifetime.controller.signal
     const deletedCount = await deleteSelectedMessagesWithConfirmation({
       conversationId: conversation.id,
       selectedMessages,
       dialog,
       t,
       removeMessages: useChatStore.getState().removeMessages,
+      signal,
     })
-    if (deletedCount) clearMessageSelection()
+    if (deletedCount && !signal.aborted) clearMessageSelection()
     return deletedCount
-  }, [clearMessageSelection, conversation.id, dialog, selectedMessages, t])
+  }, [clearMessageSelection, conversation.id, deletionLifetime, dialog, selectedMessages, t])
 
   useEffect(() => {
     editRequestRef.current += 1

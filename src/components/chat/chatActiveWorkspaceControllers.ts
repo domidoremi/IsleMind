@@ -63,6 +63,7 @@ export function useChatActiveWorkspaceControllers({
   })
 
   const messageSelectionController = useChatMessageSelectionController({
+    active,
     conversation: activeConversation,
     dialog,
     onApplyStarter,
