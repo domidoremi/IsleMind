@@ -10,6 +10,7 @@ import { IsleButton } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { Attachment } from '@/types/chatContracts'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { documentDateLabel } from '@/presentation/features/documents/documentDatePresentation'
 
 /** Historical message text only. Opening this reader cannot acquire a current document. */
 export function MessageTextAttachments({ attachments }: { attachments: readonly Attachment[] }) {
@@ -39,7 +40,7 @@ export function MessageTextAttachments({ attachments }: { attachments: readonly 
             <Text style={[typography.caption, { color: colors.textSecondary }]}>{t('chat.savedDocuments.snapshotNotice')}</Text>
             <IsleButton compact label={t('source.savedSourceDetails')} onPress={() => setDetails(value => !value)} />
             {details ? <View style={{ gap: 6 }}>
-              <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{new Date(snapshot.updatedAt).toLocaleString(i18n.language)} · {snapshot.documentId}</Text>
+              <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{documentDateLabel(snapshot.updatedAt, i18n.language)} · {snapshot.documentId}</Text>
               <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{snapshot.revision}</Text>
             </View> : null}
             <Text selectable testID="message-document-text" style={[typography.body, { color: colors.text }]}>{snapshot.text}</Text>

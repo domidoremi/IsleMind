@@ -8,7 +8,7 @@ import { createResponseLifecycle, transitionResponseLifecycle, type ContentRepor
 import type { UsageDetailReference, UsageExecutionDetail, UsageRecord, UsageRecordPageRequest, UsageStatisticsSnapshot } from '@/modules/diagnostics'
 import { projectUsageRequests } from '@/modules/diagnostics/application/usageRequests'
 import { summarizeUsageRecords } from '@/modules/diagnostics/application/usageSummary'
-import type { DocumentRepository } from '@/modules/documents'
+import type { DocumentRepository, SavedDocument } from '@/modules/documents'
 import { getWorkflowContinuationActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { useDocumentEditorController } from '@/presentation/features/documents/useDocumentEditorController'
 import { speakText } from '@/services/speech'
@@ -184,6 +184,35 @@ it('does not copy hidden assistant text after a rendering error', async () => {
     error.mockRestore()
     warn.mockRestore()
   }
+})
+
+it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER])('renders a retained document snapshot date boundary %s without changing its source', async updatedAt => {
+  const { readSavedDocumentAttachment } = jest.requireActual<typeof import('@/modules/documents/documentAttachment')>('@/modules/documents/documentAttachment')
+  const { parseDocumentTextSnapshot } = jest.requireActual<typeof import('@/modules/conversations/domain/conversationTextAttachments')>('@/modules/conversations/domain/conversationTextAttachments')
+  const saved: SavedDocument = { schema: 'islemind.saved-document.v2', id: 'retained-doc', revision: 'retained-revision',
+    title: 'Captured title', body: 'Captured 日本語 😀\nOriginal document text.', createdAt: 0, updatedAt }
+  const get = jest.fn(async () => saved)
+  const textSnapshot = parseDocumentTextSnapshot(await readSavedDocumentAttachment({ get }, saved.id))
+  const user: Message = { ...message, role: 'user', status: 'done', content: 'Retained user question', attachments: [
+    { id: 'retained-attachment', type: 'text', uri: '', name: textSnapshot.title, mimeType: 'text/plain', size: 53, textSnapshot },
+  ] }
+  const original = JSON.stringify({ saved, user })
+  const view = await render(<MessageBubble {...props} message={user} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'chat.savedDocuments.readSnapshot' }))
+    expect(view.getByTestId('message-document-text').props.children).toBe(textSnapshot.text)
+    expect(view.getByText(textSnapshot.title)).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: 'source.savedSourceDetails' }))
+    expect(view.getByText(textSnapshot.revision)).toBeVisible()
+    const date = updatedAt > 8_640_000_000_000_000 ? '—' : new Date(updatedAt).toLocaleString('en')
+    expect(view.getByText(`${date} · ${textSnapshot.documentId}`)).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: 'common.close' }))
+    expect(view.queryByTestId('message-document-reader')).toBeNull()
+    expect(view.getByText(user.content)).toBeVisible()
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenCalledWith(saved.id, {})
+    expect(JSON.stringify({ saved, user })).toBe(original)
+  } finally { await view.unmount() }
 })
 
 it('keeps recorded activity open but drops the generation row when live text becomes visible', async () => {
