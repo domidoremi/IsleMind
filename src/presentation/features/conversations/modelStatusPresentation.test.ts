@@ -1,4 +1,4 @@
-import { projectModelAvailability, credentialSourceLabel, selectModelAvailabilityEvidence } from './modelStatusPresentation'
+import { projectModelAvailability, credentialSourceLabel, formatModelEvidenceDateTime, selectModelAvailabilityEvidence } from './modelStatusPresentation'
 import type { ProviderModelCurrent } from '@/modules/providers'
 
 const current: ProviderModelCurrent = {
@@ -9,6 +9,19 @@ const current: ProviderModelCurrent = {
 const t = ((key: string, values?: Record<string, unknown>) => `${key}${values?.group ? `:${values.group}` : ''}`) as any
 
 describe('availability presentation is evidence, not routing authority', () => {
+  it.each([
+    { name: 'epoch', value: 0, expected: new Date(0).toLocaleString('en') },
+    { name: 'maximum valid date', value: 8_640_000_000_000_000, expected: new Date(8_640_000_000_000_000).toLocaleString('en') },
+    { name: 'first invalid date', value: 8_640_000_000_000_001, expected: '—' },
+    { name: 'maximum safe integer', value: Number.MAX_SAFE_INTEGER, expected: '—' },
+  ])('formats $name evidence timestamps safely', ({ value, expected }) => {
+    expect(formatModelEvidenceDateTime(value, 'en')).toBe(expected)
+  })
+
+  it('omits locale errors from evidence timestamps', () => {
+    expect(formatModelEvidenceDateTime(0, 'invalid_locale')).toBe('—')
+  })
+
   it('shows current operational failure separately from historical availability', () => {
     const row: ProviderModelCurrent = { ...current, evidence: { schema: 'islemind.model-availability-evidence.v1', source: 'generation', observedAt: 20,
       evidence: { kind: 'operational', reason: 'server_error' } } }

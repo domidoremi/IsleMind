@@ -76,3 +76,12 @@ export function hasCredentialBlockEvidence(provider: AIProvider | undefined): bo
   return provider?.lastTestStatus === 'bad' && codes.includes(provider.lastTestCode ?? '')
     || provider?.lastModelSyncStatus === 'bad' && codes.includes(provider.lastModelSyncCode ?? '')
 }
+
+export function formatModelEvidenceDateTime(value: number, locale?: string): string {
+  try {
+    const date = new Date(value)
+    return Number.isFinite(date.getTime()) ? date.toLocaleString(locale) : '—'
+  } catch {
+    return '—'
+  }
+}

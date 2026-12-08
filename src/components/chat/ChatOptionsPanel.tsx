@@ -28,7 +28,7 @@ import { getProviderModelDisplayCandidates, resolveProviderModelAliasAccess, typ
 import { providerModelAvailabilityPort, providerModelAvailabilityIntegrationProfile } from '@/bootstrap/providerModelAvailabilityRuntime'
 import { resolveProviderProtocolAdapter } from '@/bootstrap/providerRequestBinding'
 import { credentialCanUseProviderModel, resolveProviderEndpointVariant, type ProviderModelCurrent } from '@/modules/providers'
-import { credentialSourceLabel, hasCredentialBlockEvidence, projectModelAvailability, selectModelAvailabilityEvidence } from '@/presentation/features/conversations/modelStatusPresentation'
+import { credentialSourceLabel, formatModelEvidenceDateTime, hasCredentialBlockEvidence, projectModelAvailability, selectModelAvailabilityEvidence } from '@/presentation/features/conversations/modelStatusPresentation'
 import { resolveProviderRequestParameters } from '@/bootstrap/providerRequestPolicies'
 import { getProviderParameterEntry } from '@/bootstrap/providerParameterMatrix'
 import { resolveConversationGenerationParameterRanges } from '@/bootstrap/providerConversationGeneration'
@@ -211,7 +211,7 @@ export function ChatOptionsPanel({
         })
         const evidenceLabel = current && !current.invalidated ? [credentialSourceLabel(current.credentialSource, modelProvider, t),
             current.evidence ? t(`modelStatus.source.${current.evidence.source}`) : '',
-            new Date(current.evidence?.observedAt ?? current.updatedAt).toLocaleString(evidenceLocale)].filter(Boolean).join(' · ')
+            formatModelEvidenceDateTime(current.evidence?.observedAt ?? current.updatedAt, evidenceLocale)].filter(Boolean).join(' · ')
           : availabilitySnapshot.request === availabilityRequest && availabilitySnapshot.failedKeys.has(getSettingsModelIdentityKey(modelProvider.id, upstreamModel))
             ? t('modelStatus.readFailed') : undefined
         const groups = modelProvider.credentialGroups
