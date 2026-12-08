@@ -24,6 +24,7 @@ const ROW_CONTAINER_BOTTOM_SPACING = 0
 const ROW_MINUTE_MS = 60 * 1000
 const ROW_HOUR_MS = 60 * ROW_MINUTE_MS
 const ROW_DAY_MS = 24 * ROW_HOUR_MS
+const MAX_ROW_TIMESTAMP = 8_640_000_000_000_000
 const ROW_OPEN_PENDING_RELEASE_MS = 700
 
 interface ConversationRowProps {
@@ -44,7 +45,7 @@ interface ConversationRowProps {
 
 export const ConversationRow = memo(function ConversationRow({ conversation, index, themeId, active = false, interactionDisabled = false, now = Date.now(), onOpen, onRenamed, onRenameFocus, onLayoutHeight, searchMatchSummary, searchMatchFieldLabel, searchMatchAccessibilitySummary }: ConversationRowProps) {
   const { colors, canonicalThemeId } = useAppTheme()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const motion = useMotionPreference(true)
   const { width } = useWindowDimensions()
   const compact = width < 390
@@ -77,7 +78,7 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const rowStatusLabel = conversationRowStatusLabel(conversation.status, t)
   const rowStatusTone = conversationRowStatusTone(conversation.status)
   const rowStatusToken = rowStatusTone ? colors.ui.tone[rowStatusTone] : undefined
-  const rowMeta = formatConversationUpdatedAt(conversation.updatedAt, now, t)
+  const rowMeta = formatConversationUpdatedAt(conversation.updatedAt, now, i18n.language, t)
   const rowStatusMeta = rowStatusLabel ? t('conversation.rowStatusMeta', { status: rowStatusLabel, meta: rowMeta }) : rowMeta
   const rowAccessibilityMeta = active ? t('conversation.rowActiveMeta', { meta: rowStatusMeta }) : rowStatusMeta
   const rowAccessibilityValue = useMemo(() => t('conversation.rowAccessibilityValue', {
@@ -450,7 +451,7 @@ function areConversationRowConversationsEqual(previous: ConversationRowData, nex
 }
 
 function getRelativeTimeRenderToken(timestamp: number | undefined, now: number): string {
-  if (!timestamp || !Number.isFinite(timestamp)) return 'unknown'
+  if (!timestamp || !Number.isFinite(timestamp) || Math.abs(timestamp) > MAX_ROW_TIMESTAMP) return 'unknown'
   const elapsed = Math.max(0, now - timestamp)
   if (elapsed < ROW_MINUTE_MS) return 'just-now'
   if (elapsed < ROW_HOUR_MS) return `minute:${Math.max(1, Math.floor(elapsed / ROW_MINUTE_MS))}`
@@ -500,12 +501,12 @@ function conversationRowStatusTone(status: ConversationRowData['status']): 'warn
   }
 }
 
-function formatConversationUpdatedAt(timestamp: number | undefined, now: number, t: TFunction): string {
-  if (!timestamp || !Number.isFinite(timestamp)) return t('conversation.updatedUnknown')
+function formatConversationUpdatedAt(timestamp: number | undefined, now: number, language: string, t: TFunction): string {
+  if (!timestamp || !Number.isFinite(timestamp) || Math.abs(timestamp) > MAX_ROW_TIMESTAMP) return t('conversation.updatedUnknown')
   const elapsed = Math.max(0, now - timestamp)
   if (elapsed < ROW_MINUTE_MS) return t('conversation.updatedJustNow')
   if (elapsed < ROW_HOUR_MS) return t('conversation.updatedMinutesAgo', { count: Math.max(1, Math.floor(elapsed / ROW_MINUTE_MS)) })
   if (elapsed < ROW_DAY_MS) return t('conversation.updatedHoursAgo', { count: Math.max(1, Math.floor(elapsed / ROW_HOUR_MS)) })
   if (elapsed < 7 * ROW_DAY_MS) return t('conversation.updatedDaysAgo', { count: Math.max(1, Math.floor(elapsed / ROW_DAY_MS)) })
-  return t('conversation.updatedDate', { date: new Date(timestamp).toISOString().slice(0, 10) })
+  return t('conversation.updatedDate', { date: new Date(timestamp).toLocaleDateString(language) })
 }

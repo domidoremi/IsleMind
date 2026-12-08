@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { ContextPanel } from './ContextPanel'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { SettingsSectionContext } from './SettingsSection'
@@ -32,6 +32,8 @@ function publishModelSettings(patch: object) {
 let mockMotion: 'none' | 'reduced' = 'none'
 let mockTheme = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
+let mockLanguage = 'en'
+const mockTranslate = (key: string, values?: { time?: string }) => values?.time ? `${key}: ${values.time}` : key
 let mockAnimations: { from?: unknown; transition?: { duration: number } }[] = []
 const mockUpdate = jest.fn(publishModelSettings)
 const mockGetKey = jest.fn(async () => '')
@@ -115,7 +117,7 @@ jest.mock('@/modules/integrations', () => ({ ...jest.requireActual('@/modules/in
 jest.mock('@/services/contextSelfTest', () => ({ runContextSelfTest: (...args: unknown[]) => mockSelfTest(...args) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockTheme), canonicalThemeId: mockTheme, mode: mockMode, isDark: mockMode === 'dark' }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => mockMotion }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: mockLanguage } }) }))
 jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }) }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -207,6 +209,7 @@ beforeEach(() => {
   mockMotion = 'none'
   mockTheme = 'minimal'
   mockMode = 'light'
+  mockLanguage = 'en'
   mockAnimations = []
   mockSettings = { localModelDownloadMirrorBaseUrl: 'https://saved.invalid' }
   mockSettingsListeners.clear()
@@ -237,6 +240,89 @@ beforeEach(() => {
   mockRagEvaluation.mockReset().mockResolvedValue(ragRun)
   mockCacheClear.mockReset().mockResolvedValue(undefined)
   mockDiagnosticsProps = undefined
+})
+
+it('uses the app language for knowledge metadata while retaining the query and open details', async () => {
+  const doc: KnowledgeDocument = { id: 'dated-document', title: 'Retained dated notes', mimeType: 'text/plain', size: 42,
+    chunkCount: 1, status: 'ready', createdAt: new Date(2026, 4, 17, 11, 30).getTime(), updatedAt: new Date(2026, 4, 18, 13, 42, 18).getTime() }
+  const before = JSON.stringify(doc)
+  const settingsBefore = JSON.stringify(mockSettings)
+  mockDocuments.mockResolvedValue([doc])
+  mockLanguage = 'zh-CN'
+  const onOpen = jest.fn()
+  const page = () => <ContextPanel providers={[]} section="knowledge" onOpenKnowledge={onOpen} />
+  const screen = await render(page())
+  const input = screen.getByLabelText('contextPanel.knowledgeFilter')
+  await fireEvent.changeText(input, 'Retained')
+  const details = screen.getByRole('button', { name: 'contextExperience.sourceDetails' })
+  await fireEvent.press(details)
+  const card = screen.getByTestId(`knowledge-item-${doc.id}`)
+  for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+    mockLanguage = language
+    await screen.rerender(page())
+    expect(screen.getByText(/contextPanel.knowledgeUpdatedAt:/)).toHaveTextContent(`contextPanel.knowledgeUpdatedAt: ${new Date(doc.updatedAt).toLocaleString(language)}`, { exact: false })
+    expect(screen.getByLabelText('contextPanel.knowledgeFilter')).toBe(input)
+    expect(input.props.value).toBe('Retained')
+    expect(screen.getByTestId(`knowledge-item-${doc.id}`)).toBe(card)
+    expect(screen.getByRole('button', { name: 'contextExperience.sourceDetails' })).toBe(details)
+    expect(details.props.accessibilityState.expanded).toBe(true)
+  }
+  await fireEvent.press(screen.getByLabelText('contextExperience.readDocument'))
+  expect(onOpen.mock.calls).toEqual([[doc.id]])
+  expect(mockDocuments).toHaveBeenCalledTimes(1)
+  for (const operation of [mockUpdate, mockImportFile, mockImportPlainText, mockDocumentDelete, mockDocumentClear, mockSelfTest, mockRagEvaluation]) {
+    expect(operation).not.toHaveBeenCalled()
+  }
+  expect(JSON.stringify(doc)).toBe(before)
+  expect(JSON.stringify(mockSettings)).toBe(settingsBefore)
+})
+
+it.each([
+  { language: 'en', order: ['shanghai', 'beijing', 'nanjing'] },
+  { language: 'ja', order: ['shanghai', 'nanjing', 'beijing'] },
+])('sorts knowledge titles in $language while retaining the query and open card', async ({ language, order }) => {
+  const docs: KnowledgeDocument[] = [
+    { id: 'shanghai', title: 'Retained 上海', updatedAt: 3 },
+    { id: 'nanjing', title: 'Retained 南京', updatedAt: 2 },
+    { id: 'beijing', title: 'Retained 北京', updatedAt: 1 },
+  ].map(doc => ({ ...doc, mimeType: 'text/plain', size: 42, chunkCount: 1, status: 'ready', createdAt: 0 }))
+  const before = JSON.stringify(docs)
+  const settingsBefore = JSON.stringify(mockSettings)
+  mockDocuments.mockResolvedValue(docs)
+  mockLanguage = 'zh-CN'
+  const onOpen = jest.fn()
+  const page = () => <ContextPanel providers={[]} section="knowledge" onOpenKnowledge={onOpen} />
+  const screen = await render(page())
+  const input = screen.getByLabelText('contextPanel.knowledgeFilter')
+  await fireEvent.changeText(input, 'Retained')
+  await fireEvent.press(screen.getByRole('button', { name: /^contextPanel\.knowledgeTools\./ }))
+  const ids = () => screen.getAllByTestId(/^knowledge-item-/).map(row => row.props.testID.replace('knowledge-item-', ''))
+  expect(ids()).toEqual(['shanghai', 'nanjing', 'beijing'])
+  const originalCard = screen.getByTestId('knowledge-item-beijing')
+  const details = within(originalCard).getByRole('button', { name: 'contextExperience.sourceDetails' })
+  await fireEvent.press(details)
+  const sort = screen.getByLabelText('contextPanel.knowledgeSortTitle')
+  await fireEvent.press(sort)
+  expect(ids()).toEqual(['beijing', 'nanjing', 'shanghai'])
+  mockLanguage = language
+  await screen.rerender(page())
+  expect(ids()).toEqual(order)
+  mockLanguage = 'zh-CN'
+  await screen.rerender(page())
+  expect(ids()).toEqual(['beijing', 'nanjing', 'shanghai'])
+  expect(screen.getByTestId('knowledge-item-beijing')).toBe(originalCard)
+  expect(within(originalCard).getByRole('button', { name: 'contextExperience.sourceDetails' })).toBe(details)
+  expect(details.props.accessibilityState.expanded).toBe(true)
+  expect(screen.getByLabelText('contextPanel.knowledgeSortTitle')).toBe(sort)
+  expect(sort.props.accessibilityState.selected).toBe(true)
+  expect(screen.getByLabelText('contextPanel.knowledgeFilter')).toBe(input)
+  expect(input.props.value).toBe('Retained')
+  await fireEvent.press(within(originalCard).getByLabelText('contextExperience.readDocument'))
+  expect(onOpen.mock.calls).toEqual([['beijing']])
+  expect(mockDocuments).toHaveBeenCalledTimes(1)
+  for (const operation of [mockUpdate, mockImportFile, mockImportPlainText, mockDocumentDelete, mockDocumentClear, mockSelfTest, mockRagEvaluation]) expect(operation).not.toHaveBeenCalled()
+  expect(JSON.stringify(docs)).toBe(before)
+  expect(JSON.stringify(mockSettings)).toBe(settingsBefore)
 })
 
 const ragRun = { id: 'owned', ranAt: 1, cases: [], averageConfidence: 0.8,

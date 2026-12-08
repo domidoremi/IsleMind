@@ -1,14 +1,17 @@
 import { fireEvent, render } from '@testing-library/react-native'
-import type { ComponentProps } from 'react'
+import { createContext, type ComponentProps } from 'react'
+import { Text } from 'react-native'
 import { MemoryReviewSection } from './MemoryReviewSection'
 import { KnowledgeImportSection } from './KnowledgeImportSection'
 import { ContextDiagnosticsSection } from './ContextDiagnosticsSection'
 import { buildMemoryReviewSummary } from '@/utils/memoryReview'
 import type { MemoryItem } from '@/types/contextContracts'
 let mockMotion = 'full'
+const mockTimeLanguageContext = createContext('en')
+const mockTranslate = (key: string, values?: { time?: string }) => values?.time ? `${key}: ${values.time}` : key
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => mockMotion }))
 
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: require('react').useContext(mockTimeLanguageContext) } }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('moti', () => {
@@ -74,6 +77,35 @@ it('disables self-test admission while another asset operation owns the panel an
   expect(onRunSelfTest).toHaveBeenCalledTimes(1)
 })
 
+it.each(['visible time', 'accessible name'])('uses the app language for self-test %s while retaining the open results', async target => {
+  const diagnostics: ComponentProps<typeof ContextDiagnosticsSection> = {
+    selfTesting: false,
+    selfTestResult: { ranAt: new Date(2026, 4, 17, 13, 42, 18).getTime(), steps: [
+      { name: 'Synthetic check', status: 'warn', detail: 'Retained synthetic result' },
+    ] },
+    ragEvaluating: false, ragEvaluation: null, ragLogs: [], indexingJobs: [],
+    onRunSelfTest: jest.fn(), onRunRagEvaluation: jest.fn(), primaryActionStyle: {}, assetCardSurface: () => ({}),
+  }
+  const resultBefore = JSON.stringify(diagnostics.selfTestResult)
+  const page = (language: string) => <mockTimeLanguageContext.Provider value={language}><ContextDiagnosticsSection {...diagnostics} /></mockTimeLanguageContext.Provider>
+  const screen = await render(page('zh-CN'))
+  const disclosure = screen.getByRole('button', { name: /contextPanel.lastSelfTest/ })
+  await fireEvent.press(disclosure)
+  const detail = screen.getByText('Retained synthetic result')
+  for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+    await screen.rerender(page(language))
+    const title = `contextPanel.lastSelfTest: ${new Date(diagnostics.selfTestResult!.ranAt).toLocaleTimeString(language)}`
+    if (target === 'visible time') expect(screen.getByText(title)).toBeVisible()
+    else expect(screen.getByRole('button', { name: `${title}. contextPanel.selfTestSummary` })).toBe(disclosure)
+    expect(disclosure.props.accessibilityState.expanded).toBe(true)
+    expect(screen.getByText('Retained synthetic result')).toBe(detail)
+    expect(detail).toBeVisible()
+  }
+  expect(diagnostics.onRunSelfTest).not.toHaveBeenCalled()
+  expect(diagnostics.onRunRagEvaluation).not.toHaveBeenCalled()
+  expect(JSON.stringify(diagnostics.selfTestResult)).toBe(resultBefore)
+})
+
 const props: ComponentProps<typeof MemoryReviewSection> = {
   memories: [memory], pendingMemories: [memory], filteredMemories: [memory], filteredPendingMemories: [memory], visibleMemories: [memory],
   memoryStatusCounts: { pending: 1, active: 0, disabled: 0 }, memoryReviewSummary: buildMemoryReviewSummary([memory]),
@@ -85,6 +117,71 @@ const props: ComponentProps<typeof MemoryReviewSection> = {
   onResetMemoryFilters: jest.fn(), onSetShowAllMemories: jest.fn(), onConfirmPendingMemories: jest.fn(), onRejectPendingMemories: jest.fn(),
   onToggleMemory: jest.fn(), onDeleteMemory: jest.fn(), renderDebugStat: () => null, renderItemRow: () => null,
 }
+
+it.each([
+  ['createdAt', 'memoryCreatedAt'],
+  ['lastHitAt', 'memoryLastUsedAt'],
+  ['updatedAt', 'memoryUpdatedAt'],
+] as const)('uses the app language for memory %s without changing review state or the record', async (field, label) => {
+  const datedMemory: MemoryItem = { ...memory, createdAt: new Date(2026, 4, 17, 11, 30).getTime(),
+    lastHitAt: new Date(2026, 4, 18, 12, 35).getTime(), updatedAt: new Date(2026, 4, 19, 13, 42, 18).getTime() }
+  const before = JSON.stringify(datedMemory)
+  const onToggleMemory = jest.fn(), onDeleteMemory = jest.fn(), onConfirmPendingMemories = jest.fn(), onRejectPendingMemories = jest.fn()
+  const onSetMemoryFilter = jest.fn(), onResetMemoryFilters = jest.fn()
+  const datedProps: ComponentProps<typeof MemoryReviewSection> = {
+    ...props, memories: [datedMemory], pendingMemories: [datedMemory], filteredMemories: [datedMemory],
+    filteredPendingMemories: [datedMemory], visibleMemories: [datedMemory], memoryReviewSummary: buildMemoryReviewSummary([datedMemory]),
+    onToggleMemory, onDeleteMemory, onConfirmPendingMemories, onRejectPendingMemories, onSetMemoryFilter, onResetMemoryFilters,
+    renderItemRow: ({ key, description, meta }) => <Text key={key} testID="dated-memory">{description}. {meta}</Text>,
+  }
+  const page = (language: string) => <mockTimeLanguageContext.Provider value={language}><MemoryReviewSection {...datedProps} /></mockTimeLanguageContext.Provider>
+  const screen = await render(page('zh-CN'))
+  const input = screen.getByTestId('memory-search')
+  const summary = screen.getByTestId('memory-review-summary')
+  const row = screen.getByTestId('dated-memory')
+  await fireEvent.press(screen.getByTestId('memory-filter-disclosure'))
+  for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+    await screen.rerender(page(language))
+    expect(screen.getByTestId('dated-memory')).toBe(row)
+    expect(row).toHaveTextContent(`contextPanel.${label}: ${new Date(datedMemory[field]!).toLocaleString(language)}`, { exact: false })
+    expect(screen.getByTestId('memory-search')).toBe(input)
+    expect(input.props.value).toBe('Local')
+    expect(screen.getByTestId('memory-review-summary')).toBe(summary)
+    expect(screen.getByTestId('memory-review-disclosure').props.accessibilityState.expanded).toBe(true)
+    expect(screen.getByTestId('memory-filter-disclosure').props.accessibilityState.expanded).toBe(false)
+    expect(screen.queryByTestId('memory-status-focus')).toBeNull()
+  }
+  for (const operation of [onToggleMemory, onDeleteMemory, onConfirmPendingMemories, onRejectPendingMemories, onSetMemoryFilter, onResetMemoryFilters]) {
+    expect(operation).not.toHaveBeenCalled()
+  }
+  expect(JSON.stringify(datedMemory)).toBe(before)
+})
+
+it.each([
+  { name: 'zero', time: 0, used: true, expected: new Date(0).toLocaleString('en') },
+  { name: 'maximum date', time: 8_640_000_000_000_000, used: true, expected: new Date(8_640_000_000_000_000).toLocaleString('en') },
+  { name: 'stored invalid date', time: 8_640_000_000_000_001, used: true, expected: '-' },
+  { name: 'never used', time: 1, used: false, expected: new Date(1).toLocaleString('en') },
+])('renders $name memory metadata without changing the record or review state', async ({ time, used, expected }) => {
+  const saved: MemoryItem = { ...memory, createdAt: time, updatedAt: time, ...(used ? { lastHitAt: time } : {}) }
+  const before = JSON.stringify(saved)
+  const onToggleMemory = jest.fn(), onDeleteMemory = jest.fn(), onConfirmPendingMemories = jest.fn(), onRejectPendingMemories = jest.fn()
+  const screen = await render(<MemoryReviewSection {...props}
+    memories={[saved]} pendingMemories={[saved]} filteredMemories={[saved]} filteredPendingMemories={[saved]} visibleMemories={[saved]}
+    memoryReviewSummary={buildMemoryReviewSummary([saved])}
+    onToggleMemory={onToggleMemory} onDeleteMemory={onDeleteMemory}
+    onConfirmPendingMemories={onConfirmPendingMemories} onRejectPendingMemories={onRejectPendingMemories}
+    renderItemRow={({ key, description, meta }) => <Text key={key} testID="boundary-memory">{description}. {meta}</Text>} />)
+  const row = screen.getByTestId('boundary-memory')
+  expect(row).toHaveTextContent(`contextPanel.memoryCreatedAt: ${expected}`, { exact: false })
+  expect(row).toHaveTextContent(used ? `contextPanel.memoryLastUsedAt: ${expected}` : 'contextPanel.memoryNeverUsed', { exact: false })
+  if (used) expect(row).not.toHaveTextContent('contextPanel.memoryNeverUsed', { exact: false })
+  expect(row).not.toHaveTextContent('Invalid Date', { exact: false })
+  expect(screen.getByTestId('memory-search').props.value).toBe('Local')
+  expect(screen.getByTestId('memory-review-disclosure').props.accessibilityState.expanded).toBe(true)
+  for (const operation of [onToggleMemory, onDeleteMemory, onConfirmPendingMemories, onRejectPendingMemories]) expect(operation).not.toHaveBeenCalled()
+  expect(JSON.stringify(saved)).toBe(before)
+})
 
 it('keeps search available while filters are closed and limits approval to the displayed pending set', async () => {
   const confirm = jest.fn()

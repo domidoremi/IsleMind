@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
-import { BackHandler, StyleSheet } from 'react-native'
+import { BackHandler, Platform, StyleSheet } from 'react-native'
 import type { KnowledgeLocalSource, KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import { getColors } from '@/theme/colors'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
@@ -9,16 +9,20 @@ let mockFocused = true
 let mockCanGoBack = false
 let mockTheme: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
+let mockLanguage = 'en'
+const mockTranslate = (key: string, values?: { time?: string }) => values?.time ? `${key}: ${values.time}` : key
+let mockTitleTarget: { focus: (options?: unknown) => void } | undefined
 const mockBack = jest.fn()
 const mockReplace = jest.fn()
 jest.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]),
   router: { canGoBack: () => mockCanGoBack, back: () => mockBack(), replace: (route: string) => mockReplace(route) },
 }))
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: mockLanguage } }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockTheme), canonicalThemeId: mockTheme }) }))
-jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, onBack }: any) => {
+jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame: ({ children, onBack, titleRef }: any) => {
   const { View, Pressable } = require('react-native')
+  require('react').useImperativeHandle(titleRef, () => mockTitleTarget)
   return <View><Pressable accessibilityLabel="back" onPress={onBack} />{children}</View>
 } }))
 jest.mock('@/components/ui/isle', () => {
@@ -33,8 +37,12 @@ const document = (id = 'a'): Extract<KnowledgeLocalSource, { type: 'knowledge' }
     status: 'ready', mimeType: 'text/plain', size: 42, chunkCount: 1, createdAt: 1, updatedAt: 2 },
   chunks: [{ schema: 'islemind.knowledge-chunk-record.v1', id: `chunk-${id}`, documentId: id, title: `Document ${id}`, ordinal: 0, createdAt: 1, content: `Saved text ${id}` }],
 })
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
-beforeEach(() => { jest.clearAllMocks(); mockFocused = true; mockCanGoBack = false; mockTheme = 'minimal'; mockMode = 'light' })
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (reason: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+beforeEach(() => { jest.clearAllMocks(); mockFocused = true; mockCanGoBack = false; mockTheme = 'minimal'; mockMode = 'light'; mockLanguage = 'en'; mockTitleTarget = undefined })
 afterEach(() => jest.restoreAllMocks())
 
 it('reads only the requested local identity and retains semantically styled text through all theme modes', async () => {
@@ -63,6 +71,61 @@ it('aborts old reads and prevents a late result from replacing the new document'
   await act(async () => pending.resolve(document()))
   expect(screen.queryByText('Saved text a')).toBeNull()
   expect(screen.getByText('Saved text b')).toBeTruthy()
+})
+
+it('uses the app language for document details while retaining the reader and loaded text', async () => {
+  const saved = document()
+  saved.document.updatedAt = new Date(2026, 4, 18, 13, 42, 18).getTime()
+  const before = JSON.stringify(saved)
+  const read: jest.MockedFunction<Read> = jest.fn().mockResolvedValue(saved)
+  mockLanguage = 'zh-CN'
+  const page = () => <KnowledgeDocumentScreen documentId="a" readLocalSource={read} />
+  const screen = await render(page())
+  const text = await screen.findByText('Saved text a')
+  const list = screen.getByTestId('knowledge-document-reader')
+  const details = screen.getByRole('button', { name: 'contextExperience.sourceDetails' })
+  await fireEvent.press(details)
+  for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+    mockLanguage = language
+    await screen.rerender(page())
+    expect(screen.getByText(/contextPanel.knowledgeUpdatedAt:/)).toHaveTextContent(`contextPanel.knowledgeUpdatedAt: ${new Date(saved.document.updatedAt).toLocaleString(language)}`, { exact: false })
+    expect(screen.getByText('Saved text a')).toBe(text)
+    expect(screen.getByTestId('knowledge-document-reader')).toBe(list)
+    expect(screen.getByRole('button', { name: 'contextExperience.sourceDetails' })).toBe(details)
+    expect(details.props.accessibilityState.expanded).toBe(true)
+  }
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(read).toHaveBeenCalledWith({ type: 'knowledge', documentId: 'a' }, { signal: expect.any(AbortSignal) })
+  expect(mockBack).not.toHaveBeenCalled()
+  expect(mockReplace).not.toHaveBeenCalled()
+  expect(JSON.stringify(saved)).toBe(before)
+})
+
+it.each([
+  { name: 'zero', time: 0, expected: new Date(0).toLocaleString('en') },
+  { name: 'maximum date', time: 8_640_000_000_000_000, expected: new Date(8_640_000_000_000_000).toLocaleString('en') },
+  { name: 'stored invalid date', time: 8_640_000_000_000_001, expected: '-' },
+])('renders $name knowledge metadata while retaining the saved text', async ({ time, expected }) => {
+  const saved = document()
+  saved.document.updatedAt = time
+  const before = JSON.stringify(saved)
+  const read: jest.MockedFunction<Read> = jest.fn().mockResolvedValue(saved)
+  const screen = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  const text = await screen.findByText('Saved text a')
+  const list = screen.getByTestId('knowledge-document-reader')
+  const details = screen.getByRole('button', { name: 'contextExperience.sourceDetails' })
+  await fireEvent.press(details)
+  const meta = screen.getByText(/contextPanel.knowledgeUpdatedAt:/)
+  expect(meta).toHaveTextContent(`contextPanel.knowledgeUpdatedAt: ${expected}`, { exact: false })
+  expect(meta).not.toHaveTextContent('Invalid Date', { exact: false })
+  expect(screen.getByText('Saved text a')).toBe(text)
+  expect(screen.getByTestId('knowledge-document-reader')).toBe(list)
+  expect(details.props.accessibilityState.expanded).toBe(true)
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(read).toHaveBeenCalledWith({ type: 'knowledge', documentId: 'a' }, { signal: expect.any(AbortSignal) })
+  expect(mockBack).not.toHaveBeenCalled()
+  expect(mockReplace).not.toHaveBeenCalled()
+  expect(JSON.stringify(saved)).toBe(before)
 })
 
 it('retains the loaded list and metadata while revalidating after a guide visit', async () => {
@@ -144,6 +207,63 @@ it('offers a retry after a read failure and distinguishes a missing document', a
   await screen.findByText('contextExperience.documentMissing')
   await fireEvent.press(screen.getByLabelText('source.refreshSavedSource'))
   await screen.findByText('Saved text a')
+})
+
+const refreshFocusCases: { initial: 'ready' | 'error' | 'missing'; result: 'updated' | 'missing' | 'failed'; os: 'web' | 'android'; focus: 'trigger' | 'other' | 'move during wait' }[] = [
+  { initial: 'ready', result: 'updated', os: 'web', focus: 'trigger' },
+  { initial: 'ready', result: 'missing', os: 'web', focus: 'trigger' },
+  { initial: 'ready', result: 'failed', os: 'web', focus: 'trigger' },
+  { initial: 'ready', result: 'updated', os: 'web', focus: 'move during wait' },
+  { initial: 'ready', result: 'updated', os: 'web', focus: 'other' },
+  { initial: 'ready', result: 'updated', os: 'android', focus: 'trigger' },
+  { initial: 'error', result: 'updated', os: 'web', focus: 'trigger' },
+  { initial: 'missing', result: 'updated', os: 'web', focus: 'trigger' },
+]
+
+it.each(refreshFocusCases)('retains refresh focus from $initial to $result on $os with $focus focus', async ({ initial, result, os, focus }) => {
+  jest.replaceProperty(Platform, 'OS', os)
+  const ownerDocument = { activeElement: null as unknown }
+  const heading = { focus: jest.fn() }
+  heading.focus.mockImplementation(() => { ownerDocument.activeElement = heading })
+  mockTitleTarget = heading
+  const trigger = { ownerDocument }
+  const other = {}
+  const original = document()
+  const before = JSON.stringify(original)
+  const updated = { ...original, document: { ...original.document, updatedAt: 3 },
+    chunks: original.chunks.map(chunk => ({ ...chunk, content: 'Updated saved text a' })) }
+  const pending = deferred<KnowledgeLocalSource | undefined>()
+  const read: jest.MockedFunction<Read> = jest.fn()
+  if (initial === 'ready') read.mockResolvedValueOnce(original)
+  else if (initial === 'missing') read.mockResolvedValueOnce(undefined)
+  else read.mockRejectedValueOnce(Error('Synthetic initial read failure'))
+  let focusAtRead: unknown
+  read.mockImplementationOnce(() => { focusAtRead = ownerDocument.activeElement; return pending.promise })
+  const screen = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  await screen.findByText(initial === 'ready' ? 'Saved text a' : initial === 'missing' ? 'contextExperience.documentMissing' : 'source.savedSourceReadFailed')
+  ownerDocument.activeElement = focus === 'other' ? other : trigger
+  await fireEvent(screen.getByLabelText('source.refreshSavedSource'), 'press', { currentTarget: trigger })
+  const transfer = os === 'web' && focus !== 'other'
+  expect(heading.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
+  if (transfer) expect(heading.focus).toHaveBeenCalledWith({ preventScroll: true })
+  const parked = transfer ? heading : focus === 'other' ? other : trigger
+  expect(focusAtRead).toBe(parked)
+  expect(ownerDocument.activeElement).toBe(parked)
+  expect(screen.getByLabelText('source.refreshSavedSource')).toBeDisabled()
+  if (focus === 'move during wait') ownerDocument.activeElement = other
+  const retained = ownerDocument.activeElement
+  await act(async () => {
+    if (result === 'failed') pending.reject(Error('Synthetic refresh failure'))
+    else pending.resolve(result === 'updated' ? updated : undefined)
+  })
+  expect(screen.getByText(result === 'updated' ? 'Updated saved text a' : result === 'missing' ? 'contextExperience.documentMissing' : 'contextExperience.documentRefreshFailed')).toBeVisible()
+  expect(ownerDocument.activeElement).toBe(retained)
+  expect(heading.focus).toHaveBeenCalledTimes(transfer ? 1 : 0)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read.mock.calls.map(([request]) => request)).toEqual([{ type: 'knowledge', documentId: 'a' }, { type: 'knowledge', documentId: 'a' }])
+  expect(JSON.stringify(original)).toBe(before)
+  expect(mockBack).not.toHaveBeenCalled()
+  expect(mockReplace).not.toHaveBeenCalled()
 })
 
 it('rejects a mismatched reader result and makes no request for a missing route identity', async () => {

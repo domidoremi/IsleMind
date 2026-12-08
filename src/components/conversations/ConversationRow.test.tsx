@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { createContext } from 'react'
 import { router } from 'expo-router'
 import { Platform } from 'react-native'
 import { ConversationRow } from './ConversationRow'
@@ -8,11 +9,19 @@ const mockDelete = jest.fn<Promise<boolean>, [string]>()
 const mockSelect = jest.fn()
 const mockConfirm = jest.fn()
 const mockToast = jest.fn()
+const mockRowLanguageContext = createContext('zh-CN')
+let mockShowDateValues = false
+const mockTranslate = (key: string, values?: { title?: string; date?: string; preview?: string; meta?: string }) => {
+  if (values?.title) return `${key}: ${values.title}`
+  if (mockShowDateValues && values?.date) return `${key}: ${values.date}`
+  if (mockShowDateValues && key === 'conversation.rowAccessibilityValue') return `${values?.preview}. ${values?.meta}.`
+  return key
+}
 
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({
-  t: (key: string, values?: { title?: string }) => values?.title ? `${key}: ${values.title}` : key,
+  t: mockTranslate, i18n: { language: require('react').useContext(mockRowLanguageContext) },
 }) }))
 jest.mock('@/components/navigation/AnimatedNavigationTrigger', () => ({
   useNavigationTrigger: (callback: () => void) => ({ active: false, trigger: callback }),
@@ -57,6 +66,7 @@ async function editTitle(value = 'Revised notes') {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockShowDateValues = false
   mockRename.mockReset().mockResolvedValue(true)
   mockDelete.mockReset().mockResolvedValue(true)
   mockConfirm.mockReset().mockResolvedValue(false)
@@ -82,6 +92,61 @@ it('keeps the stored ID for selection when opening a standalone row with a liter
   await fireEvent.press(button(imported.title))
   expect(mockSelect.mock.calls).toEqual([[imported.id]])
   expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'chat%252Fpart', returnTo: 'history' } })
+})
+
+it.each([-8_640_000_000_000_001, 8_640_000_000_000_001])('keeps a legacy history row with an invalid date %s readable and openable', async updatedAt => {
+  const imported = { ...conversation, updatedAt }
+  const before = JSON.stringify(imported)
+  const onOpen = jest.fn()
+  const view = await render(<ConversationRow conversation={imported} index={0} themeId="minimal" now={1} onOpen={onOpen} />)
+  expect(screen.getByText('conversation.updatedUnknown')).toBeVisible()
+  await view.rerender(<ConversationRow conversation={{ ...imported }} index={0} themeId="minimal" now={60_001} onOpen={onOpen} />)
+  expect(screen.getByText('conversation.updatedUnknown')).toBeVisible()
+  await fireEvent.press(button(imported.title))
+  expect(onOpen).toHaveBeenCalledWith(imported.id)
+  expect(mockRename).not.toHaveBeenCalled()
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(JSON.stringify(imported)).toBe(before)
+})
+
+it.each([
+  [-8_640_000_000_000_000, 'conversation.updatedDate'],
+  [8_640_000_000_000_000, 'conversation.updatedJustNow'],
+] as const)('retains the valid date boundary %s in a history row', async (updatedAt, label) => {
+  const imported = { ...conversation, updatedAt }
+  const before = JSON.stringify(imported)
+  const onOpen = jest.fn()
+  const view = await render(<ConversationRow conversation={imported} index={0} themeId="minimal" now={1} onOpen={onOpen} />)
+  expect(screen.getByText(label)).toBeVisible()
+  await view.rerender(<ConversationRow conversation={{ ...imported }} index={0} themeId="minimal" now={60_001} onOpen={onOpen} />)
+  expect(screen.getByText(label)).toBeVisible()
+  expect(JSON.stringify(imported)).toBe(before)
+})
+
+it.each([{ hour: 0, minute: 15 }, { hour: 23, minute: 45 }])('shows the local date near $hour:$minute in the app language and accessible description', async ({ hour, minute }) => {
+  mockShowDateValues = true
+  const imported = { ...conversation, updatedAt: new Date(2026, 4, 17, hour, minute).getTime() }
+  const before = JSON.stringify(imported)
+  const onOpen = jest.fn()
+  const page = (language: string) => <mockRowLanguageContext.Provider value={language}><ConversationRow conversation={imported}
+    index={0} themeId="minimal" now={new Date(2026, 4, 26, 12).getTime()} onOpen={onOpen} /></mockRowLanguageContext.Provider>
+  const view = await render(page('zh-CN'))
+  const entry = button(imported.title)
+  await fireEvent.press(button(actionsLabel))
+  for (const language of ['zh-CN', 'en', 'ja', 'zh-CN']) {
+    await view.rerender(page(language))
+    const meta = `conversation.updatedDate: ${new Date(imported.updatedAt).toLocaleDateString(language)}`
+    expect(screen.getByText(meta)).toBeVisible()
+    expect(button(imported.title)).toBe(entry)
+    expect(entry.props.accessibilityValue.text).toBe(`${imported.preview}. ${meta}.`)
+    expect(button('conversation.rename')).toBeVisible()
+    expect(button(actionsLabel).props.accessibilityState.expanded).toBe(true)
+  }
+  await fireEvent.press(entry)
+  expect(onOpen).toHaveBeenCalledWith(imported.id)
+  expect(mockRename).not.toHaveBeenCalled()
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(JSON.stringify(imported)).toBe(before)
 })
 
 it('submits by Save after blur and ignores a second submission while the write is pending', async () => {

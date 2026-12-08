@@ -209,7 +209,7 @@ function countKnowledgeStatuses(documents: KnowledgeDocument[]) {
 
 export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledge }: ContextPanelProps) {
   const { colors, canonicalThemeId } = useAppTheme()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const dialog = useIsleDialog()
   const lifetime = useSettingsLifetime()
   const motion = useMotionPreference(true)
@@ -379,7 +379,8 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     statusFocus: knowledgeStatusFocus,
     filter: knowledgeFilter,
     sortMode: knowledgeSortMode,
-  }), [documents, knowledgeFilter, knowledgeSortMode, knowledgeStatusFocus])
+    language: i18n.language,
+  }), [documents, knowledgeFilter, knowledgeSortMode, knowledgeStatusFocus, i18n.language])
 
   useEffect(() => () => {
     importOperationRef.current?.controller.abort()
@@ -2072,7 +2073,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
             title={document.title}
             statusLabel={t(document.status === 'ready' ? document.chunkCount > 0 ? 'contextPanel.knowledgeStatusReady' : 'contextPanel.knowledgeStatusEmpty' : document.status === 'extracting' ? 'contextPanel.knowledgeStatusIndexing' : 'contextPanel.knowledgeStatusFailed')}
             description={t('contextPanel.chunkDescription', { count: document.chunkCount, kb: Math.round(document.size / 1024) })}
-            meta={formatKnowledgeMeta(document, t)}
+            meta={formatKnowledgeMeta(document, t, i18n.language)}
             deleteName={document.title}
             onDelete={() => mutateAssets(async signal => {
               await deleteKnowledgeDocument(document, signal)

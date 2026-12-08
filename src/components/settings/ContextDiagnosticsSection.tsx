@@ -43,7 +43,7 @@ export function ContextDiagnosticsSection({
 }: ContextDiagnosticsSectionProps) {
   const { colors } = useAppTheme()
   const motion = useMotionPreference(true)
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [selfTestDetailsOpen, setSelfTestDetailsOpen] = useState(false)
   const [ragActivityOpen, setRagActivityOpen] = useState(false)
   const selfTestPassed = selfTestResult?.steps.filter((step) => step.status === 'ok').length ?? 0
@@ -72,7 +72,7 @@ export function ContextDiagnosticsSection({
           <IslePressable
             haptic
             accessibilityRole="button"
-            accessibilityLabel={`${t('contextPanel.lastSelfTest', { time: new Date(selfTestResult.ranAt).toLocaleTimeString() })}. ${t('contextPanel.selfTestSummary', { ok: selfTestPassed, warn: selfTestWarnings, fail: selfTestFailed })}`}
+            accessibilityLabel={`${t('contextPanel.lastSelfTest', { time: new Date(selfTestResult.ranAt).toLocaleTimeString(i18n.language) })}. ${t('contextPanel.selfTestSummary', { ok: selfTestPassed, warn: selfTestWarnings, fail: selfTestFailed })}`}
             accessibilityState={{ expanded: selfTestDetailsOpen }}
             onPress={() => setSelfTestDetailsOpen((value) => !value)}
             style={{ padding: 10, ...assetCardSurface(selfTestFailed ? colors.ui.tone.danger.border : selfTestWarnings ? colors.ui.tone.warning.border : undefined) }}
@@ -81,7 +81,7 @@ export function ContextDiagnosticsSection({
               <AppIcon name="health" color={selfTestFailed ? colors.ui.tone.danger.foreground : selfTestWarnings ? colors.ui.tone.warning.foreground : colors.ui.tone.success.foreground} size={16} />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={{ color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '800' }}>
-                  {t('contextPanel.lastSelfTest', { time: new Date(selfTestResult.ranAt).toLocaleTimeString() })}
+                  {t('contextPanel.lastSelfTest', { time: new Date(selfTestResult.ranAt).toLocaleTimeString(i18n.language) })}
                 </Text>
                 <Text style={{ color: colors.textTertiary, fontSize: 14, lineHeight: 20, marginTop: 2 }}>
                   {t('contextPanel.selfTestSummary', { ok: selfTestPassed, warn: selfTestWarnings, fail: selfTestFailed })}

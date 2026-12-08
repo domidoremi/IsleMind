@@ -34,6 +34,7 @@ export function filterAndSortKnowledgeDocuments<Document extends KnowledgeDocume
     statusFocus: KnowledgeStatusFocus
     filter: string
     sortMode: KnowledgeSortMode
+    language?: string
   }
 ): Document[] {
   const normalizedFilter = normalizeAssetFilter(options.filter)
@@ -43,7 +44,7 @@ export function filterAndSortKnowledgeDocuments<Document extends KnowledgeDocume
   const filtered = normalizedFilter
     ? statusFocused.filter((document) => knowledgeDocumentMatchesFilter(document, normalizedFilter))
     : statusFocused
-  return sortKnowledgeDocuments(filtered, options.sortMode)
+  return sortKnowledgeDocuments(filtered, options.sortMode, options.language)
 }
 
 export function hasMemoryAssetFilters(statusFocus: MemoryStatusFocus, reviewFocus: MemoryReviewQueueFocus, filter: string): boolean {
@@ -77,9 +78,9 @@ export function sortMemories<Memory extends MemoryItem>(memories: Memory[], mode
   })
 }
 
-export function sortKnowledgeDocuments<Document extends KnowledgeDocument>(documents: Document[], mode: KnowledgeSortMode): Document[] {
+export function sortKnowledgeDocuments<Document extends KnowledgeDocument>(documents: Document[], mode: KnowledgeSortMode, language?: string): Document[] {
   return [...documents].sort((left, right) => {
-    if (mode === 'title') return left.title.localeCompare(right.title)
+    if (mode === 'title') return left.title.localeCompare(right.title, language)
     if (mode === 'chunks') return right.chunkCount - left.chunkCount
     if (mode === 'needsReview') return knowledgeReviewWeight(right) - knowledgeReviewWeight(left) || right.updatedAt - left.updatedAt
     return right.updatedAt - left.updatedAt

@@ -4,7 +4,7 @@ export function capabilityLabel(capability: LocalRagModelCapability, t: TFunctio
   return t(`contextPanel.localModel.capabilities.${capability}`)
 }
 
-export function formatKnowledgeMeta(document: KnowledgeDocument, t: TFunction): string {
+export function formatKnowledgeMeta(document: KnowledgeDocument, t: TFunction, language?: string): string {
   const status = document.status === 'ready'
     ? document.chunkCount > 0
       ? t('contextPanel.knowledgeStatusReady')
@@ -12,7 +12,7 @@ export function formatKnowledgeMeta(document: KnowledgeDocument, t: TFunction): 
     : document.status === 'extracting'
       ? t('contextPanel.knowledgeStatusIndexing')
       : t('contextPanel.knowledgeStatusFailed')
-  const updated = t('contextPanel.knowledgeUpdatedAt', { time: formatMemoryTime(document.updatedAt) })
+  const updated = t('contextPanel.knowledgeUpdatedAt', { time: formatMemoryTime(document.updatedAt, language) })
   const source = document.sourceUri
     ? t('contextPanel.knowledgeSource', { source: shortenKnowledgeSource(document.sourceUri) })
     : ''
@@ -27,7 +27,7 @@ export function shortenKnowledgeSource(source: string): string {
   return `${source.slice(0, 24)}...${source.slice(-18)}`
 }
 
-export function formatMemoryMeta(memory: MemoryItem, t: TFunction): string {
+export function formatMemoryMeta(memory: MemoryItem, t: TFunction, language?: string): string {
   const origin = memory.conversationId
     ? t('contextPanel.memorySourceConversation', { id: memory.conversationId.slice(0, 8) })
     : ''
@@ -38,12 +38,12 @@ export function formatMemoryMeta(memory: MemoryItem, t: TFunction): string {
   const sourceDetail = memory.sourceDetail
     ? t('contextPanel.memorySourceDetail', { detail: memory.sourceDetail })
     : ''
-  const created = t('contextPanel.memoryCreatedAt', { time: formatMemoryTime(memory.createdAt) })
-  const used = memory.lastHitAt
-    ? t('contextPanel.memoryLastUsedAt', { time: formatMemoryTime(memory.lastHitAt) })
+  const created = t('contextPanel.memoryCreatedAt', { time: formatMemoryTime(memory.createdAt, language) })
+  const used = memory.lastHitAt != null
+    ? t('contextPanel.memoryLastUsedAt', { time: formatMemoryTime(memory.lastHitAt, language) })
     : t('contextPanel.memoryNeverUsed')
   const updated = Math.abs(memory.updatedAt - memory.createdAt) > 1000
-    ? t('contextPanel.memoryUpdatedAt', { time: formatMemoryTime(memory.updatedAt) })
+    ? t('contextPanel.memoryUpdatedAt', { time: formatMemoryTime(memory.updatedAt, language) })
     : ''
   return [origin, sourceKind, confidence, sourceDetail, created, used, updated].filter(Boolean).join(' · ')
 }
@@ -80,10 +80,11 @@ export function memoryReviewFocusKey(focus: MemorySourceKind): string {
   }
 }
 
-export function formatMemoryTime(value?: number): string {
-  if (!value) return '-'
+export function formatMemoryTime(value?: number, language?: string): string {
+  if (value == null) return '-'
   try {
-    return new Date(value).toLocaleString()
+    const date = new Date(value)
+    return Number.isFinite(date.getTime()) ? date.toLocaleString(language) : '-'
   } catch {
     return '-'
   }

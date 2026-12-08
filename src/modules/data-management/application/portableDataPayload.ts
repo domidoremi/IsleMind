@@ -93,6 +93,7 @@ import {
 } from './portableBackupPolicy'
 
 const MCP_PORTABLE_TEXT_LIMIT = 240
+const MAX_CONVERSATION_TIMESTAMP = 8_640_000_000_000_000
 const IMPORTED_SETTINGS_URL_FIELDS = [
   'customSearchEndpoint',
   'localModelDownloadMirrorBaseUrl',
@@ -895,6 +896,8 @@ function isConversationLike(value: unknown): value is Conversation {
   if (value.resourceScopeOverride !== undefined && !normalizeConversationResourceScope(value.resourceScopeOverride)) return false
   return typeof value.id === 'string' &&
     typeof value.title === 'string' &&
+    (value.createdAt == null || isConversationTimestamp(value.createdAt)) &&
+    (value.updatedAt == null || isConversationTimestamp(value.updatedAt)) &&
     (value.providerId == null || typeof value.providerId === 'string') &&
     (value.model == null || typeof value.model === 'string') &&
     Array.isArray(value.messages) &&
@@ -908,7 +911,11 @@ function isMessageLike(value: unknown): value is Conversation['messages'][number
   return typeof value.id === 'string' &&
     (value.role === 'user' || value.role === 'assistant') &&
     typeof value.content === 'string' &&
-    typeof value.timestamp === 'number'
+    isConversationTimestamp(value.timestamp)
+}
+
+function isConversationTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_CONVERSATION_TIMESTAMP
 }
 
 function isMessageProtocol(value: unknown): value is NonNullable<Conversation['messages'][number]['generationProtocol']> {

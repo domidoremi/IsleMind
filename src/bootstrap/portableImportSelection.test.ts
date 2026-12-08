@@ -632,6 +632,106 @@ function createUsageRestoreTestRecord(id: string, inputTokens: number): UsageRec
   }
 }
 
+function openKnowledgeDateFixture() {
+  const fixture = openSqliteImportFixture()
+  const clock = { now: () => 40 }
+  const repository = createSqliteKnowledgeRepository(fixture.provider, { clock })
+  const knowledge = createPortableKnowledgeSnapshotService({
+    repository, clock, fallbackChunkTitle: () => 'Retained section', replaceSnapshot: repository.replaceSnapshot,
+  })
+  mockSqliteKnowledge = repository
+  mockPortableKnowledge = knowledge
+  const unused = async () => { throw new Error('Unexpected port call in knowledge-only date restore') }
+  const reportFailure = jest.fn()
+  const payload = createPortableDataPayloadRuntime({
+    records: { loadSettings: unused, loadProviders: unused, loadSkills: unused, loadMcpServers: unused, loadLanguagePreferenceSource: unused },
+    conversations: { loadAll: unused, loadReplacementSnapshot: unused }, knowledge,
+    workspaces: { listScopeIds: unused, exportWorkspaceState: unused, loadRestoreSource: unused },
+    usage: { load: unused, replace: unused }, documents: { loadSnapshot: unused },
+    recovery: { importApplication: ({ buildPlan }, options) => importPortableApplicationDataWithRecovery(buildPlan, options) },
+    now: clock.now, reportFailure,
+  })
+  const selection = { mode: 'selective' as const, categories: ['knowledge' as const] }
+  return { repository, payload, selection, clock, reportFailure, close() {
+    mockSqliteKnowledge = undefined
+    mockPortableKnowledge = undefined
+    fixture.close()
+  } }
+}
+
+const importedMemoryDateCases: { kind: 'Mem0' | 'knowledge backup'; value: number | string; expected: number; isoFallback?: string }[] = [
+  { kind: 'Mem0', value: 8_640_000_000_000_001, expected: 40 },
+  { kind: 'Mem0', value: '8640000000000001', expected: 40 },
+  { kind: 'knowledge backup', value: 8_640_000_000_000_001, expected: 40 },
+  { kind: 'Mem0', value: 8_640_000_000_000_001, expected: 120, isoFallback: '1970-01-01T00:00:00.120Z' },
+  { kind: 'Mem0', value: 0, expected: 0 },
+  { kind: 'Mem0', value: 8_640_000_000_000_000, expected: 8_640_000_000_000_000 },
+  { kind: 'knowledge backup', value: 0, expected: 0 },
+  { kind: 'knowledge backup', value: 8_640_000_000_000_000, expected: 8_640_000_000_000_000 },
+]
+
+it.each(importedMemoryDateCases)('round-trips $kind date $value through SQLite import and backup export', async ({ kind, value, expected, isoFallback }) => {
+  const { repository, payload, selection, clock, reportFailure, close } = openKnowledgeDateFixture()
+  const systemNow = jest.spyOn(Date, 'now').mockReturnValue(clock.now())
+  const memory = { id: 'imported-date', content: 'Retained imported memory', status: 'active' as const, sourceKind: 'manual' as const,
+    createdAt: Number(value), updatedAt: Number(value), validFrom: 0, validUntil: 8_640_000_000_000_000 }
+  const incoming = kind === 'Mem0'
+    ? { schema: 'islemind.mem0.v1', memories: [{ id: memory.id, memory: memory.content,
+      metadata: { islemind_created_at_ms: value, islemind_updated_at_ms: value, islemind_source_kind: memory.sourceKind,
+        islemind_valid_from_ms: memory.validFrom, islemind_valid_until_ms: memory.validUntil },
+      created_at: isoFallback, updated_at: isoFallback }] }
+    : createPortableBackupEnvelope({ app: 'islemind', version: 2, exportedAt: 30, conversations: [], providers: [], settings: null,
+      context: { memories: [memory], documents: [], chunks: [] } }, selection, 30)
+  const json = JSON.stringify(incoming)
+  try {
+    const local = await repository.saveMemory({ id: 'retained-local', content: 'Retained local memory', status: 'active',
+      sourceKind: 'manual', createdAt: 10, updatedAt: 10 })
+    expect((await payload.importJson(json)).ok).toBe(true)
+    const exported = await payload.exportPayload({ selection })
+    expect(exported.context!.memories.find(item => item.id === memory.id)).toMatchObject({ id: memory.id, content: memory.content,
+      status: kind === 'Mem0' ? 'pending' : 'active', createdAt: expected, updatedAt: expected,
+      validFrom: memory.validFrom, validUntil: memory.validUntil })
+    expect(exported.mem0!.memories.find(item => item.id === memory.id)).toMatchObject({ id: memory.id, memory: memory.content,
+      created_at: new Date(expected).toISOString(), updated_at: new Date(expected).toISOString() })
+    expect((await repository.loadSnapshot()).memories).toContainEqual(local)
+    expect(await recoverInterruptedPortableImport()).toEqual({ status: 'none' })
+    expect(reportFailure).not.toHaveBeenCalled()
+    expect(JSON.stringify(incoming)).toBe(json)
+  } finally {
+    systemNow.mockRestore()
+    close()
+  }
+})
+
+it.each(['createdAt', 'updatedAt'] as const)('exports an existing SQLite memory with invalid %s without rewriting its data', async field => {
+  const { repository, payload, selection, reportFailure, close } = openKnowledgeDateFixture()
+  const invalid = 8_640_000_000_000_001
+  try {
+    const legacy = await repository.saveMemory({ id: 'legacy-date', content: 'Retained legacy memory', status: 'active',
+      sourceKind: 'manual', createdAt: 2, updatedAt: 3, [field]: invalid })
+    await repository.saveMemory({ id: 'valid-date', content: 'Retained valid memory', status: 'active',
+      sourceKind: 'manual', createdAt: 4, updatedAt: 5 })
+    const before = JSON.stringify(await repository.loadSnapshot())
+    const exported = await payload.exportPayload({ selection })
+    expect(exported.context!.memories.find(item => item.id === legacy.id)).toMatchObject({ id: legacy.id, content: legacy.content,
+      createdAt: legacy.createdAt, updatedAt: legacy.updatedAt })
+    const serialized = JSON.parse(JSON.stringify(exported))
+    const mem0 = serialized.mem0.memories.find((item: { id: string }) => item.id === legacy.id)
+    const isoField = field === 'createdAt' ? 'created_at' : 'updated_at'
+    expect(mem0).not.toHaveProperty(isoField)
+    const validField = field === 'createdAt' ? 'updatedAt' : 'createdAt'
+    expect(mem0[field === 'createdAt' ? 'updated_at' : 'created_at']).toBe(new Date(legacy[validField]).toISOString())
+    expect(mem0).toMatchObject({ id: legacy.id, memory: legacy.content, metadata: {
+      islemind_created_at_ms: legacy.createdAt, islemind_updated_at_ms: legacy.updatedAt,
+    } })
+    const valid = exported.mem0!.memories.find(item => item.id === 'valid-date')!
+    expect(valid.created_at).toBe(new Date(4).toISOString())
+    expect(valid.updated_at).toBe(new Date(5).toISOString())
+    expect(JSON.stringify(await repository.loadSnapshot())).toBe(before)
+    expect(reportFailure).not.toHaveBeenCalled()
+  } finally { close() }
+})
+
 it.each(['unchanged source', 'usage during apply', 'price during apply', 'usage during rollback'] as const)(
   'protects the SQLite usage ledger when restoring with %s', async timing => {
     const fixture = openSqliteImportFixture()

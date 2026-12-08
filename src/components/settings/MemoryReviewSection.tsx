@@ -102,7 +102,7 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
 }: MemoryReviewSectionProps<Memory>) {
   const { colors } = useAppTheme()
   const motion = useMotionPreference(true)
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   // Search/review entry points can open details initially, but cannot override an explicit close.
   const [filtersOpen, setFiltersOpen] = useState<boolean | undefined>()
   const [reviewOpen, setReviewOpen] = useState<boolean | undefined>()
@@ -335,7 +335,7 @@ export function MemoryReviewSection<Memory extends MemoryItem>({
         key: memory.id,
         title: memory.status === 'pending' ? t('contextPanel.pendingMemory') : memory.status === 'active' ? t('settings.longMemory') : t('contextPanel.disabledMemory'),
         description: memory.content,
-        meta: formatMemoryMeta(memory, t),
+        meta: formatMemoryMeta(memory, t, i18n.language),
         deleteName: memory.content,
         trailing: memory.status === 'pending' ? t('contextPanel.confirmMemory') : memory.status === 'disabled' ? t('contextPanel.restoreMemory') : t('contextPanel.disableMemory'),
         onToggle: async () => onToggleMemory(memory),

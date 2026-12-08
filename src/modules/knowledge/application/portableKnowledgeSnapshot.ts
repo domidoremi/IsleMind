@@ -22,6 +22,8 @@ import {
 } from '../contracts'
 import { buildKnowledgeChunkMetadata } from '../domain/knowledgeChunkMetadata'
 
+const MAX_PORTABLE_DATE_TIMESTAMP = 8_640_000_000_000_000
+
 /** Portable backup DTO retained at the untrusted storage boundary. */
 export interface PortableKnowledgeSnapshot {
   memories: PortableMemoryItem[]
@@ -331,7 +333,7 @@ function defaultMemoryConfidence(sourceKind: MemorySourceKind): number {
 }
 
 function timestamp(value: number | undefined, fallback: number): number {
-  return Number.isSafeInteger(value) && (value ?? -1) >= 0 ? value as number : fallback
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 && value <= MAX_PORTABLE_DATE_TIMESTAMP ? value : fallback
 }
 
 function optionalTimestamp(value: number | undefined): number | undefined {

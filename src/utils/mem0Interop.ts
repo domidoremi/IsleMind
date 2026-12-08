@@ -74,6 +74,7 @@ export type Mem0ImportedMemory = Omit<MemoryItem, 'status'> & {
 const entityKeys: Mem0EntityKey[] = ['user_id', 'agent_id', 'app_id', 'run_id']
 const memorySourceKinds: MemorySourceKind[] = ['manual', 'deterministic', 'model', 'imported', 'legacy']
 const memoryStatuses: Array<MemoryStatus | 'superseded'> = ['pending', 'active', 'superseded', 'disabled']
+const MAX_MEM0_TIMESTAMP = 8_640_000_000_000_000
 
 export function exportMemoriesAsMem0(
   memories: readonly Mem0CompatibleMemory[],
@@ -237,10 +238,10 @@ function normalizeConfidence(value: unknown): number | undefined {
 
 function parseTimestamp(...values: unknown[]): number | undefined {
   for (const value of values) {
-    if (typeof value === 'number' && Number.isFinite(value)) return value
+    if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_MEM0_TIMESTAMP) return value
     if (typeof value === 'string' && value.trim()) {
       const numeric = Number(value)
-      if (Number.isFinite(numeric)) return numeric
+      if (Number.isFinite(numeric) && Math.abs(numeric) <= MAX_MEM0_TIMESTAMP) return numeric
       const parsed = Date.parse(value)
       if (Number.isFinite(parsed)) return parsed
     }
@@ -257,8 +258,10 @@ function firstText(...values: unknown[]): string | undefined {
   return undefined
 }
 
-function toIsoString(value: number): string {
-  return new Date(value).toISOString()
+function toIsoString(value: number): string | undefined {
+  const date = new Date(value)
+  // Legacy invalid dates still retain their original millisecond metadata.
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined
 }
 
 function describeMem0Scope(record: Mem0MemoryRecord): string | undefined {

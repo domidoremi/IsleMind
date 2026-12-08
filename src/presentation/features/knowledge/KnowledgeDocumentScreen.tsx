@@ -23,7 +23,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
   documentId: string; readLocalSource: KnowledgeLocalSourceReader['readLocalSource']
 }) {
   const { colors } = useAppTheme()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const typography = colors.design!.semantic.typography
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<ReadState>()
@@ -68,8 +68,8 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
   }, [back]))
 
   function refreshSavedSource(event: GestureResponderEvent) {
-    if (Platform.OS === 'web' && (status === 'missing' || status === 'error')) {
-      // This retry unmounts the status-specific list and its refresh button.
+    if (Platform.OS === 'web') {
+      // Refresh disables this button and may replace the status-specific list.
       const trigger = event?.currentTarget as unknown as HTMLElement | undefined
       if (trigger && trigger.ownerDocument?.activeElement === trigger) {
         (titleRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
@@ -100,7 +100,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
                 <Text style={[typography.label, { color: colors.textSecondary }]}>{t('contextExperience.sourceDetails')} {detailsFor === documentId ? '−' : '+'}</Text>
               </IslePressable> : null}
             </View>
-            {document && detailsFor === documentId ? <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{formatKnowledgeMeta(document, t)}</Text> : null}
+            {document && detailsFor === documentId ? <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{formatKnowledgeMeta(document, t, i18n.language)}</Text> : null}
             {status === 'loading' ? <AppLoadingIndicator accessibilityLabel={t('source.loadingSavedSource')} /> : null}
             {status === 'missing' || status === 'error' ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.textSecondary }]}>
               {t(status === 'missing' ? 'contextExperience.documentMissing' : 'source.savedSourceReadFailed')}

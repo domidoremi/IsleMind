@@ -32,6 +32,58 @@ import { createPortableDataApplication } from './portableDataApplication'
 const retiredOpenAICompatiblePresetId = ['custom', 'openai', 'compatible'].join('-')
 const retiredAnthropicCompatiblePresetId = ['custom', 'anthropic', 'compatible'].join('-')
 
+it.each<[field: 'createdAt' | 'updatedAt' | 'timestamp', value: number | string]>([
+  ['createdAt', -8_640_000_000_000_001], ['createdAt', 8_640_000_000_000_001], ['createdAt', 'invalid-time'],
+  ['updatedAt', -8_640_000_000_000_001], ['updatedAt', 8_640_000_000_000_001], ['updatedAt', 'invalid-time'],
+  ['timestamp', -8_640_000_000_000_001], ['timestamp', 8_640_000_000_000_001],
+])('rejects an invalid conversation %s of %s before preview or restore', async (field, value) => {
+  const payload = await runtime().payloadRuntime.exportPayload()
+  const conversation = { id: 'synthetic-time', title: 'Retained notes', providerId: null, model: null,
+    createdAt: 1, updatedAt: 2, messages: [{ id: 'question', role: 'user', content: 'Retained text', timestamp: 2 }] }
+  const incoming = { ...payload, conversations: [field === 'timestamp'
+    ? { ...conversation, messages: [{ ...conversation.messages[0], timestamp: value }] }
+    : { ...conversation, [field]: value }] }
+  const json = JSON.stringify(incoming)
+  const target = runtime()
+  const confirmRestore = jest.fn(async () => true)
+
+  expect(await target.payloadRuntime.importJson(json, { confirmRestore })).toEqual({ ok: false, kind: 'invalid', reason: 'invalid_structure' })
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(target.importedPlans).toEqual([])
+  expect(JSON.stringify(incoming)).toBe(json)
+})
+
+it('preserves valid conversation date boundaries and supplies missing legacy metadata on restore', async () => {
+  const payload = await runtime().payloadRuntime.exportPayload()
+  const conversation = { id: 'synthetic-time', title: 'Retained notes', providerId: null, model: null,
+    createdAt: 1, updatedAt: 2, messages: [{ id: 'question', role: 'user', content: 'Retained text', timestamp: 2, status: 'done', estimatedTokens: false }] }
+  for (const value of [-8_640_000_000_000_000, 0, 1, 8_640_000_000_000_000]) {
+    const incoming = { ...conversation, createdAt: value, updatedAt: value, messages: [{ ...conversation.messages[0], timestamp: value }] }
+    const target = runtime()
+    expect((await target.payloadRuntime.importJson(JSON.stringify({ ...payload, conversations: [incoming] }))).ok).toBe(true)
+    expect(target.importedPlans[0].conversations[0]).toMatchObject(incoming)
+  }
+  for (const missing of [undefined, null]) {
+    const target = runtime()
+    expect((await target.payloadRuntime.importJson(JSON.stringify({ ...payload,
+      conversations: [{ ...conversation, createdAt: missing, updatedAt: missing }],
+    }))).ok).toBe(true)
+    const restored = target.importedPlans[0].conversations[0]
+    expect(Number.isFinite(new Date(restored.createdAt).getTime())).toBe(true)
+    expect(Number.isFinite(new Date(restored.updatedAt).getTime())).toBe(true)
+    expect(restored.messages).toEqual(conversation.messages)
+  }
+})
+
+it('preserves a connection whose exact ID is all through backup export and restore', async () => {
+  const source = provider({ id: 'all' })
+  const exported = await runtime([], [], null, [source]).payloadRuntime.exportPayload()
+  const target = runtime()
+
+  expect((await target.payloadRuntime.importJson(JSON.stringify(exported))).ok).toBe(true)
+  expect(target.importedPlans[0].providerMetadata).toContainEqual(expect.objectContaining({ id: 'all' }))
+})
+
 it('round-trips deployment overrides with models and rejects invalid limits before restoring', async () => {
   const source = provider({ models: ['custom'], modelDeploymentOverrides: { schema: 'islemind.provider-model-deployments.v1',
     models: { custom: { contextWindow: 65536, maxOutputTokens: 1024, supportsTools: false, supportedParameters: [] } } } })
