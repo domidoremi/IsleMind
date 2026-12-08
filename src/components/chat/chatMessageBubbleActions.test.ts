@@ -1,14 +1,14 @@
-import { waitFor } from '@testing-library/react-native'
+import { act, waitFor } from '@testing-library/react-native'
 import type { TFunction } from 'i18next'
 import * as Clipboard from 'expo-clipboard'
 import type { Message } from '@/types/chatContracts'
 import { WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
 import { summarizeWorkArtifact } from '@/utils/workArtifact'
 import { formatProcessTraceForCopy } from './tracePresentation'
-import { confirmConversationAction } from '@/presentation/features/conversations/conversationMessageActionCommand'
+import { confirmConversationAction, saveConversationWorkflowSkillFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
 import type { AssistantRun } from '@/modules/assistant-runtime'
-import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation } from './chatMessageBubbleActions'
+import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation, saveWorkflowSkillFromMessage } from './chatMessageBubbleActions'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -16,7 +16,7 @@ jest.mock('@/bootstrap/workspaceEditReview', () => ({ loadWorkspaceEditReview: j
 jest.mock('@/presentation/features/conversations/conversationMessageActionCommand', () => {
   const { createConversationMessageActionController } = jest.requireActual('@/presentation/features/conversations/conversationMessageActionController')
   const controller = createConversationMessageActionController({ writeText: (text: string) => require('expo-clipboard').setStringAsync(text) })
-  return { copyConversationMessageFinalText: controller.copyFinalText, confirmConversationAction: jest.fn() }
+  return { copyConversationMessageFinalText: controller.copyFinalText, confirmConversationAction: jest.fn(), saveConversationWorkflowSkillFromMessage: jest.fn() }
 })
 
 const t = ((key: string) => key) as TFunction
@@ -29,6 +29,86 @@ const message: Message = {
 }
 
 beforeEach(() => jest.resetAllMocks())
+
+it('does not open skill-save confirmation from an expired lifetime', () => {
+  const controller = new AbortController(), refreshSkills = jest.fn()
+  const input = { conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }
+  dialog.confirm.mockResolvedValueOnce(false)
+  controller.abort()
+  saveWorkflowSkillFromMessage(input)
+  expect(dialog.confirm).not.toHaveBeenCalled()
+  expect(saveConversationWorkflowSkillFromMessage).not.toHaveBeenCalled()
+  expect(refreshSkills).not.toHaveBeenCalled()
+})
+
+it.each(['accept', 'reject'] as const)('ignores a departed skill-save confirmation that %ss late', async outcome => {
+  const controller = new AbortController(), refreshSkills = jest.fn(async () => {})
+  let accept!: (confirmed: boolean) => void, reject!: (error: Error) => void
+  dialog.confirm.mockReturnValueOnce(new Promise<boolean>((resolve, fail) => { accept = resolve; reject = fail }))
+  jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({ ok: true, status: 'saved', skillName: 'Synthetic skill' })
+  const input = { conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }
+  saveWorkflowSkillFromMessage(input)
+  controller.abort()
+  await act(async () => {
+    if (outcome === 'accept') accept(true)
+    else reject(new Error('Synthetic late confirmation failure'))
+  })
+  expect({ saves: jest.mocked(saveConversationWorkflowSkillFromMessage).mock.calls.length,
+    refreshes: refreshSkills.mock.calls.length, feedback: dialog.toast.mock.calls.length }).toEqual({ saves: 0, refreshes: 0, feedback: 0 })
+  expect(dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
+})
+
+it.each((['saving', 'refreshing'] as const).flatMap(phase => (['resolve', 'reject'] as const).map(outcome => ({ phase, outcome }))))(
+  'retires skill-save feedback when $phase will $outcome after departure', async ({ phase, outcome }) => {
+    const controller = new AbortController(), refreshSkills = jest.fn(async () => {})
+    let finish!: () => void, reject!: (error: Error) => void
+    const pending = new Promise<void>((resolve, fail) => { finish = resolve; reject = fail })
+    const result = { ok: true as const, status: 'saved' as const, skillName: 'Synthetic skill' }
+    dialog.confirm.mockResolvedValueOnce(true)
+    if (phase === 'saving') jest.mocked(saveConversationWorkflowSkillFromMessage).mockImplementationOnce(async () => { await pending; return result })
+    else {
+      jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce(result)
+      refreshSkills.mockReturnValueOnce(pending)
+    }
+    const input = { conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }
+    saveWorkflowSkillFromMessage(input)
+    await waitFor(() => expect(phase === 'saving' ? saveConversationWorkflowSkillFromMessage : refreshSkills).toHaveBeenCalledTimes(1))
+    controller.abort()
+    await act(async () => {
+      if (outcome === 'resolve') finish()
+      else reject(new Error('Synthetic late save completion failure'))
+    })
+    expect(saveConversationWorkflowSkillFromMessage).toHaveBeenCalledTimes(1)
+    expect(saveConversationWorkflowSkillFromMessage).toHaveBeenCalledWith('qa', message.id)
+    expect({ refreshes: refreshSkills.mock.calls.length, feedback: dialog.toast.mock.calls.length })
+      .toEqual({ refreshes: phase === 'refreshing' ? 1 : 0, feedback: 0 })
+  },
+)
+
+it.each(['cancel', 'saved', 'already_saved', 'blocked', 'save failure', 'refresh failure'] as const)(
+  'keeps the current skill-save outcome visible: %s', async outcome => {
+    const controller = new AbortController(), refreshSkills = jest.fn(async () => {})
+    dialog.confirm.mockResolvedValueOnce(outcome !== 'cancel')
+    if (outcome === 'save failure') jest.mocked(saveConversationWorkflowSkillFromMessage).mockRejectedValueOnce(new Error('Synthetic save failure'))
+    else if (outcome === 'blocked') jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({ ok: false, status: 'blocked', reason: 'Synthetic blocked reason' })
+    else jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({
+      ok: true, status: outcome === 'already_saved' ? 'already_saved' : 'saved', skillName: 'Synthetic skill',
+    })
+    if (outcome === 'refresh failure') refreshSkills.mockRejectedValueOnce(new Error('Synthetic refresh failure'))
+    await act(async () => saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }))
+    expect(saveConversationWorkflowSkillFromMessage).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1)
+    expect(refreshSkills).toHaveBeenCalledTimes(outcome === 'saved' || outcome === 'already_saved' || outcome === 'refresh failure' ? 1 : 0)
+    expect(dialog.toast).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1)
+    if (outcome === 'saved' || outcome === 'already_saved') {
+      expect(dialog.toast).toHaveBeenCalledWith({ title: outcome === 'saved' ? 'messageBubble.saveAgentWorkflowSaved'
+        : 'messageBubble.saveAgentWorkflowAlreadySaved', message: 'Synthetic skill', tone: 'mint' })
+    } else if (outcome === 'blocked') {
+      expect(dialog.toast).toHaveBeenCalledWith({ title: 'messageBubble.saveAgentWorkflowUnavailable', message: 'Synthetic blocked reason', tone: 'amber' })
+    } else if (outcome !== 'cancel') {
+      expect(dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'messageBubble.saveAgentWorkflowFailed', tone: 'danger' }))
+    }
+  },
+)
 
 it('does not open single-message deletion from an expired lifetime', () => {
   const controller = new AbortController(), removeMessage = jest.fn()

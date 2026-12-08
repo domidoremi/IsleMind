@@ -63,6 +63,7 @@ function fixture(): ChatActiveMessageVirtualListProps {
     messageListLayout: { readingColumnMaxWidth: 600, horizontalPadding: 12 },
     listRef: { current: null }, dialog: {}, onApplyStarter: noop, refreshSkills: noop,
     deleteMessage: noop, openAgentWorkflowSettings: noop, goProviders: noop, goMemoryReview: noop,
+    getMessageActionSignal: () => new AbortController().signal,
     setComposerPanel: noop, activeActionMessageId: null, setActiveActionMessageId: noop,
     repairAgentEvidenceFromMessage: noop, confirmActionFromMessage: noop,
     feedState: {

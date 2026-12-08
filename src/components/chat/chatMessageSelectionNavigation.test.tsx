@@ -10,6 +10,9 @@ import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { Conversation } from '@/types/chatContracts'
 import * as messageActionCommand from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { getWorkflowPendingActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
+import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
+import { workflowDefinitionPolicy } from '@/bootstrap/workflowDefinitions'
+import { createWorkflowSkillSuggestion } from '@/bootstrap/workflowSkills'
 import {
   bindConversationStorePersistence,
   releaseConversationStorePersistence,
@@ -59,12 +62,28 @@ jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame
 jest.mock('@/utils/lazyLoad', () => ({ createLazyComponent: () => () => null }))
 jest.mock('@/bootstrap/contentReporting', () => ({ contentReporting: { configuration: null } }))
 jest.mock('@/services/speech', () => ({ speakText: jest.fn() }))
-jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onDelete }: {
+jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onDelete, onRegenerate, onBranch, onRetry, onSaveWorkflowSkill, isLastAssistant }: {
   message: Conversation['messages'][number]; onDelete: (message: Conversation['messages'][number]) => void
+  onRegenerate: () => void; onBranch?: (message: Conversation['messages'][number]) => void
+  onRetry?: (message: Conversation['messages'][number]) => void; isLastAssistant?: boolean
+  onSaveWorkflowSkill?: (message: Conversation['messages'][number]) => void
 }) => {
   const { Pressable, Text } = require('react-native')
-  return <Pressable accessibilityRole="button" accessibilityLabel={'Delete message ' + message.id}
-    onPress={() => onDelete(message)}><Text>{message.content}</Text></Pressable>
+  const suggestion = require('@/presentation/features/conversations/workflowSkillSuggestionSelector').getWorkflowSkillSuggestionFromMessage(message)
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={'Delete message ' + message.id}
+      onPress={() => onDelete(message)}><Text>{message.content}</Text></Pressable>
+    {message.role === 'assistant' && isLastAssistant && message.status !== 'streaming' ? <Pressable accessibilityRole="button"
+      accessibilityLabel={'Regenerate message ' + message.id} onPress={onRegenerate}><Text>Regenerate</Text></Pressable> : null}
+    {onBranch ? <Pressable accessibilityRole="button" accessibilityLabel={'Branch message ' + message.id}
+      onPress={() => onBranch(message)}><Text>Branch</Text></Pressable> : null}
+    {message.role === 'assistant' && (message.status === 'error' || message.status === 'cancelled') && onRetry ?
+      <Pressable accessibilityRole="button" accessibilityLabel={'Retry message ' + message.id}
+        onPress={() => onRetry(message)}><Text>Retry</Text></Pressable> : null}
+    {message.role === 'assistant' && message.status === 'done' && suggestion?.ok && suggestion.skill && onSaveWorkflowSkill ?
+      <Pressable accessibilityRole="button" accessibilityLabel={'Save skill message ' + message.id}
+        onPress={() => onSaveWorkflowSkill(message)}><Text>Save skill</Text></Pressable> : null}
+  </>
 } }))
 jest.mock('@shopify/flash-list', () => ({ FlashList: ({ data, renderItem, keyExtractor }: {
   data: Conversation['messages']; renderItem: (info: { item: Conversation['messages'][number]; index: number }) => unknown
@@ -93,6 +112,7 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
     const feed = buildChatActiveMessageListProps({
       active, conversation, provider: undefined, multimodalPolicy: {}, memoryStatus: {},
       modeEmptyTitle: '', modeEmptyDescription: '', activityLabel: '', isStreaming: false, motion: mockMotion,
+      regenerableAssistantId: conversation.messages.findLast(message => message.role === 'assistant')?.id,
       conversationTasks: [], viewportHeight: 800, messageListBottomPadding: 0,
       visualTopInset: 0, listRef: { current: null },
       dialog: useIsleDialog(), onApplyStarter: mockApplyStarter, refreshSkills: async () => {},
@@ -175,6 +195,124 @@ beforeEach(() => {
   jest.mocked(FileSystem.writeAsStringAsync).mockResolvedValue(undefined)
   jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
 })
+
+it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+  (['regenerate', 'branch', 'branch retry', 'save skill'] as const).map(action => ({ navigation, action })),
+))('retires $action confirmation when its actual conversation route is $navigation', async ({ navigation, action }) => {
+  mockSingleMessageActions = true
+  const previous = useChatStore.getState()
+  const source = conversation('source'), next = conversation('next')
+  source.messages.push({ id: 'source-answer', role: 'assistant', content: 'Retained synthetic answer', timestamp: 2,
+    status: action === 'branch retry' ? 'cancelled' : 'done' })
+  if (action === 'branch retry') source.messages.push(
+    { id: 'source-follow-up', role: 'user', content: 'Retained follow-up', status: 'done', timestamp: 3 },
+    { id: 'source-latest-answer', role: 'assistant', content: 'Latest retained answer', status: 'done', timestamp: 4 },
+  )
+  if (action === 'save skill') {
+    const workflow = workflowDefinitionPolicy.create({ id: 'synthetic-save', name: 'Synthetic review', enabled: false,
+      permissionCeiling: 'read-only', steps: [{ id: 'review', title: 'Review retained text' }], now: 1 })
+    source.messages[1].reasoning = [{ id: 'suggestion', type: 'system', title: 'Agent workflow skill', content: '',
+      status: 'done', startedAt: 2, metadata: { workflowSkillSuggestion: createWorkflowSkillSuggestion({ workflow, manifests: [], now: 1 }) } }]
+    expect(getWorkflowSkillSuggestionFromMessage(source.messages[1])).toEqual(expect.objectContaining({ ok: true, skill: expect.any(Object) }))
+  }
+  const original = JSON.stringify([source, next])
+  const records = new Map([source, next].map(record => [record.id, record]))
+  const saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
+  const persistence: ConversationStorePersistencePort = {
+    loadRecord: async id => records.get(id), saveRecord,
+    loadHistoryPage: async () => ({ rows: [], hasMore: false }), deleteRecord: jest.fn(), replaceRecords: jest.fn(),
+    readActiveSelection: async () => source.id, writeActiveSelection: jest.fn(),
+  }
+  const runtime: ConversationMessageRuntime = {
+    getLatestResponseRun: jest.fn(async () => undefined), cancelResponseRun: jest.fn(),
+    startAfterHistoryProjection: jest.fn(async () => {}), dispatchAfterUserProjection: jest.fn(),
+    startConfirmedWorkflowReply: jest.fn(), listConversationToolManifests: jest.fn(), resolveConversationTool: jest.fn(),
+    saveApprovedWorkflowSkillSuggestion: jest.fn(async input => ({ ok: true, status: 'saved' as const, requiresUserApproval: true as const,
+      skill: input.suggestion.skill, approvalSummary: input.suggestion.approvalSummary })),
+  }
+  const branch = jest.spyOn(messageActionCommand, 'branchConversationFromMessage')
+  const label = action === 'regenerate' ? 'chat.regenerateConfirm' : action === 'branch' ? 'messageBubble.branchChat'
+    : action === 'branch retry' ? 'answerVersions.branchRetry' : 'messageBubble.saveAgentWorkflow'
+  const trigger = (action === 'regenerate' ? 'Regenerate' : action === 'branch' ? 'Branch' : action === 'branch retry' ? 'Retry' : 'Save skill') + ' message source-answer'
+  bindConversationStorePersistence(persistence)
+  bindConversationMessageRuntime(runtime)
+  useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: trigger }))
+    expect(view.getByRole('button', { name: label })).toBeVisible()
+    const acceptOld = view.getByRole('button', { name: label }).props.onClick
+    await act(() => {
+      if (navigation === 'back') router.back()
+      if (navigation === 'covered') router.push('/settings')
+      if (navigation === 'changed conversation') router.setParams({ id: next.id })
+    })
+    if (navigation === 'back') expect(view.getByText('History origin')).toBeVisible()
+    if (navigation === 'covered') expect(view.getByText('Settings destination')).toBeVisible()
+    if (navigation === 'changed conversation') expect(useChatStore.getState().currentId).toBe(next.id)
+    const staleDialogVisible = Boolean(view.queryByRole('button', { name: label }))
+    let unrelated!: Promise<boolean>
+    await act(async () => {
+      unrelated = mockDialog.confirm({ title: 'Unrelated restart approval', confirmLabel: 'Approve unrelated restart' })
+      acceptOld({ nativeEvent: {} })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect({ staleDialogVisible, restarts: jest.mocked(runtime.startAfterHistoryProjection).mock.calls.length,
+      branches: branch.mock.calls.length, skills: jest.mocked(runtime.saveApprovedWorkflowSkillSuggestion).mock.calls.length,
+      stateUnchanged: JSON.stringify(useChatStore.getState().conversations) === original,
+      persistedUnchanged: JSON.stringify([...records.values()]) === original, writes: saveRecord.mock.calls.length })
+      .toEqual({ staleDialogVisible: false, restarts: 0, branches: 0, skills: 0, stateUnchanged: true, persistedUnchanged: true, writes: 0 })
+    expect(view.getByText('Unrelated restart approval')).toBeVisible()
+    await fireEvent.press(view.getByRole('button', { name: 'Approve unrelated restart' }))
+    expect(await unrelated).toBe(true)
+    if (navigation === 'back') await act(() => router.push('/chat/source'))
+    if (navigation === 'covered') await act(() => router.back())
+    if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
+    await fireEvent.press(view.getByRole('button', { name: trigger }))
+    await fireEvent.press(view.getByRole('button', { name: label }))
+    if (action === 'save skill') {
+      await waitFor(() => expect(runtime.saveApprovedWorkflowSkillSuggestion).toHaveBeenCalledTimes(1))
+      expect(runtime.saveApprovedWorkflowSkillSuggestion).toHaveBeenCalledWith(expect.objectContaining({
+        suggestion: expect.objectContaining({ ok: true, workflow: expect.objectContaining({ id: 'synthetic-save' }) }),
+        approval: expect.objectContaining({ approved: true, approvedBy: 'chat-message' }),
+      }))
+      expect(branch).not.toHaveBeenCalled()
+      expect(useChatStore.getState().currentId).toBe(source.id)
+    } else if (action === 'regenerate') {
+      await waitFor(() => expect(runtime.startAfterHistoryProjection).toHaveBeenCalledWith(source.id, 'source-answer'))
+      expect(branch).not.toHaveBeenCalled()
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
+    } else {
+      await waitFor(() => expect(branch).toHaveBeenCalledTimes(1))
+      const id = branch.mock.results[0].value
+      expect(id).toEqual(expect.any(String))
+      expect(useChatStore.getState().currentId).toBe(id)
+      expect(useChatStore.getState().draftConversationIds.has(id!)).toBe(true)
+      const draft = useChatStore.getState().conversations.find(record => record.id === id)!
+      expect(draft.messages.map(message => message.content)).toEqual(source.messages.slice(0, 2).map(message => message.content))
+      if (action === 'branch retry') {
+        await waitFor(() => expect(runtime.startAfterHistoryProjection).toHaveBeenCalledWith(id, draft.messages[1].id))
+      } else expect(runtime.startAfterHistoryProjection).not.toHaveBeenCalled()
+    }
+    expect(runtime.startAfterHistoryProjection).toHaveBeenCalledTimes(action === 'branch' || action === 'save skill' ? 0 : 1)
+    expect(runtime.saveApprovedWorkflowSkillSuggestion).toHaveBeenCalledTimes(action === 'save skill' ? 1 : 0)
+    expect(JSON.stringify(useChatStore.getState().conversations.filter(record => record.id === source.id || record.id === next.id))).toBe(original)
+    expect(JSON.stringify([...records.values()])).toBe(original)
+    expect(saveRecord).not.toHaveBeenCalled()
+    expect(mockApplyStarter).not.toHaveBeenCalled()
+    expect(runtime.dispatchAfterUserProjection).not.toHaveBeenCalled()
+    expect(runtime.cancelResponseRun).not.toHaveBeenCalled()
+  } finally {
+    await view?.unmount()
+    branch.mockRestore()
+    releaseConversationMessageRuntime(runtime)
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+}, 15000)
 
 it.each(['back', 'covered', 'changed conversation'] as const)(
   'retires a single-message deletion when its actual conversation route is %s', async navigation => {

@@ -28,6 +28,7 @@ export function buildChatActiveMessageListProps({
   activeActions: {
     confirmActionFromMessage,
     deleteMessage,
+    getMessageActionSignal,
     repairAgentEvidenceFromMessage,
   },
   layoutState: {
@@ -70,6 +71,7 @@ export function buildChatActiveMessageListProps({
     onApplyStarter,
     refreshSkills,
     deleteMessage,
+    getMessageActionSignal,
     openAgentWorkflowSettings,
     goProviders,
     goMemoryReview,

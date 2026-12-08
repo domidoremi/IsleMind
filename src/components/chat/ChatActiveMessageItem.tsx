@@ -61,6 +61,7 @@ export interface ChatActiveMessageItemProps {
   onApplyStarter: ApplyStarterDraft
   refreshSkills: () => Promise<void>
   deleteMessage: ChatActiveWorkspaceActions['deleteMessage']
+  getMessageActionSignal: ChatActiveWorkspaceActions['getMessageActionSignal']
   openAgentWorkflowSettings: (message: Message) => void
   repairAgentEvidenceFromMessage: ChatActiveWorkspaceActions['repairAgentEvidenceFromMessage']
   confirmActionFromMessage: ChatActiveWorkspaceActions['confirmActionFromMessage']
@@ -93,6 +94,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   onApplyStarter,
   refreshSkills,
   deleteMessage,
+  getMessageActionSignal,
   openAgentWorkflowSettings,
   repairAgentEvidenceFromMessage,
   confirmActionFromMessage,
@@ -133,20 +135,23 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     }
   }
 
-  async function confirmRegenerate() {
+  async function confirmRegenerate(signal: AbortSignal) {
+    if (signal.aborted) return
     const confirmed = await dialog.confirm({
       title: t('chat.regenerateConfirmTitle', { defaultValue: '重新生成回复？' }),
       message: t('chat.regenerateConfirmMessage'),
       confirmLabel: t('chat.regenerateConfirm', { defaultValue: '重新生成' }),
       cancelLabel: t('common.cancel'),
       tone: 'amber',
+      signal,
     })
-    if (!confirmed) return
+    if (!confirmed || signal.aborted) return
     onDismissLink?.()
     await regenerateLastConversationAssistant(conversationId)
   }
 
-  async function retryAnswer(item: Message) {
+  async function retryAnswer(item: Message, signal: AbortSignal) {
+    if (signal.aborted) return
     const current = useChatStore.getState().conversations.find(value => value.id === conversationId)
     if (!current) return
     const latest = conversationAnswerGroups(current).at(-1)
@@ -155,22 +160,24 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
       return
     }
     if (!await dialog.confirm({ title: t('answerVersions.branchRetry'), message: t('answerVersions.branchRetryDescription'),
-      confirmLabel: t('answerVersions.branchRetry'), cancelLabel: t('common.cancel'), tone: 'mint' })) return
+      confirmLabel: t('answerVersions.branchRetry'), cancelLabel: t('common.cancel'), tone: 'mint', signal }) || signal.aborted) return
     const id = branchConversationFromMessage(conversationId, item.id)
     if (!id) throw new Error('conversation_branch_unavailable')
     router.push({ pathname: '/chat/[id]', params: { id, returnTo: 'chat' } })
     await regenerateLastConversationAssistant(id)
   }
 
-  async function confirmBranch(item: Message) {
+  async function confirmBranch(item: Message, signal: AbortSignal) {
+    if (signal.aborted) return
     const confirmed = await dialog.confirm({
       title: t('messageBubble.branchChat'),
       message: t('messageBubble.branchChatDescription'),
       confirmLabel: t('messageBubble.branchChat'),
       cancelLabel: t('common.cancel'),
       tone: 'mint',
+      signal,
     })
-    if (!confirmed) return
+    if (!confirmed || signal.aborted) return
     const id = branchConversationFromMessage(conversationId, item.id)
     if (!id) {
       dialog.toast({ title: t('messageBubble.branchChatUnavailable'), tone: 'amber' })
@@ -227,23 +234,32 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
           message: item,
           refreshSkills,
           t,
+          signal: getMessageActionSignal(),
         })}
-        onRetry={answerBusy ? undefined : (item) => void retryAnswer(item).catch(() => {
-          dialog.toast({
-            title: t('chat.retryFailed'),
-            message: t('chat.retryFailedMessage'),
-            tone: 'danger',
-            dedupeKey: 'chat-retry-failed',
+        onRetry={answerBusy ? undefined : (item) => {
+          const signal = getMessageActionSignal()
+          void retryAnswer(item, signal).catch(() => {
+            if (signal.aborted) return
+            dialog.toast({
+              title: t('chat.retryFailed'),
+              message: t('chat.retryFailedMessage'),
+              tone: 'danger',
+              dedupeKey: 'chat-retry-failed',
+            })
           })
-        })}
-        onRegenerate={() => void confirmRegenerate().catch(() => {
-          dialog.toast({
-            title: t('chat.regenerateFailed'),
-            message: t('chat.regenerateFailedMessage'),
-            tone: 'danger',
-            dedupeKey: 'chat-regenerate-failed',
+        }}
+        onRegenerate={() => {
+          const signal = getMessageActionSignal()
+          void confirmRegenerate(signal).catch(() => {
+            if (signal.aborted) return
+            dialog.toast({
+              title: t('chat.regenerateFailed'),
+              message: t('chat.regenerateFailedMessage'),
+              tone: 'danger',
+              dedupeKey: 'chat-regenerate-failed',
+            })
           })
-        })}
+        }}
         onResumePaused={async item => {
           try {
             if (!await resumePausedConversationMessage(conversationId, item)) {
@@ -265,9 +281,13 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         }}
         onSpeak={(text) => void speakText(text, provider)}
         onQuote={quoteMessage}
-        onBranch={isDraftConversation ? undefined : (item) => void confirmBranch(item).catch(() => {
-          dialog.toast({ title: t('messageBubble.branchChatFailed'), tone: 'danger' })
-        })}
+        onBranch={isDraftConversation ? undefined : (item) => {
+          const signal = getMessageActionSignal()
+          void confirmBranch(item, signal).catch(() => {
+            if (signal.aborted) return
+            dialog.toast({ title: t('messageBubble.branchChatFailed'), tone: 'danger' })
+          })
+        }}
         onEdit={editUserMessage}
         onStartMultiSelect={startMessageMultiSelect}
         onDelete={deleteMessage}

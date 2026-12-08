@@ -45,6 +45,7 @@ export interface ChatActiveMessageFeedProps {
   onApplyStarter: ApplyStarterDraft
   refreshSkills: () => Promise<void>
   deleteMessage: ChatActiveWorkspaceActions['deleteMessage']
+  getMessageActionSignal: ChatActiveWorkspaceActions['getMessageActionSignal']
   openAgentWorkflowSettings: (message: Message) => void
   goProviders: () => void
   goMemoryReview: () => void
@@ -80,6 +81,7 @@ export function ChatActiveMessageFeed({
   onApplyStarter,
   refreshSkills,
   deleteMessage,
+  getMessageActionSignal,
   openAgentWorkflowSettings,
   goProviders,
   goMemoryReview,
@@ -125,6 +127,7 @@ export function ChatActiveMessageFeed({
       onApplyStarter={onApplyStarter}
       refreshSkills={refreshSkills}
       deleteMessage={deleteMessage}
+      getMessageActionSignal={getMessageActionSignal}
       openAgentWorkflowSettings={openAgentWorkflowSettings}
       goProviders={goProviders}
       goMemoryReview={goMemoryReview}

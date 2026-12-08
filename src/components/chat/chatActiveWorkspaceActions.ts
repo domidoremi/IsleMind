@@ -35,6 +35,7 @@ interface ChatActiveWorkspaceActionOptions {
 export interface ChatActiveWorkspaceActions {
   confirmActionFromMessage: (item: Message) => void
   deleteMessage: (item: Message) => void
+  getMessageActionSignal: () => AbortSignal
   confirmSwitchModel: (nextProvider: AIProvider, nextModel: string, routingPlan?: Conversation['routingPlan'], intent?: 'routing-preference') => boolean
   rememberCommandReference: (reference: CommandReference) => void
   repairAgentEvidenceFromMessage: (item: Message) => void
@@ -61,6 +62,8 @@ export function useChatActiveWorkspaceActions({
     if (!active) controller.abort()
     return () => controller.abort()
   }, [active, lifetime])
+
+  const getMessageActionSignal = useCallback(() => lifetime.controller.signal, [lifetime])
 
   const safeStopMessage = useCallback(async (conversationId: string) => {
     if (isConversationLocked(conversationId)) return false
@@ -110,6 +113,7 @@ export function useChatActiveWorkspaceActions({
   return {
     confirmActionFromMessage,
     deleteMessage,
+    getMessageActionSignal,
     confirmSwitchModel,
     rememberCommandReference,
     repairAgentEvidenceFromMessage,

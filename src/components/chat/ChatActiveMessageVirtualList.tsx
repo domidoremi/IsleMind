@@ -43,6 +43,7 @@ export interface ChatActiveMessageVirtualListProps {
   onApplyStarter: ApplyStarterDraft
   refreshSkills: () => Promise<void>
   deleteMessage: ChatActiveWorkspaceActions['deleteMessage']
+  getMessageActionSignal: ChatActiveWorkspaceActions['getMessageActionSignal']
   openAgentWorkflowSettings: (message: Message) => void
   goProviders: () => void
   goMemoryReview: () => void
@@ -73,6 +74,7 @@ export function ChatActiveMessageVirtualList({
   onApplyStarter,
   refreshSkills,
   deleteMessage,
+  getMessageActionSignal,
   openAgentWorkflowSettings,
   goProviders,
   goMemoryReview,
@@ -216,6 +218,7 @@ export function ChatActiveMessageVirtualList({
           onApplyStarter={onApplyStarter}
           refreshSkills={refreshSkills}
           deleteMessage={deleteMessage}
+          getMessageActionSignal={getMessageActionSignal}
           openAgentWorkflowSettings={openAgentWorkflowSettings}
           repairAgentEvidenceFromMessage={repairAgentEvidenceFromMessage}
           confirmActionFromMessage={confirmActionFromMessage}

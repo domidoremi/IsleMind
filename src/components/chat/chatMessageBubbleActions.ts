@@ -231,13 +231,16 @@ export function saveWorkflowSkillFromMessage({
   message,
   refreshSkills,
   t,
+  signal,
 }: {
   conversationId: string
   dialog: ChatMessageActionDialog
   message: Message
   refreshSkills: () => Promise<void>
   t: TFunction
+  signal?: AbortSignal
 }) {
+  if (signal?.aborted) return
   const confirmOptions = buildWorkflowSkillSaveConfirmOptions(message, t)
   void dialog.confirm({
     title: t('messageBubble.saveAgentWorkflowTitle'),
@@ -247,11 +250,14 @@ export function saveWorkflowSkillFromMessage({
     tone: 'mint',
     chips: confirmOptions.chips,
     metrics: confirmOptions.metrics,
+    signal,
   }).then((confirmed) => {
-    if (!confirmed) return
+    if (!confirmed || signal?.aborted) return
     return saveConversationWorkflowSkillFromMessage(conversationId, message.id)
       .then(async (result) => {
+        if (signal?.aborted) return
         if (result.ok) await refreshSkills()
+        if (signal?.aborted) return
         dialog.toast({
           title: result.ok
             ? result.status === 'already_saved'
@@ -262,11 +268,14 @@ export function saveWorkflowSkillFromMessage({
           tone: result.ok ? 'mint' : 'amber',
         })
       })
-  }).catch((error) => dialog.toast({
-    title: t('messageBubble.saveAgentWorkflowFailed'),
-    message: userFacingErrorDetail(error) || t('messageBubble.saveAgentWorkflowFailedMessage'),
-    tone: 'danger',
-  }))
+  }).catch((error) => {
+    if (signal?.aborted) return
+    dialog.toast({
+      title: t('messageBubble.saveAgentWorkflowFailed'),
+      message: userFacingErrorDetail(error) || t('messageBubble.saveAgentWorkflowFailedMessage'),
+      tone: 'danger',
+    })
+  })
 }
 
 export function deleteChatMessageWithConfirmation({

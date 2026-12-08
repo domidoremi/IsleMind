@@ -235,6 +235,7 @@ function ActiveMessageFixture({ answer, conversationId = props.conversationId, n
     dialog={{ confirm: async () => false, notice: noop, toast: noop, banner: () => '', dismissBanner: noop,
       hasPendingDialogs: () => false, subscribeDialogs: () => noop }}
     onApplyStarter={noop} refreshSkills={async () => {}} deleteMessage={noop} openAgentWorkflowSettings={noop}
+    getMessageActionSignal={() => new AbortController().signal}
     repairAgentEvidenceFromMessage={noop} confirmActionFromMessage={noop} quoteMessage={noop} editUserMessage={noop}
     startMessageMultiSelect={noop} {...navigation} />
 }
