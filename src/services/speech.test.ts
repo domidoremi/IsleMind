@@ -178,6 +178,98 @@ it.each(['provider', 'local'] as const)('releases the owner listener when %s spe
   expect(mockStop).not.toHaveBeenCalled()
 })
 
+it('releases failed provider playback and its listeners without waiting for another speech request', async () => {
+  const controller = new AbortController()
+  const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+  mockSynthesizeSpeech.mockResolvedValueOnce('SUQz')
+  await speakText('Audio that cannot be decoded', provider, controller.signal)
+  const active = mockCreatePlayer.mock.results[0].value
+  const update = active.addListener.mock.calls[0][1]
+  mockStop.mockClear()
+
+  update({ error: 'Synthetic decoder failure', didJustFinish: false })
+
+  expect(active.remove).toHaveBeenCalledTimes(1)
+  expect(active.addListener.mock.results[0].value.remove).toHaveBeenCalledTimes(1)
+  expect(mockDelete).toHaveBeenCalledTimes(1)
+  expect(mockDelete).toHaveBeenCalledWith(mockWrite.mock.calls[0][0], { idempotent: true })
+  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  update({ error: 'Repeated decoder failure', didJustFinish: false })
+  update({ error: null, didJustFinish: true })
+  controller.abort()
+  expect(active.remove).toHaveBeenCalledTimes(1)
+  expect(mockDelete).toHaveBeenCalledTimes(1)
+  expect(mockStop).not.toHaveBeenCalled()
+})
+
+it('keeps provider playback resources through loading, buffering and pause status updates', async () => {
+  const controller = new AbortController()
+  const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+  mockSynthesizeSpeech.mockResolvedValueOnce('SUQz')
+  await speakText('Audio still being loaded', provider, controller.signal)
+  const active = mockCreatePlayer.mock.results[0].value
+  const update = active.addListener.mock.calls[0][1]
+
+  update({ error: null, didJustFinish: false, playing: false, isLoaded: false, isBuffering: true })
+  update({ error: null, didJustFinish: false, playing: false, isLoaded: true, isBuffering: false })
+
+  expect(active.remove).not.toHaveBeenCalled()
+  expect(active.addListener.mock.results[0].value.remove).not.toHaveBeenCalled()
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(removeListener).not.toHaveBeenCalled()
+})
+
+it.each(['provider', 'local'] as const)('ignores an older player error after newer %s speech starts', async kind => {
+  mockSynthesizeSpeech.mockResolvedValueOnce('T0xE').mockResolvedValueOnce(kind === 'provider' ? 'TkVX' : '')
+  await speakText('Previous answer', provider)
+  const older = mockCreatePlayer.mock.results[0].value
+  const lateUpdate = older.addListener.mock.calls[0][1]
+  const current = new AbortController()
+  const removeListener = jest.spyOn(current.signal, 'removeEventListener')
+  await speakText('Current answer', provider, current.signal)
+  mockDelete.mockClear()
+  mockStop.mockClear()
+
+  lateUpdate({ error: 'Synthetic late decoder failure', didJustFinish: false })
+
+  expect(older.remove).toHaveBeenCalledTimes(1)
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(mockStop).not.toHaveBeenCalled()
+  expect(removeListener).not.toHaveBeenCalled()
+  if (kind === 'provider') {
+    const latest = mockCreatePlayer.mock.results[1].value
+    expect(latest.remove).not.toHaveBeenCalled()
+    expect(latest.addListener.mock.results[0].value.remove).not.toHaveBeenCalled()
+  } else {
+    expect(mockSpeak).toHaveBeenCalledTimes(1)
+  }
+})
+
+it('cleans a failed older player without cancelling the next synthesis in progress', async () => {
+  const previous = new AbortController()
+  const removePreviousListener = jest.spyOn(previous.signal, 'removeEventListener')
+  const synthesis = deferred<string>()
+  mockSynthesizeSpeech.mockResolvedValueOnce('T0xE').mockReturnValueOnce(synthesis.promise)
+  await speakText('Previous playing answer', provider, previous.signal)
+  const older = mockCreatePlayer.mock.results[0].value
+  const current = new AbortController()
+  const removeCurrentListener = jest.spyOn(current.signal, 'removeEventListener')
+  const reading = speakText('Next answer being prepared', provider, current.signal)
+
+  older.addListener.mock.calls[0][1]({ error: 'Synthetic decoder failure', didJustFinish: false })
+
+  expect(older.remove).toHaveBeenCalledTimes(1)
+  expect(removePreviousListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  expect(removeCurrentListener).not.toHaveBeenCalled()
+  previous.abort()
+  synthesis.resolve('TkVX')
+  await reading
+  const latest = mockCreatePlayer.mock.results[1].value
+  expect(latest.play).toHaveBeenCalledTimes(1)
+  expect(latest.remove).not.toHaveBeenCalled()
+  expect(mockSpeak).not.toHaveBeenCalled()
+})
+
 it.each(['provider', 'local'] as const)('keeps newer %s speech when the old owner cancels or reuses an expired signal', async kind => {
   const previous = new AbortController()
   const removeListener = jest.spyOn(previous.signal, 'removeEventListener')

@@ -258,8 +258,8 @@ async function playProviderSpeechBase64(base64: string, cacheDirectory: string, 
     activeSpeechRequest = request
     pendingSpeechRequest = null
     adopted = true
-    activeProviderAudioStatusSubscription = player.addListener?.('playbackStatusUpdate', (status: { didJustFinish?: boolean }) => {
-      if (!status?.didJustFinish || activeProviderAudioPlayer !== player) return
+    activeProviderAudioStatusSubscription = player.addListener?.('playbackStatusUpdate', (status: { didJustFinish?: boolean; error?: string | null }) => {
+      if (activeProviderAudioPlayer !== player || (!status?.didJustFinish && !status?.error)) return
       activeProviderAudioStatusSubscription?.remove?.()
       activeProviderAudioStatusSubscription = null
       try { player.remove?.() } catch {}
