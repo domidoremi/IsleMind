@@ -17,22 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.48",
-  "sourceAndroidVersionCode": 173,
-  "includedThroughCommit": "36440880f6bf2b5d22bff0e35439447527bfd850",
+  "sourceVersion": "1.1.49",
+  "sourceAndroidVersionCode": 174,
+  "includedThroughCommit": "07f0f573ef5a970d830f6022ae2f6a9bb073c8df",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.47",
-    "previousVersionCommit": "4f6d370f8ba63b243f8c8bc68f8148c035429b52",
-    "previousIncludedThroughCommit": "a1d75eb7558cb9d1bde2c5981a8504dcb145d762",
+    "previousVersion": "1.1.48",
+    "previousVersionCommit": "63b80a351893261fea58ad642d6d3308f2fc97be",
+    "previousIncludedThroughCommit": "36440880f6bf2b5d22bff0e35439447527bfd850",
     "verifiedLatestPushes": [
-      "94777f392b84625794936b73752f4b07a5b47229",
-      "dbedb5f42b41b24416af2e36b3f2c5a84c7c606a",
-      "a12915f8703d1b5d1fb9360747e5cafbc910cdc1",
-      "e95eeeb979b2a3df4af48a8c41545dd494d51794",
-      "36440880f6bf2b5d22bff0e35439447527bfd850"
+      "b6a3d813f18d0002af833ea1122b8c6f65ac0922",
+      "a4e2ff8669c5442b60995eb85161f2fa584d2f9c",
+      "950ccb1537fef2660f4d3b22b9d8e06649ce57a4",
+      "07f0f573ef5a970d830f6022ae2f6a9bb073c8df"
     ],
-    "checkpointReason": "Leaving the editor invalidates pending edit confirmations, repeated acceptance does not report a false stale proposal, and returning to an open revision panel reflects current model settings without silently switching targets. When a document library refresh removes the focused search or sort control, the web library hands focus to its heading. Automatic preparation can retry when a temporarily unavailable APK candidate reappears. Host validation passed 136 editor and navigation tests, 58 document library tests and 26 revision service and automatic APK update tests, plus TypeScript and product experience compatibility checks. Real browser focus, native focus, on-device model changes and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "The source reader preserves reading position when switching lists and keeps the last loaded document visible after an automatic reload fails, while preventing new excerpts until reload succeeds. The usage page stops handling Android Back after losing focus, and returning to a web usage receipt can retry interrupted keyboard focus restoration. The reading-position, source-reload, and usage-navigation changes passed 133, 114, and 37 targeted host tests respectively; TypeScript and product experience compatibility checks passed. Real browser focus, Android device navigation, and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
