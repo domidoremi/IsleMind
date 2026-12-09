@@ -1446,12 +1446,20 @@ it('pages bounded activities and reports read failure instead of an empty succes
   await view.unmount()
 })
 
+function activityEntry(title: string): OperationActivityPage['entries'][number] {
+  return { sequence: 31, firstSequence: 31, trace: { id: title, type: 'tool', title, status: 'done' } }
+}
+
+function localEffectEntry(targetName: string): TaskEffectPage['entries'][number] {
+  return { taskId: asTaskId('task-1'), toolId: 'fixture-tool', startedAt: 1, state: 'uncertain',
+    intent: { id: targetName, kind: 'file', action: 'copy', targetName } }
+}
+
 it.each([
   ['activities', 'succeeds'], ['activities', 'fails'], ['effects', 'succeeds'], ['effects', 'fails'],
 ] as const)('returns to the latest %s before an abandoned older read %s', async (panel, outcome) => {
   const fx = fixture()
-  const taskId = asTaskId('task-1')
-  const cursor = panel === 'activities' ? 30 : { createdAt: 1, taskId, sequence: 3 }
+  const cursor = panel === 'activities' ? 30 : { createdAt: 1, taskId: 'task-1', sequence: 3 }
   const initial = 'initial-receipt.txt', abandoned = 'abandoned-receipt.txt', newest = 'newest-receipt.txt'
   let finishOlder!: () => void
   function holdOlderPage<T>(page: T) {
@@ -1460,20 +1468,13 @@ it.each([
     })
   }
   if (typeof cursor === 'number') {
-    const entry = (title: string): OperationActivityPage['entries'][number] => ({
-      sequence: 31, firstSequence: 31, trace: { id: title, type: 'tool', title, status: 'done' },
-    })
-    fx.mocks.activities.mockResolvedValueOnce({ entries: [entry(initial)], before: cursor })
-      .mockImplementationOnce(() => holdOlderPage({ entries: [entry(abandoned)] }))
-      .mockResolvedValue({ entries: [entry(newest)] })
+    fx.mocks.activities.mockResolvedValueOnce({ entries: [activityEntry(initial)], before: cursor })
+      .mockImplementationOnce(() => holdOlderPage({ entries: [activityEntry(abandoned)] }))
+      .mockResolvedValue({ entries: [activityEntry(newest)] })
   } else {
-    const entry = (targetName: string): TaskEffectPage['entries'][number] => ({
-      taskId, toolId: 'fixture-tool', startedAt: 1, state: 'uncertain',
-      intent: { id: targetName, kind: 'file', action: 'copy', targetName },
-    })
-    fx.mocks.effects.list.mockResolvedValueOnce({ entries: [entry(initial)], before: cursor })
-      .mockImplementationOnce(() => holdOlderPage({ entries: [entry(abandoned)] }))
-      .mockResolvedValue({ entries: [entry(newest)] })
+    fx.mocks.effects.list.mockResolvedValueOnce({ entries: [localEffectEntry(initial)], before: cursor })
+      .mockImplementationOnce(() => holdOlderPage({ entries: [localEffectEntry(abandoned)] }))
+      .mockResolvedValue({ entries: [localEffectEntry(newest)] })
   }
   const read = panel === 'activities' ? fx.mocks.activities : fx.mocks.effects.list
   const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
@@ -1492,6 +1493,46 @@ it.each([
   expect(view.getByText(newest)).toBeTruthy()
   expect(view.queryByText(abandoned)).toBeNull()
   expect(view.queryByText(panel === 'activities' ? 'agentTasks.activityLoadFailed' : 'agentTasks.effectLoadFailed')).toBeNull()
+  await view.unmount()
+})
+
+it.each(['activities', 'effects'] as const)('retains the current %s while refocusing and retrying a failed read', async panel => {
+  const fx = fixture()
+  const initial = 'previously-read.txt', updated = 'confirmed-on-retry.txt'
+  const failed = panel === 'activities' ? 'agentTasks.activityLoadFailed' : 'agentTasks.effectLoadFailed'
+  let failRefresh!: (error: Error) => void
+  const pendingRefresh = () => new Promise<never>((_resolve, reject) => { failRefresh = reject })
+  if (panel === 'activities') {
+    fx.mocks.activities.mockResolvedValueOnce({ entries: [activityEntry(initial)] })
+      .mockImplementationOnce(pendingRefresh).mockResolvedValue({ entries: [activityEntry(updated)] })
+  } else {
+    fx.mocks.effects.list.mockResolvedValueOnce({ entries: [localEffectEntry(initial)] })
+      .mockImplementationOnce(pendingRefresh).mockResolvedValue({ entries: [localEffectEntry(updated)] })
+  }
+  const read = panel === 'activities' ? fx.mocks.activities : fx.mocks.effects.list
+  const element = () => <AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element())
+  const toggleId = `agent-${panel}-toggle`
+  const toggle = await view.findByTestId(toggleId)
+  await fireEvent.press(toggle)
+  expect(view.getByText(initial)).toBeTruthy()
+
+  mockFocused = false; await view.rerender(element())
+  mockFocused = true; await view.rerender(element())
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(view.getByTestId(toggleId)).toBe(toggle)
+  expect(view.getByText(initial)).toBeTruthy()
+  expect(view.getByText('agentTasks.loading')).toBeTruthy()
+  await act(async () => failRefresh(new Error('Receipt refresh unavailable')))
+  expect(view.getByText(initial)).toBeTruthy()
+  expect(view.getByText(failed)).toHaveProp('accessibilityRole', 'alert')
+
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.refreshActivities' }))
+  await view.findByText(updated)
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(view.getByTestId(toggleId)).toBe(toggle)
+  expect(view.queryByText(initial)).toBeNull()
+  expect(view.queryByText(failed)).toBeNull()
   await view.unmount()
 })
 

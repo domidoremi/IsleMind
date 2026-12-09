@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react'
 import { View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
-import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, IsleChip, IslePanel, IslePressable, ISLE_MIN_TOUCH_TARGET } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -10,35 +9,19 @@ import { sanitizeTraceDisplayText } from '@/core'
 import type { TaskEffectCursor, TaskEffectPage } from '@/modules/tasks'
 import type { AgentTaskPort } from './agentTaskPort'
 import { agentEffectNeedsReview, agentEffectRows, agentStateTone } from './agentRunPresentation'
+import { useAgentReceiptPage } from './useAgentReceiptPage'
+
+const emptyPage: TaskEffectPage = { entries: [] }
 
 /** Actual local effects have their own journal; run completion is not a receipt. */
 export function AgentTaskEffects({ runtime, runId }: { runtime: AgentTaskPort; runId: string }) {
   const { t } = useTranslation(); const { colors } = useAppTheme()
   const [before, setBefore] = useState<TaskEffectCursor>()
-  const [page, setPage] = useState<TaskEffectPage>({ entries: [] })
-  const [loading, setLoading] = useState(true); const [failed, setFailed] = useState(false)
-  const [refresh, setRefresh] = useState(0)
   const [expanded, setExpanded] = useState(false)
-  useFocusEffect(useCallback(() => {
-    let current = true; let reading = false; let again = false
-    const load = async () => {
-      if (reading) { again = true; return }
-      reading = true
-      do {
-        again = false
-        try {
-          const value = await runtime.effects.list(runId, before)
-          if (current) { setPage(value); setFailed(false) }
-        } catch { if (current) setFailed(true) }
-      } while (again && current)
-      reading = false
-      if (current) setLoading(false)
-    }
-    setLoading(true); setPage({ entries: [] }); setFailed(false)
-    const unsubscribe = runtime.effects.subscribe(id => { if (id === runId) void load() })
-    void load()
-    return () => { current = false; unsubscribe() }
-  }, [runtime, runId, before, refresh]))
+  const read = useCallback(() => runtime.effects.list(runId, before), [runtime, runId, before])
+  const subscribe = useCallback((reload: () => void) =>
+    runtime.effects.subscribe(id => { if (id === runId) reload() }), [runtime, runId])
+  const { page = emptyPage, loading, failed, retry } = useAgentReceiptPage(read, subscribe)
   const typography = colors.design!.semantic.typography
   const body = [typography.body, { color: colors.textSecondary }]
   if (!failed && !page.entries.length && !page.before && !before) return null
@@ -55,7 +38,7 @@ export function AgentTaskEffects({ runtime, runId }: { runtime: AgentTaskPort; r
     {loading ? <Text style={body}>{t('agentTasks.loading')}</Text> : null}
     {failed ? <>
       <Text accessibilityRole="alert" style={body}>{t('agentTasks.effectLoadFailed')}</Text>
-      <IsleButton label={t('agentTasks.refreshActivities')} onPress={() => setRefresh(n => n + 1)} />
+      <IsleButton label={t('agentTasks.refreshActivities')} onPress={retry} />
     </> : null}
     {visibleEntries.map(entry => <IslePanel key={`${entry.taskId}:${entry.intent.id}`} contentStyle={{ padding: 14, gap: 8 }}>
       <View testID={`agent-effect-${entry.intent.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>

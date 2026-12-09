@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react'
 import { View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
-import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, IsleChip, IslePanel, IslePressable, ISLE_MIN_TOUCH_TARGET } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -10,39 +9,23 @@ import { sanitizeTraceDisplayText } from '@/core'
 import type { AssistantRun, OperationActivityPage } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
 import { agentActivityState, agentReceiptCode, agentStateTone } from './agentRunPresentation'
+import { useAgentReceiptPage } from './useAgentReceiptPage'
+
+const emptyPage: OperationActivityPage = { entries: [] }
 
 /** Bounded, receipt-owned list; execution never depends on whether this view is mounted. */
 export function AgentOperationActivities({ runtime, run }: { runtime: AgentTaskPort; run: AssistantRun }) {
   const { t } = useTranslation(); const { colors } = useAppTheme()
+  const runId = run.id
   const [before, setBefore] = useState<number>()
-  const [page, setPage] = useState<OperationActivityPage>({ entries: [] })
-  const [loading, setLoading] = useState(true); const [failed, setFailed] = useState(false)
-  const [refresh, setRefresh] = useState(0)
   const [expanded, setExpanded] = useState(false)
-  useFocusEffect(useCallback(() => {
-    let current = true; let reading = false; let again = false
-    const load = async () => {
-      if (reading) { again = true; return }
-      reading = true
-      do {
-        again = false
-        try {
-          const value = await runtime.activities(run.id, before)
-          if (current) { setPage(value); setFailed(false) }
-        } catch { if (current) setFailed(true) }
-      } while (again && current)
-      reading = false
-      if (current) setLoading(false)
-    }
-    setLoading(true); setPage({ entries: [] }); setFailed(false)
-    const unsubscribe = runtime.subscribe(({ run: value, journalEntry }) => {
-      if (value.id === run.id && (journalEntry.type === 'model-operation.selected'
-        || journalEntry.type === 'run.awaiting-confirmation'
-        || journalEntry.type === 'run.checkpointed' && journalEntry.data?.operation)) void load()
-    })
-    void load()
-    return () => { current = false; unsubscribe() }
-  }, [runtime, run.id, before, refresh]))
+  const read = useCallback(() => runtime.activities(runId, before), [runtime, runId, before])
+  const subscribe = useCallback((reload: () => void) => runtime.subscribe(({ run: value, journalEntry }) => {
+    if (value.id === runId && (journalEntry.type === 'model-operation.selected'
+      || journalEntry.type === 'run.awaiting-confirmation'
+      || journalEntry.type === 'run.checkpointed' && journalEntry.data?.operation)) reload()
+  }), [runtime, runId])
+  const { page = emptyPage, loading, failed, retry } = useAgentReceiptPage(read, subscribe)
   const typography = colors.design!.semantic.typography
   const body = [typography.body, { color: colors.textSecondary }]
   // The bounded read is needed to surface failures even if the overall run
@@ -60,7 +43,7 @@ export function AgentOperationActivities({ runtime, run }: { runtime: AgentTaskP
     {loading ? <Text style={body}>{t('agentTasks.loading')}</Text> : null}
     {failed ? <>
       <Text accessibilityRole="alert" style={body}>{t('agentTasks.activityLoadFailed')}</Text>
-      <IsleButton label={t('agentTasks.refreshActivities')} onPress={() => setRefresh(n => n + 1)} />
+      <IsleButton label={t('agentTasks.refreshActivities')} onPress={retry} />
     </> : null}
     {visibleEntries.map(({ trace }) => {
       const state = agentActivityState(trace, run)
