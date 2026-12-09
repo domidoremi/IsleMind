@@ -31,6 +31,7 @@ it('hydrates fresh cache without network and shares concurrent refreshes', async
   expect(f.fetcher).toHaveBeenCalledWith(MODELS_DEV_API_URL, {
     method: 'GET', credentials: 'omit', headers: { Accept: 'application/json' }, signal: expect.any(AbortSignal),
   })
+  expect(f.fetcher.mock.calls[0][1].signal.aborted).toBe(false)
   expect(f.writeCache).toHaveBeenCalledTimes(1)
   expect(f.sync.nextRefreshAt()).toBe(stamp + 2 * MODELS_DEV_REFRESH_INTERVAL_MS)
 })
@@ -81,15 +82,36 @@ it('bounds requests including uncooperative transports and ignores late results'
   expect(f.writeCache).not.toHaveBeenCalled()
 })
 
-it.each(['http', 'size', 'json'])('preserves reference data on invalid %s responses', async problem => {
+it.each(['http', 'size', 'body-size', 'body', 'json'])('releases invalid %s responses without publishing reference data', async problem => {
+  jest.useFakeTimers()
   const f = fixture()
-  const text = jest.fn().mockResolvedValue(problem === 'json' ? 'not-json' : JSON.stringify(raw))
-  f.fetcher.mockResolvedValueOnce({ ok: problem !== 'http', status: 503,
-    headers: { get: () => problem === 'size' ? String(MODELS_DEV_MAX_RESPONSE_CHARS + 1) : null }, text })
+  const abort = jest.fn()
+  const text = jest.fn().mockResolvedValue(problem === 'json' ? 'not-json'
+    : problem === 'body-size' ? ' '.repeat(MODELS_DEV_MAX_RESPONSE_CHARS + 1) : JSON.stringify(raw))
+  if (problem === 'body') text.mockRejectedValueOnce(new Error('body read failed'))
+  f.fetcher.mockImplementationOnce(async (_url, { signal }) => {
+    signal.addEventListener('abort', abort)
+    return { ok: problem !== 'http', status: 503,
+      headers: { get: () => problem === 'size' ? String(MODELS_DEV_MAX_RESPONSE_CHARS + 1) : null }, text }
+  })
   expect(await f.sync.refresh()).toBe('failed')
   expect(f.publish).not.toHaveBeenCalled()
   expect(f.writeCache).not.toHaveBeenCalled()
-  if (problem !== 'json') expect(text).not.toHaveBeenCalled()
+  if (problem === 'http' || problem === 'size') expect(text).not.toHaveBeenCalled()
+  else expect(text).toHaveBeenCalledTimes(1)
+  expect(f.fetcher.mock.calls[0][1].signal.aborted).toBe(true)
+  expect(abort).toHaveBeenCalledTimes(1)
+  expect(jest.getTimerCount()).toBe(0)
+})
+
+it.each(['transport', 'body'])('preserves the original %s error while releasing its request', async failure => {
+  const error = new Error(`${failure} failed`)
+  const fetcher = jest.fn().mockImplementation(async () => {
+    if (failure === 'transport') throw error
+    return { ok: true, headers: { get: () => null }, text: async () => { throw error } }
+  })
+  await expect(createModelsDevCatalogAdapter(fetcher).load()).rejects.toBe(error)
+  expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true)
 })
 
 it('does not let a future cache timestamp prevent all later refreshes', async () => {

@@ -26,6 +26,9 @@ export function createModelsDevCatalogAdapter(fetcher: typeof fetch = fetch) {
             timer = setTimeout(() => { controller.abort(); reject(new Error('models.dev catalog request timed out.')) }, MODELS_DEV_TIMEOUT_MS)
           }),
         ])
+      } catch (error) {
+        controller.abort()
+        throw error
       } finally { if (timer !== undefined) clearTimeout(timer) }
     },
   })
