@@ -89,7 +89,7 @@ it('renders saved definitions and management-only disclosure; explicit Save uses
   const view = await render(<AgentDefinitionsScreen management={management} />)
   await waitFor(() => expect(view.getByText('Research')).toBeTruthy())
   expect(view.getByText('agents.managementOnly')).toBeTruthy()
-  expect(management.list).toHaveBeenCalledWith({ afterId: '', limit: 20 })
+  expect(management.list).toHaveBeenCalledWith({ afterId: '', limit: 21 })
   await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
   await waitFor(() => expect(view.getByLabelText('agents.fields.name')).toBeTruthy())
   await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Updated')
@@ -98,6 +98,28 @@ it('renders saved definitions and management-only disclosure; explicit Save uses
   await waitFor(() => expect(management.save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Updated' }), 1, expect.anything()))
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'agents.saved', tone: 'mint', replaceKey: expect.any(String) }))
   await view.unmount()
+})
+
+it.each([20, 21])('paginates %i saved assistants without opening an empty page', async total => {
+  const { original, management } = fixture()
+  const saved = Array.from({ length: total }, (_, index) => ({
+    ...original, id: `agent-${String(index + 1).padStart(2, '0')}`, name: `Assistant ${index + 1}`,
+  }))
+  management.list.mockImplementation(async ({ afterId = '', limit = 20 }: { afterId?: string; limit?: number } = {}) =>
+    saved.filter(item => item.id > afterId).slice(0, limit))
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByTestId('agent-definition-agent-20')
+  expect(view.getAllByTestId(/^agent-definition-agent-/)).toHaveLength(20)
+  expect(view.queryByTestId('agent-definition-agent-21')).toBeNull()
+  const next = () => view.getByRole('button', { name: 'agents.nextPage' })
+  if (total === 21) {
+    expect(next()).toBeEnabled()
+    await fireEvent.press(next())
+    expect(management.list).toHaveBeenLastCalledWith(expect.objectContaining({ afterId: 'agent-20' }))
+    expect(await view.findByTestId('agent-definition-agent-21')).toBeTruthy()
+    expect(view.getAllByTestId(/^agent-definition-agent-/)).toHaveLength(1)
+  }
+  expect(next()).toBeDisabled()
 })
 
 it('imports a preview without saving and disables declared tools for text-only models', async () => {

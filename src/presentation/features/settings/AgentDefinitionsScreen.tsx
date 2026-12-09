@@ -68,7 +68,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   useEffect(() => {
     let cancelled = false
     setLoading(true); setReadFailed(false)
-    void management.list({ afterId, limit: PAGE_SIZE }).then((page) => { if (!cancelled) setItems(page) })
+    void management.list({ afterId, limit: PAGE_SIZE + 1 }).then((page) => { if (!cancelled) setItems(page) })
       .catch(() => { if (!cancelled) { setItems([]); setReadFailed(true) } })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
@@ -147,7 +147,8 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const feedbackNotice = feedback ? <Text accessibilityRole={feedbackIsError ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[bodyStyle, feedbackIsError ? { color: colors.ui.tone.warning.foreground } : undefined]}>{t(`agents.${feedback}`)}</Text> : null
   const search = query.trim().toLocaleLowerCase()
-  const visibleItems = items.filter(item => [item.name, item.instructions, item.modelBinding.modelId,
+  const nextPageCursor = items.length > PAGE_SIZE ? items[PAGE_SIZE - 1]?.id : undefined
+  const visibleItems = items.slice(0, PAGE_SIZE).filter(item => [item.name, item.instructions, item.modelBinding.modelId,
     providerLabels.get(item.modelBinding.providerId) ?? '',
     providers.find(provider => provider.id === item.modelBinding.providerId)?.name ?? item.modelBinding.providerId]
     .some(value => value.toLocaleLowerCase().includes(search)))
@@ -271,7 +272,8 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     </WorkspaceSurface>)}
     <View style={rowsStyle}>
       <IsleButton label={t('agents.firstPage')} disabled={loading || busy} onPress={() => { setAfterId(''); setRefresh((value) => value + 1) }} />
-      <IsleButton label={t('agents.nextPage')} disabled={loading || busy || items.length < PAGE_SIZE} onPress={() => setAfterId(items[items.length - 1].id)} />
+      <IsleButton label={t('agents.nextPage')} disabled={loading || busy || !nextPageCursor}
+        onPress={() => { if (nextPageCursor) setAfterId(nextPageCursor) }} />
     </View>
     </>}
   </View>
