@@ -60,7 +60,7 @@ export function createSqliteAgentDefinitionRepository(provider: SqliteDatabasePr
       })
     },
     async list({ afterId = '', limit = 20 } = {}) {
-      if (!Number.isInteger(limit) || limit < 1 || limit > 50 || afterId.length > 128) throw new TypeError('Invalid agent definition page')
+      if (!Number.isInteger(limit) || limit < 1 || limit > 51 || afterId.length > 128) throw new TypeError('Invalid agent definition page')
       return (await (await database()).getAll<DefinitionRow>(
         'SELECT id, revision, definitionJson FROM assistant_agent_definitions WHERE id > ? ORDER BY id LIMIT ?', [afterId, limit],
       )).map(decode)

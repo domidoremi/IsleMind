@@ -32,7 +32,7 @@ export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingR
   const { agentId, text, taskKind, background } = launch.draft
   const { busy, acceptAgents } = launch
   const browse = useAgentTaskBrowse(runtime, conversationId, acceptAgents)
-  const { agents, runs, catalogLoading, catalogError, historyLoading, historyError } = browse
+  const { agents, nextAgentPageAfter, runs, catalogLoading, catalogError, historyLoading, historyError } = browse
   const { pageAfter, before, query, filter } = browse.state
   const list = useRef<FlatList<AssistantRunSummary>>(null)
   const typography = colors.design!.semantic.typography
@@ -89,10 +89,10 @@ export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingR
           <Text style={body}>{t('agentTasks.noAgents')}</Text>
           <IsleButton compact label={t('taskExperience.setUpAssistant')} onPress={onManageAgents} disabled={busy} />
         </View> : null}
-      {pageAfter || agents.length === 50 ?
+      {pageAfter || nextAgentPageAfter ?
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {pageAfter ? <IsleButton label={t('agentTasks.firstPage')} onPress={() => browse.change({ pageAfter: '' })} disabled={busy} /> : null}
-        {agents.length === 50 ? <IsleButton label={t('agentTasks.nextPage')} onPress={() => browse.change({ pageAfter: agents[49].id })} disabled={busy || catalogLoading} /> : null}
+        {nextAgentPageAfter ? <IsleButton label={t('agentTasks.nextPage')} onPress={() => browse.change({ pageAfter: nextAgentPageAfter })} disabled={busy} /> : null}
       </View> : null}
       <IsleInput placeholder={t('agentTasks.request')} accessibilityLabel={t('agentTasks.request')} value={text}
         onChangeText={value => launch.change({ text: value })} multiline numberOfLines={3} maxLength={32_000} editable={!busy} />

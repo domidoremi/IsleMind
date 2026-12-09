@@ -714,7 +714,7 @@ it('keeps announcing history when the assistant catalog fails and retries the ca
     await fireEvent.press(refresh())
     await waitFor(() => expect(view.getByLabelText(/agentTasks\.selectAgent.*Research/)).toBeEnabled())
     expect(fx.mocks.definitions.list).toHaveBeenCalledTimes(2)
-    expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: '', limit: 50 })
+    expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: '', limit: 51 })
     expect(view.queryByRole('alert')).toBeNull()
     expect(announcement()).toBe('Showing 2 of 2 records on this page')
     expect(fx.mocks.start).not.toHaveBeenCalled()
@@ -796,14 +796,54 @@ it('keeps the loaded composer usable while paging task history without rereading
   await view.unmount()
 })
 
+type AssistantPageOptions = Parameters<AgentTaskPort['definitions']['list']>[0]
+
+function mockAssistantCatalog(fx: ReturnType<typeof fixture>, count: number, last?: ReturnType<typeof createAgentDefinition>) {
+  const agents = Array.from({ length: count }, (_, index) => createAgentDefinition({
+    id: `agent-${String(index).padStart(2, '0')}`, name: `Assistant ${index}`, providerId: 'provider', modelId: 'model',
+  }))
+  if (last) agents.push(last)
+  const readPage = ({ afterId = '', limit = 20 }: AssistantPageOptions = {}) =>
+    agents.filter(agent => agent.id > afterId).slice(0, limit)
+  fx.mocks.definitions.list.mockImplementation(async (options?: AssistantPageOptions) => readPage(options))
+  return readPage
+}
+
+it.each([50, 51])('paginates %i saved assistants only when a further choice exists', async total => {
+  const fx = fixture()
+  mockAssistantCatalog(fx, total)
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  const next = () => view.queryByRole('button', { name: 'agentTasks.nextPage' })
+  try {
+    await fireEvent.press(await view.findByRole('button', { name: /agentTasks\.selectAgent.*Assistant 0$/ }))
+    expect(view.getAllByLabelText(/^Assistant \d+$/)).toHaveLength(50)
+    expect(view.queryByLabelText('Assistant 50')).toBeNull()
+    await fireEvent.press(view.getByLabelText('Assistant 49'))
+    expect(view.getByRole('button', { name: /agentTasks\.selectAgent.*Assistant 49$/ })).toBeEnabled()
+
+    if (total === 50) {
+      expect(next()).toBeNull()
+    } else {
+      const nextPage = view.getByRole('button', { name: 'agentTasks.nextPage' })
+      expect(nextPage).toBeEnabled()
+      await fireEvent.press(nextPage)
+      await fireEvent.press(await view.findByRole('button', { name: /agentTasks\.selectAgent.*Assistant 50$/ }))
+      expect(view.getAllByLabelText(/^Assistant \d+$/)).toHaveLength(1)
+      expect(view.getByLabelText('Assistant 50')).toBeEnabled()
+      expect(next()).toBeNull()
+    }
+  } finally {
+    await view.unmount()
+  }
+})
+
 it('keeps settled task history and its announcement while paging the assistant catalog', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   try {
     const fx = fixture({ model: 'match' })
     const other = { ...fx.run, id: asAssistantRunId('other-row'), model: 'different' }
-    const first = Array.from({ length: 50 }, (_, index) => createAgentDefinition({ id: `agent-${index}`, name: `Assistant ${index}`, providerId: 'provider', modelId: 'model' }))
     const later = createAgentDefinition({ id: 'later', name: 'Later assistant', providerId: 'provider', modelId: 'model' })
-    fx.mocks.definitions.list.mockResolvedValueOnce(first)
+    const readPage = mockAssistantCatalog(fx, 50, later)
     fx.mocks.listRuns.mockResolvedValue([fx.run, other])
     const view = await render(<AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
     const next = () => view.getByRole('button', { name: 'agentTasks.nextPage' })
@@ -815,15 +855,17 @@ it('keeps settled task history and its announcement while paging the assistant c
     expect(announcement()).toBe(settledAnnouncement)
     fx.mocks.listRuns.mockClear()
 
-    let settleCatalog!: (agents: typeof first) => void
-    fx.mocks.definitions.list.mockImplementationOnce(() => new Promise(resolve => { settleCatalog = resolve }))
+    let settleCatalog!: () => void
+    fx.mocks.definitions.list.mockImplementationOnce((options?: AssistantPageOptions) => new Promise(resolve => {
+      settleCatalog = () => resolve(readPage(options))
+    }))
     await fireEvent.press(next())
-    expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: 'agent-49', limit: 50 })
+    expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: 'agent-49', limit: 51 })
     const pending = { historyReads: fx.mocks.listRuns.mock.calls.length, announcement: announcement(), row: view.queryByTestId('agent-task-run-1') !== null }
     expect(view.getByTestId('agent-task-search')).toBe(search)
     expect(search).toHaveProp('value', 'match')
 
-    await act(async () => settleCatalog([later]))
+    await act(async () => settleCatalog())
     expect(view.getByText('Later assistant')).toBeTruthy()
     expect(view.getByTestId('agent-task-run-1')).toBeTruthy()
     expect(view.queryByTestId('agent-task-other-row')).toBeNull()
@@ -841,9 +883,8 @@ it('keeps settled task history and its announcement while paging the assistant c
 
 it('ignores a late assistant catalog page after returning to the first page in the same conversation', async () => {
   const fx = fixture()
-  const first = Array.from({ length: 50 }, (_, index) => createAgentDefinition({ id: `agent-${index}`, name: `Assistant ${index}`, providerId: 'provider', modelId: 'model' }))
   const retired = createAgentDefinition({ id: 'retired-page', name: 'Retired page assistant', providerId: 'provider', modelId: 'model' })
-  fx.mocks.definitions.list.mockResolvedValue(first)
+  const readPage = mockAssistantCatalog(fx, 50, retired)
   const view = await render(<AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
   const next = () => view.getByRole('button', { name: 'agentTasks.nextPage' })
   const picker = () => view.getByRole('button', { name: /agentTasks\.selectAgent.*Assistant 1$/ })
@@ -855,19 +896,21 @@ it('ignores a late assistant catalog page after returning to the first page in t
   await fireEvent.changeText(draft, 'Keep this draft on the first page')
   const row = view.getByTestId('agent-task-run-1')
 
-  let settleRetired!: (agents: typeof first) => void
-  fx.mocks.definitions.list.mockImplementationOnce(() => new Promise(resolve => { settleRetired = resolve }))
+  let settleRetired!: () => void
+  fx.mocks.definitions.list.mockImplementationOnce((options?: AssistantPageOptions) => new Promise(resolve => {
+    settleRetired = () => resolve(readPage(options))
+  }))
   await fireEvent.press(next())
-  expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: 'agent-49', limit: 50 })
+  expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: 'agent-49', limit: 51 })
   const firstPage = view.getByRole('button', { name: 'agentTasks.firstPage' })
   expect(firstPage).toBeEnabled()
   await fireEvent.press(firstPage)
   await waitFor(() => expect(picker()).toBeEnabled())
   expect(fx.mocks.definitions.list.mock.calls).toEqual([
-    [{ afterId: '', limit: 50 }], [{ afterId: 'agent-49', limit: 50 }], [{ afterId: '', limit: 50 }],
+    [{ afterId: '', limit: 51 }], [{ afterId: 'agent-49', limit: 51 }], [{ afterId: '', limit: 51 }],
   ])
 
-  await act(async () => settleRetired([retired]))
+  await act(async () => settleRetired())
   expect(picker()).toBeEnabled()
   expect(view.queryByText('Retired page assistant')).toBeNull()
   expect(view.getByLabelText('agentTasks.request')).toBe(draft)
@@ -882,20 +925,19 @@ it('ignores a late assistant catalog page after returning to the first page in t
 
 it('keeps each source assistant catalog page with its launch selection', async () => {
   const fx = fixture()
-  const first = Array.from({ length: 50 }, (_, index) => createAgentDefinition({ id: `agent-${String(index).padStart(2, '0')}`, name: `Assistant ${index}`, providerId: 'provider', modelId: 'model' }))
   const later = createAgentDefinition({ id: 'agent-later', name: 'Later assistant', providerId: 'provider', modelId: 'model' })
-  fx.mocks.definitions.list.mockImplementation(async (query?: { afterId: string; limit: number }) => query?.afterId ? [later] : first)
+  mockAssistantCatalog(fx, 50, later)
   const element = (source: string) => <AgentTasksScreen runtime={fx.runtime} conversationId={source} onOpenRun={() => {}} onManageAgents={() => {}} />
   const view = await render(element('first-chat'))
   await waitFor(() => expect(view.getByRole('button', { name: 'agentTasks.nextPage' })).toBeTruthy())
   await fireEvent.press(view.getByRole('button', { name: 'agentTasks.nextPage' }))
   await waitFor(() => expect(view.getByText('Later assistant')).toBeTruthy())
   await act(() => view.rerender(element('second-chat')))
-  expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: '', limit: 50 })
+  expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: '', limit: 51 })
   await waitFor(() => expect(view.getByText('Assistant 0')).toBeTruthy())
   await act(() => view.rerender(element('first-chat')))
   await waitFor(() => expect(view.getByText('Later assistant')).toBeTruthy())
-  expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: 'agent-49', limit: 50 })
+  expect(fx.mocks.definitions.list).toHaveBeenLastCalledWith({ afterId: 'agent-49', limit: 51 })
   expect(fx.mocks.start).not.toHaveBeenCalled()
   await view.unmount()
 })

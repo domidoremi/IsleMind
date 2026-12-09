@@ -16,6 +16,7 @@ type PageRead<T> = {
   error: boolean
   loading: boolean
 }
+const AGENT_CATALOG_PAGE_SIZE = 50
 const initialBrowse: BrowseState = { query: '', filter: 'all', pageAfter: '' }
 function readPage<T>(read: PageRead<T> | undefined, scope: object, loading = true): PageRead<T> {
   return read?.scope === scope ? read : { scope, rows: [], error: false, loading }
@@ -98,10 +99,10 @@ export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: strin
     update({ loading: true, error: false })
     const loadCatalog = async () => {
       try {
-        const rows = await runtime.definitions.list({ afterId: pageAfter, limit: 50 })
+        const rows = await runtime.definitions.list({ afterId: pageAfter, limit: AGENT_CATALOG_PAGE_SIZE + 1 })
         if (!current()) return
         update({ rows, loading: false })
-        acceptAgents(rows.map(agent => agent.id))
+        acceptAgents(rows.slice(0, AGENT_CATALOG_PAGE_SIZE).map(agent => agent.id))
       } catch { update({ loading: false, error: true }) }
     }
     void loadCatalog()
@@ -111,6 +112,9 @@ export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: strin
   // Hide old page contents immediately, including the render before effects run.
   const history = readPage(historyRead, historyScope)
   const catalog = readPage(catalogRead, catalogScope, conversationId !== undefined)
+  const hasNextAgentPage = catalog.rows.length > AGENT_CATALOG_PAGE_SIZE
+  const agents = hasNextAgentPage ? catalog.rows.slice(0, AGENT_CATALOG_PAGE_SIZE) : catalog.rows
+  const nextAgentPageAfter = hasNextAgentPage && !catalog.loading && !catalog.error ? agents.at(-1)?.id : undefined
   return { state, change, refresh, runs: history.rows, historyLoading: history.loading, historyError: history.error,
-    agents: catalog.rows, catalogLoading: catalog.loading, catalogError: catalog.error }
+    agents, nextAgentPageAfter, catalogLoading: catalog.loading, catalogError: catalog.error }
 }

@@ -5,6 +5,7 @@ export class AgentDefinitionConflictError extends Error {
 }
 
 export interface AgentDefinitionRepository {
+  /** Lists definitions in ID order, strictly after afterId. Allows 51 rows for a 50-row page with lookahead. */
   list(options?: { afterId?: string; limit?: number }): Promise<AgentDefinition[]>
   get(id: string): Promise<AgentDefinition | undefined>
   /** No expected revision means insert only. Updates require the current revision and increment it once. */

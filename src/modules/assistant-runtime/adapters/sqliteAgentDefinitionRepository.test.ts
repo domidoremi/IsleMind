@@ -82,13 +82,24 @@ test('persists, reopens, pages, detects concurrent edits and deletes by revision
   } finally { native.close() }
 })
 
+test('reads a 50-definition page plus one lookahead row without consuming the next page', async () => {
+  const { native, provider } = fixture()
+  try {
+    const store = createSqliteAgentDefinitionRepository(provider)
+    const ids = Array.from({ length: 52 }, (_, index) => `agent-${String(index + 1).padStart(2, '0')}`)
+    for (const id of ids) await store.save(agent(id))
+    expect((await store.list({ limit: 51 })).map(item => item.id)).toEqual(ids.slice(0, 51))
+    expect((await store.list({ afterId: 'agent-50', limit: 51 })).map(item => item.id)).toEqual(ids.slice(50))
+  } finally { native.close() }
+})
+
 test('rejects untrusted definitions, oversized pages and corrupt storage without rewriting data', async () => {
   const { native, provider } = fixture()
   try {
     const store = createSqliteAgentDefinitionRepository(provider)
     await expect(store.save({ ...agent(), grants: ['network'] } as ReturnType<typeof agent>)).rejects.toThrow()
     await store.save(agent())
-    await expect(store.list({ limit: 500 })).rejects.toThrow()
+    await expect(store.list({ limit: 52 })).rejects.toThrow('Invalid agent definition page')
     native.query('UPDATE assistant_agent_definitions SET definitionJson = ?').run('{broken')
     await expect(store.get('agent-1')).rejects.toThrow()
     await expect(store.list()).rejects.toThrow()
