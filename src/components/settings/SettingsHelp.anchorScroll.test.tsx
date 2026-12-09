@@ -227,6 +227,29 @@ it.each(['body', 'hidden chapter', 'visible control', 'removed result'] as const
   },
 )
 
+it('restores the rebuilt directory after layout without saving its initial zero offset', async () => {
+  const onIndexPositionChange = jest.fn()
+  const screen = await render(<GuideReader navigation onClose={() => undefined}
+    initialIndexPosition={{ query: 'MCP', offset: 84 }} onIndexPositionChange={onIndexPositionChange} />)
+  const viewport = screen.getByTestId('guide-scroll')
+  expect(screen.getByPlaceholderText('settingsWorkspace.searchManual')).toHaveDisplayValue('MCP')
+  expect(screen.getByRole('button', { name: 'Tools & automation' })).toBeVisible()
+  mockScrollTo.mockClear()
+  const scrollEvent = (y: number) => ({
+    nativeEvent: { contentOffset: { y }, contentSize: { height: 900 }, layoutMeasurement: { height: 320 } },
+  })
+
+  await fireEvent(viewport, 'contentSizeChange', 0, 0)
+  await fireEvent.scroll(viewport, scrollEvent(0))
+  expect(onIndexPositionChange).not.toHaveBeenCalled()
+  expect(mockScrollTo).not.toHaveBeenCalled()
+
+  await fireEvent(viewport, 'contentSizeChange', 720, 900)
+  expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 84, animated: false })
+  await fireEvent.scroll(viewport, scrollEvent(126))
+  expect(onIndexPositionChange).toHaveBeenLastCalledWith({ offset: 126 })
+})
+
 async function editingChapter() {
   const screen = await render(<GuideReader initialSlug="models" onClose={() => undefined} />)
   const block = screen.container.queryAll(node =>

@@ -1,6 +1,6 @@
 import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
 import { APP_FONT_FAMILY } from '@/theme/font'
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { NavigationContext } from 'expo-router/react-navigation'
 import { Keyboard, Linking, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type TextInput } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
@@ -22,6 +22,7 @@ import { useKeyboardViewportInset } from '@/presentation/layout/useKeyboardScrol
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useReadingChrome } from '@/presentation/layout/useReadingChrome'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
+import type { GuideIndexPosition } from './helpIndexHistory'
 
 const guideHeading: RenderFunction = (node, children, _parents, styles) => {
   const level = Number(node.type.slice(-1))
@@ -40,10 +41,14 @@ function focusedWebPressTarget(event?: { currentTarget: unknown; target: unknown
 
 type AnchorFocus = { trigger: HTMLElement; fromContentKey: string | null }
 
-export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = false, onOpenChapter, onContents, takeRouteFocus }: {
+export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = false, onOpenChapter, onContents, takeRouteFocus,
+  initialIndexPosition, onIndexPositionChange, rebuiltIndexOpener }: {
   initialSlug?: string; initialAnchor?: string; onClose: () => void; navigation?: boolean
   onOpenChapter?: (slug: string, anchor?: string, trigger?: HTMLElement) => void; onContents?: (trigger?: HTMLElement) => void
   takeRouteFocus?: () => HTMLElement | undefined
+  initialIndexPosition?: GuideIndexPosition
+  onIndexPositionChange?: (change: Partial<GuideIndexPosition>) => void
+  rebuiltIndexOpener?: { slug: string; ref: Ref<View> }
 }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
@@ -61,7 +66,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   const chapters: readonly { id: string; title: string; body: string; anchors: readonly string[] }[] = userGuide.chapters[language]
   const [slug, setSlug] = useState(initialSlug)
   const readingChrome = useReadingChrome(language + ':' + (slug ?? 'index'))
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialIndexPosition?.query ?? '')
   const [viewportHeight, setViewportHeight] = useState(height)
   const keyboardViewport = useKeyboardViewportInset()
   const shortIndex = !slug && (keyboardViewport.visibleHeight ?? viewportHeight) / fontScale < 320
@@ -73,8 +78,8 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   const pageTitle = useRef<View>(null)
   const chapterFocusFrom = useRef<HTMLElement | undefined>(undefined)
   const contentsFocusFrom = useRef<HTMLElement | undefined>(undefined)
-  const indexOffset = useRef(0)
-  const restoreIndex = useRef(false)
+  const indexOffset = useRef(initialIndexPosition?.offset ?? 0)
+  const restoreIndex = useRef(indexOffset.current > 0)
   const contentKey = language + ':' + (slug ?? 'index')
   const pendingAnchor = useRef<{
     contentKey: string; anchor: string; animated: boolean
@@ -263,7 +268,10 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
       {!slug ? <View ref={searchToolbar} testID="guide-search-toolbar"
         {...(Platform.OS === 'web' && shortIndex ? { tabIndex: -1 as const, role: 'region' as const, accessibilityLabel: t('settingsWorkspace.contents') } : {})}
         style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, minHeight: 44, paddingBottom: shortIndex ? 0 : 12 }}>
-        <IsleSearchField inputRef={searchInput} value={query} onChangeText={setQuery} placeholder={t('settingsWorkspace.searchManual')}
+        <IsleSearchField inputRef={searchInput} value={query} onChangeText={text => {
+          setQuery(text)
+          onIndexPositionChange?.({ query: text })
+        }} placeholder={t('settingsWorkspace.searchManual')}
           accessibilityLabel={t('settingsWorkspace.searchManual')} clearAccessibilityLabel={t('common.clearSearch')}
           onClear={Platform.OS === 'web' ? () => searchInput.current?.focus() : undefined}
           onFocus={keyboardViewport.onFrameLayout} containerStyle={{ flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0 }} />
@@ -272,10 +280,15 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
       </View> : null}
     </View>
     <ScrollView ref={scroll} testID="guide-scroll" keyboardShouldPersistTaps="handled" scrollEventThrottle={64}
-      onScroll={event => { readingChrome.onScroll(event); if (!slug && !restoreIndex.current) indexOffset.current = event.nativeEvent.contentOffset.y }}
-      onContentSizeChange={() => {
+      onScroll={event => {
+        readingChrome.onScroll(event)
+        if (slug || restoreIndex.current) return
+        indexOffset.current = event.nativeEvent.contentOffset.y
+        onIndexPositionChange?.({ offset: indexOffset.current })
+      }}
+      onContentSizeChange={(_width, height) => {
         if (slug) { measurePendingAnchor(); return }
-        if (!restoreIndex.current) return
+        if (!restoreIndex.current || height === 0) return
         restoreIndex.current = false
         scroll.current?.scrollTo({ y: indexOffset.current, animated: false })
       }}
@@ -289,7 +302,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
       <WorkspaceSurface role="reading" style={{ padding: chapter ? pagePadding : shortIndex ? 0 : 8, ...(!chapter ? { backgroundColor: 'transparent', borderWidth: 0 } : {}) }}>
         {!slug ? <>
           <View accessibilityRole="list" style={{ marginTop: shortIndex ? 0 : 12 }}>
-            {results.map((item, index) => <IslePressable key={item.id} haptic accessibilityRole="button" accessibilityLabel={item.title} onPress={event => open(item.id, undefined, focusedWebPressTarget(event))} style={{ minHeight: shortIndex ? 44 : 68, flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: shortIndex ? 8 : 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
+            {results.map((item, index) => <IslePressable key={item.id} ref={rebuiltIndexOpener?.slug === item.id ? rebuiltIndexOpener.ref : undefined} haptic accessibilityRole="button" accessibilityLabel={item.title} onPress={event => open(item.id, undefined, focusedWebPressTarget(event))} style={{ minHeight: shortIndex ? 44 : 68, flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: shortIndex ? 8 : 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
               <Text accessible={false} importantForAccessibility="no" style={{ fontSize: 12, lineHeight: 18, color: colors.textTertiary }}>{String(index + 1).padStart(2, '0')}</Text>
               <Text style={{ flex: 1, minWidth: 0, ...typography?.title, color: colors.text }}>{item.title}</Text>
               <AppIcon name="arrow-right" size={18} color={colors.textTertiary} />
