@@ -16,25 +16,26 @@
   ],
   "sourceOnly": true,
   "buildsAllowed": false,
-  "publishGithubRelease": true,
-  "sourceVersion": "1.1.46",
-  "sourceAndroidVersionCode": 171,
-  "includedThroughCommit": "cfdfdb3a5138135d0a5a0d01138805d0f17ef049",
+  "publishGithubRelease": false,
+  "sourceVersion": "1.1.47",
+  "sourceAndroidVersionCode": 172,
+  "includedThroughCommit": "a1d75eb7558cb9d1bde2c5981a8504dcb145d762",
   "lastUpdate": {
-    "date": "2026-12-07",
-    "previousVersion": "1.1.45",
-    "previousVersionTag": "v1.1.45",
-    "previousVersionCommit": "12537c85ed47bacda736c4bfbe2cb70fcf9d279c",
-    "previousIncludedThroughCommit": "22636a6ef398d48716739677929a4f7a2fb319ad",
+    "date": "2026-12-09",
+    "previousVersion": "1.1.46",
+    "previousVersionTag": "v1.1.46",
+    "previousVersionCommit": "c604e4d2d7fdfd44708cde85dc3f2797f8e57f64",
+    "previousIncludedThroughCommit": "cfdfdb3a5138135d0a5a0d01138805d0f17ef049",
     "verifiedLatestPushes": [
-      "1a00f9502dbfabf7985373416c8fd6f2ae2bc471",
-      "f8f636a710d34b560ce294990c36bcba977dd260",
-      "75347ac1cc3858e77921d3428becb8df262dcb14",
-      "472009540166a45cbed9de6e93224fe596c92499",
-      "5459299adcc9b6b937a92d47d68aff0e623be761",
-      "cfdfdb3a5138135d0a5a0d01138805d0f17ef049"
+      "0abf054a6f177d7cc641f46c77718904fdccedad",
+      "b60bec0f47c1a05e76e01d99fa8d48dbe428219a",
+      "03e419f006678883aab8b8147d808db860c348d5",
+      "ec8d5d883c9000de90393683415616b8d0d5cab6",
+      "fa936791ad15b2a269f1a1039c22df3eb7be6d3f",
+      "6ef611046b971dfbe4759321b256098e73efcc82",
+      "a1d75eb7558cb9d1bde2c5981a8504dcb145d762"
     ],
-    "checkpointReason": "A patch release is warranted by provider, routing-plan and scene-template concurrency fixes that prevent stale configuration writes, misleading save/deletion success and lost drafts. Full expected scene snapshots also detect restored content with an unchanged ID and revision. The range includes consistent Chinese-comma parsing for access lists and Agent references, and removal of duplicate scene-conflict alerts. Failing-then-passing regressions cover each defect; provider tests passed 9 suites/213 tests, routing tests 8/67, scene tests 7/118, and the final scene feedback change 3/47, with TypeScript passing. Reference parsing and access behavior passed 9 suites/70 selected tests. Windows RN Web covered synthetic configuration edits, external replacement/deletion conflicts, same-revision scene replacement during deletion confirmation, draft recovery, reload persistence, reference lists and loaded offline access rules. Persistence-wait timing remains host-only. Browser data and task helpers were removed and debug services stopped. The Android device has no com.islemind.app installation and Expo Go 54.0.8 is incompatible with source Expo 57; native, screen-reader, visual and full-application acceptance remain open. All 41 remote Actions IDs stayed unchanged after the fixes. No build, export, install, workflow dispatch or PR was used."
+    "checkpointReason": "This source patch groups chat navigation and stale-action fixes, provider settings and model catalog reliability, safer date handling in imports and saved content, and update channel and APK cache recovery. Targeted host regressions passed, including 120 system settings tests, 19 model catalog tests, 40 update channel tests, 51 APK cache and startup tests, and 11 chat model lock tests, with TypeScript passing. Android runtime, actual system sharing, native connection release, and complete visual and accessibility acceptance are not established by these checks. This advances source identity only; the previous GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
