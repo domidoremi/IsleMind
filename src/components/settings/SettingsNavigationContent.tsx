@@ -1,10 +1,10 @@
 import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
 import { useAppNavigation } from '@/presentation/app-shell/AppNavigationContext'
 import { AnimatedNavigationTrigger } from '@/components/navigation/AnimatedNavigationTrigger'
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Keyboard, StyleSheet, View } from 'react-native'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Keyboard, Platform, StyleSheet, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
-import { Text } from '@/components/ui/AppText'
+import { Text, type TextInput } from '@/components/ui/AppText'
 import { router, type Href } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, IsleSearchField } from '@/components/ui/isle'
@@ -44,14 +44,20 @@ const SettingsSearch = memo(function SettingsSearch({ children, hasConnections }
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const { query, setQuery, failure, retry } = useSettingsSearch()
+  const searchRef = useRef<TextInput>(null)
   const [settled, setSettled] = useState(query)
   useEffect(() => { const timer = setTimeout(() => setSettled(query), 120); return () => clearTimeout(timer) }, [query])
   const index = useMemo(() => buildSettingsIndex(key => t(key)), [t, i18n.language])
   const results = useMemo(() => searchSettingsIndex(index, settled), [index, settled])
   const searching = Boolean(settled.trim())
+  function clearSearch() {
+    setSettled('')
+    if (Platform.OS === 'web') searchRef.current?.focus()
+  }
   return <View style={{ flex: 1, minHeight: 0, gap: 12 }}>
     <View testID="settings-search-commands" style={{ gap: 8 }}>
-      <IsleSearchField value={query} onChangeText={setQuery} placeholder={t('settings.search')} accessibilityLabel={t('settings.search')} clearAccessibilityLabel={t('common.clearSearch')} onClear={() => { setQuery(''); setSettled('') }} />
+      <IsleSearchField inputRef={searchRef} value={query} onChangeText={setQuery} placeholder={t('settings.search')}
+        accessibilityLabel={t('settings.search')} clearAccessibilityLabel={t('common.clearSearch')} onClear={clearSearch} />
       {failure ? <View style={{ gap: 8 }}>
       <Text accessibilityRole="alert" style={{ color: colors.ui.tone.danger.foreground }}>{t(failure === 'load' ? 'settingsSubsystem.loadFailed' : 'settingsWorkspace.saveFailed')}</Text>
       <IsleButton compact label={t('common.retry')} onPress={retry} />

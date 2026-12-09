@@ -3,7 +3,8 @@ import { router } from 'expo-router'
 import { useSettingsStore } from '@/store/settingsStore'
 import { SettingsNavigationContent } from './SettingsNavigationContent'
 import type { CanonicalThemeId } from '@/types/settingsContracts'
-import { Dimensions, useWindowDimensions } from 'react-native'
+import { Dimensions, Platform, TextInput, useWindowDimensions } from 'react-native'
+import type { IsleSearchFieldProps } from '@/components/ui/isle/SearchField'
 import { createSettingsSearchPersistence, SETTINGS_SEARCH_SCHEMA } from '@/modules/settings'
 import {
   bindSettingsStorePersistence,
@@ -32,7 +33,16 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('@/components/ui/isle', () => ({
   IslePressable: require('react-native').Pressable,
   IsleMotionFrame: require('react-native').View,
-  IsleSearchField: require('react-native').TextInput,
+  IsleSearchField: ({ inputRef, onChangeText, onClear, clearAccessibilityLabel, ...props }: IsleSearchFieldProps) => {
+    const React = require('react')
+    const { Pressable, TextInput } = require('react-native')
+    return React.createElement(React.Fragment, null,
+      React.createElement(TextInput, { ...props, ref: inputRef, onChangeText }),
+      props.value ? React.createElement(Pressable, {
+        accessibilityRole: 'button', accessibilityLabel: clearAccessibilityLabel,
+        onPress: () => { onChangeText?.(''); onClear?.() },
+      }) : null)
+  },
   IsleButton: ({ label, onPress }: any) => {
     const React = require('react')
     const { Pressable, Text } = require('react-native')
@@ -89,6 +99,40 @@ it('updates input immediately but isolates debounced search from store subscribe
   await screen.unmount()
   expect(cancel).toHaveBeenCalledWith(debounce)
 })
+
+it.each(['web', 'android'] as const)('clears settings search immediately with the expected input focus on %s', async os => {
+  jest.useFakeTimers()
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (os === 'web') Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  const focus = jest.spyOn(TextInput.prototype, 'focus').mockClear()
+  try {
+    const screen = await render(<SettingsNavigationContent />)
+    try {
+      const search = screen.getByLabelText('settings.search')
+      await fireEvent.changeText(search, 'temperature')
+      await act(() => jest.advanceTimersByTime(120))
+      expect(screen.getByTestId('settings-result-temperature')).toBeTruthy()
+
+      await fireEvent.press(screen.getByRole('button', { name: 'common.clearSearch' }))
+      expect(screen.getByLabelText('settings.search')).toBe(search)
+      expect(search).toHaveProp('value', '')
+      expect(screen.queryByTestId('settings-search-results')).toBeNull()
+      expect(screen.getByTestId('settings-entry-preferences')).toBeTruthy()
+      expect(savedQuery).toEqual({ schema: SETTINGS_SEARCH_SCHEMA, query: '' })
+      expect(focus).toHaveBeenCalledTimes(os === 'web' ? 1 : 0)
+    } finally {
+      await screen.unmount()
+    }
+  } finally {
+    platform.restore()
+    if (os === 'web') {
+      if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+  }
+})
+
 it('keeps field-level matches out of category lists', async () => {
   const screen = await render(<SettingsNavigationContent category="privacy" />)
   expect(screen.getByTestId('settings-entry-governance')).toBeTruthy()
