@@ -4,6 +4,7 @@ import catalog from '../../assets/models/catalog.json'
 import { BUNDLED_LOCAL_EMBEDDING_MODELS } from '@/generated/modelBundle'
 import {
   createLocalEmbeddingModelCatalogPolicy,
+  hasCompleteLocalModelManifest,
   type LocalEmbeddingModel,
   type LocalEmbeddingModelPreference,
   type LocalEmbeddingModelSelection,
@@ -50,7 +51,7 @@ export function verifyConfiguredLocalEmbeddingModel(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const model = localEmbeddingModelCatalogPolicy.getModel(modelId)
-  if (!model) return Promise.resolve(false)
+  if (!model || !hasCompleteLocalModelManifest(model)) return Promise.resolve(false)
   return verifyCatalogModel(model, source, signal)
 }
 

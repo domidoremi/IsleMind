@@ -567,6 +567,28 @@ it('does not verify or enable a model when the preference names an ID without an
   expectNoRecoveryArtifacts(f)
 })
 
+it.each(['embeddinggemma-300m', 'bge-small-en-v1.5'])('keeps the incomplete %s catalog entry planned despite a saved selection and index entry', async modelId => {
+  const raw = JSON.stringify({ records: { [modelId]: { ...installed, modelId } }, failed: {} })
+  const f = owner(raw)
+  const preference = { localEmbeddingModelId: modelId, localEmbeddingModelSource: 'downloaded' } as const
+  const { verifyConfiguredLocalEmbeddingModel } = jest.requireActual<typeof import('./localModelCatalog')>('./localModelCatalog')
+
+  await expect(verifyConfiguredLocalEmbeddingModel(modelId, 'downloaded')).resolves.toBe(false)
+  await expect(listLocalEmbeddingModelViews(preference)).resolves.toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      model: expect.objectContaining({ id: modelId }),
+      status: 'planned', source: 'none', active: false, downloaded: true,
+    }),
+  ]))
+  expect(f.verify).not.toHaveBeenCalled()
+  await expect(mockPolicy.resolveActiveModel(preference)).resolves.toMatchObject({
+    model: { id: standardId }, source: 'bundled', reason: 'bundled-fallback',
+  })
+  expect(f.verify).toHaveBeenCalledTimes(1)
+  expect(f.records.get(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(raw)
+  expectNoRecoveryArtifacts(f)
+})
+
 it('retires a selected-model status read cancelled during file verification', async () => {
   const f = owner()
   const controller = new AbortController()

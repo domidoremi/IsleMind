@@ -15,7 +15,17 @@ export interface LocalKnowledgeCapabilitySettings {
 }
 
 export function isDownloadableLocalModel(view: LocalKnowledgeModelView): boolean {
-  return view.model.files.length > 0 && view.model.sizeBytes > 0
+  return hasCompleteLocalModelManifest(view.model)
+}
+
+export function hasCompleteLocalModelManifest({ files, sizeBytes }: LocalKnowledgeModelView['model']): boolean {
+  return sizeBytes > 0 && files.length > 0 && files.every(file =>
+    typeof file === 'object' && file !== null && 'sha256' in file && isLocalModelSha256(file.sha256),
+  )
+}
+
+export function isLocalModelSha256(value: unknown): boolean {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value)
 }
 
 export function splitLocalModelViews<T extends LocalKnowledgeModelView>(

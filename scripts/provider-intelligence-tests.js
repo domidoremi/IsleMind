@@ -31218,7 +31218,7 @@ https://gateway.example/messages`
   )
   assert.equal(formatModelBytes(1024 * 1024), '1.0 MB')
   const downloadableLocalModelView = {
-    model: { id: 'downloadable-local', name: 'Downloadable Local', files: [{ path: 'model.onnx', bytes: 12 }], sizeBytes: 12 },
+    model: { id: 'downloadable-local', name: 'Downloadable Local', files: [{ path: 'model.onnx', bytes: 12, sha256: '0'.repeat(64) }], sizeBytes: 12 },
     source: 'none',
     status: 'available',
     active: false,

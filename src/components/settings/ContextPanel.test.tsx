@@ -3078,21 +3078,25 @@ it('shows an unavailable selected model and repairs its installed copy without d
   })
 
   const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
-  await waitFor(() => expect(screen.getByText('contextPanel.localModel.statusFailed')).toBeTruthy())
-  expect(screen.queryByText('contextPanel.localModel.statusEnabled')).toBeNull()
-  expect(screen.queryByLabelText(localModelAction('enable'))).toBeNull()
-  expect(screen.getByLabelText(localModelAction('delete'))).toBeTruthy()
-  expect(f.records.get(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(raw)
-  expect(mockUpdate).not.toHaveBeenCalled()
-  expect(f.adapter.setItem).not.toHaveBeenCalled()
+  try {
+    await waitFor(() => expect(screen.getByLabelText(localModelAction('download'))).not.toBeDisabled())
+    expect(screen.getByText('contextPanel.localModel.statusFailed')).toBeTruthy()
+    expect(screen.queryByText('contextPanel.localModel.statusEnabled')).toBeNull()
+    expect(screen.queryByLabelText(localModelAction('enable'))).toBeNull()
+    expect(screen.getByLabelText(localModelAction('delete'))).toBeTruthy()
+    expect(f.records.get(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(raw)
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(f.adapter.setItem).not.toHaveBeenCalled()
 
-  await fireEvent.press(screen.getByLabelText(localModelAction('download')))
-  await waitFor(() => expect(screen.getByText('contextPanel.localModel.statusEnabled')).toBeTruthy())
-  expect(mockConfirm).toHaveBeenCalledTimes(1)
-  expect(mockModelDownload).toHaveBeenCalledTimes(1)
-  expect(mockModelDelete).not.toHaveBeenCalled()
-  expect(mockSettings).toMatchObject({ localEmbeddingModelId: modelId, localEmbeddingModelSource: 'downloaded' })
-  await screen.unmount()
+    await fireEvent.press(screen.getByLabelText(localModelAction('download')))
+    await waitFor(() => expect(screen.getByText('contextPanel.localModel.statusEnabled')).toBeTruthy())
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(mockModelDownload).toHaveBeenCalledTimes(1)
+    expect(mockModelDelete).not.toHaveBeenCalled()
+    expect(mockSettings).toMatchObject({ localEmbeddingModelId: modelId, localEmbeddingModelSource: 'downloaded' })
+  } finally {
+    await screen.unmount()
+  }
 })
 
 it('acknowledges a saved model choice without reporting it as enabled when verification fails', async () => {
@@ -3100,15 +3104,19 @@ it('acknowledges a saved model choice without reporting it as enabled when verif
   const raw = JSON.stringify({ records: { [modelId]: { modelId, source: 'downloaded', bytes: 100 } }, failed: {} })
   const f = ownedModelDirectory(raw, async () => false)
   const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
-  await fireEvent.press(await screen.findByLabelText(localModelAction('enable')))
-  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({
-    title: 'settingsWorkspace.saved', message: f.model.name,
-  })))
-  expect(screen.getByText('contextPanel.localModel.statusFailed')).toBeTruthy()
-  expect(screen.queryByText('contextPanel.localModel.statusEnabled')).toBeNull()
-  expect(mockSettings).toMatchObject({ localEmbeddingModelId: modelId, localEmbeddingModelSource: 'downloaded' })
-  expect(f.adapter.setItem).not.toHaveBeenCalled()
-  await screen.unmount()
+  try {
+    await waitFor(() => expect(screen.getByLabelText(localModelAction('enable'))).not.toBeDisabled())
+    await fireEvent.press(screen.getByLabelText(localModelAction('enable')))
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'settingsWorkspace.saved', message: f.model.name,
+    })))
+    expect(screen.getByText('contextPanel.localModel.statusFailed')).toBeTruthy()
+    expect(screen.queryByText('contextPanel.localModel.statusEnabled')).toBeNull()
+    expect(mockSettings).toMatchObject({ localEmbeddingModelId: modelId, localEmbeddingModelSource: 'downloaded' })
+    expect(f.adapter.setItem).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+  }
 })
 
 it('cancels a superseded model catalog read and the current read when closing settings', async () => {
@@ -3136,6 +3144,22 @@ it('cancels a superseded model catalog read and the current read when closing se
     await act(async () => { initial.resolve([]); current.resolve([]) })
   }
   expect(mockLocalModels.mock.calls[1][1]?.aborted).toBe(true)
+})
+
+it('shows details instead of a download action for a model with a placeholder checksum', async () => {
+  const view = localModelFixture()
+  view.status = 'planned'
+  view.model.sizeBytes += 20
+  view.model.files = [...view.model.files, { path: 'tokenizer.json', bytes: 20, sha256: 'placeholder-to-be-verified' }]
+  mockLocalModels.mockResolvedValue([view])
+  const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
+  try {
+    await screen.findByText(view.model.name)
+    expect(screen.queryByLabelText('contextPanel.localModel.detailsFor')).not.toBeNull()
+    expect(screen.queryByLabelText(localModelAction('download'))).toBeNull()
+  } finally {
+    await screen.unmount()
+  }
 })
 
 it.each(modelDirectoryThemeCases)('keeps persisted model read errors visible for $family in $mode until explicit fresh reload', async ({ family, mode }) => {

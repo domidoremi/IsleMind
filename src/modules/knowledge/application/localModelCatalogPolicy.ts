@@ -1,5 +1,6 @@
 import * as v from 'valibot'
 
+import { hasCompleteLocalModelManifest, isLocalModelSha256 } from '../domain/localKnowledgeModelPolicy'
 import type {
   LocalModelStateRecord,
   LocalModelStateRepository,
@@ -168,7 +169,7 @@ const fileHashSchema = v.pipe(
   v.string(),
   v.maxLength(64),
   v.check(
-    (value) => /^[a-f0-9]{64}$/i.test(value) || value === 'placeholder-to-be-verified',
+    (value) => isLocalModelSha256(value) || value === 'placeholder-to-be-verified',
     'Local-model file hashes must be SHA-256 values or the explicit unverified placeholder.',
   ),
 )
@@ -318,7 +319,7 @@ export function createLocalEmbeddingModelCatalogPolicy(
     for (const model of models) {
       if (
         !model.experimental
-        && isRunnableModel(model)
+        && hasCompleteLocalModelManifest(model)
         && ownEntry(state.records, model.id)?.source === 'downloaded'
         && await verifyAvailability(model, 'downloaded', options.signal)
       ) {
@@ -330,7 +331,7 @@ export function createLocalEmbeddingModelCatalogPolicy(
       if (
         model
         && !model.experimental
-        && isRunnableModel(model)
+        && hasCompleteLocalModelManifest(model)
         && await verifyAvailability(model, 'bundled', options.signal)
       ) {
         return { model, source: 'bundled', reason: 'bundled-fallback' }
@@ -349,7 +350,7 @@ export function createLocalEmbeddingModelCatalogPolicy(
   function requestedSelection(preference: LocalEmbeddingModelPreference): LocalEmbeddingModelSelection | null {
     const model = getModel(preference.localEmbeddingModelId)
     const source = preference.localEmbeddingModelSource
-    return model && isRunnableModel(model) && (source === 'downloaded' || source === 'bundled')
+    return model && hasCompleteLocalModelManifest(model) && (source === 'downloaded' || source === 'bundled')
       ? { model, source, reason: 'requested' }
       : null
   }
@@ -391,19 +392,21 @@ function projectModelView(
   state: LocalModelStateReconciliation,
   bundledIdSet: ReadonlySet<string>,
 ): LocalEmbeddingModelView {
-  const planned = !isRunnableModel(model)
+  const planned = !hasCompleteLocalModelManifest(model)
   const record = ownEntry(state.records, model.id)
   const bundled = bundledIdSet.has(model.id)
   const downloaded = record?.source === 'downloaded'
   const active = requested?.available ?? false
   const failed = ownEntry(state.failed, model.id)
-  const source = requested
-    ? requested.available ? requested.source : 'none'
-    : downloaded
-      ? 'downloaded'
-      : bundled
-        ? 'bundled'
-        : 'none'
+  const source = planned
+    ? 'none'
+    : requested
+      ? requested.available ? requested.source : 'none'
+      : downloaded
+        ? 'downloaded'
+        : bundled
+          ? 'bundled'
+          : 'none'
   const status: LocalEmbeddingModelStatus = planned
     ? 'planned'
     : requested
@@ -487,10 +490,6 @@ function isSafeRelativeFilePath(value: string): boolean {
   if (value.startsWith('/') || value.startsWith('\\') || value.includes('\\')) return false
   const segments = value.split('/')
   return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
-}
-
-function isRunnableModel(model: LocalEmbeddingModel): boolean {
-  return model.files.length > 0 && model.sizeBytes > 0
 }
 
 function throwIfAborted(signal?: AbortSignal): void {

@@ -27,6 +27,19 @@ function fixture() {
   return { port, installer: createLocalModelArtifactInstaller(port, { now: () => 3 }) }
 }
 
+it('rejects a download with an incomplete file manifest before touching files or the network', async () => {
+  const { port, installer } = fixture()
+  port.download.mockResolvedValue({ status: 200 })
+  port.sha256File.mockResolvedValue(model.files[0].sha256)
+  const incomplete = {
+    ...model, sizeBytes: 2,
+    files: [...model.files, { path: 'tokenizer.json', bytes: 1, sha256: 'placeholder-to-be-verified' }],
+  }
+
+  await expect(installer.install(incomplete, { rootDirectory })).rejects.toThrow('complete download manifest')
+  for (const operation of Object.values(port)) expect(operation).not.toHaveBeenCalled()
+})
+
 it('removes owned staging created before mkdir reports cancellation', async () => {
   const { port, installer } = fixture()
   const controller = new AbortController()

@@ -1272,7 +1272,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       const selection = modelSelectionRevisionRef.current
       requireLocalModelConsent(reviewedView, target, consent)
       if (kind === 'enable' && reviewedView.source === 'none') return
-      if (kind === 'download' && (!reviewedView.model.files.length || reviewedView.model.sizeBytes <= 0)) {
+      if (kind === 'download' && !isDownloadableLocalModel(reviewedView)) {
         showLocalModelDetails(reviewedView)
         return
       }

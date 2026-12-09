@@ -1,3 +1,4 @@
+import { hasCompleteLocalModelManifest } from '../domain/localKnowledgeModelPolicy'
 import type {
   LocalModelFileInfo,
   LocalModelFileIntegrityPort,
@@ -95,8 +96,8 @@ export function createLocalModelArtifactInstaller(
     model: LocalModelArtifactDescriptor,
     options: LocalModelArtifactInstallOptions,
   ): Promise<LocalModelArtifactInstallResult> {
-    if (!model.files.length || model.sizeBytes <= 0) {
-      throw new Error(`Model ${model.id} is listed as an optional capability, but downloadable files are not packaged in this catalog yet.`)
+    if (!hasCompleteLocalModelManifest(model)) {
+      throw new Error(`Model ${model.id} does not have a complete download manifest.`)
     }
     if (!options.rootDirectory) throw new Error('File storage is unavailable.')
     throwIfAborted(options.signal)
