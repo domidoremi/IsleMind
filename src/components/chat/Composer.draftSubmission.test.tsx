@@ -32,6 +32,7 @@ import { createConversationMessageController, type ConversationMessageInput } fr
 import { bindConversationMessageRuntime, captureConversationMessageAttachments, releaseConversationMessageRuntime, type ConversationMessageRuntime } from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
 import { CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR, notifyConversationEditorInvalidation, withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { pickDocument } from '@/services/attachment'
+import type { transcribeLocalAudio } from '@/services/speech'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 
 import { Composer } from './Composer'
@@ -47,6 +48,10 @@ const mockGetDocument = jest.fn<ReturnType<DocumentRepository['get']>, Parameter
 const mockListDocuments = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>()
 let mockUseActualSavedDocumentPicker = false
 let mockTranslateAttachmentNames = false
+let mockUseActualVoiceInput = false
+const mockIdleVoiceInput = { state: { phase: 'idle' as const }, cancel: async () => {} }
+const mockVoiceRecorder = {}
+const mockTranscribeLocalAudio = jest.fn<ReturnType<typeof transcribeLocalAudio>, Parameters<typeof transcribeLocalAudio>>()
 jest.mock('@/bootstrap/documentLibrary', () => ({ documentLibrary: {
   get: (...args: Parameters<DocumentRepository['get']>) => mockGetDocument(...args),
   list: (...args: Parameters<DocumentRepository['list']>) => mockListDocuments(...args),
@@ -77,7 +82,21 @@ jest.mock('@/components/ui/ProviderBrandIcon', () => ({ ProviderBrandIcon: () =>
 jest.mock('@/components/ui/HighFrameSpinner', () => ({ HighFrameSpinner: () => null }))
 jest.mock('./theme-surfaces/ChatThemeSurfaces', () => ({ ChatComposerThemeSurface: require('react-native').View }))
 jest.mock('@/services/attachment', () => ({ pickDocument: jest.fn(), pickImage: jest.fn(), takePhoto: jest.fn() }))
-jest.mock('./useComposerVoiceInput', () => ({ useComposerVoiceInput: () => ({ state: { phase: 'idle' } }) }))
+jest.mock('@/services/speech', () => ({
+  useLocalAudioRecorder: () => ({ recorder: mockVoiceRecorder, durationMillis: 0 }),
+  getAudioRecordingAvailability: () => 'available',
+  requestMicrophonePermission: async () => ({ granted: true }),
+  startLocalAudioRecording: async () => {},
+  cancelLocalAudioRecording: async () => {},
+  stopLocalAudioRecording: async () => 'file:///draft-reset-recording.m4a',
+  transcribeLocalAudio: (...args: Parameters<typeof transcribeLocalAudio>) => mockTranscribeLocalAudio(...args),
+  deleteLocalAudioRecording: async () => {},
+}))
+jest.mock('./useComposerVoiceInput', () => ({
+  useComposerVoiceInput: (options: Parameters<typeof import('./useComposerVoiceInput').useComposerVoiceInput>[0]) => mockUseActualVoiceInput
+    ? jest.requireActual<typeof import('./useComposerVoiceInput')>('./useComposerVoiceInput').useComposerVoiceInput(options)
+    : mockIdleVoiceInput,
+}))
 jest.mock('./CodeWorkspaceSheet', () => ({ CodeWorkspaceSheet: () => null }))
 jest.mock('@/platform/native/restoreAccessibilityFocus', () => ({ restoreAccessibilityFocus: jest.fn() }))
 jest.mock('./SavedDocumentPicker', () => {
@@ -211,6 +230,103 @@ it.each(['attachment chip', 'context review'] as const)('preserves the draft aft
     notifyConversationComposerDraftReset()
     releaseConversationComposerDraftPersistence(persistence)
     platform.restore()
+  }
+})
+
+it('ignores a pending voice transcript after draft reset and accepts a fresh recording', async () => {
+  const key = 'voice-transcript-reset'
+  let stored: unknown = null
+  const persistence = createConversationComposerDraftPersistence({ storage: {
+    read: async () => stored,
+    write: async value => { stored = value },
+    remove: async () => { stored = null },
+  } })
+  await persistence.save(key, 'Before clearing the draft')
+  let finishTranscription!: (text: string) => void
+  const pendingTranscription = new Promise<string>(resolve => { finishTranscription = resolve })
+  mockTranscribeLocalAudio.mockReturnValueOnce(pendingTranscription).mockResolvedValueOnce('Fresh recording')
+  mockUseActualVoiceInput = true
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+
+  try {
+    const rendered = view = await render(<Composer draftPersistenceKey={key} onSend={jest.fn()} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => rendered.getByLabelText('chat.inputAccessibility')
+    expect(input()).toHaveProp('value', 'Before clearing the draft')
+    await fireEvent.press(rendered.getByRole('button', { name: 'chat.voiceInput' }))
+    await waitFor(() => expect(rendered.getAllByRole('button', { name: 'chat.stopRecording' })[0]).toBeEnabled())
+    await fireEvent.press(rendered.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+    await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+
+    await act(async () => { await resetConversationComposerDrafts(() => persistence.clear()) })
+    expect(input()).toHaveProp('value', '')
+    await fireEvent.changeText(input(), 'New draft after clearing')
+    await act(async () => { finishTranscription('Speech recorded before clearing'); await pendingTranscription })
+    expect(input()).toHaveProp('value', 'New draft after clearing')
+
+    await waitFor(() => expect(rendered.getByRole('button', { name: 'chat.voiceInput' })).toBeEnabled())
+    await fireEvent.press(rendered.getByRole('button', { name: 'chat.voiceInput' }))
+    await waitFor(() => expect(rendered.getAllByRole('button', { name: 'chat.stopRecording' })[0]).toBeEnabled())
+    await fireEvent.press(rendered.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+    await waitFor(() => expect(input()).toHaveProp('value', 'New draft after clearing\nFresh recording'))
+  } finally {
+    try {
+      await act(async () => { finishTranscription(''); await pendingTranscription })
+      await view?.unmount()
+    } finally {
+      mockUseActualVoiceInput = false
+      mockTranscribeLocalAudio.mockReset()
+      notifyConversationComposerDraftReset()
+      releaseConversationComposerDraftPersistence(persistence)
+    }
+  }
+})
+
+it('preserves the draft and pending voice transcript after a failed draft reset', async () => {
+  const key = 'voice-transcript-failed-reset'
+  const content = 'Draft to retain'
+  let stored: unknown = null
+  const persistence = createConversationComposerDraftPersistence({ storage: {
+    read: async () => stored,
+    write: async value => { stored = value },
+    remove: async () => { throw new Error('storage unavailable') },
+  } })
+  await persistence.save(key, content)
+  let finishTranscription!: (text: string) => void
+  const pendingTranscription = new Promise<string>(resolve => { finishTranscription = resolve })
+  mockTranscribeLocalAudio.mockReturnValueOnce(pendingTranscription)
+  mockUseActualVoiceInput = true
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+
+  try {
+    const rendered = view = await render(<Composer draftPersistenceKey={key} onSend={jest.fn()} viewportHeight={800}
+      horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => rendered.getByLabelText('chat.inputAccessibility')
+    expect(input()).toHaveProp('value', content)
+    await fireEvent.press(rendered.getByRole('button', { name: 'chat.voiceInput' }))
+    await waitFor(() => expect(rendered.getAllByRole('button', { name: 'chat.stopRecording' })[0]).toBeEnabled())
+    await fireEvent.press(rendered.getAllByRole('button', { name: 'chat.stopRecording' })[0])
+    await waitFor(() => expect(mockTranscribeLocalAudio).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      await expect(resetConversationComposerDrafts(() => persistence.clear())).rejects.toThrow('storage unavailable')
+    })
+    expect(input()).toHaveProp('value', content)
+    expect(input()).toHaveProp('editable', true)
+    await act(async () => { finishTranscription('Speech to retain'); await pendingTranscription })
+    expect(input()).toHaveProp('value', `${content}\nSpeech to retain`)
+  } finally {
+    try {
+      await act(async () => { finishTranscription(''); await pendingTranscription })
+      await view?.unmount()
+    } finally {
+      mockUseActualVoiceInput = false
+      mockTranscribeLocalAudio.mockReset()
+      notifyConversationComposerDraftReset()
+      releaseConversationComposerDraftPersistence(persistence)
+    }
   }
 })
 

@@ -35,7 +35,7 @@ import { useComposerVoiceInput } from './useComposerVoiceInput'
 import { useComposerDraftPersistence } from './useComposerDraftPersistence'
 import { ChatWorkspaceDraftContext } from './useChatWorkspaceDraftSession'
 import { hasTemporaryDraftAttachments, isTemporaryDraftAttachment } from '@/presentation/features/conversations/conversationDraftDocuments'
-import { getConversationComposerDraftResetStatus } from '@/presentation/features/conversations/conversationComposerDraftCommand'
+import { getConversationComposerDraftResetStatus, subscribeConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import { usePublishChatContextDraft } from './chatContextDraft'
 import { MessageInput, SendButton } from './FloatingComposerSurfaces'
 import { ChatComposerThemeSurface } from './theme-surfaces/ChatThemeSurfaces'
@@ -288,6 +288,10 @@ export function Composer({
     enabled: !disabled && isMultimodalEntryAvailable('voice'),
     onTranscript: appendVoiceTranscript,
   })
+  const cancelVoiceInput = voiceInput.cancel
+  useEffect(() => subscribeConversationComposerDraftReset(() => {
+    void cancelVoiceInput()
+  }), [cancelVoiceInput])
   const recording = voiceInput.state.phase === 'recording'
   const voiceBusy = composerVoiceIsBusy(voiceInput.state)
   const voiceHardUnavailable = voiceInput.state.phase === 'error' && (
