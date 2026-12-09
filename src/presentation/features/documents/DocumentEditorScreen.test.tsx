@@ -1454,6 +1454,27 @@ it('requires explicit generation, review, acceptance and then a separate revisio
   expect(f.durable().origin?.messageStatus).toBe('cancelled')
 })
 
+it('does not mark a proposal stale when two accept presses arrive before the editor renders', async () => {
+  const f = fixture()
+  const pending = deferred<SavedDocument>()
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  await openRevision(view)
+  await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+  f.get.mockReturnValueOnce(pending.promise)
+  const accept = view.getByRole('button', { name: 'documents.revision.accept' })
+  await act(async () => {
+    await Promise.all([fireEvent.press(accept), fireEvent.press(accept)])
+  })
+  const staleWhilePending = view.queryByText('documents.revision.staleProposal') !== null
+  await act(() => pending.resolve(f.durable()))
+
+  expect(f.get).toHaveBeenCalledTimes(2)
+  expect(staleWhilePending).toBe(false)
+  expect(view.queryByText('documents.revision.staleProposal')).toBeNull()
+  expect(view.getByTestId('document-body')).toHaveProp('value', 'Proposed body')
+  expect(f.save).not.toHaveBeenCalled()
+})
+
 it('reads only on demand and sends a source only after an explicit include selection', async () => {
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)

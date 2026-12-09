@@ -37,6 +37,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const [proposal, setProposal] = useState<{ base: DocumentRevisionBase; body: string; target: DocumentRevisionTarget; sources: DocumentRevisionSource[] }>()
   const operation = useRef<AbortController | null>(null)
   const sourceRead = useRef<AbortController | null>(null)
+  const accepting = useRef(false)
   const latest = useRef({ draft, saved, port, disabled })
   latest.current = { draft, saved, port, disabled }
   const target = targetIndex === undefined ? undefined : targets[Number(targetIndex)]
@@ -120,9 +121,13 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   }
 
   async function accept(retainSources = false) {
-    if (!proposal || disabled || proposal.base.draft !== latest.current.draft || proposal.base.saved !== latest.current.saved) return
-    if (await onAccept(proposal.base, proposal.body, retainSources ? proposal.sources : undefined)) setProposal(undefined)
-    else setError('staleProposal')
+    if (!proposal || disabled || accepting.current || proposal.base.draft !== latest.current.draft || proposal.base.saved !== latest.current.saved) return
+    // A second press can arrive before the editor renders its disabled state.
+    accepting.current = true
+    try {
+      if (await onAccept(proposal.base, proposal.body, retainSources ? proposal.sources : undefined)) setProposal(undefined)
+      else setError('staleProposal')
+    } finally { accepting.current = false }
   }
 
   const citations = (draft.origin?.citations ?? []).filter((citation, index, all) => citation.type !== 'web'
