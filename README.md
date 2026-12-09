@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.47` |
-| Source Android versionCode | `172` |
+| Current source version | `1.1.48` |
+| Source Android versionCode | `173` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,12 +61,12 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Selecting messages or streaming a reply no longer redraws unchanged history rows.
-- Leaving a chat dismisses its pending message confirmations and suppresses late feedback.
-- Provider settings preserve invalid model drafts for correction and refresh credential status after edits.
-- Update checks ignore results from a previously selected channel, and APK cache cleanup can retry failed items.
+- Returning to the document editor refreshes the revision models. Choose again if the selected model or its connection changed.
+- Leaving the editor cancels pending edit confirmations, and a second Accept press no longer reports that the revision proposal is out of date.
+- On the web, keyboard focus moves to the page heading if a refresh empties the document library and removes the focused search or sort control.
+- APK update preparation can restart when a previously unavailable candidate comes back and meets the automatic download conditions.
 
-[Full source update notes](docs/release/v1.1.47.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.48.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -240,7 +240,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.47-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.48-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 

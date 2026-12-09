@@ -17,25 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.47",
-  "sourceAndroidVersionCode": 172,
-  "includedThroughCommit": "a1d75eb7558cb9d1bde2c5981a8504dcb145d762",
+  "sourceVersion": "1.1.48",
+  "sourceAndroidVersionCode": 173,
+  "includedThroughCommit": "36440880f6bf2b5d22bff0e35439447527bfd850",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.46",
-    "previousVersionTag": "v1.1.46",
-    "previousVersionCommit": "c604e4d2d7fdfd44708cde85dc3f2797f8e57f64",
-    "previousIncludedThroughCommit": "cfdfdb3a5138135d0a5a0d01138805d0f17ef049",
+    "previousVersion": "1.1.47",
+    "previousVersionCommit": "4f6d370f8ba63b243f8c8bc68f8148c035429b52",
+    "previousIncludedThroughCommit": "a1d75eb7558cb9d1bde2c5981a8504dcb145d762",
     "verifiedLatestPushes": [
-      "0abf054a6f177d7cc641f46c77718904fdccedad",
-      "b60bec0f47c1a05e76e01d99fa8d48dbe428219a",
-      "03e419f006678883aab8b8147d808db860c348d5",
-      "ec8d5d883c9000de90393683415616b8d0d5cab6",
-      "fa936791ad15b2a269f1a1039c22df3eb7be6d3f",
-      "6ef611046b971dfbe4759321b256098e73efcc82",
-      "a1d75eb7558cb9d1bde2c5981a8504dcb145d762"
+      "94777f392b84625794936b73752f4b07a5b47229",
+      "dbedb5f42b41b24416af2e36b3f2c5a84c7c606a",
+      "a12915f8703d1b5d1fb9360747e5cafbc910cdc1",
+      "e95eeeb979b2a3df4af48a8c41545dd494d51794",
+      "36440880f6bf2b5d22bff0e35439447527bfd850"
     ],
-    "checkpointReason": "This source patch groups chat navigation and stale-action fixes, provider settings and model catalog reliability, safer date handling in imports and saved content, and update channel and APK cache recovery. Targeted host regressions passed, including 120 system settings tests, 19 model catalog tests, 40 update channel tests, 51 APK cache and startup tests, and 11 chat model lock tests, with TypeScript passing. Android runtime, actual system sharing, native connection release, and complete visual and accessibility acceptance are not established by these checks. This advances source identity only; the previous GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "Leaving the editor invalidates pending edit confirmations, repeated acceptance does not report a false stale proposal, and returning to an open revision panel reflects current model settings without silently switching targets. When a document library refresh removes the focused search or sort control, the web library hands focus to its heading. Automatic preparation can retry when a temporarily unavailable APK candidate reappears. Host validation passed 136 editor and navigation tests, 58 document library tests and 26 revision service and automatic APK update tests, plus TypeScript and product experience compatibility checks. Real browser focus, native focus, on-device model changes and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
