@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native'
 import { AppState, type AppStateStatus } from 'react-native'
-import { createModelsDevSync } from '@/modules/providers/modelsDevSync'
+import { createModelsDevSync, MODELS_DEV_REFRESH_INTERVAL_MS, MODELS_DEV_RETRY_INTERVAL_MS } from '@/modules/providers/modelsDevSync'
 import { useModelsDevSync } from './useModelsDevSync'
 
 const mockHydrate = jest.fn().mockResolvedValue(undefined)
@@ -10,7 +10,7 @@ const mockNetworkRemove = jest.fn()
 let mockNetwork: (state: { isConnected: boolean; isInternetReachable: boolean }) => void
 let mockInitialNetwork: Promise<unknown>
 jest.mock('@/bootstrap/modelsDevSync', () => ({ modelsDevSync: {
-  hydrate: () => mockHydrate(), refresh: (...args: unknown[]) => mockRefresh(...args), nextRefreshAt: () => mockNextRefresh(),
+  hydrate: () => mockHydrate(), refresh: (...args: unknown[]) => mockRefresh(...args), nextRefreshDelayMs: () => mockNextRefresh(),
 } }))
 jest.mock('expo-network', () => ({
   getNetworkStateAsync: () => mockInitialNetwork,
@@ -22,7 +22,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockHydrate.mockResolvedValue(undefined)
   mockRefresh.mockResolvedValue('updated')
-  mockNextRefresh.mockImplementation(() => Date.now() + 24 * 60 * 60 * 1000)
+  mockNextRefresh.mockReturnValue(MODELS_DEV_REFRESH_INTERVAL_MS)
   mockInitialNetwork = Promise.resolve({ isConnected: true, isInternetReachable: true })
 })
 afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers() })
@@ -127,7 +127,7 @@ it.each(['background', 'offline'] as const)('does not start a catalog request wh
     loadCatalog, writeCache: async () => {}, publish: jest.fn() })
   mockHydrate.mockImplementation(sync.hydrate)
   mockRefresh.mockImplementation(sync.refresh)
-  mockNextRefresh.mockImplementation(sync.nextRefreshAt)
+  mockNextRefresh.mockImplementation(sync.nextRefreshDelayMs)
   jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => { activity = listener; return { remove: jest.fn() } })
   const hook = await renderHook(() => useModelsDevSync(true))
 
@@ -154,7 +154,7 @@ it.each(['background', 'offline'] as const)('rechecks %s before starting a queue
   const sync = createModelsDevSync({ readCache: async () => undefined, loadCatalog, writeCache: async () => {}, publish })
   mockHydrate.mockImplementation(sync.hydrate)
   mockRefresh.mockImplementation(sync.refresh)
-  mockNextRefresh.mockImplementation(sync.nextRefreshAt)
+  mockNextRefresh.mockImplementation(sync.nextRefreshDelayMs)
   jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => { activity = listener; return { remove: jest.fn() } })
   const hook = await renderHook(() => useModelsDevSync(true))
   await act(async () => {
@@ -179,4 +179,69 @@ it.each(['background', 'offline'] as const)('rechecks %s before starting a queue
   expect(loadCatalog).toHaveBeenCalledTimes(1)
   expect(publish).toHaveBeenCalledTimes(1)
   await hook.unmount()
+})
+
+it.each((['background', 'offline'] as const).flatMap(interruption => [-1, 1].map(direction => ({ interruption, direction }))))(
+  'keeps the remaining retry wait after a $direction-day clock shift while $interruption', async ({ interruption, direction }) => {
+    let activity!: (state: AppStateStatus) => void
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => { activity = listener; return { remove: jest.fn() } })
+    const loadCatalog = jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      openai: { id: 'openai', models: { chat: { id: 'chat', limit: { context: 65536 } } } },
+    })
+    const sync = createModelsDevSync({ readCache: async () => undefined, loadCatalog, writeCache: async () => {}, publish: jest.fn() })
+    mockHydrate.mockImplementation(sync.hydrate)
+    mockRefresh.mockImplementation(sync.refresh)
+    mockNextRefresh.mockImplementation(sync.nextRefreshDelayMs)
+    const hook = await renderHook(() => useModelsDevSync(true))
+    try {
+      expect(loadCatalog).toHaveBeenCalledTimes(1)
+      await act(async () => jest.advanceTimersByTimeAsync(5 * 60_000))
+      await act(async () => {
+        if (interruption === 'background') activity('background')
+        else mockNetwork({ isConnected: false, isInternetReachable: false })
+      })
+      // React act queues microtasks that Jest also counts as pending timers.
+      jest.runAllTicks()
+      expect(jest.getTimerCount()).toBe(0)
+      jest.setSystemTime(Date.now() + direction * 86_400_000)
+      await act(async () => {
+        if (interruption === 'background') activity('active')
+        else mockNetwork({ isConnected: true, isInternetReachable: true })
+      })
+      expect(loadCatalog).toHaveBeenCalledTimes(1)
+
+      await act(async () => jest.advanceTimersByTimeAsync(MODELS_DEV_RETRY_INTERVAL_MS - 5 * 60_000 - 1))
+      expect(loadCatalog).toHaveBeenCalledTimes(1)
+      await act(async () => jest.advanceTimersByTimeAsync(1))
+      expect(loadCatalog).toHaveBeenCalledTimes(2)
+    } finally { await hook.unmount() }
+    jest.runAllTicks()
+    expect(jest.getTimerCount()).toBe(0)
+  },
+)
+
+it.each([-1, 1])('keeps the successful catalog refresh interval after a %i-day clock shift on foreground recovery', async direction => {
+  let activity!: (state: AppStateStatus) => void
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => { activity = listener; return { remove: jest.fn() } })
+  const loadCatalog = jest.fn(async () => ({ openai: { id: 'openai', models: { chat: { id: 'chat', limit: { context: 65536 } } } } }))
+  const sync = createModelsDevSync({ readCache: async () => undefined, loadCatalog, writeCache: async () => {}, publish: jest.fn() })
+  mockHydrate.mockImplementation(sync.hydrate)
+  mockRefresh.mockImplementation(sync.refresh)
+  mockNextRefresh.mockImplementation(sync.nextRefreshDelayMs)
+  const hook = await renderHook(() => useModelsDevSync(true))
+  try {
+    expect(loadCatalog).toHaveBeenCalledTimes(1)
+    await act(async () => jest.advanceTimersByTimeAsync(5 * 60_000))
+    await act(async () => activity('background'))
+    jest.setSystemTime(Date.now() + direction * 86_400_000)
+    await act(async () => activity('active'))
+    expect(loadCatalog).toHaveBeenCalledTimes(1)
+
+    await act(async () => jest.advanceTimersByTimeAsync(MODELS_DEV_REFRESH_INTERVAL_MS - 5 * 60_000 - 1))
+    expect(loadCatalog).toHaveBeenCalledTimes(1)
+    await act(async () => jest.advanceTimersByTimeAsync(1))
+    expect(loadCatalog).toHaveBeenCalledTimes(2)
+  } finally { await hook.unmount() }
+  jest.runAllTicks()
+  expect(jest.getTimerCount()).toBe(0)
 })

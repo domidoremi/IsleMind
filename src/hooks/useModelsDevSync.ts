@@ -21,7 +21,7 @@ export function useModelsDevSync(enabled: boolean): void {
       void modelsDevSync.refresh(() => !disposed && online && foreground).finally(() => {
         refreshing = false
         if (disposed || !online || !foreground) return
-        timer = setTimeout(refresh, Math.max(1000, modelsDevSync.nextRefreshAt() - Date.now()))
+        timer = setTimeout(refresh, Math.max(1000, modelsDevSync.nextRefreshDelayMs()))
       })
     }
     const publishNetwork = (state: Network.NetworkState) => {

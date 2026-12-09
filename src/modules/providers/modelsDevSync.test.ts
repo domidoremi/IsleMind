@@ -6,13 +6,16 @@ const stamp = Date.UTC(2026, 10, 26)
 const raw = { openai: { id: 'openai', models: { chat: { id: 'chat', limit: { context: 65536, output: 8192 }, tool_call: true } } } }
 function fixture(initial?: unknown) {
   let time = stamp
+  let elapsed = 0
   const readCache = jest.fn().mockResolvedValue(initial)
   const writeCache = jest.fn().mockResolvedValue(undefined)
   const publish = jest.fn()
   const fetcher = jest.fn().mockResolvedValue({ ok: true, status: 200,
     headers: { get: () => null }, text: async () => JSON.stringify(raw) })
-  const sync = createModelsDevSync({ readCache, writeCache, publish, loadCatalog: createModelsDevCatalogAdapter(fetcher).load, now: () => time })
-  return { sync, readCache, writeCache, publish, fetcher, advance: (ms: number) => { time += ms } }
+  const sync = createModelsDevSync({ readCache, writeCache, publish, loadCatalog: createModelsDevCatalogAdapter(fetcher).load,
+    now: () => time, elapsedNow: () => elapsed })
+  return { sync, readCache, writeCache, publish, fetcher,
+    advance: (ms: number) => { time += ms; elapsed += ms }, shiftWall: (ms: number) => { time += ms } }
 }
 afterEach(() => jest.useRealTimers())
 
@@ -25,6 +28,7 @@ it('hydrates fresh cache without network and shares concurrent refreshes', async
   expect(f.readCache).toHaveBeenCalledTimes(1)
   expect(f.publish).toHaveBeenCalledWith(saved)
   expect(f.fetcher).not.toHaveBeenCalled()
+  expect(f.sync.nextRefreshDelayMs()).toBe(MODELS_DEV_REFRESH_INTERVAL_MS - 1000)
   f.advance(MODELS_DEV_REFRESH_INTERVAL_MS)
   expect(await f.sync.refresh()).toBe('updated')
   expect(f.fetcher).toHaveBeenCalledTimes(1)
@@ -54,6 +58,7 @@ it('rechecks request eligibility after hydration without delaying a skipped refr
   expect(f.publish).not.toHaveBeenCalled()
   expect(f.writeCache).not.toHaveBeenCalled()
   expect(f.sync.nextRefreshAt()).toBe(0)
+  expect(f.sync.nextRefreshDelayMs()).toBe(0)
 
   allowed = true
   expect(await f.sync.refresh(canRefresh)).toBe('updated')
@@ -143,4 +148,70 @@ it.each(['transport', 'body'])('preserves the original %s error while releasing 
 it('does not let a future cache timestamp prevent all later refreshes', async () => {
   const f = fixture(parseModelsDevCatalog(raw, stamp + MODELS_DEV_REFRESH_INTERVAL_MS))
   expect(await f.sync.refresh()).toBe('updated')
+})
+
+it.each((['failure', 'cache', 'success'] as const).flatMap(baseline => [-86_400_000, -3_000, 86_400_000]
+  .map(shift => ({ baseline, shift }))))('preserves the remaining $baseline interval after a $shift-ms wall clock shift', async ({ baseline, shift }) => {
+  const cacheAge = baseline === 'cache' ? 60_000 : 0
+  const f = fixture(baseline === 'cache' ? parseModelsDevCatalog(raw, stamp - cacheAge) : undefined)
+  if (baseline === 'failure') f.fetcher.mockRejectedValueOnce(new Error('Synthetic network failure'))
+  expect(await f.sync.refresh()).toBe(baseline === 'failure' ? 'failed' : baseline === 'cache' ? 'fresh' : 'updated')
+  const initialRequests = baseline === 'cache' ? 0 : 1
+  const delay = baseline === 'failure' ? MODELS_DEV_RETRY_INTERVAL_MS : MODELS_DEV_REFRESH_INTERVAL_MS - cacheAge
+  f.advance(5_000)
+  f.shiftWall(shift)
+
+  expect(await f.sync.refresh()).toBe('fresh')
+  expect(f.fetcher).toHaveBeenCalledTimes(initialRequests)
+  expect(f.sync.nextRefreshAt()).toBe(stamp + shift + delay)
+  expect(f.sync.nextRefreshDelayMs()).toBe(delay - 5_000)
+  f.advance(delay - 5_001)
+  expect(await f.sync.refresh()).toBe('fresh')
+  expect(f.sync.nextRefreshDelayMs()).toBe(1)
+  expect(f.fetcher).toHaveBeenCalledTimes(initialRequests)
+  f.advance(1)
+  expect(await f.sync.refresh()).toBe('updated')
+  expect(f.fetcher).toHaveBeenCalledTimes(initialRequests + 1)
+  expect(f.publish).toHaveBeenLastCalledWith(expect.objectContaining({ fetchedAt: stamp + shift + delay }))
+})
+
+it('does not revive an ignored future cache timestamp when the wall clock catches up during retry backoff', async () => {
+  const f = fixture(parseModelsDevCatalog(raw, stamp + 60_000))
+  f.fetcher.mockRejectedValueOnce(new Error('Synthetic network failure'))
+  await f.sync.hydrate()
+  expect(f.sync.nextRefreshAt()).toBe(0)
+  expect(f.sync.nextRefreshDelayMs()).toBe(0)
+  expect(await f.sync.refresh()).toBe('failed')
+
+  f.shiftWall(120_000)
+  expect(await f.sync.refresh()).toBe('fresh')
+  expect(f.sync.nextRefreshDelayMs()).toBe(MODELS_DEV_RETRY_INTERVAL_MS)
+  f.advance(MODELS_DEV_RETRY_INTERVAL_MS - 1)
+  expect(await f.sync.refresh()).toBe('fresh')
+  expect(f.fetcher).toHaveBeenCalledTimes(1)
+  f.advance(1)
+  expect(await f.sync.refresh()).toBe('updated')
+  expect(f.fetcher).toHaveBeenCalledTimes(2)
+})
+
+it.each([-86_400_000, -3_000, 86_400_000])('preserves cache age when the wall clock shifts by %i ms while reading persisted data', async shift => {
+  const saved = parseModelsDevCatalog(raw, stamp - 1000)
+  const f = fixture()
+  let finishCache!: (value: unknown) => void
+  f.readCache.mockImplementationOnce(() => new Promise(resolve => { finishCache = resolve }))
+  const pending = f.sync.refresh()
+  f.advance(500)
+  f.shiftWall(shift)
+  finishCache(saved)
+
+  expect(await pending).toBe('fresh')
+  expect(f.publish).toHaveBeenCalledWith(saved)
+  expect(f.fetcher).not.toHaveBeenCalled()
+  expect(f.sync.nextRefreshDelayMs()).toBe(MODELS_DEV_REFRESH_INTERVAL_MS - 1500)
+  f.advance(MODELS_DEV_REFRESH_INTERVAL_MS - 1501)
+  expect(await f.sync.refresh()).toBe('fresh')
+  expect(f.fetcher).not.toHaveBeenCalled()
+  f.advance(1)
+  expect(await f.sync.refresh()).toBe('updated')
+  expect(f.fetcher).toHaveBeenCalledTimes(1)
 })
