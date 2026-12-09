@@ -242,6 +242,27 @@ it('reports a deleted reference without creating an unrelated new template', asy
   expect(save).not.toHaveBeenCalled()
 })
 
+it('opens a deferred plan link after an unrelated deletion fails', async () => {
+  const first: ModelRoutingPlan = { schema: 'islemind.model-routing-plan.v1', id: 'first', name: 'First',
+    mode: 'fixed', primary: { providerId: 'a', model: 'gpt-4o-mini' }, crossProvider: 'ask' }
+  const linked = { ...first, id: 'linked', name: 'Linked plan' }
+  useSettingsStore.setState(state => ({ settings: { ...state.settings, modelRoutingPlans: [first, linked] } }))
+  let fail!: (error: Error) => void
+  save.mockReturnValueOnce(new Promise<void>((_resolve, reject) => { fail = reject }))
+  const view = await render(<RoutingPlansContent />)
+  try {
+    await fireEvent.press(view.getByTestId('routing-delete-first'))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    await view.rerender(<RoutingPlansContent planId={linked.id} />)
+    expect(view.queryByTestId('routing-editor')).toBeNull()
+
+    await act(() => fail(new Error('disk unavailable')))
+
+    expect(view.queryByTestId('routing-name')?.props.value).toBe(linked.name)
+    expect(useSettingsStore.getState().settings.modelRoutingPlans).toEqual([first, linked])
+  } finally { fail(new Error('test cleanup')) }
+})
+
 it('saves an explicit primary and backup, reloads it for editing, and defaults to asking across connections', async () => {
   const view = await render(<RoutingPlansContent />)
   await fill(view)

@@ -101,12 +101,12 @@ export function RoutingPlansContent({ planId }: { planId?: string } = {}) {
     setDraft(next); setOriginal(JSON.stringify(next)); setTarget(undefined); setError(undefined)
   }
   useEffect(() => {
-    if (!planId || openedPlan.current === planId || draft || inFlight.current) return
+    if (!planId || openedPlan.current === planId || draft || busy) return
     openedPlan.current = planId
     const plan = plans.find(item => item.id === planId)
     setMissingReference(!plan)
     if (plan) edit(plan)
-  }, [planId, plans, draft])
+  }, [planId, plans, draft, busy])
   async function persist(plan?: ModelRoutingPlan, deletePlan?: ModelRoutingPlan) {
     if (inFlight.current) return
     const reviewedDelete = deletePlan && normalizeModelRoutingPlan(deletePlan)!
