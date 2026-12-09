@@ -32,7 +32,7 @@ export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingR
   const { agentId, text, taskKind, background } = launch.draft
   const { busy, acceptAgents } = launch
   const browse = useAgentTaskBrowse(runtime, conversationId, acceptAgents)
-  const { agents, nextAgentPageAfter, runs, catalogLoading, catalogError, historyLoading, historyError } = browse
+  const { agents, nextAgentPageAfter, runs, nextHistoryPageBefore, catalogLoading, catalogError, historyLoading, historyError } = browse
   const { pageAfter, before, query, filter } = browse.state
   const list = useRef<FlatList<AssistantRunSummary>>(null)
   const typography = colors.design!.semantic.typography
@@ -128,10 +128,10 @@ export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingR
       {historyLoading ? t('agentTasks.loading') : emptyMessage}
     </Text> : null}
     renderItem={({ item }) => <AgentTaskListItem run={item} onOpen={() => onOpenRun(item.id)} />}
-    ListFooterComponent={before || runs.length === 50 ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 12 }}>
+    ListFooterComponent={before || nextHistoryPageBefore ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 12 }}>
         {before ? <IsleButton testID="agent-tasks-latest" label={t('taskExperience.latest')} disabled={historyLoading} onPress={event => changePage(event)} /> : null}
-        {runs.length === 50 ? <IsleButton testID="agent-tasks-older" label={t('taskExperience.older')} disabled={historyLoading}
-          onPress={event => { const last = runs[runs.length - 1]; changePage(event, { createdAt: last.createdAt, id: last.id }) }} /> : null}
+        {nextHistoryPageBefore ? <IsleButton testID="agent-tasks-older" label={t('taskExperience.older')} disabled={historyLoading}
+          onPress={event => changePage(event, nextHistoryPageBefore)} /> : null}
     </View> : null} />
 }
 

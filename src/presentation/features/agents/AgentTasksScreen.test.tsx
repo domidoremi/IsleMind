@@ -246,11 +246,51 @@ it.each(['pending', 'failed'])('starts from a valid source when reading task his
   await view.unmount()
 })
 
+it.each([50, 51])('paginates %i stored runs without counting or searching the lookahead row', async total => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  try {
+    const fx = fixture()
+    const rows = Array.from({ length: 50 }, (_, index) => ({
+      ...fx.run, id: asAssistantRunId(`record-${index}`), createdAt: 100 - index,
+    }))
+    if (total === 51) rows.push({
+      ...rows[49], id: asAssistantRunId('older-tie'), model: 'lookahead-only',
+    })
+    fx.mocks.listRuns.mockImplementation(async (_source?: string, before?: Parameters<AgentTaskPort['listRuns']>[1]) =>
+      rows.filter(run => !before || run.createdAt < before.createdAt || run.createdAt === before.createdAt && run.id < before.id).slice(0, 51))
+    const view = await render(<AgentTasksScreen runtime={fx.runtime} onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+    try {
+      await view.findByTestId('agent-task-record-0')
+      const announcement = () => view.getByTestId('agent-task-result-announcement').props.accessibilityLabel
+      expect(announcement()).toBe('Showing 50 of 50 records on this page')
+      if (total === 50) {
+        expect(view.queryByTestId('agent-tasks-older')).toBeNull()
+      } else {
+        const search = view.getByTestId('agent-task-search')
+        await fireEvent.changeText(search, 'lookahead-only')
+        expect(announcement()).toBe('taskExperience.noMatches')
+        expect(view.queryByTestId('agent-task-older-tie')).toBeNull()
+        await fireEvent.press(view.getByTestId('agent-tasks-older'))
+        expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, { createdAt: 51, id: 'record-49' })
+        await view.findByTestId('agent-task-older-tie')
+        expect(announcement()).toBe('Showing 1 of 1 records on this page')
+        expect(search).toHaveProp('value', 'lookahead-only')
+        expect(view.queryByTestId('agent-tasks-older')).toBeNull()
+      }
+    } finally {
+      await view.unmount()
+    }
+  } finally {
+    platform.restore()
+  }
+})
+
 it('filters the current page and reaches older records without dispatching or losing the query', async () => {
   const fx = fixture(); const open = jest.fn()
   const rows = Array.from({ length: 50 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`record-${index}`),
     model: `model-${index}`, createdAt: 100 - index, status: index === 0 ? 'paused' as const : 'succeeded' as const }))
-  fx.mocks.listRuns.mockResolvedValue(rows)
+  const older = { ...rows[49], id: asAssistantRunId('older'), status: 'paused' as const }
+  fx.mocks.listRuns.mockResolvedValue([...rows, older])
   const view = await render(<AgentTasksScreen runtime={fx.runtime} onOpenRun={open} onManageAgents={() => {}} />)
   await waitFor(() => expect(view.getByTestId('agent-task-record-0')).toBeTruthy())
   await fireEvent.press(view.getByTestId('agent-task-filter-attention'))
@@ -259,7 +299,7 @@ it('filters the current page and reaches older records without dispatching or lo
   expect(open).toHaveBeenCalledWith('record-0')
   await fireEvent.changeText(view.getByTestId('agent-task-search'), 'model-49')
   expect(view.getByText('taskExperience.noMatches')).toBeTruthy()
-  fx.mocks.listRuns.mockResolvedValue([{ ...rows[49], id: asAssistantRunId('older'), status: 'paused' }])
+  fx.mocks.listRuns.mockResolvedValueOnce([older])
   await fireEvent.press(view.getByTestId('agent-tasks-older'))
   await waitFor(() => expect(view.getByTestId('agent-task-older')).toBeTruthy())
   expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, { createdAt: 51, id: 'record-49' })
@@ -278,7 +318,7 @@ async function openOlderHistoryPage() {
   const latest = Array.from({ length: 49 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`latest-${index}`), createdAt: 100 - index }))
   const olderTie = { ...cursorRow, id: asAssistantRunId('cursor-a') }
   const olderRow = { ...fx.run, id: asAssistantRunId('older-history'), createdAt: 50 }
-  fx.mocks.listRuns.mockResolvedValueOnce([...latest, cursorRow]).mockResolvedValue([olderTie, olderRow])
+  fx.mocks.listRuns.mockResolvedValueOnce([...latest, cursorRow, olderTie]).mockResolvedValue([olderTie, olderRow])
   const view = await render(<AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
   await waitFor(() => expect(view.getByTestId('agent-tasks-older')).toBeEnabled())
   await fireEvent.press(view.getByTestId('agent-tasks-older'))
@@ -376,8 +416,8 @@ it.each(['paging button', 'another control'] as const)('handles Web paging with 
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   try {
     const fx = fixture()
-    const latest = Array.from({ length: 50 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`latest-${index}`), createdAt: 100 - index }))
     const older = { ...fx.run, id: asAssistantRunId('older') }
+    const latest = [...Array.from({ length: 50 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`latest-${index}`), createdAt: 100 - index })), older]
     fx.mocks.listRuns.mockResolvedValue(latest)
     const otherControl = {}
     const ownerDocument = { activeElement: otherControl }
@@ -497,7 +537,7 @@ it('restores task history browsing per source without reusing another conversati
   const first = Array.from({ length: 50 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`first-${index}`), createdAt: 100 - index, model: 'source-match' }))
   const older = { ...fx.run, id: asAssistantRunId('first-older'), model: 'source-match', createdAt: 10 }
   const second = { ...fx.run, id: asAssistantRunId('second-latest'), status: 'succeeded' as const, model: 'second-source' }
-  fx.mocks.listRuns.mockImplementation(async (source?: string, cursor?: { createdAt: number; id: string }) => source === 'second-chat' ? [second] : cursor ? [older] : first)
+  fx.mocks.listRuns.mockImplementation(async (source?: string, cursor?: { createdAt: number; id: string }) => source === 'second-chat' ? [second] : cursor ? [older] : [...first, older])
   const element = (source: string) => <AgentTasksScreen runtime={fx.runtime} conversationId={source} onOpenRun={open} onManageAgents={() => {}} />
   const view = await render(element('first-chat'))
   await waitFor(() => expect(view.getByTestId('agent-task-first-0')).toBeTruthy())
@@ -764,7 +804,8 @@ it('keeps refresh busy until task history settles after the assistant catalog fa
 it('keeps the loaded composer usable while paging task history without rereading the catalog', async () => {
   const fx = fixture()
   const latest = Array.from({ length: 50 }, (_, index) => ({ ...fx.run, id: asAssistantRunId(`record-${index}`), createdAt: 100 - index }))
-  fx.mocks.listRuns.mockResolvedValueOnce(latest)
+  const older = { ...fx.run, id: asAssistantRunId('older-record'), createdAt: 50 }
+  fx.mocks.listRuns.mockResolvedValueOnce([...latest, older])
   const view = await render(<AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
   await waitFor(() => expect(view.getByTestId('agent-tasks-older')).toBeEnabled())
   const request = view.getByLabelText('agentTasks.request')
@@ -784,7 +825,6 @@ it('keeps the loaded composer usable while paging task history without rereading
   expect(request).toHaveProp('editable', true)
   expect(request).toHaveProp('value', 'Keep this draft')
 
-  const older = { ...fx.run, id: asAssistantRunId('older-record'), createdAt: 50 }
   await act(async () => settleHistory([older]))
   expect(view.getByTestId('agent-task-older-record')).toBeTruthy()
   expect(start()).toBeEnabled()

@@ -85,7 +85,7 @@ async function prepareTask(conversationId: string, definition: AgentDefinition, 
 /** Product commands compose the existing application Harness; no second executor or polling owner. */
 export const agentTaskRuntime = {
   definitions: agentDefinitionManagement,
-  listRuns: (conversationId?: string, before?: { createdAt: number; id: string }) => assistantRunPersistence.listRuns!({ conversationId, before, limit: 50 }),
+  listRuns: (conversationId?: string, before?: { createdAt: number; id: string }) => assistantRunPersistence.listRuns!({ conversationId, before, limit: 51 }),
   get: (id: string) => applicationAssistantRuntime.getRun(asAssistantRunId(id)),
   budget: (id: string) => assistantRunBudgetStore.get(id),
   sources: taskSources,

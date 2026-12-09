@@ -17,6 +17,7 @@ type PageRead<T> = {
   loading: boolean
 }
 const AGENT_CATALOG_PAGE_SIZE = 50
+const TASK_HISTORY_PAGE_SIZE = 50
 const initialBrowse: BrowseState = { query: '', filter: 'all', pageAfter: '' }
 function readPage<T>(read: PageRead<T> | undefined, scope: object, loading = true): PageRead<T> {
   return read?.scope === scope ? read : { scope, rows: [], error: false, loading }
@@ -112,9 +113,13 @@ export function useAgentTaskBrowse(runtime: AgentTaskPort, conversationId: strin
   // Hide old page contents immediately, including the render before effects run.
   const history = readPage(historyRead, historyScope)
   const catalog = readPage(catalogRead, catalogScope, conversationId !== undefined)
+  const hasOlderRuns = history.rows.length > TASK_HISTORY_PAGE_SIZE
+  const runs = hasOlderRuns ? history.rows.slice(0, TASK_HISTORY_PAGE_SIZE) : history.rows
+  const lastVisibleRun = hasOlderRuns && !history.error ? runs.at(-1) : undefined
+  const nextHistoryPageBefore = lastVisibleRun && { createdAt: lastVisibleRun.createdAt, id: lastVisibleRun.id }
   const hasNextAgentPage = catalog.rows.length > AGENT_CATALOG_PAGE_SIZE
   const agents = hasNextAgentPage ? catalog.rows.slice(0, AGENT_CATALOG_PAGE_SIZE) : catalog.rows
   const nextAgentPageAfter = hasNextAgentPage && !catalog.loading && !catalog.error ? agents.at(-1)?.id : undefined
-  return { state, change, refresh, runs: history.rows, historyLoading: history.loading, historyError: history.error,
+  return { state, change, refresh, runs, nextHistoryPageBefore, historyLoading: history.loading, historyError: history.error,
     agents, nextAgentPageAfter, catalogLoading: catalog.loading, catalogError: catalog.error }
 }

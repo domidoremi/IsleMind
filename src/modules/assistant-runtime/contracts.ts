@@ -469,7 +469,7 @@ export interface AssistantRunRepository {
   /** Includes terminal runs so a lost disposable message projection can be rebuilt. */
   getLatestForResponseMessage(conversationId: string, responseMessageId: string): Promise<AssistantRun | undefined>
   listRecoverable(): Promise<readonly AssistantRun[]>
-  /** Bounded history projection, never hydrate prompts/results for list rendering. */
+  /** Bounded history projection without prompts/results. Allows 51 rows for a 50-row page with lookahead. */
   listRuns?(input?: { conversationId?: string; limit?: number; before?: { createdAt: number; id: string } }): Promise<readonly AssistantRunSummary[]>
   save(run: AssistantRun): Promise<void>
 }

@@ -6,6 +6,7 @@ import type {
 /** Commands injected by bootstrap; presentation cannot construct or own execution. */
 export interface AgentTaskPort {
   definitions: Pick<AgentDefinitionRepository, 'list'>
+  /** Reads up to 51 summaries: the extra row indicates whether there is an older page. */
   listRuns(conversationId?: string, before?: { createdAt: number; id: string }): Promise<readonly AssistantRunSummary[]>
   get(id: string): Promise<AssistantRun | undefined>
   budget(id: string): Promise<RunBudgetSnapshot | undefined>

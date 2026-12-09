@@ -103,17 +103,20 @@ describe('Harness lifecycle (real SQLite)', () => {
         })
       }
       definition.name = 'Changed after execution'
-      const first = await fx.persistence.listRuns!({ limit: 50 })
-      expect(first).toHaveLength(50)
+      const first = await fx.persistence.listRuns!({ limit: 51 })
+      expect(first).toHaveLength(51)
       expect(first[0]).toMatchObject({ id: 'summary-52', agentName: 'Name when executed' })
       expect(first[0]).not.toHaveProperty('result')
       expect(first[0]).not.toHaveProperty('agentDefinition')
       expect(JSON.stringify(first)).not.toContain('Private full output')
-      const last = first[first.length - 1]
-      const older = await fx.persistence.listRuns!({ limit: 50, before: { createdAt: last.createdAt, id: last.id } })
+      const last = first[49]
+      expect(last.id).toBe('summary-03')
+      expect(first[50].id).toBe('summary-02')
+      const older = await fx.persistence.listRuns!({ limit: 51, before: { createdAt: last.createdAt, id: last.id } })
       expect(older.map(row => row.id)).toEqual(['summary-02', 'summary-01', 'summary-00'])
       expect(older[2]).not.toHaveProperty('agentName')
-      expect(await fx.persistence.listRuns!({ conversationId: 'another-conversation', limit: 50 })).toEqual([])
+      expect(await fx.persistence.listRuns!({ conversationId: 'another-conversation', limit: 51 })).toEqual([])
+      await expect(fx.persistence.listRuns!({ limit: 52 })).rejects.toThrow('Invalid run history query')
     } finally { fx.native.close() }
   })
 

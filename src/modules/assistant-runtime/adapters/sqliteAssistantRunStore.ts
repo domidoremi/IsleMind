@@ -486,7 +486,7 @@ export function createSqliteAssistantRunPersistence(
     },
 
     async listRuns({ conversationId, limit = 20, before } = {}) {
-      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 || conversationId !== undefined && !isNonEmptyString(conversationId)
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 51 || conversationId !== undefined && !isNonEmptyString(conversationId)
         || before && (!isNonNegativeInteger(before.createdAt) || !isNonEmptyString(before.id))) throw new Error('Invalid run history query')
       // Emit only the active predicates so SQLite can seek on the ordered index.
       const predicates: string[] = []
