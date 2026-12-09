@@ -64,7 +64,7 @@
     "declaredScope": "Selected capabilities",
     "agentScope": "{{tools}} tools, {{knowledge}} sources and {{skills}} skills selected.",
     "backToList": "Back to list",
-    "searchAgents": "Search assistants on this page",
+    "searchAgents": "Search saved assistants",
     "searchSkills": "Search skill names, descriptions or tags",
     "searchServers": "Search connections or hosts",
     "noResults": "No matches. Try another keyword.",

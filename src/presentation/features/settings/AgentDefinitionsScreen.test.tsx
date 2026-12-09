@@ -122,6 +122,86 @@ it.each([20, 21])('paginates %i saved assistants without opening an empty page',
   expect(next()).toBeDisabled()
 })
 
+it.each([20, 21])('paginates %i matching assistants across the catalog rather than the current browse page', async total => {
+  const { original, management } = fixture()
+  const saved = Array.from({ length: 65 }, (_, index) => {
+    const row = index + 1
+    const matches = (row <= 40 && row % 2 === 0) || (row === 62 && total === 21)
+    return { ...original, id: `agent-${String(row).padStart(2, '0')}`, name: `${matches ? 'Équipe' : 'Other'} ${row}` }
+  })
+  management.list.mockImplementation(async ({ afterId = '', limit = 20 }: { afterId?: string; limit?: number } = {}) =>
+    saved.filter(item => item.id > afterId).slice(0, limit))
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  const next = () => view.getByRole('button', { name: 'agents.nextPage' })
+  await view.findByTestId('agent-definition-agent-20')
+  await fireEvent.press(next())
+  await view.findByTestId('agent-definition-agent-21')
+
+  const search = view.getByTestId('agent-definitions-search')
+  await fireEvent.changeText(search, '  ÉQUIPE  ')
+  await view.findByTestId('agent-definition-agent-02')
+  expect(view.getAllByTestId(/^agent-definition-agent-/)).toHaveLength(20)
+  expect(view.getByTestId('agent-definition-agent-40')).toBeTruthy()
+  expect(view.queryByTestId('agent-definition-agent-62')).toBeNull()
+  if (total === 21) {
+    expect(next()).toBeEnabled()
+    await fireEvent.press(next())
+    await view.findByTestId('agent-definition-agent-62')
+    expect(view.getAllByTestId(/^agent-definition-agent-/)).toHaveLength(1)
+  }
+  expect(next()).toBeDisabled()
+
+  await fireEvent.changeText(search, '')
+  await view.findByTestId('agent-definition-agent-01')
+  expect(view.getAllByTestId(/^agent-definition-agent-/)).toHaveLength(20)
+})
+
+it('stops scanning a replaced search and keeps the newer results when the old read finishes last', async () => {
+  const { original, management } = fixture()
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  const search = view.getByTestId('agent-definitions-search')
+  await view.findByText('Research')
+
+  let settle!: (rows: typeof original[]) => void
+  const pending = new Promise<typeof original[]>(resolve => { settle = resolve })
+  let batchSize = 0
+  management.list.mockImplementationOnce(({ limit }: { limit: number }) => { batchSize = limit; return pending })
+  await fireEvent.changeText(search, 'Previous query')
+  expect(view.queryByText('Research')).toBeNull()
+  expect(view.queryByText('capabilityExperience.noResults')).toBeNull()
+
+  // A full batch without a match would start a second read if it still owned the request.
+  expect(batchSize).toBeGreaterThan(0)
+  await fireEvent.changeText(search, 'Provider')
+  await view.findByText('Research')
+  const reads = management.list.mock.calls.length
+  await act(async () => {
+    settle(Array.from({ length: batchSize }, (_, index) => ({ ...original, id: `retired-${String(index).padStart(2, '0')}` })))
+    await pending
+  })
+  expect(management.list).toHaveBeenCalledTimes(reads)
+  expect(view.getByText('Research')).toBeTruthy()
+})
+
+it('offers retry if a later search batch fails and only shows no matches after a successful read', async () => {
+  const { original, management } = fixture()
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  const search = view.getByTestId('agent-definitions-search')
+  await view.findByText('Research')
+  management.list
+    .mockImplementationOnce(async ({ limit }: { limit: number }) =>
+      Array.from({ length: limit }, (_, index) => ({ ...original, id: `agent-${String(index).padStart(2, '0')}` })))
+    .mockRejectedValueOnce(new Error('Could not read the remaining records'))
+  await fireEvent.changeText(search, 'Unmatched')
+  await view.findByText('agents.readFailed')
+  expect(view.queryByText('capabilityExperience.noResults')).toBeNull()
+
+  await fireEvent.press(view.getByRole('button', { name: 'common.retry' }))
+  await view.findByText('capabilityExperience.noResults')
+  expect(view.queryByText('agents.readFailed')).toBeNull()
+  expect(view.getByTestId('agent-definitions-search').props.value).toBe('Unmatched')
+})
+
 it('imports a preview without saving and disables declared tools for text-only models', async () => {
   const { management } = fixture()
   const loadReferences = jest.fn().mockResolvedValue({ tools: [], knowledge: [], skills: [], agents: [] })

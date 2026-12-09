@@ -64,7 +64,7 @@
     "declaredScope": "利用する機能",
     "agentScope": "ツール {{tools}} 件、資料 {{knowledge}} 件、スキル {{skills}} 件を選択済み。",
     "backToList": "一覧に戻る",
-    "searchAgents": "このページのアシスタントを検索",
+    "searchAgents": "保存済みアシスタントを検索",
     "searchSkills": "スキルの名前・説明・タグを検索",
     "searchServers": "接続名やホストを検索",
     "noResults": "一致する項目がありません。別のキーワードをお試しください。",

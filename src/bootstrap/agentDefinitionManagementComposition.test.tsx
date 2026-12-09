@@ -154,6 +154,32 @@ async function openOriginal(view: Awaited<ReturnType<typeof screen>>) {
   await waitFor(() => expect(view.getByLabelText('agents.fields.name')).toBeTruthy())
 }
 
+it('finds an assistant beyond the first 50 stored definitions without changing pages', async () => {
+  const host = await fixture()
+  let view: Screen | undefined
+  try {
+    for (let number = 1; number <= 50; number++) {
+      await host.repository.save(createAgentDefinition({
+        id: `agent-${String(number).padStart(2, '0')}`, name: `Assistant ${number}`,
+        providerId: provider.id, modelId: 'saved-alias',
+      }))
+    }
+    await host.repository.save(createAgentDefinition({
+      id: 'agent-z-match', name: 'Café Assistant', providerId: provider.id, modelId: 'saved-alias',
+    }))
+
+    view = await screen(host.management)
+    await view.findByTestId('agent-definition-agent-01')
+    expect(view.queryByTestId('agent-definition-agent-z-match')).toBeNull()
+    await fireEvent.changeText(view.getByTestId('agent-definitions-search'), '  CAFÉ  ')
+    expect(await view.findByTestId('agent-definition-agent-z-match')).toBeTruthy()
+    expect(view.queryByTestId('agent-definition-agent-01')).toBeNull()
+
+    await fireEvent.changeText(view.getByTestId('agent-definitions-search'), '')
+    expect(await view.findByTestId('agent-definition-agent-01')).toBeTruthy()
+  } finally { await view?.unmount(); await host.idle(); host.native.close() }
+})
+
 it('saves real Agent reference selections in SQLite and reloads them through fresh management and screen instances without granting execution', async () => {
   const host = await fixture(true)
   const settingsBefore = useSettingsStore.getState().settings

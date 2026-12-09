@@ -64,7 +64,7 @@
     "declaredScope": "使用范围",
     "agentScope": "已选择 {{tools}} 个工具、{{knowledge}} 份资料、{{skills}} 项技能。",
     "backToList": "返回列表",
-    "searchAgents": "搜索本页助手",
+    "searchAgents": "搜索已保存助手",
     "searchSkills": "搜索技能名称、说明或标签",
     "searchServers": "搜索连接名称或主机",
     "noResults": "没有匹配项，试试其他关键词。",

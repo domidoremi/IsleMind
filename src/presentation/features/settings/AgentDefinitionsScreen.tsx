@@ -23,7 +23,34 @@ import { FeedbackGlyph } from '@/components/ui/FeedbackGlyph'
 import { WorkspaceIntro } from '@/components/ui/WorkspaceIntro'
 
 const PAGE_SIZE = 20
+const SEARCH_BATCH_SIZE = 50
 type TextField = Exclude<keyof AgentDefinitionForm, 'source' | 'actionCapability' | 'reviewerMode'>
+
+type AgentPageScope = {
+  management: AgentDefinitionManagement
+  matches?: (definition: AgentDefinition) => boolean
+}
+
+async function readAgentPage(
+  { management, matches }: AgentPageScope,
+  afterId: string,
+  cancelled: () => boolean,
+): Promise<AgentDefinition[]> {
+  if (!matches) return management.list({ afterId, limit: PAGE_SIZE + 1 })
+
+  const items: AgentDefinition[] = []
+  let cursor = afterId
+  for (;;) {
+    const rows = await management.list({ afterId: cursor, limit: SEARCH_BATCH_SIZE })
+    if (cancelled()) return []
+    for (const row of rows) {
+      if (matches(row)) items.push(row)
+      if (items.length > PAGE_SIZE) return items
+    }
+    if (rows.length < SEARCH_BATCH_SIZE) return items
+    cursor = rows[rows.length - 1].id
+  }
+}
 
 /** Local definition management only. No execution controller or permission-grant actions live here. */
 export function AgentDefinitionsScreen({ management, resolveModelBinding, loadReferences }: { management: AgentDefinitionManagement;
@@ -38,12 +65,27 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const providerFallbackName = t('providerSettings.customProvider')
   const providerLabels = useMemo(() => new Map(providers.map(provider => [provider.id,
     resolveProviderConnectionLabel(provider, providers, providerFallbackName)] as const)), [providers, providerFallbackName])
-  const [items, setItems] = useState<AgentDefinition[]>([])
-  const [afterId, setAfterId] = useState('')
   const [query, setQuery] = useState('')
+  const search = query.trim().toLocaleLowerCase()
+  const matches = useMemo(() => {
+    if (!search) return undefined
+    const providerNames = new Map(providers.map(provider => [provider.id, provider.name]))
+    return (item: AgentDefinition) => {
+      const { providerId, modelId } = item.modelBinding
+      return [item.name, item.instructions, modelId, providerLabels.get(providerId) ?? '', providerNames.get(providerId) ?? providerId]
+        .some(value => value.toLocaleLowerCase().includes(search))
+    }
+  }, [search, providers, providerLabels])
+  const scope = useMemo<AgentPageScope>(() => ({ management, matches }), [management, matches])
+  const [cursor, setCursor] = useState<{ scope: AgentPageScope; afterId: string }>()
+  const afterId = cursor?.scope === scope ? cursor.afterId : ''
   const [refresh, setRefresh] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [readFailed, setReadFailed] = useState(false)
+  const [page, setPage] = useState<{ scope: AgentPageScope; afterId: string; refresh: number; items: AgentDefinition[] | null }>()
+  // Only show rows or errors from the current query, page and refresh.
+  const currentItems = page?.scope === scope && page.afterId === afterId && page.refresh === refresh ? page.items : undefined
+  const loading = currentItems === undefined
+  const readFailed = currentItems === null
+  const items = currentItems ?? []
   const [form, setForm] = useState<AgentDefinitionForm>()
   const [expectedRevision, setExpectedRevision] = useState<number>()
   const [dirty, setDirty] = useState(false)
@@ -67,12 +109,11 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   }, [])
   useEffect(() => {
     let cancelled = false
-    setLoading(true); setReadFailed(false)
-    void management.list({ afterId, limit: PAGE_SIZE + 1 }).then((page) => { if (!cancelled) setItems(page) })
-      .catch(() => { if (!cancelled) { setItems([]); setReadFailed(true) } })
-      .finally(() => { if (!cancelled) setLoading(false) })
+    void readAgentPage(scope, afterId, () => cancelled)
+      .then(items => { if (!cancelled) setPage({ scope, afterId, refresh, items }) })
+      .catch(() => { if (!cancelled) setPage({ scope, afterId, refresh, items: null }) })
     return () => { cancelled = true }
-  }, [management, afterId, refresh])
+  }, [scope, afterId, refresh])
   useEffect(() => {
     if (!form || !advancedOpen || !loadReferences) return
     let cancelled = false
@@ -146,12 +187,9 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const feedbackIsError = feedback === 'invalid' || feedback === 'conflict' || feedback?.endsWith('Failed')
   const feedbackNotice = feedback ? <Text accessibilityRole={feedbackIsError ? 'alert' : undefined} accessibilityLiveRegion="polite"
     style={[bodyStyle, feedbackIsError ? { color: colors.ui.tone.warning.foreground } : undefined]}>{t(`agents.${feedback}`)}</Text> : null
-  const search = query.trim().toLocaleLowerCase()
+  // Advance from the last visible match, leaving the lookahead available to the next page.
   const nextPageCursor = items.length > PAGE_SIZE ? items[PAGE_SIZE - 1]?.id : undefined
-  const visibleItems = items.slice(0, PAGE_SIZE).filter(item => [item.name, item.instructions, item.modelBinding.modelId,
-    providerLabels.get(item.modelBinding.providerId) ?? '',
-    providers.find(provider => provider.id === item.modelBinding.providerId)?.name ?? item.modelBinding.providerId]
-    .some(value => value.toLocaleLowerCase().includes(search)))
+  const visibleItems = items.slice(0, PAGE_SIZE)
 
   return <View style={{ gap: 16 }} testID="agent-definitions-screen">
     {!form ? <>
@@ -241,8 +279,9 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       value={query} onChangeText={setQuery} autoCorrect={false} />
     {readFailed ? <><Text accessibilityRole="alert" style={bodyStyle}>{t('agents.readFailed')}</Text>
       <IsleButton label={t('common.retry')} disabled={busy || loading} onPress={() => setRefresh(value => value + 1)} /></> : null}
-    {!loading && !readFailed && !items.length ? <IsleEmptyState title={t('agents.empty')} icon="reasoning" contextual /> : null}
-    {!loading && !readFailed && items.length > 0 && !visibleItems.length ? <Text style={bodyStyle}>{t('capabilityExperience.noResults')}</Text> : null}
+    {!loading && !readFailed && !items.length ? search
+      ? <Text style={bodyStyle}>{t('capabilityExperience.noResults')}</Text>
+      : <IsleEmptyState title={t('agents.empty')} icon="reasoning" contextual /> : null}
     {visibleItems.map((item) => <WorkspaceSurface key={item.id} role="task" testID={`agent-definition-${item.id}`} style={{ gap: 12 }}>
       <Text style={headingStyle}>{item.name}</Text>
       {item.instructions ? <Text numberOfLines={2} style={bodyStyle}>{item.instructions}</Text> : null}
@@ -271,9 +310,9 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       </SettingsCapabilityActions>
     </WorkspaceSurface>)}
     <View style={rowsStyle}>
-      <IsleButton label={t('agents.firstPage')} disabled={loading || busy} onPress={() => { setAfterId(''); setRefresh((value) => value + 1) }} />
+      <IsleButton label={t('agents.firstPage')} disabled={loading || busy} onPress={() => { setCursor(undefined); setRefresh((value) => value + 1) }} />
       <IsleButton label={t('agents.nextPage')} disabled={loading || busy || !nextPageCursor}
-        onPress={() => { if (nextPageCursor) setAfterId(nextPageCursor) }} />
+        onPress={() => { if (nextPageCursor) setCursor({ scope, afterId: nextPageCursor }) }} />
     </View>
     </>}
   </View>
