@@ -32,16 +32,20 @@ export function createProviderSessionLeasePool(
   async function acquire(options: ProviderSessionLeaseOptions): Promise<ProviderSessionLease> {
     const limit = normalizeLimit(options.limit)
     const timeoutMs = normalizeTimeout(options.timeoutMs)
-    const now = options.now ?? Date.now
+    const now = options.now ?? (() => globalThis.performance.now())
     const startedAt = now()
 
     throwIfProviderSessionLeaseAborted(options.signal)
     while ((activeCounts.get(options.key) ?? 0) >= limit) {
+      const remainingMs = timeoutMs - (now() - startedAt)
+      if (remainingMs <= 0) {
+        throw new Error('session_queue_timeout')
+      }
+      await wait(Math.min(LEASE_POLL_INTERVAL_MS, remainingMs), options.signal)
+      throwIfProviderSessionLeaseAborted(options.signal)
       if (now() - startedAt >= timeoutMs) {
         throw new Error('session_queue_timeout')
       }
-      await wait(LEASE_POLL_INTERVAL_MS, options.signal)
-      throwIfProviderSessionLeaseAborted(options.signal)
     }
 
     throwIfProviderSessionLeaseAborted(options.signal)
