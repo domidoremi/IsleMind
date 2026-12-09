@@ -9,6 +9,7 @@ let mockAnchorY = 125
 let mockDeferMeasurement = false
 let mockUseActualMarkdown = false
 let mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
+let mockChapterTitle: ReturnType<typeof webTitleHost>['title'] | undefined
 const mockContent = {}
 const mockScrollTo = jest.fn()
 const mockHeadingFocus = jest.fn()
@@ -21,7 +22,7 @@ jest.mock('react-native', () => {
   const original = jest.requireActual('react-native')
   const React = require('react')
   const View = React.forwardRef((props: any, ref: any) => {
-    React.useImperativeHandle(ref, () => props.testID === 'guide-content' ? mockContent : ({
+    React.useImperativeHandle(ref, () => props.testID === 'guide-content' ? mockContent : mockChapterTitle && props.accessibilityRole === 'header' ? mockChapterTitle : ({
       measureLayout(relative: unknown, finish: (x: number, y: number, width: number, height: number) => void) {
         mockRelativeNodes.push(relative)
         if (mockDeferMeasurement) mockMeasurements.push({ finish, y: mockAnchorY })
@@ -82,12 +83,58 @@ beforeEach(() => {
   mockDeferMeasurement = false
   mockUseActualMarkdown = false
   mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
+  mockChapterTitle = undefined
   mockScrollTo.mockClear()
   mockHeadingFocus.mockClear()
   mockHeadingQuery.mockClear()
   jest.mocked(IslePressable).mockClear()
   mockRelativeNodes.length = 0
   mockMeasurements.length = 0
+})
+
+function webTitleHost() {
+  const body = {}
+  const ownerDocument = { body, activeElement: body }
+  const title = { ownerDocument, focus: jest.fn(() => { ownerDocument.activeElement = title }) }
+  return { ownerDocument, title }
+}
+
+it.each([true, false])('moves focus to a modal chapter title only from its focused search result (%s)', async focused => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  try {
+    const { ownerDocument, title } = webTitleHost()
+    mockChapterTitle = title
+    const screen = await render(<GuideReader onClose={() => undefined} />)
+    await fireEvent.changeText(screen.getByPlaceholderText('settingsWorkspace.searchManual'), 'MCP')
+    const result = jest.mocked(IslePressable).mock.calls.findLast(([props]) => props.accessibilityLabel === 'Tools & automation')![0]
+    const trigger = { ownerDocument }
+    const otherControl = {}
+    ownerDocument.activeElement = focused ? trigger : otherControl
+    await act(() => result.onPress?.({ currentTarget: ownerDocument, target: trigger } as unknown as GestureResponderEvent))
+    expect(screen.getByRole('header', { name: 'Tools & automation' })).toBeVisible()
+    expect(ownerDocument.activeElement).toBe(focused ? title : otherControl)
+    await screen.unmount()
+  } finally { platform.restore() }
+})
+
+it.each([
+  { control: 'hidden', anchor: undefined, focusTitle: true },
+  { control: 'visible', anchor: undefined, focusTitle: false },
+  { control: 'hidden', anchor: 'goal', focusTitle: false },
+])('handles a $control Web control on entry to a routed chapter with anchor $anchor', async ({ control, anchor, focusTitle }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  try {
+    const { ownerDocument, title } = webTitleHost()
+    mockChapterTitle = title
+    // React Navigation can hide the old screen before the browser blurs its active button.
+    const currentControl = { getClientRects: () => control === 'hidden' ? [] : [{}] }
+    ownerDocument.activeElement = currentControl
+    const screen = await render(<GuideReader navigation initialSlug="tools" initialAnchor={anchor} onClose={() => undefined} />)
+    expect(screen.getByRole('header', { name: 'Tools & automation' })).toBeVisible()
+    expect(ownerDocument.activeElement).toBe(focusTitle ? title : currentControl)
+    if (anchor) expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 125, animated: false })
+    await screen.unmount()
+  } finally { platform.restore() }
 })
 
 async function editingChapter() {

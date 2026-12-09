@@ -65,6 +65,8 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   const [contentsExpanded, setContentsExpanded] = useState(false)
   const scroll = useRef<ScrollView>(null)
   const contentRoot = useRef<View>(null)
+  const chapterTitle = useRef<View>(null)
+  const chapterFocusFrom = useRef<HTMLElement | undefined>(undefined)
   const indexOffset = useRef(0)
   const restoreIndex = useRef(false)
   const contentKey = language + ':' + (slug ?? 'index')
@@ -76,6 +78,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   const anchorViews = useRef(new Map<string, View>())
   const readyContent = useRef<string | undefined>(undefined)
   const chapter = chapters.find(item => item.id === slug)
+  const chapterId = chapter?.id
   const searchTerm = normalizeGuideSearch(query)
   const results = searchTerm && !slug ? chapters.filter(item => guideSearchText(item).includes(searchTerm)) : chapters
   const blocks = useMemo(() => chapter?.body.split(/<a id="([a-z0-9-]+)"><\/a>/) ?? [], [chapter])
@@ -89,6 +92,17 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   useEffect(() => {
     if (initialAnchor && slug) requestAnchor(slug, initialAnchor, false)
   }, [initialAnchor, slug, language])
+  useEffect(() => {
+    const trigger = chapterFocusFrom.current
+    chapterFocusFrom.current = undefined
+    if (Platform.OS !== 'web' || !chapterId || (!trigger && (!navigation || initialAnchor))) return
+    const title = chapterTitle.current as unknown as HTMLElement | null
+    if (!title?.ownerDocument) return
+    const { activeElement, body } = title.ownerDocument
+    // The Web stack hides the previous screen before Chromium blurs its button.
+    const hiddenRouteControl = navigation && activeElement?.getClientRects().length === 0
+    if (activeElement === body || activeElement === trigger || hiddenRouteControl) title.focus({ preventScroll: true })
+  }, [chapterId, initialAnchor, navigation])
   useEffect(() => () => {
     pendingAnchor.current = undefined
     readyContent.current = undefined
@@ -133,7 +147,11 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
     if (anchor) requestAnchor(nextSlug, anchor, nextSlug === slug && motion === 'full', focusFrom)
     if (nextSlug === slug) {
       if (!anchor) scroll.current?.scrollTo({ y: 0, animated: motion === 'full' })
-    } else { setContentsExpanded(false); setSlug(nextSlug) }
+    } else {
+      chapterFocusFrom.current = anchor ? undefined : focusFrom
+      setContentsExpanded(false)
+      setSlug(nextSlug)
+    }
   }
   function contents() {
     cancelAnchor()
@@ -203,7 +221,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
     <View testID="guide-viewport" style={{ flex: 1, minHeight: 0, marginBottom: keyboardViewport.bottomInset }} onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}>
     <View style={{ width: '100%', maxWidth: 860, alignSelf: 'center', paddingHorizontal: width / fontScale < 430 ? 14 : 18, paddingTop: shortIndex ? 0 : 8 }}>
       <View style={shortIndex ? { display: 'none' } : undefined} accessibilityElementsHidden={shortIndex} importantForAccessibility={shortIndex ? 'no-hide-descendants' : 'auto'}>
-      <WorkspaceHeader title={chapter?.title ?? t('settingsWorkspace.manual')}
+      <WorkspaceHeader title={chapter?.title ?? t('settingsWorkspace.manual')} titleRef={chapterTitle}
         scrolled={readingChrome.scrolled} readingProgress={slug ? readingChrome.progress : 0}
         contextLabel={slug ? t('settingsWorkspace.manual') : t('settingsWorkspace.offline')} compact={width / fontScale < 430}
         leading={<IslePressable accessibilityRole="button" accessibilityLabel={t('settingsWorkspace.contents')}
@@ -237,7 +255,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
       <WorkspaceSurface role="reading" style={{ padding: chapter ? pagePadding : shortIndex ? 0 : 8, ...(!chapter ? { backgroundColor: 'transparent', borderWidth: 0 } : {}) }}>
         {!slug ? <>
           <View accessibilityRole="list" style={{ marginTop: shortIndex ? 0 : 12 }}>
-            {results.map((item, index) => <IslePressable key={item.id} haptic accessibilityRole="button" accessibilityLabel={item.title} onPress={() => open(item.id)} style={{ minHeight: shortIndex ? 44 : 68, flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: shortIndex ? 8 : 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
+            {results.map((item, index) => <IslePressable key={item.id} haptic accessibilityRole="button" accessibilityLabel={item.title} onPress={event => open(item.id, undefined, focusedWebPressTarget(event))} style={{ minHeight: shortIndex ? 44 : 68, flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: shortIndex ? 8 : 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.ui.section.divider }}>
               <Text accessible={false} importantForAccessibility="no" style={{ fontSize: 12, lineHeight: 18, color: colors.textTertiary }}>{String(index + 1).padStart(2, '0')}</Text>
               <Text style={{ flex: 1, minWidth: 0, ...typography?.title, color: colors.text }}>{item.title}</Text>
               <AppIcon name="arrow-right" size={18} color={colors.textTertiary} />
