@@ -17,21 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.49",
-  "sourceAndroidVersionCode": 174,
-  "includedThroughCommit": "07f0f573ef5a970d830f6022ae2f6a9bb073c8df",
+  "sourceVersion": "1.1.50",
+  "sourceAndroidVersionCode": 175,
+  "includedThroughCommit": "9635b0865e069c58e1d544d283da64e78a8177f6",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.48",
-    "previousVersionCommit": "63b80a351893261fea58ad642d6d3308f2fc97be",
-    "previousIncludedThroughCommit": "36440880f6bf2b5d22bff0e35439447527bfd850",
+    "previousVersion": "1.1.49",
+    "previousVersionCommit": "cd8ed7c057544a99e3f41a01f20592cfc096120d",
+    "previousIncludedThroughCommit": "07f0f573ef5a970d830f6022ae2f6a9bb073c8df",
     "verifiedLatestPushes": [
-      "b6a3d813f18d0002af833ea1122b8c6f65ac0922",
-      "a4e2ff8669c5442b60995eb85161f2fa584d2f9c",
-      "950ccb1537fef2660f4d3b22b9d8e06649ce57a4",
-      "07f0f573ef5a970d830f6022ae2f6a9bb073c8df"
+      "73cb0b5b418e4758bd3951ee295ec71b9cfdd563",
+      "071756cde70e7d06077ded90b51dbdea68b7c0ba",
+      "80081af9e009ff9b5b23a5c7c71413dcbb27a2fc",
+      "40fc43f04a357baeca0bf17232c3bc269b67ba01",
+      "9635b0865e069c58e1d544d283da64e78a8177f6"
     ],
-    "checkpointReason": "The source reader preserves reading position when switching lists and keeps the last loaded document visible after an automatic reload fails, while preventing new excerpts until reload succeeds. The usage page stops handling Android Back after losing focus, and returning to a web usage receipt can retry interrupted keyboard focus restoration. The reading-position, source-reload, and usage-navigation changes passed 133, 114, and 37 targeted host tests respectively; TypeScript and product experience compatibility checks passed. Real browser focus, Android device navigation, and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "This version includes fixes for local model download cancellation, keyboard navigation in the settings manual, routing plan links, and saved assistant pagination. Cancellation preserves the record for verified model files that were already installed without enabling the model, and reports unsuccessful staging cleanup or rollback. Local model runtime, installer, and storage checks passed 170 targeted tests; the settings page passed 54 targeted tests. The manual, routing plan, and assistant changes passed 58, 47, and 57 targeted tests respectively. TypeScript passed, and the manual keyboard behavior was checked in Chromium. Android hardware and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
