@@ -202,6 +202,10 @@ export function useComposerLongDraftEditor({
       kind: ComposerEditKind,
       refocus: boolean,
     ) => {
+      if (sendPendingRef.current && !newDraftDuringSendRef.current) {
+        updateSize(createComposerSizeState());
+        newDraftDuringSendRef.current = true;
+      }
       const normalized = normalizeComposerSelection(nextSelection, text.length);
       const nextHistory = recordComposerEdit(
         historyRef.current,
@@ -216,18 +220,12 @@ export function useComposerLongDraftEditor({
       onValueChange(text);
       if (refocus) focusAfterTool();
     },
-    [focusAfterTool, markDraftChanged, now, onValueChange, updateHistory],
+    [focusAfterTool, markDraftChanged, now, onValueChange, updateHistory, updateSize],
   );
 
   const changeText = useCallback(
     (nextText: string) => {
       const previousText = valueRef.current;
-      if (sendPendingRef.current && !newDraftDuringSendRef.current) {
-        const empty = { text: "", selection: { start: 0, end: 0 } };
-        updateHistory(createComposerEditHistory(empty));
-        updateSize(createComposerSizeState());
-        newDraftDuringSendRef.current = true;
-      }
       commitSnapshot(
         nextText,
         readWebInputSelection(inputRef.current, nextText) ??
@@ -236,7 +234,7 @@ export function useComposerLongDraftEditor({
         false,
       );
     },
-    [commitSnapshot, updateHistory, updateSize],
+    [commitSnapshot],
   );
 
   const applyHistory = useCallback(
@@ -329,7 +327,9 @@ export function useComposerLongDraftEditor({
       sendPendingRef.current = true;
       newDraftDuringSendRef.current = false;
       valueRef.current = "";
-      changeSelection({ start: 0, end: 0 });
+      const empty = { text: "", selection: { start: 0, end: 0 } };
+      changeSelection(empty.selection);
+      updateHistory(resetComposerEditHistory(historyRef.current, empty));
       onValueChange("");
     },
     completeSuccessfulSend: () => {

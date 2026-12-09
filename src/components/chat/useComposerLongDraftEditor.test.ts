@@ -221,6 +221,25 @@ describe("useComposerLongDraftEditor", () => {
     expect(result.current.editor.sizeMode).toBe("large");
   });
 
+  it.each(["undo", "redo"] as const)("isolates %s during a send and restores its history if rejected", async (action) => {
+    const { result } = await renderHook(() => useHarness("sent draft"));
+    await act(async () => result.current.editor.changeText("edited sent draft"));
+    if (action === "redo") await act(async () => result.current.editor.undo());
+    await act(async () => result.current.editor.measureContentHeight(8 * 22 + 16));
+    const recovery = result.current.editor.captureSendRecovery();
+
+    await act(async () => result.current.editor.beginOptimisticSend());
+    await act(async () => result.current.editor[action]());
+    expect(result.current.value).toBe("");
+    expect(result.current.editor.canUndo).toBe(false);
+    expect(result.current.editor.canRedo).toBe(false);
+    expect(result.current.editor.sizeMode).toBe("large");
+
+    await act(async () => result.current.editor.restoreRejectedSend(recovery, recovery.text));
+    expect(result.current.value).toBe(recovery.text);
+    expect(result.current.editor.captureSendRecovery()).toEqual(recovery);
+  });
+
   it("does not clear or resize a new draft when an earlier send completes", async () => {
     const onValueChange = jest.fn();
     const { result } = await renderHook(() =>
@@ -240,6 +259,42 @@ describe("useComposerLongDraftEditor", () => {
       "next\ndraft\nkeeps\nreview",
     );
     expect(result.current.editor.sizeMode).toBe("review");
+  });
+
+  it("keeps a formatted next draft independent of the sent edit history", async () => {
+    const { result } = await renderHook(() => useHarness("sent draft"));
+    await act(async () => result.current.editor.changeText("sent draft edited"));
+    await act(async () => result.current.editor.beginOptimisticSend());
+    await act(async () => result.current.editor.applyMarkdown("quote"));
+    expect(result.current.value).toBe("> ");
+
+    await act(async () => result.current.editor.undo());
+    expect(result.current.value).toBe("");
+    expect(result.current.editor.canUndo).toBe(false);
+    await act(async () => result.current.editor.undo());
+    expect(result.current.value).toBe("");
+    await act(async () => result.current.editor.redo());
+    expect(result.current.value).toBe("> ");
+
+    await act(async () => result.current.editor.completeSuccessfulSend());
+    expect(result.current.value).toBe("> ");
+    await act(async () => result.current.editor.undo());
+    expect(result.current.value).toBe("");
+    expect(result.current.editor.canUndo).toBe(false);
+  });
+
+  it("accepts new draft measurements and retains formatting history while a send is pending", async () => {
+    const { result } = await renderHook(() => useHarness("sent long draft"));
+    await act(async () => result.current.editor.measureContentHeight(8 * 22 + 16));
+    await act(async () => result.current.editor.beginOptimisticSend());
+    await act(async () => result.current.editor.applyMarkdown("quote"));
+    await act(async () => result.current.editor.measureContentHeight(22 + 16));
+    expect(result.current.editor.sizeMode).toBe("compact");
+    expect(result.current.editor.sizeState.lastValidContentHeight).toBe(22 + 16);
+
+    await act(async () => result.current.editor.changeText("> next draft"));
+    await act(async () => result.current.editor.undo());
+    expect(result.current.value).toBe("> ");
   });
 
   it("clears text and history without touching attachment state", async () => {
