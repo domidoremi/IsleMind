@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.69",
-  "sourceAndroidVersionCode": 194,
-  "includedThroughCommit": "79b6fe4abca6354dea4a1be519c13f7aa882a8b1",
+  "sourceVersion": "1.1.70",
+  "sourceAndroidVersionCode": 195,
+  "includedThroughCommit": "3bd317f7ee262095423a6b4213b22ab870b43ba5",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.68",
-    "previousVersionCommit": "33be4b748999966b859a98c0631e718ff9532cee",
-    "previousIncludedThroughCommit": "69e02842964f62f18895b771e857c008e43a62af",
+    "previousVersion": "1.1.69",
+    "previousVersionCommit": "7a69645b51079bac4a165d7a81c16aeaea64b72a",
+    "previousIncludedThroughCommit": "79b6fe4abca6354dea4a1be519c13f7aa882a8b1",
     "verifiedLatestPushes": [
-      "390ba2d01dc9017cf7288e003fcca322517615b7",
-      "79b6fe4abca6354dea4a1be519c13f7aa882a8b1"
+      "3bd317f7ee262095423a6b4213b22ab870b43ba5"
     ],
-    "checkpointReason": "Automatic update scheduling now uses monotonic elapsed time for success intervals and failure backoff, with each persisted wall timestamp anchored once when observed, including while inactive or another check is pending. Provider session admission now limits each poll to the remaining queue timeout, rejects expired work after waking even if a slot was released, and uses monotonic time by default. These fixes preserve update and chat-request timing when system time changes and warrant a source patch. All 42 scheduler and hook cases and all 12 lease-pool cases passed, including forward and backward clock changes, persisted baselines, manual checks, server retry timing, deadline boundaries, cancellation cleanup and idempotent release. Added regressions failed before the corresponding fixes. TypeScript checking passed after the final code changes. Both included commits were verified on remote main. Real device clock changes, foreground recovery, native timer behavior and provider WebSocket admission were not verified. React Native environments whose performance clock falls back to Date.now may still be affected by wall clock changes. APK delivery was not verified; the GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "The models.dev reference catalog now preserves its 24-hour freshness interval and one-hour failure backoff using monotonic elapsed time. The Hook schedules the remaining delay directly; persisted cache age is anchored using paired clocks before the cache read, so clock changes during hydration or foreground and network recovery cannot shift the deadline. This repairs both excess delay after clock rollback and premature refresh after clock advance in model metadata discovery and warrants a source patch. All 42 service and Hook cases passed, including forward and backward wall-clock changes, fresh cache and new success baselines, failed requests, delayed hydration, ignored future cache timestamps, network recovery, foreground recovery and timer cleanup. Nine clock-change regressions and three delayed-hydration regressions failed before the corresponding fixes. TypeScript checking passed after the final implementation. The included commit was verified on remote main. Real device clock changes, sleep-time performance clock progression, native timers and live models.dev requests were not verified. React Native environments whose performance clock falls back to Date.now may still be affected by wall clock changes. APK delivery was not verified; the GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",

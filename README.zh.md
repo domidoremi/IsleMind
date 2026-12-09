@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.69` |
-| 源码 Android 版本码 | `194` |
+| 当前源码版本 | `1.1.70` |
+| 源码 Android 版本码 | `195` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 调整系统时间后，自动更新检查仍按设定间隔和重试等待时间运行。
-- 修复会话排队超过设定时限后仍可能启动请求的问题。
+- 调整系统时间后，模型参考目录仍保持 24 小时刷新间隔和失败后 1 小时重试等待，覆盖缓存读取及恢复前台、网络的场景。
 
-[完整源码更新说明](docs/release/v1.1.69.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.70.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 
