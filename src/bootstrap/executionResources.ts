@@ -12,6 +12,8 @@ export class SqliteMaintenanceAdmissionError extends Error {
 export function assertExecutionResourcesAvailable(): void {
   executionResources.assertAdmission()
   if (executionSqliteMaintenance.getSnapshot().admissionBlocked) {
+    // Rejected new runs have no lifecycle event to request another observation.
+    void executionSqliteMaintenance.request()
     throw new SqliteMaintenanceAdmissionError()
   }
 }
