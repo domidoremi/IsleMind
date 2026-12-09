@@ -3,6 +3,7 @@ import type { ComponentProps } from 'react'
 import { Platform, type GestureResponderEvent } from 'react-native'
 import { IslePressable } from '@/components/ui/isle'
 import Markdown from 'react-native-markdown-display'
+import { HelpRouteScreen } from './HelpRouteScreen'
 import { GuideReader } from './SettingsHelp'
 
 let mockAnchorY = 125
@@ -11,6 +12,8 @@ let mockUseActualMarkdown = false
 let mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
 let mockChapterTitle: ReturnType<typeof webTitleHost>['title'] | undefined
 let mockContentsToolbar: typeof mockChapterTitle
+let mockRouteFocused = true
+const mockRouteNavigation = {}
 const mockContent = {}
 const mockScrollTo = jest.fn()
 const mockHeadingFocus = jest.fn()
@@ -47,6 +50,12 @@ jest.mock('react-native', () => {
   })
 })
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
+jest.mock('expo-router', () => ({
+  ...jest.requireActual('expo-router'),
+  router: { push: jest.fn() },
+  useIsFocused: () => mockRouteFocused,
+  useNavigationContainerRef: () => mockRouteNavigation,
+}))
 jest.mock('@/hooks/useAppTheme', () => ({
   useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal'), canonicalThemeId: 'minimal' }),
 }))
@@ -88,6 +97,7 @@ beforeEach(() => {
   mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
   mockChapterTitle = undefined
   mockContentsToolbar = undefined
+  mockRouteFocused = true
   mockScrollTo.mockClear()
   mockHeadingFocus.mockClear()
   mockHeadingQuery.mockClear()
@@ -188,6 +198,34 @@ it.each(['body', 'another control'] as const)('restores a retained Web index wit
     await screen.unmount()
   } finally { platform.restore() }
 })
+
+it.each(['body', 'hidden chapter', 'visible control', 'removed result'] as const)(
+  'returns to the activated result only when it still owns the focus handoff: %s',
+  async situation => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const { ownerDocument } = webTitleHost()
+    const opener = { ownerDocument, isConnected: true, getClientRects: () => [{}], focus: jest.fn() }
+    try {
+      const screen = await render(<HelpRouteScreen />)
+      await fireEvent.changeText(screen.getByPlaceholderText('settingsWorkspace.searchManual'), 'MCP')
+      const result = jest.mocked(IslePressable).mock.calls.findLast(([props]) => props.accessibilityLabel === 'Tools & automation')![0]
+      ownerDocument.activeElement = opener
+      await act(() => result.onPress?.({ currentTarget: opener, target: opener } as unknown as GestureResponderEvent))
+      mockRouteFocused = false
+      await screen.rerender(<HelpRouteScreen />)
+      expect(opener.focus).not.toHaveBeenCalled()
+
+      opener.isConnected = situation !== 'removed result'
+      ownerDocument.activeElement = situation === 'body' || situation === 'removed result'
+        ? ownerDocument.body : { getClientRects: () => situation === 'hidden chapter' ? [] : [{}] }
+      mockRouteFocused = true
+      await screen.rerender(<HelpRouteScreen />)
+      expect(screen.getByPlaceholderText('settingsWorkspace.searchManual')).toHaveDisplayValue('MCP')
+      expect(opener.focus.mock.calls).toEqual(situation === 'body' || situation === 'hidden chapter' ? [[{ preventScroll: true }]] : [])
+      await screen.unmount()
+    } finally { platform.restore() }
+  },
+)
 
 async function editingChapter() {
   const screen = await render(<GuideReader initialSlug="models" onClose={() => undefined} />)
