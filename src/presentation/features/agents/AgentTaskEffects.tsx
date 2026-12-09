@@ -74,7 +74,7 @@ export function AgentTaskEffects({ runtime, runId }: { runtime: AgentTaskPort; r
     </IslePanel>)}
     {expanded ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
       {page.before ? <IsleButton label={t('agentTasks.olderActivities')} disabled={loading} onPress={() => setBefore(page.before)} /> : null}
-      {before ? <IsleButton label={t('agentTasks.latestActivities')} disabled={loading} onPress={() => setBefore(undefined)} /> : null}
+      {before ? <IsleButton label={t('agentTasks.latestActivities')} onPress={() => setBefore(undefined)} /> : null}
     </View> : null}
   </View>
 }

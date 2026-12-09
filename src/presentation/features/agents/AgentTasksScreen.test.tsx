@@ -5,7 +5,8 @@ import { AgentRunScreen } from './AgentRunScreen'
 import { createAgentDefinition, type AssistantRun, type AssistantRunProjection, type RunJournalEntry, type OperationActivityPage } from '@/modules/assistant-runtime'
 import { createRunBudget } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
-import { asAssistantRunId, CHAT_REQUEST_SCHEMA } from '@/core'
+import { asAssistantRunId, asTaskId, CHAT_REQUEST_SCHEMA } from '@/core'
+import type { TaskEffectPage } from '@/modules/tasks'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import { getColors } from '@/theme/colors'
 
@@ -46,7 +47,7 @@ function fixture(patch: Partial<AssistantRun> = {}) {
     get: jest.fn(async () => run), budget: jest.fn(async () => createRunBudget('run-1')),
     sources: jest.fn(async () => [{ type: 'citation' as const, citationId: 'source-1', title: 'Official source', url: 'https://example.com/' }]),
     activities: jest.fn(async (): Promise<OperationActivityPage> => ({ entries: [] })),
-    effects: { list: jest.fn(async () => ({ entries: [] })), subscribe: jest.fn(() => () => {}) },
+    effects: { list: jest.fn(async (): Promise<TaskEffectPage> => ({ entries: [] })), subscribe: jest.fn(() => () => {}) },
     subscribe: jest.fn((listener: AssistantRunProjection) => { projections.add(listener); return () => { projections.delete(listener); unsubscribe() } }),
     backgroundEnabled: jest.fn(() => false), setBackground: jest.fn(async () => {}),
     start: jest.fn(async () => run), resume: jest.fn(async () => run), approve: jest.fn(async () => run),
@@ -1442,6 +1443,55 @@ it('pages bounded activities and reports read failure instead of an empty succes
   expect(view.queryByText('agentTasks.noActivities')).toBeNull()
   await fireEvent.press(view.getByRole('button', { name: 'agentTasks.latestActivities' }))
   await waitFor(() => expect(view.queryByTestId('agent-activities-toggle')).toBeNull())
+  await view.unmount()
+})
+
+it.each([
+  ['activities', 'succeeds'], ['activities', 'fails'], ['effects', 'succeeds'], ['effects', 'fails'],
+] as const)('returns to the latest %s before an abandoned older read %s', async (panel, outcome) => {
+  const fx = fixture()
+  const taskId = asTaskId('task-1')
+  const cursor = panel === 'activities' ? 30 : { createdAt: 1, taskId, sequence: 3 }
+  const initial = 'initial-receipt.txt', abandoned = 'abandoned-receipt.txt', newest = 'newest-receipt.txt'
+  let finishOlder!: () => void
+  function holdOlderPage<T>(page: T) {
+    return new Promise<T>((resolve, reject) => {
+      finishOlder = () => outcome === 'fails' ? reject(new Error('Older receipt page unavailable')) : resolve(page)
+    })
+  }
+  if (typeof cursor === 'number') {
+    const entry = (title: string): OperationActivityPage['entries'][number] => ({
+      sequence: 31, firstSequence: 31, trace: { id: title, type: 'tool', title, status: 'done' },
+    })
+    fx.mocks.activities.mockResolvedValueOnce({ entries: [entry(initial)], before: cursor })
+      .mockImplementationOnce(() => holdOlderPage({ entries: [entry(abandoned)] }))
+      .mockResolvedValue({ entries: [entry(newest)] })
+  } else {
+    const entry = (targetName: string): TaskEffectPage['entries'][number] => ({
+      taskId, toolId: 'fixture-tool', startedAt: 1, state: 'uncertain',
+      intent: { id: targetName, kind: 'file', action: 'copy', targetName },
+    })
+    fx.mocks.effects.list.mockResolvedValueOnce({ entries: [entry(initial)], before: cursor })
+      .mockImplementationOnce(() => holdOlderPage({ entries: [entry(abandoned)] }))
+      .mockResolvedValue({ entries: [entry(newest)] })
+  }
+  const read = panel === 'activities' ? fx.mocks.activities : fx.mocks.effects.list
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await fireEvent.press(await view.findByTestId(`agent-${panel}-toggle`))
+  expect(view.getByText(initial)).toBeTruthy()
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.olderActivities' }))
+  expect(read).toHaveBeenLastCalledWith('run-1', cursor)
+  expect(view.getByText('agentTasks.loading')).toBeTruthy()
+  const latest = view.getByRole('button', { name: 'agentTasks.latestActivities' })
+  expect(latest).toBeEnabled()
+  await fireEvent.press(latest)
+  await view.findByText(newest)
+  expect(read).toHaveBeenLastCalledWith('run-1', undefined)
+
+  await act(async () => finishOlder())
+  expect(view.getByText(newest)).toBeTruthy()
+  expect(view.queryByText(abandoned)).toBeNull()
+  expect(view.queryByText(panel === 'activities' ? 'agentTasks.activityLoadFailed' : 'agentTasks.effectLoadFailed')).toBeNull()
   await view.unmount()
 })
 
