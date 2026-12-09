@@ -4,25 +4,33 @@ import { appNavigationStack } from '@/presentation/app-shell/appNavigationPolicy
 import { helpCloseCount, helpSessionHasContents } from '@/presentation/app-shell/helpNavigation'
 import { GuideReader } from './SettingsHelp'
 
-const pendingContentsFocus = new WeakMap<ReturnType<typeof useNavigationContainerRef>, HTMLElement>()
+const pendingRouteFocus = new WeakMap<ReturnType<typeof useNavigationContainerRef>, {
+  slug?: string; anchor?: string; trigger: HTMLElement
+}>()
 
 export function HelpRouteScreen({ slug, anchor }: { slug?: string; anchor?: string }) {
   const navigation = useNavigationContainerRef()
   const focused = useIsFocused()
-  // The index may stay mounted under a chapter or be mounted by replace.
-  const takeContentsFocus = useCallback(() => {
-    const trigger = pendingContentsFocus.get(navigation)
-    pendingContentsFocus.delete(navigation)
-    return trigger
-  }, [navigation])
+  const takeRouteFocus = useCallback(() => {
+    const request = pendingRouteFocus.get(navigation)
+    if (!request || request.slug !== slug || request.anchor !== anchor) return
+    pendingRouteFocus.delete(navigation)
+    return request.trigger
+  }, [navigation, slug, anchor])
 
+  // The retained index consumes on reveal. Keep chapter callbacks stable across blur/refocus.
+  const readFocus = slug || focused ? takeRouteFocus : undefined
   return <GuideReader navigation initialSlug={slug} initialAnchor={anchor}
-    takeContentsFocus={focused ? takeContentsFocus : undefined}
-    onOpenChapter={(nextSlug, nextAnchor) => router.push({ pathname: '/help/[slug]', params: { slug: nextSlug, ...(nextAnchor ? { anchor: nextAnchor } : {}) } })}
+    takeRouteFocus={readFocus}
+    onOpenChapter={(nextSlug, nextAnchor, trigger) => {
+      if (nextAnchor && trigger) pendingRouteFocus.set(navigation, { slug: nextSlug, anchor: nextAnchor, trigger })
+      else pendingRouteFocus.delete(navigation)
+      router.push({ pathname: '/help/[slug]', params: { slug: nextSlug, ...(nextAnchor ? { anchor: nextAnchor } : {}) } })
+    }}
     onContents={trigger => {
       const stack = appNavigationStack(navigation.getRootState())
-      if (trigger) pendingContentsFocus.set(navigation, trigger)
-      else pendingContentsFocus.delete(navigation)
+      if (trigger) pendingRouteFocus.set(navigation, { trigger })
+      else pendingRouteFocus.delete(navigation)
       if (helpSessionHasContents(stack)) router.dismissTo('/help')
       else router.replace('/help')
     }}

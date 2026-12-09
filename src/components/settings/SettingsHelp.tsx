@@ -38,10 +38,12 @@ function focusedWebPressTarget(event?: { currentTarget: unknown; target: unknown
   return targets.find(target => target && target.ownerDocument?.activeElement === target)
 }
 
-export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = false, onOpenChapter, onContents, takeContentsFocus }: {
+type AnchorFocus = { trigger: HTMLElement; fromContentKey: string | null }
+
+export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = false, onOpenChapter, onContents, takeRouteFocus }: {
   initialSlug?: string; initialAnchor?: string; onClose: () => void; navigation?: boolean
-  onOpenChapter?: (slug: string, anchor?: string) => void; onContents?: (trigger?: HTMLElement) => void
-  takeContentsFocus?: () => HTMLElement | undefined
+  onOpenChapter?: (slug: string, anchor?: string, trigger?: HTMLElement) => void; onContents?: (trigger?: HTMLElement) => void
+  takeRouteFocus?: () => HTMLElement | undefined
 }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
@@ -76,7 +78,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   const contentKey = language + ':' + (slug ?? 'index')
   const pendingAnchor = useRef<{
     contentKey: string; anchor: string; animated: boolean
-    focusFrom?: { trigger: HTMLElement; contentKey: string }
+    focusFrom?: AnchorFocus
   } | undefined>(undefined)
   const anchorMeasurement = useRef(0)
   const anchorViews = useRef(new Map<string, View>())
@@ -94,8 +96,10 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
     measurePendingAnchor()
   }, [slug, language])
   useEffect(() => {
-    if (initialAnchor && slug) requestAnchor(slug, initialAnchor, false)
-  }, [initialAnchor, slug, language])
+    if (!initialAnchor || !slug) return
+    const trigger = Platform.OS === 'web' ? takeRouteFocus?.() : undefined
+    requestAnchor(slug, initialAnchor, false, trigger && { trigger, fromContentKey: null })
+  }, [initialAnchor, slug, language, takeRouteFocus])
   useEffect(() => {
     const trigger = chapterFocusFrom.current
     chapterFocusFrom.current = undefined
@@ -109,7 +113,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   }, [chapterId, initialAnchor, navigation])
   useEffect(() => {
     if (Platform.OS !== 'web' || slug) return
-    const trigger = takeContentsFocus?.() ?? contentsFocusFrom.current
+    const trigger = takeRouteFocus?.() ?? contentsFocusFrom.current
     contentsFocusFrom.current = undefined
     if (!trigger) return
     const { activeElement, body } = trigger.ownerDocument
@@ -117,7 +121,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
     const target = (shortIndex ? searchToolbar.current : pageTitle.current) as unknown as HTMLElement | null
     // Leave the saved index scroll in place and avoid opening a soft keyboard.
     target?.focus({ preventScroll: true })
-  }, [slug, takeContentsFocus, shortIndex])
+  }, [slug, takeRouteFocus, shortIndex])
   useEffect(() => () => {
     pendingAnchor.current = undefined
     readyContent.current = undefined
@@ -145,21 +149,23 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
       if (!from) return
       const { trigger } = from
       const { activeElement, body } = trigger.ownerDocument
-      if (activeElement === trigger || (from.contentKey !== request.contentKey && !trigger.isConnected && activeElement === body)) {
+      // The previous Web route can stay connected even after its link loses focus.
+      const leftSource = from.fromContentKey === null || (from.fromContentKey !== request.contentKey && !trigger.isConnected)
+      if (activeElement === trigger || (leftSource && activeElement === body)) {
         (node as unknown as HTMLElement).querySelector<HTMLElement>('[aria-level="2"]')?.focus({ preventScroll: true })
       }
     })
   }
-  function requestAnchor(nextSlug: string, anchor: string, animated: boolean, focusFrom?: HTMLElement) {
+  function requestAnchor(nextSlug: string, anchor: string, animated: boolean, focusFrom?: AnchorFocus) {
     pendingAnchor.current = {
-      contentKey: language + ':' + nextSlug, anchor, animated, focusFrom: focusFrom && { trigger: focusFrom, contentKey },
+      contentKey: language + ':' + nextSlug, anchor, animated, focusFrom,
     }
     measurePendingAnchor()
   }
   function open(nextSlug: string, anchor?: string, focusFrom?: HTMLElement) {
     cancelAnchor()
-    if (onOpenChapter && nextSlug !== slug) { onOpenChapter(nextSlug, anchor); return }
-    if (anchor) requestAnchor(nextSlug, anchor, nextSlug === slug && motion === 'full', focusFrom)
+    if (onOpenChapter && nextSlug !== slug) { onOpenChapter(nextSlug, anchor, focusFrom); return }
+    if (anchor) requestAnchor(nextSlug, anchor, nextSlug === slug && motion === 'full', focusFrom && { trigger: focusFrom, fromContentKey: contentKey })
     if (nextSlug === slug) {
       if (!anchor) scroll.current?.scrollTo({ y: 0, animated: motion === 'full' })
     } else {

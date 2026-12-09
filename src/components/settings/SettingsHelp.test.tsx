@@ -117,7 +117,7 @@ it('delegates chapter and contents navigation to the route while keeping same-ch
   const screen = await render(<GuideReader initialSlug="models" onOpenChapter={open} onContents={contents} onClose={() => undefined} />)
   const props = jest.mocked(Markdown).mock.calls.at(-1)![0]
   await act(() => { props.onLinkPress!('privacy.md#report-ai-content') })
-  expect(open).toHaveBeenCalledWith('privacy', 'report-ai-content')
+  expect(open).toHaveBeenCalledWith('privacy', 'report-ai-content', undefined)
   await act(() => { props.onLinkPress!('#connection-drafts-and-save-failures') })
   expect(open).toHaveBeenCalledTimes(1)
   await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.contents' }))

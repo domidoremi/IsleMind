@@ -174,8 +174,8 @@ it.each(['body', 'another control'] as const)('restores a retained Web index wit
   mockChapterTitle = title
   const current = focus === 'body' ? ownerDocument.body : {}
   ownerDocument.activeElement = current
-  const index = (takeContentsFocus?: () => HTMLElement) =>
-    <GuideReader navigation onClose={() => undefined} takeContentsFocus={takeContentsFocus} />
+  const index = (takeRouteFocus?: () => HTMLElement) =>
+    <GuideReader navigation onClose={() => undefined} takeRouteFocus={takeRouteFocus} />
   try {
     const screen = await render(index())
     await fireEvent.changeText(screen.getByPlaceholderText('settingsWorkspace.searchManual'), 'MCP')
@@ -319,6 +319,46 @@ it.each(['body', 'another control'] as const)('handles focus on %s after enterin
     await screen.unmount()
     platform.restore()
   }
+})
+
+it('passes the focused keyboard link to the routed chapter and anchor', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  mockUseActualMarkdown = true
+  const open = jest.fn()
+  try {
+    const screen = await render(<GuideReader navigation initialSlug="knowledge" onOpenChapter={open} onClose={() => undefined} />)
+    const ownerDocument = { activeElement: null as object | null }
+    const link = { ownerDocument }
+    ownerDocument.activeElement = link
+    await fireEvent(screen.getByRole('link', { name: 'Search & retrieval' }), 'keyDown', {
+      key: 'Enter', currentTarget: link, target: link, preventDefault: jest.fn(),
+    })
+    expect(open.mock.calls).toEqual([['search', 'dependencies', link]])
+    await screen.unmount()
+  } finally { platform.restore() }
+})
+
+it.each(['keyboard link', 'focus moved', 'direct link'] as const)('scrolls the routed anchor and only takes available keyboard focus: %s', async entry => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}
+  const ownerDocument = { body, activeElement: body }
+  const trigger = { ownerDocument, isConnected: true }
+  const takeRouteFocus = entry === 'direct link' ? undefined : () => trigger as unknown as HTMLElement
+  mockDeferMeasurement = true
+  try {
+    const screen = await render(<GuideReader navigation initialSlug="search" initialAnchor="dependencies"
+      takeRouteFocus={takeRouteFocus} onClose={() => undefined} />)
+    expect(mockHeadingFocus).not.toHaveBeenCalled()
+    if (entry === 'focus moved') ownerDocument.activeElement = {}
+    const pending = mockMeasurements.at(-1)!
+    await act(() => pending.finish(0, pending.y, 720, 300))
+    expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 125, animated: false })
+    if (entry === 'keyboard link') {
+      expect(mockHeadingQuery).toHaveBeenCalledWith('guide-anchor-dependencies', '[aria-level="2"]')
+      expect(mockHeadingFocus).toHaveBeenCalledWith({ preventScroll: true })
+    } else expect(mockHeadingFocus).not.toHaveBeenCalled()
+    await screen.unmount()
+  } finally { platform.restore() }
 })
 
 it.each(['drag', 'contents', 'unmount'] as const)('does not apply a pending heading measurement after %s', async action => {
