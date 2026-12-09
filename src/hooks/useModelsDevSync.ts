@@ -18,7 +18,7 @@ export function useModelsDevSync(enabled: boolean): void {
       if (timer !== undefined) { clearTimeout(timer); timer = undefined }
       if (disposed || !hydrated || !online || !foreground || refreshing) return
       refreshing = true
-      void modelsDevSync.refresh().finally(() => {
+      void modelsDevSync.refresh(() => !disposed && online && foreground).finally(() => {
         refreshing = false
         if (disposed || !online || !foreground) return
         timer = setTimeout(refresh, Math.max(1000, modelsDevSync.nextRefreshAt() - Date.now()))

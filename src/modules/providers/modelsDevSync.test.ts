@@ -36,6 +36,32 @@ it('hydrates fresh cache without network and shares concurrent refreshes', async
   expect(f.sync.nextRefreshAt()).toBe(stamp + 2 * MODELS_DEV_REFRESH_INTERVAL_MS)
 })
 
+it('rechecks request eligibility after hydration without delaying a skipped refresh retry', async () => {
+  const f = fixture()
+  let finishCache!: (value: unknown) => void
+  f.readCache.mockImplementationOnce(() => new Promise(resolve => { finishCache = resolve }))
+  let allowed = true
+  const canRefresh = jest.fn(() => allowed)
+  const pending = f.sync.refresh(canRefresh)
+  expect(f.sync.refresh()).toBe(pending)
+  expect(canRefresh).not.toHaveBeenCalled()
+
+  allowed = false
+  finishCache(undefined)
+  expect(await pending).toBe('skipped')
+  expect(canRefresh).toHaveBeenCalledTimes(1)
+  expect(f.fetcher).not.toHaveBeenCalled()
+  expect(f.publish).not.toHaveBeenCalled()
+  expect(f.writeCache).not.toHaveBeenCalled()
+  expect(f.sync.nextRefreshAt()).toBe(0)
+
+  allowed = true
+  expect(await f.sync.refresh(canRefresh)).toBe('updated')
+  expect(f.fetcher).toHaveBeenCalledTimes(1)
+  expect(f.publish).toHaveBeenCalledTimes(1)
+  expect(f.writeCache).toHaveBeenCalledTimes(1)
+})
+
 it('keeps last-good cache on HTTP and schema failures, with bounded retries', async () => {
   const stale = parseModelsDevCatalog(raw, stamp - 2 * MODELS_DEV_REFRESH_INTERVAL_MS)
   const f = fixture(stale)

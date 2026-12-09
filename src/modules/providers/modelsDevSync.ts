@@ -11,7 +11,7 @@ export interface ModelsDevSyncPorts {
   loadCatalog(): Promise<unknown>
   now?(): number
 }
-export type ModelsDevSyncResult = 'fresh' | 'updated' | 'failed'
+export type ModelsDevSyncResult = 'fresh' | 'updated' | 'failed' | 'skipped'
 
 /** A reference-only cache; no provider configuration or credentials are accepted. */
 export function createModelsDevSync(ports: ModelsDevSyncPorts) {
@@ -33,9 +33,11 @@ export function createModelsDevSync(ports: ModelsDevSyncPorts) {
     const checkedAt = cache && cache.fetchedAt <= now() ? cache.fetchedAt : 0
     return Math.max(retryAt, checkedAt ? checkedAt + MODELS_DEV_REFRESH_INTERVAL_MS : 0)
   }
-  async function synchronize(): Promise<ModelsDevSyncResult> {
+  async function synchronize(canRefresh?: () => boolean): Promise<ModelsDevSyncResult> {
     await hydrate()
     if (now() < nextRefreshAt()) return 'fresh'
+    // Hydration can yield after the caller loses foreground or network access.
+    if (canRefresh?.() === false) return 'skipped'
     try {
       const result = parseModelsDevCatalog(await ports.loadCatalog(), now())
       // Persistence failure still leaves valid data usable for this session.
@@ -49,9 +51,9 @@ export function createModelsDevSync(ports: ModelsDevSyncPorts) {
       return 'failed'
     }
   }
-  function refresh(): Promise<ModelsDevSyncResult> {
+  function refresh(canRefresh?: () => boolean): Promise<ModelsDevSyncResult> {
     if (pending) return pending
-    pending = synchronize().finally(() => { pending = undefined })
+    pending = synchronize(canRefresh).finally(() => { pending = undefined })
     return pending
   }
   return Object.freeze({ hydrate, refresh, nextRefreshAt })

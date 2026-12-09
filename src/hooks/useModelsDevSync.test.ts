@@ -10,7 +10,7 @@ const mockNetworkRemove = jest.fn()
 let mockNetwork: (state: { isConnected: boolean; isInternetReachable: boolean }) => void
 let mockInitialNetwork: Promise<unknown>
 jest.mock('@/bootstrap/modelsDevSync', () => ({ modelsDevSync: {
-  hydrate: () => mockHydrate(), refresh: () => mockRefresh(), nextRefreshAt: () => mockNextRefresh(),
+  hydrate: () => mockHydrate(), refresh: (...args: unknown[]) => mockRefresh(...args), nextRefreshAt: () => mockNextRefresh(),
 } }))
 jest.mock('expo-network', () => ({
   getNetworkStateAsync: () => mockInitialNetwork,
@@ -44,6 +44,27 @@ it('waits for app readiness, schedules refreshes and removes listeners on unmoun
   expect(mockNetworkRemove).toHaveBeenCalledTimes(1)
   await act(async () => jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000))
   expect(mockRefresh).toHaveBeenCalledTimes(2)
+})
+
+it('revokes a queued refresh gate when its hook is unmounted', async () => {
+  let activity!: (state: AppStateStatus) => void
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => { activity = listener; return { remove: jest.fn() } })
+  let finishRefresh!: (result: string) => void
+  mockRefresh.mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve }))
+  const hook = await renderHook(() => useModelsDevSync(true))
+  const canRefresh = mockRefresh.mock.calls[0][0] as () => boolean
+  expect(canRefresh()).toBe(true)
+  await hook.unmount()
+  expect(canRefresh()).toBe(false)
+
+  await act(async () => {
+    activity('active')
+    mockNetwork({ isConnected: true, isInternetReachable: true })
+    finishRefresh('skipped')
+    await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000)
+  })
+  expect(canRefresh()).toBe(false)
+  expect(mockRefresh).toHaveBeenCalledTimes(1)
 })
 
 it('loads cache offline, resumes on network recovery and pauses in the background', async () => {
@@ -101,7 +122,7 @@ it('still attempts refresh when the platform cannot report network state', async
 it.each(['background', 'offline'] as const)('does not start a catalog request when cache hydration finishes %s', async interruption => {
   let activity!: (state: AppStateStatus) => void
   let finishCache!: (value: unknown) => void
-  const loadCatalog = jest.fn(async () => ({ example: { id: 'example', models: { chat: { id: 'chat', limit: { context: 65536 } } } } }))
+  const loadCatalog = jest.fn(async () => ({ openai: { id: 'openai', models: { chat: { id: 'chat', limit: { context: 65536 } } } } }))
   const sync = createModelsDevSync({ readCache: () => new Promise(resolve => { finishCache = resolve }),
     loadCatalog, writeCache: async () => {}, publish: jest.fn() })
   mockHydrate.mockImplementation(sync.hydrate)
@@ -121,5 +142,41 @@ it.each(['background', 'offline'] as const)('does not start a catalog request wh
     else mockNetwork({ isConnected: true, isInternetReachable: true })
   })
   expect(loadCatalog).toHaveBeenCalledTimes(1)
+  await hook.unmount()
+})
+
+it.each(['background', 'offline'] as const)('rechecks %s before starting a queued catalog request after hydration', async interruption => {
+  let activity!: (state: AppStateStatus) => void
+  let finishNetwork!: (state: unknown) => void
+  mockInitialNetwork = new Promise(resolve => { finishNetwork = resolve })
+  const loadCatalog = jest.fn(async () => ({ openai: { id: 'openai', models: { chat: { id: 'chat', limit: { context: 65536 } } } } }))
+  const publish = jest.fn()
+  const sync = createModelsDevSync({ readCache: async () => undefined, loadCatalog, writeCache: async () => {}, publish })
+  mockHydrate.mockImplementation(sync.hydrate)
+  mockRefresh.mockImplementation(sync.refresh)
+  mockNextRefresh.mockImplementation(sync.nextRefreshAt)
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => { activity = listener; return { remove: jest.fn() } })
+  const hook = await renderHook(() => useModelsDevSync(true))
+  await act(async () => {
+    activity('background')
+    finishNetwork({ isConnected: true, isInternetReachable: true })
+  })
+  expect(loadCatalog).not.toHaveBeenCalled()
+
+  await act(async () => {
+    activity('active')
+    expect(loadCatalog).not.toHaveBeenCalled()
+    if (interruption === 'background') activity('background')
+    else mockNetwork({ isConnected: false, isInternetReachable: false })
+  })
+  expect(loadCatalog).not.toHaveBeenCalled()
+  expect(publish).not.toHaveBeenCalled()
+  expect(sync.nextRefreshAt()).toBe(0)
+  await act(async () => {
+    if (interruption === 'background') activity('active')
+    else mockNetwork({ isConnected: true, isInternetReachable: true })
+  })
+  expect(loadCatalog).toHaveBeenCalledTimes(1)
+  expect(publish).toHaveBeenCalledTimes(1)
   await hook.unmount()
 })
