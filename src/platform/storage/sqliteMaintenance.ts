@@ -15,7 +15,7 @@ export interface SqliteMaintenanceSnapshot {
 }
 
 /** One instance per database in bootstrap. No polling, lock retries or WAL deletion. */
-export function createSqliteMaintenance(provider: SqliteDatabaseProvider, now = Date.now) {
+export function createSqliteMaintenance(provider: SqliteDatabaseProvider, now: () => number = () => globalThis.performance.now()) {
   let lastStarted = -Infinity
   let pending: Promise<void> | undefined
   let snapshot: SqliteMaintenanceSnapshot = { pendingBytes: 0, pressure: 'unknown', durationMs: 0, busy: false, admissionBlocked: false }
