@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.52",
-  "sourceAndroidVersionCode": 177,
-  "includedThroughCommit": "86d6c8a27607b6c80d2ca420bf8657622b45c955",
+  "sourceVersion": "1.1.53",
+  "sourceAndroidVersionCode": 178,
+  "includedThroughCommit": "a227eb7646a54b36df228dde49dfc3a00cafc1d7",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.51",
-    "previousVersionCommit": "0d9f547a9a2a08466cc8d395d619497e4dddf347",
-    "previousIncludedThroughCommit": "3fc0d6ff382d190e74e89241ed1269ba68efdf5e",
+    "previousVersion": "1.1.52",
+    "previousVersionCommit": "5e8b6d5185e88e5e0fb673764446a007cab8ac22",
+    "previousIncludedThroughCommit": "86d6c8a27607b6c80d2ca420bf8657622b45c955",
     "verifiedLatestPushes": [
-      "518edc4cf25b4ee3a84b6b6f9ccbfc68881456ba",
-      "86d6c8a27607b6c80d2ca420bf8657622b45c955"
+      "7f7ad0e82ddad14d6fa69a62ad72d63e400c2ffb",
+      "7c06680519559762d0da045f824f9bf511f6dc01",
+      "a227eb7646a54b36df228dde49dfc3a00cafc1d7"
     ],
-    "checkpointReason": "Settings no longer reports an explicitly selected local model as enabled when its source fails verification, and a replacement can be downloaded without deleting the existing copy first. Refreshing or closing Settings cancels model checks that are no longer needed. Catalog, installer, runtime, and state regression suites passed, as did the 284-test ContextPanel suite, TypeScript, and the local inference checks with a mocked Android integrity adapter. Android hardware and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "Local models without complete file checksums remain visible as planned entries and are refused before file or network access. A single runtime lookup no longer checks an already rejected copy twice and can still use a verified alternate source. The Memory and Knowledge panels read the model index for recovery without checking model files. Installer, runtime, and state regression suites passed, as did the 48-test catalog composition suite, the 287-test ContextPanel suite, TypeScript, and the local inference checks with a mocked Android integrity adapter. Android hardware, measured device performance, and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
