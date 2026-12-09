@@ -13,6 +13,7 @@ import {
 import { localModelStateRepository } from '@/bootstrap/localModelStateRepository'
 import {
   formatLocalModelBytes,
+  LocalModelArtifactCleanupError,
   type LocalEmbeddingModel,
   type LocalEmbeddingModelPreference,
   type LocalEmbeddingModelSource,
@@ -122,12 +123,15 @@ async function performDownload(
     await localModelStateRepository.recordInstalledModel(record, { signal: operationOptions.signal })
     return record
   } catch (error) {
+    // Cancellation must still report a failed rollback or staging cleanup.
+    const cleanupFailed = error instanceof LocalModelArtifactCleanupError
+    if (cleanupFailed && operationOptions.signal?.aborted) throw error
     throwIfAborted(operationOptions.signal)
     try {
       await localModelStateRepository.markModelFailure(model.id, errorMessage(error), { signal: operationOptions.signal })
     } catch {
       // A diagnostic write cannot replace the failure that stopped installation.
-      throwIfAborted(operationOptions.signal)
+      if (!cleanupFailed) throwIfAborted(operationOptions.signal)
     }
     throw error
   }

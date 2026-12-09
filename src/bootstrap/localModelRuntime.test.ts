@@ -4,7 +4,7 @@ import {
   downloadLocalEmbeddingModel,
   reviewLocalEmbeddingModelStateRecovery,
 } from './localModelRuntime'
-import type { LocalEmbeddingModel } from '@/modules/knowledge'
+import { LocalModelArtifactCleanupError, type LocalEmbeddingModel } from '@/modules/knowledge'
 
 const mockRequireModel = jest.fn()
 const mockInstall = jest.fn()
@@ -184,6 +184,24 @@ it('does not write a model failure marker when an aborted installer rejects', as
   await expect(downloadLocalEmbeddingModel(model.id, { signal: controller.signal })).rejects.toThrow('Retired installer')
   expect(mockRecord).not.toHaveBeenCalled()
   expect(mockFailure).not.toHaveBeenCalled()
+})
+
+it.each(['installation', 'failure recording'] as const)('preserves an incomplete cleanup when cancellation occurs during %s', async stage => {
+  const controller = new AbortController()
+  const cancelled = Object.assign(new Error('Cancelled by the user'), { name: 'AbortError' })
+  const error = new LocalModelArtifactCleanupError([
+    stage === 'installation' ? cancelled : new Error('Installation failed'),
+    new Error('Temporary files could not be removed'),
+  ], 'Model installation cleanup failed.')
+  if (stage === 'installation') {
+    mockInstall.mockImplementationOnce(async () => { controller.abort(cancelled); throw error })
+  } else {
+    mockInstall.mockRejectedValueOnce(error)
+    mockFailure.mockImplementationOnce(async () => { controller.abort(cancelled); throw cancelled })
+  }
+  await expect(downloadLocalEmbeddingModel(model.id, { signal: controller.signal })).rejects.toBe(error)
+  expect(mockRecord).not.toHaveBeenCalled()
+  expect(mockFailure).toHaveBeenCalledTimes(stage === 'installation' ? 0 : 1)
 })
 
 it('retains a non-cancelled install failure and writes its marker through the same signal', async () => {

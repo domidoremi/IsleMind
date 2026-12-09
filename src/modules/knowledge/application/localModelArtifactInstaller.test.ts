@@ -1,4 +1,4 @@
-import { createLocalModelArtifactInstaller } from './localModelArtifactInstaller'
+import { createLocalModelArtifactInstaller, LocalModelArtifactCleanupError } from './localModelArtifactInstaller'
 
 const rootDirectory = 'file:///owned/islemind-models/'
 const model = {
@@ -6,6 +6,7 @@ const model = {
   files: [{ path: 'model.onnx', bytes: 1, sha256: '0'.repeat(64) }],
 }
 const stale = [`${model.id}.tmp-1`, `${model.id}.bak-2`]
+const stagingDirectory = `${rootDirectory}${model.id}.tmp-3/`
 
 function deferred() {
   let resolve!: () => void
@@ -23,8 +24,68 @@ function fixture() {
     getInfo: jest.fn().mockResolvedValue({ exists: true, size: 1 }),
     sha256File: jest.fn(),
   }
-  return { port, installer: createLocalModelArtifactInstaller(port) }
+  return { port, installer: createLocalModelArtifactInstaller(port, { now: () => 3 }) }
 }
+
+it('removes owned staging created before mkdir reports cancellation', async () => {
+  const { port, installer } = fixture()
+  const controller = new AbortController()
+  const reason = new Error('Cancelled during staging creation')
+  const directories = new Set<string>()
+  port.listDirectory.mockResolvedValue([])
+  port.ensureDirectory.mockImplementation(async (uri: string) => {
+    directories.add(uri)
+    if (uri === stagingDirectory) {
+      controller.abort(reason)
+      throw reason
+    }
+  })
+  port.delete.mockImplementation(async (uri: string) => { directories.delete(uri) })
+
+  await expect(installer.install(model, { rootDirectory, signal: controller.signal })).rejects.toBe(reason)
+  expect(directories).toEqual(new Set([rootDirectory]))
+  expect(port.delete).toHaveBeenLastCalledWith(stagingDirectory)
+  expect(port.download).not.toHaveBeenCalled()
+})
+
+it('reports a failed owned staging cleanup alongside the installation failure', async () => {
+  const { port, installer } = fixture()
+  const signal = new AbortController().signal
+  const primary = new Error('Fixture download failed')
+  const cleanup = new Error('Fixture staging removal failed')
+  port.listDirectory.mockResolvedValue([])
+  port.download.mockRejectedValueOnce(primary)
+  port.delete.mockResolvedValueOnce(undefined).mockRejectedValueOnce(cleanup)
+
+  const installation = installer.install(model, { rootDirectory, signal })
+  await expect(installation).rejects.toBeInstanceOf(LocalModelArtifactCleanupError)
+  await expect(installation).rejects.toMatchObject({ errors: [primary, cleanup] })
+  expect(port.delete.mock.calls).toEqual([[stagingDirectory, signal], [stagingDirectory]])
+})
+
+it('reports rollback failure and preserves the prior model backup after cancellation', async () => {
+  const { port, installer } = fixture()
+  const controller = new AbortController()
+  const restore = new Error('Fixture backup restoration failed')
+  const finalDirectory = `${rootDirectory}${model.id}/`
+  const backupDirectory = `${rootDirectory}${model.id}.bak-3/`
+  port.listDirectory.mockResolvedValue([])
+  port.download.mockResolvedValue({ status: 200 })
+  port.sha256File.mockResolvedValue(model.files[0].sha256)
+  port.move.mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(async () => { controller.abort() })
+    .mockRejectedValueOnce(restore)
+
+  const installation = installer.install(model, { rootDirectory, signal: controller.signal })
+  await expect(installation).rejects.toBeInstanceOf(LocalModelArtifactCleanupError)
+  await expect(installation).rejects.toMatchObject({ errors: [expect.objectContaining({ name: 'AbortError' }), restore] })
+  expect(port.move.mock.calls).toEqual([
+    [finalDirectory, backupDirectory, controller.signal],
+    [stagingDirectory, finalDirectory, controller.signal],
+    [backupDirectory, finalDirectory],
+  ])
+  expect(port.delete.mock.calls).toEqual([[stagingDirectory, controller.signal], [finalDirectory], [stagingDirectory]])
+})
 
 it('waits for every started stale deletion before reporting installation cancellation', async () => {
   const { port, installer } = fixture()

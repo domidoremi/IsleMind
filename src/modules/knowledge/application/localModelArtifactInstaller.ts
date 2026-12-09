@@ -78,6 +78,13 @@ export interface LocalModelArtifactInstaller {
   deleteInstalledModel(modelId: string, rootDirectory: string, signal?: AbortSignal): Promise<void>
 }
 
+export class LocalModelArtifactCleanupError extends AggregateError {
+  constructor(errors: unknown[], message: string) {
+    super(errors, message)
+    this.name = 'LocalModelArtifactCleanupError'
+  }
+}
+
 export function createLocalModelArtifactInstaller(
   port: LocalModelArtifactInstallerPort,
   dependencies: LocalModelArtifactInstallerDependencies = {},
@@ -98,7 +105,6 @@ export function createLocalModelArtifactInstaller(
     const temporaryDirectory = `${options.rootDirectory}${model.id}.tmp-${now()}/`
     const finalDirectory = `${options.rootDirectory}${model.id}/`
     await port.delete(temporaryDirectory, options.signal)
-    await port.ensureDirectory(temporaryDirectory, options.signal)
     const hashes: Record<string, string> = {}
     let bytes = 0
     let completedBytes = 0
@@ -130,6 +136,7 @@ export function createLocalModelArtifactInstaller(
     }
 
     try {
+      await port.ensureDirectory(temporaryDirectory, options.signal)
       for (const [index, file] of model.files.entries()) {
         throwIfAborted(options.signal)
         const targetUri = `${temporaryDirectory}${file.path}`
@@ -169,7 +176,11 @@ export function createLocalModelArtifactInstaller(
         sha256: hashes,
       }
     } catch (error) {
-      await port.delete(temporaryDirectory).catch(() => undefined)
+      try {
+        await port.delete(temporaryDirectory)
+      } catch (cleanupError) {
+        throw new LocalModelArtifactCleanupError([error, cleanupError], 'Model installation failed and its staging directory could not be removed.')
+      }
       throw error
     }
   }
@@ -239,7 +250,7 @@ export function createLocalModelArtifactInstaller(
         if (installed) await port.delete(finalDirectory)
         if (backedUp) await port.move(backupDirectory, finalDirectory)
       } catch (recoveryError) {
-        throw new AggregateError([error, recoveryError], 'Model installation and restoration both failed; the backup was retained.')
+        throw new LocalModelArtifactCleanupError([error, recoveryError], 'Model installation failed and its directory changes could not be rolled back.')
       }
       throw error
     }
