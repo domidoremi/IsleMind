@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.71",
-  "sourceAndroidVersionCode": 196,
-  "includedThroughCommit": "4f76d30032a47b67e3b42dd6e55e57d35b45ecda",
+  "sourceVersion": "1.1.72",
+  "sourceAndroidVersionCode": 197,
+  "includedThroughCommit": "d9fc3d16d26140ecfa85279bb0dd3aeba3417de7",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.70",
-    "previousVersionCommit": "3590caf8b029f3b93ea62f8a131c0c0107de1a4d",
-    "previousIncludedThroughCommit": "3bd317f7ee262095423a6b4213b22ab870b43ba5",
+    "previousVersion": "1.1.71",
+    "previousVersionCommit": "82c7a75ba8452e0d617c5ba4f89ca1b24a41370b",
+    "previousIncludedThroughCommit": "4f76d30032a47b67e3b42dd6e55e57d35b45ecda",
     "verifiedLatestPushes": [
-      "4f76d30032a47b67e3b42dd6e55e57d35b45ecda"
+      "9f12c9f4c937033425bf4a3ad087b6f5f1b7bc2a",
+      "d9fc3d16d26140ecfa85279bb0dd3aeba3417de7"
     ],
-    "checkpointReason": "Valid workflows with long step identifiers could finish a tool call and then fail to persist progress because truncation merged completed-step, trace or evidence identities. The projection now preserves bounded step IDs, hashes overlong IDs with the existing SHA-256 helper, and shares that identity across task, evidence, trace, pending-action and failure references. Trace and evidence IDs use the next checkpoint revision. The new integration regression failed on the previous implementation and now passes all 12 combinations of 232, 238, 260 and 2000 character source IDs with successful, waiting and failed terminal states, using the real definition validator, planner, step executor, checkpoint store and recovery. Original plan and tool execution identities remain unchanged. Workflow-run, task-runtime and Agent workflow compatibility integration checks and TypeScript checking passed. Independent review found no blocking regression; historical checkpoint parsing is unchanged. This repairs workflow persistence reliability and warrants a source patch. The included commit was verified on remote main, and the complete Actions run ID list remained unchanged. Native device SQLite persistence and cancellation timing were not verified. APK delivery was not verified; GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "SQLite maintenance now uses the monotonic clock for its 30-second throttle and elapsed duration, preventing wall-clock changes from prolonging a stale storage barrier or allowing early checkpoints. A rejected admission also requests the existing throttled maintenance operation, because new runs rejected before creation cannot reach the lifecycle callback that normally requests maintenance. The rejected attempt still fails synchronously; a later attempt can proceed only after a successful observation clears the backlog. Concurrent requests remain coalesced, and failed, invalid or unsupported observations preserve an existing barrier. Six clock regressions and five admission regressions failed on their respective previous implementations. All five affected Jest suites passed 207 tests, including 10 maintenance and six admission cases, alongside TypeScript and the real SQLite WAL integration test. Independent review confirmed the bootstrap call paths and found no blocking regression. The two included commits were verified on remote main, and complete Actions run ID lists were unchanged. These changes repair task recovery after storage pressure and warrant a source patch. Device clock changes, sleep timing and native SQLite queue latency were not verified. APK delivery was not verified; GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
