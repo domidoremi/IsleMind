@@ -1,6 +1,6 @@
 import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
 import { APP_FONT_FAMILY } from '@/theme/font'
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { NavigationContext } from 'expo-router/react-navigation'
 import { Keyboard, Linking, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
@@ -31,7 +31,7 @@ const guideHeading: RenderFunction = (node, children, _parents, styles) => {
 }
 const guideHeadings = { heading1: guideHeading, heading2: guideHeading, heading3: guideHeading, heading4: guideHeading, heading5: guideHeading, heading6: guideHeading }
 
-function focusedWebPressTarget(event?: GestureResponderEvent) {
+function focusedWebPressTarget(event?: { currentTarget: unknown; target: unknown }) {
   if (Platform.OS !== 'web' || !event) return undefined
   // RN Web may dispatch a keyboard press from a document-level keyup listener.
   const targets = [event.currentTarget, event.target] as unknown as (HTMLElement | undefined)[]
@@ -68,7 +68,10 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   const indexOffset = useRef(0)
   const restoreIndex = useRef(false)
   const contentKey = language + ':' + (slug ?? 'index')
-  const pendingAnchor = useRef<{ contentKey: string; anchor: string; animated: boolean; focusFrom?: HTMLElement } | undefined>(undefined)
+  const pendingAnchor = useRef<{
+    contentKey: string; anchor: string; animated: boolean
+    focusFrom?: { trigger: HTMLElement; contentKey: string }
+  } | undefined>(undefined)
   const anchorMeasurement = useRef(0)
   const anchorViews = useRef(new Map<string, View>())
   const readyContent = useRef<string | undefined>(undefined)
@@ -110,19 +113,24 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
       pendingAnchor.current = undefined
       viewport.scrollTo({ y: Math.max(0, y), animated: request.animated })
       const from = request.focusFrom
-      if (from && from.ownerDocument.activeElement === from) {
+      if (!from) return
+      const { trigger } = from
+      const { activeElement, body } = trigger.ownerDocument
+      if (activeElement === trigger || (from.contentKey !== request.contentKey && !trigger.isConnected && activeElement === body)) {
         (node as unknown as HTMLElement).querySelector<HTMLElement>('[aria-level="2"]')?.focus({ preventScroll: true })
       }
     })
   }
   function requestAnchor(nextSlug: string, anchor: string, animated: boolean, focusFrom?: HTMLElement) {
-    pendingAnchor.current = { contentKey: language + ':' + nextSlug, anchor, animated, focusFrom }
+    pendingAnchor.current = {
+      contentKey: language + ':' + nextSlug, anchor, animated, focusFrom: focusFrom && { trigger: focusFrom, contentKey },
+    }
     measurePendingAnchor()
   }
-  function open(nextSlug: string, anchor?: string, event?: GestureResponderEvent) {
+  function open(nextSlug: string, anchor?: string, focusFrom?: HTMLElement) {
     cancelAnchor()
     if (onOpenChapter && nextSlug !== slug) { onOpenChapter(nextSlug, anchor); return }
-    if (anchor) requestAnchor(nextSlug, anchor, nextSlug === slug && motion === 'full', focusedWebPressTarget(event))
+    if (anchor) requestAnchor(nextSlug, anchor, nextSlug === slug && motion === 'full', focusFrom)
     if (nextSlug === slug) {
       if (!anchor) scroll.current?.scrollTo({ y: 0, animated: motion === 'full' })
     } else { setContentsExpanded(false); setSlug(nextSlug) }
@@ -132,18 +140,18 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
     if (onContents) onContents()
     else setSlug(undefined)
   }
-  function link(href: string) {
+  function link(href: string, focusFrom?: HTMLElement) {
     const safe = safeHttpUrl(href)
     if (safe) { void Linking.openURL(safe).catch(() => undefined); return false }
     const [file, anchor] = href.split('#')
-    if ((!file || /^[a-z0-9-]+\.md$/.test(file)) && (file || slug)) open(file ? file.replace(/\.md$/, '') : slug!, anchor)
+    if ((!file || /^[a-z0-9-]+\.md$/.test(file)) && (file || slug)) open(file ? file.replace(/\.md$/, '') : slug!, anchor, focusFrom)
     return false
   }
   // Markdown generates fresh element keys when its props change. Keep focus,
   // selection and nested scroll positions through reading chrome updates.
   const linkHandler = useRef(link)
   useLayoutEffect(() => { linkHandler.current = link })
-  const onLinkPress = useCallback((href: string) => linkHandler.current(href), [])
+  const onLinkPress = useCallback((href: string, focusFrom?: HTMLElement) => linkHandler.current(href, focusFrom), [])
   const codeLabel = t('documents.codeBlock')
   const tableLabel = t('documents.table')
   const markdownStyle = useMemo(() => ({
@@ -181,8 +189,8 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
         style={{ flexGrow: 0, minWidth: 0, maxWidth: '100%', marginVertical: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.ui.section.divider }}>
         <View style={{ minWidth: Math.max(320, (node.children[0]?.children[0]?.children.length ?? 1) * 144) }}>{children}</View>
       </ScrollView>,
-      link: (node, children, _parents, styles) => <Text key={node.key} accessibilityRole="link" style={styles.link} onPress={() => onLinkPress(node.attributes.href)} {...(Platform.OS === 'web' ? { focusable: true, onKeyDown: (event: { key: string; preventDefault: () => void }) => {
-        if (event.key === 'Enter') { event.preventDefault(); onLinkPress(node.attributes.href) }
+      link: (node, children, _parents, styles) => <Text key={node.key} accessibilityRole="link" style={styles.link} onPress={() => onLinkPress(node.attributes.href)} {...(Platform.OS === 'web' ? { focusable: true, onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+        if (event.key === 'Enter') { event.preventDefault(); onLinkPress(node.attributes.href, focusedWebPressTarget(event)) }
       } } : {})}>{children}</Text>,
       image: node => {
         const xml = userGuide.assets[node.attributes.src as keyof typeof userGuide.assets]
@@ -245,7 +253,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
             {contentsExpanded ? chapter.anchors.map(anchor => {
               const at = blocks.indexOf(anchor)
               const title = blocks[at + 1]?.match(/## ([^\n]+)/)?.[1] ?? anchor
-              return <IslePressable key={anchor} accessibilityRole="button" accessibilityLabel={title} onPress={event => open(chapter.id, anchor, event)} style={{ minHeight: 48, justifyContent: 'center', paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: colors.ui.semantic.chrome.border }}>
+              return <IslePressable key={anchor} accessibilityRole="button" accessibilityLabel={title} onPress={event => open(chapter.id, anchor, focusedWebPressTarget(event))} style={{ minHeight: 48, justifyContent: 'center', paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: colors.ui.semantic.chrome.border }}>
                 <Text style={{ fontSize: 16, lineHeight: 24, color: colors.primary }}>{title}</Text>
               </IslePressable>
             }) : null}

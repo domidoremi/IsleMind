@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
+import type { ComponentProps } from 'react'
 import { Platform, type GestureResponderEvent } from 'react-native'
 import { IslePressable } from '@/components/ui/isle'
 import Markdown from 'react-native-markdown-display'
@@ -6,11 +7,12 @@ import { GuideReader } from './SettingsHelp'
 
 let mockAnchorY = 125
 let mockDeferMeasurement = false
+let mockUseActualMarkdown = false
 let mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
 const mockContent = {}
 const mockScrollTo = jest.fn()
 const mockHeadingFocus = jest.fn()
-const mockHeadingQuery = jest.fn((testID: string, selector: string) => testID === 'guide-anchor-editing' && selector === '[aria-level="2"]'
+const mockHeadingQuery = jest.fn((testID: string, selector: string) => ['guide-anchor-editing', 'guide-anchor-dependencies'].includes(testID) && selector === '[aria-level="2"]'
   ? { focus: mockHeadingFocus } : null)
 const mockRelativeNodes: unknown[] = []
 const mockMeasurements: { finish: (x: number, y: number, width: number, height: number) => void; y: number }[] = []
@@ -65,15 +67,20 @@ jest.mock('@/presentation/layout/useKeyboardScrollViewport', () => ({
 jest.mock('react-native-markdown-display', () => ({
   __esModule: true,
   MarkdownIt: jest.requireActual('react-native-markdown-display').MarkdownIt,
-  default: jest.fn(({ children }: any) => {
+  default: jest.fn((props: ComponentProps<typeof Markdown>) => {
+    if (mockUseActualMarkdown) {
+      const { default: ActualMarkdown } = jest.requireActual<typeof import('react-native-markdown-display')>('react-native-markdown-display')
+      return <ActualMarkdown {...props} />
+    }
     const { Text } = require('react-native')
-    return <Text>{children}</Text>
+    return <Text>{props.children}</Text>
   }),
 }))
 
 beforeEach(() => {
   mockAnchorY = 125
   mockDeferMeasurement = false
+  mockUseActualMarkdown = false
   mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
   mockScrollTo.mockClear()
   mockHeadingFocus.mockClear()
@@ -181,6 +188,37 @@ it.each([
     await screen.unmount()
   } finally {
     Object.defineProperty(Platform, 'OS', platform)
+  }
+})
+
+it.each(['body', 'another control'] as const)('handles focus on %s after entering a linked chapter with Enter', async focus => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  mockUseActualMarkdown = true
+  const screen = await render(<GuideReader initialSlug="knowledge" onClose={() => undefined} />)
+  try {
+    mockDeferMeasurement = true
+    const body = {}
+    const ownerDocument = { activeElement: body, body }
+    const link = { ownerDocument, isConnected: true }
+    ownerDocument.activeElement = link
+    await fireEvent(screen.getByRole('link', { name: 'Search & retrieval' }), 'keyDown', {
+      key: 'Enter', currentTarget: link, target: link, preventDefault: jest.fn(),
+    })
+    expect(screen.queryByRole('link', { name: 'Search & retrieval' })).toBeNull()
+    expect(screen.getByRole('header', { name: 'Check the retrieval dependencies' })).toBeTruthy()
+    expect(mockHeadingFocus).not.toHaveBeenCalled()
+    link.isConnected = false
+    ownerDocument.activeElement = focus === 'body' ? body : {}
+    const pending = mockMeasurements.at(-1)!
+    await act(() => pending.finish(0, pending.y, 720, 300))
+    expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 125, animated: false })
+    if (focus === 'body') {
+      expect(mockHeadingQuery).toHaveBeenCalledWith('guide-anchor-dependencies', '[aria-level="2"]')
+      expect(mockHeadingFocus).toHaveBeenCalledWith({ preventScroll: true })
+    } else expect(mockHeadingFocus).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+    platform.restore()
   }
 })
 
