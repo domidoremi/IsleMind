@@ -38,9 +38,10 @@ function focusedWebPressTarget(event?: { currentTarget: unknown; target: unknown
   return targets.find(target => target && target.ownerDocument?.activeElement === target)
 }
 
-export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = false, onOpenChapter, onContents }: {
+export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = false, onOpenChapter, onContents, takeContentsFocus }: {
   initialSlug?: string; initialAnchor?: string; onClose: () => void; navigation?: boolean
-  onOpenChapter?: (slug: string, anchor?: string) => void; onContents?: () => void
+  onOpenChapter?: (slug: string, anchor?: string) => void; onContents?: (trigger?: HTMLElement) => void
+  takeContentsFocus?: () => HTMLElement | undefined
 }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
@@ -65,9 +66,11 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   const [contentsExpanded, setContentsExpanded] = useState(false)
   const scroll = useRef<ScrollView>(null)
   const searchInput = useRef<TextInput>(null)
+  const searchToolbar = useRef<View>(null)
   const contentRoot = useRef<View>(null)
-  const chapterTitle = useRef<View>(null)
+  const pageTitle = useRef<View>(null)
   const chapterFocusFrom = useRef<HTMLElement | undefined>(undefined)
+  const contentsFocusFrom = useRef<HTMLElement | undefined>(undefined)
   const indexOffset = useRef(0)
   const restoreIndex = useRef(false)
   const contentKey = language + ':' + (slug ?? 'index')
@@ -97,13 +100,24 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
     const trigger = chapterFocusFrom.current
     chapterFocusFrom.current = undefined
     if (Platform.OS !== 'web' || !chapterId || (!trigger && (!navigation || initialAnchor))) return
-    const title = chapterTitle.current as unknown as HTMLElement | null
+    const title = pageTitle.current as unknown as HTMLElement | null
     if (!title?.ownerDocument) return
     const { activeElement, body } = title.ownerDocument
     // The Web stack hides the previous screen before Chromium blurs its button.
     const hiddenRouteControl = navigation && activeElement?.getClientRects().length === 0
     if (activeElement === body || activeElement === trigger || hiddenRouteControl) title.focus({ preventScroll: true })
   }, [chapterId, initialAnchor, navigation])
+  useEffect(() => {
+    if (Platform.OS !== 'web' || slug) return
+    const trigger = takeContentsFocus?.() ?? contentsFocusFrom.current
+    contentsFocusFrom.current = undefined
+    if (!trigger) return
+    const { activeElement, body } = trigger.ownerDocument
+    if (activeElement !== trigger && activeElement !== body) return
+    const target = (shortIndex ? searchToolbar.current : pageTitle.current) as unknown as HTMLElement | null
+    // Leave the saved index scroll in place and avoid opening a soft keyboard.
+    target?.focus({ preventScroll: true })
+  }, [slug, takeContentsFocus, shortIndex])
   useEffect(() => () => {
     pendingAnchor.current = undefined
     readyContent.current = undefined
@@ -154,10 +168,14 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
       setSlug(nextSlug)
     }
   }
-  function contents() {
+  function contents(event: GestureResponderEvent) {
     cancelAnchor()
-    if (onContents) onContents()
-    else setSlug(undefined)
+    const trigger = focusedWebPressTarget(event)
+    if (onContents) onContents(trigger)
+    else {
+      contentsFocusFrom.current = trigger
+      setSlug(undefined)
+    }
   }
   function link(href: string, focusFrom?: HTMLElement) {
     const safe = safeHttpUrl(href)
@@ -219,10 +237,14 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   }, [codeLabel, colors, illustrationWidth, onLinkPress, tableLabel, typography])
   return <IsleScreen padded={false}>
     <View testID="guide-frame" ref={keyboardViewport.frameRef} collapsable={false} style={{ flex: 1, minHeight: 0 }} onLayout={keyboardViewport.onFrameLayout}>
-    <View testID="guide-viewport" style={{ flex: 1, minHeight: 0, marginBottom: keyboardViewport.bottomInset }} onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}>
+    <View testID="guide-viewport" style={{ flex: 1, minHeight: 0, marginBottom: keyboardViewport.bottomInset }} onLayout={event => {
+      const { height } = event.nativeEvent.layout
+      // A retained Web index reports zero height while its chapter is visible.
+      if (Platform.OS !== 'web' || height > 0) setViewportHeight(height)
+    }}>
     <View style={{ width: '100%', maxWidth: 860, alignSelf: 'center', paddingHorizontal: width / fontScale < 430 ? 14 : 18, paddingTop: shortIndex ? 0 : 8 }}>
       <View style={shortIndex ? { display: 'none' } : undefined} accessibilityElementsHidden={shortIndex} importantForAccessibility={shortIndex ? 'no-hide-descendants' : 'auto'}>
-      <WorkspaceHeader title={chapter?.title ?? t('settingsWorkspace.manual')} titleRef={chapterTitle}
+      <WorkspaceHeader title={chapter?.title ?? t('settingsWorkspace.manual')} titleRef={pageTitle}
         scrolled={readingChrome.scrolled} readingProgress={slug ? readingChrome.progress : 0}
         contextLabel={slug ? t('settingsWorkspace.manual') : t('settingsWorkspace.offline')} compact={width / fontScale < 430}
         leading={<IslePressable accessibilityRole="button" accessibilityLabel={t('settingsWorkspace.contents')}
@@ -232,7 +254,9 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
         </IslePressable>}
         trailing={slug ? <><IsleButton tone="soft" compact label={t('settingsWorkspace.closeManual')} onPress={onClose} />{navigation ? <AppNavigationButton /> : null}</> : undefined} />
       </View>
-      {!slug ? <View testID="guide-search-toolbar" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, minHeight: 44, paddingBottom: shortIndex ? 0 : 12 }}>
+      {!slug ? <View ref={searchToolbar} testID="guide-search-toolbar"
+        {...(Platform.OS === 'web' && shortIndex ? { tabIndex: -1 as const, role: 'region' as const, accessibilityLabel: t('settingsWorkspace.contents') } : {})}
+        style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, minHeight: 44, paddingBottom: shortIndex ? 0 : 12 }}>
         <IsleSearchField inputRef={searchInput} value={query} onChangeText={setQuery} placeholder={t('settingsWorkspace.searchManual')}
           accessibilityLabel={t('settingsWorkspace.searchManual')} clearAccessibilityLabel={t('common.clearSearch')}
           onClear={Platform.OS === 'web' ? () => searchInput.current?.focus() : undefined}

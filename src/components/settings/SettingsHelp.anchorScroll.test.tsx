@@ -10,6 +10,7 @@ let mockDeferMeasurement = false
 let mockUseActualMarkdown = false
 let mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
 let mockChapterTitle: ReturnType<typeof webTitleHost>['title'] | undefined
+let mockContentsToolbar: typeof mockChapterTitle
 const mockContent = {}
 const mockScrollTo = jest.fn()
 const mockHeadingFocus = jest.fn()
@@ -22,7 +23,9 @@ jest.mock('react-native', () => {
   const original = jest.requireActual('react-native')
   const React = require('react')
   const View = React.forwardRef((props: any, ref: any) => {
-    React.useImperativeHandle(ref, () => props.testID === 'guide-content' ? mockContent : mockChapterTitle && props.accessibilityRole === 'header' ? mockChapterTitle : ({
+    React.useImperativeHandle(ref, () => props.testID === 'guide-content' ? mockContent
+      : mockContentsToolbar && props.testID === 'guide-search-toolbar' ? mockContentsToolbar
+      : mockChapterTitle && props.accessibilityRole === 'header' ? mockChapterTitle : ({
       measureLayout(relative: unknown, finish: (x: number, y: number, width: number, height: number) => void) {
         mockRelativeNodes.push(relative)
         if (mockDeferMeasurement) mockMeasurements.push({ finish, y: mockAnchorY })
@@ -84,6 +87,7 @@ beforeEach(() => {
   mockUseActualMarkdown = false
   mockDimensions = { width: 844, height: 390, scale: 1, fontScale: 1 }
   mockChapterTitle = undefined
+  mockContentsToolbar = undefined
   mockScrollTo.mockClear()
   mockHeadingFocus.mockClear()
   mockHeadingQuery.mockClear()
@@ -133,6 +137,54 @@ it.each([
     expect(screen.getByRole('header', { name: 'Tools & automation' })).toBeVisible()
     expect(ownerDocument.activeElement).toBe(focusTitle ? title : currentControl)
     if (anchor) expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 125, animated: false })
+    await screen.unmount()
+  } finally { platform.restore() }
+})
+
+it.each([390, 290])(
+  'returns a Web modal to its visible contents at height %i without clearing the search',
+  async height => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const { ownerDocument, title } = webTitleHost()
+    const toolbar = { ownerDocument, focus: jest.fn(() => { ownerDocument.activeElement = toolbar }) }
+    mockDimensions = { ...mockDimensions, height }
+    mockChapterTitle = title
+    mockContentsToolbar = toolbar
+    try {
+      const screen = await render(<GuideReader onClose={() => undefined} />)
+      await fireEvent.changeText(screen.getByPlaceholderText('settingsWorkspace.searchManual'), 'MCP')
+      await fireEvent.press(screen.getByRole('button', { name: 'Tools & automation' }))
+      expect(screen.getByRole('header', { name: 'Tools & automation' })).toBeVisible()
+      const button = jest.mocked(IslePressable).mock.calls.findLast(([props]) => props.accessibilityLabel === 'settingsWorkspace.contents' && !props.disabled)![0]
+      const trigger = { ownerDocument }
+      ownerDocument.activeElement = trigger
+      await act(() => button.onPress?.({ currentTarget: ownerDocument, target: trigger } as unknown as GestureResponderEvent))
+      expect(screen.getByPlaceholderText('settingsWorkspace.searchManual')).toHaveDisplayValue('MCP')
+      const target = height < 320 ? toolbar : title
+      expect(ownerDocument.activeElement).toBe(target)
+      expect(target.focus.mock.calls).toEqual([[{ preventScroll: true }]])
+      await screen.unmount()
+    } finally { platform.restore() }
+  },
+)
+
+it.each(['body', 'another control'] as const)('restores a retained Web index without collapsing its heading when focus is on %s', async focus => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const { ownerDocument, title } = webTitleHost()
+  mockChapterTitle = title
+  const current = focus === 'body' ? ownerDocument.body : {}
+  ownerDocument.activeElement = current
+  const index = (takeContentsFocus?: () => HTMLElement) =>
+    <GuideReader navigation onClose={() => undefined} takeContentsFocus={takeContentsFocus} />
+  try {
+    const screen = await render(index())
+    await fireEvent.changeText(screen.getByPlaceholderText('settingsWorkspace.searchManual'), 'MCP')
+    await fireEvent(screen.getByTestId('guide-viewport'), 'layout', { nativeEvent: { layout: { height: 0 } } })
+    expect(title.focus).not.toHaveBeenCalled()
+    await screen.rerender(index(() => ({ ownerDocument }) as unknown as HTMLElement))
+    expect(screen.getByRole('header', { name: 'settingsWorkspace.manual' })).toBeVisible()
+    expect(screen.getByPlaceholderText('settingsWorkspace.searchManual')).toHaveDisplayValue('MCP')
+    expect(ownerDocument.activeElement).toBe(focus === 'body' ? title : current)
     await screen.unmount()
   } finally { platform.restore() }
 })
