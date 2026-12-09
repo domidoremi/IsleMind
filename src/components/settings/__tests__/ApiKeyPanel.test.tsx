@@ -736,6 +736,29 @@ it('restores the supplier filter and corrects a removed supplier or a shorter ca
   expect(mockUpdate).not.toHaveBeenCalled()
 })
 
+it('retains a catalog-only supplier filter when leaving and reopening model selection', async () => {
+  const models = Array.from({ length: 72 }, (_, i) => `catalog-${i}`)
+  const provider = { ...fixture(), models, manualModels: models, enabledModels: models.slice(0, 48), modelConfigs: models.map((id, i) => ({
+    id, name: id, provider: fixture().type, contextWindow: 8192, maxTokens: 8192,
+    maxOutputTokens: 2048, defaultMaxTokens: 2048, supportsVision: false, supportsFiles: false,
+    upstreamProvider: { id: i < 48 ? 'a' : 'b', name: i < 48 ? 'Supplier A' : 'Supplier B' },
+  })) }
+  useSettingsStore.setState({ providers: [provider] })
+  const screen = await render(<BrowseSession />)
+
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  await fireEvent.press(screen.getByTestId('provider-model-source-filter'))
+  await fireEvent.press(screen.getByRole('button', { name: 'Supplier B' }))
+  expect(screen.getByTestId('provider-select-model-catalog-48')).toBeTruthy()
+
+  await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+  expect(screen.queryByTestId('provider-model-source-filter')).toBeNull()
+
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.selectModels' }))
+  expect(screen.getByTestId('provider-model-source-filter')).toHaveTextContent(/Supplier B/)
+  expect(screen.getByTestId('provider-select-model-catalog-48')).toBeTruthy()
+})
+
 it('retains the discovered model count after saving a connection with no manual models', async () => {
   const models = ['remote-a', 'remote-b']
   useSettingsStore.setState({ providers: [{

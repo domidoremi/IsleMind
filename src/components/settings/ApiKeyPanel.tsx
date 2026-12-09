@@ -307,6 +307,7 @@ export function ApiKeyPanel({
   const catalogModels = useMemo(() => getPolicyAllowedProviderModels({ ...provider, enabledModels: undefined }, settings), [provider, settings])
   const browsableModels = selectingModels ? catalogModels : allAvailableModels
   const selectedModelSet = useMemo(() => new Set((enabledModels ?? allAvailableModels).map(model => model.trim())), [enabledModels, allAvailableModels])
+  const catalogSources = useMemo(() => groupProviderModelsBySource(provider, catalogModels), [catalogModels, provider])
   const modelSources = useMemo(() => groupProviderModelsBySource(provider, browsableModels), [browsableModels, provider])
   const scopedModels = modelSourceId === null ? browsableModels : modelSources.find(source => source.id === modelSourceId)?.models ?? browsableModels
   const displayModel = useMemo(() => createProviderModelDisplay(provider), [provider])
@@ -319,8 +320,8 @@ export function ApiKeyPanel({
   const currentModelPage = Math.min(modelPage, Math.max(0, Math.ceil(matchingModels.length / PROVIDER_MODEL_PAGE_SIZE) - 1))
   const visibleModels = matchingModels.slice(currentModelPage * PROVIDER_MODEL_PAGE_SIZE, (currentModelPage + 1) * PROVIDER_MODEL_PAGE_SIZE)
   useEffect(() => {
-    if (modelSourceId !== null && !modelSources.some(source => source.id === modelSourceId)) setModelSourceId(null)
-  }, [modelSourceId, modelSources, setModelSourceId])
+    if (modelSourceId !== null && !catalogSources.some(source => source.id === modelSourceId)) setModelSourceId(null)
+  }, [modelSourceId, catalogSources, setModelSourceId])
   useEffect(() => {
     if (modelPage !== currentModelPage) setModelPage(currentModelPage)
   }, [modelPage, currentModelPage, setModelPage])
