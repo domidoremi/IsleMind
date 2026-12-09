@@ -1,0 +1,119 @@
+import * as FileSystem from 'expo-file-system/legacy'
+import * as ImagePicker from 'expo-image-picker'
+import * as ImageManipulator from 'expo-image-manipulator'
+import {
+  buildAnthropicAttachmentPart,
+  buildGoogleAttachmentPart,
+  buildOpenAIChatAttachmentPart,
+  buildOpenAIResponsesAttachmentPart,
+} from '@/modules/providers/providerAttachments'
+import { pickImage, takePhoto } from './attachment'
+
+jest.mock('expo-document-picker', () => ({}))
+jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), launchCameraAsync: jest.fn() }))
+jest.mock('expo-image-manipulator', () => ({ manipulateAsync: jest.fn(), SaveFormat: { JPEG: 'jpeg' } }))
+jest.mock('expo-file-system/legacy', () => ({
+  getInfoAsync: jest.fn(), readAsStringAsync: jest.fn(), deleteAsync: jest.fn(),
+  cacheDirectory: 'file:///cache/', documentDirectory: 'file:///documents/', EncodingType: { Base64: 'base64' },
+}))
+
+const MiB = 1024 * 1024
+const originalUri = 'file:///cache/original-image'
+const jpegUri = 'file:///cache/compressed.jpg'
+const jpegBase64 = '/9j/2Q=='
+const originalBase64 = 'AQIDBA=='
+const libraryPicker = jest.mocked(ImagePicker.launchImageLibraryAsync)
+const cameraPicker = jest.mocked(ImagePicker.launchCameraAsync)
+const manipulate = jest.mocked(ImageManipulator.manipulateAsync)
+let originalSize: number
+let compressedSize: number
+
+function selectImage(fileName: string | null, mimeType: string) {
+  const result = { canceled: false as const, assets: [{ uri: originalUri, fileName, mimeType, fileSize: originalSize, width: 2400, height: 1800 }] }
+  libraryPicker.mockResolvedValue(result)
+  cameraPicker.mockResolvedValue(result)
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.spyOn(console, 'log').mockImplementation(() => undefined)
+  originalSize = 6 * MiB
+  compressedSize = MiB
+  manipulate.mockReset().mockResolvedValue({ uri: jpegUri, width: 1600, height: 1600 })
+  jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => ({
+    exists: true, uri, isDirectory: false, modificationTime: 1, size: uri === originalUri ? originalSize : compressedSize,
+  }))
+  jest.mocked(FileSystem.readAsStringAsync).mockImplementation(async uri => uri === jpegUri ? jpegBase64 : originalBase64)
+  jest.mocked(FileSystem.deleteAsync).mockResolvedValue(undefined)
+})
+afterEach(() => jest.restoreAllMocks())
+
+it.each([
+  { source: 'library', pick: pickImage, fileName: 'screenshot.png', mimeType: 'image/png' },
+  { source: 'library', pick: pickImage, fileName: 'camera.HEIC', mimeType: 'image/heic' },
+  { source: 'camera', pick: takePhoto, fileName: 'screenshot.png', mimeType: 'image/png' },
+  { source: 'camera', pick: takePhoto, fileName: 'camera.HEIC', mimeType: 'image/heic' },
+] as const)('labels a transcoded $source $fileName image with the output JPEG format', async ({ pick, fileName, mimeType }) => {
+  selectImage(fileName, mimeType)
+  const attachment = await pick()
+  expect(manipulate).toHaveBeenCalledWith(originalUri, expect.any(Array), expect.objectContaining({ format: 'jpeg' }))
+  expect(attachment).toMatchObject({
+    type: 'image', uri: jpegUri, name: fileName.replace(/\.[^.]+$/, '.jpg'),
+    mimeType: 'image/jpeg', size: compressedSize, base64: jpegBase64,
+  })
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(jpegUri, { encoding: 'base64' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(jpegUri, { idempotent: true })
+})
+
+it('uses the transcoded MIME in all four image request encodings', async () => {
+  selectImage('screenshot.png', 'image/png')
+  const attachment = await pickImage()
+  if (!attachment) throw new Error('Expected a selected image')
+  const dataUrl = `data:image/jpeg;base64,${jpegBase64}`
+  expect(buildOpenAIChatAttachmentPart(attachment)).toMatchObject({ image_url: { url: dataUrl } })
+  expect(buildOpenAIResponsesAttachmentPart(attachment)).toMatchObject({ image_url: dataUrl })
+  expect(buildAnthropicAttachmentPart(attachment)).toMatchObject({ source: { media_type: 'image/jpeg', data: jpegBase64 } })
+  expect(buildGoogleAttachmentPart(attachment)).toMatchObject({ inline_data: { mime_type: 'image/jpeg', data: jpegBase64 } })
+})
+
+it.each([
+  { source: 'library', pick: pickImage, fileName: 'capture', expectedName: 'capture.jpg' },
+  { source: 'camera', pick: takePhoto, fileName: 'holiday.backup.heic', expectedName: 'holiday.backup.jpg' },
+  { source: 'library', pick: pickImage, fileName: null, expectedName: 'image.jpg' },
+  { source: 'camera', pick: takePhoto, fileName: null, expectedName: 'photo.jpg' },
+] as const)('keeps a usable JPEG name for $source with source name $fileName', async ({ pick, fileName, expectedName }) => {
+  selectImage(fileName, 'image/heic')
+  await expect(pick()).resolves.toMatchObject({ name: expectedName, mimeType: 'image/jpeg' })
+})
+
+it('retains an existing JPEG extension after transcoding', async () => {
+  selectImage('photo.JPEG', 'image/jpeg')
+  await expect(takePhoto()).resolves.toMatchObject({ name: 'photo.JPEG', mimeType: 'image/jpeg', base64: jpegBase64 })
+})
+
+it('reports JPEG after a successful transcode even when it does not save bytes', async () => {
+  compressedSize = originalSize + 100
+  selectImage('screenshot.png', 'image/png')
+  await expect(pickImage()).resolves.toMatchObject({ name: 'screenshot.jpg', mimeType: 'image/jpeg', size: compressedSize })
+})
+
+it('preserves the source format and name when compression is skipped', async () => {
+  originalSize = MiB
+  selectImage('screenshot.png', 'image/png')
+  await expect(pickImage()).resolves.toMatchObject({
+    uri: originalUri, name: 'screenshot.png', mimeType: 'image/png', base64: originalBase64,
+  })
+  expect(manipulate).not.toHaveBeenCalled()
+})
+
+it('preserves the source format and name when transcoding fails', async () => {
+  const failure = new Error('Native image transcode failed')
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  manipulate.mockRejectedValueOnce(failure)
+  selectImage('photo.HEIC', 'image/heic')
+  await expect(takePhoto()).resolves.toMatchObject({
+    uri: originalUri, name: 'photo.HEIC', mimeType: 'image/heic', base64: originalBase64,
+  })
+  expect(errorLog).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
+})

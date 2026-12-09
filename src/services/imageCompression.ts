@@ -9,6 +9,8 @@ export interface CompressionOptions {
 
 export interface CompressionResult {
   uri: string
+  /** Present only when the output was transcoded; otherwise keep the source format. */
+  mimeType?: 'image/jpeg'
   originalSize: number
   compressedSize: number
   compressionRatio: number
@@ -97,6 +99,7 @@ export async function compressImage(
 
     return {
       uri: result.uri,
+      mimeType: 'image/jpeg',
       originalSize,
       compressedSize,
       compressionRatio,

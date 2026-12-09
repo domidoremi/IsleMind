@@ -123,13 +123,18 @@ async function buildCompressedImageAttachment(
     compressedUri = compressed.uri
     const compressedSize = await assertFileSize(compressedUri, compressed.compressedSize)
     const base64 = await fileToBase64(compressedUri)
+    const sourceName = asset.fileName || defaultName
+    const extensionStart = sourceName.lastIndexOf('.')
+    const name = compressed.mimeType && !/\.jpe?g$/i.test(sourceName)
+      ? `${extensionStart > 0 ? sourceName.slice(0, extensionStart) : sourceName}.jpg`
+      : sourceName
 
     return {
       id: generateId(),
       type: 'image',
       uri: compressedUri,
-      name: asset.fileName || defaultName,
-      mimeType: asset.mimeType || 'image/jpeg',
+      name,
+      mimeType: compressed.mimeType ?? (asset.mimeType || 'image/jpeg'),
       size: compressedSize,
       base64,
     }
