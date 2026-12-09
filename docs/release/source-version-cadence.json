@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.70",
-  "sourceAndroidVersionCode": 195,
-  "includedThroughCommit": "3bd317f7ee262095423a6b4213b22ab870b43ba5",
+  "sourceVersion": "1.1.71",
+  "sourceAndroidVersionCode": 196,
+  "includedThroughCommit": "4f76d30032a47b67e3b42dd6e55e57d35b45ecda",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.69",
-    "previousVersionCommit": "7a69645b51079bac4a165d7a81c16aeaea64b72a",
-    "previousIncludedThroughCommit": "79b6fe4abca6354dea4a1be519c13f7aa882a8b1",
+    "previousVersion": "1.1.70",
+    "previousVersionCommit": "3590caf8b029f3b93ea62f8a131c0c0107de1a4d",
+    "previousIncludedThroughCommit": "3bd317f7ee262095423a6b4213b22ab870b43ba5",
     "verifiedLatestPushes": [
-      "3bd317f7ee262095423a6b4213b22ab870b43ba5"
+      "4f76d30032a47b67e3b42dd6e55e57d35b45ecda"
     ],
-    "checkpointReason": "The models.dev reference catalog now preserves its 24-hour freshness interval and one-hour failure backoff using monotonic elapsed time. The Hook schedules the remaining delay directly; persisted cache age is anchored using paired clocks before the cache read, so clock changes during hydration or foreground and network recovery cannot shift the deadline. This repairs both excess delay after clock rollback and premature refresh after clock advance in model metadata discovery and warrants a source patch. All 42 service and Hook cases passed, including forward and backward wall-clock changes, fresh cache and new success baselines, failed requests, delayed hydration, ignored future cache timestamps, network recovery, foreground recovery and timer cleanup. Nine clock-change regressions and three delayed-hydration regressions failed before the corresponding fixes. TypeScript checking passed after the final implementation. The included commit was verified on remote main. Real device clock changes, sleep-time performance clock progression, native timers and live models.dev requests were not verified. React Native environments whose performance clock falls back to Date.now may still be affected by wall clock changes. APK delivery was not verified; the GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Valid workflows with long step identifiers could finish a tool call and then fail to persist progress because truncation merged completed-step, trace or evidence identities. The projection now preserves bounded step IDs, hashes overlong IDs with the existing SHA-256 helper, and shares that identity across task, evidence, trace, pending-action and failure references. Trace and evidence IDs use the next checkpoint revision. The new integration regression failed on the previous implementation and now passes all 12 combinations of 232, 238, 260 and 2000 character source IDs with successful, waiting and failed terminal states, using the real definition validator, planner, step executor, checkpoint store and recovery. Original plan and tool execution identities remain unchanged. Workflow-run, task-runtime and Agent workflow compatibility integration checks and TypeScript checking passed. Independent review found no blocking regression; historical checkpoint parsing is unchanged. This repairs workflow persistence reliability and warrants a source patch. The included commit was verified on remote main, and the complete Actions run ID list remained unchanged. Native device SQLite persistence and cancellation timing were not verified. APK delivery was not verified; GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
