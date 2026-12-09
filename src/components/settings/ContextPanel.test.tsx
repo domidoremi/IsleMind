@@ -3162,6 +3162,21 @@ it('shows details instead of a download action for a model with a placeholder ch
   }
 })
 
+it.each(['memory', 'knowledge'] as const)('loads the model index without checking selected model files on the %s page', async section => {
+  const verify = jest.fn(async () => true)
+  const f = ownedModelDirectory('{"records":{},"failed":{}}', verify)
+  mockSettings = { ...mockSettings, localEmbeddingModelId: f.model.id, localEmbeddingModelSource: 'downloaded' }
+  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section={section} /></SettingsEditBoundary>)
+  try {
+    await waitFor(() => expect(mockLocalModels).toHaveBeenCalledTimes(1))
+    await act(async () => { await mockLocalModels.mock.results[0].value })
+    expect(f.adapter.getItem).toHaveBeenCalledWith(LOCAL_MODEL_STATE_STORAGE_KEY)
+    expect(verify).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+  }
+})
+
 it.each(modelDirectoryThemeCases)('keeps persisted model read errors visible for $family in $mode until explicit fresh reload', async ({ family, mode }) => {
   mockTheme = family
   mockMode = mode

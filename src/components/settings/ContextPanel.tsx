@@ -511,9 +511,10 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
 
     const readModels = async (): Promise<'ready' | 'failed' | 'retired'> => {
       try {
-        const models = await listLocalEmbeddingModelViews(
-          snapshotProviderConfiguration(useSettingsStore.getState().settings), modelReadController.signal,
-        )
+        // Keep index recovery available on memory and knowledge pages without
+        // opening model files when the model list is not part of the page.
+        const preference = showContext ? snapshotProviderConfiguration(useSettingsStore.getState().settings) : {}
+        const models = await listLocalEmbeddingModelViews(preference, modelReadController.signal)
         if (signal.aborted || request !== catalogRead.current) return 'retired'
         const modelSnapshots = snapshotProviderConfiguration(models)
         const modelRevisions = new Map<string, { key: string }>()
