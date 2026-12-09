@@ -39,45 +39,48 @@ export function useSourceReaderPosition(session: SourceReadingSession | undefine
   const restored = useRef(false)
   const move = useRef(scrollTo)
   move.current = scrollTo
-  const latest = useRef({ session, key, ready })
-  latest.current = { session, key, ready }
+  // A repeat visit can restore the same key, but needs its own event callbacks.
+  const list = useMemo(() => ({ session, key, ready }), [session, key, ready])
+  const committedList = useRef<typeof list | null>(null)
 
-  const report = useCallback(() => session?.report(key, metrics.current), [session, key])
+  const report = useCallback(() => list.session?.report(list.key, metrics.current), [list])
   const restore = useCallback(() => {
-    if (latest.current.session !== session || latest.current.key !== key || !latest.current.ready) return
+    if (!list.ready) return
     const position = metrics.current
     if (!position.contentHeight || !position.viewportHeight) return
     if (!restored.current) {
-      position.offset = Math.min(session?.offset(key) ?? 0, Math.max(0, position.contentHeight - position.viewportHeight))
+      position.offset = Math.min(list.session?.offset(list.key) ?? 0, Math.max(0, position.contentHeight - position.viewportHeight))
       restored.current = true
       move.current(position.offset)
     }
     report()
-  }, [session, key, report])
+  }, [list, report])
 
   useLayoutEffect(() => {
     restored.current = false
     // A loading header is not the final source's measured content.
     metrics.current = { contentHeight: 0, viewportHeight: 0, offset: 0 }
-  }, [session, key, ready])
+    committedList.current = list
+    return () => { committedList.current = null }
+  }, [list])
 
   const onLayout = useCallback((event: LayoutChangeEvent) => {
-    if (latest.current.session !== session || latest.current.key !== key) return
+    if (committedList.current !== list) return
     metrics.current.viewportHeight = event.nativeEvent.layout.height
     restore()
-  }, [restore])
+  }, [list, restore])
   const onContentSizeChange = useCallback((_width: number, height: number) => {
-    if (latest.current.session !== session || latest.current.key !== key) return
+    if (committedList.current !== list) return
     metrics.current.contentHeight = height
     restore()
-  }, [restore])
+  }, [list, restore])
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (latest.current.session !== session || latest.current.key !== key || !latest.current.ready || !restored.current) return
+    if (committedList.current !== list || !list.ready || !restored.current) return
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
     // Hidden stack routes report zero layouts; they cannot replace a reading position.
     if (contentSize.height <= 0 || layoutMeasurement.height <= 0) return
     metrics.current = { offset: Math.max(0, contentOffset.y), contentHeight: contentSize.height, viewportHeight: layoutMeasurement.height }
     report()
-  }, [session, key, report])
+  }, [list, report])
   return { onScroll, onLayout, onContentSizeChange, scrollEventThrottle: 32 }
 }

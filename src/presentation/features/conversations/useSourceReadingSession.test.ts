@@ -89,6 +89,45 @@ it('starts a changed saved revision at the beginning and keeps the prior revisio
   expect(move).toHaveBeenLastCalledWith(250)
 })
 
+it('ignores the first list’s measurements and scrolls after returning to the same reading key', async () => {
+  const move = jest.fn()
+  const view = await renderHook(({ key }: { key: string }) => {
+    const { session } = useSourceReadingSession('citation')
+    return { session, ...useSourceReaderPosition(session, key, true, move) }
+  }, { initialProps: { key: 'excerpt' } })
+  const first = view.result.current
+  await act(() => {
+    first.onLayout(layout())
+    first.onContentSizeChange(320, 2000)
+    first.onScroll(event(600))
+  })
+  expect(first.session.offset('excerpt')).toBe(600)
+
+  await view.rerender({ key: 'all' })
+  await view.rerender({ key: 'excerpt' })
+  const current = view.result.current
+  move.mockClear()
+
+  await act(() => {
+    first.onContentSizeChange(320, 500)
+    current.onLayout(layout())
+  })
+  const beforeCurrentContent = move.mock.calls.slice()
+  await act(() => {
+    first.onLayout(layout(1850))
+    current.onContentSizeChange(320, 2000)
+  })
+  await act(() => current.onScroll(event(850)))
+  expect(current.session.offset('excerpt')).toBe(850)
+  await act(() => first.onScroll(event(1100)))
+
+  expect({
+    beforeCurrentContent,
+    restores: move.mock.calls,
+    savedOffset: current.session.offset('excerpt'),
+  }).toEqual({ beforeCurrentContent: [], restores: [[600]], savedOffset: 850 })
+})
+
 it('ignores zero viewport scroll events from a hidden stack route', async () => {
   const move = jest.fn()
   const view = await renderHook(({ revision }: { revision: string }) => {
