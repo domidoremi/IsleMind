@@ -84,6 +84,48 @@ it.each([
   expect(loader).toHaveBeenCalledTimes(1)
 })
 
+it('restores the Web trigger after an interrupted return', async () => {
+  const { ownerDocument, title, trigger } = webFocusHost()
+  const value = detail(), params = {}, loader = jest.fn(async () => value)
+  const tree = () => <UsageExecutionDetailScreen reference={value.reference} params={params} loadDetail={loader} />
+  const view = await render(tree())
+  await waitFor(() => expect(ownerDocument.activeElement).toBe(title))
+  await fireEvent.press(view.getByTestId('usage-request-details-request-request'))
+  await fireEvent(view.getByRole('button', { name: 'usage.connectionUsage' }), 'press', {
+    nativeEvent: { type: 'keyup' }, currentTarget: trigger,
+  })
+
+  async function setFocus(focused: boolean) {
+    mockFocused = focused
+    await view.rerender(tree())
+  }
+  await setFocus(false)
+  ownerDocument.activeElement = ownerDocument.body
+
+  const frames = new Map<number, FrameRequestCallback>()
+  let frameId = 0
+  jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(callback => {
+    frames.set(++frameId, callback)
+    return frameId
+  })
+  jest.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(id => {
+    if (id != null) frames.delete(id)
+  })
+  await setFocus(true)
+  expect(frames.size).toBeGreaterThan(0)
+  await setFocus(false)
+  expect(frames.size).toBe(0)
+  await setFocus(true)
+  await act(() => {
+    const pending = [...frames.values()]
+    frames.clear()
+    pending.forEach(callback => callback(0))
+  })
+  expect(trigger.focus).toHaveBeenCalledTimes(1)
+  expect(ownerDocument.activeElement).toBe(trigger)
+  expect(loader).toHaveBeenCalledTimes(1)
+})
+
 it('shows recorded attempts and failure reasons before details, and opens the exact original answer without adopting a version', async () => {
   const value = detail(), loader = jest.fn(async () => value)
   const view = await render(<UsageExecutionDetailScreen reference={value.reference} params={{}} loadDetail={loader} />)

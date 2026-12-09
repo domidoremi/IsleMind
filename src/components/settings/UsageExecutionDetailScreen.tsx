@@ -32,24 +32,26 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   const [state, setState] = useState<{ kind: 'loading' | 'missing' | 'error' } | { kind: 'ready'; detail: UsageExecutionDetail }>({ kind: 'loading' })
   const [reload, setReload] = useState(0)
   const titleRef = useRef<View>(null)
-  const returningTo = useRef<HTMLElement | undefined>(undefined)
+  const returningTo = useRef<{ trigger?: HTMLElement } | undefined>(undefined)
 
   function openDestination(href: Href, event: GestureResponderEvent) {
     if (Platform.OS === 'web') {
       const press = (event?.nativeEvent ?? event) as unknown as Event | undefined
       const keyboard = press?.type === 'keyup' || (press?.type === 'click' && (press as MouseEvent).detail === 0)
-      returningTo.current = keyboard ? event?.currentTarget as unknown as HTMLElement : undefined
+      returningTo.current = { trigger: keyboard ? event?.currentTarget as unknown as HTMLElement : undefined }
     }
     router.push(href)
   }
 
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'web') return
-    const trigger = returningTo.current
-    returningTo.current = undefined
+    const pending = returningTo.current
     const frame = requestAnimationFrame(() => {
+      if (returningTo.current !== pending) return
+      returningTo.current = undefined
       const title = titleRef.current as unknown as HTMLElement | null
       if (!title?.isConnected || title.ownerDocument.activeElement !== title.ownerDocument.body) return
+      const trigger = pending?.trigger
       const target = trigger?.isConnected && trigger.ownerDocument === title.ownerDocument ? trigger : title
       target.focus({ preventScroll: true })
       // Browser history may restore a different offset for the retained scroll view.
