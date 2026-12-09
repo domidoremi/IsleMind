@@ -103,12 +103,24 @@ const ANDROID_GRANT_READ_URI_PERMISSION = 1
 const localModelFileIntegrityPort = createExpoLocalModelFileIntegrityPort()
 export const APK_AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
 const APK_PROGRESS_INTERVAL_MS = 250
-const pendingUpdateChecks = new Map<string, Promise<ApkUpdateResult>>()
+
+interface PendingUpdateCheck {
+  channel: 'stable' | 'every-release'
+  controller: AbortController
+  promise: Promise<ApkUpdateResult>
+  waiters: number
+}
+
+const pendingUpdateChecks = new Map<PendingUpdateCheck['channel'], PendingUpdateCheck>()
 let installInProgress = false
 let preparationSequence = 0
 const preparedUpdates = new WeakMap<PreparedApkUpdate, VersionSnapshot>()
 
 class ApkUpdateCancelledError extends Error {}
+
+function cancelledUpdateCheck(): ApkUpdateResult {
+  return { status: 'cancelled', message: st('updates.cancelled') }
+}
 
 function assertInstallActive(signal?: AbortSignal): void {
   if (signal?.aborted) throw new ApkUpdateCancelledError('APK update cancelled')
@@ -164,25 +176,58 @@ export async function checkLatestApkRelease(options: GithubReleaseChannelRequest
     await logAppUpdateEvent('check', result)
     return result
   }
+  if (options.signal?.aborted) return cancelledUpdateCheck()
 
-  // Startup and manual checks share only in-flight work, never a cached failure.
+  // Keep the request alive while either automatic or manual callers are waiting.
   const channel = options.channel === 'every-release' ? 'every-release' : 'stable'
-  const current = pendingUpdateChecks.get(channel)
-  if (current) return current
-  const pending = performApkUpdateCheck(channel)
-  pendingUpdateChecks.set(channel, pending)
+  let pending = pendingUpdateChecks.get(channel)
+  if (!pending) {
+    const controller = new AbortController()
+    const created: PendingUpdateCheck = {
+      channel,
+      controller,
+      waiters: 0,
+      promise: performApkUpdateCheck(channel, controller.signal).finally(() => {
+        if (pendingUpdateChecks.get(channel) === created) pendingUpdateChecks.delete(channel)
+      }),
+    }
+    pending = created
+    pendingUpdateChecks.set(channel, pending)
+  }
+  return waitForUpdateCheck(pending, options.signal)
+}
+
+async function waitForUpdateCheck(pending: PendingUpdateCheck, signal?: AbortSignal): Promise<ApkUpdateResult> {
+  pending.waiters += 1
+  let removeAbortListener: (() => void) | undefined
   try {
-    return await pending
+    if (!signal) return await pending.promise
+    const cancelled = new Promise<ApkUpdateResult>((resolve) => {
+      const abort = () => resolve(cancelledUpdateCheck())
+      removeAbortListener = () => signal.removeEventListener('abort', abort)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    })
+    return await Promise.race([pending.promise, cancelled])
   } finally {
-    if (pendingUpdateChecks.get(channel) === pending) pendingUpdateChecks.delete(channel)
+    removeAbortListener?.()
+    pending.waiters -= 1
+    if (pending.waiters === 0 && pendingUpdateChecks.get(pending.channel) === pending) {
+      pendingUpdateChecks.delete(pending.channel)
+      pending.controller.abort()
+    }
   }
 }
 
-async function performApkUpdateCheck(channel: 'stable' | 'every-release'): Promise<ApkUpdateResult> {
+async function performApkUpdateCheck(
+  channel: 'stable' | 'every-release',
+  signal: AbortSignal,
+): Promise<ApkUpdateResult> {
   try {
     const snapshot = getVersionSnapshot()
-    const requestOptions = { channel }
+    const requestOptions = { channel, signal }
     const allReleases = await fetchGithubApkTagVersionCandidates(requestOptions)
+    if (signal.aborted) return cancelledUpdateCheck()
     const tag = allReleases[0]
     if (!tag) return { status: 'unavailable', message: st('updates.noInstallableApk') }
     if (compareReleaseToSnapshot({ version: tag.versionName, versionCode: tag.versionCode }, snapshot) <= 0) {
@@ -197,19 +242,26 @@ async function performApkUpdateCheck(channel: 'stable' | 'every-release'): Promi
 
     let targetTag = tag
     let release = await fetchLatestRelease(tag, requestOptions)
+    if (signal.aborted) return cancelledUpdateCheck()
     if (!release) {
       const controller = new AbortController()
+      const abortFromRequest = () => controller.abort(signal.reason)
+      signal.addEventListener('abort', abortFromRequest, { once: true })
       const timer = setTimeout(() => controller.abort(new Error('APK fallback discovery timed out.')), 15_000)
       try {
-        const candidates = allReleases
-        for (const candidate of candidates) {
+        for (const candidate of allReleases) {
           if (candidate.tagName === tag.tagName || compareReleaseToSnapshot({
             version: candidate.versionName, versionCode: candidate.versionCode,
           }, snapshot) <= 0) continue
           release = await fetchLatestRelease(candidate, { ...requestOptions, signal: controller.signal })
+          if (signal.aborted) return cancelledUpdateCheck()
           if (release) { targetTag = candidate; break }
         }
-      } finally { clearTimeout(timer); controller.abort() }
+      } finally {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', abortFromRequest)
+        controller.abort()
+      }
     }
     if (!release) {
       const result = { status: 'unavailable', message: st('updates.noInstallableApk') } satisfies ApkUpdateResult
@@ -220,6 +272,7 @@ async function performApkUpdateCheck(channel: 'stable' | 'every-release'): Promi
     const boundary = { version: snapshot.appVersion, versionCode: Number(snapshot.buildVersion) }
     const history = await fetchGithubReleaseNotesSnapshot(boundary, targetTag, requestOptions)
       .catch(() => ({ entries: [] as AppReleaseNotes[], complete: false }))
+    if (signal.aborted) return cancelledUpdateCheck()
     release = { ...release, releaseNotes: history.entries, releaseNotesComplete: history.complete }
     const result = {
       status: 'available',
@@ -230,6 +283,7 @@ async function performApkUpdateCheck(channel: 'stable' | 'every-release'): Promi
     await logAppUpdateEvent('check', result)
     return result
   } catch (error) {
+    if (signal.aborted) return cancelledUpdateCheck()
     const reason = getUpdateReason(error) ?? 'network'
     const result = {
       status: 'error',

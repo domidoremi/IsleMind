@@ -189,7 +189,8 @@ describe('direct APK update lifecycle', () => {
       status: 'available', currentVersion: { appVersion: '1.1.2', buildVersion: '127' },
       release: { version: '1.1.3', releaseNotes: entries, releaseNotesComplete: true },
     })
-    expect(fetchGithubReleaseNotesSnapshot).toHaveBeenCalledWith({ version: '1.1.2', versionCode: 127 }, newerTag, { channel: 'stable' })
+    expect(fetchGithubReleaseNotesSnapshot).toHaveBeenCalledWith({ version: '1.1.2', versionCode: 127 }, newerTag,
+      expect.objectContaining({ channel: 'stable', signal: expect.anything() }))
   })
 
   it('does not fetch notes for a non-installable qualification release', async () => {
@@ -213,7 +214,8 @@ describe('direct APK update lifecycle', () => {
     expect(await checkLatestApkRelease()).toMatchObject({
       status: 'available', release: { version: '1.1.3', versionCode: 128, releaseNotes: entries },
     })
-    expect(fetchGithubReleaseNotesSnapshot).toHaveBeenCalledWith({ version: '1.1.2', versionCode: 127 }, newerTag, { channel: 'stable' })
+    expect(fetchGithubReleaseNotesSnapshot).toHaveBeenCalledWith({ version: '1.1.2', versionCode: 127 }, newerTag,
+      expect.objectContaining({ channel: 'stable', signal: expect.anything() }))
     expect(fetchGithubTaggedAndroidReleaseSnapshot).toHaveBeenLastCalledWith(newerTag, expect.objectContaining({ signal: expect.anything() }))
   })
 
@@ -247,6 +249,75 @@ describe('direct APK update lifecycle', () => {
     expect((await startup).status).toBe('error')
     expect((await checkLatestApkRelease()).status).toBe('unavailable')
     expect(fetchLatestGithubTagVersionSnapshot).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancels only the caller that leaves a shared update check', async () => {
+    const request = deferred<typeof currentTag[]>()
+    jest.mocked(fetchGithubApkTagVersionCandidates).mockReturnValueOnce(request.promise)
+    const controller = new AbortController()
+    const leaving = checkLatestApkReleaseSilently({ signal: controller.signal })
+    const remaining = checkLatestApkRelease()
+    const requestSignal = jest.mocked(fetchGithubApkTagVersionCandidates).mock.calls[0]?.[0]?.signal
+
+    controller.abort()
+    expect((await leaving).status).toBe('cancelled')
+    expect(requestSignal?.aborted).toBe(false)
+    request.resolve([currentTag])
+    expect((await remaining).status).toBe('unavailable')
+  })
+
+  it('aborts shared update work after its final caller leaves and permits a fresh retry', async () => {
+    const request = deferred<typeof currentTag[]>()
+    const retry = deferred<typeof currentTag[]>()
+    jest.mocked(fetchGithubApkTagVersionCandidates).mockReturnValueOnce(request.promise).mockReturnValueOnce(retry.promise)
+    const controller = new AbortController()
+    const cancelled = checkLatestApkRelease({ signal: controller.signal })
+    const requestSignal = jest.mocked(fetchGithubApkTagVersionCandidates).mock.calls[0]?.[0]?.signal
+
+    controller.abort()
+    expect((await cancelled).status).toBe('cancelled')
+    expect(requestSignal?.aborted).toBe(true)
+
+    const fresh = checkLatestApkRelease()
+    request.resolve([currentTag])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const joined = checkLatestApkRelease()
+    retry.resolve([currentTag])
+    expect((await fresh).status).toBe('unavailable')
+    expect((await joined).status).toBe('unavailable')
+    expect(fetchGithubApkTagVersionCandidates).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not start release discovery for an already cancelled check', async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    expect((await checkLatestApkRelease({ signal: controller.signal })).status).toBe('cancelled')
+    expect(fetchGithubApkTagVersionCandidates).not.toHaveBeenCalled()
+  })
+
+  it('cancels fallback asset discovery before fetching release notes', async () => {
+    const sourceTag = { ...newerTag, versionName: '1.1.4', versionCode: 129, tagName: 'v1.1.4' }
+    const fallbackSignal = deferred<AbortSignal | undefined>()
+    const fallback = deferred<typeof verifiedTaggedRelease>()
+    jest.mocked(fetchGithubApkTagVersionCandidates).mockResolvedValueOnce([sourceTag, newerTag])
+    jest.mocked(fetchGithubTaggedAndroidReleaseSnapshot)
+      .mockResolvedValueOnce({ tag: sourceTag, manifest: null, assets: [] })
+      .mockImplementationOnce((_tag, options) => {
+        fallbackSignal.resolve(options?.signal)
+        return fallback.promise
+      })
+
+    const controller = new AbortController()
+    const check = checkLatestApkRelease({ signal: controller.signal })
+    const signal = await fallbackSignal.promise
+    controller.abort()
+    expect((await check).status).toBe('cancelled')
+    expect(signal?.aborted).toBe(true)
+
+    fallback.resolve(verifiedTaggedRelease)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchGithubReleaseNotesSnapshot).not.toHaveBeenCalled()
   })
 
   it('does not start any download or progress for an already aborted request', async () => {

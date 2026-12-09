@@ -830,8 +830,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     try {
       publishApkUpdateProgress('checking')
       const { checkLatestApkRelease } = await import('@/platform/native/androidApkUpdates')
-      if (!isCurrent()) return
-      const result = await checkLatestApkRelease({ channel: checkedChannel })
+      if (!isCurrent() || controller.signal.aborted) return
+      const result = await checkLatestApkRelease({ channel: checkedChannel, signal: controller.signal })
       if (!isCurrent() || controller.signal.aborted) return
       if (result.status === 'available' || result.status === 'unavailable') {
         updateSettings({ lastApkUpdateCheckAt: Date.now(), lastApkUpdateCheckChannel: checkedChannel })
@@ -871,7 +871,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         if (!accepted && apkMountedRef.current) dialog.notice({ title: t('updates.installInProgress'), message: t('updates.cancelBeforeReplacing'), tone: 'amber' })
       }).catch(() => { if (apkMountedRef.current) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger' }) })
     } catch (error) {
-      if (isCurrent()) {
+      if (isCurrent() && !controller.signal.aborted) {
         dismissApkUpdateFeedback()
         dialog.notice({ title: t('settings.apkUpdateFailed'), message: userFacingErrorDetail(error), tone: 'danger' })
       }
@@ -879,6 +879,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       unsubscribeChannel()
       finishManualCheck()
       if (isCurrent()) {
+        if (controller.signal.aborted && apkNotificationOwnerRef.current) dismissApkUpdateFeedback()
         apkOperationRef.current = null
         setCancellingApk(false)
         setApkUpdateStage(null)

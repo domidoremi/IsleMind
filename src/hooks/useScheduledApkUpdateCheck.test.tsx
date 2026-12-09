@@ -6,7 +6,10 @@ import { useSettingsStore } from '@/store/settingsStore'
 import type { ApkUpdateResult } from '@/platform/native/androidApkUpdates'
 import { useScheduledApkUpdateCheck } from './useScheduledApkUpdateCheck'
 
-const mockCheck = jest.fn()
+const mockCheck = jest.fn<Promise<ApkUpdateResult>, [{
+  channel: 'stable' | 'every-release'
+  signal: AbortSignal
+}]>()
 let mockNetwork: ((state: Network.NetworkState) => void) | undefined
 const mockRemove = jest.fn()
 jest.mock('expo-network', () => ({
@@ -15,7 +18,7 @@ jest.mock('expo-network', () => ({
 }))
 jest.mock('@/platform/native/appDistribution', () => ({ isGooglePlayDistribution: () => false }))
 jest.mock('@/platform/native/androidApkUpdates', () => ({
-  checkLatestApkReleaseSilently: (...args: unknown[]) => mockCheck(...args),
+  checkLatestApkReleaseSilently: (...args: Parameters<typeof mockCheck>) => mockCheck(...args),
   shouldRecordApkUpdateCheck: (result: ApkUpdateResult) => ['available', 'unavailable'].includes(result.status),
   getVersionSnapshot: () => ({ appVersion: '1.1.4', buildVersion: '129' }),
 }))
@@ -50,7 +53,7 @@ it('waits for enabled hydration and keeps success timestamps bound to the select
   expect(mockCheck).not.toHaveBeenCalled()
   enabled = true
   await hook.rerender(undefined); await tick()
-  expect(mockCheck).toHaveBeenCalledWith({ channel: 'stable' })
+  expect(mockCheck).toHaveBeenCalledWith({ channel: 'stable', signal: expect.anything() })
   expect(useSettingsStore.getState().settings).toMatchObject({ lastApkUpdateCheckAt: Date.now(), lastApkUpdateCheckChannel: 'stable' })
   await hook.unmount()
 })
@@ -67,10 +70,15 @@ it('fails closed on unknown network and resumes once connectivity is positively 
 
 it('does not publish an old channel response after a switch', async () => {
   let resolve!: (value: ApkUpdateResult) => void
-  mockCheck.mockImplementationOnce(() => new Promise((yes) => { resolve = yes }))
+  let requestSignal: AbortSignal | undefined
+  mockCheck.mockImplementationOnce(({ signal }) => {
+    requestSignal = signal
+    return new Promise((yes) => { resolve = yes })
+  })
   const hook = await renderHook(() => useScheduledApkUpdateCheck(true))
   await tick()
   await act(() => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, apkUpdateChannel: 'every-release' } }))
+  expect(requestSignal?.aborted).toBe(true)
   await act(() => resolve({ status: 'available', message: 'Old channel' })); await tick()
   expect(mockCheck.mock.calls.map(([options]) => options.channel)).toEqual(['stable', 'every-release'])
   expect(hook.result.current).toBeNull()
@@ -81,13 +89,17 @@ it('does not publish an old channel response after a switch', async () => {
 it('does not publish a superseded response after switching back to its original channel', async () => {
   let resolveFirst!: (value: ApkUpdateResult) => void
   let resolveCurrent!: (value: ApkUpdateResult) => void
-  mockCheck.mockImplementationOnce(() => new Promise((yes) => { resolveFirst = yes }))
-    .mockImplementationOnce(() => new Promise((yes) => { resolveCurrent = yes }))
+  let firstSignal: AbortSignal | undefined
+  mockCheck.mockImplementationOnce(({ signal }) => {
+    firstSignal = signal
+    return new Promise((yes) => { resolveFirst = yes })
+  }).mockImplementationOnce(() => new Promise((yes) => { resolveCurrent = yes }))
   const hook = await renderHook(() => useScheduledApkUpdateCheck(true))
   await tick()
   for (const apkUpdateChannel of ['every-release', 'stable'] as const) {
     await act(() => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, apkUpdateChannel } }))
   }
+  expect(firstSignal?.aborted).toBe(true)
   await act(() => resolveFirst({ status: 'available', message: 'Superseded response' })); await tick()
   expect(hook.result.current).toBeNull()
   expect(useSettingsStore.getState().settings.lastApkUpdateCheckAt).toBeUndefined()
@@ -99,10 +111,58 @@ it('does not publish a superseded response after switching back to its original 
 
 it('removes all subscriptions and ignores late work after disposal', async () => {
   let resolve!: (value: ApkUpdateResult) => void
-  mockCheck.mockImplementationOnce(() => new Promise((yes) => { resolve = yes }))
+  let requestSignal: AbortSignal | undefined
+  mockCheck.mockImplementationOnce(({ signal }) => {
+    requestSignal = signal
+    return new Promise((yes) => { resolve = yes })
+  })
   const hook = await renderHook(() => useScheduledApkUpdateCheck(true))
   await tick(); await hook.unmount()
+  expect(requestSignal?.aborted).toBe(true)
   resolve(latest); await tick()
   expect(mockRemove).toHaveBeenCalledTimes(1)
   expect(useSettingsStore.getState().settings.lastApkUpdateCheckAt).toBeUndefined()
+})
+
+it.each(['disabled', 'offline', 'background'] as const)('cancels an interrupted check and resumes without backoff after being %s', async (state) => {
+  let requestSignal: AbortSignal | undefined
+  mockCheck.mockImplementationOnce(({ signal }) => {
+    requestSignal = signal
+    return new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve({ status: 'cancelled', message: 'Cancelled' }), { once: true })
+    })
+  })
+  const hook = await renderHook(() => useScheduledApkUpdateCheck(true))
+  await tick()
+  expect(requestSignal?.aborted).toBe(false)
+
+  if (state === 'disabled') {
+    await act(() => useSettingsStore.setState({
+      settings: { ...useSettingsStore.getState().settings, autoUpdateCheckEnabled: false },
+    }))
+  } else if (state === 'offline') {
+    await act(() => mockNetwork?.({ isConnected: false, isInternetReachable: false }))
+  } else {
+    await act(() => appUpdateActivity.setForeground(false))
+  }
+  await tick()
+
+  expect(requestSignal?.aborted).toBe(true)
+  expect(mockCheck).toHaveBeenCalledTimes(1)
+  expect(useSettingsStore.getState().settings.lastApkUpdateCheckAt).toBeUndefined()
+
+  if (state === 'disabled') {
+    await act(() => useSettingsStore.setState({
+      settings: { ...useSettingsStore.getState().settings, autoUpdateCheckEnabled: true },
+    }))
+  } else if (state === 'offline') {
+    await act(() => mockNetwork?.({ isConnected: true, isInternetReachable: true }))
+  } else {
+    await act(() => appUpdateActivity.setForeground(true))
+  }
+  await tick()
+
+  expect(mockCheck).toHaveBeenCalledTimes(2)
+  expect(useSettingsStore.getState().settings.lastApkUpdateCheckAt).toBe(Date.now())
+  await hook.unmount()
 })

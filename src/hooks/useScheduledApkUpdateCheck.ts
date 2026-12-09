@@ -18,7 +18,6 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
     let online: boolean | undefined
     let networkRevision = 0
     let observedChannel = useSettingsStore.getState().settings.apkUpdateChannel ?? 'stable'
-    let channelRevision = 0
     void import('@/platform/native/androidApkUpdates').then((native) => {
       if (disposed) return
       const store = useSettingsStore.getState()
@@ -40,17 +39,12 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
             ? settings.lastApkUpdateCheckAt : undefined,
         }
       },
-      check: async (channel) => {
-        const requestRevision = channelRevision
+      check: async (channel, signal) => {
         const native = await import('@/platform/native/androidApkUpdates')
-        const settings = useSettingsStore.getState().settings
-        if (disposed || requestRevision !== channelRevision || settings.autoUpdateCheckEnabled === false
-          || (settings.apkUpdateChannel ?? 'stable') !== channel
-          || online !== true || appUpdateActivity.getSnapshot().foreground !== true) return { success: false }
-        const result = await native.checkLatestApkReleaseSilently({ channel })
+        if (signal.aborted) return { success: false }
+        const result = await native.checkLatestApkReleaseSilently({ channel, signal })
+        if (signal.aborted) return { success: false }
         const store = useSettingsStore.getState()
-        if (disposed || requestRevision !== channelRevision || (store.settings.apkUpdateChannel ?? 'stable') !== channel
-          || store.settings.autoUpdateCheckEnabled === false) return { success: false }
         const success = native.shouldRecordApkUpdateCheck(result)
         if (success) {
           const installed = native.getVersionSnapshot()
@@ -76,12 +70,21 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
     const network = Network.addNetworkStateListener((state) => { networkRevision += 1; publishNetwork(state) })
     const settings = useSettingsStore.subscribe((state) => {
       const channel = state.settings.apkUpdateChannel ?? 'stable'
-      if (channel !== observedChannel) { observedChannel = channel; channelRevision += 1; setAvailable(null) }
+      if (channel !== observedChannel) {
+        observedChannel = channel
+        setAvailable(null)
+      }
       scheduler.refresh()
     })
     const activity = appUpdateActivity.subscribe(scheduler.refresh)
     scheduler.refresh()
-    return () => { disposed = true; network.remove(); settings(); activity(); scheduler.dispose() }
+    return () => {
+      disposed = true
+      scheduler.dispose()
+      network.remove()
+      settings()
+      activity()
+    }
   }, [enabled])
   return available
 }

@@ -421,19 +421,36 @@ it('preserves synchronous consent when the panel changes before the confirmation
   expect(jest.mocked(prepareApkRelease).mock.calls[0][0].apkUrl).toBe(release.apkUrl)
 })
 
-it('revokes an unapproved manual result when the release channel changes', async () => {
+it.each(['channel-change', 'panel-change', 'unmount'] as const)('cancels a manual check interrupted by %s', async interruption => {
   const pending = deferred<ApkUpdateResult>()
   jest.mocked(checkLatestApkRelease).mockReturnValueOnce(pending.promise)
   const screen = await render(<UpdateRoot panel="updates" />)
   await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
-  await act(() => {
-    mockState.settings.apkUpdateChannel = 'every-release'
-    for (const listener of mockSettingsListeners) listener(mockState)
-    pending.resolve({ status: 'available', message: 'Old channel', release })
-  })
+  const signal = jest.mocked(checkLatestApkRelease).mock.calls[0]?.[0]?.signal
+  expect(signal?.aborted).toBe(false)
+
+  if (interruption === 'channel-change') {
+    await act(() => {
+      mockState.settings.apkUpdateChannel = 'every-release'
+      for (const listener of mockSettingsListeners) listener(mockState)
+    })
+  } else if (interruption === 'panel-change') {
+    await screen.rerender(<UpdateRoot panel="appearance" />)
+  } else {
+    await screen.unmount()
+  }
+  expect(signal?.aborted).toBe(true)
+  await act(() => pending.resolve({ status: 'available', message: 'Cancelled request', release }))
+
+  expect(mockDialog.dismissBanner).toHaveBeenCalledWith('apk-update-progress')
+  expect(clearAndroidStatusNotification).toHaveBeenCalledWith({ owner: expect.stringMatching(/^apk-update:/) })
+  expect(mockDialog.notice).not.toHaveBeenCalled()
   expect(mockDialog.confirm).not.toHaveBeenCalled()
   expect(prepareApkRelease).not.toHaveBeenCalled()
   expect(mockUpdateSettings).not.toHaveBeenCalled()
+  if (interruption === 'channel-change') {
+    expect(screen.getByRole('button', { name: 'settings.checkApk' })).toBeEnabled()
+  }
 })
 
 it('recovers from unexpected check exceptions without recording a successful check', async () => {

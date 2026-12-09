@@ -10,15 +10,14 @@ export interface AppUpdateCheckPolicy {
 /** One foreground deadline and one request; event recovery never replays work. */
 export function createAppUpdateCheckScheduler(input: {
   readPolicy(): AppUpdateCheckPolicy
-  check(channel: AppUpdateCheckPolicy['channel']): Promise<{ success: boolean; retryAfterMs?: number }>
+  check(channel: AppUpdateCheckPolicy['channel'], signal: AbortSignal): Promise<{ success: boolean; retryAfterMs?: number }>
   now?: () => number
 }) {
   const now = input.now ?? Date.now
   let timer: ReturnType<typeof setTimeout> | undefined
-  let active = false
+  let active: AbortController | undefined
   let disposed = false
   let channel: AppUpdateCheckPolicy['channel'] | undefined
-  let channelRevision = 0
   let failures = 0
   let retryAt = 0
   let completedAt = 0
@@ -29,10 +28,14 @@ export function createAppUpdateCheckScheduler(input: {
     const policy = input.readPolicy()
     if (channel !== policy.channel) {
       channel = policy.channel
-      channelRevision += 1
       failures = 0; retryAt = 0; completedAt = 0
+      active?.abort()
     }
-    if (active || !policy.enabled || policy.foreground !== true || policy.online !== true) return
+    if (!policy.enabled || policy.foreground !== true || policy.online !== true) {
+      active?.abort()
+      return
+    }
+    if (active) return
     const time = now()
     const interval = [30, 60, 360, 1440].map((minutes) => minutes * 60_000).includes(policy.intervalMs)
       ? policy.intervalMs : 86_400_000
@@ -40,20 +43,30 @@ export function createAppUpdateCheckScheduler(input: {
       ? policy.lastCheckedAt! : 0
     const due = Math.max(retryAt, Math.max(last, completedAt) > 0 ? Math.max(last, completedAt) + interval : time)
     if (due > time) { timer = setTimeout(refresh, due - time); return }
-    active = true
+    const controller = new AbortController()
+    active = controller
     const requestChannel = policy.channel
-    const requestRevision = channelRevision
-    void Promise.resolve().then(() => input.check(requestChannel)).catch(() => ({ success: false }))
+    const failedCheck = { success: false, retryAfterMs: undefined }
+    void Promise.resolve()
+      .then(() => controller.signal.aborted ? failedCheck : input.check(requestChannel, controller.signal))
+      .catch(() => failedCheck)
       .then((result) => {
-        if (disposed || requestRevision !== channelRevision) return
+        if (controller.signal.aborted) return
         if (result.success) { completedAt = now(); failures = 0; retryAt = 0 }
         else {
           failures = Math.min(8, failures + 1)
-          const serverDelay = 'retryAfterMs' in result && Number.isFinite(result.retryAfterMs)
-            ? Math.max(0, Math.min(48 * 3_600_000, result.retryAfterMs ?? 0)) : 0
+          const serverDelay = result.retryAfterMs !== undefined && Number.isFinite(result.retryAfterMs)
+            ? Math.max(0, Math.min(48 * 3_600_000, result.retryAfterMs)) : 0
           retryAt = now() + Math.max(serverDelay, Math.min(3_600_000, 30_000 * 2 ** (failures - 1)))
         }
-      }).finally(() => { active = false; refresh() })
+      }).finally(() => { active = undefined; refresh() })
   }
-  return { refresh, dispose() { disposed = true; clear() } }
+  return {
+    refresh,
+    dispose() {
+      disposed = true
+      clear()
+      active?.abort()
+    },
+  }
 }
