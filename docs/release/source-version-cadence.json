@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.62",
-  "sourceAndroidVersionCode": 187,
-  "includedThroughCommit": "66c39dccb4913b4c6f5c59f13bd773afc87fed44",
+  "sourceVersion": "1.1.63",
+  "sourceAndroidVersionCode": 188,
+  "includedThroughCommit": "2bb49d9ee87aa7287c77ef1290fc4a4da141bd62",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.61",
-    "previousVersionCommit": "54cd09367bd44fac87f96ce09de0666e351386c6",
-    "previousIncludedThroughCommit": "9f1f4dce71e4881fe65fe58149f162aee1e6af89",
+    "previousVersion": "1.1.62",
+    "previousVersionCommit": "8d85b104fbc46d09aa4c88eae4b778fdc4e4edc9",
+    "previousIncludedThroughCommit": "66c39dccb4913b4c6f5c59f13bd773afc87fed44",
     "verifiedLatestPushes": [
-      "36055d6c2e48f83db7183aa07fa1d3b7206bce90",
-      "66c39dccb4913b4c6f5c59f13bd773afc87fed44"
+      "518e1544046e28d0bf43ae355e4c60d533cbdd9a",
+      "47fb7f3fd2a177eb7d0b9dd6cb536df2333991af",
+      "2bb49d9ee87aa7287c77ef1290fc4a4da141bd62"
     ],
-    "checkpointReason": "Optimistic sends now isolate the empty next draft from submitted Undo and Redo history while preserving the complete rejected-send recovery snapshot. Markdown tools and ordinary typing share the next-draft size transition, and externally appended transcription starts a new measured draft during a pending send. These fixes prevent submitted text from reappearing in the next draft and stop stale Large geometry from persisting after new text arrives, warranting a source patch. The 36-case long-draft editor, size-state and edit-history suites, 119 composer submission and input-control cases, 26 version and website identity checks, and TypeScript checking passed. Both included commits were verified on remote main. Native Undo and Redo interactions, real recording and transcription, device layout notification order, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Successful draft resets now cancel the previous voice operation and reset the editor's selection, size, and Undo and Redo history even while an optimistic send is pending. Failed resets retain the original draft and voice transcription. Earlier send results no longer erase the replacement draft's Redo history, and normal successful sends retain an undone next draft for Redo. These changes prevent cleared content from returning and protect new draft edits, warranting a source patch. Nine composer submission, editor, history, size, clipboard, voice, reset and input-control suites passed all 212 cases, and TypeScript checking passed. The reset storage fixture now isolates its conversation-owner repository boundary. All included commits were verified on remote main. Native microphone and audio cleanup timing, real provider transcription cancellation, native Undo and Redo interactions, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
