@@ -1053,10 +1053,10 @@ it('keeps the retry save closed after a superseded model readback until explicit
   }
 })
 
-it('does not announce an earlier enable as active after a newer explicit model choice is persisted', async () => {
+it('does not acknowledge an earlier model choice after a newer explicit choice is persisted', async () => {
   const saving = deferredModel<void>()
   mockFlush.mockReturnValueOnce(saving.promise)
-  const { screen, action } = await localModelScreen('enable')
+  const { screen, action, view } = await localModelScreen('enable')
   try {
     await act(async () => { action() })
     await act(async () => {
@@ -1064,7 +1064,7 @@ it('does not announce an earlier enable as active after a newer explicit model c
       saving.resolve(); await saving.promise
     })
     expect(mockSettings.localEmbeddingModelId).toBe('new-active-model')
-    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.localModel.enabled', tone: 'mint' }))
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ message: view.model.name, tone: 'mint' }))
     expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(mockLocalModels).toHaveBeenCalledTimes(2)
   } finally {
@@ -3040,7 +3040,7 @@ it('blocks duplicate saves and acknowledges success only after persistence', asy
   expect(screen.queryByRole('button', { name: 'settingsWorkspace.save' })).toBeNull()
 })
 
-function ownedModelDirectory(raw: string) {
+function ownedModelDirectory(raw: string, verify = async () => true) {
   const model = localModelFixture().model
   const records = new Map<string, string>([[LOCAL_MODEL_STATE_STORAGE_KEY, raw]])
   const adapter = {
@@ -3053,7 +3053,7 @@ function ownedModelDirectory(raw: string) {
     catalog: { schema: LOCAL_MODEL_CATALOG_SCHEMA, models: [model] },
     bundledModelIds: [],
     stateRepository: repository,
-    availability: { verify: async () => true },
+    availability: { verify },
   })
   mockLocalModels.mockImplementation((settings, signal) =>
     policy.listModelViews(settings as LocalEmbeddingModelPreference, { signal }))
@@ -3064,6 +3064,52 @@ function ownedModelDirectory(raw: string) {
 
 const modelDirectoryThemeCases = CANONICAL_THEME_IDS.flatMap(family =>
   (['light', 'dark'] as const).map(mode => ({ family, mode })))
+
+it('shows an unavailable selected model and repairs its installed copy without deleting it first', async () => {
+  const modelId = localModelFixture().model.id
+  const record = { modelId, source: 'downloaded', bytes: 100 } as const
+  const raw = JSON.stringify({ records: { [modelId]: record }, failed: {} })
+  let available = false
+  const f = ownedModelDirectory(raw, async () => available)
+  mockSettings = { ...mockSettings, localEmbeddingModelId: modelId, localEmbeddingModelSource: 'downloaded' }
+  mockModelDownload.mockImplementationOnce(async () => {
+    await f.repository.recordInstalledModel(record)
+    available = true
+  })
+
+  const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
+  await waitFor(() => expect(screen.getByText('contextPanel.localModel.statusFailed')).toBeTruthy())
+  expect(screen.queryByText('contextPanel.localModel.statusEnabled')).toBeNull()
+  expect(screen.queryByLabelText(localModelAction('enable'))).toBeNull()
+  expect(screen.getByLabelText(localModelAction('delete'))).toBeTruthy()
+  expect(f.records.get(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(raw)
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(f.adapter.setItem).not.toHaveBeenCalled()
+
+  await fireEvent.press(screen.getByLabelText(localModelAction('download')))
+  await waitFor(() => expect(screen.getByText('contextPanel.localModel.statusEnabled')).toBeTruthy())
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockModelDownload).toHaveBeenCalledTimes(1)
+  expect(mockModelDelete).not.toHaveBeenCalled()
+  expect(mockSettings).toMatchObject({ localEmbeddingModelId: modelId, localEmbeddingModelSource: 'downloaded' })
+  await screen.unmount()
+})
+
+it('acknowledges a saved model choice without reporting it as enabled when verification fails', async () => {
+  const modelId = localModelFixture().model.id
+  const raw = JSON.stringify({ records: { [modelId]: { modelId, source: 'downloaded', bytes: 100 } }, failed: {} })
+  const f = ownedModelDirectory(raw, async () => false)
+  const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
+  await fireEvent.press(await screen.findByLabelText(localModelAction('enable')))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'settingsWorkspace.saved', message: f.model.name,
+  })))
+  expect(screen.getByText('contextPanel.localModel.statusFailed')).toBeTruthy()
+  expect(screen.queryByText('contextPanel.localModel.statusEnabled')).toBeNull()
+  expect(mockSettings).toMatchObject({ localEmbeddingModelId: modelId, localEmbeddingModelSource: 'downloaded' })
+  expect(f.adapter.setItem).not.toHaveBeenCalled()
+  await screen.unmount()
+})
 
 it.each(modelDirectoryThemeCases)('keeps persisted model read errors visible for $family in $mode until explicit fresh reload', async ({ family, mode }) => {
   mockTheme = family

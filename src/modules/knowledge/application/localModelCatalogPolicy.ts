@@ -287,9 +287,15 @@ export function createLocalEmbeddingModelCatalogPolicy(
     const state = reconcileInstalledState(await dependencies.stateRepository.loadState({ signal: options.signal }))
     throwIfAborted(options.signal)
 
+    // Only verify the requested source. Listing the catalog must not hash every
+    // installed model or imply that an automatic fallback was explicitly chosen.
+    const requested = requestedSelection(normalizedPreference)
+    const available = requested
+      ? await verifyAvailability(requested.model, requested.source, options.signal)
+      : false
     return models.map((model) => projectModelView(
       model,
-      normalizedPreference,
+      model === requested?.model ? { source: requested.source, available } : undefined,
       state,
       bundledIdSet,
     ))
@@ -302,15 +308,9 @@ export function createLocalEmbeddingModelCatalogPolicy(
     const normalizedPreference = parsePreference(preference)
     throwIfAborted(options.signal)
 
-    const requested = getModel(normalizedPreference.localEmbeddingModelId)
-    const requestedSource = normalizedPreference.localEmbeddingModelSource
-    if (
-      requested
-      && isRunnableModel(requested)
-      && (requestedSource === 'downloaded' || requestedSource === 'bundled')
-      && await verifyAvailability(requested, requestedSource, options.signal)
-    ) {
-      return { model: requested, source: requestedSource, reason: 'requested' }
+    const requested = requestedSelection(normalizedPreference)
+    if (requested && await verifyAvailability(requested.model, requested.source, options.signal)) {
+      return requested
     }
 
     const state = reconcileInstalledState(await dependencies.stateRepository.loadState({ signal: options.signal }))
@@ -346,6 +346,14 @@ export function createLocalEmbeddingModelCatalogPolicy(
     return `local:${source}:${id}:bundled:${bundledIds.join(',')}`
   }
 
+  function requestedSelection(preference: LocalEmbeddingModelPreference): LocalEmbeddingModelSelection | null {
+    const model = getModel(preference.localEmbeddingModelId)
+    const source = preference.localEmbeddingModelSource
+    return model && isRunnableModel(model) && (source === 'downloaded' || source === 'bundled')
+      ? { model, source, reason: 'requested' }
+      : null
+  }
+
   async function verifyAvailability(
     model: LocalEmbeddingModel,
     source: LocalEmbeddingModelSource,
@@ -379,7 +387,7 @@ export function formatLocalModelBytes(bytes: number): string {
 
 function projectModelView(
   model: LocalEmbeddingModel,
-  preference: LocalEmbeddingModelPreference,
+  requested: { source: LocalEmbeddingModelSource; available: boolean } | undefined,
   state: LocalModelStateReconciliation,
   bundledIdSet: ReadonlySet<string>,
 ): LocalEmbeddingModelView {
@@ -387,19 +395,10 @@ function projectModelView(
   const record = ownEntry(state.records, model.id)
   const bundled = bundledIdSet.has(model.id)
   const downloaded = record?.source === 'downloaded'
-  const active = !planned
-    && preference.localEmbeddingModelId === model.id
-    && preference.localEmbeddingModelSource !== 'none'
+  const active = requested?.available ?? false
   const failed = ownEntry(state.failed, model.id)
-  const source = active
-    ? preference.localEmbeddingModelSource === 'downloaded'
-      || preference.localEmbeddingModelSource === 'bundled'
-      ? preference.localEmbeddingModelSource
-      : bundled
-        ? 'bundled'
-        : downloaded
-          ? 'downloaded'
-          : 'none'
+  const source = requested
+    ? requested.available ? requested.source : 'none'
     : downloaded
       ? 'downloaded'
       : bundled
@@ -407,8 +406,8 @@ function projectModelView(
         : 'none'
   const status: LocalEmbeddingModelStatus = planned
     ? 'planned'
-    : active
-      ? 'enabled'
+    : requested
+      ? requested.available ? 'enabled' : 'verify-failed'
       : failed !== undefined
         ? 'verify-failed'
         : downloaded

@@ -1339,7 +1339,10 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         const acknowledged = useSettingsStore.getState().settings
         if (kind === 'enable' && (acknowledged.localEmbeddingModelId !== operation.modelId ||
           acknowledged.localEmbeddingModelSource !== reviewedView.source)) return
-        const success = { title: t(`contextPanel.localModel.${kind === 'download' ? 'downloaded' : kind === 'enable' ? 'enabled' : 'deleted'}`), message: reviewedView.model.name, tone: 'mint' as const }
+        const title = kind === 'enable'
+          ? t('settingsWorkspace.saved')
+          : t(kind === 'download' ? 'contextPanel.localModel.downloaded' : 'contextPanel.localModel.deleted')
+        const success = { title, message: reviewedView.model.name, tone: 'mint' as const }
         if (kind === 'download') dialog.notice(success)
         else dialog.toast(success)
       } catch (error) {
@@ -2201,6 +2204,9 @@ function LocalModelRow({ view, busy, blocked, progress, onDownload, onDetails, o
   const stackedStatus = width / fontScale < 600
   const canEnable = view.source !== 'none'
   const downloadable = isDownloadableLocalModel(view)
+  const canDownload = downloadable && (
+    (!view.downloaded && !view.bundled) || (view.status === 'verify-failed' && !canEnable)
+  )
   const modelMeta = [
     capabilityLabel(view.model.capability ?? 'embedding', t),
     view.model.language,
@@ -2265,7 +2271,7 @@ function LocalModelRow({ view, busy, blocked, progress, onDownload, onDetails, o
         </View>
       ) : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-        {!view.downloaded && !view.bundled && downloadable ? (
+        {canDownload ? (
           <IslePressable haptic disabled={blocked} accessibilityLabel={t('contextPanel.localModel.download')} accessibilityState={busy ? { busy: true } : undefined} onPress={onDownload} style={{ ...localModelActionStyle, ...primaryActionSurface(colors), flexDirection: 'row', gap: 6, opacity: blocked ? 0.65 : 1 }}>
             <AppIcon name="download" color={colors.ui.control.primaryForeground} size={13} />
             <Text style={{ color: colors.ui.control.primaryForeground, fontSize: 14, fontWeight: '800' }}>{busy && progress ? `${progress.percent}%` : busy ? t('contextPanel.localModel.downloading') : t('contextPanel.localModel.download')}</Text>

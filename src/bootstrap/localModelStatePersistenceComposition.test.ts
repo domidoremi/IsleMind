@@ -4,6 +4,7 @@ import {
   createLocalModelStateRepository,
   LOCAL_MODEL_CATALOG_SCHEMA,
   LOCAL_MODEL_STATE_STORAGE_KEY,
+  type LocalEmbeddingModelAvailabilityPort,
   type LocalEmbeddingModelCatalogPolicy,
   type LocalModelArtifactInstallOptions,
   type LocalModelArtifactDescriptor,
@@ -99,7 +100,8 @@ function owner(
   }
   const port = createAsyncStorageLocalModelStateStoragePort(adapter)
   mockRepository = createLocalModelStateRepository(port)
-  const verify = jest.fn(async () => true)
+  const verify = jest.fn<Promise<boolean>, Parameters<LocalEmbeddingModelAvailabilityPort['verify']>>()
+    .mockResolvedValue(true)
   mockPolicy = createLocalEmbeddingModelCatalogPolicy({
     catalog: modelCatalog, bundledModelIds: bundled, stateRepository: mockRepository, availability: { verify },
   })
@@ -516,6 +518,78 @@ it('keeps the existing independently verified explicit selection path instead of
   expect(f.adapter.getItem).not.toHaveBeenCalled()
   expect(f.adapter.setItem).not.toHaveBeenCalled()
   f.assertUnrelatedData()
+})
+
+it('does not project an unusable selected download as enabled when the runtime falls back to the bundled copy', async () => {
+  const raw = JSON.stringify({ records: { [standardId]: installed }, failed: {} })
+  const f = owner(raw)
+  const preference = { localEmbeddingModelId: standardId, localEmbeddingModelSource: 'downloaded' } as const
+  f.verify.mockImplementation(async (_model, source) => source === 'bundled')
+  await expect(mockPolicy.resolveActiveModel(preference)).resolves.toMatchObject({
+    model: { id: standardId }, source: 'bundled', reason: 'bundled-fallback',
+  })
+
+  f.verify.mockClear()
+  await expect(listLocalEmbeddingModelViews(preference)).resolves.toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      model: expect.objectContaining({ id: standardId }),
+      status: 'verify-failed', source: 'none', active: false, downloaded: true, bundled: true,
+    }),
+  ]))
+  expect(f.verify).toHaveBeenCalledTimes(1)
+  expect(f.verify).toHaveBeenCalledWith(mockPolicy.requireModel(standardId), 'downloaded', undefined)
+  expect(f.records.get(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(raw)
+  expectNoRecoveryArtifacts(f)
+})
+
+it('does not require an installation index entry to display a verified explicit download', async () => {
+  const f = owner()
+  await expect(listLocalEmbeddingModelViews({
+    localEmbeddingModelId: experimentalId, localEmbeddingModelSource: 'downloaded',
+  })).resolves.toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      model: expect.objectContaining({ id: experimentalId }),
+      status: 'enabled', source: 'downloaded', active: true, downloaded: false,
+    }),
+  ]))
+  expect(f.verify).toHaveBeenCalledTimes(1)
+  expectNoRecoveryArtifacts(f)
+})
+
+it('does not verify or enable a model when the preference names an ID without an explicit source', async () => {
+  const f = owner()
+  await expect(listLocalEmbeddingModelViews({ localEmbeddingModelId: standardId })).resolves.toEqual(
+    expect.arrayContaining([expect.objectContaining({
+      model: expect.objectContaining({ id: standardId }), status: 'bundled', source: 'bundled', active: false,
+    })]),
+  )
+  expect(f.verify).not.toHaveBeenCalled()
+  expectNoRecoveryArtifacts(f)
+})
+
+it('retires a selected-model status read cancelled during file verification', async () => {
+  const f = owner()
+  const controller = new AbortController()
+  const reason = new Error('Retired during selected-model verification')
+  f.verify.mockImplementationOnce(async () => {
+    controller.abort(reason)
+    return false
+  })
+  await expect(listLocalEmbeddingModelViews({
+    localEmbeddingModelId: standardId, localEmbeddingModelSource: 'downloaded',
+  }, controller.signal)).rejects.toBe(reason)
+  expect(f.verify).toHaveBeenCalledWith(mockPolicy.requireModel(standardId), 'downloaded', controller.signal)
+  expectNoRecoveryArtifacts(f)
+})
+
+it('preserves a selected-model file read error instead of projecting a verification failure', async () => {
+  const f = owner()
+  const readError = new Error('Owned file read failed')
+  f.verify.mockRejectedValueOnce(readError)
+  await expect(listLocalEmbeddingModelViews({
+    localEmbeddingModelId: standardId, localEmbeddingModelSource: 'downloaded',
+  })).rejects.toBe(readError)
+  expectNoRecoveryArtifacts(f)
 })
 
 it('composes successful download, strict JSON save and fresh-repository status without touching unrelated preferences', async () => {
