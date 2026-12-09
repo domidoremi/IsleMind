@@ -272,6 +272,9 @@ export function useComposerLongDraftEditor({
         }),
       );
       if (value.length === 0) updateSize(createComposerSizeState());
+    } else if (value.length > 0 && !newDraftDuringSendRef.current) {
+      newDraftDuringSendRef.current = true;
+      updateSize(createComposerSizeState());
     }
   }, [changeSelection, updateHistory, updateSize, value]);
 

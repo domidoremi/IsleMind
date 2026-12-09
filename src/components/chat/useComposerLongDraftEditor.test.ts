@@ -338,6 +338,46 @@ describe("useComposerLongDraftEditor", () => {
     expect(harness.markDraftChanged).not.toHaveBeenCalled();
   });
 
+  it.each(["accepted", "rejected"] as const)("keeps externally appended draft geometry and edits when the earlier send is %s", async (outcome) => {
+    const sent = "sent long draft";
+    const transcript = "next dictated draft\nwith separate lines\nkept for later\nafter the send";
+    const harness = await renderCommitHarness(sent, {
+      [sent]: 8 * 22 + 16,
+      "": 48,
+      [transcript]: 4 * 22 + 16,
+      [`${transcript}!`]: 4 * 22 + 16,
+    });
+    const recovery = harness.current.editor.captureSendRecovery();
+    const oldMeasure = harness.current.editor.measureContentHeight;
+    await act(async () => harness.current.editor.beginOptimisticSend());
+    const emptyMeasure = harness.current.editor.measureContentHeight;
+    expect(harness.current.editor.sizeState).toEqual(recovery.sizeState);
+
+    await act(async () => harness.current.setExternalValue(transcript));
+    expect(harness.events.find((event) => event.value === transcript)).toEqual({
+      value: transcript,
+      currentText: "",
+      height: 4 * 22 + 16,
+    });
+    expect(harness.current.editor.currentText()).toBe(transcript);
+    expect(harness.current.editor.sizeMode).toBe("review");
+    expect(harness.current.editor.sizeState.lastValidContentHeight).toBe(4 * 22 + 16);
+    const transcriptSize = harness.current.editor.sizeState;
+    await act(async () => { oldMeasure(12 * 22 + 16); emptyMeasure(48); });
+    expect(harness.current.editor.sizeState).toEqual(transcriptSize);
+
+    await act(async () => harness.current.editor.changeText(`${transcript}!`));
+    await act(async () => harness.current.editor.undo());
+    expect(harness.current.editor.currentText()).toBe(transcript);
+    if (outcome === "accepted") {
+      await act(async () => harness.current.editor.completeSuccessfulSend());
+    } else {
+      await act(async () => harness.current.editor.restoreRejectedSend(recovery, transcript));
+    }
+    expect(harness.current.editor.currentText()).toBe(transcript);
+    expect(harness.current.editor.sizeState).toEqual(transcriptSize);
+  });
+
   it("resets externally cleared draft geometry even when native sends no empty measurement", async () => {
     const harness = await renderCommitHarness("long draft", {
       "long draft": 8 * 22 + 16,
