@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.53",
-  "sourceAndroidVersionCode": 178,
-  "includedThroughCommit": "a227eb7646a54b36df228dde49dfc3a00cafc1d7",
+  "sourceVersion": "1.1.54",
+  "sourceAndroidVersionCode": 179,
+  "includedThroughCommit": "5357933dc2e71b62cb6ce62fdb30c22298ad9788",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.52",
-    "previousVersionCommit": "5e8b6d5185e88e5e0fb673764446a007cab8ac22",
-    "previousIncludedThroughCommit": "86d6c8a27607b6c80d2ca420bf8657622b45c955",
+    "previousVersion": "1.1.53",
+    "previousVersionCommit": "6d906c77bd995c0b8a5e5b812d5555c150ee994d",
+    "previousIncludedThroughCommit": "a227eb7646a54b36df228dde49dfc3a00cafc1d7",
     "verifiedLatestPushes": [
-      "7f7ad0e82ddad14d6fa69a62ad72d63e400c2ffb",
-      "7c06680519559762d0da045f824f9bf511f6dc01",
-      "a227eb7646a54b36df228dde49dfc3a00cafc1d7"
+      "a2a5f0b1fd5c950822159825b4ad3ddac019e35a",
+      "a25eeebbc444e45fbfbda8acbd26e1e6c179801d",
+      "5357933dc2e71b62cb6ce62fdb30c22298ad9788"
     ],
-    "checkpointReason": "Local models without complete file checksums remain visible as planned entries and are refused before file or network access. A single runtime lookup no longer checks an already rejected copy twice and can still use a verified alternate source. The Memory and Knowledge panels read the model index for recovery without checking model files. Installer, runtime, and state regression suites passed, as did the 48-test catalog composition suite, the 287-test ContextPanel suite, TypeScript, and the local inference checks with a mocked Android integrity adapter. Android hardware, measured device performance, and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "Task history, activities, and local operation results allow returning to the latest page while an older read is pending. Late successes and failures from abandoned pages cannot replace the latest page. Clearing the task source search returns focus to the search field on Web without requesting focus on Android. All 137 task and search focus tests passed, and TypeScript type checking passed. Chromium verified that Enter and Space clear the search and allow typing the next query immediately. Android hardware and APK delivery were not tested. The latest GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
