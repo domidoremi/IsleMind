@@ -48,7 +48,7 @@ export function reduceComposerVoiceState(state: ComposerVoiceState, event: Compo
     case 'transcribe':
       return state.phase === 'stopping' ? { phase: 'transcribing', durationMillis: state.durationMillis } : state
     case 'cancel': {
-      if (state.phase === 'idle' || state.phase === 'success' || state.phase === 'error') return state
+      if (state.phase === 'idle') return state
       const durationMillis = 'durationMillis' in state ? state.durationMillis : 0
       return { phase: 'cancelling', durationMillis }
     }
