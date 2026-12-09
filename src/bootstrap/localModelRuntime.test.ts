@@ -156,11 +156,11 @@ it('passes the same download lifetime, mirror and progress through the operation
   const signal = mockInstall.mock.calls[0][1].signal
   expect(mockLoad).toHaveBeenCalledWith({ signal })
   expect(result).toEqual(expect.objectContaining({ modelId: model.id, source: 'downloaded', ...installed }))
-  expect(mockRecord).toHaveBeenCalledWith(result, { signal })
+  expect(mockRecord).toHaveBeenCalledWith(result)
   expect(mockFailure).not.toHaveBeenCalled()
 })
 
-it('does not dispatch a state write after an installer acknowledges an aborted download', async () => {
+it('records a committed installation when cancellation precedes the installer acknowledgement', async () => {
   const effect = deferred<typeof installed>()
   const controller = new AbortController()
   mockInstall.mockReturnValueOnce(effect.promise)
@@ -171,7 +171,7 @@ it('does not dispatch a state write after an installer acknowledges an aborted d
   controller.abort(new Error('Retired during install'))
   effect.resolve(installed)
   await refused
-  expect(mockRecord).not.toHaveBeenCalled()
+  expect(mockRecord).toHaveBeenCalledWith(expect.objectContaining({ modelId: model.id, ...installed }))
   expect(mockFailure).not.toHaveBeenCalled()
 })
 
@@ -269,12 +269,19 @@ it('does not remove state when artifact deletion fails', async () => {
   expect(mockRemove).not.toHaveBeenCalled()
 })
 
-it('does not claim an already-admitted installed-state write was rolled back after cancellation', async () => {
+it('reports cancellation after the admitted installed-state write completes', async () => {
   const controller = new AbortController()
   mockRecord.mockImplementationOnce(async () => { controller.abort(new Error('Retired after state write')) })
-  await expect(downloadLocalEmbeddingModel(model.id, { signal: controller.signal })).resolves.toEqual(
-    expect.objectContaining({ modelId: model.id, source: 'downloaded' }))
+  await expect(downloadLocalEmbeddingModel(model.id, { signal: controller.signal })).rejects.toThrow('Retired after state write')
   expect(mockRecord).toHaveBeenCalledTimes(1)
+  expect(mockFailure).not.toHaveBeenCalled()
+})
+
+it('preserves a failed installation record write when cancellation occurs after file commit', async () => {
+  const controller = new AbortController()
+  const error = new Error('Owned installed-state write failure')
+  mockRecord.mockImplementationOnce(async () => { controller.abort(); throw error })
+  await expect(downloadLocalEmbeddingModel(model.id, { signal: controller.signal })).rejects.toBe(error)
   expect(mockFailure).not.toHaveBeenCalled()
 })
 

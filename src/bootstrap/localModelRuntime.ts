@@ -96,6 +96,7 @@ export async function downloadLocalEmbeddingModel(
       error.name = 'AbortError'
       throw error
     }
+    throwIfAborted(controller.signal)
     return record
   } finally {
     callerSignal?.removeEventListener('abort', relayAbort)
@@ -109,9 +110,10 @@ async function performDownload(
   throwIfAborted(operationOptions.signal)
   await localModelStateRepository.loadState({ signal: operationOptions.signal })
   throwIfAborted(operationOptions.signal)
+  let filesCommitted = false
   try {
     const installed = await installLocalModelArtifacts(model, operationOptions)
-    throwIfAborted(operationOptions.signal)
+    filesCommitted = true
     const record: LocalEmbeddingModelRecord = {
       modelId: model.id,
       source: 'downloaded',
@@ -120,18 +122,19 @@ async function performDownload(
       bytes: installed.bytes,
       sha256: installed.sha256,
     }
-    await localModelStateRepository.recordInstalledModel(record, { signal: operationOptions.signal })
+    // Once the files are installed, finish indexing them even if the caller cancels.
+    await localModelStateRepository.recordInstalledModel(record)
     return record
   } catch (error) {
-    // Cancellation must still report a failed rollback or staging cleanup.
-    const cleanupFailed = error instanceof LocalModelArtifactCleanupError
-    if (cleanupFailed && operationOptions.signal?.aborted) throw error
+    // Cancellation must still report failures that may have left files behind.
+    const mustReport = filesCommitted || error instanceof LocalModelArtifactCleanupError
+    if (mustReport && operationOptions.signal?.aborted) throw error
     throwIfAborted(operationOptions.signal)
     try {
       await localModelStateRepository.markModelFailure(model.id, errorMessage(error), { signal: operationOptions.signal })
     } catch {
       // A diagnostic write cannot replace the failure that stopped installation.
-      if (!cleanupFailed) throwIfAborted(operationOptions.signal)
+      if (!mustReport) throwIfAborted(operationOptions.signal)
     }
     throw error
   }

@@ -203,6 +203,60 @@ it('drains a download paused inside directory creation before removing its manag
   }
 })
 
+it('records the verified installation when cancellation arrives during its state read', async () => {
+  const root = 'file:///owned-documents/islemind-models/'
+  const file = { path: 'model.onnx', bytes: 100, sha256: installed.sha256!['model.onnx'] }
+  const installedFile = `${root}${standardId}/${file.path}`
+  const files = new Set<string>()
+  const [model] = literalCatalog(standardId).models
+  const f = owner(null, {
+    schema: LOCAL_MODEL_CATALOG_SCHEMA,
+    models: [{ ...model, sizeBytes: file.bytes, files: [file] }],
+  }, [])
+  const installer = createLocalModelArtifactInstaller({
+    async ensureDirectory() {},
+    async listDirectory() { return [] },
+    async delete(uri) { files.delete(uri.endsWith('/') ? uri + file.path : uri) },
+    async move(from, to) {
+      if (!files.delete(from + file.path)) throw new Error('Missing fixture staging file')
+      files.add(to + file.path)
+    },
+    async download(_source, target) { files.add(target); return { status: 200 } },
+    async getInfo(uri) { return { exists: files.has(uri), size: file.bytes } },
+    async sha256File() { return file.sha256 },
+  })
+  mockInstall.mockImplementation((descriptor: LocalModelArtifactDescriptor, options: LocalModelArtifactInstallOptions) =>
+    installer.install(descriptor, { ...options, rootDirectory: root }))
+  const entered = deferredEffect()
+  const release = deferredEffect()
+  f.adapter.getItem.mockResolvedValueOnce(null).mockImplementationOnce(async key => {
+    entered.resolve()
+    await release.promise
+    return f.records.get(key) ?? null
+  })
+  const controller = new AbortController()
+  const download = downloadLocalEmbeddingModel(standardId, { signal: controller.signal }).catch((error: unknown) => error)
+
+  try {
+    await Promise.race([entered.promise, download.then(() => { throw new Error('Download finished before the state-record read') })])
+    expect([...files]).toEqual([installedFile])
+    expect(f.adapter.setItem).not.toHaveBeenCalled()
+    controller.abort()
+    release.resolve()
+    expect(await download).toMatchObject({ name: 'AbortError' })
+
+    expect([...files]).toEqual([installedFile])
+    f.assertUnrelatedData()
+    await expect(f.fresh().loadState()).resolves.toMatchObject({ records: { [standardId]: installed } })
+    await expect(listLocalEmbeddingModelViews({})).resolves.toEqual([
+      expect.objectContaining({ status: 'downloaded', source: 'downloaded', downloaded: true, active: false }),
+    ])
+  } finally {
+    release.resolve()
+    await download
+  }
+})
+
 it('blocks new model writes and waits for an admitted index write before deleting artifacts', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'android')
   const f = owner()
