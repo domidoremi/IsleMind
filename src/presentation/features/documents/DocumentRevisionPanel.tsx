@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { IsleButton, IsleInput, IsleSelect } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
-import { DOCUMENT_REVISION_INPUT_LIMIT, DOCUMENT_REVISION_INSTRUCTION_LIMIT, DocumentRevisionError, type DocumentDraft, type DocumentRevisionPort, type DocumentRevisionSource, type DocumentRevisionTarget, type SavedDocument } from '@/modules/documents'
+import { DOCUMENT_REVISION_INPUT_LIMIT, DOCUMENT_REVISION_INSTRUCTION_LIMIT, DocumentRevisionError, sameDocumentRevisionTarget, type DocumentDraft, type DocumentRevisionPort, type DocumentRevisionSource, type DocumentRevisionTarget, type SavedDocument } from '@/modules/documents'
 import { documentDateLabel } from './documentDatePresentation'
 
 export interface DocumentRevisionBase { draft: DocumentDraft; saved: SavedDocument | null }
@@ -26,7 +26,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const [localOpen, setOpen] = useState(false)
   const open = controlledOpen ?? localOpen
   const [targets, setTargets] = useState<readonly DocumentRevisionTarget[]>([])
-  const [targetIndex, setTargetIndex] = useState<string>()
+  const [selectedTarget, setSelectedTarget] = useState<DocumentRevisionTarget>()
   const [instruction, setInstruction] = useState('')
   const [sources, setSources] = useState(() => new Map<string, DocumentRevisionSource>())
   const [selected, setSelected] = useState<string[]>([])
@@ -40,7 +40,14 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
   const accepting = useRef(false)
   const latest = useRef({ draft, saved, port, disabled })
   latest.current = { draft, saved, port, disabled }
-  const target = targetIndex === undefined ? undefined : targets[Number(targetIndex)]
+  const targetIndex = selectedTarget ? targets.findIndex((item) => sameDocumentRevisionTarget(item, selectedTarget)) : -1
+  const target = targets[targetIndex]
+
+  const loadTargets = useCallback((keepSelection: boolean) => {
+    const next = port.listTargets()
+    setTargets(next)
+    setSelectedTarget((current) => keepSelection && current && next.some((item) => sameDocumentRevisionTarget(item, current)) ? current : undefined)
+  }, [port])
 
   const cancel = useCallback(() => {
     if (operation.current) {
@@ -55,15 +62,18 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     if (open === wasOpen.current) return
     wasOpen.current = open
     cancel(); setProposal(undefined); setError(undefined)
-    if (open) { setTargets(port.listTargets()); setTargetIndex(undefined) }
-  }, [open, port, cancel])
+    if (open) setSelectedTarget(undefined)
+  }, [open, cancel])
 
   useEffect(() => {
     cancel(); setProposal(undefined)
     return () => cancel()
   }, [draft, saved, port, cancel])
   useEffect(() => { setSources(new Map()); setSelected([]) }, [draft.origin, port])
-  useFocusEffect(useCallback(() => () => cancel(), [cancel]))
+  useFocusEffect(useCallback(() => {
+    if (open) loadTargets(true)
+    return cancel
+  }, [open, loadTargets, cancel]))
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => { if (state !== 'active') cancel() })
     const visibility = () => { if (document.visibilityState !== 'visible') cancel() }
@@ -74,7 +84,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
     }
   }, [cancel])
 
-  function refreshTargets() { cancel(); setProposal(undefined); setTargets(port.listTargets()); setTargetIndex(undefined) }
+  function refreshTargets() { cancel(); setProposal(undefined); loadTargets(false) }
   function toggleOpen() {
     cancel(); setProposal(undefined); setError(undefined)
     setOpen(!open)
@@ -140,8 +150,8 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
       accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
       <Text selectable style={{ color: colors.textSecondary }}>{t('documents.revision.notice')}</Text>
       <IsleSelect options={targets.map((item, index) => ({ value: String(index), label: `${item.providerName} · ${item.model}` }))}
-        value={targetIndex} placeholder={t('documents.revision.chooseModel')} disabled={disabled || running}
-        onChange={(value) => { invalidate(); setTargetIndex(value) }} />
+        value={target ? String(targetIndex) : undefined} placeholder={t('documents.revision.chooseModel')} disabled={disabled || running}
+        onChange={(value) => { invalidate(); setSelectedTarget(targets[Number(value)]) }} />
       {!targets.length ? <Text style={{ color: colors.textSecondary }}>{t('documents.revision.noModels')}</Text> : null}
       <IsleButton label={t('documents.revision.refreshModels')} compact disabled={disabled || running} onPress={refreshTargets} />
       {target ? <Text selectable testID="document-revision-destination" style={{ color: colors.textSecondary }}>

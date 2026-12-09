@@ -156,10 +156,11 @@ function mockIosAnnouncements() {
   return jest.spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined)
 }
 type View = Awaited<ReturnType<typeof render>>
+const revisionInstruction = 'Add the permitted alternative.'
 async function openRevision(view: View) {
   await fireEvent.press(view.getByRole('button', { name: 'documents.revision.open' }))
   await fireEvent.press(view.getByRole('button', { name: 'Provider · model' }))
-  await fireEvent.changeText(view.getByTestId('document-revision-instruction'), 'Add the permitted alternative.')
+  await fireEvent.changeText(view.getByTestId('document-revision-instruction'), revisionInstruction)
 }
 beforeEach(() => {
   jest.clearAllMocks()
@@ -1452,6 +1453,57 @@ it('requires explicit generation, review, acceptance and then a separate revisio
   expect(f.save).toHaveBeenCalledWith('saved', 'r1', expect.objectContaining({ body: 'Proposed body' }))
   expect(f.durable().origin).toEqual(originalOrigin)
   expect(f.durable().origin?.messageStatus).toBe('cancelled')
+})
+
+it('refreshes revision models on return and keeps the exact selection after reordering', async () => {
+  const f = fixture()
+  const [selected] = f.port.listTargets()
+  const previous = { ...selected, providerId: 'previous', providerName: 'Previous' }
+  const replacement = { ...selected, providerId: 'replacement', providerName: 'Replacement' }
+  jest.mocked(f.port.listTargets).mockReturnValue([selected, previous])
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  await openRevision(view)
+
+  mockEditorFocused = false
+  await view.rerender(element())
+  jest.mocked(f.port.listTargets).mockReturnValue([replacement, { ...selected }])
+  mockEditorFocused = true
+  await view.rerender(element())
+
+  await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+  expect({
+    hasReplacement: !!view.queryByRole('button', { name: 'Replacement · model' }),
+    hasPrevious: !!view.queryByRole('button', { name: 'Previous · model' }),
+    requests: jest.mocked(f.port.propose).mock.calls.map(([request]) => [request.target, request.instruction]),
+  }).toEqual({ hasReplacement: true, hasPrevious: false, requests: [[selected, revisionInstruction]] })
+})
+
+it.each(['removed', 'reconfigured'] as const)('requires a new revision model selection when the old target is %s while away', async change => {
+  const f = fixture()
+  const [selected] = f.port.listTargets()
+  const next = { ...selected, destination: 'http://127.0.0.1:18086/v1',
+    ...(change === 'removed' ? { providerId: 'replacement', providerName: 'Replacement' } : {}) }
+  const element = () => <DocumentEditorScreen repository={f.repository} revision={f.port} />
+  const view = await render(element())
+  await openRevision(view)
+
+  mockEditorFocused = false
+  await view.rerender(element())
+  jest.mocked(f.port.listTargets).mockReturnValue([next])
+  mockEditorFocused = true
+  await view.rerender(element())
+
+  const generate = () => view.getByRole('button', { name: 'documents.revision.generate' })
+  await fireEvent.press(generate())
+  expect(jest.mocked(f.port.propose).mock.calls.map(([request]) => request.target)).toEqual([])
+  expect(generate()).toBeDisabled()
+  expect(view.getByTestId('document-revision-instruction')).toHaveProp('value', revisionInstruction)
+
+  await fireEvent.press(view.getByRole('button', { name: `${next.providerName} · ${next.model}` }))
+  await fireEvent.press(generate())
+  expect(f.port.propose).toHaveBeenCalledTimes(1)
+  expect(f.port.propose).toHaveBeenCalledWith(expect.objectContaining({ target: next, instruction: revisionInstruction }), expect.any(AbortSignal))
 })
 
 it('does not mark a proposal stale when two accept presses arrive before the editor renders', async () => {
