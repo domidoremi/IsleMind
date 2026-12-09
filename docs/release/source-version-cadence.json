@@ -17,21 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.51",
-  "sourceAndroidVersionCode": 176,
-  "includedThroughCommit": "3fc0d6ff382d190e74e89241ed1269ba68efdf5e",
+  "sourceVersion": "1.1.52",
+  "sourceAndroidVersionCode": 177,
+  "includedThroughCommit": "86d6c8a27607b6c80d2ca420bf8657622b45c955",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.50",
-    "previousVersionCommit": "5f1665b9d1db09413027898ee72964d652eac653",
-    "previousIncludedThroughCommit": "9635b0865e069c58e1d544d283da64e78a8177f6",
+    "previousVersion": "1.1.51",
+    "previousVersionCommit": "0d9f547a9a2a08466cc8d395d619497e4dddf347",
+    "previousIncludedThroughCommit": "3fc0d6ff382d190e74e89241ed1269ba68efdf5e",
     "verifiedLatestPushes": [
-      "5aca26f079e896dd60d4e50199be700583cb21df",
-      "7e450d71c958d9a5a79b7be89e9c994868a9da1e",
-      "0502f1075d1469bf4efefbd66157fc509ef04419",
-      "3fc0d6ff382d190e74e89241ed1269ba68efdf5e"
+      "518edc4cf25b4ee3a84b6b6f9ccbfc68881456ba",
+      "86d6c8a27607b6c80d2ca420bf8657622b45c955"
     ],
-    "checkpointReason": "Saved assistant search now covers the whole list. Deleting the only result on a later page returns to the previous results without clearing the query. The task assistant picker and run history distinguish a full last page from one with more entries. Host regression tests passed for a match beyond the first 50 stored definitions, page recovery after deletion, 50- and 51-entry boundaries, and same-timestamp run cursors in SQLite. TypeScript and product experience compatibility checks passed. Android hardware and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "Settings no longer reports an explicitly selected local model as enabled when its source fails verification, and a replacement can be downloaded without deleting the existing copy first. Refreshing or closing Settings cancels model checks that are no longer needed. Catalog, installer, runtime, and state regression suites passed, as did the 284-test ContextPanel suite, TypeScript, and the local inference checks with a mocked Android integrity adapter. Android hardware and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
