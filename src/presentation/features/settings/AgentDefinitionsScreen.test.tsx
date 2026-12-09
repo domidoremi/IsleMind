@@ -156,6 +156,37 @@ it.each([20, 21])('paginates %i matching assistants across the catalog rather th
   expect(view.getAllByTestId(/^agent-definition-agent-/)).toHaveLength(20)
 })
 
+it('returns to the previous search results page after deleting the only result on the last page', async () => {
+  const { original, management } = fixture()
+  let saved = Array.from({ length: 41 }, (_, index) => ({
+    ...original, id: `agent-${String(index + 1).padStart(2, '0')}`, name: `Assistant ${index + 1}`,
+  }))
+  management.list.mockImplementation(async ({ afterId = '', limit = 20 }: { afterId?: string; limit?: number } = {}) =>
+    saved.filter(item => item.id > afterId).slice(0, limit))
+  management.remove.mockImplementationOnce(async (id: string) => { saved = saved.filter(item => item.id !== id) })
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByTestId('agent-definition-agent-20')
+  const search = () => view.getByTestId('agent-definitions-search')
+  const next = () => view.getByRole('button', { name: 'agents.nextPage' })
+  await fireEvent.changeText(search(), 'Assistant')
+  await waitFor(() => expect(next()).toBeEnabled())
+  await fireEvent.press(next())
+  await view.findByTestId('agent-definition-agent-40')
+  await fireEvent.press(next())
+  await view.findByTestId('agent-definition-agent-41')
+
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
+  await view.findByText('agents.deleted')
+  await waitFor(() => expect(view.queryByTestId('agent-definition-agent-21')).not.toBeNull())
+  expect(management.remove).toHaveBeenCalledTimes(1)
+  expect(management.remove).toHaveBeenCalledWith('agent-41', 1, expect.any(AbortSignal))
+  expect(view.getByTestId('agent-definition-agent-40')).toBeTruthy()
+  expect(view.queryByText('capabilityExperience.noResults')).toBeNull()
+  expect(search().props.value).toBe('Assistant')
+  expect(next()).toBeDisabled()
+})
+
 it('stops scanning a replaced search and keeps the newer results when the old read finishes last', async () => {
   const { original, management } = fixture()
   const view = await render(<AgentDefinitionsScreen management={management} />)

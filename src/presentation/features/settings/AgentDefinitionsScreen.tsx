@@ -31,6 +31,12 @@ type AgentPageScope = {
   matches?: (definition: AgentDefinition) => boolean
 }
 
+type AgentPageCursor = {
+  scope: AgentPageScope
+  afterId: string
+  previous?: AgentPageCursor
+}
+
 async function readAgentPage(
   { management, matches }: AgentPageScope,
   afterId: string,
@@ -77,8 +83,9 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     }
   }, [search, providers, providerLabels])
   const scope = useMemo<AgentPageScope>(() => ({ management, matches }), [management, matches])
-  const [cursor, setCursor] = useState<{ scope: AgentPageScope; afterId: string }>()
-  const afterId = cursor?.scope === scope ? cursor.afterId : ''
+  const [cursor, setCursor] = useState<AgentPageCursor>()
+  const activeCursor = cursor?.scope === scope ? cursor : undefined
+  const afterId = activeCursor?.afterId ?? ''
   const [refresh, setRefresh] = useState(0)
   const [page, setPage] = useState<{ scope: AgentPageScope; afterId: string; refresh: number; items: AgentDefinition[] | null }>()
   // Only show rows or errors from the current query, page and refresh.
@@ -110,10 +117,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   useEffect(() => {
     let cancelled = false
     void readAgentPage(scope, afterId, () => cancelled)
-      .then(items => { if (!cancelled) setPage({ scope, afterId, refresh, items }) })
+      .then(items => {
+        if (cancelled) return
+        // A deletion may empty the last page while earlier results still exist.
+        if (!items.length && activeCursor) setCursor(activeCursor.previous)
+        else setPage({ scope, afterId, refresh, items })
+      })
       .catch(() => { if (!cancelled) setPage({ scope, afterId, refresh, items: null }) })
     return () => { cancelled = true }
-  }, [scope, afterId, refresh])
+  }, [scope, activeCursor, afterId, refresh])
   useEffect(() => {
     if (!form || !advancedOpen || !loadReferences) return
     let cancelled = false
@@ -312,7 +324,7 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     <View style={rowsStyle}>
       <IsleButton label={t('agents.firstPage')} disabled={loading || busy} onPress={() => { setCursor(undefined); setRefresh((value) => value + 1) }} />
       <IsleButton label={t('agents.nextPage')} disabled={loading || busy || !nextPageCursor}
-        onPress={() => { if (nextPageCursor) setCursor({ scope, afterId: nextPageCursor }) }} />
+        onPress={() => { if (nextPageCursor) setCursor({ scope, afterId: nextPageCursor, previous: activeCursor }) }} />
     </View>
     </>}
   </View>
