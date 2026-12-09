@@ -2,7 +2,7 @@ import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButto
 import { APP_FONT_FAMILY } from '@/theme/font'
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { NavigationContext } from 'expo-router/react-navigation'
-import { Keyboard, Linking, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent } from 'react-native'
+import { Keyboard, Linking, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type TextInput } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Modal } from '@/components/ui/AppModal'
 import { Text } from '@/components/ui/AppText'
@@ -64,6 +64,7 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
   const shortIndex = !slug && (keyboardViewport.visibleHeight ?? viewportHeight) / fontScale < 320
   const [contentsExpanded, setContentsExpanded] = useState(false)
   const scroll = useRef<ScrollView>(null)
+  const searchInput = useRef<TextInput>(null)
   const contentRoot = useRef<View>(null)
   const chapterTitle = useRef<View>(null)
   const chapterFocusFrom = useRef<HTMLElement | undefined>(undefined)
@@ -232,7 +233,10 @@ export function GuideReader({ initialSlug, initialAnchor, onClose, navigation = 
         trailing={slug ? <><IsleButton tone="soft" compact label={t('settingsWorkspace.closeManual')} onPress={onClose} />{navigation ? <AppNavigationButton /> : null}</> : undefined} />
       </View>
       {!slug ? <View testID="guide-search-toolbar" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, minHeight: 44, paddingBottom: shortIndex ? 0 : 12 }}>
-        <IsleSearchField value={query} onChangeText={setQuery} placeholder={t('settingsWorkspace.searchManual')} accessibilityLabel={t('settingsWorkspace.searchManual')} clearAccessibilityLabel={t('common.clearSearch')} onClear={() => setQuery('')} onFocus={keyboardViewport.onFrameLayout} containerStyle={{ flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0 }} />
+        <IsleSearchField inputRef={searchInput} value={query} onChangeText={setQuery} placeholder={t('settingsWorkspace.searchManual')}
+          accessibilityLabel={t('settingsWorkspace.searchManual')} clearAccessibilityLabel={t('common.clearSearch')}
+          onClear={Platform.OS === 'web' ? () => searchInput.current?.focus() : undefined}
+          onFocus={keyboardViewport.onFrameLayout} containerStyle={{ flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0 }} />
         <IsleButton tone="soft" compact label={t('settingsWorkspace.closeManual')} onPress={onClose} />
         {navigation ? <AppNavigationButton /> : null}
       </View> : null}

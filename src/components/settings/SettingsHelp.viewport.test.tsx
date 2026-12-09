@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
-import { Keyboard, Platform, StyleSheet, type KeyboardEvent } from 'react-native'
+import { Keyboard, Platform, StyleSheet, TextInput, type KeyboardEvent } from 'react-native'
+import type { IsleSearchFieldProps } from '@/components/ui/isle/SearchField'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { getColors } from '@/theme/colors'
 import { CANONICAL_THEME_IDS } from '@/types/settingsContracts'
@@ -26,7 +27,12 @@ jest.mock('@/presentation/app-shell/AppNavigationButton', () => ({ AppNavigation
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, TextInput, View } = require('react-native')
   return {
-    IsleScreen: View, IslePressable: Pressable, IsleSearchField: TextInput,
+    IsleScreen: View, IslePressable: Pressable,
+    IsleSearchField: ({ inputRef, onChangeText, onClear, clearAccessibilityLabel, ...props }: IsleSearchFieldProps) => <>
+      <TextInput {...props} ref={inputRef} onChangeText={onChangeText} />
+      {props.value ? <Pressable accessibilityRole="button" accessibilityLabel={clearAccessibilityLabel}
+        onPress={() => { onChangeText?.(''); onClear?.() }} /> : null}
+    </>,
     IsleButton: ({ label, onPress }: any) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}><Text>{label}</Text></Pressable>,
   }
 })
@@ -68,6 +74,23 @@ it.each(CANONICAL_THEME_IDS.flatMap(theme => (['light', 'dark'] as const).map(mo
 
 
 afterEach(() => { jest.restoreAllMocks() })
+
+it.each(['web', 'android'] as const)('clears manual search without removing the field and restores Web-only focus on %s', async os => {
+  jest.replaceProperty(Platform, 'OS', os)
+  const colors = getColors('light', 'minimal')
+  jest.mocked(useAppTheme).mockReturnValue({ colors, canonicalThemeId: 'minimal', design: colors.design } as ReturnType<typeof useAppTheme>)
+  const focus = jest.spyOn(TextInput.prototype, 'focus').mockClear()
+  const screen = await render(<GuideReader onClose={() => undefined} />)
+  try {
+    const field = screen.getByLabelText('settingsWorkspace.searchManual')
+    await fireEvent.changeText(field, 'MCP')
+    await fireEvent.press(screen.getByRole('button', { name: 'common.clearSearch' }))
+    expect(screen.getByLabelText('settingsWorkspace.searchManual')).toBe(field)
+    expect(field).toHaveProp('value', '')
+    expect(screen.queryByRole('button', { name: 'common.clearSearch' })).toBeNull()
+    expect(focus).toHaveBeenCalledTimes(os === 'web' ? 1 : 0)
+  } finally { await screen.unmount() }
+})
 
 it.each(CANONICAL_THEME_IDS.flatMap(theme => (['light', 'dark'] as const).map(mode => ({ theme, mode }))))(
   'keeps $theme $mode manual controls and results above an overlay keyboard without a window resize',
