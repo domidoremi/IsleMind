@@ -22,6 +22,15 @@ export function useAutomaticApkUpdatePreparation(release?: ApkReleaseInfo, insta
     let network: Network.NetworkState | undefined
     let revision = 0
     const target = freezeApkUpdateTarget(release)
+    const cancelPendingPreparation = () => {
+      if (attempted.current !== identity) return
+      const pending = apkUpdateDeliverySession.getSnapshot()
+      if (pending.approved || (pending.stage !== 'preparing' && pending.stage !== 'prepared')
+        || !pending.target || apkUpdateTargetIdentity(pending.target) !== identity) return
+      // Only cancellation by this effect makes the same candidate eligible again.
+      attempted.current = undefined
+      apkUpdateDeliverySession.cancel(true)
+    }
     const attempt = () => {
       if (disposed) return
       const settings = useSettingsStore.getState().settings
@@ -31,12 +40,7 @@ export function useAutomaticApkUpdatePreparation(release?: ApkReleaseInfo, insta
         foreground: appUpdateActivity.getSnapshot().foreground, proxyMode: settings.proxyMode, network,
       }) && shouldPromptApkUpdate({ neverRemindUpdates: false, ignoredApkUpdate: settings.ignoredApkUpdate }, installed, target)
       if (!eligible) {
-        const pending = apkUpdateDeliverySession.getSnapshot()
-        if (attempted.current === identity && !pending.approved
-          && (pending.stage === 'preparing' || pending.stage === 'prepared')) {
-          apkUpdateDeliverySession.cancel(true)
-          attempted.current = undefined
-        }
+        cancelPendingPreparation()
         return
       }
       if (attempted.current === identity) return
@@ -54,7 +58,7 @@ export function useAutomaticApkUpdatePreparation(release?: ApkReleaseInfo, insta
     const unsubscribeActivity = appUpdateActivity.subscribe(attempt)
     return () => {
       disposed = true; subscription.remove(); unsubscribeSettings(); unsubscribeActivity()
-      if (attempted.current === identity) apkUpdateDeliverySession.cancel(true)
+      cancelPendingPreparation()
     }
     // Notes can be enriched without replacing the captured artifact or resetting download admission.
     // eslint-disable-next-line react-hooks/exhaustive-deps

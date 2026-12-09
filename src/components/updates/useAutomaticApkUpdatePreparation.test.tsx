@@ -126,10 +126,12 @@ it('fences a delayed initial network result behind a newer listener observation'
 
 it('keeps a single admission for unchanged artifact identity and does not resume explicit cancellation', async () => {
   await settings({ autoApkDownloadEnabled: true })
-  let release = target
+  let release: ApkReleaseInfo | undefined = target
   const hook = await renderHook(() => useAutomaticApkUpdatePreparation(release, installed))
   await flush()
   await act(() => apkUpdateDeliverySession.cancel())
+  release = undefined
+  await hook.rerender(undefined)
   release = { ...target, releaseNotes: [{ version: target.version, notes: 'Enriched' }] }
   await hook.rerender(undefined)
   await network(wifi)

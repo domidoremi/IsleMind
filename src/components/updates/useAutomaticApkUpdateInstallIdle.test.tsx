@@ -188,6 +188,47 @@ it('automatic preparation never opens the installer, and disabling its policy ca
   expect(mockDiscard).not.toHaveBeenCalled()
 })
 
+it.each(['prepared', 'preparing'] as const)(
+  'prepares the same APK again after its %s candidate was withdrawn',
+  async (stage) => {
+    let candidate: ApkReleaseInfo | undefined = target
+    let finishCancelledPreparation: (() => void) | undefined
+    if (stage === 'preparing') {
+      mockPrepare.mockReturnValueOnce(new Promise<ApkUpdateResult>((resolve) => {
+        finishCancelledPreparation = () => resolve(preparedResult)
+      }))
+    }
+    await act(() => useSettingsStore.getState().updateSettings({ autoApkDownloadEnabled: true }))
+    const hook = await renderHook(() => {
+      useAutomaticApkUpdateInstall(loadNotifications)
+      useAutomaticApkUpdatePreparation(candidate, { appVersion: '1.1.0', buildVersion: '11' })
+    })
+    await tick()
+    expect(apkUpdateDeliverySession.getSnapshot()).toMatchObject({ stage, target, approved: false })
+    const firstOptions: ApkInstallOptions = mockPrepare.mock.calls[0][1]
+
+    candidate = undefined
+    await hook.rerender(undefined)
+    await tick()
+    expect(apkUpdateDeliverySession.getSnapshot().stage).toBe(stage === 'preparing' ? 'cancelling' : 'idle')
+
+    candidate = target
+    await hook.rerender(undefined)
+    await tick()
+    if (finishCancelledPreparation) {
+      expect(firstOptions.signal?.aborted).toBe(true)
+      expect(mockPrepare).toHaveBeenCalledTimes(1)
+      await act(finishCancelledPreparation)
+      await tick()
+    }
+    expect(mockDiscard).toHaveBeenCalledTimes(1)
+    expect(mockDiscard).toHaveBeenCalledWith(prepared)
+    expect(mockPrepare).toHaveBeenCalledTimes(2)
+    expect(apkUpdateDeliverySession.getSnapshot()).toMatchObject({ stage: 'prepared', target, approved: false })
+    expect(mockOpen).not.toHaveBeenCalled()
+  },
+)
+
 it('cancels a queued handoff without changing installed or ignore state and rejects late idle callbacks', async () => {
   await renderHook(() => useAutomaticApkUpdateInstall(loadNotifications))
   const { operation } = await approve()
