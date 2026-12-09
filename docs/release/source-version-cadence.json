@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.68",
-  "sourceAndroidVersionCode": 193,
-  "includedThroughCommit": "69e02842964f62f18895b771e857c008e43a62af",
+  "sourceVersion": "1.1.69",
+  "sourceAndroidVersionCode": 194,
+  "includedThroughCommit": "79b6fe4abca6354dea4a1be519c13f7aa882a8b1",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.67",
-    "previousVersionCommit": "b1162a55e1af17c17c92434e90eb89a6685ec206",
-    "previousIncludedThroughCommit": "531408517181ca4f62826d5ff7676e3578a3e02d",
+    "previousVersion": "1.1.68",
+    "previousVersionCommit": "33be4b748999966b859a98c0631e718ff9532cee",
+    "previousIncludedThroughCommit": "69e02842964f62f18895b771e857c008e43a62af",
     "verifiedLatestPushes": [
-      "69e02842964f62f18895b771e857c008e43a62af"
+      "390ba2d01dc9017cf7288e003fcca322517615b7",
+      "79b6fe4abca6354dea4a1be519c13f7aa882a8b1"
     ],
-    "checkpointReason": "Provider audio playback errors now enter the existing completion cleanup path, releasing the player, status subscription, temporary audio file and request cancellation listener instead of retaining them until a later speech action. This prevents native playback resources from accumulating after decoder failures in a primary chat action and warrants a source patch. The installed Android, iOS and Web SDK implementations were checked for the error event contract. Two new regression cases failed against the previous implementation; after the fix all 139 speech, voice-input and message-action cases across four suites passed, including error cleanup, repeated and stale events, a newer synthesis in progress, and nonterminal loading/buffering/pause updates. TypeScript checking passed. The included commit was verified on remote main. Real device decoder failures, filesystem deletion and native resource release, live provider speech, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Automatic update scheduling now uses monotonic elapsed time for success intervals and failure backoff, with each persisted wall timestamp anchored once when observed, including while inactive or another check is pending. Provider session admission now limits each poll to the remaining queue timeout, rejects expired work after waking even if a slot was released, and uses monotonic time by default. These fixes preserve update and chat-request timing when system time changes and warrant a source patch. All 42 scheduler and hook cases and all 12 lease-pool cases passed, including forward and backward clock changes, persisted baselines, manual checks, server retry timing, deadline boundaries, cancellation cleanup and idempotent release. Added regressions failed before the corresponding fixes. TypeScript checking passed after the final code changes. Both included commits were verified on remote main. Real device clock changes, foreground recovery, native timer behavior and provider WebSocket admission were not verified. React Native environments whose performance clock falls back to Date.now may still be affected by wall clock changes. APK delivery was not verified; the GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
