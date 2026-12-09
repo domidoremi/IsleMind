@@ -213,7 +213,7 @@ export function useChatActiveComposerDockState({
     markChromeActive()
     setComposerPanel(null)
     setShowOptions(true)
-  }, [markChromeActive, setComposerPanel, setShowOptions])
+  }, [activeConversation.id, markChromeActive, setComposerPanel, setShowOptions])
   const handleReasoningChange = useCallback((reasoningEffort: ChatActiveWorkspaceProps['conversation']['reasoningEffort']) => {
     if (isConversationLocked(activeConversation.id)) return
     updateConversation(activeConversation.id, { reasoningEffort })

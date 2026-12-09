@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native'
 
+import { lockConversation } from '@/services/conversationLock'
 import { useChatStore } from '@/store/chatStore'
 import type { Conversation } from '@/types/chatContracts'
 
@@ -9,7 +10,6 @@ jest.mock('@/store/chatStore', () => ({
   useChatStore: require('zustand').create(() => ({ conversations: [] })),
 }))
 jest.mock('@/presentation/features/conversations/conversationMessageCommand', () => ({ sendConversationMessage: jest.fn() }))
-jest.mock('@/services/conversationLock', () => ({ isConversationLocked: () => false }))
 jest.mock('./chatStreamingIntentActions', () => ({
   useChatStreamingSubmitActions: () => ({ submit: jest.fn(), submitWhileStreaming: jest.fn() }),
 }))
@@ -30,10 +30,11 @@ function mount(initialId = 'first') {
     useChatStore.setState(state => ({ conversations: state.conversations.map(row => row.id === id ? { ...row, ...patch } : row) }))
   })
   const callback = jest.fn()
+  const setShowOptions = jest.fn()
   const props = {
     initialDraftKey: initialId, intentDraft: null, composerOutputMode: 'auto' as const, composerPanel: null, showOptions: false, keyboardVisible: false,
     setPendingStreamingMessage: callback, setComposerPanel: callback, collapseQuickTools: callback, markChromeActive: callback,
-    updateConversation, setIntentDraft: callback, setPagerGestureLocked: callback, setShowOptions: callback,
+    updateConversation, setIntentDraft: callback, setPagerGestureLocked: callback, setShowOptions,
     setComposerFocused: callback, setChromeCollapsed: callback, onApplyStarter: callback, safeStopMessage: callback,
     scrollToLatestMessage: callback,
   }
@@ -41,7 +42,7 @@ function mount(initialId = 'first') {
     const current = useChatStore(state => state.conversations.find(row => row.id === id)!)
     return useChatActiveComposerDockState({ ...props, conversation: current })
   }, { initialProps: { id: initialId } })
-  return { view, updateConversation }
+  return { view, updateConversation, setShowOptions }
 }
 
 beforeEach(() => {
@@ -49,6 +50,21 @@ beforeEach(() => {
   useChatStore.setState({ conversations: [conversation(), conversation('second', 'Second prompt')] })
 })
 afterEach(() => { jest.useRealTimers() })
+
+it.each([false, true])('uses the selected conversation lock when opening its model picker (locked=%s)', async locked => {
+  const { view, setShowOptions } = mount()
+  const mounted = await view
+  const release = lockConversation(locked ? 'second' : 'first')
+  try {
+    await mounted.rerender({ id: 'second' })
+    await act(() => mounted.result.current.handleOpenModelPicker())
+    if (locked) expect(setShowOptions).not.toHaveBeenCalled()
+    else expect(setShowOptions).toHaveBeenCalledWith(true)
+  } finally {
+    release()
+    await mounted.unmount()
+  }
+})
 
 it('accepts a scene prompt applied to the mounted conversation without writing the previous value back', async () => {
   const { view, updateConversation } = mount()
