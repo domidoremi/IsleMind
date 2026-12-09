@@ -17,20 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.60",
-  "sourceAndroidVersionCode": 185,
-  "includedThroughCommit": "1ebce7680528cb45c416aa071777fe914ea90dc7",
+  "sourceVersion": "1.1.61",
+  "sourceAndroidVersionCode": 186,
+  "includedThroughCommit": "9f1f4dce71e4881fe65fe58149f162aee1e6af89",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.59",
-    "previousVersionCommit": "3ef8478a329edd7a8e222704f1df4c4f44c90977",
-    "previousIncludedThroughCommit": "f0a85abf386bfc0ae58e9a0af062b060aba9a7c3",
+    "previousVersion": "1.1.60",
+    "previousVersionCommit": "a129f5a966e9ce65332895285f0fdf268b498226",
+    "previousIncludedThroughCommit": "1ebce7680528cb45c416aa071777fe914ea90dc7",
     "verifiedLatestPushes": [
-      "469f682e8ab9f8012e35ea231b3b6775e2fea19e",
-      "0f9d9e67ea01fd97509e35055bfd68337716ec26",
-      "1ebce7680528cb45c416aa071777fe914ea90dc7"
+      "cefc7c5db14994948d92d30fd38474d72eb57917",
+      "37c1c263ecc9d8abfe5ae747d0121ed084cf9a36",
+      "76edd91e3cd1e03f9e3bc4b39c13b06606c3fe10",
+      "769c99f03dd3d1556f83dded7bd9d5ef305930fa",
+      "156cdc7a87979cd9d3997c9732994be93f9691b3",
+      "9f1f4dce71e4881fe65fe58149f162aee1e6af89"
     ],
-    "checkpointReason": "Android update checks now propagate cancellation through release discovery, asset lookup, and release notes. Automatic checks stop when their channel or operating conditions change without adding failure backoff; manual checks stop on channel changes or leaving Settings and clear cancelled feedback. Shared requests remain active for other callers. This update reliability fix and the model pagination reset after supplier catalog changes warrant a source patch. The 552-case update-delivery suite, 111 discovery and pagination-theme cases, 130 ApiKeyPanel and version/website contract cases, and TypeScript checking passed. The discovery fixture isolation failures recorded at the previous checkpoint are resolved. Android hardware network cancellation, native notification behavior, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Speech synthesis and playback now follow the conversation workspace lifetime, including cancellation during synthesis or cache writes, playback cleanup, and isolation from newer speech. Voice recording waits for cancellation cleanup after error dismissal or disabling the composer, including the former success-timer race. Desktop sessions queue a final history refresh after a run ends while an older read is pending. These conversation and audio reliability fixes, together with shared system color and transparency subscriptions, warrant a source patch. The 200-case speech, message-action, provider-media, workspace-lifetime, voice-input and message-recovery suites, 15 voice-state and quick-action cases, 121 desktop-link cases, 40 theme-consumer cases, 30 theme source checks, 49 theme audit checks, and TypeScript checking passed. All included commits were verified on remote main. Native recording and playback timing, real speech transport cancellation, desktop-to-device sessions, system appearance changes on hardware, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
