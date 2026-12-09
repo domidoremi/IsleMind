@@ -991,6 +991,21 @@ it('labels an earlier diagnostic snapshot when refresh fails', async () => {
   expect(screen.getByText('settings.runtimeLogState')).toBeTruthy()
 })
 
+it.each([
+  ['an unrepresentable stored timestamp', Number.MAX_SAFE_INTEGER, 'zh-CN'],
+  ['an unsupported locale', Date.UTC(2026, 4, 17, 13, 42, 18), 'invalid_locale'],
+] as const)('shows an unknown update-check time for %s', async (_case, timestamp, language) => {
+  mockState.settings.lastApkUpdateCheckAt = timestamp
+  const screen = await render(<mockAppLanguageContext.Provider value={language}>
+    <SystemSettingsPanelContent panel="updates" />
+  </mockAppLanguageContext.Provider>)
+
+  expect(screen.queryByText('Invalid Date')).toBeNull()
+  expect(screen.getByText('updates.unknown')).toBeVisible()
+  expect(checkLatestApkRelease).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+})
+
 it.each(['updates', 'diagnostics'] as const)('formats the %s check time in the app language without repeating its operation', async panel => {
   const checkedAt = new Date(2026, 4, 17, 13, 42, 18).getTime()
   jest.spyOn(Date, 'now').mockReturnValue(checkedAt)

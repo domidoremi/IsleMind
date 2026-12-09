@@ -167,7 +167,9 @@ function getSettingsVersionSnapshot(): { appVersion: string; buildVersion: strin
 function formatSettingsUpdateCheckTime(value: number | undefined, language: string, t: ReturnType<typeof useTranslation>['t']): string {
   if (!value) return t('updates.never')
   try {
-    return new Date(value).toLocaleString(language)
+    const date = new Date(value)
+    if (!Number.isFinite(date.getTime())) return t('updates.unknown')
+    return date.toLocaleString(language)
   } catch {
     return t('updates.unknown')
   }
