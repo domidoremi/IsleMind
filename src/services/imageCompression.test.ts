@@ -4,7 +4,7 @@ import * as ImageManipulator from 'expo-image-manipulator'
 import { compressImage, smartCompressImage } from './imageCompression'
 
 jest.mock('expo-image-manipulator', () => ({ manipulateAsync: jest.fn(), SaveFormat: { JPEG: 'jpeg' } }))
-jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn() }))
+jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn(), deleteAsync: jest.fn() }))
 
 const MiB = 1024 * 1024
 const sourceUri = 'file:///cache/source.png'
@@ -27,6 +27,7 @@ beforeEach(() => {
     exists: true, uri, isDirectory: false, modificationTime: 1, size: uri === sourceUri ? sourceBytes : MiB,
   }))
   manipulate.mockReset().mockResolvedValue({ uri: outputUri, width: 1920, height: 1440 })
+  jest.mocked(FileSystem.deleteAsync).mockReset().mockResolvedValue(undefined)
 })
 afterEach(() => jest.restoreAllMocks())
 
@@ -43,6 +44,7 @@ it.each([
   expect(manipulate).toHaveBeenCalledWith(sourceUri,
     [{ resize: { width: targetWidth, height: targetHeight } }],
     { compress: 0.8, format: 'jpeg' })
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
 })
 
 it.each([
@@ -88,5 +90,21 @@ it('preserves the original format when image dimensions cannot be decoded', asyn
     uri: sourceUri, originalSize: sourceBytes, compressedSize: sourceBytes, compressionRatio: 1, savings: 0,
   })
   expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  expect(console.error).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
+})
+
+it.each([false, true])('releases an unusable output and keeps the source when output stat fails (delete failure: %s)', async deleteFails => {
+  const failure = new Error('Compressed image stat failed')
+  jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => {
+    if (uri === outputUri) throw failure
+    return { exists: true, uri, isDirectory: false, modificationTime: 1, size: sourceBytes }
+  })
+  if (deleteFails) jest.mocked(FileSystem.deleteAsync).mockRejectedValueOnce(new Error('Temporary output removal failed'))
+  await expect(compressImage(sourceUri)).resolves.toEqual({
+    uri: sourceUri, originalSize: sourceBytes, compressedSize: sourceBytes, compressionRatio: 1, savings: 0,
+  })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(outputUri, { idempotent: true })
   expect(console.error).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
 })

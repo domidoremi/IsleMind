@@ -124,3 +124,46 @@ it.each(['dimension lookup', 'transcoding'])('preserves the source format and na
   expect(errorLog).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
   if (stage === 'dimension lookup') expect(manipulate).not.toHaveBeenCalled()
 })
+
+it.each([
+  { source: 'library', pick: pickImage },
+  { source: 'camera', pick: takePhoto },
+])('cleans the generated JPEG and still reads the $source image when output stat fails', async ({ pick }) => {
+  jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  selectImage('screenshot.png', 'image/png')
+  jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => {
+    if (uri === jpegUri) throw new Error('Compressed image stat failed')
+    return { exists: true, uri, isDirectory: false, modificationTime: 1, size: originalSize }
+  })
+  await expect(pick()).resolves.toMatchObject({
+    uri: originalUri, name: 'screenshot.png', mimeType: 'image/png', size: originalSize, base64: originalBase64,
+  })
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(originalUri, { encoding: 'base64' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(2)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(jpegUri, { idempotent: true })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
+})
+
+it.each([
+  { source: 'library', picker: libraryPicker, pick: pickImage, fallback: 'skipped' },
+  { source: 'library', picker: libraryPicker, pick: pickImage, fallback: 'failed' },
+  { source: 'camera', picker: cameraPicker, pick: takePhoto, fallback: 'skipped' },
+  { source: 'camera', picker: cameraPicker, pick: takePhoto, fallback: 'failed' },
+])('preserves a non-cache $source original when compression is $fallback', async ({ picker, pick, fallback }) => {
+  const persistentUri = 'file:///documents/original.png'
+  originalSize = fallback === 'skipped' ? MiB : 6 * MiB
+  picker.mockResolvedValueOnce({ canceled: false, assets: [{
+    uri: persistentUri, fileName: 'original.png', mimeType: 'image/png', fileSize: originalSize, width: 2400, height: 1800,
+  }] })
+  jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => ({
+    exists: true, uri, isDirectory: false, modificationTime: 1, size: originalSize,
+  }))
+  if (fallback === 'failed') {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    manipulate.mockRejectedValueOnce(new Error('Native image transcode failed'))
+  }
+  await expect(pick()).resolves.toMatchObject({
+    uri: persistentUri, name: 'original.png', mimeType: 'image/png', size: originalSize, base64: originalBase64,
+  })
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+})

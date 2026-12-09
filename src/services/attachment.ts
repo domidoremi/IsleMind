@@ -99,7 +99,7 @@ async function cleanupImageAttachmentCopies(input: {
   if (input.originalUri) {
     cleanup.push(deleteTemporaryImportCopy(input.originalUri))
   }
-  if (input.compressedUri) {
+  if (input.compressedUri && input.compressedUri !== input.originalUri) {
     cleanup.push(deleteTemporaryImportCopy(input.compressedUri, { assumeTemporaryCopy: true }))
   }
   await Promise.all(cleanup)

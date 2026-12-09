@@ -1,6 +1,7 @@
 import * as ImageManipulator from 'expo-image-manipulator'
 import * as FileSystem from 'expo-file-system/legacy'
 import { Image } from 'react-native'
+import { deleteTemporaryImportCopy } from '@/platform/native/boundedImportFile'
 export interface CompressionOptions {
   maxWidth?: number
   maxHeight?: number
@@ -66,6 +67,7 @@ export async function compressImage(
     }
   }
 
+  let compressedUri: string | undefined
   try {
     const { width, height } = await new Promise<{ width: number; height: number }>((resolve, reject) => {
       Image.getSize(uri, (width, height) => resolve({ width, height }), reject)
@@ -87,6 +89,7 @@ export async function compressImage(
         format: ImageManipulator.SaveFormat.JPEG,
       }
     )
+    compressedUri = result.uri
 
     // 获取压缩后文件信息
     const compressedInfo = await FileSystem.getInfoAsync(result.uri)
@@ -112,6 +115,9 @@ export async function compressImage(
     }
   } catch (error) {
     console.error('[ImageCompression] Failed:', error)
+    if (compressedUri && compressedUri !== uri) {
+      await deleteTemporaryImportCopy(compressedUri, { assumeTemporaryCopy: true })
+    }
     // 压缩失败时返回原始图片
     return {
       uri,
