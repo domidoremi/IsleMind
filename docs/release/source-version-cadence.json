@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.67",
-  "sourceAndroidVersionCode": 192,
-  "includedThroughCommit": "531408517181ca4f62826d5ff7676e3578a3e02d",
+  "sourceVersion": "1.1.68",
+  "sourceAndroidVersionCode": 193,
+  "includedThroughCommit": "69e02842964f62f18895b771e857c008e43a62af",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.66",
-    "previousVersionCommit": "dc6f899b91ce6113d6832215d59389feb8bdd70b",
-    "previousIncludedThroughCommit": "a8a361fef53dd766bf5d74d69c96afa791567c64",
+    "previousVersion": "1.1.67",
+    "previousVersionCommit": "b1162a55e1af17c17c92434e90eb89a6685ec206",
+    "previousIncludedThroughCommit": "531408517181ca4f62826d5ff7676e3578a3e02d",
     "verifiedLatestPushes": [
-      "531408517181ca4f62826d5ff7676e3578a3e02d"
+      "69e02842964f62f18895b771e857c008e43a62af"
     ],
-    "checkpointReason": "Image cleanup now distinguishes the original URI from an independently generated compression output. Skipped or failed compression no longer routes a non-cache original through forced temporary-file deletion. A newly generated JPEG that cannot be handed to the caller because output stat fails is cleaned by the compression service before falling back to the original; deletion failure does not block that fallback. Protecting source image data warrants a source patch. Eight new regression cases failed against the previous implementation; after the fix all 52 image compression, native image attachment and Web/document attachment cases passed, along with TypeScript checking. The included commit was verified on remote main. Real filesystem failure and deletion permissions, device image import workflows, live provider acceptance, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Provider audio playback errors now enter the existing completion cleanup path, releasing the player, status subscription, temporary audio file and request cancellation listener instead of retaining them until a later speech action. This prevents native playback resources from accumulating after decoder failures in a primary chat action and warrants a source patch. The installed Android, iOS and Web SDK implementations were checked for the error event contract. Two new regression cases failed against the previous implementation; after the fix all 139 speech, voice-input and message-action cases across four suites passed, including error cleanup, repeated and stale events, a newer synthesis in progress, and nonterminal loading/buffering/pause updates. TypeScript checking passed. The included commit was verified on remote main. Real device decoder failures, filesystem deletion and native resource release, live provider speech, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",

@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.67` |
-| 源码 Android 版本码 | `192` |
+| 当前源码版本 | `1.1.68` |
+| 源码 Android 版本码 | `193` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 图片跳过压缩或压缩失败时，保留缓存目录之外的原图。
-- 压缩后的检查失败时清理新生成的临时副本，继续使用原图。
+- 服务商音频播放失败后，释放失效的播放器和临时音频文件。
 
-[完整源码更新说明](docs/release/v1.1.67.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.68.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 
