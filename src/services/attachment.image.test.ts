@@ -1,6 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy'
 import * as ImagePicker from 'expo-image-picker'
 import * as ImageManipulator from 'expo-image-manipulator'
+import { Image } from 'react-native'
 import {
   buildAnthropicAttachmentPart,
   buildGoogleAttachmentPart,
@@ -39,7 +40,8 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => undefined)
   originalSize = 6 * MiB
   compressedSize = MiB
-  manipulate.mockReset().mockResolvedValue({ uri: jpegUri, width: 1600, height: 1600 })
+  jest.spyOn(Image, 'getSize').mockImplementation((_uri, success) => success(2400, 1800))
+  manipulate.mockReset().mockResolvedValue({ uri: jpegUri, width: 1600, height: 1200 })
   jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => ({
     exists: true, uri, isDirectory: false, modificationTime: 1, size: uri === originalUri ? originalSize : compressedSize,
   }))
@@ -56,7 +58,7 @@ it.each([
 ] as const)('labels a transcoded $source $fileName image with the output JPEG format', async ({ pick, fileName, mimeType }) => {
   selectImage(fileName, mimeType)
   const attachment = await pick()
-  expect(manipulate).toHaveBeenCalledWith(originalUri, expect.any(Array), expect.objectContaining({ format: 'jpeg' }))
+  expect(manipulate).toHaveBeenCalledWith(originalUri, [{ resize: { width: 1600, height: 1200 } }], expect.objectContaining({ format: 'jpeg' }))
   expect(attachment).toMatchObject({
     type: 'image', uri: jpegUri, name: fileName.replace(/\.[^.]+$/, '.jpg'),
     mimeType: 'image/jpeg', size: compressedSize, base64: jpegBase64,
@@ -107,13 +109,18 @@ it('preserves the source format and name when compression is skipped', async () 
   expect(manipulate).not.toHaveBeenCalled()
 })
 
-it('preserves the source format and name when transcoding fails', async () => {
-  const failure = new Error('Native image transcode failed')
+it.each(['dimension lookup', 'transcoding'])('preserves the source format and name when %s fails', async stage => {
+  const failure = new Error('Native image processing failed')
   const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
-  manipulate.mockRejectedValueOnce(failure)
+  if (stage === 'dimension lookup') {
+    jest.mocked(Image.getSize).mockImplementationOnce((_uri, _success, onFailure) => onFailure?.(failure))
+  } else {
+    manipulate.mockRejectedValueOnce(failure)
+  }
   selectImage('photo.HEIC', 'image/heic')
   await expect(takePhoto()).resolves.toMatchObject({
     uri: originalUri, name: 'photo.HEIC', mimeType: 'image/heic', base64: originalBase64,
   })
   expect(errorLog).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
+  if (stage === 'dimension lookup') expect(manipulate).not.toHaveBeenCalled()
 })

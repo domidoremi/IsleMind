@@ -1,5 +1,6 @@
 import * as ImageManipulator from 'expo-image-manipulator'
 import * as FileSystem from 'expo-file-system/legacy'
+import { Image } from 'react-native'
 export interface CompressionOptions {
   maxWidth?: number
   maxHeight?: number
@@ -66,17 +67,21 @@ export async function compressImage(
   }
 
   try {
+    const { width, height } = await new Promise<{ width: number; height: number }>((resolve, reject) => {
+      Image.getSize(uri, (width, height) => resolve({ width, height }), reject)
+    })
+    const scale = Math.min(1, opts.maxWidth / width, opts.maxHeight / height)
+    const actions: ImageManipulator.Action[] = scale < 1 ? [{
+      resize: {
+        width: Math.max(1, Math.round(width * scale)),
+        height: Math.max(1, Math.round(height * scale)),
+      },
+    }] : []
+
     // 压缩图片
     const result = await ImageManipulator.manipulateAsync(
       uri,
-      [
-        {
-          resize: {
-            width: opts.maxWidth,
-            height: opts.maxHeight,
-          },
-        },
-      ],
+      actions,
       {
         compress: opts.quality,
         format: ImageManipulator.SaveFormat.JPEG,

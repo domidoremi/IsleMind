@@ -935,6 +935,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
   }
   if (request === 'react-native') {
     return {
+      Image: { getSize: (_uri, success) => success(2400, 1800) },
       Platform: reactNativePlatform,
       NativeModules: {
         AndroidDeviceTools: androidDeviceToolsModule,

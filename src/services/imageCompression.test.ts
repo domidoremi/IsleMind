@@ -1,0 +1,92 @@
+import { Image } from 'react-native'
+import * as FileSystem from 'expo-file-system/legacy'
+import * as ImageManipulator from 'expo-image-manipulator'
+import { compressImage, smartCompressImage } from './imageCompression'
+
+jest.mock('expo-image-manipulator', () => ({ manipulateAsync: jest.fn(), SaveFormat: { JPEG: 'jpeg' } }))
+jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn() }))
+
+const MiB = 1024 * 1024
+const sourceUri = 'file:///cache/source.png'
+const outputUri = 'file:///cache/compressed.jpg'
+const manipulate = jest.mocked(ImageManipulator.manipulateAsync)
+let sourceWidth: number
+let sourceHeight: number
+let sourceBytes: number
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.spyOn(console, 'log').mockImplementation(() => undefined)
+  sourceWidth = 4000
+  sourceHeight = 3000
+  sourceBytes = 6 * MiB
+  jest.spyOn(Image, 'getSize').mockImplementation((_uri, success) => {
+    queueMicrotask(() => success(sourceWidth, sourceHeight))
+  })
+  jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => ({
+    exists: true, uri, isDirectory: false, modificationTime: 1, size: uri === sourceUri ? sourceBytes : MiB,
+  }))
+  manipulate.mockReset().mockResolvedValue({ uri: outputUri, width: 1920, height: 1440 })
+})
+afterEach(() => jest.restoreAllMocks())
+
+it.each([
+  { shape: 'landscape', width: 4000, height: 3000, targetWidth: 1920, targetHeight: 1440 },
+  { shape: 'portrait', width: 3000, height: 4000, targetWidth: 1440, targetHeight: 1920 },
+  { shape: 'square', width: 3000, height: 3000, targetWidth: 1920, targetHeight: 1920 },
+  { shape: 'panorama', width: 4000, height: 1000, targetWidth: 1920, targetHeight: 480 },
+  { shape: 'one-pixel-wide', width: 1, height: 4000, targetWidth: 1, targetHeight: 1920 },
+])('keeps $shape proportions within the compression bounds', async ({ width, height, targetWidth, targetHeight }) => {
+  sourceWidth = width
+  sourceHeight = height
+  await expect(compressImage(sourceUri)).resolves.toMatchObject({ uri: outputUri, mimeType: 'image/jpeg' })
+  expect(manipulate).toHaveBeenCalledWith(sourceUri,
+    [{ resize: { width: targetWidth, height: targetHeight } }],
+    { compress: 0.8, format: 'jpeg' })
+})
+
+it.each([
+  { width: 1000, height: 4000, maxWidth: 1920, maxHeight: 1080, targetWidth: 270, targetHeight: 1080 },
+  { width: 4000, height: 2000, maxWidth: 800, maxHeight: 1600, targetWidth: 800, targetHeight: 400 },
+])('fits $width by $height into $maxWidth by $maxHeight without stretching', async ({ width, height, maxWidth, maxHeight, targetWidth, targetHeight }) => {
+  sourceWidth = width
+  sourceHeight = height
+  await compressImage(sourceUri, { maxWidth, maxHeight })
+  expect(manipulate).toHaveBeenCalledWith(sourceUri,
+    [{ resize: { width: targetWidth, height: targetHeight } }], expect.any(Object))
+})
+
+it.each([
+  { width: 800, height: 600 },
+  { width: 1920, height: 1440 },
+])('still transcodes a byte-heavy $width by $height image without enlarging it', async ({ width, height }) => {
+  sourceWidth = width
+  sourceHeight = height
+  await expect(compressImage(sourceUri)).resolves.toMatchObject({ uri: outputUri, mimeType: 'image/jpeg' })
+  expect(manipulate).toHaveBeenCalledWith(sourceUri, [], { compress: 0.8, format: 'jpeg' })
+})
+
+it('preserves the smart compression tier while keeping the original aspect ratio', async () => {
+  await smartCompressImage(sourceUri)
+  expect(manipulate).toHaveBeenCalledWith(sourceUri,
+    [{ resize: { width: 1600, height: 1200 } }], { compress: 0.7, format: 'jpeg' })
+})
+
+it('skips dimension lookup and transformation below the byte threshold', async () => {
+  sourceBytes = MiB
+  await expect(compressImage(sourceUri)).resolves.toEqual({
+    uri: sourceUri, originalSize: MiB, compressedSize: MiB, compressionRatio: 1, savings: 0,
+  })
+  expect(Image.getSize).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+})
+
+it('preserves the original format when image dimensions cannot be decoded', async () => {
+  const failure = new Error('Image dimension lookup failed')
+  jest.mocked(Image.getSize).mockImplementationOnce((_uri, _success, onFailure) => onFailure?.(failure))
+  await expect(compressImage(sourceUri)).resolves.toEqual({
+    uri: sourceUri, originalSize: sourceBytes, compressedSize: sourceBytes, compressionRatio: 1, savings: 0,
+  })
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(console.error).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
+})
