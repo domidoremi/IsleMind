@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.61` |
-| Source Android versionCode | `186` |
+| Current source version | `1.1.62` |
+| Source Android versionCode | `187` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,12 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- System color and transparency preferences are handled more efficiently when multiple themed controls are visible.
-- Desktop sessions refresh the final reply after a run ends, even when an earlier history request is still pending.
-- Leaving a conversation cancels its pending or active speech without interrupting speech in a new conversation.
-- Starting a new voice recording waits for cancellation cleanup to finish after dismissing an error or temporarily disabling voice input.
+- Undo and Redo in a new draft no longer bring back submitted text while a send is pending; failed sends can still restore the original draft.
+- Drafts started with Markdown tools or speech transcription update the input size correctly while an earlier message is sending.
 
-[Full source update notes](docs/release/v1.1.61.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.62.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -240,7 +238,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.61-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.62-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 

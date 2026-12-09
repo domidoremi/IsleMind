@@ -17,23 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.61",
-  "sourceAndroidVersionCode": 186,
-  "includedThroughCommit": "9f1f4dce71e4881fe65fe58149f162aee1e6af89",
+  "sourceVersion": "1.1.62",
+  "sourceAndroidVersionCode": 187,
+  "includedThroughCommit": "66c39dccb4913b4c6f5c59f13bd773afc87fed44",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.60",
-    "previousVersionCommit": "a129f5a966e9ce65332895285f0fdf268b498226",
-    "previousIncludedThroughCommit": "1ebce7680528cb45c416aa071777fe914ea90dc7",
+    "previousVersion": "1.1.61",
+    "previousVersionCommit": "54cd09367bd44fac87f96ce09de0666e351386c6",
+    "previousIncludedThroughCommit": "9f1f4dce71e4881fe65fe58149f162aee1e6af89",
     "verifiedLatestPushes": [
-      "cefc7c5db14994948d92d30fd38474d72eb57917",
-      "37c1c263ecc9d8abfe5ae747d0121ed084cf9a36",
-      "76edd91e3cd1e03f9e3bc4b39c13b06606c3fe10",
-      "769c99f03dd3d1556f83dded7bd9d5ef305930fa",
-      "156cdc7a87979cd9d3997c9732994be93f9691b3",
-      "9f1f4dce71e4881fe65fe58149f162aee1e6af89"
+      "36055d6c2e48f83db7183aa07fa1d3b7206bce90",
+      "66c39dccb4913b4c6f5c59f13bd773afc87fed44"
     ],
-    "checkpointReason": "Speech synthesis and playback now follow the conversation workspace lifetime, including cancellation during synthesis or cache writes, playback cleanup, and isolation from newer speech. Voice recording waits for cancellation cleanup after error dismissal or disabling the composer, including the former success-timer race. Desktop sessions queue a final history refresh after a run ends while an older read is pending. These conversation and audio reliability fixes, together with shared system color and transparency subscriptions, warrant a source patch. The 200-case speech, message-action, provider-media, workspace-lifetime, voice-input and message-recovery suites, 15 voice-state and quick-action cases, 121 desktop-link cases, 40 theme-consumer cases, 30 theme source checks, 49 theme audit checks, and TypeScript checking passed. All included commits were verified on remote main. Native recording and playback timing, real speech transport cancellation, desktop-to-device sessions, system appearance changes on hardware, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Optimistic sends now isolate the empty next draft from submitted Undo and Redo history while preserving the complete rejected-send recovery snapshot. Markdown tools and ordinary typing share the next-draft size transition, and externally appended transcription starts a new measured draft during a pending send. These fixes prevent submitted text from reappearing in the next draft and stop stale Large geometry from persisting after new text arrives, warranting a source patch. The 36-case long-draft editor, size-state and edit-history suites, 119 composer submission and input-control cases, 26 version and website identity checks, and TypeScript checking passed. Both included commits were verified on remote main. Native Undo and Redo interactions, real recording and transcription, device layout notification order, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
