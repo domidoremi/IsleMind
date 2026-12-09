@@ -9,7 +9,10 @@ import { enqueueAppToast, EMPTY_APP_TOAST_QUEUE } from '@/components/ui/appFeedb
 
 const mockSync = jest.fn()
 const mockToast = jest.fn()
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('moti', () => ({
@@ -46,6 +49,7 @@ function Panel() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockSync.mockReset()
   useSettingsStore.setState({
     ...initialState,
     providers: [fixture],
@@ -202,12 +206,12 @@ it.each([false, true])('keeps catalog refresh usable after closing review (parti
 
   const refresh = screen.getByRole('button', { name: partial ? 'apiKeyPanel.retryFetchModels' : 'apiKeyPanel.fetchModelsAndTest' })
   expect(screen.getByText(/^settingsSubsystem\.savedNotVerified · /)).toBeTruthy()
-  expect(hydrate.mock.calls).toEqual([[fixture.id]])
+  expect(hydrate.mock.calls).toEqual([[fixture.id, { signal: expect.any(AbortSignal) }]])
   mockSync.mockResolvedValueOnce({ synced: true })
   await fireEvent.press(refresh)
   await screen.findByTestId('provider-select-model-new-model')
   expect(mockSync).toHaveBeenCalledTimes(2)
-  expect(hydrate.mock.calls).toEqual([[fixture.id]])
+  expect(hydrate.mock.calls).toEqual([[fixture.id, { signal: expect.any(AbortSignal) }]])
 })
 
 it('keeps the configure action for a connection with verified disabled keys', async () => {
@@ -225,7 +229,7 @@ it('keeps the configure action for a connection with verified disabled keys', as
   expect(screen.getByRole('button', { name: 'apiKeyPanel.configureConnection' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' })).toBeNull()
   expect(mockSync).not.toHaveBeenCalled()
-  expect(hydrate.mock.calls).toEqual([[fixture.id]])
+  expect(hydrate.mock.calls).toEqual([[fixture.id, { signal: expect.any(AbortSignal) }]])
 })
 
 it('distinguishes discarded stale discovery from a connection failure and permits retry', async () => {
