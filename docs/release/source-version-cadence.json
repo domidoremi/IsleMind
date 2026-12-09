@@ -17,22 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.50",
-  "sourceAndroidVersionCode": 175,
-  "includedThroughCommit": "9635b0865e069c58e1d544d283da64e78a8177f6",
+  "sourceVersion": "1.1.51",
+  "sourceAndroidVersionCode": 176,
+  "includedThroughCommit": "3fc0d6ff382d190e74e89241ed1269ba68efdf5e",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.49",
-    "previousVersionCommit": "cd8ed7c057544a99e3f41a01f20592cfc096120d",
-    "previousIncludedThroughCommit": "07f0f573ef5a970d830f6022ae2f6a9bb073c8df",
+    "previousVersion": "1.1.50",
+    "previousVersionCommit": "5f1665b9d1db09413027898ee72964d652eac653",
+    "previousIncludedThroughCommit": "9635b0865e069c58e1d544d283da64e78a8177f6",
     "verifiedLatestPushes": [
-      "73cb0b5b418e4758bd3951ee295ec71b9cfdd563",
-      "071756cde70e7d06077ded90b51dbdea68b7c0ba",
-      "80081af9e009ff9b5b23a5c7c71413dcbb27a2fc",
-      "40fc43f04a357baeca0bf17232c3bc269b67ba01",
-      "9635b0865e069c58e1d544d283da64e78a8177f6"
+      "5aca26f079e896dd60d4e50199be700583cb21df",
+      "7e450d71c958d9a5a79b7be89e9c994868a9da1e",
+      "0502f1075d1469bf4efefbd66157fc509ef04419",
+      "3fc0d6ff382d190e74e89241ed1269ba68efdf5e"
     ],
-    "checkpointReason": "This version includes fixes for local model download cancellation, keyboard navigation in the settings manual, routing plan links, and saved assistant pagination. Cancellation preserves the record for verified model files that were already installed without enabling the model, and reports unsuccessful staging cleanup or rollback. Local model runtime, installer, and storage checks passed 170 targeted tests; the settings page passed 54 targeted tests. The manual, routing plan, and assistant changes passed 58, 47, and 57 targeted tests respectively. TypeScript passed, and the manual keyboard behavior was checked in Chromium. Android hardware and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "Saved assistant search now covers the whole list. Deleting the only result on a later page returns to the previous results without clearing the query. The task assistant picker and run history distinguish a full last page from one with more entries. Host regression tests passed for a match beyond the first 50 stored definitions, page recovery after deletion, 50- and 51-entry boundaries, and same-timestamp run cursors in SQLite. TypeScript and product experience compatibility checks passed. Android hardware and APK delivery were not tested. The previous GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
