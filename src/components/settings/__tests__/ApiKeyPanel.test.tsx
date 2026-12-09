@@ -736,6 +736,31 @@ it('restores the supplier filter and corrects a removed supplier or a shorter ca
   expect(mockUpdate).not.toHaveBeenCalled()
 })
 
+it('resets the page when supplier removal and catalog shrink happen together', async () => {
+  const models = Array.from({ length: 96 }, (_, i) => `catalog-${i}`)
+  const provider = { ...fixture(), models, manualModels: models, modelConfigs: models.map((id, i) => ({
+    id, name: id, provider: fixture().type, contextWindow: 8192, maxTokens: 8192,
+    maxOutputTokens: 2048, defaultMaxTokens: 2048, supportsVision: false, supportsFiles: false,
+    upstreamProvider: { id: i < 72 ? 'a' : 'b', name: i < 72 ? 'Supplier A' : 'Supplier B' },
+  })) }
+  useSettingsStore.setState({ providers: [provider] })
+  const screen = await render(<BrowseSession />)
+  await fireEvent.press(screen.getByTestId('provider-model-source-filter'))
+  await fireEvent.press(screen.getByRole('button', { name: 'Supplier A' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  expect(screen.getByTestId('provider-use-model-catalog-48')).toBeTruthy()
+
+  await act(() => useSettingsStore.setState({ providers: [{
+    ...provider, modelConfigs: [], models: models.slice(0, 30), manualModels: models.slice(0, 30),
+  }] }))
+  expect(screen.getByTestId('provider-use-model-catalog-0')).toBeTruthy()
+  expect(screen.queryByTestId('provider-use-model-catalog-24')).toBeNull()
+  expect(screen.getByRole('button', { name: 'providerSettings.previousModelPage' })).toBeDisabled()
+  await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.nextModelPage' }))
+  expect(screen.getByTestId('provider-use-model-catalog-24')).toBeTruthy()
+})
+
 it('retains a catalog-only supplier filter when leaving and reopening model selection', async () => {
   const models = Array.from({ length: 72 }, (_, i) => `catalog-${i}`)
   const provider = { ...fixture(), models, manualModels: models, enabledModels: models.slice(0, 48), modelConfigs: models.map((id, i) => ({

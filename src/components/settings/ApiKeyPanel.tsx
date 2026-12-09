@@ -320,11 +320,12 @@ export function ApiKeyPanel({
   const currentModelPage = Math.min(modelPage, Math.max(0, Math.ceil(matchingModels.length / PROVIDER_MODEL_PAGE_SIZE) - 1))
   const visibleModels = matchingModels.slice(currentModelPage * PROVIDER_MODEL_PAGE_SIZE, (currentModelPage + 1) * PROVIDER_MODEL_PAGE_SIZE)
   useEffect(() => {
-    if (modelSourceId !== null && !catalogSources.some(source => source.id === modelSourceId)) setModelSourceId(null)
-  }, [modelSourceId, catalogSources, setModelSourceId])
-  useEffect(() => {
+    if (modelSourceId !== null && !catalogSources.some(source => source.id === modelSourceId)) {
+      setModelSourceId(null)
+      return
+    }
     if (modelPage !== currentModelPage) setModelPage(currentModelPage)
-  }, [modelPage, currentModelPage, setModelPage])
+  }, [modelSourceId, catalogSources, modelPage, currentModelPage, setModelSourceId, setModelPage])
   const remoteModels = useMemo(() => getRemoteModelIds(provider, catalogModels), [catalogModels, provider])
   const remoteModelGroups = useMemo(() => buildRemoteModelGroups(provider, catalogModels, t), [catalogModels, provider, t])
   const modelInventory = useMemo(() => summarizeProviderModelInventory(provider), [provider])
