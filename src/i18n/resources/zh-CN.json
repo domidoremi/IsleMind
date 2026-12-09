@@ -5069,6 +5069,8 @@
     "previousPage": "上一页",
     "nextPage": "下一页",
     "pageRange": "{{start}}–{{end}} / {{total}}",
+    "requestPageUnavailableTitle": "这一页已没有请求",
+    "requestPageUnavailableDetail": "选择「上一页」，返回最后一个有记录的页面。",
     "matchingAttempts": "当前范围内 {{count}} 次尝试",
     "measurementCoverage": "总 Token 可核对 {{tokens}} 次 · 首字样本 {{first}} 次 · 费用已知 {{costs}} / {{attempts}} 次尝试；结果分布与平均耗时按尝试统计。",
     "totalsOverflowed": "部分汇总超出安全数值范围",

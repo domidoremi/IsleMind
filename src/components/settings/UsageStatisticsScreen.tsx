@@ -58,6 +58,7 @@ import {
 } from './UsageStatisticsContent'
 
 const DEFAULT_FILTERS = DEFAULT_USAGE_FILTERS
+const REQUESTS_PER_PAGE = 100
 
 const STATUS_VALUES: UsageRecordStatus[] = ['success', 'failed', 'cancelled', 'limited', 'partial']
 const SOURCE_VALUES: UsageOperationSource[] = ['chat', 'agent', 'tavern', 'tool-continuation', 'memory', 'context', 'knowledge', 'embedding', 'transcription', 'speech', 'media', 'other']
@@ -92,6 +93,12 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const screenState = errorMessage !== undefined ? 'error' : result?.queryKey === queryKey ? 'ready' : 'loading'
   const snapshot = result?.queryKey === queryKey ? result.snapshot : null
   const filterSnapshot = result?.filterKey === filterKey ? result.snapshot : null
+  const requestTotal = snapshot?.requests.total
+  const pastLastRequestPage = requestTotal !== undefined && offset > 0 && offset >= requestTotal
+  const showMissingRequestPage = activeTab === 'requests' && pastLastRequestPage && requestTotal > 0
+  const previousRequestOffset = pastLastRequestPage
+    ? Math.floor(Math.max(0, requestTotal - 1) / REQUESTS_PER_PAGE) * REQUESTS_PER_PAGE
+    : Math.max(0, offset - REQUESTS_PER_PAGE)
   const [titleRevision, setTitleRevision] = useState(0)
   const titleGroups = activeTab === 'conversations' ? snapshot?.conversations : undefined
   const conversationTitleScope = useMemo(() => {
@@ -139,7 +146,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     if (manual || result) setRefreshing(true)
     setLoadError(undefined)
     try {
-      const nextSnapshot = await loadUsageStatistics({ filter: runtimeFilter, limit: 100, offset })
+      const nextSnapshot = await loadUsageStatistics({ filter: runtimeFilter, limit: REQUESTS_PER_PAGE, offset })
       if (loadSequence.current !== sequence) return
       setResult({ queryKey, filterKey, snapshot: nextSnapshot })
     } catch (error) {
@@ -351,7 +358,13 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
     value: model,
     label: resolveChatModelDisplayName(provider, model, modelDisplayAliases),
   }))), [modelDisplayAliases, providers])
-  const copy = useMemo<Partial<UsageStatisticsCopy>>(() => buildUsageCopy(t), [t])
+  const copy = useMemo<Partial<UsageStatisticsCopy>>(() => ({
+    ...buildUsageCopy(t),
+    ...(showMissingRequestPage ? {
+      emptyTitle: t('usage.requestPageUnavailableTitle'),
+      emptyDetail: t('usage.requestPageUnavailableDetail'),
+    } : {}),
+  }), [t, showMissingRequestPage])
 
   function openRequestDetail(requestId: string) {
     if (screenState !== 'ready') return
@@ -519,9 +532,11 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
             pathname: '/settings/context', params: { conversationId: encodeURIComponent(conversationId), returnTo: 'settings' },
           }) : undefined}
           hasMore={snapshot?.requests.hasMore}
-          onLoadMore={() => updateNavigation(filters, activeTab, offset + 100)}
-          onPreviousPage={offset > 0 ? () => updateNavigation(filters, activeTab, Math.max(0, offset - 100)) : undefined}
-          pageLabel={snapshot?.requests.total ? t('usage.pageRange', { start: offset + 1, end: Math.min(offset + 100, snapshot.requests.total), total: snapshot.requests.total }) : undefined}
+          onLoadMore={() => updateNavigation(filters, activeTab, offset + REQUESTS_PER_PAGE)}
+          onPreviousPage={offset > 0 ? () => updateNavigation(filters, activeTab, previousRequestOffset) : undefined}
+          pageLabel={requestTotal !== undefined && offset < requestTotal
+            ? t('usage.pageRange', { start: offset + 1, end: Math.min(offset + REQUESTS_PER_PAGE, requestTotal), total: requestTotal })
+            : undefined}
           requestDetail={requestDetail}
           onRequestPress={openRequestDetail}
           onCloseRequestDetail={() => setRequestDetail(null)}

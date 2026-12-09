@@ -5087,6 +5087,8 @@
     "previousPage": "Previous page",
     "nextPage": "Next page",
     "pageRange": "{{start}}–{{end}} of {{total}}",
+    "requestPageUnavailableTitle": "No requests on this page",
+    "requestPageUnavailableDetail": "Select Previous page to return to the last page with records.",
     "matchingAttempts": "{{count}} attempts in this scope",
     "measurementCoverage": "Verifiable total tokens: {{tokens}} attempts · first-text samples: {{first}} · known costs: {{costs}} / {{attempts}} attempts. Outcome distribution and average duration are attempt-level.",
     "totalsOverflowed": "Some totals exceed the safe numeric range",

@@ -5052,6 +5052,8 @@
     "previousPage": "前のページ",
     "nextPage": "次のページ",
     "pageRange": "{{total}} 件中 {{start}}–{{end}}",
+    "requestPageUnavailableTitle": "このページにリクエストはありません",
+    "requestPageUnavailableDetail": "「前のページ」を選ぶと、記録がある最後のページに戻れます。",
     "matchingAttempts": "現在の範囲内で {{count}} 回の試行",
     "measurementCoverage": "総トークンを確認できる試行 {{tokens}} 回 · 最初のテキストのサンプル {{first}} 回 · 費用判明 {{costs}} / {{attempts}} 回。結果分布と平均時間は試行単位です。",
     "totalsOverflowed": "一部の合計は安全な数値範囲を超えています",

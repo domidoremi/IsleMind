@@ -476,6 +476,34 @@ it.each(['success', 'error'] as const)('ignores a late %s from a usage page the 
   expect(mockContent.requests.map(item => item.id)).toEqual(['request:returned'])
 })
 
+it.each([
+  { total: 205, previous: 200 },
+  { total: 200, previous: 100 },
+  { total: 0, previous: 0 },
+])('returns directly from an expired usage page to offset $previous when $total requests remain', async ({ total, previous }) => {
+  const endAt = 1_700_000_000_000
+  const providerId = 'provider-a'
+  const initial = parseUsageRoute({ range: 'all', providerId, view: 'requests', offset: '500', endAt: String(endAt) })
+  const empty = usageSnapshot([])
+  const lastPage = total ? usageRequestPage('remaining', providerId, endAt) : empty
+  mockLoadStatistics
+    .mockResolvedValueOnce({ ...empty, requests: { ...empty.requests, total } })
+    .mockResolvedValueOnce({ ...lastPage, requests: { ...lastPage.requests, total } })
+  const navigate = jest.fn()
+  await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} initialOffset={initial.offset} onNavigationStateChange={navigate} />)
+
+  expect(mockContent.pageLabel).toBeUndefined()
+  expect(mockContent.copy?.emptyTitle).toBe(total ? 'usage.requestPageUnavailableTitle' : 'usage.emptyTitle')
+  expect(mockLoadStatistics).toHaveBeenCalledTimes(1)
+  expect(navigate).not.toHaveBeenCalled()
+  await act(() => mockContent.onPreviousPage?.())
+  expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter: { providerIds: [providerId], endAt, includeEstimated: false }, limit: 100, offset: previous })
+  expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ providerId, endAt: String(endAt), view: 'requests', offset: previous ? String(previous) : undefined }))
+  expect(mockContent.requests.map(item => item.id)).toEqual(total ? ['request:remaining'] : [])
+  expect(mockContent.pageLabel).toBe(total ? 'usage.pageRange' : undefined)
+  expect(mockContent.copy?.emptyTitle).toBe('usage.emptyTitle')
+})
+
 it('looks up saved conversation groups only on their tab and retains untitled and deleted labels', async () => {
   mockSnapshot = usageSnapshot(['older', 'untitled', 'deleted'])
   mockLoadTitles.mockResolvedValue(new Map([['older', 'Saved older chat'], ['untitled', '  ']]))
@@ -713,16 +741,21 @@ it.each([0, 100])('refreshes the selected period from the first page when the cu
 it('keeps the restored time window and page when a page read fails and is retried', async () => {
   const endAt = 1_700_000_000_000
   const initial = parseUsageRoute({ range: 'all', endAt: String(endAt), view: 'requests', offset: '200' })
+  const restoredPage = usageRequestPage('restored', 'provider-a', endAt)
   const snapshot = { ...usageSnapshot([]), requestOutcomes: {
     requestCount: 0, successCount: 0, failedCount: 0, cancelledCount: 0, limitedCount: 0, partialCount: 0,
   } }
-  mockLoadStatistics.mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('storage unavailable')).mockResolvedValueOnce(snapshot)
+  mockLoadStatistics
+    .mockResolvedValueOnce({ ...restoredPage, requests: { ...restoredPage.requests, total: 201 } })
+    .mockRejectedValueOnce(new Error('storage unavailable'))
+    .mockResolvedValueOnce(snapshot)
   const clock = jest.spyOn(Date, 'now').mockReturnValue(endAt + 1000)
   const navigate = jest.fn()
   try {
     await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} initialOffset={initial.offset} onNavigationStateChange={navigate} />)
     const filter = { endAt, includeEstimated: false }
     expect(mockLoadStatistics).toHaveBeenLastCalledWith({ filter, limit: 100, offset: 200 })
+    expect(mockContent.requests.map(item => item.id)).toEqual(['request:restored'])
 
     await act(() => mockContent.onPreviousPage?.())
     expect(mockContent.state).toBe('error')
