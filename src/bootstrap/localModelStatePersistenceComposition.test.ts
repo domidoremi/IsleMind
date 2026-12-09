@@ -528,6 +528,7 @@ it('does not project an unusable selected download as enabled when the runtime f
   await expect(mockPolicy.resolveActiveModel(preference)).resolves.toMatchObject({
     model: { id: standardId }, source: 'bundled', reason: 'bundled-fallback',
   })
+  expect(f.verify.mock.calls.map(([, source]) => source)).toEqual(['downloaded', 'bundled'])
 
   f.verify.mockClear()
   await expect(listLocalEmbeddingModelViews(preference)).resolves.toEqual(expect.arrayContaining([
@@ -539,6 +540,17 @@ it('does not project an unusable selected download as enabled when the runtime f
   expect(f.verify).toHaveBeenCalledTimes(1)
   expect(f.verify).toHaveBeenCalledWith(mockPolicy.requireModel(standardId), 'downloaded', undefined)
   expect(f.records.get(LOCAL_MODEL_STATE_STORAGE_KEY)).toBe(raw)
+  expectNoRecoveryArtifacts(f)
+})
+
+it('does not retry the requested bundled source when verification fails and no alternative exists', async () => {
+  const f = owner()
+  f.verify.mockResolvedValue(false)
+  await expect(mockPolicy.resolveActiveModel({
+    localEmbeddingModelId: standardId, localEmbeddingModelSource: 'bundled',
+  })).resolves.toBeNull()
+  expect(f.verify).toHaveBeenCalledTimes(1)
+  expect(f.verify).toHaveBeenCalledWith(mockPolicy.requireModel(standardId), 'bundled', undefined)
   expectNoRecoveryArtifacts(f)
 })
 

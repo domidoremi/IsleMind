@@ -319,6 +319,7 @@ export function createLocalEmbeddingModelCatalogPolicy(
     for (const model of models) {
       if (
         !model.experimental
+        && (requested?.model !== model || requested.source !== 'downloaded')
         && hasCompleteLocalModelManifest(model)
         && ownEntry(state.records, model.id)?.source === 'downloaded'
         && await verifyAvailability(model, 'downloaded', options.signal)
@@ -331,6 +332,7 @@ export function createLocalEmbeddingModelCatalogPolicy(
       if (
         model
         && !model.experimental
+        && (requested?.model !== model || requested.source !== 'bundled')
         && hasCompleteLocalModelManifest(model)
         && await verifyAvailability(model, 'bundled', options.signal)
       ) {
