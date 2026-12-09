@@ -3111,6 +3111,33 @@ it('acknowledges a saved model choice without reporting it as enabled when verif
   await screen.unmount()
 })
 
+it('cancels a superseded model catalog read and the current read when closing settings', async () => {
+  const initial = deferredModel<LocalEmbeddingModelView[]>()
+  const current = deferredModel<LocalEmbeddingModelView[]>()
+  const retiredView = localModelFixture('bundled', 'retired-model')
+  mockLocalModels.mockReturnValueOnce(initial.promise).mockReturnValueOnce(current.promise)
+  const page = <IsleThemeProvider><Page /></IsleThemeProvider>
+  const screen = await render(page)
+  try {
+    await waitFor(() => expect(mockLocalModels).toHaveBeenCalledTimes(1))
+    expect(mockLocalModels.mock.calls[0][1]?.aborted).toBe(false)
+
+    // A changed credential getter starts a fresh catalog read on the same screen.
+    mockCatalogKeyGetter = jest.fn(async () => '')
+    await screen.rerender(<IsleThemeProvider><Page /></IsleThemeProvider>)
+    await waitFor(() => expect(mockLocalModels).toHaveBeenCalledTimes(2))
+    expect(mockLocalModels.mock.calls[0][1]?.aborted).toBe(true)
+    expect(mockLocalModels.mock.calls[1][1]?.aborted).toBe(false)
+
+    await act(async () => { initial.resolve([retiredView]) })
+    expect(screen.queryByText(retiredView.model.name)).toBeNull()
+  } finally {
+    await screen.unmount()
+    await act(async () => { initial.resolve([]); current.resolve([]) })
+  }
+  expect(mockLocalModels.mock.calls[1][1]?.aborted).toBe(true)
+})
+
 it.each(modelDirectoryThemeCases)('keeps persisted model read errors visible for $family in $mode until explicit fresh reload', async ({ family, mode }) => {
   mockTheme = family
   mockMode = mode

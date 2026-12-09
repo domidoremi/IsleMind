@@ -257,7 +257,12 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   const [documents, setDocuments] = useState<KnowledgeDocumentRecord[]>([])
   const [catalogState, setCatalogState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const catalogRead = useRef(0)
-  useEffect(() => () => { catalogRead.current += 1 }, [])
+  const modelCatalogRead = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => {
+    catalogRead.current += 1
+    modelCatalogRead.current?.abort()
+    modelCatalogRead.current = undefined
+  }, [])
   const [assetBusy, setAssetBusy] = useState(false)
   const [assetError, setAssetError] = useState<'failed' | 'conflict' | 'readback' | null>(null)
   const assetFeedbackKey = useId()
@@ -494,6 +499,9 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     const signal = lifetime.current?.signal
     if (!signal || signal.aborted) return 'retired'
     const request = ++catalogRead.current
+    modelCatalogRead.current?.abort()
+    const modelReadController = new AbortController()
+    modelCatalogRead.current = modelReadController
     localModelCatalogReadyRef.current = false
     modelStateInvalidRef.current = false
     setModelStateInvalid(false)
@@ -503,7 +511,9 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
 
     const readModels = async (): Promise<'ready' | 'failed' | 'retired'> => {
       try {
-        const models = await listLocalEmbeddingModelViews(snapshotProviderConfiguration(useSettingsStore.getState().settings), signal)
+        const models = await listLocalEmbeddingModelViews(
+          snapshotProviderConfiguration(useSettingsStore.getState().settings), modelReadController.signal,
+        )
         if (signal.aborted || request !== catalogRead.current) return 'retired'
         const modelSnapshots = snapshotProviderConfiguration(models)
         const modelRevisions = new Map<string, { key: string }>()
@@ -528,6 +538,8 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         setModelStateInvalid(modelStateInvalidRef.current)
         setModelCatalogState('failed')
         return 'failed'
+      } finally {
+        if (modelCatalogRead.current === modelReadController) modelCatalogRead.current = undefined
       }
     }
 
