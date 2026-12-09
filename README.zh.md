@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.64` |
-| 源码 Android 版本码 | `189` |
+| 当前源码版本 | `1.1.65` |
+| 源码 Android 版本码 | `190` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,11 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- PNG 或 HEIC 图片转码后，图片附件现在会使用实际的 JPEG MIME 类型和 `.jpg` 文件名，避免请求元数据与上传字节不一致。
-- 小于压缩阈值或转码失败的图片会保留原格式和文件名。
-- 启动数据加载后，models.dev 目录请求会再次检查前台与联网状态；恢复前台或网络后仍可正常刷新。
+- 压缩聊天图片时保留原始长宽比，横图和竖图不再被拉成正方形。
+- 已在像素尺寸限制内的图片只做格式与质量压缩，不再被放大。
 
-[完整源码更新说明](docs/release/v1.1.64.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.65.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 

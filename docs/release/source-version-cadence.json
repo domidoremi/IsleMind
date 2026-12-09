@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.64",
-  "sourceAndroidVersionCode": 189,
-  "includedThroughCommit": "22d7305df420dc186ce330ae686d54e33055ac62",
+  "sourceVersion": "1.1.65",
+  "sourceAndroidVersionCode": 190,
+  "includedThroughCommit": "0349986fd1f2ed1b0c5ca5f9f011cfdabe54f3fb",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.63",
-    "previousVersionCommit": "6fe564a2cbe74184028c34a9317a73758fcb4aca",
-    "previousIncludedThroughCommit": "2bb49d9ee87aa7287c77ef1290fc4a4da141bd62",
+    "previousVersion": "1.1.64",
+    "previousVersionCommit": "e7fbefbf425e2091574c78117e419be66192639f",
+    "previousIncludedThroughCommit": "22d7305df420dc186ce330ae686d54e33055ac62",
     "verifiedLatestPushes": [
-      "9d9ada69c28ad8db279258b94a89ec53afb5df17",
-      "22d7305df420dc186ce330ae686d54e33055ac62"
+      "942de070818a569ef6eeca1b7d5f585bbeb91925",
+      "0349986fd1f2ed1b0c5ca5f9f011cfdabe54f3fb"
     ],
-    "checkpointReason": "Image attachments now keep their metadata aligned with the bytes after the existing JPEG transcode: PNG and HEIC sources use image/jpeg and a .jpg filename, while skipped or failed compression preserves the source format and name. This corrects image request data across four provider encoders and warrants a source patch. Catalog refreshes also recheck foreground and connectivity after hydration before starting network work, preserving retry eligibility when skipped. Four attachment and provider regression suites passed 137 cases, including the 13-case image metadata suite; the catalog gate regression suites passed 23 cases, and TypeScript checking passed. Both included commits were verified on remote main. The broader release-readiness compatibility suite stops at a settings-navigation source assertion and has not passed. Real device PNG/HEIC decoding and JPEG transcoding, live provider acceptance, native app-state and connectivity timing, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Chat image compression now uses the source dimensions to fit both pixel limits with one scale, preserving the aspect ratio of landscape, portrait and panoramic images. Images already within the pixel limits still transcode to JPEG without enlargement. This fixes visible image distortion in the attachment request path and warrants a source patch. The callback dimension lookup works with the installed React Native and Web contracts; lookup failure preserves the source format through the existing fallback. Three image compression and attachment suites passed all 32 cases, TypeScript checking passed, and the provider compatibility fixture passed syntax checking. The stale Settings search source assertion now permits inputRef while retaining controlled input requirements; the release-readiness compatibility suite and 22 Settings behavior cases passed. Both included commits were verified on remote main. Real device JPEG output, Android Glide EXIF decoding consistency, browser image decoding, live provider acceptance, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
