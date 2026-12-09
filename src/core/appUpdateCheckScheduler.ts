@@ -18,6 +18,7 @@ export function createAppUpdateCheckScheduler(input: {
   let active = false
   let disposed = false
   let channel: AppUpdateCheckPolicy['channel'] | undefined
+  let channelRevision = 0
   let failures = 0
   let retryAt = 0
   let completedAt = 0
@@ -28,6 +29,7 @@ export function createAppUpdateCheckScheduler(input: {
     const policy = input.readPolicy()
     if (channel !== policy.channel) {
       channel = policy.channel
+      channelRevision += 1
       failures = 0; retryAt = 0; completedAt = 0
     }
     if (active || !policy.enabled || policy.foreground !== true || policy.online !== true) return
@@ -40,9 +42,10 @@ export function createAppUpdateCheckScheduler(input: {
     if (due > time) { timer = setTimeout(refresh, due - time); return }
     active = true
     const requestChannel = policy.channel
+    const requestRevision = channelRevision
     void Promise.resolve().then(() => input.check(requestChannel)).catch(() => ({ success: false }))
       .then((result) => {
-        if (disposed || channel !== requestChannel) return
+        if (disposed || requestRevision !== channelRevision) return
         if (result.success) { completedAt = now(); failures = 0; retryAt = 0 }
         else {
           failures = Math.min(8, failures + 1)

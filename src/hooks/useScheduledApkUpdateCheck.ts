@@ -18,6 +18,7 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
     let online: boolean | undefined
     let networkRevision = 0
     let observedChannel = useSettingsStore.getState().settings.apkUpdateChannel ?? 'stable'
+    let channelRevision = 0
     void import('@/platform/native/androidApkUpdates').then((native) => {
       if (disposed) return
       const store = useSettingsStore.getState()
@@ -40,14 +41,15 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
         }
       },
       check: async (channel) => {
+        const requestRevision = channelRevision
         const native = await import('@/platform/native/androidApkUpdates')
         const settings = useSettingsStore.getState().settings
-        if (disposed || settings.autoUpdateCheckEnabled === false
+        if (disposed || requestRevision !== channelRevision || settings.autoUpdateCheckEnabled === false
           || (settings.apkUpdateChannel ?? 'stable') !== channel
           || online !== true || appUpdateActivity.getSnapshot().foreground !== true) return { success: false }
         const result = await native.checkLatestApkReleaseSilently({ channel })
         const store = useSettingsStore.getState()
-        if (disposed || (store.settings.apkUpdateChannel ?? 'stable') !== channel
+        if (disposed || requestRevision !== channelRevision || (store.settings.apkUpdateChannel ?? 'stable') !== channel
           || store.settings.autoUpdateCheckEnabled === false) return { success: false }
         const success = native.shouldRecordApkUpdateCheck(result)
         if (success) {
@@ -74,7 +76,7 @@ export function useScheduledApkUpdateCheck(enabled: boolean): ApkUpdateResult | 
     const network = Network.addNetworkStateListener((state) => { networkRevision += 1; publishNetwork(state) })
     const settings = useSettingsStore.subscribe((state) => {
       const channel = state.settings.apkUpdateChannel ?? 'stable'
-      if (channel !== observedChannel) { observedChannel = channel; setAvailable(null) }
+      if (channel !== observedChannel) { observedChannel = channel; channelRevision += 1; setAvailable(null) }
       scheduler.refresh()
     })
     const activity = appUpdateActivity.subscribe(scheduler.refresh)

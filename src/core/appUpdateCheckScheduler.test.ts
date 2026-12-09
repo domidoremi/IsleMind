@@ -64,6 +64,27 @@ it('does not overlap a channel switch with an active request or reuse its old co
   scheduler.dispose()
 })
 
+it.each([true, false])('ignores a superseded result with success=%s after switching back to the original channel', async (success) => {
+  let resolve!: (value: { success: boolean; retryAfterMs?: number }) => void
+  const check = jest.fn().mockImplementationOnce(() => new Promise((yes) => { resolve = yes }))
+    .mockResolvedValue({ success: true })
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  scheduler.refresh(); await tick()
+  for (const channel of ['every-release', 'stable'] as const) {
+    policy.channel = channel
+    scheduler.refresh()
+  }
+  expect(check).toHaveBeenCalledTimes(1)
+  resolve({ success, retryAfterMs: 120_000 }); await tick()
+  expect(check.mock.calls.map(([channel]) => channel)).toEqual(['stable', 'stable'])
+  expect(jest.getTimerCount()).toBe(1)
+  await tick(policy.intervalMs - 1)
+  expect(check).toHaveBeenCalledTimes(2)
+  await tick(1)
+  expect(check).toHaveBeenCalledTimes(3)
+  scheduler.dispose()
+})
+
 it('does not rearm after disposal while work settles', async () => {
   let resolve!: (value: { success: boolean }) => void
   const check = jest.fn(() => new Promise<{ success: boolean }>((yes) => { resolve = yes }))

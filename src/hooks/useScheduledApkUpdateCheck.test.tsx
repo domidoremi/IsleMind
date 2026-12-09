@@ -78,6 +78,25 @@ it('does not publish an old channel response after a switch', async () => {
   await hook.unmount()
 })
 
+it('does not publish a superseded response after switching back to its original channel', async () => {
+  let resolveFirst!: (value: ApkUpdateResult) => void
+  let resolveCurrent!: (value: ApkUpdateResult) => void
+  mockCheck.mockImplementationOnce(() => new Promise((yes) => { resolveFirst = yes }))
+    .mockImplementationOnce(() => new Promise((yes) => { resolveCurrent = yes }))
+  const hook = await renderHook(() => useScheduledApkUpdateCheck(true))
+  await tick()
+  for (const apkUpdateChannel of ['every-release', 'stable'] as const) {
+    await act(() => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, apkUpdateChannel } }))
+  }
+  await act(() => resolveFirst({ status: 'available', message: 'Superseded response' })); await tick()
+  expect(hook.result.current).toBeNull()
+  expect(useSettingsStore.getState().settings.lastApkUpdateCheckAt).toBeUndefined()
+  expect(mockCheck.mock.calls.map(([options]) => options.channel)).toEqual(['stable', 'stable'])
+  await act(() => resolveCurrent(latest)); await tick()
+  expect(useSettingsStore.getState().settings).toMatchObject({ lastApkUpdateCheckAt: Date.now(), lastApkUpdateCheckChannel: 'stable' })
+  await hook.unmount()
+})
+
 it('removes all subscriptions and ignores late work after disposal', async () => {
   let resolve!: (value: ApkUpdateResult) => void
   mockCheck.mockImplementationOnce(() => new Promise((yes) => { resolve = yes }))
