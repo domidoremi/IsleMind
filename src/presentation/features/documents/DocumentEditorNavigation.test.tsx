@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { BackHandler, Platform, Pressable, Text, TextInput } from 'react-native'
 import { router, Stack, useLocalSearchParams, useNavigation, usePathname } from 'expo-router'
 import { act, fireEvent, renderRouter, waitFor } from 'expo-router/testing-library'
-import { parseSavedDocuments, SAVED_DOCUMENT_SCHEMA, type DocumentRepository, type DocumentRevisionPort, type SavedDocument } from '@/modules/documents'
+import { DocumentRecoveryCursor, parseSavedDocuments, SAVED_DOCUMENT_SCHEMA, type DocumentRecoveryContent, type DocumentRepository, type DocumentRevisionPort, type SavedDocument } from '@/modules/documents'
 import DocumentEditorScreen from './DocumentEditorScreen'
 import DocumentLibraryScreen from './DocumentLibraryScreen'
 import { DocumentSourceContext } from './DocumentSourceContext'
@@ -10,7 +10,7 @@ import { useDocumentEditorController } from './useDocumentEditorController'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
-const mockConfirm = jest.fn<Promise<boolean>, [{ title: string }]>()
+const mockConfirm = jest.fn<Promise<boolean>, [{ title: string; signal?: AbortSignal }]>()
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, TextInput, View } = require('react-native')
   return { useIsleDialog: () => ({ confirm: mockConfirm }),
@@ -347,6 +347,72 @@ it('returns to the retained document library after a confirmed dismissal from ch
   expect(view.queryByTestId('dismiss-to-library', { includeHiddenElements: true })).toBeNull()
   expect(mountLibrary).toHaveBeenCalledTimes(1)
   expect(mockConfirm).toHaveBeenCalledTimes(1)
+})
+
+it('cancels an unapproved reload when another route covers the editor', async () => {
+  const original: SavedDocument = {
+    schema: SAVED_DOCUMENT_SCHEMA, id: 'saved-document', revision: 'r1', title: 'Document',
+    body: 'Original saved text', createdAt: 1, updatedAt: 1,
+  }
+  const latest = { ...original, revision: 'r2', body: 'Newer saved text', updatedAt: 2 }
+  const draft = { ...original, body: 'Recovered unsaved text' }
+  let recovery: DocumentRecoveryContent | null = { draft, saved: original, initialDraft: original }
+  const get = jest.fn(async (id: string) => id === original.id ? latest : undefined)
+  const writeRecovery = jest.fn(async (_cursor: DocumentRecoveryCursor, content: DocumentRecoveryContent | null) => {
+    recovery = content
+  })
+  const unexpectedWrite = async () => { throw new Error('Reload must not change the saved document') }
+  const repository: DocumentRepository = {
+    get, list: async () => [latest], loadSnapshot: async () => [latest],
+    create: unexpectedWrite, save: unexpectedWrite, remove: unexpectedWrite, replaceSnapshot: unexpectedWrite, clear: unexpectedWrite,
+    draftRecovery: {
+      load: async key => ({ cursor: new DocumentRecoveryCursor(key, 'generation', 'recovery1'), content: recovery }),
+      write: writeRecovery,
+    },
+  }
+  const revision: DocumentRevisionPort = { listTargets: () => [], readSource: unexpectedWrite, propose: unexpectedWrite }
+  let resolveOldConfirmation!: (confirmed: boolean) => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { resolveOldConfirmation = resolve }))
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'documents/edit': () => <DocumentEditorScreen repository={repository} revision={revision} />,
+    'chat/[id]': () => <Text testID="covering-chat">{usePathname()}</Text>,
+  }, { initialUrl: `/documents/edit?id=${original.id}` })
+
+  expect(await view.findByTestId('document-body')).toHaveProp('value', draft.body)
+  expect(view.getByRole('alert')).toHaveTextContent('documents.conflict')
+  await fireEvent.press(view.getByRole('button', { name: 'documents.reload' }))
+  const confirmation = mockConfirm.mock.lastCall?.[0]
+  expect(confirmation).toMatchObject({ title: 'documents.reload', signal: expect.any(AbortSignal) })
+
+  await act(() => router.push('/chat/covering-chat'))
+  expect(await view.findByTestId('covering-chat')).toBeVisible()
+  const abortedOnCover = confirmation?.signal?.aborted
+  await act(async () => resolveOldConfirmation(true))
+  expect({
+    abortedOnCover,
+    reads: get.mock.calls.map(([id]) => id),
+    clears: writeRecovery.mock.calls.filter(([, content]) => content === null).length,
+    recoveredBody: recovery?.draft.body,
+    editorBody: view.getByTestId('document-body', { includeHiddenElements: true }).props.value,
+  }).toEqual({
+    abortedOnCover: true,
+    reads: [original.id],
+    clears: 0,
+    recoveredBody: draft.body,
+    editorBody: draft.body,
+  })
+
+  await act(() => router.back())
+  expect(await view.findByTestId('document-body')).toHaveProp('value', draft.body)
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(view.getByRole('button', { name: 'documents.reload' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(get.mock.calls.map(([id]) => id)).toEqual([original.id, original.id])
+  expect(writeRecovery).toHaveBeenCalledWith(expect.any(DocumentRecoveryCursor), null)
+  expect(recovery).toBeNull()
+  expect(view.getByTestId('document-body')).toHaveProp('value', latest.body)
+  expect(view.queryByRole('alert')).toBeNull()
 })
 
 it('keeps the first unsaved edit when native Back is dispatched before it renders', async () => {

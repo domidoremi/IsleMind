@@ -46,8 +46,22 @@ type RecoverySession = {
   retired: boolean
   conflicted: boolean
 }
-type EditorSession = { scope: EditorScope; lifetime: AbortController; confirming: boolean; allowLeave: boolean; recovery?: RecoverySession }
+type EditorConfirmation = { kind: 'editor' | 'leave'; controller: AbortController }
+type EditorSession = {
+  scope: EditorScope
+  lifetime: AbortController
+  confirmation?: EditorConfirmation
+  allowLeave: boolean
+  recovery?: RecoverySession
+}
 const emptyContent: EditorContent = { draft: null, saved: null, initialDraft: null, loading: true, error: null, recoveryError: null, operation: null }
+
+function cancelConfirmation(session: EditorSession | null, kind?: EditorConfirmation['kind']) {
+  const confirmation = session?.confirmation
+  if (!session || !confirmation || (kind && confirmation.kind !== kind)) return
+  session.confirmation = undefined
+  confirmation.controller.abort()
+}
 
 function recoverySession(cursor: DocumentRecoveryCursor, content: DocumentRecoveryContent | null): RecoverySession {
   return { cursor, content, tail: Promise.resolve(true), writing: false, paused: false, retired: false, conflicted: false }
@@ -110,11 +124,12 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   const { draft, saved, initialDraft, loading, error, recoveryError, operation } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
   const busy = operation !== null
   const copyPending = useSyncExternalStore(subscribeDocumentCopy, isWebDocumentCopyPending, isWebDocumentCopyPending)
+  const sessionRef = useRef<EditorSession | null>(null)
   useFocusEffect(useCallback(() => () => {
+    cancelConfirmation(sessionRef.current, 'editor')
     if (Platform.OS === 'web') resetCopyFeedback()
   }, [resetCopyFeedback]))
   const [readAttempt, setReadAttempt] = useState(0)
-  const sessionRef = useRef<EditorSession | null>(null)
   const promotedRecovery = useRef<{ repository: DocumentRepository; id: string; generation: string } | null>(null)
   const [view, dispatchView] = useReducer(documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW)
   const preview = view.mode === 'preview'
@@ -131,7 +146,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   }, [draft?.reviewContext, view.panel, view.sourceTab])
 
   useLayoutEffect(() => {
-    const session: EditorSession = { scope, lifetime: new AbortController(), confirming: false, allowLeave: false }
+    const session: EditorSession = { scope, lifetime: new AbortController(), allowLeave: false }
     sessionRef.current = session
     const previous = latestState.current
     const promoted = isPromotion(previous, scope)
@@ -149,7 +164,11 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       bodySelection.current = { start: 0, end: 0 }
       bodyScroll.current = 0
     }
-    return () => { sessionRef.current = null; session.lifetime.abort() }
+    return () => {
+      sessionRef.current = null
+      cancelConfirmation(session)
+      session.lifetime.abort()
+    }
   }, [scope, publishState])
 
   function isCurrent(session: EditorSession) { return sessionRef.current === session }
@@ -325,14 +344,21 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     return isCurrent(session) && current.scope === session.scope && current.draft === reviewedDraft && current.saved === reviewedSaved
   }
   async function confirmCurrent(session: EditorSession, options: Parameters<typeof dialog.confirm>[0],
-    { draft: reviewedDraft, saved: reviewedSaved }: Pick<EditorContent, 'draft' | 'saved'> = { draft, saved }) {
-    if (session.confirming || latestState.current.operation || !matchesSnapshot(session, reviewedDraft, reviewedSaved)) return false
-    session.confirming = true
+    { draft: reviewedDraft, saved: reviewedSaved }: Pick<EditorContent, 'draft' | 'saved'> = { draft, saved },
+    kind: EditorConfirmation['kind'] = 'editor') {
+    const canConfirm = () => (kind === 'leave' || navigation.isFocused()) && !latestState.current.operation
+      && matchesSnapshot(session, reviewedDraft, reviewedSaved)
+    if (session.confirmation || !canConfirm()) return false
+    const confirmation = { kind, controller: new AbortController() }
+    session.confirmation = confirmation
+    const { signal } = confirmation.controller
     try {
-      const confirmed = await dialog.confirm({ ...options, signal: session.lifetime.signal })
-      return confirmed && !latestState.current.operation && matchesSnapshot(session, reviewedDraft, reviewedSaved)
+      const confirmed = await dialog.confirm({ ...options, signal })
+      return confirmed && !signal.aborted && canConfirm()
     } catch { return false }
-    finally { session.confirming = false }
+    finally {
+      if (session.confirmation === confirmation) session.confirmation = undefined
+    }
   }
 
   async function confirmLeave(action: () => void, stageApproval?: StageBrowserApproval) {
@@ -346,7 +372,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const isApproved = () => navigation.getState() === stack && !latestState.current.operation && matchesSnapshot(session, snapshot.draft, snapshot.saved)
     const confirmed = await confirmCurrent(session, { title: t('documents.discardTitle'),
       message: t(snapshot.saved ? 'documents.discardMessage' : 'documents.discardNewMessage'),
-      confirmLabel: t('documents.discard'), cancelLabel: t('common.cancel'), tone: 'danger' }, snapshot)
+      confirmLabel: t('documents.discard'), cancelLabel: t('common.cancel'), tone: 'danger' }, snapshot, 'leave')
     if (!confirmed || !isApproved()) return
     const reportDiscardError = (reason: unknown) => {
       update(session, { recoveryError: reason instanceof DocumentRecoveryConflictError ? 'recoveryConflict' : 'recoverySaveFailed' })
@@ -471,7 +497,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     else update(session, { error: reason instanceof DocumentConflictError ? 'conflict' : 'saveFailed' })
   }
   function begin(session: EditorSession, operation: EditorOperation) {
-    if (!isCurrent(session) || latestState.current.operation || session.confirming) return false
+    if (!isCurrent(session) || latestState.current.operation || session.confirmation) return false
     update(session, { operation })
     return true
   }
