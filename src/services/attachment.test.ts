@@ -1,12 +1,14 @@
 import { AbortController as NativeAbortController } from 'abort-controller'
 import * as DocumentPicker from 'expo-document-picker'
+import * as ImagePicker from 'expo-image-picker'
 import * as FileSystem from 'expo-file-system/legacy'
 import { MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
-import { pickDocument } from './attachment'
+import { smartCompressImage } from './imageCompression'
+import { pickDocument, pickImage, takePhoto } from './attachment'
 
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
-jest.mock('expo-image-picker', () => ({}))
-jest.mock('./imageCompression', () => ({}))
+jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), launchCameraAsync: jest.fn() }))
+jest.mock('./imageCompression', () => ({ smartCompressImage: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(), deleteAsync: jest.fn().mockResolvedValue(undefined), EncodingType: { Base64: 'base64' },
 }))
@@ -24,8 +26,85 @@ function selectWebFile(file: Pick<File, 'size' | 'arrayBuffer'>) {
 beforeEach(() => {
   jest.clearAllMocks()
   readNative.mockReset().mockRejectedValue(new Error('Legacy file reading is unavailable on Web'))
+  jest.mocked(smartCompressImage).mockReset().mockRejectedValue(new Error('Native image compression is unavailable on Web'))
 })
 afterEach(() => jest.restoreAllMocks())
+
+describe.each([
+  { source: 'gallery', select: ImagePicker.launchImageLibraryAsync, pick: pickImage },
+  { source: 'camera', select: ImagePicker.launchCameraAsync, pick: takePhoto },
+])('Web $source images', ({ select, pick }) => {
+  const imageUri = 'blob:chat-image'
+  const mimeType = 'image/png'
+  const fileName = 'screenshot.png'
+
+  function selectImage(file: Pick<File, 'size' | 'arrayBuffer'>) {
+    jest.mocked(select).mockResolvedValueOnce({ canceled: false, assets: [{
+      uri: imageUri, fileName, mimeType, fileSize: 1, width: 2400, height: 1800, file: file as File,
+    }] })
+  }
+
+  it('reads original bytes and releases the temporary URL without using the native filesystem', async () => {
+    const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const bytes = Uint8Array.from({ length: 68_003 }, (_, index) => index % 256)
+    selectImage({ size: bytes.length, arrayBuffer: async () => bytes.buffer })
+    await expect(pick()).resolves.toMatchObject({
+      type: 'image', uri: imageUri, name: fileName, mimeType, size: bytes.length,
+      base64: Buffer.from(bytes).toString('base64'),
+    })
+    expect(readNative).not.toHaveBeenCalled()
+    expect(smartCompressImage).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+    expect(revoke).toHaveBeenCalledTimes(1)
+    expect(revoke).toHaveBeenCalledWith(imageUri)
+  })
+
+  it('rejects oversized files before reading and releases the URL', async () => {
+    const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const arrayBuffer = jest.fn(async () => new ArrayBuffer(1))
+    selectImage({ size: MAX_IMPORT_TEXT_FILE_BYTES + 1, arrayBuffer })
+    await expect(pick()).rejects.toThrow('error.fileTooLarge')
+    expect(arrayBuffer).not.toHaveBeenCalled()
+    expect(smartCompressImage).not.toHaveBeenCalled()
+    expect(readNative).not.toHaveBeenCalled()
+    expect(revoke).toHaveBeenCalledWith(imageUri)
+  })
+
+  it('uses the File name and format when picker metadata is missing', async () => {
+    const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const file = { name: fileName, type: mimeType, size: 4, arrayBuffer: async () => Uint8Array.of(1, 2, 3, 4).buffer }
+    jest.mocked(select).mockResolvedValueOnce({ canceled: false, assets: [{
+      uri: imageUri, width: 2400, height: 1800, file: file as File,
+    }] })
+    await expect(pick()).resolves.toMatchObject({ name: fileName, mimeType, size: 4, base64: 'AQIDBA==' })
+    expect(revoke).toHaveBeenCalledWith(imageUri)
+  })
+
+  it('enforces the actual byte limit when file metadata understates the size', async () => {
+    const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    selectImage({ size: 1, arrayBuffer: async () => new ArrayBuffer(MAX_IMPORT_TEXT_FILE_BYTES + 1) })
+    await expect(pick()).rejects.toThrow('error.fileTooLarge')
+    expect(readNative).not.toHaveBeenCalled()
+    expect(revoke).toHaveBeenCalledWith(imageUri)
+  })
+
+  it('preserves read failures while releasing the temporary URL', async () => {
+    const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const failure = new Error('Selected file could not be read')
+    selectImage({ size: 1, arrayBuffer: async () => { throw failure } })
+    await expect(pick()).rejects.toBe(failure)
+    expect(revoke).toHaveBeenCalledWith(imageUri)
+  })
+
+  it('returns no attachment and reads nothing when selection is cancelled', async () => {
+    const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    jest.mocked(select).mockResolvedValueOnce({ canceled: true, assets: null })
+    await expect(pick()).resolves.toBeNull()
+    expect(readNative).not.toHaveBeenCalled()
+    expect(smartCompressImage).not.toHaveBeenCalled()
+    expect(revoke).not.toHaveBeenCalled()
+  })
+})
 
 it('uses the Web file bytes and releases its temporary URL without using native reads', async () => {
   const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)

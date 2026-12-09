@@ -111,9 +111,27 @@ async function buildCompressedImageAttachment(
     fileName?: string | null
     mimeType?: string | null
     fileSize?: number | null
+    file?: File
   },
   defaultName: string
 ): Promise<Attachment> {
+  // Web pickers expose a File; the native filesystem cannot read its blob URL.
+  if (asset.file) {
+    try {
+      const payload = await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES)
+      return {
+        id: generateId(),
+        type: 'image',
+        uri: asset.uri,
+        name: asset.fileName || asset.file.name || defaultName,
+        mimeType: asset.mimeType || asset.file.type || 'image/jpeg',
+        ...payload,
+      }
+    } finally {
+      await deleteTemporaryImportCopy(asset.uri, { assumeTemporaryCopy: true })
+    }
+  }
+
   let compressedUri: string | undefined
   try {
     await assertFileSize(asset.uri, asset.fileSize ?? undefined)
