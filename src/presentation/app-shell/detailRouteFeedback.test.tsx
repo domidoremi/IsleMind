@@ -1,10 +1,13 @@
 import { fireEvent, render } from '@testing-library/react-native'
+import { router } from 'expo-router'
+import { BackHandler, Platform } from 'react-native'
 import SourceRoute from '../../../app/source'
 import UsageRoute from '../../../app/settings/usage'
 import { IsleDialogContext } from '@/components/ui/isle/isleDialogContext'
 import type { IsleDialogApi } from '@/components/ui/isle/isleDialogTypes'
 
 let mockParams: Record<string, string> = {}
+let mockFocused = true
 let mockLocalDialog: IsleDialogApi
 const globalApi: IsleDialogApi = {
   toast: jest.fn(), notice: jest.fn(), confirm: jest.fn().mockResolvedValue(false),
@@ -12,6 +15,8 @@ const globalApi: IsleDialogApi = {
   hasPendingDialogs: jest.fn().mockReturnValue(false), subscribeDialogs: jest.fn().mockReturnValue(() => undefined),
 }
 jest.mock('expo-router', () => ({
+  useFocusEffect: (effect: () => void | (() => void)) =>
+    require('react').useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]),
   useLocalSearchParams: () => mockParams,
   router: { canGoBack: () => true, back: jest.fn(), replace: jest.fn() },
 }))
@@ -42,7 +47,7 @@ jest.mock('@/utils/lazyLoad', () => ({
     }
   },
 }))
-beforeEach(() => { jest.clearAllMocks(); mockParams = {} })
+beforeEach(() => { jest.clearAllMocks(); mockParams = {}; mockFocused = true })
 
 function tree(Route: typeof SourceRoute | typeof UsageRoute) {
   return <IsleDialogContext.Provider value={globalApi}><Route /></IsleDialogContext.Provider>
@@ -69,4 +74,34 @@ it('changes source feedback ownership without remounting its business content', 
   await screen.rerender(tree(SourceRoute))
   expect(mockLocalDialog.toast).not.toBe(oldToast)
   expect(screen.getByTestId('draft').props.value).toBe('retained source state')
+})
+
+it('only handles Android hardware Back while the usage page has focus', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android')
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+  const subscribe = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_name, handler) => {
+    listeners.add(handler)
+    return { remove: () => { listeners.delete(handler) } }
+  })
+  try {
+    const view = await render(tree(UsageRoute))
+    expect(listeners.size).toBe(1)
+
+    mockFocused = false
+    await view.rerender(tree(UsageRoute))
+    expect(view.getByTestId('draft')).toBeTruthy()
+    expect(listeners.size).toBe(0)
+
+    mockFocused = true
+    await view.rerender(tree(UsageRoute))
+    expect(listeners.size).toBe(1)
+    expect([...listeners].some(handler => handler({ type: 'hardwareBackPress', timeStamp: 1 }))).toBe(true)
+    expect(router.replace).toHaveBeenCalledWith('/settings')
+
+    await view.unmount()
+    expect(listeners.size).toBe(0)
+  } finally {
+    subscribe.mockRestore()
+    platform.restore()
+  }
 })

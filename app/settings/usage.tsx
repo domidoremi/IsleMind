@@ -1,6 +1,6 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback } from 'react'
 import { BackHandler, Platform } from 'react-native'
-import { router, useLocalSearchParams } from 'expo-router'
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 
 import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
@@ -34,14 +34,14 @@ function UsageStatisticsRouteContent() {
     })
   }, [params.returnTo, leave])
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return undefined
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       goBack()
       return true
     })
     return () => subscription.remove()
-  }, [goBack])
+  }, [goBack]))
 
   return (
     <ThemeDetailFrame kind="usage" title={t('usage.title')} onBack={goBack} backLabel={t('common.back')}>
