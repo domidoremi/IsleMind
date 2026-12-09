@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.58",
-  "sourceAndroidVersionCode": 183,
-  "includedThroughCommit": "262a22e99b8cd27daa27f30e18386802f5075489",
+  "sourceVersion": "1.1.59",
+  "sourceAndroidVersionCode": 184,
+  "includedThroughCommit": "f0a85abf386bfc0ae58e9a0af062b060aba9a7c3",
   "lastUpdate": {
-    "date": "2026-12-09",
-    "previousVersion": "1.1.57",
-    "previousVersionCommit": "8d37b580d41e92012b3d0eba31383e3f7799bb54",
-    "previousIncludedThroughCommit": "6163fa209eb8318f7f290a8fa159a4aa4969443e",
+    "date": "2026-12-10",
+    "previousVersion": "1.1.58",
+    "previousVersionCommit": "1ccf7905e97b496bfda6cb39de7b45e54956d6e1",
+    "previousIncludedThroughCommit": "262a22e99b8cd27daa27f30e18386802f5075489",
     "verifiedLatestPushes": [
-      "0b3fe28a0f77369b579f8e632ccc823d266e68de",
-      "262a22e99b8cd27daa27f30e18386802f5075489"
+      "668c58db7836ffcb3cd4d37a242cdb31ef17f92d",
+      "f0a85abf386bfc0ae58e9a0af062b060aba9a7c3"
     ],
-    "checkpointReason": "Web manual links opened with the keyboard focus their destination section. Using Back after activating a search result or chapter link returns to the original control and keeps the scroll position. The 81 focused Jest tests and TypeScript type checking passed; Chromium verified the direct Back paths and that explicit Contents navigation keeps its behavior. A subsequent Back after Forward can still remount the directory and clear its search. Android hardware and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "The Web manual now retains its directory search, scroll position, and focus across repeated Back and Forward navigation. Model selection retains a supplier filter that exists only in the full catalog after cancelling and reopening selection. The focused 103-case ApiKeyPanel Jest suite, provider selection/source regressions, and TypeScript checking passed; the broader discovery suite still has six unrelated fixture failures. Chromium covered the manual history paths in the preceding cycle. Android hardware and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
