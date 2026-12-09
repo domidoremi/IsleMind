@@ -208,6 +208,45 @@ describe('official Cohere transcription request requirements', () => {
   })
 })
 
+describe('speech request cancellation', () => {
+  const provider: AIProvider = {
+    id: 'speech-fixture', name: 'Synthetic speech', type: 'openai', enabled: true, apiKey: 'test-only', models: [],
+    baseUrl: 'https://example.test/v1', capabilities: { ...DEFAULT_PROVIDER_CAPABILITIES, speech: true },
+  }
+  const request = jest.fn(async (_url: RequestInfo | URL, _init: RequestInit | undefined) => new Response('ID3'))
+  const adapter = createProviderMediaAdapter({
+    selectProvider: (value) => value, validateConfiguration: () => undefined, supportsAudio: () => true,
+    request, timeoutMs: 1000, resolveBaseUrl: (value) => value.baseUrl!, resolveHeaders: () => ({}),
+  })
+  beforeEach(() => { request.mockClear() })
+
+  it.each([false, true])('keeps speech synthesis compatible with an optional cancellation signal (%s)', async cancellable => {
+    const controller = new NativeAbortController()
+    const signal = cancellable ? controller.signal as unknown as AbortSignal : undefined
+    await expect(adapter.synthesize({ provider, text: 'Synthetic answer', signal })).resolves.toBe('SUQz')
+    expect(request.mock.calls[0][0]).toBe('https://example.test/v1/audio/speech')
+    expect(request.mock.calls[0][1]?.signal).toBe(signal)
+  })
+
+  it('does not dispatch speech synthesis after its owner has already cancelled', async () => {
+    const controller = new NativeAbortController()
+    controller.abort()
+    await expect(adapter.synthesize({ provider, text: 'Expired answer', signal: controller.signal as unknown as AbortSignal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('lets the transport abort an in-flight speech request when its owner cancels', async () => {
+    const controller = new NativeAbortController()
+    request.mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Cancelled transport'), { name: 'AbortError' })), { once: true })
+    }))
+    const speech = adapter.synthesize({ provider, text: 'Leaving answer', signal: controller.signal as unknown as AbortSignal })
+    controller.abort()
+    await expect(speech).rejects.toMatchObject({ name: 'AbortError' })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('official GitHub Models service retirement', () => {
   it.each(['https://models.github.ai/inference', 'https://MODELS.GITHUB.AI/inference/chat/completions/', 'http://models.github.ai/inference'])(
     'blocks the retired official endpoint before key use: %s', (baseUrl) => {

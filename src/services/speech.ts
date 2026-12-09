@@ -32,6 +32,13 @@ let activeProviderAudioPlayer: ReturnType<typeof createAudioPlayer> | null = nul
 let activeProviderAudioUri: string | null = null
 let activeProviderAudioStatusSubscription: { remove?: () => void } | null = null
 let speechRequestId = 0
+interface SpeechRequest {
+  id: number
+  signal?: AbortSignal
+  removeAbortListener?: () => void
+}
+let pendingSpeechRequest: SpeechRequest | null = null
+let activeSpeechRequest: SpeechRequest | null = null
 
 export function getAudioRecordingAvailability(): AudioRecordingAvailability {
   if (Platform.OS === 'web') {
@@ -142,70 +149,114 @@ export async function transcribeLocalAudio(uri: string, provider?: AIProvider | 
   return transcript
 }
 
-export async function speakText(text: string, provider?: AIProvider | null): Promise<void> {
-  if (!text.trim()) return
-  const requestId = ++speechRequestId
-  const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider().catch(() => null)
-  if (requestId !== speechRequestId) return
-  const providerSpeechSupported = !!sourceProvider &&
-    sourceProvider.capabilities?.speech === true &&
-    providerCompatibilityCapabilityCanBeSentForProvider(sourceProvider, 'audio', true)
-  const cacheDirectory = FileSystem.cacheDirectory
-  if (providerSpeechSupported && cacheDirectory) {
-    try {
-      const base64 = await synthesizeProviderSpeech({
-        provider: sourceProvider,
-        text,
-      })
-      if (requestId !== speechRequestId) return
-      if (base64) {
-        await playProviderSpeechBase64(base64, cacheDirectory, requestId)
-        return
-      }
-    } catch {
-      // Fall back to local speech below. Remote TTS is optional and should never
-      // block quick reading when a provider lacks speech support or rejects it.
+export async function speakText(text: string, provider?: AIProvider | null, signal?: AbortSignal): Promise<void> {
+  if (!text.trim() || signal?.aborted) return
+  releaseSpeechRequest(pendingSpeechRequest)
+  const request: SpeechRequest = { id: ++speechRequestId, signal }
+  pendingSpeechRequest = request
+  if (signal) {
+    const cancel = () => {
+      if (request.id === speechRequestId) speechRequestId += 1
+      if (activeSpeechRequest === request) stopActiveSpeech()
+      releaseSpeechRequest(request)
     }
+    request.removeAbortListener = () => signal.removeEventListener('abort', cancel)
+    signal.addEventListener('abort', cancel, { once: true })
   }
-  if (requestId === speechRequestId) speakTextLocally(text)
+  try {
+    const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider().catch(() => null)
+    if (!isSpeechRequestCurrent(request)) return
+    const providerSpeechSupported = !!sourceProvider &&
+      sourceProvider.capabilities?.speech === true &&
+      providerCompatibilityCapabilityCanBeSentForProvider(sourceProvider, 'audio', true)
+    const cacheDirectory = FileSystem.cacheDirectory
+    if (providerSpeechSupported && cacheDirectory) {
+      try {
+        const base64 = await synthesizeProviderSpeech({ provider: sourceProvider, text, signal })
+        if (!isSpeechRequestCurrent(request)) return
+        if (base64) {
+          await playProviderSpeechBase64(base64, cacheDirectory, request)
+          return
+        }
+      } catch {
+        // Remote TTS is optional; a current request can use the local voice instead.
+      }
+    }
+    if (isSpeechRequestCurrent(request)) {
+      stopActiveSpeech()
+      activeSpeechRequest = request
+      pendingSpeechRequest = null
+      speakWithLocalVoice(text, request)
+    }
+  } finally {
+    if (activeSpeechRequest !== request) releaseSpeechRequest(request)
+  }
 }
 
 export function speakTextLocally(text: string): void {
   stopSpeaking()
-  Speech.speak(text.slice(0, 4000), {
-    language: 'zh-CN',
-    rate: 0.96,
-    pitch: 1,
-  })
+  speakWithLocalVoice(text)
+}
+
+function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
+  const finish = () => {
+    if (!request || activeSpeechRequest !== request) return
+    activeSpeechRequest = null
+    releaseSpeechRequest(request)
+  }
+  try {
+    Speech.speak(text.slice(0, 4000), {
+      language: 'zh-CN', rate: 0.96, pitch: 1,
+      onDone: finish, onStopped: finish, onError: finish,
+    })
+  } catch (error) {
+    finish()
+    throw error
+  }
+}
+
+function isSpeechRequestCurrent(request: SpeechRequest): boolean {
+  return request.id === speechRequestId && !request.signal?.aborted
+}
+
+function releaseSpeechRequest(request: SpeechRequest | null): void {
+  if (!request) return
+  request.removeAbortListener?.()
+  request.removeAbortListener = undefined
+  if (pendingSpeechRequest === request) pendingSpeechRequest = null
 }
 
 export function stopSpeaking(): void {
   speechRequestId += 1
+  releaseSpeechRequest(pendingSpeechRequest)
   stopActiveSpeech()
 }
 
-function stopActiveSpeech(): void {
+function stopActiveSpeech(preserveRequest?: SpeechRequest): void {
+  const request = activeSpeechRequest
+  activeSpeechRequest = null
+  if (request !== preserveRequest) releaseSpeechRequest(request)
   activeProviderAudioStatusSubscription?.remove?.()
   activeProviderAudioStatusSubscription = null
-  try {
-    activeProviderAudioPlayer?.pause?.()
-    activeProviderAudioPlayer?.remove?.()
-  } catch {}
+  try { activeProviderAudioPlayer?.pause?.() } catch {}
+  try { activeProviderAudioPlayer?.remove?.() } catch {}
   activeProviderAudioPlayer = null
   void clearActiveProviderAudioFile()
   Speech.stop()
 }
 
-async function playProviderSpeechBase64(base64: string, cacheDirectory: string, requestId: number): Promise<void> {
-  const uri = `${cacheDirectory}islemind-tts-${Date.now()}-${requestId}.mp3`
+async function playProviderSpeechBase64(base64: string, cacheDirectory: string, request: SpeechRequest): Promise<void> {
+  const uri = `${cacheDirectory}islemind-tts-${Date.now()}-${request.id}.mp3`
   let adopted = false
   try {
     await FileSystem.writeAsStringAsync(uri, base64, { encoding: FileSystem.EncodingType.Base64 })
-    if (requestId !== speechRequestId) return
+    if (!isSpeechRequestCurrent(request)) return
     stopActiveSpeech()
     const player = createAudioPlayer({ uri })
     activeProviderAudioPlayer = player
     activeProviderAudioUri = uri
+    activeSpeechRequest = request
+    pendingSpeechRequest = null
     adopted = true
     activeProviderAudioStatusSubscription = player.addListener?.('playbackStatusUpdate', (status: { didJustFinish?: boolean }) => {
       if (!status?.didJustFinish || activeProviderAudioPlayer !== player) return
@@ -213,11 +264,13 @@ async function playProviderSpeechBase64(base64: string, cacheDirectory: string, 
       activeProviderAudioStatusSubscription = null
       try { player.remove?.() } catch {}
       activeProviderAudioPlayer = null
+      activeSpeechRequest = null
+      releaseSpeechRequest(request)
       void clearActiveProviderAudioFile()
     }) ?? null
     player.play()
   } catch (error) {
-    if (adopted) stopActiveSpeech()
+    if (adopted) stopActiveSpeech(request)
     throw error
   } finally {
     if (!adopted) await deleteProviderAudioFile(uri)

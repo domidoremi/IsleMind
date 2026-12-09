@@ -18,6 +18,7 @@ export interface ProviderSpeechInput {
   text: string
   model?: string
   voice?: string
+  signal?: AbortSignal
 }
 
 export interface ProviderMediaAdapterDependencies {
@@ -85,6 +86,7 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
       return typeof json.text === 'string' ? json.text : ''
     },
     async synthesize(input) {
+      throwIfAborted(input.signal)
       const model = input.model ?? 'gpt-4o-mini-tts'
       const provider = dependencies.selectProvider(input.provider, model)
       assertConfigured(provider, dependencies)
@@ -99,6 +101,7 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
           input: input.text.slice(0, 4000),
           response_format: 'mp3',
         }),
+        signal: input.signal,
       }, dependencies.timeoutMs)
       if (!response.ok) throw new ProviderHttpError(response.status, await safeProviderResponseText(response))
       return arrayBufferToBase64(await response.arrayBuffer())

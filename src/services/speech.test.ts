@@ -96,15 +96,33 @@ it('does not start playback when an outstanding synthesis finishes after stop', 
   expect(mockSpeak).not.toHaveBeenCalled()
 })
 
-it('cleans only the superseded cache file when its write finishes after a newer playback', async () => {
+it.each(['resolved', 'rejected'] as const)('does not play or fall back when cancelled synthesis is %s', async outcome => {
+  const controller = new NativeAbortController()
+  const signal = controller.signal as unknown as AbortSignal
+  const synthesis = deferred<string>()
+  mockSynthesizeSpeech.mockReturnValueOnce(synthesis.promise)
+  const reading = speakText('Leaving this conversation', provider, signal)
+  expect(mockSynthesizeSpeech).toHaveBeenCalledWith(expect.objectContaining({ text: 'Leaving this conversation', signal }))
+  controller.abort()
+  if (outcome === 'resolved') synthesis.resolve('U1RPVA==')
+  else synthesis.reject(new Error('Cancelled request'))
+  await reading
+  expect(mockWrite).not.toHaveBeenCalled()
+  expect(mockCreatePlayer).not.toHaveBeenCalled()
+  expect(mockSpeak).not.toHaveBeenCalled()
+})
+
+it.each(['superseded', 'cancelled'] as const)('cleans only the %s cache file when its write finishes after a newer playback', async outcome => {
+  const controller = new AbortController()
   const writeStarted = deferred<string>()
   const finishWrite = deferred<void>()
   mockSynthesizeSpeech.mockResolvedValue('SUQz')
   mockWrite.mockImplementationOnce((uri: string) => { writeStarted.resolve(uri); return finishWrite.promise })
   const clock = jest.spyOn(Date, 'now').mockReturnValue(4_000)
   try {
-    const older = speakText('First answer', provider)
+    const older = speakText('First answer', provider, controller.signal)
     const oldUri = await writeStarted.promise
+    if (outcome === 'cancelled') controller.abort()
     await speakText('Second answer', provider)
     const newUri = mockWrite.mock.calls[1][0]
     expect(newUri).not.toBe(oldUri)
@@ -112,9 +130,95 @@ it('cleans only the superseded cache file when its write finishes after a newer 
     await older
     expect(mockCreatePlayer).toHaveBeenCalledTimes(1)
     expect(mockCreatePlayer).toHaveBeenCalledWith({ uri: newUri })
+    expect(mockCreatePlayer.mock.results[0].value.remove).not.toHaveBeenCalled()
     expect(mockDelete).toHaveBeenCalledTimes(1)
     expect(mockDelete).toHaveBeenCalledWith(oldUri, { idempotent: true })
   } finally { clock.mockRestore() }
+})
+
+it.each(['provider', 'local'] as const)('stops active %s speech on owner cancellation and releases its listener', async kind => {
+  const controller = new AbortController()
+  const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+  mockSynthesizeSpeech.mockResolvedValueOnce(kind === 'provider' ? 'SUQz' : '')
+  await speakText('Current answer', provider, controller.signal)
+  mockStop.mockClear()
+
+  controller.abort()
+
+  expect(mockStop).toHaveBeenCalledTimes(1)
+  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  if (kind === 'provider') {
+    const active = mockCreatePlayer.mock.results[0].value
+    expect(active.pause).toHaveBeenCalledTimes(1)
+    expect(active.remove).toHaveBeenCalledTimes(1)
+    expect(active.addListener.mock.results[0].value.remove).toHaveBeenCalledTimes(1)
+    expect(mockDelete).toHaveBeenCalledWith(mockWrite.mock.calls[0][0], { idempotent: true })
+  } else {
+    expect(mockSpeak).toHaveBeenCalledTimes(1)
+  }
+})
+
+it.each(['provider', 'local'] as const)('releases the owner listener when %s speech finishes normally', async kind => {
+  const controller = new AbortController()
+  const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+  mockSynthesizeSpeech.mockResolvedValueOnce(kind === 'provider' ? 'SUQz' : '')
+  await speakText('Complete answer', provider, controller.signal)
+  mockStop.mockClear()
+  if (kind === 'provider') {
+    const active = mockCreatePlayer.mock.results[0].value
+    active.addListener.mock.calls[0][1]({ didJustFinish: true })
+    expect(active.remove).toHaveBeenCalledTimes(1)
+    expect(active.addListener.mock.results[0].value.remove).toHaveBeenCalledTimes(1)
+    expect(mockDelete).toHaveBeenCalledWith(mockWrite.mock.calls[0][0], { idempotent: true })
+  } else {
+    mockSpeak.mock.calls[0][1].onDone()
+  }
+  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  controller.abort()
+  expect(mockStop).not.toHaveBeenCalled()
+})
+
+it.each(['provider', 'local'] as const)('keeps newer %s speech when the old owner cancels or reuses an expired signal', async kind => {
+  const previous = new AbortController()
+  const removeListener = jest.spyOn(previous.signal, 'removeEventListener')
+  mockSynthesizeSpeech.mockResolvedValue(kind === 'provider' ? 'SUQz' : '')
+  await speakText('Previous conversation', provider, previous.signal)
+  await speakText('Current conversation', provider, new AbortController().signal)
+  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  mockStop.mockClear()
+  mockDelete.mockClear()
+
+  previous.abort()
+  await speakText('Expired callback', provider, previous.signal)
+
+  expect(mockStop).not.toHaveBeenCalled()
+  expect(mockDelete).not.toHaveBeenCalled()
+  expect(mockSynthesizeSpeech).toHaveBeenCalledTimes(2)
+  if (kind === 'provider') {
+    const latest = mockCreatePlayer.mock.results[1].value
+    expect(latest.pause).not.toHaveBeenCalled()
+    expect(latest.remove).not.toHaveBeenCalled()
+  } else {
+    expect(mockSpeak).toHaveBeenCalledTimes(2)
+  }
+})
+
+it('stops the old owner playback without retiring a newer synthesis in progress', async () => {
+  const previous = new AbortController()
+  const synthesis = deferred<string>()
+  mockSynthesizeSpeech.mockResolvedValueOnce('T0xE').mockReturnValueOnce(synthesis.promise)
+  await speakText('Old playing answer', provider, previous.signal)
+  const oldPlayer = mockCreatePlayer.mock.results[0].value
+  const reading = speakText('New answer being prepared', provider, new AbortController().signal)
+
+  previous.abort()
+  expect(oldPlayer.pause).toHaveBeenCalledTimes(1)
+  expect(oldPlayer.remove).toHaveBeenCalledTimes(1)
+  synthesis.resolve('TkVX')
+  await reading
+  const latest = mockCreatePlayer.mock.results[1].value
+  expect(latest.play).toHaveBeenCalledTimes(1)
+  expect(latest.remove).not.toHaveBeenCalled()
 })
 
 it('discards an unplayable cache file and keeps local fallback for the latest request', async () => {

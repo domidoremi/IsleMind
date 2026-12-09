@@ -286,7 +286,10 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
             })
           }
         }}
-        onSpeak={(text) => void speakText(text, provider)}
+        onSpeak={(text) => {
+          const signal = getMessageActionSignal()
+          if (!signal.aborted) void speakText(text, provider, signal)
+        }}
         onQuote={quoteMessage}
         onBranch={isDraftConversation ? undefined : (item) => {
           const signal = getMessageActionSignal()

@@ -2,6 +2,7 @@ import { act, fireEvent, render } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import { regenerateLastConversationAssistant, retryConversationMessage, resumePausedConversationMessage, stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
+import { speakText } from '@/services/speech'
 import type { Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 
@@ -10,6 +11,7 @@ const mockChatState = { conversations: [] as Conversation[], draftConversationId
 let mockBubbleActions: Record<'regenerate' | 'branch' | 'branch retry', () => void>
 let mockSelectAnswer: () => void
 let mockControlActions: Record<'resume' | 'stop', () => void | Promise<void>>
+let mockSpeakAnswer: () => void
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
@@ -39,19 +41,22 @@ jest.mock('./AnswerVersionNavigator', () => ({ AnswerVersionNavigator: ({ group,
   </>
 } }))
 jest.mock('./ChatMessageFocusNotice', () => ({ ChatMessageFocusNotice: () => null }))
-jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry, onResumePaused }: {
+jest.mock('./MessageBubble', () => ({ MessageBubble: ({ message, onRegenerate, onBranch, onRetry, onResumePaused, onSpeak }: {
   message: Conversation['messages'][number]; onRegenerate: () => void
   onBranch: (message: Conversation['messages'][number]) => void; onRetry: (message: Conversation['messages'][number]) => void
   onResumePaused: (message: Conversation['messages'][number]) => Promise<void>
+  onSpeak: (text: string) => void
 }) => {
   const { Pressable } = require('react-native')
   mockBubbleActions = { regenerate: onRegenerate, branch: () => onBranch(message), 'branch retry': () => onRetry(message) }
   mockControlActions.resume = () => onResumePaused(message)
+  mockSpeakAnswer = () => onSpeak(message.content)
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel="regenerate" onPress={onRegenerate} />
     <Pressable accessibilityRole="button" accessibilityLabel="branch" onPress={() => onBranch(message)} />
     <Pressable accessibilityRole="button" accessibilityLabel="branch retry" onPress={() => onRetry(message)} />
     <Pressable accessibilityRole="button" accessibilityLabel="Resume paused answer" onPress={() => { void onResumePaused(message) }} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Speak answer" onPress={mockSpeakAnswer} />
   </>
 } }))
 
@@ -102,6 +107,25 @@ function answerSelectionFixture() {
   input.props.answerGroup = { rootId: 'answer', messages: source.messages.slice(1), selected }
   return input
 }
+
+it('binds speech to the workspace lifetime and ignores its retired callback after returning', async () => {
+  const { props, controller } = fixture('regenerate')
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    const oldSpeak = mockSpeakAnswer
+    await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
+    expect(speakText).toHaveBeenCalledWith(props.message.content, props.provider, controller.signal)
+
+    controller.abort()
+    const current = new AbortController()
+    await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => current.signal} />)
+    await act(() => oldSpeak())
+    expect(speakText).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
+    expect(speakText).toHaveBeenCalledTimes(2)
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal)
+  } finally { await view.unmount() }
+})
 
 it.each(['resume unavailable', 'resume failure', 'stop failure'] as const)('retires late %s control feedback and old callbacks after returning', async action => {
   const { props, controller } = answerSelectionFixture()
