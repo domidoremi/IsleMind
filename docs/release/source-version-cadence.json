@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.54",
-  "sourceAndroidVersionCode": 179,
-  "includedThroughCommit": "5357933dc2e71b62cb6ce62fdb30c22298ad9788",
+  "sourceVersion": "1.1.55",
+  "sourceAndroidVersionCode": 180,
+  "includedThroughCommit": "fdaca50a4c36b20fef57a699a08b37b925b15f73",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.53",
-    "previousVersionCommit": "6d906c77bd995c0b8a5e5b812d5555c150ee994d",
-    "previousIncludedThroughCommit": "a227eb7646a54b36df228dde49dfc3a00cafc1d7",
+    "previousVersion": "1.1.54",
+    "previousVersionCommit": "b0da92b64c0284057a9055bd05d6b421d4fff0e1",
+    "previousIncludedThroughCommit": "5357933dc2e71b62cb6ce62fdb30c22298ad9788",
     "verifiedLatestPushes": [
-      "a2a5f0b1fd5c950822159825b4ad3ddac019e35a",
-      "a25eeebbc444e45fbfbda8acbd26e1e6c179801d",
-      "5357933dc2e71b62cb6ce62fdb30c22298ad9788"
+      "5044e5c6930863240468822aa0cf2adabb747e67",
+      "ee6f10dd844ee021ea355f87744fa9c169dfb78f",
+      "fdaca50a4c36b20fef57a699a08b37b925b15f73"
     ],
-    "checkpointReason": "Task history, activities, and local operation results allow returning to the latest page while an older read is pending. Late successes and failures from abandoned pages cannot replace the latest page. Clearing the task source search returns focus to the search field on Web without requesting focus on Android. All 137 task and search focus tests passed, and TypeScript type checking passed. Chromium verified that Enter and Space clear the search and allow typing the next query immediately. Android hardware and APK delivery were not tested. The latest GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "Task activity and local operation results remain visible while the same page refreshes or retries. On Web, clearing Settings search returns focus to the input, and opening a manual result moves focus to the chapter heading. Focused task and settings regressions passed, including 67 manual tests; TypeScript type checking passed. Chromium verified settings search clearing and keyboard focus on the chapter and section headings in both manual entry points. Android hardware and APK delivery were not tested. The latest GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
