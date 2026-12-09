@@ -36,11 +36,12 @@ export async function clearStagedApkDownloads(): Promise<number> {
     try {
       const stagedUri = await FileSystem.readAsStringAsync(markerUri, { encoding: FileSystem.EncodingType.UTF8 })
       if (isCacheApkUri(stagedUri)) {
-        await FileSystem.deleteAsync(stagedUri, { idempotent: true }).catch(() => undefined)
+        await FileSystem.deleteAsync(stagedUri, { idempotent: true })
         deleted += 1
       }
-    } finally {
-      await FileSystem.deleteAsync(markerUri, { idempotent: true }).catch(() => undefined)
+      await FileSystem.deleteAsync(markerUri, { idempotent: true })
+    } catch {
+      // Retain failed entries for another cleanup pass and continue with the rest.
     }
   }
   return deleted
