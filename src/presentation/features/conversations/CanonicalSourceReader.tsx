@@ -34,7 +34,7 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
   const { t, i18n } = useTranslation()
   const layout = useWorkspaceLayout()
   const controller = useCanonicalSourceController({ conversationId, messageId, citation, readLocalSource, requestedSectionId })
-  const { document, memory, chunks, citedChunk, selectedChunk, showAll, updatedAt, status } = controller
+  const { document, memory, chunks, citedChunk, selectedChunk, showAll, updatedAt, status, refreshFailed } = controller
   const [detailsKey, setDetailsKey] = useState<string>()
   const detailsIdentity = JSON.stringify([conversationId, messageId, citation.id])
   const commandFocus = useSourceActionFocus(JSON.stringify([
@@ -75,7 +75,9 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
           </View>
           <Text selectable accessibilityRole="header" style={[typography.headline, { color: colors.text }]}>{document?.title ?? citation.title}</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
-          {!detailsOpen ? <Text style={[captionStyle, { flex: 1, minWidth: 0 }]}>{t('source.currentSavedSourceSummary')}</Text> : null}
+          {refreshFailed || !detailsOpen ? <Text accessibilityRole={refreshFailed ? 'alert' : undefined} style={[captionStyle, { flex: 1, minWidth: 0 }]}>
+            {t(refreshFailed ? 'contextExperience.documentRefreshFailed' : 'source.currentSavedSourceSummary')}
+          </Text> : null}
           <IslePressable testID="source-reader-details" accessibilityRole="button" accessibilityLabel={t('source.savedSourceDetails')}
             accessibilityState={{ expanded: detailsOpen }} onPress={() => setDetailsKey(detailsOpen ? undefined : detailsIdentity)}
             style={{ minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center', paddingHorizontal: 4 }}>
@@ -83,7 +85,7 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
           </IslePressable>
           </View>
           {detailsOpen ? <View testID="source-reader-metadata" style={{ gap: 8 }}>
-            <Text style={captionStyle}>{t('source.currentSavedSourceNotice')}</Text>
+            {!refreshFailed ? <Text style={captionStyle}>{t('source.currentSavedSourceNotice')}</Text> : null}
             {updatedAt !== undefined ? <Text style={captionStyle}>
               {t('source.savedUpdatedAt', { date: formatMemoryTime(updatedAt, i18n.language) })}
             </Text> : null}
@@ -128,7 +130,7 @@ export function CanonicalSourceReader({ conversationId, messageId, messageTimest
           </Text>
           {item.headingPath?.length ? <Text style={captionStyle}>{item.headingPath.join(' / ')}</Text> : null}
           <Text selectable style={textStyle}>{item.content}</Text>
-          {document?.status === 'ready' ? <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id,
+          {document?.status === 'ready' && !refreshFailed ? <SourceExcerptAction source={{ conversationId, messageId, citationId: citation.id,
             title: document.title, documentId: document.id, chunkId: item.id, updatedAt,
             scope: 'saved', availableText: item.content }} /> : null}
         </View>

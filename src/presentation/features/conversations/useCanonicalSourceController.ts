@@ -5,7 +5,7 @@ import type { MessageCitation } from '@/types/contextContracts'
 
 type ReadState = { key: string } & (
   | { status: 'loading' | 'missing' | 'unlinked' | 'error' }
-  | { status: 'ready'; source: KnowledgeLocalSource }
+  | { status: 'ready'; source: KnowledgeLocalSource; refreshFailed?: true }
 )
 
 export function useCanonicalSourceController({ conversationId, messageId, citation, readLocalSource, requestedSectionId }: {
@@ -38,7 +38,10 @@ export function useCanonicalSourceController({ conversationId, messageId, citati
         const source = await readLocalSource(reference, { signal: controller.signal })
         if (!controller.signal.aborted) setState(source ? { key, status: 'ready', source } : { key, status: 'missing' })
       } catch {
-        if (!controller.signal.aborted) setState({ key, status: 'error' })
+        if (!controller.signal.aborted) setState(previous =>
+          previous?.key === key && previous.status === 'ready' && previous.source.type === 'knowledge'
+            ? { ...previous, refreshFailed: true }
+            : { key, status: 'error' })
       }
     })()
     return () => controller.abort()
@@ -55,6 +58,7 @@ export function useCanonicalSourceController({ conversationId, messageId, citati
   return {
     source, document, memory, chunks, citedChunk, selectedChunk, showAll,
     status: current?.status ?? 'loading',
+    refreshFailed: current?.status === 'ready' && current.refreshFailed === true,
     updatedAt: document?.updatedAt ?? memory?.updatedAt,
     visibleChunks: showAll ? chunks : selectedChunk ? [selectedChunk] : [],
     toggleSections: () => setExpandedKey(showAll ? undefined : selectionKey),

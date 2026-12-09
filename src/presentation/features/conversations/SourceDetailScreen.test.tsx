@@ -195,6 +195,49 @@ describe('CanonicalSourceReader', () => {
     expect(view.getByText(documentSource().chunks[1].content)).toBeTruthy()
   })
 
+  it.each(['retry succeeds', 'source is unavailable'] as const)('retains the saved section without its excerpt action after a focus refresh fails until %s', async (recovery) => {
+    const saved = documentSource()
+    const refreshed = documentSource()
+    refreshed.chunks[1].content = 'Refreshed saved section'
+    const read = jest.fn<ReturnType<Read>, Parameters<Read>>()
+      .mockResolvedValueOnce(saved).mockRejectedValueOnce(new Error('temporarily unavailable'))
+      .mockResolvedValueOnce(recovery === 'retry succeeds' ? refreshed : undefined)
+    const props = readerProps(read)
+    const view = await render(<CanonicalSourceReader {...props} />)
+    const list = view.getByTestId('canonical-source-reader')
+    const section = () => within(view.getByTestId('source-section-chunk-1'))
+    const excerptAction = { name: 'source.excerpt.choose' }
+    expect(section().getByRole('button', excerptAction)).toBeTruthy()
+
+    async function refocus() {
+      mockSourceFocused = false
+      try {
+        await view.rerender(<CanonicalSourceReader {...props} />)
+      } finally {
+        mockSourceFocused = true
+      }
+      await view.rerender(<CanonicalSourceReader {...props} />)
+    }
+    await refocus()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(view.queryByText(saved.chunks[1].content)).not.toBeNull()
+    expect(view.getByTestId('canonical-source-reader')).toBe(list)
+    expect(view.getByText('contextExperience.documentRefreshFailed')).toBeTruthy()
+    expect(section().queryByRole('button', excerptAction)).toBeNull()
+
+    if (recovery === 'retry succeeds') {
+      await fireEvent.press(view.getByRole('button', { name: 'source.refreshSavedSource' }))
+      expect(section().getByText(refreshed.chunks[1].content)).toBeTruthy()
+      expect(section().getByRole('button', excerptAction)).toBeTruthy()
+    } else {
+      await refocus()
+      expect(view.getByText('source.savedSourceMissing')).toBeTruthy()
+    }
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(view.queryByText(saved.chunks[1].content)).toBeNull()
+    expect(view.queryByText('contextExperience.documentRefreshFailed')).toBeNull()
+  })
+
   it('does not resolve an unlinked citation by title, excerpt, URL, or ordinal', async () => {
     const read = jest.fn<ReturnType<Read>, Parameters<Read>>()
     const view = await render(<CanonicalSourceReader {...readerProps(read)} citation={{ ...citation, documentId: undefined }} />)
