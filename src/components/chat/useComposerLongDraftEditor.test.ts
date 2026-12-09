@@ -261,6 +261,27 @@ describe("useComposerLongDraftEditor", () => {
     expect(result.current.editor.sizeMode).toBe("review");
   });
 
+  it.each(["typing", "Markdown"] as const)("preserves an undone next draft from %s after the send succeeds", async (entry) => {
+    const { result } = await renderHook(() => useHarness("sent draft"));
+    await act(async () => result.current.editor.beginOptimisticSend());
+    await act(async () => {
+      if (entry === "typing") result.current.editor.changeText("next draft");
+      else result.current.editor.applyMarkdown("quote");
+    });
+    const nextDraft = result.current.value;
+    await act(async () => result.current.editor.undo());
+    expect(result.current.value).toBe("");
+    expect(result.current.editor.canRedo).toBe(true);
+
+    await act(async () => result.current.editor.completeSuccessfulSend());
+    expect(result.current.editor.canRedo).toBe(true);
+    await act(async () => result.current.editor.redo());
+    expect(result.current.value).toBe(nextDraft);
+    await act(async () => result.current.editor.undo());
+    expect(result.current.value).toBe("");
+    expect(result.current.editor.canUndo).toBe(false);
+  });
+
   it("keeps a formatted next draft independent of the sent edit history", async () => {
     const { result } = await renderHook(() => useHarness("sent draft"));
     await act(async () => result.current.editor.changeText("sent draft edited"));

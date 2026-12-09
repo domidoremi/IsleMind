@@ -289,9 +289,11 @@ export function Composer({
     onTranscript: appendVoiceTranscript,
   })
   const cancelVoiceInput = voiceInput.cancel
+  const resetDraftEditor = editor.resetDraft
   useEffect(() => subscribeConversationComposerDraftReset(() => {
+    resetDraftEditor()
     void cancelVoiceInput()
-  }), [cancelVoiceInput])
+  }), [cancelVoiceInput, resetDraftEditor])
   const recording = voiceInput.state.phase === 'recording'
   const voiceBusy = composerVoiceIsBusy(voiceInput.state)
   const voiceHardUnavailable = voiceInput.state.phase === 'error' && (

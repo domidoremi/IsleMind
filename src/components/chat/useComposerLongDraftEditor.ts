@@ -256,6 +256,16 @@ export function useComposerLongDraftEditor({
     ],
   );
 
+  const resetDraft = useCallback(() => {
+    sendPendingRef.current = false;
+    newDraftDuringSendRef.current = false;
+    valueRef.current = "";
+    const empty = { text: "", selection: { start: 0, end: 0 } };
+    changeSelection(empty.selection);
+    updateHistory(resetComposerEditHistory(historyRef.current, empty));
+    updateSize(createComposerSizeState());
+  }, [changeSelection, updateHistory, updateSize]);
+
   useLayoutEffect(() => {
     if (valueRef.current === value) return;
     valueRef.current = value;
@@ -320,6 +330,7 @@ export function useComposerLongDraftEditor({
     },
     undo: () => applyHistory(undoComposerEdit(historyRef.current)),
     redo: () => applyHistory(redoComposerEdit(historyRef.current)),
+    resetDraft,
     captureSendRecovery: (): ComposerSendRecovery => ({
       sizeState: sizeStateRef.current,
       history: historyRef.current,
@@ -336,10 +347,13 @@ export function useComposerLongDraftEditor({
       onValueChange("");
     },
     completeSuccessfulSend: () => {
+      if (!sendPendingRef.current) return;
       sendPendingRef.current = false;
       if (valueRef.current.length === 0) {
-        const empty = { text: "", selection: { start: 0, end: 0 } };
-        updateHistory(resetComposerEditHistory(historyRef.current, empty));
+        if (!newDraftDuringSendRef.current) {
+          const empty = { text: "", selection: { start: 0, end: 0 } };
+          updateHistory(resetComposerEditHistory(historyRef.current, empty));
+        }
         updateSize(createComposerSizeState());
       }
       newDraftDuringSendRef.current = false;
@@ -372,12 +386,7 @@ export function useComposerLongDraftEditor({
       onValueChange(restoredText);
     },
     clearText: () => {
-      sendPendingRef.current = false;
-      valueRef.current = "";
-      const empty = { text: "", selection: { start: 0, end: 0 } };
-      changeSelection(empty.selection);
-      updateHistory(resetComposerEditHistory(historyRef.current, empty));
-      updateSize(createComposerSizeState());
+      resetDraft();
       markDraftChanged("");
       onValueChange("");
       focusAfterTool();

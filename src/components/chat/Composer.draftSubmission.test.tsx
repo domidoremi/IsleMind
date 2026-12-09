@@ -2612,6 +2612,64 @@ it.each(['before rejection', 'after rejection'] as const)('keeps both attachment
   }
 })
 
+it.each([
+  { action: 'undo', outcome: 'accepted' },
+  { action: 'redo', outcome: 'accepted' },
+  { action: 'undo', outcome: 'rejected' },
+  { action: 'redo', outcome: 'rejected' },
+] as const)('forgets cleared $action history and keeps new history when the old send is $outcome', async ({ action, outcome }) => {
+  const key = `clear-during-send-${action}-${outcome}`
+  const persistence = createConversationComposerDraftPersistence({ storage: {
+    read: async () => null, write: async () => {}, remove: async () => {},
+  } })
+  let finishSend!: () => void
+  const sending = new Promise<void | false>(resolve => { finishSend = () => resolve(outcome === 'accepted' ? undefined : false) })
+  const onSend = jest.fn(() => sending)
+  bindConversationComposerDraftPersistence(persistence)
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  const discardedDraft = 'Discard this next draft.\nSecond line.\nThird line.\nFourth line.\nFifth line.\nSixth line.\nSeventh line.'
+  const freshDraft = 'Fresh draft after clearing.\nSecond line.\nThird line.\nFourth line.\nFifth line.\nSixth line.\nSeventh line.'
+
+  try {
+    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={onSend}
+      viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const input = () => screen.getByLabelText('chat.inputAccessibility')
+    await fireEvent.changeText(input(), 'Message being sent')
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.sendMessage' }))
+    expect(onSend).toHaveBeenCalledTimes(1)
+    await fireEvent.changeText(input(), discardedDraft)
+    await fireEvent(input(), 'contentSizeChange', { nativeEvent: { contentSize: { width: 300, height: 8 * 22 + 16 } } })
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerExpandDraft' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerQuote' }))
+    if (action === 'redo') await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
+
+    await act(async () => { await resetConversationComposerDrafts(() => persistence.clear()) })
+    expect(input()).toHaveProp('value', '')
+    expect(screen.queryByRole('button', { name: 'chat.composerUndo', disabled: false })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'chat.composerRedo', disabled: false })).toBeNull()
+    await fireEvent.changeText(input(), freshDraft)
+    await fireEvent(input(), 'contentSizeChange', { nativeEvent: { contentSize: { width: 300, height: 8 * 22 + 16 } } })
+    const expand = screen.queryByRole('button', { name: 'chat.composerExpandDraft' })
+    if (expand) await fireEvent.press(expand)
+    expect(screen.getByRole('button', { name: 'chat.composerRedo' })).toBeDisabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
+    expect(input()).toHaveProp('value', '')
+    expect(screen.queryByRole('button', { name: 'chat.composerUndo', disabled: false })).toBeNull()
+    expect(screen.getByRole('button', { name: 'chat.composerRedo' })).toBeEnabled()
+
+    await act(async () => { finishSend(); await sending })
+    expect(input()).toHaveProp('value', '')
+    expect(screen.getByRole('button', { name: 'chat.composerRedo' })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerRedo' }))
+    expect(input()).toHaveProp('value', freshDraft)
+  } finally {
+    await act(async () => { finishSend(); await sending })
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+  }
+})
+
 it('keeps a file added after reset without restoring the rejected draft', async () => {
   const key = 'reset-during-send'
   const text = 'Notes discarded by reset.'
