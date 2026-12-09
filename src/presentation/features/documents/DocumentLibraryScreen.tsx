@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { router } from 'expo-router'
 import { Platform, StyleSheet, View, type GestureResponderEvent, type TextInput } from 'react-native'
 import { FlatList } from '@/components/ui/AppScrollView'
@@ -30,6 +30,20 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
   const [showStorage, setShowStorage] = useState(false)
   const searchRef = useRef<TextInput>(null)
   const titleRef = useRef<View>(null)
+  const commandsHost = useRef<HTMLElement | null>(null)
+  const setCommandsHost = useCallback((view: View | null) => {
+    if (Platform.OS !== 'web') return
+    const previous = commandsHost.current
+    commandsHost.current = view as unknown as HTMLElement | null
+    const owner = previous?.ownerDocument
+    if (view || !previous || !owner || !previous.contains(owner.activeElement)) return
+
+    // Read focus before removal, then move it only if the browser lost it.
+    queueMicrotask(() => {
+      if (commandsHost.current || owner.activeElement !== owner.body) return
+      (titleRef.current as unknown as HTMLElement | null)?.focus({ preventScroll: true })
+    })
+  }, [])
   const emptyCatalog = status === 'ready' && !retainingRows && !query.trim()
 
   function focusAfterClear(trigger?: Element) {
@@ -59,7 +73,7 @@ export default function DocumentLibraryScreen({ repository }: { repository: Docu
       icon={color => <AppIcon name="add" size={16} color={color} />} onPress={create} /> : undefined}>
     <View testID={retainingRows ? 'document-library-catalog' : undefined}
       style={[styles.workspace, { paddingHorizontal: layout.gutter, maxWidth: WORKSPACE_LIST_MAX_WIDTH }]}>
-      {!emptyCatalog ? <View testID="document-library-commands" style={styles.commands}>
+      {!emptyCatalog ? <View ref={setCommandsHost} testID="document-library-commands" style={styles.commands}>
         <DocumentCatalogCommands controller={controller} searchRef={searchRef} onClearFocus={focusAfterClear} />
         {status === 'error' ? <View testID="document-library-read-error" style={styles.readError}>
           <AppIcon name="warning" size={18} color={colors.ui.tone.danger.foreground} />

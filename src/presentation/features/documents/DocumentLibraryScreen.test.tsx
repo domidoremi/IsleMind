@@ -252,6 +252,52 @@ it('retains the loaded catalog and search on refresh failure, then searches the 
   expect(list).toHaveBeenCalledTimes(3)
 })
 
+it.each(['search', 'another control'] as const)('keeps Web focus when a delayed refresh empties the catalog while %s is focused', async focus => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}, other = {}
+  const ownerDocument = { body, activeElement: body }
+  const input = { ownerDocument, isConnected: true }
+  const title = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = title }) }
+  const commands = { ownerDocument, isConnected: true, contains: (node: unknown) => node === input }
+  mockSearchInput = input as unknown as TextInput
+  mockPageTitle = title as unknown as View
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalView = native.View
+  function CommandHost({ ref, ...props }: ViewProps & { ref?: Ref<View> }) {
+    useImperativeHandle(ref, () => commands as unknown as View, [])
+    useLayoutEffect(() => () => {
+      // Model the host removing the input after detaching the command View's ref.
+      commands.isConnected = false
+      input.isConnected = false
+      if (commands.contains(ownerDocument.activeElement)) ownerDocument.activeElement = body
+    }, [])
+    return <OriginalView {...props} />
+  }
+  const viewHost = jest.spyOn(native, 'View', 'get').mockReturnValue(function FocusHost(props: ViewProps) {
+    return props.testID === 'document-library-commands' ? <CommandHost {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof OriginalView)
+  let finish!: (rows: DocumentSummary[]) => void
+  const list = jest.fn().mockResolvedValueOnce([summaries()[0]])
+    .mockImplementationOnce(() => new Promise<DocumentSummary[]>(resolve => { finish = resolve }))
+  const repo = repository(list)
+  try {
+    const view = await render(<DocumentLibraryScreen repository={repo} />)
+    await act(async () => { mockFocusEvents!.blur(); mockFocusEvents!.focus() })
+    expect(view.getByTestId('document-row-first')).toBeVisible()
+    expect(view.getByTestId('document-library-status').props.phase).toBe('pending')
+    expect(view.getByLabelText('documents.search')).toBeVisible()
+    ownerDocument.activeElement = input
+    if (focus === 'another control') ownerDocument.activeElement = other
+
+    await act(() => finish([]))
+
+    expect(view.queryByTestId('document-library-commands')).toBeNull()
+    expect(view.getByTestId('document-library-create')).toBeEnabled()
+    expect(ownerDocument.activeElement).toBe(focus === 'search' ? title : other)
+    expect(list).toHaveBeenCalledTimes(2)
+  } finally { viewHost.mockRestore(); platform.restore() }
+})
+
 it.each([
   { name: 'initial read success', retained: false, platform: 'web', focused: true, outcome: 'success' },
   { name: 'initial read failure', retained: false, platform: 'web', focused: true, outcome: 'failure' },
