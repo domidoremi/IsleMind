@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.56",
-  "sourceAndroidVersionCode": 181,
-  "includedThroughCommit": "f2f303d4c84b474b55327c0f62117ea683279721",
+  "sourceVersion": "1.1.57",
+  "sourceAndroidVersionCode": 182,
+  "includedThroughCommit": "6163fa209eb8318f7f290a8fa159a4aa4969443e",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.55",
-    "previousVersionCommit": "b1a568f110be8ecce5d92605c2c8807e3164715d",
-    "previousIncludedThroughCommit": "fdaca50a4c36b20fef57a699a08b37b925b15f73",
+    "previousVersion": "1.1.56",
+    "previousVersionCommit": "a7b2388a93c6a018cca15d4cd1ac7736c394fc6b",
+    "previousIncludedThroughCommit": "f2f303d4c84b474b55327c0f62117ea683279721",
     "verifiedLatestPushes": [
-      "9b93ef3549539e325b8b0fef24837b454f238784",
-      "f2f303d4c84b474b55327c0f62117ea683279721"
+      "c3307cfcd540907371167e0c0ea634d6ee2257fb",
+      "6163fa209eb8318f7f290a8fa159a4aa4969443e"
     ],
-    "checkpointReason": "Users can go back while the next usage page loads, and abandoned responses cannot replace the current page. When a saved link points past the end of usage history, Previous page returns directly to the last available page, or to the first page if the history is empty. The screen no longer shows an inverted range. The 174 focused usage tests and TypeScript type checking passed. Browser and Android hardware verification and APK delivery were not tested for these changes. The latest GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "Keyboard users can clear Web manual search without losing focus, and returning from a chapter restores focus to the index without losing the search or its scroll position. The 73 focused Jest tests and TypeScript type checking passed. Chromium checks covered the standalone manual, the settings modal, a direct chapter link, and a short viewport. Android hardware and APK delivery were not verified. The latest GitHub Release and APK candidate retain their recorded identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
