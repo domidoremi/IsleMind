@@ -121,6 +121,7 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
   const historyConnection = useRef(0)
   const connected = useRef(state.connected); connected.current = state.connected
   const pendingHistoryRead = useRef<{ reload: boolean } | null>(null)
+  const previousSessionState = useRef(session.state)
   const messageList = useRef<FlatList<MaterializedItem>>(null)
   const runningActions = useRef(0)
   const stopInFlight = useRef(false); const stopVersion = useRef(0)
@@ -211,7 +212,11 @@ export function DesktopSessionView({ session, state, port, refresh, back }: { se
     const timer = setInterval(() => { if (mounted.current && [3, 4].includes(latest.current.state) && Object.keys(expandedRef.current).length === 0) void readHistory() }, 1500)
     return () => { mounted.current = false; historyConnection.current += 1; pendingHistoryRead.current = null; clearInterval(timer) }
   }, [session.sessionId, state.connected]) // An issued history view stays fixed while new events continue.
-  useEffect(() => { if (session.state === 2 && Object.keys(expandedRef.current).length === 0) void readHistory() }, [session.state])
+  useEffect(() => {
+    const changed = previousSessionState.current !== session.state
+    previousSessionState.current = session.state
+    if (changed && session.state === 2 && Object.keys(expandedRef.current).length === 0) void readHistory('', true)
+  }, [session.state])
   useEffect(() => {
     if (!submittedMessage) return
     const receipt = state.receipts.find(r => r.commandId === submittedMessage.commandId)

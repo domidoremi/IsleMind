@@ -166,6 +166,41 @@ it.each(['stale', 'stale-then-failed', 'denied', 'unknown'])(
   },
 )
 
+it.each([3, 4])('shows the final computer reply after state %i ends while history is still loading', async runningState => {
+  const f = fixture()
+  f.session = { ...f.session, state: runningState, activeTurnId: 'computer-turn' }
+  f.state = { ...f.state, leasedSessions: [] }
+  let finishOld!: (response: unknown) => void
+  const old = new Promise(resolve => { finishOld = resolve })
+  const page = (text: string, viewId: string) => ({ message: { sessionHistory: {
+    historyViewId: viewId, nextBeforePageCursor: '', items: [{ itemId: 'computer-reply', content: { message: {
+      role: 2, contentAvailable: true, utf8Prefix: Array.from(new TextEncoder().encode(text)), nextContentCursor: '',
+    } } }],
+  } } })
+  const execute = f.execute.getMockImplementation()!
+  let reads = 0
+  f.execute.mockImplementation(async action => {
+    if (action.type !== 'history') return execute(action)
+    return ++reads === 1 ? old : page('Finished on the computer.', 'final-view')
+  })
+  const element = () => <DesktopSessionView session={f.session} state={{ ...f.state, sessions: [f.session] }} port={f.port} refresh={f.refresh} back={() => {}} />
+  const screen = await render(element())
+  try {
+    f.session = { ...f.session, state: 2, activeTurnId: '', sessionRevision: '8' }
+    await screen.rerender(element())
+    expect(reads).toBe(1)
+
+    await act(async () => { finishOld(page('Still working on the computer.', 'old-view')) })
+
+    expect(screen.getByText('Finished on the computer.')).toBeTruthy()
+    expect(screen.queryByText('Still working on the computer.')).toBeNull()
+    expect(f.execute.mock.calls.map(([action]) => action.type)).toEqual(['history', 'history'])
+  } finally {
+    finishOld({})
+    await screen.unmount()
+  }
+})
+
 it.each(['late page', 'late error'])('reads from the reconnected Bridge and ignores the old %s', async outcome => {
   const f = fixture()
   let finishOld!: (response: unknown) => void
