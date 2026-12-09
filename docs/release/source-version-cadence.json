@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.57",
-  "sourceAndroidVersionCode": 182,
-  "includedThroughCommit": "6163fa209eb8318f7f290a8fa159a4aa4969443e",
+  "sourceVersion": "1.1.58",
+  "sourceAndroidVersionCode": 183,
+  "includedThroughCommit": "262a22e99b8cd27daa27f30e18386802f5075489",
   "lastUpdate": {
     "date": "2026-12-09",
-    "previousVersion": "1.1.56",
-    "previousVersionCommit": "a7b2388a93c6a018cca15d4cd1ac7736c394fc6b",
-    "previousIncludedThroughCommit": "f2f303d4c84b474b55327c0f62117ea683279721",
+    "previousVersion": "1.1.57",
+    "previousVersionCommit": "8d37b580d41e92012b3d0eba31383e3f7799bb54",
+    "previousIncludedThroughCommit": "6163fa209eb8318f7f290a8fa159a4aa4969443e",
     "verifiedLatestPushes": [
-      "c3307cfcd540907371167e0c0ea634d6ee2257fb",
-      "6163fa209eb8318f7f290a8fa159a4aa4969443e"
+      "0b3fe28a0f77369b579f8e632ccc823d266e68de",
+      "262a22e99b8cd27daa27f30e18386802f5075489"
     ],
-    "checkpointReason": "Keyboard users can clear Web manual search without losing focus, and returning from a chapter restores focus to the index without losing the search or its scroll position. The 73 focused Jest tests and TypeScript type checking passed. Chromium checks covered the standalone manual, the settings modal, a direct chapter link, and a short viewport. Android hardware and APK delivery were not verified. The latest GitHub Release and APK candidate retain their recorded identities."
+    "checkpointReason": "Web manual links opened with the keyboard focus their destination section. Using Back after activating a search result or chapter link returns to the original control and keeps the scroll position. The 81 focused Jest tests and TypeScript type checking passed; Chromium verified the direct Back paths and that explicit Contents navigation keeps its behavior. A subsequent Back after Forward can still remount the directory and clear its search. Android hardware and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
