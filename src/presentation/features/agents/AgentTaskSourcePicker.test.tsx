@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
-import { AccessibilityInfo, Platform } from 'react-native'
+import { AccessibilityInfo, Platform, TextInput } from 'react-native'
 import type { ConversationSummary, ConversationSummaryPage, ConversationSummaryPageInput, ConversationSummaryReader } from '@/modules/conversations'
 import { AgentTaskSourcePicker } from './AgentTaskSourcePicker'
 
@@ -85,6 +85,27 @@ it('cancels superseded searches, ignores stale completions and restores recent t
   await fireEvent.press(picker.view.getByRole('button', { name: 'common.clearSearch' }))
   await waitFor(() => expect(picker.view.getByText('Recent notes')).toBeTruthy())
   expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: undefined, query: '' }))
+})
+
+it.each(['web', 'android'] as const)('clears the retained source search with the expected focus on %s', async os => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const focus = jest.spyOn(TextInput.prototype, 'focus').mockClear()
+  try {
+    const { view } = await setup(async () => ({ summaries: [summary('recent', 'Recent notes')], hasMore: false }))
+    const search = view.getByLabelText('taskExperience.searchSource')
+    await fireEvent.changeText(search, 'receipts')
+    expect(search).toHaveProp('value', 'receipts')
+    const clear = { name: 'common.clearSearch' }
+    await fireEvent.press(view.getByRole('button', clear))
+    expect(view.queryByRole('button', clear)).toBeNull()
+    expect(view.getByLabelText('taskExperience.searchSource')).toBe(search)
+    expect(search).toHaveProp('value', '')
+    expect(focus).toHaveBeenCalledTimes(os === 'web' ? 1 : 0)
+    await view.unmount()
+  } finally {
+    focus.mockRestore()
+    platform.restore()
+  }
 })
 
 it('keeps the current matches while retrying an older page of the same search', async () => {

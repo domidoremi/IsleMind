@@ -7,7 +7,7 @@ import { AppIcon } from '@/components/ui/AppIcon'
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
 import { Modal } from '@/components/ui/AppModal'
 import { FlatList } from '@/components/ui/AppScrollView'
-import { Text } from '@/components/ui/AppText'
+import { Text, type TextInput } from '@/components/ui/AppText'
 import { FeedbackAnnouncement } from '@/components/ui/FeedbackGlyph'
 import { IsleButton, IsleIconButton, IslePressable, IsleSearchField } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -30,6 +30,7 @@ export function AgentTaskSourcePicker({ repository, onClose, onSelect, onOpenCha
   const [query, setQuery] = useState('')
   const moved = useRef(false)
   const titleRef = useRef<View>(null)
+  const searchRef = useRef<TextInput>(null)
   const needle = normalizeSearchText(query)
   const untitledTitle = t('conversation.untitled')
   const web = Platform.OS === 'web'
@@ -59,7 +60,8 @@ export function AgentTaskSourcePicker({ repository, onClose, onSelect, onOpenCha
               {color => <AppIcon name="close" size={18} color={color} />}
             </IsleIconButton>
           </View>
-          <IsleSearchField testID="agent-task-source-search" value={query} onChangeText={setQuery} onClear={() => setQuery('')}
+          <IsleSearchField testID="agent-task-source-search" inputRef={searchRef} value={query} onChangeText={setQuery}
+            onClear={web ? () => searchRef.current?.focus() : undefined}
             maxLength={200} autoCorrect={false} autoCapitalize="none" clearAccessibilityLabel={t('common.clearSearch')}
             placeholder={t('taskExperience.searchSource')} accessibilityLabel={t('taskExperience.searchSource')} />
           {/* Only the results reset on a new search; the input keeps focus and selection. */}
