@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.66",
-  "sourceAndroidVersionCode": 191,
-  "includedThroughCommit": "a8a361fef53dd766bf5d74d69c96afa791567c64",
+  "sourceVersion": "1.1.67",
+  "sourceAndroidVersionCode": 192,
+  "includedThroughCommit": "531408517181ca4f62826d5ff7676e3578a3e02d",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.65",
-    "previousVersionCommit": "22e56f58cf02a1db146ab5015a9f361092eb2e66",
-    "previousIncludedThroughCommit": "0349986fd1f2ed1b0c5ca5f9f011cfdabe54f3fb",
+    "previousVersion": "1.1.66",
+    "previousVersionCommit": "dc6f899b91ce6113d6832215d59389feb8bdd70b",
+    "previousIncludedThroughCommit": "a8a361fef53dd766bf5d74d69c96afa791567c64",
     "verifiedLatestPushes": [
-      "a8a361fef53dd766bf5d74d69c96afa791567c64"
+      "531408517181ca4f62826d5ff7676e3578a3e02d"
     ],
-    "checkpointReason": "Web gallery and camera image imports now read the browser File through the existing bounded Base64 reader instead of calling the unavailable native filesystem. The attachment retains its source MIME, filename and actual byte count, with File metadata as a fallback. Successful imports, oversized files and read failures all revoke the picker Blob URL. This restores a broken primary attachment workflow on Web and warrants a source patch. Five image compression, attachment and provider suites passed all 162 cases, including Web gallery and camera success, metadata fallback, size boundaries, read failure and cancellation; TypeScript checking passed. The included commit was verified on remote main. Real browser gallery and camera interaction, native device workflows, live provider acceptance, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Image cleanup now distinguishes the original URI from an independently generated compression output. Skipped or failed compression no longer routes a non-cache original through forced temporary-file deletion. A newly generated JPEG that cannot be handed to the caller because output stat fails is cleaned by the compression service before falling back to the original; deletion failure does not block that fallback. Protecting source image data warrants a source patch. Eight new regression cases failed against the previous implementation; after the fix all 52 image compression, native image attachment and Web/document attachment cases passed, along with TypeScript checking. The included commit was verified on remote main. Real filesystem failure and deletion permissions, device image import workflows, live provider acceptance, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
