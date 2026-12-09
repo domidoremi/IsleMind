@@ -129,7 +129,7 @@ export function AgentTasksScreen({ runtime, conversationId, source, pageHeadingR
     </Text> : null}
     renderItem={({ item }) => <AgentTaskListItem run={item} onOpen={() => onOpenRun(item.id)} />}
     ListFooterComponent={before || nextHistoryPageBefore ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 12 }}>
-        {before ? <IsleButton testID="agent-tasks-latest" label={t('taskExperience.latest')} disabled={historyLoading} onPress={event => changePage(event)} /> : null}
+        {before ? <IsleButton testID="agent-tasks-latest" label={t('taskExperience.latest')} onPress={event => changePage(event)} /> : null}
         {nextHistoryPageBefore ? <IsleButton testID="agent-tasks-older" label={t('taskExperience.older')} disabled={historyLoading}
           onPress={event => changePage(event, nextHistoryPageBefore)} /> : null}
     </View> : null} />

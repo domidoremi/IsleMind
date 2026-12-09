@@ -312,6 +312,38 @@ it('filters the current page and reaches older records without dispatching or lo
   await view.unmount()
 })
 
+it.each(['succeeds', 'fails'])('returns to the latest tasks before an abandoned older history read %s', async outcome => {
+  const fx = fixture()
+  const latest = Array.from({ length: 50 }, (_, index) => ({
+    ...fx.run, id: asAssistantRunId(`recent-${index}`), createdAt: 100 - index,
+  }))
+  const older = { ...fx.run, id: asAssistantRunId('older-record'), createdAt: 50 }
+  const refreshed = { ...fx.run, id: asAssistantRunId('newest-record'), createdAt: 101 }
+  let finishOlder!: () => void
+  fx.mocks.listRuns.mockResolvedValueOnce([...latest, older])
+    .mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finishOlder = () => outcome === 'fails' ? reject(new Error('Older history unavailable')) : resolve([older])
+    }))
+    .mockResolvedValue([refreshed])
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} onOpenRun={jest.fn()} onManageAgents={jest.fn()} />)
+  await fireEvent.press(await view.findByTestId('agent-tasks-older'))
+  expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, { createdAt: 51, id: 'recent-49' })
+  expect(view.getByText('agentTasks.loading')).toBeTruthy()
+  const back = view.getByTestId('agent-tasks-latest')
+  expect(back).toBeEnabled()
+  await fireEvent.press(back)
+  await view.findByTestId('agent-task-newest-record')
+  expect(fx.mocks.listRuns).toHaveBeenLastCalledWith(undefined, undefined)
+  expect(view.queryByTestId('agent-tasks-latest')).toBeNull()
+
+  await act(async () => finishOlder())
+  expect(view.getByTestId('agent-task-newest-record')).toBeTruthy()
+  expect(view.queryByTestId('agent-task-older-record')).toBeNull()
+  expect(view.queryByText('agentTasks.historyLoadFailed')).toBeNull()
+  expect(view.getByRole('button', { name: 'agentTasks.refresh' })).toBeEnabled()
+  await view.unmount()
+})
+
 async function openOlderHistoryPage() {
   const fx = fixture()
   const cursorRow = { ...fx.run, id: asAssistantRunId('cursor-m'), createdAt: 51 }
