@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.65",
-  "sourceAndroidVersionCode": 190,
-  "includedThroughCommit": "0349986fd1f2ed1b0c5ca5f9f011cfdabe54f3fb",
+  "sourceVersion": "1.1.66",
+  "sourceAndroidVersionCode": 191,
+  "includedThroughCommit": "a8a361fef53dd766bf5d74d69c96afa791567c64",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.64",
-    "previousVersionCommit": "e7fbefbf425e2091574c78117e419be66192639f",
-    "previousIncludedThroughCommit": "22d7305df420dc186ce330ae686d54e33055ac62",
+    "previousVersion": "1.1.65",
+    "previousVersionCommit": "22e56f58cf02a1db146ab5015a9f361092eb2e66",
+    "previousIncludedThroughCommit": "0349986fd1f2ed1b0c5ca5f9f011cfdabe54f3fb",
     "verifiedLatestPushes": [
-      "942de070818a569ef6eeca1b7d5f585bbeb91925",
-      "0349986fd1f2ed1b0c5ca5f9f011cfdabe54f3fb"
+      "a8a361fef53dd766bf5d74d69c96afa791567c64"
     ],
-    "checkpointReason": "Chat image compression now uses the source dimensions to fit both pixel limits with one scale, preserving the aspect ratio of landscape, portrait and panoramic images. Images already within the pixel limits still transcode to JPEG without enlargement. This fixes visible image distortion in the attachment request path and warrants a source patch. The callback dimension lookup works with the installed React Native and Web contracts; lookup failure preserves the source format through the existing fallback. Three image compression and attachment suites passed all 32 cases, TypeScript checking passed, and the provider compatibility fixture passed syntax checking. The stale Settings search source assertion now permits inputRef while retaining controlled input requirements; the release-readiness compatibility suite and 22 Settings behavior cases passed. Both included commits were verified on remote main. Real device JPEG output, Android Glide EXIF decoding consistency, browser image decoding, live provider acceptance, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Web gallery and camera image imports now read the browser File through the existing bounded Base64 reader instead of calling the unavailable native filesystem. The attachment retains its source MIME, filename and actual byte count, with File metadata as a fallback. Successful imports, oversized files and read failures all revoke the picker Blob URL. This restores a broken primary attachment workflow on Web and warrants a source patch. Five image compression, attachment and provider suites passed all 162 cases, including Web gallery and camera success, metadata fallback, size boundaries, read failure and cancellation; TypeScript checking passed. The included commit was verified on remote main. Real browser gallery and camera interaction, native device workflows, live provider acceptance, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
