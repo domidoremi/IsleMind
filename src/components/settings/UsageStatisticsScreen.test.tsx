@@ -124,6 +124,17 @@ function usageSnapshot(ids: string[]): UsageStatisticsSnapshot {
     trends: [], providers: [], models: [], conversations: ids.map(conversationId => ({ ...summary, conversationId, lastOccurredAt: 1 })) }
 }
 
+function usageRequestPage(id: string, providerId: string, endAt: number, hasMore = false): UsageStatisticsSnapshot {
+  const empty = usageSnapshot([])
+  const request: UsageRequestSummary = {
+    reference: { kind: 'request', id }, occurredAt: endAt - 1000, completedAt: endAt - 500,
+    originalProviderId: providerId, originalModel: 'model', providerId, providerName: 'Same connection name',
+    requestedModel: 'model', status: 'success', operationSource: 'chat', attemptCount: 1,
+    retryCount: 0, failoverCount: 0, summary: empty.summary,
+  }
+  return { ...empty, requests: { requests: [request], total: 101, hasMore } }
+}
+
 it.each([
   { duration: 119_500, expected: '2m 0s' },
   { duration: 179_999, expected: '3m 0s' },
@@ -415,19 +426,9 @@ it.each([
 it.each(['connection', 'page'] as const)('does not open a stale request while switching %s', async change => {
   const endAt = 1_700_000_000_000
   const initial = parseUsageRoute({ range: 'all', providerId: 'provider-a', view: 'requests', endAt: String(endAt) })
-  const buildPage = (id: string, providerId: string): UsageStatisticsSnapshot => {
-    const empty = usageSnapshot([])
-    const request: UsageRequestSummary = {
-      reference: { kind: 'request', id }, occurredAt: endAt - 1000, completedAt: endAt - 500,
-      originalProviderId: providerId, originalModel: 'model', providerId, providerName: 'Same connection name',
-      requestedModel: 'model', status: 'success', operationSource: 'chat', attemptCount: 1,
-      retryCount: 0, failoverCount: 0, summary: empty.summary,
-    }
-    return { ...empty, requests: { requests: [request], total: 101, hasMore: id === 'old' } }
-  }
   let finish!: (value: UsageStatisticsSnapshot) => void
   const pending = new Promise<UsageStatisticsSnapshot>(resolve => { finish = resolve })
-  mockLoadStatistics.mockResolvedValueOnce(buildPage('old', 'provider-a')).mockReturnValueOnce(pending)
+  mockLoadStatistics.mockResolvedValueOnce(usageRequestPage('old', 'provider-a', endAt, true)).mockReturnValueOnce(pending)
   await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} />)
   expect(mockContent.requests.map(request => request.id)).toEqual(['request:old'])
 
@@ -440,12 +441,39 @@ it.each(['connection', 'page'] as const)('does not open a stale request while sw
   expect(mockContent.requests).toEqual([])
   expect(mockContent.state).toBe('loading')
 
-  await act(() => finish(buildPage('current', providerId)))
+  await act(() => finish(usageRequestPage('current', providerId, endAt)))
   expect(mockContent.requests.map(request => request.id)).toEqual(['request:current'])
   await act(() => mockContent.onRequestPress('request:current'))
   expect(router.push).toHaveBeenCalledWith({ pathname: '/request/[id]', params: expect.objectContaining({
     providerId, offset: offset ? String(offset) : undefined, endAt: String(endAt), id: 'current', returnTo: 'usage',
   }) })
+})
+
+it.each(['success', 'error'] as const)('ignores a late %s from a usage page the user left while loading', async outcome => {
+  const endAt = 1_700_000_000_000
+  const providerId = 'provider-a'
+  const initial = parseUsageRoute({ range: 'all', providerId, view: 'requests', endAt: String(endAt) })
+  let complete!: () => void
+  const pending = new Promise<UsageStatisticsSnapshot>((resolve, reject) => {
+    complete = () => outcome === 'success'
+      ? resolve(usageRequestPage('abandoned', providerId, endAt))
+      : reject(new Error('Abandoned page unavailable'))
+  })
+  mockLoadStatistics
+    .mockResolvedValueOnce(usageRequestPage('before', providerId, endAt, true))
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(usageRequestPage('returned', providerId, endAt, true))
+  await render(<UsageStatisticsScreen initialFilters={initial.filters} initialView={initial.view} />)
+
+  await act(() => mockContent.onLoadMore?.())
+  expect(mockContent.state).toBe('loading')
+  expect(mockLoadStatistics.mock.calls.at(-1)?.[0].offset).toBe(100)
+  await act(() => mockContent.onPreviousPage?.())
+  expect(mockLoadStatistics.mock.calls.at(-1)?.[0].offset).toBe(0)
+  expect(mockContent.requests.map(item => item.id)).toEqual(['request:returned'])
+  await act(complete)
+  expect(mockContent.state).toBe('ready')
+  expect(mockContent.requests.map(item => item.id)).toEqual(['request:returned'])
 })
 
 it('looks up saved conversation groups only on their tab and retains untitled and deleted labels', async () => {

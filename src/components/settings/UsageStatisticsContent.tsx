@@ -752,7 +752,7 @@ export function UsageStatisticsContent({
         </View>
         {activeTab === 'requests' && (hasMore || onPreviousPage || pageLabel) ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 12 }}>
           {pageLabel ? <Text style={[styles.rowMeta, { color: colors.textSecondary }]}>{pageLabel}</Text> : null}
-          {onPreviousPage ? <IsleButton compact label={t('usage.previousPage')} disabled={refreshing} onPress={event => changeRequestPage(event, onPreviousPage)} /> : null}
+          {onPreviousPage ? <IsleButton compact label={t('usage.previousPage')} onPress={event => changeRequestPage(event, onPreviousPage)} /> : null}
           {hasMore && onLoadMore ? <IsleButton compact testID="usage-next-page" label={t('usage.nextPage')} disabled={refreshing} onPress={event => changeRequestPage(event, onLoadMore)} /> : null}
         </View> : null}
       </View>

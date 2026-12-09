@@ -247,6 +247,15 @@ it.each([
   expect(results.focus).toHaveBeenCalledTimes(calls)
 })
 
+it('lets the user go back while a usage request page is loading', async () => {
+  const previous = jest.fn()
+  const screen = await render(page({ ...props(), state: 'loading', refreshing: true, onPreviousPage: previous }))
+  const button = screen.getByRole('button', { name: 'usage.previousPage' })
+  expect(button).toBeEnabled()
+  await fireEvent.press(button)
+  expect(previous).toHaveBeenCalledTimes(1)
+})
+
 it.each([
   { action: 'nextPage', event: { type: 'keyup' }, movesFocus: true },
   { action: 'previousPage', event: { type: 'click', detail: 0 }, movesFocus: true },
