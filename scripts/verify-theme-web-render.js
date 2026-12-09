@@ -44,7 +44,7 @@ check('theme mode normalization fails closed', /normalizeThemeModeValue/.test(se
 check('useAppTheme exposes canonical family booleans', /isMinimal: canonicalThemeId === 'minimal'/.test(themeHook) && /isMonet: canonicalThemeId === 'monet'/.test(themeHook) && /isMaterial: canonicalThemeId === 'material'/.test(themeHook) && /isLiquidGlass: canonicalThemeId === 'liquid-glass'/.test(themeHook), 'hook consumers need explicit canonical booleans')
 check('runtime, preview and transition share a live system appearance snapshot',
   /useSyncExternalStore\(subscribe, readColorScheme, serverColorScheme\)/.test(systemColorScheme)
-    && /Appearance\.getColorScheme\(\)/.test(systemColorScheme) && /subscription\.remove\(\)/.test(systemColorScheme)
+    && /Appearance\.getColorScheme\(\)/.test(systemColorScheme) && /\b(?:subscription|appearanceSubscription)\??\.remove\(\)/.test(systemColorScheme)
     && [themeHook, themeSelection, appearancePreview].every(source => /useSystemColorScheme\(\)/.test(source) && !/\buseColorScheme\(\)/.test(source)),
   'nested consumers must not retain stale useState snapshots after a browser media change')
 check('settings UI offers five canonical theme families', /id: 'minimal'/.test(settingsScreen) && /id: 'monet'/.test(settingsScreen) && /id: 'material'/.test(settingsScreen) && /id: 'liquid-glass'/.test(settingsScreen) && /id: 'animal-island-ui'/.test(settingsScreen), 'preferences must allow all canonical families')
