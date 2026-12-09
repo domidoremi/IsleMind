@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.63",
-  "sourceAndroidVersionCode": 188,
-  "includedThroughCommit": "2bb49d9ee87aa7287c77ef1290fc4a4da141bd62",
+  "sourceVersion": "1.1.64",
+  "sourceAndroidVersionCode": 189,
+  "includedThroughCommit": "22d7305df420dc186ce330ae686d54e33055ac62",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.62",
-    "previousVersionCommit": "8d85b104fbc46d09aa4c88eae4b778fdc4e4edc9",
-    "previousIncludedThroughCommit": "66c39dccb4913b4c6f5c59f13bd773afc87fed44",
+    "previousVersion": "1.1.63",
+    "previousVersionCommit": "6fe564a2cbe74184028c34a9317a73758fcb4aca",
+    "previousIncludedThroughCommit": "2bb49d9ee87aa7287c77ef1290fc4a4da141bd62",
     "verifiedLatestPushes": [
-      "518e1544046e28d0bf43ae355e4c60d533cbdd9a",
-      "47fb7f3fd2a177eb7d0b9dd6cb536df2333991af",
-      "2bb49d9ee87aa7287c77ef1290fc4a4da141bd62"
+      "9d9ada69c28ad8db279258b94a89ec53afb5df17",
+      "22d7305df420dc186ce330ae686d54e33055ac62"
     ],
-    "checkpointReason": "Successful draft resets now cancel the previous voice operation and reset the editor's selection, size, and Undo and Redo history even while an optimistic send is pending. Failed resets retain the original draft and voice transcription. Earlier send results no longer erase the replacement draft's Redo history, and normal successful sends retain an undone next draft for Redo. These changes prevent cleared content from returning and protect new draft edits, warranting a source patch. Nine composer submission, editor, history, size, clipboard, voice, reset and input-control suites passed all 212 cases, and TypeScript checking passed. The reset storage fixture now isolates its conversation-owner repository boundary. All included commits were verified on remote main. Native microphone and audio cleanup timing, real provider transcription cancellation, native Undo and Redo interactions, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Image attachments now keep their metadata aligned with the bytes after the existing JPEG transcode: PNG and HEIC sources use image/jpeg and a .jpg filename, while skipped or failed compression preserves the source format and name. This corrects image request data across four provider encoders and warrants a source patch. Catalog refreshes also recheck foreground and connectivity after hydration before starting network work, preserving retry eligibility when skipped. Four attachment and provider regression suites passed 137 cases, including the 13-case image metadata suite; the catalog gate regression suites passed 23 cases, and TypeScript checking passed. Both included commits were verified on remote main. The broader release-readiness compatibility suite stops at a settings-navigation source assertion and has not passed. Real device PNG/HEIC decoding and JPEG transcoding, live provider acceptance, native app-state and connectivity timing, and APK delivery were not verified. The GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
