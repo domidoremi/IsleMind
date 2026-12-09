@@ -21,6 +21,10 @@ import {
 } from './useComposerDraftPersistence'
 
 jest.mock('@/services/runtimeHealthLog', () => ({ logStorageOperationFailure: jest.fn() }))
+jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
+  readComposerDraftOwner: async () => ({ generation: '0', acceptsUnversionedPrimary: true }),
+  hasAcceptedComposerSubmission: async () => false,
+} }))
 
 const draftKey = 'conversation-1'
 const storageKey = '@islemind/composer-drafts'
