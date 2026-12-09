@@ -105,3 +105,189 @@ it('does not let a future or malformed persisted timestamp suppress checks forev
   expect(check).toHaveBeenCalledTimes(2)
   scheduler.dispose()
 })
+
+it.each((['success', 'failure'] as const).flatMap(outcome => [-86_400_000, -3_000, 86_400_000].map(shift => ({ outcome, shift }))))(
+  'preserves the remaining $outcome delay when the wall clock shifts by $shift ms', async ({ outcome, shift }) => {
+    const check = jest.fn().mockResolvedValueOnce({ success: outcome === 'success', retryAfterMs: 120_000 })
+      .mockResolvedValue({ success: true })
+    const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+    try {
+      scheduler.refresh(); await tick()
+      if (outcome === 'success') {
+        policy.lastCheckedAt = Date.now()
+        scheduler.refresh()
+      }
+      await tick(5_000)
+      policy.foreground = false
+      scheduler.refresh()
+      expect(jest.getTimerCount()).toBe(0)
+
+      jest.setSystemTime(Date.now() + shift)
+      policy.foreground = true
+      scheduler.refresh(); await tick()
+
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(jest.getTimerCount()).toBe(1)
+      const delay = outcome === 'success' ? policy.intervalMs : 120_000
+      await tick(delay - 5_001)
+      expect(check).toHaveBeenCalledTimes(1)
+      await tick(1)
+      expect(check).toHaveBeenCalledTimes(2)
+    } finally { scheduler.dispose() }
+  },
+)
+
+it.each([-86_400_000, -3_000, 86_400_000])('preserves an already observed persisted baseline after a %i-ms wall clock shift', async shift => {
+  policy.lastCheckedAt = Date.now() - 60_000
+  const check = jest.fn(async () => ({ success: true }))
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh(); await tick(5_000)
+    jest.setSystemTime(Date.now() + shift)
+    scheduler.refresh(); await tick()
+    expect(check).not.toHaveBeenCalled()
+    await tick(policy.intervalMs - 65_001)
+    expect(check).not.toHaveBeenCalled()
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(1)
+  } finally { scheduler.dispose() }
+})
+
+it('anchors a newer manual check even when its wall timestamp is smaller after a rollback', async () => {
+  const check = jest.fn(async () => ({ success: true }))
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh(); await tick()
+    policy.lastCheckedAt = Date.now()
+    scheduler.refresh(); await tick(5_000)
+    jest.setSystemTime(Date.now() - 10_000)
+    policy.lastCheckedAt = Date.now()
+    scheduler.refresh()
+
+    await tick(policy.intervalMs - 1)
+    expect(check).toHaveBeenCalledTimes(1)
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(2)
+  } finally { scheduler.dispose() }
+})
+
+it.each(['foreground', 'online', 'enabled'] as const)('anchors a manual check observed while %s is false before the wall clock changes', async field => {
+  policy[field] = false
+  const check = jest.fn(async () => ({ success: true }))
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh(); await tick(5_000)
+    policy.lastCheckedAt = Date.now()
+    scheduler.refresh()
+    expect(jest.getTimerCount()).toBe(0)
+    await tick(5_000)
+    jest.setSystemTime(Date.now() - 3_000)
+    policy[field] = true
+    scheduler.refresh()
+
+    await tick(policy.intervalMs - 5_001)
+    expect(check).not.toHaveBeenCalled()
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(1)
+  } finally { scheduler.dispose() }
+})
+
+it('anchors a manual check observed during an active request before a wall clock rollback', async () => {
+  let resolve!: (value: { success: boolean }) => void
+  const check = jest.fn().mockImplementationOnce(() => new Promise(yes => { resolve = yes }))
+    .mockResolvedValue({ success: true })
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh(); await tick(5_000)
+    policy.lastCheckedAt = Date.now()
+    scheduler.refresh()
+    expect(jest.getTimerCount()).toBe(0)
+    await tick(5_000)
+    jest.setSystemTime(Date.now() - 3_000)
+    resolve({ success: false }); await tick()
+
+    await tick(policy.intervalMs - 5_001)
+    expect(check).toHaveBeenCalledTimes(1)
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(2)
+  } finally { scheduler.dispose() }
+})
+
+it('applies an interval change to the original persisted baseline after the clock changes', async () => {
+  policy.lastCheckedAt = Date.now() - 60_000
+  const check = jest.fn(async () => ({ success: true }))
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh(); await tick(5_000)
+    jest.setSystemTime(Date.now() + 86_400_000)
+    policy.intervalMs = 3_600_000
+    scheduler.refresh()
+
+    await tick(policy.intervalMs - 65_001)
+    expect(check).not.toHaveBeenCalled()
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(1)
+  } finally { scheduler.dispose() }
+})
+
+it('does not revive an ignored future timestamp when the clock moves forward during retry backoff', async () => {
+  policy.lastCheckedAt = Date.now() + 60_000
+  const check = jest.fn().mockResolvedValueOnce({ success: false }).mockResolvedValue({ success: true })
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh(); await tick()
+    jest.setSystemTime(Date.now() + 120_000)
+    scheduler.refresh()
+    await tick(29_999)
+    expect(check).toHaveBeenCalledTimes(1)
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(2)
+  } finally { scheduler.dispose() }
+})
+
+it.each([false, true])('keeps a new check baseline when its in-flight result crosses a clock rollback (success=%s)', async success => {
+  let resolve!: (value: { success: boolean; retryAfterMs?: number }) => void
+  const check = jest.fn().mockImplementationOnce(() => new Promise(yes => { resolve = yes }))
+    .mockResolvedValue({ success: true })
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh(); await tick()
+    jest.setSystemTime(Date.now() - 86_400_000)
+    resolve({ success, retryAfterMs: 120_000 }); await tick()
+
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(jest.getTimerCount()).toBe(1)
+    const delay = success ? policy.intervalMs : 120_000
+    await tick(delay - 1)
+    expect(check).toHaveBeenCalledTimes(1)
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(2)
+  } finally { scheduler.dispose() }
+})
+
+it('preserves server retry timing and exponential backoff across a clock rollback without overlapping checks', async () => {
+  let resolve!: (value: { success: boolean }) => void
+  const check = jest.fn().mockResolvedValueOnce({ success: false, retryAfterMs: 120_000 })
+    .mockImplementationOnce(() => new Promise(yes => { resolve = yes }))
+    .mockResolvedValue({ success: true })
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh(); await tick()
+    jest.setSystemTime(Date.now() - 86_400_000)
+    scheduler.refresh(); await tick()
+    expect(check).toHaveBeenCalledTimes(1)
+    await tick(119_999)
+    expect(check).toHaveBeenCalledTimes(1)
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(2)
+    scheduler.refresh(); scheduler.refresh()
+    await tick(60_000)
+    expect(check).toHaveBeenCalledTimes(2)
+
+    resolve({ success: false }); await tick()
+    await tick(59_999)
+    expect(check).toHaveBeenCalledTimes(2)
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(3)
+  } finally { scheduler.dispose() }
+})

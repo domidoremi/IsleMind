@@ -58,6 +58,27 @@ it('waits for enabled hydration and keeps success timestamps bound to the select
   await hook.unmount()
 })
 
+it.each([-1, 1])('keeps the remaining foreground check interval after a %i-day wall clock shift', async direction => {
+  useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, apkUpdateCheckIntervalMinutes: 30 } })
+  const hook = await renderHook(() => useScheduledApkUpdateCheck(true))
+  try {
+    await tick()
+    expect(mockCheck).toHaveBeenCalledTimes(1)
+    await tick(5_000)
+    await act(() => appUpdateActivity.setForeground(false))
+    jest.setSystemTime(Date.now() + direction * 86_400_000)
+    await act(() => appUpdateActivity.setForeground(true))
+    await tick()
+    expect(mockCheck).toHaveBeenCalledTimes(1)
+
+    await tick(30 * 60_000 - 5_001)
+    expect(mockCheck).toHaveBeenCalledTimes(1)
+    await tick(1)
+    expect(mockCheck).toHaveBeenCalledTimes(2)
+    expect(useSettingsStore.getState().settings).toMatchObject({ lastApkUpdateCheckAt: Date.now(), lastApkUpdateCheckChannel: 'stable' })
+  } finally { await hook.unmount() }
+})
+
 it('fails closed on unknown network and resumes once connectivity is positively known', async () => {
   jest.mocked(Network.getNetworkStateAsync).mockResolvedValue({})
   const hook = await renderHook(() => useScheduledApkUpdateCheck(true))

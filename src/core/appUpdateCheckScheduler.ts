@@ -12,15 +12,19 @@ export function createAppUpdateCheckScheduler(input: {
   readPolicy(): AppUpdateCheckPolicy
   check(channel: AppUpdateCheckPolicy['channel'], signal: AbortSignal): Promise<{ success: boolean; retryAfterMs?: number }>
   now?: () => number
+  elapsedNow?: () => number
 }) {
   const now = input.now ?? Date.now
+  const elapsedNow = input.elapsedNow ?? (() => globalThis.performance.now())
   let timer: ReturnType<typeof setTimeout> | undefined
   let active: AbortController | undefined
   let disposed = false
   let channel: AppUpdateCheckPolicy['channel'] | undefined
   let failures = 0
   let retryAt = 0
-  let completedAt = 0
+  let completedAt: number | undefined
+  let observedLastCheckedAt: number | undefined
+  let persistedCompletedAt: number | undefined
   const clear = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined }
   const refresh = () => {
     clear()
@@ -28,21 +32,28 @@ export function createAppUpdateCheckScheduler(input: {
     const policy = input.readPolicy()
     if (channel !== policy.channel) {
       channel = policy.channel
-      failures = 0; retryAt = 0; completedAt = 0
+      failures = 0; retryAt = 0; completedAt = undefined
+      observedLastCheckedAt = undefined; persistedCompletedAt = undefined
       active?.abort()
+    }
+    const time = now()
+    const elapsed = elapsedNow()
+    if (!Object.is(observedLastCheckedAt, policy.lastCheckedAt)) {
+      observedLastCheckedAt = policy.lastCheckedAt
+      // Anchor each persisted value once so later wall clock changes cannot move it.
+      persistedCompletedAt = Number.isFinite(observedLastCheckedAt) && (observedLastCheckedAt ?? 0) > 0 && observedLastCheckedAt! <= time
+        ? elapsed - (time - observedLastCheckedAt!) : undefined
     }
     if (!policy.enabled || policy.foreground !== true || policy.online !== true) {
       active?.abort()
       return
     }
     if (active) return
-    const time = now()
     const interval = [30, 60, 360, 1440].map((minutes) => minutes * 60_000).includes(policy.intervalMs)
       ? policy.intervalMs : 86_400_000
-    const last = Number.isFinite(policy.lastCheckedAt) && (policy.lastCheckedAt ?? 0) > 0 && policy.lastCheckedAt! <= time
-      ? policy.lastCheckedAt! : 0
-    const due = Math.max(retryAt, Math.max(last, completedAt) > 0 ? Math.max(last, completedAt) + interval : time)
-    if (due > time) { timer = setTimeout(refresh, due - time); return }
+    const delay = Math.max(0, retryAt - elapsed, persistedCompletedAt === undefined ? 0 : persistedCompletedAt + interval - elapsed,
+      completedAt === undefined ? 0 : completedAt + interval - elapsed)
+    if (delay > 0) { timer = setTimeout(refresh, delay); return }
     const controller = new AbortController()
     active = controller
     const requestChannel = policy.channel
@@ -52,12 +63,12 @@ export function createAppUpdateCheckScheduler(input: {
       .catch(() => failedCheck)
       .then((result) => {
         if (controller.signal.aborted) return
-        if (result.success) { completedAt = now(); failures = 0; retryAt = 0 }
+        if (result.success) { completedAt = elapsedNow(); failures = 0; retryAt = 0 }
         else {
           failures = Math.min(8, failures + 1)
           const serverDelay = result.retryAfterMs !== undefined && Number.isFinite(result.retryAfterMs)
             ? Math.max(0, Math.min(48 * 3_600_000, result.retryAfterMs)) : 0
-          retryAt = now() + Math.max(serverDelay, Math.min(3_600_000, 30_000 * 2 ** (failures - 1)))
+          retryAt = elapsedNow() + Math.max(serverDelay, Math.min(3_600_000, 30_000 * 2 ** (failures - 1)))
         }
       }).finally(() => { active = undefined; refresh() })
   }
