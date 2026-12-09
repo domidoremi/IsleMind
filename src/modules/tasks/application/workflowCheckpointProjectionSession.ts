@@ -1,4 +1,4 @@
-import type { AssistantRunId, Result } from '@/core'
+import { sha256Hex, type AssistantRunId, type Result } from '@/core'
 import {
   type WorkflowCheckpoint,
   type WorkflowCheckpointErrorCode,
@@ -165,10 +165,13 @@ async function recordStep(
 ): Promise<void> {
   const current = requireCurrentCheckpoint(recorder, 'step')
   const recordedAt = Math.max(step.completedAt ?? step.startedAt ?? now(), current.updatedAt)
-  const task = checkpointTask(step, recordedAt, redactText)
-  const evidence = step.observation ? checkpointEvidence(step, task?.taskId, recordedAt, redactText) : undefined
+  const stepId = checkpointStepId(step.id, redactText)
+  const task = checkpointTask(step, stepId, recordedAt, redactText)
+  const evidence = step.observation
+    ? checkpointEvidence(step, stepId, `checkpoint-evidence-${current.revision + 1}`, task?.taskId, recordedAt, redactText)
+    : undefined
   const completedStep: WorkflowCompletedStep = {
-    id: boundedText(step.id, 256, `step-${current.revision}`, redactText),
+    id: stepId,
     title: boundedText(step.title, 512, 'Agent step', redactText),
     outcome: stepOutcome(step.status),
     completedAt: recordedAt,
@@ -177,7 +180,7 @@ async function recordStep(
     summary: summary(step.observation?.output, step.title, 2_000, redactText),
   }
   const trace: WorkflowCheckpointTrace = {
-    id: boundedText(`checkpoint-trace-${completedStep.id}`, 256, `checkpoint-trace-${recordedAt}`, redactText),
+    id: `checkpoint-trace-${current.revision + 1}`,
     type: task ? 'task' : 'step',
     status: traceStatus(step.status),
     title: completedStep.title,
@@ -272,6 +275,7 @@ function traceStatus(status: WorkflowCheckpointProjectionStepStatus): WorkflowCh
 
 function checkpointTask(
   step: WorkflowCheckpointProjectionStep,
+  stepId: string,
   recordedAt: number,
   redactText: (value: string) => string,
 ): WorkflowCheckpointTask | undefined {
@@ -282,7 +286,7 @@ function checkpointTask(
   if (!taskId || !status) return undefined
   return {
     taskId,
-    stepId: boundedText(step.id, 256, 'agent-step', redactText),
+    stepId,
     status,
     recordedAt,
     artifactIds: textArray(step.observation?.metadata?.artifactIds, 32, 256, redactText),
@@ -306,16 +310,17 @@ function terminalTaskStatus(value: unknown): WorkflowCheckpointTask['status'] | 
 
 function checkpointEvidence(
   step: WorkflowCheckpointProjectionStep,
+  stepId: string,
+  evidenceId: string,
   taskId: string | undefined,
   recordedAt: number,
   redactText: (value: string) => string,
 ): WorkflowCheckpointEvidence {
-  const stepId = boundedText(step.id, 256, 'agent-step', redactText)
   const toolRef = [step.toolRequest?.source, step.toolRequest?.serverId, step.toolRequest?.toolId ?? step.toolRequest?.name]
     .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
     .join(':')
   return {
-    id: boundedText(`${stepId}:observation`, 256, `evidence-${recordedAt}`, redactText),
+    id: evidenceId,
     kind: step.observation?.errorCode ? 'failure' : step.toolRequest ? 'tool-result' : 'diagnostic',
     summary: summary(step.observation?.output, step.title, 4_000, redactText),
     recordedAt,
@@ -340,7 +345,7 @@ function pendingActionRecord(
     createdAt: action.createdAt,
     resumePolicy: taskId ? 'reconcile-task-before-resume' : 'human-review-only',
     requiresUserConfirmation: action.confirmable,
-    ...(action.stepId ? { stepId: boundedText(action.stepId, 256, 'agent-step', redactText) } : {}),
+    ...(action.stepId ? { stepId: checkpointStepId(action.stepId, redactText) } : {}),
     ...(taskId ? { taskId } : {}),
   }
 }
@@ -358,7 +363,7 @@ function failureRecord(
     message: summary(run.finalOutput, 'Agent workflow failed.', 2_000, redactText),
     recordedAt,
     retryable: run.failureCode === 'provider_unavailable' || run.failureCode === 'execution_failed',
-    ...(lastStep ? { stepId: boundedText(lastStep.id, 256, 'agent-step', redactText) } : {}),
+    ...(lastStep ? { stepId: checkpointStepId(lastStep.id, redactText) } : {}),
     ...(taskId ? { taskId } : {}),
     evidenceIds: (current.lastCompletedStep?.evidenceIds ?? []).slice(0, 32),
   }
@@ -375,6 +380,12 @@ function summary(
     ? safe
     : safe.slice(0, Math.max(0, limit - 32)).trimEnd()
   return bounded.trim() || fallback.slice(0, limit)
+}
+
+function checkpointStepId(value: string, redactText: (value: string) => string): string {
+  const safe = redactText(value).trim()
+  // Keep bounded identities intact; truncation would merge distinct long source steps.
+  return safe.length > 256 ? `checkpoint-step-${sha256Hex(safe)}` : safe || 'agent-step'
 }
 
 function boundedText(

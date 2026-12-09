@@ -55,6 +55,7 @@ async function main() {
   testWorkflowPlanner(taskModule)
   await testWorkflowStepExecutor(taskModule)
   await testWorkflowCheckpointProjection({ core, taskModule })
+  await testWorkflowCheckpointLongStepIdentities({ core, taskModule })
   await testWorkflowCheckpointPersistenceFailure({ core, taskModule })
   await testCheckpointFailureFailsParentChatWorkflowRun({
     core,
@@ -1317,6 +1318,115 @@ async function testWorkflowCheckpointProjection(input) {
     observedSignals.every((candidate) => candidate === signal),
     'the target projection and recovery propagate the exact caller AbortSignal',
   )
+}
+
+async function testWorkflowCheckpointLongStepIdentities(input) {
+  const { core, taskModule } = input
+  const clock = { now: () => 1_000 }
+  const tool = { id: 'fixture.read', name: 'read', description: 'Read a fixture.', source: 'builtin', permission: 'read-only', enabled: true }
+  const policy = taskModule.createWorkflowDefinitionPolicy({
+    clock,
+    generateIdSuffix: () => 'fixture',
+    redactSensitiveText: redactFixtureText,
+    resolveUniqueManifest: (request, manifests) => manifests.find(candidate => candidate.id === request.toolId),
+  })
+  const planner = taskModule.createWorkflowPlanner({
+    clock,
+    classifyIntent() { throw new Error('The fixture supplies its classification.') },
+    projectTrace: core.projectProcessTrace,
+    redactText: redactFixtureText,
+    formatToolIdentity: request => request?.toolId ?? '',
+    collectRagProfileRequirements: () => [],
+    inferClockTime: () => undefined,
+    inferReminderDateTimeIso: () => undefined,
+    inferReminderTitle: () => undefined,
+    sanitizeApkUri: () => undefined,
+  })
+  for (const sourceLength of [232, 238, 260, 2_000]) {
+    for (const status of ['done', 'waiting', 'error']) {
+      const { store } = createCheckpointStoreFixture(input)
+      const signal = new AbortController().signal
+      const runId = core.asAssistantRunId(`workflow-long-step-${sourceLength}-${status}`)
+      const goal = 'Review both source phases.'
+      const sourceIds = ['A', 'B'].map(suffix => 's'.repeat(sourceLength - 1) + suffix)
+      const definition = policy.create({
+        id: 'long-step-workflow', name: 'Read both fixtures', permissionCeiling: 'read-only',
+        steps: sourceIds.map((id, index) => ({ id, title: `Read source ${index + 1}`, toolRequest: { toolId: tool.id, source: tool.source } })),
+      })
+      const validated = policy.validate(definition, [tool])
+      assert.equal(validated.ok, true, `source IDs of length ${sourceLength} are valid workflow definitions`)
+      assert.deepEqual(validated.definition.steps.map(step => step.id), sourceIds)
+      const plan = planner({
+        goal, workflowDefinition: validated.definition,
+        classification: { intent: 'tool_task', shouldRunWorkflow: true, confidence: 1, reasons: [],
+          trace: { id: 'fixture-classification', type: 'reasoning', title: 'Review sources', status: 'done', startedAt: 1_000 } },
+      })
+      const originalPlan = structuredClone(plan)
+      const session = taskModule.createWorkflowCheckpointProjectionSession({
+        store, runId, goal, startedAt: 1_000, now: clock.now, redactText: redactFixtureText,
+      })
+      const executedIds = []
+      const executeStep = taskModule.createWorkflowStepExecutor({
+        clock, redactText: redactFixtureText, projectTrace: core.projectProcessTrace,
+        async executeTool({ stepId }) {
+          executedIds.push(stepId)
+          const index = executedIds.length - 1
+          const failed = status === 'error' && index === 1
+          return {
+            ok: !failed, status: failed ? 'error' : 'done', output: `Read source ${index + 1}.`,
+            ...(failed ? { errorCode: 'execution_failed' } : {}),
+            diagnostic: { id: `fixture-read-${index}`, type: 'tool', title: 'Read source', status: failed ? 'error' : 'done', startedAt: 1_000 },
+            metadata: { taskId: `fixture-task-${index}`, taskStatus: failed ? 'failed' : 'succeeded' },
+          }
+        },
+      })
+      await session.initialize(signal)
+      await session.recordStarted(1_000, signal)
+      const steps = []
+      for (const planned of plan.steps) {
+        const step = await executeStep({ ...planned, signal })
+        steps.push(step)
+        await session.recordStep(step, signal)
+      }
+      await session.recordTerminal({
+        id: plan.id, status, steps, startedAt: 1_000, completedAt: 1_000,
+        ...(status === 'error' ? { failureCode: 'execution_failed' } : {}),
+        ...(status === 'waiting' ? { pendingAction: {
+          id: 'review-sources', reason: 'human_review', title: 'Review the sources', summary: 'Review the two completed reads.',
+          confirmable: true, stepId: steps[1].id, createdAt: 1_000,
+        } } : {}),
+      }, signal)
+      const recovered = await store.recover(runId, signal)
+      assert.equal(recovered.ok, true)
+      if (!recovered.ok) throw new Error(recovered.error.message)
+      const checkpoint = recovered.value.checkpoint
+      const stepIds = checkpoint.completedSteps.map(step => step.id)
+      assert.equal(new Set(stepIds).size, 2, 'distinct long source steps retain distinct checkpoint identities')
+      if (plan.steps[0].id.length <= 256) assert.deepEqual(stepIds, plan.steps.map(step => step.id), 'bounded runtime step IDs retain their identity')
+      assert.equal(new Set(checkpoint.evidence.map(item => item.id)).size, 2)
+      assert.equal(new Set(checkpoint.traces.map(item => item.id)).size, 4)
+      for (const [index, stepId] of stepIds.entries()) {
+        assert.ok(stepId.length <= 256)
+        const task = checkpoint.tasks[index]
+        const evidence = checkpoint.evidence[index]
+        const trace = checkpoint.traces[index + 1]
+        assert.equal(task.stepId, stepId)
+        assert.equal(evidence.stepId, stepId)
+        assert.equal(trace.stepId, stepId)
+        assert.ok(evidence.id.length <= 256)
+        assert.ok(trace.id.length <= 256)
+        assert.deepEqual(checkpoint.completedSteps[index].taskIds, [task.taskId])
+        assert.deepEqual(checkpoint.completedSteps[index].evidenceIds, [evidence.id])
+      }
+      assert.equal(checkpoint.lastCompletedStep.id, stepIds[1])
+      assert.equal(checkpoint.status, status === 'done' ? 'succeeded' : status === 'error' ? 'failed' : 'waiting')
+      if (status === 'waiting') assert.equal(checkpoint.pendingAction.stepId, stepIds[1], 'pending action uses the same bounded step identity')
+      if (status === 'error') assert.equal(checkpoint.failureEvidence.stepId, stepIds[1], 'failure receipt uses the same bounded step identity')
+      assert.deepEqual(executedIds, plan.steps.map(step => step.id), 'checkpoint projection does not change tool execution identity')
+      assert.deepEqual(plan, originalPlan)
+      assert.equal(recovered.value.replaySideEffects, false)
+    }
+  }
 }
 
 async function testWorkflowCheckpointPersistenceFailure(input) {
