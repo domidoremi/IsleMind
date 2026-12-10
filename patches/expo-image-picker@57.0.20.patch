@@ -1,0 +1,12 @@
+diff --git a/src/ExponentImagePicker.web.ts b/src/ExponentImagePicker.web.ts
+index 29811bfc76f1493039daf8292ecea0c957d6cef7..0aeaa9a19728ff3aed1c5847454fb923f0115c78 100644
+--- a/src/ExponentImagePicker.web.ts
++++ b/src/ExponentImagePicker.web.ts
+@@ -245,6 +245,7 @@ async function readFile(targetFile: File, options: { base64: boolean }): Promise
+       ...(base64 && { base64 }),
+     };
+   } catch (error) {
++    URL.revokeObjectURL(baseUri);
+     throw error;
+   }
+ }

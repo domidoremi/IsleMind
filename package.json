@@ -358,6 +358,7 @@
     "zod@3.25.76": "patches/zod@3.25.76.patch",
     "glob@13.0.7": "patches/glob@13.0.7.patch",
     "minimatch@10.2.6": "patches/minimatch@10.2.6.patch",
-    "test-exclude@6.0.0": "patches/test-exclude@6.0.0.patch"
+    "test-exclude@6.0.0": "patches/test-exclude@6.0.0.patch",
+    "expo-image-picker@57.0.20": "patches/expo-image-picker@57.0.20.patch"
   }
 }
