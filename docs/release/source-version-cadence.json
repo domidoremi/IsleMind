@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.108",
-  "sourceAndroidVersionCode": 233,
-  "includedThroughCommit": "fae20ef412a44691872c3dbdfc4a6045baf37693",
+  "sourceVersion": "1.1.109",
+  "sourceAndroidVersionCode": 234,
+  "includedThroughCommit": "9e98491a831252bd6089358dc3e4017971cf11de",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.107",
-    "previousVersionCommit": "e534133e16fd96340df3204e2a328590572fedb9",
-    "previousIncludedThroughCommit": "06bd3a7f77ed45b32ad2be261f867159f157feb6",
+    "previousVersion": "1.1.108",
+    "previousVersionCommit": "8ebf3b6d37293cd959d0c362529caf1edcfb5f24",
+    "previousIncludedThroughCommit": "fae20ef412a44691872c3dbdfc4a6045baf37693",
     "verifiedLatestPushes": [
-      "fae20ef412a44691872c3dbdfc4a6045baf37693"
+      "9e98491a831252bd6089358dc3e4017971cf11de"
     ],
-    "checkpointReason": "Claude streaming usage now preserves the initial input and cache counts when later events report only cumulative output, and recomputes total tokens after merging those fields. This usage-data correctness repair warrants a source patch. Four related Jest suites passed 91 tests, including actual reader and no-reader execution with real SQLite attempt and summary persistence, cache-inclusive input, cumulative output, explicit zero usage, and OpenAI/Google compatibility cases. The buffered parser and actual reader failures were reproduced before repair; the reader previously returned input 12, output 7 and total 7 instead of 19. TypeScript passed with the original exclusions retained and the pre-existing user-modified test excluded. Independent review found no blocking issue. Live-provider responses, device usage screens and billing comparisons remain unverified. The repair was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Non-streaming requests receiving incomplete SSE now retain the parsed usage, reported model and lifecycle reason in usage statistics and budget settlement across direct requests, automatic stream downgrades and backup connections. This usage-data correctness repair warrants a source patch. Eighteen targeted tests across three Jest suites passed, including seven new real SQLite regressions and eleven existing callback, downgrade and failed-budget-receipt cases. Four pre-fix regressions reproduced persisted unavailable usage despite the original error already containing input 13, output 5, total 18 and the reported model. New coverage verifies exact attempt counts, distinct identities, cumulative summaries and retained measurements when the backup budget write fails. TypeScript passed with all original exclusions retained and the pre-existing user-modified test excluded. Independent review found no blocking issue. Live-provider responses, device usage screens and billing comparisons remain unverified. The repair was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
