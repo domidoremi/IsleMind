@@ -1,9 +1,14 @@
 import * as FileSystem from 'expo-file-system/legacy'
 import * as ImagePicker from 'expo-image-picker'
 import * as DocumentPicker from 'expo-document-picker'
+import { Platform } from 'react-native'
+import { throwIfAborted } from '@/core/abortSignal'
+import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import type { Attachment, AttachmentType } from '@/types/chatContracts'
 import { smartCompressImage } from './imageCompression'
 import { assertImportFileSize, assertImportFileSizeByUri, deleteTemporaryImportCopy, MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
+
+const DOCUMENT_MIME_TYPES = ['image/*', 'application/pdf', 'text/*', 'application/json', 'application/javascript', 'application/xml', 'text/xml']
 
 function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
@@ -20,11 +25,14 @@ function getAttachmentType(mimeType: string): AttachmentType {
   return 'document'
 }
 
-async function readNativeAttachmentFile(uri: string, declaredSize?: number): Promise<{ size: number; base64: string }> {
+async function readNativeAttachmentFile(uri: string, declaredSize?: number, signal?: AbortSignal): Promise<{ size: number; base64: string }> {
+  throwIfAborted(signal)
   await assertFileSize(uri, declaredSize)
+  throwIfAborted(signal)
   const base64 = await FileSystem.readAsStringAsync(uri, {
     encoding: FileSystem.EncodingType.Base64,
   })
+  throwIfAborted(signal)
   // Expo's native reader returns padded Base64 without line wrapping.
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
   const size = base64.length / 4 * 3 - padding
@@ -55,11 +63,20 @@ export async function takePhoto(): Promise<Attachment | null> {
   return buildCompressedImageAttachment(result.assets[0], 'photo.jpg')
 }
 
-export async function pickDocument(): Promise<Attachment | null> {
+export async function pickDocument(signal?: AbortSignal): Promise<Attachment | null> {
+  if (Platform.OS === 'web') {
+    const file = await pickBrowserFile(DOCUMENT_MIME_TYPES, signal ?? new AbortController().signal)
+    if (!file) return null
+    const payload = await readBlobImportBase64(file, MAX_IMPORT_TEXT_FILE_BYTES, signal)
+    const mimeType = file.type || 'application/octet-stream'
+    return { id: generateId(), type: getAttachmentType(mimeType), uri: '', name: file.name, mimeType, ...payload }
+  }
+
+  throwIfAborted(signal)
   let importUri: string | undefined
   try {
     const result = await DocumentPicker.getDocumentAsync({
-      type: ['image/*', 'application/pdf', 'text/*', 'application/json', 'application/javascript', 'application/xml', 'text/xml'],
+      type: DOCUMENT_MIME_TYPES,
       copyToCacheDirectory: true,
       base64: false,
     })
@@ -68,11 +85,11 @@ export async function pickDocument(): Promise<Attachment | null> {
 
     const asset = result.assets[0]
     importUri = asset.uri
+    throwIfAborted(signal)
 
     const mimeType = asset.mimeType || 'application/octet-stream'
-    // On Web Expo returns a File, and the legacy filesystem cannot read its blob URL.
-    const payload = asset.file ? await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES)
-      : await readNativeAttachmentFile(importUri, asset.size)
+    const payload = asset.file ? await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES, signal)
+      : await readNativeAttachmentFile(importUri, asset.size, signal)
 
     return {
       id: generateId(),

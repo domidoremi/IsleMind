@@ -15,6 +15,7 @@ import {
 import {
   bindConversationStorePersistence,
   deleteConversationRecord,
+  notifyConversationEditorInvalidation,
   releaseConversationStorePersistence,
   replaceConversationRecords,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
@@ -67,7 +68,7 @@ describe('useComposerDraftPersistence', () => {
     jest.useRealTimers()
   })
 
-  function useHarness(key: string) {
+  function useHarness(key?: string) {
     const [content, setContent] = useState('')
     const [attachments, setAttachments] = useState<Attachment[]>([])
     const [sending, setSending] = useState(false)
@@ -125,6 +126,58 @@ describe('useComposerDraftPersistence', () => {
     return createOwner
   }
 
+  it.each([
+    { exit: 'reset', key: 'signal-owner' },
+    { exit: 'switch', key: 'signal-owner' },
+    { exit: 'unmount', key: 'signal-owner' },
+    { exit: 'unmount', key: undefined },
+    { exit: 'switch', key: undefined },
+  ] as const)('cancels owner work on $exit with key $key and keeps the next owner usable', async ({ exit, key }) => {
+    const screen = await renderHook(({ draftKey }: { draftKey?: string }) => useHarness(draftKey), { initialProps: { draftKey: key } })
+    const signal = screen.result.current.draft.captureOwnerSignal()
+    const ownsDraft = screen.result.current.draft.captureOwner()
+    const observedOwnership: boolean[] = []
+    signal.addEventListener('abort', () => { observedOwnership.push(ownsDraft()) })
+    expect(signal.aborted).toBe(false)
+    expect(screen.result.current.draft.captureOwnerSignal()).toBe(signal)
+    await act(async () => screen.result.current.setDraft('An edit within this owner'))
+    expect(signal.aborted).toBe(false)
+    if (exit === 'reset') await act(async () => notifyConversationComposerDraftReset())
+    else if (exit === 'switch') await screen.rerender({ draftKey: 'next-signal-owner' })
+    else await screen.unmount()
+    expect(signal.aborted).toBe(true)
+    expect(ownsDraft()).toBe(false)
+    expect(observedOwnership).toEqual([false])
+
+    const next = exit === 'unmount' ? await renderHook(() => useHarness(key)) : screen
+    const nextSignal = next.result.current.draft.captureOwnerSignal()
+    expect(nextSignal).not.toBe(signal)
+    expect(nextSignal.aborted).toBe(false)
+    expect(next.result.current.draft.captureOwner()()).toBe(true)
+    await next.unmount()
+    expect(nextSignal.aborted).toBe(true)
+  })
+
+  it('cancels a matching invalidated editor while preserving another editor and a remounted owner', async () => {
+    const original = await renderHook(() => useHarness('invalidated-owner'))
+    const unrelated = await renderHook(() => useHarness('unrelated-owner'))
+    const signal = original.result.current.draft.captureOwnerSignal()
+    const unrelatedSignal = unrelated.result.current.draft.captureOwnerSignal()
+    const ownsDraft = original.result.current.draft.captureOwner()
+    const observedOwnership: boolean[] = []
+    signal.addEventListener('abort', () => { observedOwnership.push(ownsDraft()) })
+    await act(async () => notifyConversationEditorInvalidation(new Set(['invalidated-owner'])))
+    expect(signal.aborted).toBe(true)
+    expect(observedOwnership).toEqual([false])
+    expect(original.result.current.draft.captureOwnerSignal().aborted).toBe(true)
+    expect(unrelatedSignal.aborted).toBe(false)
+    await original.unmount()
+    const remounted = await renderHook(() => useHarness('invalidated-owner'))
+    expect(remounted.result.current.draft.captureOwnerSignal().aborted).toBe(false)
+    await remounted.unmount()
+    await unrelated.unmount()
+  })
+
   it.each(['delete', 'omitting replacement'] as const)(
     'does not let a dirty editor overwrite a restored draft after committed %s', async (removal) => {
       const key = 'restored-chat'
@@ -143,6 +196,7 @@ describe('useComposerDraftPersistence', () => {
         await sharedDrafts.save('other-chat', 'Unrelated saved draft')
         const oldEditor = await renderHook(() => useHarness(key))
         const isOldEditorCurrent = oldEditor.result.current.draft.captureOwner()
+        const oldSignal = oldEditor.result.current.draft.captureOwnerSignal()
         await act(async () => oldEditor.result.current.setDraft('Unsaved old edit'))
         await act(async () => {
           if (removal === 'delete') await deleteConversationRecord(key)
@@ -150,6 +204,8 @@ describe('useComposerDraftPersistence', () => {
           await replaceConversationRecords([chat])
         })
         expect(await sharedDrafts.load(key)).toMatchObject({ content: 'Previous saved draft' })
+        expect(oldSignal.aborted).toBe(true)
+        expect(oldEditor.result.current.draft.captureOwnerSignal().aborted).toBe(true)
         await sharedDrafts.save(key, 'New draft after restoration')
 
         await act(async () => oldEditor.result.current.draft.flush('Late old flush', []))
@@ -157,6 +213,7 @@ describe('useComposerDraftPersistence', () => {
         await oldEditor.unmount()
 
         const freshEditor = await renderHook(() => useHarness(key))
+        expect(freshEditor.result.current.draft.captureOwnerSignal().aborted).toBe(false)
         expect(freshEditor.result.current.content).toBe('New draft after restoration')
         expect(isOldEditorCurrent()).toBe(false)
         expect(await sharedDrafts.load('other-chat')).toMatchObject({ content: 'Unrelated saved draft' })

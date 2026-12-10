@@ -2,6 +2,7 @@ import { AbortController as NativeAbortController } from 'abort-controller'
 import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
 import * as FileSystem from 'expo-file-system/legacy'
+import { Platform } from 'react-native'
 import { MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
 import { smartCompressImage } from './imageCompression'
 import { pickDocument, pickImage, takePhoto } from './attachment'
@@ -24,12 +25,190 @@ function selectWebFile(file: Pick<File, 'size' | 'arrayBuffer'>) {
   }] })
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(finish => { resolve = finish })
+  return { promise, resolve }
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(FileSystem.getInfoAsync).mockReset().mockResolvedValue({ exists: false, uri: '', isDirectory: false })
   readNative.mockReset().mockRejectedValue(new Error('Legacy file reading is unavailable on Web'))
   jest.mocked(smartCompressImage).mockReset().mockRejectedValue(new Error('Native image compression is unavailable on Web'))
 })
 afterEach(() => jest.restoreAllMocks())
+
+describe('browser document selection', () => {
+  const makeInput = () => Object.assign(new EventTarget(), { files: [] as File[], showPicker: jest.fn(), remove: jest.fn() })
+  let inputs: ReturnType<typeof makeInput>[]
+  let attached: Set<ReturnType<typeof makeInput>>
+  let restoreDocument: () => void
+  let restorePlatform: () => void
+  let createUrl: jest.SpyInstance
+  let revokeUrl: jest.SpyInstance
+
+  beforeEach(() => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    restorePlatform = () => platform.restore()
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    restoreDocument = () => {
+      if (descriptor) Object.defineProperty(globalThis, 'document', descriptor)
+      else Reflect.deleteProperty(globalThis, 'document')
+    }
+    inputs = []; attached = new Set()
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      createElement: () => {
+        const input = makeInput()
+        input.remove.mockImplementation(() => attached.delete(input))
+        inputs.push(input)
+        return input
+      },
+      body: { appendChild: (input: ReturnType<typeof makeInput>) => attached.add(input) },
+    } })
+    createUrl = jest.spyOn(URL, 'createObjectURL')
+    revokeUrl = jest.spyOn(URL, 'revokeObjectURL')
+    picker.mockReset().mockResolvedValue({ canceled: true, assets: null })
+  })
+
+  afterEach(() => {
+    restoreDocument(); restorePlatform()
+    picker.mockReset()
+  })
+
+  function select(input: ReturnType<typeof makeInput>, file: File) {
+    input.files = [file]
+    input.dispatchEvent(new Event('change'))
+  }
+
+  it.each(['cancel', 'abort'] as const)('opens synchronously and releases a %s selection before a successful retry', async outcome => {
+    const controller = new AbortController()
+    const picking = pickDocument(controller.signal)
+    expect(inputs).toHaveLength(1)
+    const retired = inputs[0]
+    expect(retired.showPicker).toHaveBeenCalledTimes(1)
+    expect(retired).toMatchObject({ type: 'file', hidden: true,
+      accept: 'image/*,application/pdf,text/*,application/json,application/javascript,application/xml,text/xml' })
+    const removed = jest.spyOn(retired, 'removeEventListener')
+    if (outcome === 'cancel') retired.dispatchEvent(new Event('cancel'))
+    else controller.abort()
+    await expect(picking).resolves.toBeNull()
+    expect(attached.size).toBe(0)
+    expect(retired.remove).toHaveBeenCalledTimes(1)
+    expect(removed.mock.calls.map(([event]) => event)).toEqual(['cancel', 'change'])
+
+    const retry = pickDocument(new AbortController().signal)
+    expect(inputs).toHaveLength(2)
+    const stale = new File(['stale'], 'old.md', { type: 'text/plain' })
+    const staleRead = jest.spyOn(stale, 'arrayBuffer')
+    select(retired, stale)
+    retired.dispatchEvent(new Event('cancel'))
+    expect(attached.size).toBe(1)
+    const bytes = Uint8Array.from({ length: 68_003 }, (_, index) => index % 256)
+    const file = new File([bytes], 'report.pdf', { type: 'application/pdf' })
+    const arrayBuffer = jest.spyOn(file, 'arrayBuffer')
+    select(inputs[1], file)
+    await expect(retry).resolves.toMatchObject({ type: 'pdf', uri: '', name: file.name, mimeType: file.type,
+      size: bytes.length, base64: Buffer.from(bytes).toString('base64') })
+    expect(arrayBuffer).toHaveBeenCalledTimes(1)
+    expect(staleRead).not.toHaveBeenCalled()
+    expect(retired.remove).toHaveBeenCalledTimes(1)
+    expect(attached.size).toBe(0)
+    expect(picker).not.toHaveBeenCalled()
+    expect(readNative).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+    expect(createUrl).not.toHaveBeenCalled()
+    expect(revokeUrl).not.toHaveBeenCalled()
+  })
+
+  it('skips opening an already cancelled chooser', async () => {
+    const controller = new NativeAbortController()
+    controller.abort()
+    await expect(pickDocument(controller.signal as unknown as AbortSignal)).resolves.toBeNull()
+    expect(inputs).toHaveLength(0)
+    expect(picker).not.toHaveBeenCalled()
+  })
+
+  it('stops before Base64 encoding when cancelled during the selected File read', async () => {
+    const controller = new NativeAbortController()
+    const bytes = deferred<ArrayBuffer>()
+    const started = deferred<void>()
+    const file = new File(['pdf'], 'report.pdf', { type: 'application/pdf' })
+    const read = jest.spyOn(file, 'arrayBuffer').mockImplementation(() => { started.resolve(); return bytes.promise })
+    const encode = jest.spyOn(globalThis, 'btoa')
+    const picking = pickDocument(controller.signal as unknown as AbortSignal)
+    expect(inputs).toHaveLength(1)
+    select(inputs[0], file)
+    await started.promise
+    controller.abort()
+    bytes.resolve(Uint8Array.of(1, 2, 3).buffer)
+    await expect(picking).rejects.toMatchObject({ name: 'AbortError' })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(encode).not.toHaveBeenCalled()
+    expect(attached.size).toBe(0)
+    expect(createUrl).not.toHaveBeenCalled()
+    expect(revokeUrl).not.toHaveBeenCalled()
+  })
+
+  it('bounds both declared and actual File bytes and permits a retry after rejection', async () => {
+    const declared = new File(['x'], 'oversized.txt', { type: 'text/plain' })
+    Object.defineProperty(declared, 'size', { value: MAX_IMPORT_TEXT_FILE_BYTES + 1 })
+    const readDeclared = jest.spyOn(declared, 'arrayBuffer')
+    const first = pickDocument()
+    expect(inputs).toHaveLength(1)
+    select(inputs[0], declared)
+    await expect(first).rejects.toThrow('error.fileTooLarge')
+    expect(readDeclared).not.toHaveBeenCalled()
+
+    const understated = new File(['x'], 'understated.txt', { type: 'text/plain' })
+    jest.spyOn(understated, 'arrayBuffer').mockResolvedValue(new ArrayBuffer(MAX_IMPORT_TEXT_FILE_BYTES + 1))
+    const second = pickDocument()
+    select(inputs[1], understated)
+    await expect(second).rejects.toThrow('error.fileTooLarge')
+    const retry = pickDocument()
+    select(inputs[2], new File(['ok'], 'notes.txt', { type: 'text/plain' }))
+    await expect(retry).resolves.toMatchObject({ type: 'text', name: 'notes.txt', size: 2, base64: 'b2s=' })
+    expect(attached.size).toBe(0)
+    expect(createUrl).not.toHaveBeenCalled()
+    expect(revokeUrl).not.toHaveBeenCalled()
+  })
+})
+
+it.each(['chooser', 'metadata', 'read'] as const)('cancels a native document during %s and still removes its late temporary copy', async stage => {
+  const uri = 'file:///cache/cancelled.pdf'
+  const controller = new NativeAbortController()
+  const selected = { canceled: false as const, assets: [{ uri, name: 'cancelled.pdf', mimeType: 'application/pdf', lastModified: 1 }] }
+  const chooser = deferred<typeof selected>()
+  const metadata = deferred<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>()
+  const bytes = deferred<string>()
+  const started = deferred<void>()
+  picker.mockImplementationOnce(() => stage === 'chooser' ? chooser.promise : Promise.resolve(selected))
+  const info = jest.mocked(FileSystem.getInfoAsync)
+  info.mockImplementationOnce(() => { if (stage === 'metadata') started.resolve(); return metadata.promise })
+  readNative.mockImplementationOnce(() => { started.resolve(); return bytes.promise })
+  const picking = pickDocument(controller.signal as unknown as AbortSignal)
+  if (stage === 'chooser') {
+    metadata.resolve({ exists: true, uri, isDirectory: false, modificationTime: 1, size: 4 })
+    bytes.resolve('JVBERg==')
+    controller.abort()
+    chooser.resolve(selected)
+  } else if (stage === 'metadata') {
+    await started.promise
+    controller.abort()
+    metadata.resolve({ exists: true, uri, isDirectory: false, modificationTime: 1, size: 4 })
+    bytes.resolve('JVBERg==')
+  } else {
+    metadata.resolve({ exists: true, uri, isDirectory: false, modificationTime: 1, size: 4 })
+    await started.promise
+    controller.abort()
+    bytes.resolve('JVBERg==')
+  }
+  await expect(picking).rejects.toMatchObject({ name: 'AbortError' })
+  expect(readNative).toHaveBeenCalledTimes(stage === 'read' ? 1 : 0)
+  if (stage === 'chooser') expect(info).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
 
 describe.each([
   { source: 'gallery', select: ImagePicker.launchImageLibraryAsync, pick: pickImage },

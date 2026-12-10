@@ -220,6 +220,7 @@ export function Composer({
     retryRestore: retryDraftRestore,
     retryDraftSave,
     captureOwner: captureDraftOwner,
+    captureOwnerSignal: captureDraftOwnerSignal,
     readCurrentAttachments,
     setCurrentAttachments: setAttachments,
     markChanged: markDraftChanged,
@@ -543,11 +544,11 @@ export function Composer({
     return isMultimodalEntryAvailable(entry) ? t(fallbackKey) : multimodalUnavailableMessage(entry)
   }
 
-  async function addAttachment(entry: ChatMultimodalEntry, picker: () => Promise<Attachment | null>) {
+  async function addAttachment(entry: ChatMultimodalEntry, picker: (signal: AbortSignal) => Promise<Attachment | null>) {
     if (!isMultimodalEntryAvailable(entry)) return
     const isCurrent = captureDraftOwner()
     try {
-      const attachment = await picker()
+      const attachment = await picker(captureDraftOwnerSignal())
       const restoring = pendingDeferredRestore()
       if (restoring) await restoring
       if (attachment && isCurrent()) {

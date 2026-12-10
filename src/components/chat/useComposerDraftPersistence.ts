@@ -71,6 +71,7 @@ interface ComposerDraftPersistenceState {
   retryRestore(): void
   retryDraftSave(beforeClearingWebSaveIssue?: () => void): void
   captureOwner(): () => boolean
+  captureOwnerSignal(): AbortSignal
   readCurrentAttachments(): Attachment[]
   setCurrentAttachments(update: SetStateAction<Attachment[]>): void
   markChanged(nextContent?: string): void
@@ -137,6 +138,7 @@ export function useComposerDraftPersistence({
   const sendingRef = useRef(sending)
   const changeRevisionRef = useRef(0)
   const ownerEpochRef = useRef(0)
+  const ownerAbortControllerRef = useRef<AbortController | undefined>(undefined)
   const restoreAttemptRef = useRef(0)
   // A submitted snapshot (including a recovered copy) is not an ordinary edit.
   const submittedRevisionRef = useRef<number | undefined>(undefined)
@@ -161,6 +163,19 @@ export function useComposerDraftPersistence({
   const captureOwner = useCallback(() => {
     const epoch = ownerEpochRef.current
     return () => ownerEpochRef.current === epoch && restorePhaseRef.current !== 'retired'
+  }, [])
+
+  const captureOwnerSignal = useCallback(() => {
+    const controller = ownerAbortControllerRef.current ??= new AbortController()
+    if (restorePhaseRef.current === 'retired') controller.abort()
+    return controller.signal
+  }, [])
+
+  const invalidateOwner = useCallback(() => {
+    ownerEpochRef.current += 1
+    const controller = ownerAbortControllerRef.current
+    ownerAbortControllerRef.current = undefined
+    controller?.abort()
   }, [])
 
   useLayoutEffect(() => { contentRef.current = content }, [content])
@@ -586,7 +601,7 @@ export function useComposerDraftPersistence({
   const resetProcessState = useCallback(() => {
     const lifecycle = androidResumeRef.current
     const remainsBackgrounded = lifecycle?.epoch === ownerEpochRef.current && !lifecycle.active
-    ownerEpochRef.current += 1
+    invalidateOwner()
     clearEditorDraft()
     setDeferredState(undefined)
     // Reset owns the empty editor. An in-flight read must never restore the old data.
@@ -595,7 +610,7 @@ export function useComposerDraftPersistence({
       durableBaseRef.current = new ConversationComposerDraftWriteGuard(null)
       updateRestorePhase(activeKeyRef.current, 'ready')
     }
-  }, [clearEditorDraft, markBackgroundFlush, updateRestorePhase])
+  }, [clearEditorDraft, invalidateOwner, markBackgroundFlush, updateRestorePhase])
 
   useEffect(() => subscribeConversationComposerDraftReset(resetProcessState), [resetProcessState])
 
@@ -615,7 +630,7 @@ export function useComposerDraftPersistence({
   useEffect(() => {
     const key = persistenceKey
     const previousKey = activeKeyRef.current
-    ownerEpochRef.current += 1
+    invalidateOwner()
     clearPersistTimer()
 
     activeKeyRef.current = key
@@ -637,7 +652,7 @@ export function useComposerDraftPersistence({
       setContent('')
       setAttachments([])
     }
-    if (!key) return () => { ownerEpochRef.current += 1 }
+    if (!key) return invalidateOwner
 
     // The editor may be mounted after React Native has already reported backgrounding.
     if (Platform.OS === 'android' && (AppState.currentState === 'background' || AppState.currentState === 'inactive')) {
@@ -658,9 +673,9 @@ export function useComposerDraftPersistence({
     }
     const retire = () => {
       // This editor belongs to the removed record even if the same ID is restored before it unmounts.
-      ownerEpochRef.current += 1
-      clearPersistTimer()
       updateRestorePhase(key, 'retired')
+      invalidateOwner()
+      clearPersistTimer()
     }
     const unsubscribeRemoval = subscribeConversationRecordRemoval(event => {
       if (event.kind === 'deleted' ? event.conversationId === key : key !== '__setup__' && !event.conversationIds.includes(key)) retire()
@@ -676,7 +691,7 @@ export function useComposerDraftPersistence({
       const persistEditor = canPersistEditor() && !pendingDeferredRestore()
       retainPendingAttachmentEdits(key)
       const epoch = ownerEpochRef.current
-      ownerEpochRef.current += 1
+      invalidateOwner()
       clearPersistTimer()
       if (activeKeyRef.current !== key || !persistEditor) return
       const warnOnWebUnload = Platform.OS === 'web'
@@ -722,7 +737,7 @@ export function useComposerDraftPersistence({
         }
       }
     }
-  }, [canPersistEditor, clearPersistTimer, markBackgroundFlush, pendingDeferredRestore, persistenceKey, persistSnapshot, restore, retainPendingAttachmentEdits, setAttachments, setContent, shouldPreserveStoredDocuments, updateRestorePhase])
+  }, [canPersistEditor, clearPersistTimer, invalidateOwner, markBackgroundFlush, pendingDeferredRestore, persistenceKey, persistSnapshot, restore, retainPendingAttachmentEdits, setAttachments, setContent, shouldPreserveStoredDocuments, updateRestorePhase])
 
   const hydrated = restoreState?.key === persistenceKey && restoreState?.phase === 'ready'
   const restoringDeferredDraft = persistenceKey !== undefined && promotingKey === persistenceKey
@@ -899,5 +914,5 @@ export function useComposerDraftPersistence({
     webDraftSaveFailed: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'failed',
     webDraftConflict: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'conflict',
     deferredDraftWaiting: !!deferredDraft?.submissionId, restoringDeferredDraft, pendingDeferredRestore,
-    retryRestore, captureOwner, readCurrentAttachments, setCurrentAttachments, markChanged, markAttachmentsChanged, flush, flushDocumentEdit, beginSubmission }
+    retryRestore, captureOwner, captureOwnerSignal, readCurrentAttachments, setCurrentAttachments, markChanged, markAttachmentsChanged, flush, flushDocumentEdit, beginSubmission }
 }

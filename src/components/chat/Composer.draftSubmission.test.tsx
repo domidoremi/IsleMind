@@ -2869,8 +2869,8 @@ it('keeps a file added after reset without restoring the rejected draft', async 
   }
 })
 
-it('ignores a file selected before reset if the picker only returns afterward', async () => {
-  const key = 'reset-during-picker'
+it.each(['reset', 'switch', 'unmount'] as const)('cancels the file picker on %s and ignores its late result without affecting a new selection', async exit => {
+  const key = `${exit}-during-picker`
   const { restart, finishRead } = delayDraftRead(key, 'Notes discarded by reset.', [])
   const persistence = restart()
   const selected = { id: 'selected', type: 'text' as const, name: 'Old file.txt', uri: 'file:///old-file.txt', mimeType: 'text/plain', size: 4, base64: 'dGVzdA==' }
@@ -2878,24 +2878,44 @@ it('ignores a file selected before reset if the picker only returns afterward', 
   const picking = new Promise<typeof selected>(resolve => { finishPick = () => resolve(selected) })
   let view: Awaited<ReturnType<typeof render>> | undefined
   bindConversationComposerDraftPersistence(persistence)
+  const composer = (draftKey = key) => <Composer draftPersistenceKey={draftKey} onSend={jest.fn()}
+    utilitiesOpen viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
 
   try {
     await finishRead()
-    const screen = view = await render(<Composer draftPersistenceKey={key} onSend={jest.fn()}
-      utilitiesOpen viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    let screen = view = await render(composer())
     const attachFile = screen.getByRole('button', { name: 'chat.attachFile' })
-    const startPick = jest.fn(() => picking)
+    const startPick = jest.fn((_signal?: AbortSignal) => picking)
     jest.mocked(pickDocument).mockImplementationOnce(startPick)
-    await act(async () => {
-      const pressingPicker = fireEvent.press(attachFile)
-      expect(startPick).toHaveBeenCalledTimes(1)
-      notifyConversationComposerDraftReset()
-      await persistence.clear()
-      finishPick()
-      await pressingPicker
-    })
+    let pressingPicker!: ReturnType<typeof fireEvent.press>
+    await act(async () => { pressingPicker = fireEvent.press(attachFile) })
+    expect(startPick).toHaveBeenCalledTimes(1)
+    const signal = startPick.mock.calls[0][0]
+    expect(signal).toBeDefined()
+    expect(signal?.aborted).toBe(false)
+    if (exit === 'reset') await act(async () => { notifyConversationComposerDraftReset(); await persistence.clear() })
+    else if (exit === 'switch') await screen.rerender(composer('next-picker-owner'))
+    else { await screen.unmount(); view = undefined }
+    expect(signal?.aborted).toBe(true)
+
+    if (exit === 'unmount') screen = view = await render(composer())
+    const current = { ...selected, id: 'current', name: 'Current file.txt' }
+    const currentPick = jest.fn((_signal?: AbortSignal) => Promise.resolve(current))
+    jest.mocked(pickDocument).mockImplementationOnce(currentPick)
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.attachFile' }))
+    const currentSignal = currentPick.mock.calls[0][0]
+    expect(currentSignal).toBeDefined()
+    expect(currentSignal?.aborted).toBe(false)
+    expect(currentSignal).not.toBe(signal)
+    expect(screen.getByText(current.name)).toBeTruthy()
+
+    const toastCount = mockToast.mock.calls.length
+    await act(async () => { finishPick(); await pressingPicker })
 
     expect(screen.queryByText(selected.name)).toBeNull()
+    expect(screen.getByText(current.name)).toBeTruthy()
+    expect(currentSignal?.aborted).toBe(false)
+    expect(mockToast).toHaveBeenCalledTimes(toastCount)
   } finally {
     finishPick()
     await view?.unmount()
