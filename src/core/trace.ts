@@ -24,6 +24,15 @@ export interface ToolContentBlock {
   name?: string
 }
 
+export function formatToolBlocks(blocks: readonly ToolContentBlock[]): string {
+  return blocks.map((block) => {
+    if (block.type === 'text') return block.text ?? ''
+    if (block.type === 'resource') return [block.uri, block.text].filter(Boolean).join('\n')
+    if (block.type === 'image') return block.mimeType ? `[image:${block.mimeType}]` : '[image]'
+    return ''
+  }).filter(Boolean).join('\n\n')
+}
+
 const SECRET_PATTERNS: RegExp[] = [
   /\b(?:proxy-)?authorization\s*[:=]\s*["']?(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}["']?(?=$|[^A-Za-z0-9._~+/=-])/gi,
   /(api[_-]?key|authorization|bearer|password|secret|token)\s*[:=]\s*["']?[^"'\s,}]+/gi,

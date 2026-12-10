@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const { formatToolBlocks } = require('../src/core/trace.ts')
 
 const {
   canonicalizeContent,
@@ -170,9 +171,9 @@ function testContentIdentityAndArtifacts() {
   assert.equal(toolResult.deduplicatedBlockCount, 1, 'exact duplicate tool blocks leave the active prefix')
   assert.equal(toolResult.artifactPointers.length, 1, 'oversized tool output is externalized once')
   const toolPointer = toolResult.artifactPointers[0]
-  const materialized = toolResult.blocks.map((block) => block.text ?? '').join('\n')
+  const materialized = formatToolBlocks(toolResult.blocks)
   assert.ok(materialized.includes(toolPointer.uri), 'the visible result retains a recoverable pointer')
-  assert.ok(estimateTextTokens(materialized) <= 170, 'tool truncation uses the shared token estimator within framing overhead')
+  assert.ok(estimateTextTokens(materialized) <= 160, 'tool truncation includes resource URIs and framing in the token budget')
   const recovered = artifactPolicy.readContextArtifact({
     pointer: toolPointer,
     conversationId: 'conversation-artifact',

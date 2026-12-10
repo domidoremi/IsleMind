@@ -1,4 +1,4 @@
-import { sha256Hex, type ToolContentBlock } from '@/core'
+import { formatToolBlocks, sha256Hex, type ToolContentBlock } from '@/core'
 import {
   CONTEXT_ARTIFACT_POINTER_SCHEMA,
   type ContextArtifactAuthority,
@@ -52,6 +52,10 @@ export function createToolOutputContextPolicy(dependencies: {
         ? Math.floor(tokenBudget)
         : 1200,
     )
+    const requiresTruncation = dependencies.estimateTextTokens(formatToolBlocks(visibleBlocks)) > normalizedTokenBudget
+    if (!requiresTruncation) {
+      return { blocks: visibleBlocks, artifactPointers: [], deduplicatedBlockCount: copiedBlocks.length - visibleBlocks.length }
+    }
     const originalText = copiedBlocks
       .flatMap((block) => {
         if (block.type === 'text' && block.text) return [block.text]
@@ -61,8 +65,7 @@ export function createToolOutputContextPolicy(dependencies: {
         return []
       })
       .join('\n\n')
-    const requiresTruncation = dependencies.estimateTextTokens(originalText) > normalizedTokenBudget
-    const pointer = requiresTruncation && options.conversationId?.trim()
+    const pointer = originalText && options.conversationId?.trim()
       ? dependencies.artifacts.createContextArtifact({
           conversationId: options.conversationId,
           sourceMessageId: options.sourceMessageId,
@@ -71,52 +74,29 @@ export function createToolOutputContextPolicy(dependencies: {
           previewChars: 96,
         })
       : undefined
-    const pointerText = pointer
-      ? dependencies.artifacts.materializeContextPointer(pointer)
-      : ''
-    const markerText = requiresTruncation
-      ? pointerText || dependencies.outputTruncatedLabel()
-      : ''
-    const markerTokens = markerText
-      ? dependencies.estimateTextTokens(markerText) + 2
-      : 0
-    const visibleBudget = Math.max(8, normalizedTokenBudget - markerTokens)
-    let used = 0
-    let markerAppended = false
-    const truncated = visibleBlocks.flatMap((block): ToolContentBlock[] => {
-      if ((block.type !== 'text' && block.type !== 'resource') || !block.text) {
-        return [{ ...block }]
-      }
-      const remaining = Math.max(0, visibleBudget - used)
-      if (remaining === 0) return []
-      const blockTokens = dependencies.estimateTextTokens(block.text)
-      const wasTruncated = blockTokens > remaining
-      const visibleText = wasTruncated
-        ? truncateTextToTokenBudget(block.text, remaining, dependencies.estimateTextTokens)
-        : block.text
-      used += dependencies.estimateTextTokens(visibleText)
-      const suffix = wasTruncated && !markerAppended ? `\n\n${markerText}` : ''
-      if (wasTruncated) {
-        markerAppended = true
-        used = visibleBudget
-      }
-      return [{
-        ...block,
-        text: `${visibleText}${suffix}`,
-      }]
-    })
-
-    if (pointer && !markerAppended) {
-      truncated.push({
-        type: 'resource',
-        uri: pointer.uri,
-        name: CONTEXT_ARTIFACT_POINTER_SCHEMA,
-        text: pointerText,
-      })
-      markerAppended = true
-    } else if (requiresTruncation && !markerAppended) {
-      truncated.push({ type: 'text', text: markerText })
+    const truncatedLabel = dependencies.outputTruncatedLabel()
+    let marker: ToolContentBlock = pointer
+      ? { type: 'resource', uri: pointer.uri, name: CONTEXT_ARTIFACT_POINTER_SCHEMA,
+          text: dependencies.artifacts.materializeContextPointer(pointer) }
+      : { type: 'text', text: truncatedLabel }
+    const tokens = (blocks: readonly ToolContentBlock[]) => dependencies.estimateTextTokens(formatToolBlocks(blocks))
+    if (tokens([marker]) > normalizedTokenBudget) {
+      marker = { type: 'text', text: truncateTextToFit(truncatedLabel, text => dependencies.estimateTextTokens(text) <= normalizedTokenBudget) }
     }
+    const truncated: ToolContentBlock[] = []
+    const fits = (block: ToolContentBlock) => tokens([...truncated, block, marker]) <= normalizedTokenBudget
+    for (const block of visibleBlocks) {
+      if (fits(block)) {
+        truncated.push(block)
+        continue
+      }
+      if ((block.type !== 'text' && block.type !== 'resource') || !block.text) continue
+      // Resource identities stay complete; only their body can be shortened.
+      if (!fits({ ...block, text: '' })) continue
+      const text = truncateTextToFit(block.text, text => fits({ ...block, text }))
+      if (text || block.uri) truncated.push({ ...block, text })
+    }
+    truncated.push(marker)
     return {
       blocks: truncated,
       artifactPointers: pointer ? [pointer] : [],
@@ -127,18 +107,15 @@ export function createToolOutputContextPolicy(dependencies: {
   return { truncate }
 }
 
-function truncateTextToTokenBudget(
+function truncateTextToFit(
   text: string,
-  tokenBudget: number,
-  estimateTextTokens: (text: string) => number,
+  fits: (text: string) => boolean,
 ): string {
-  if (tokenBudget <= 0) return ''
-  if (estimateTextTokens(text) <= tokenBudget) return text
   let low = 0
   let high = text.length
   while (low < high) {
     const middle = Math.ceil((low + high) / 2)
-    if (estimateTextTokens(text.slice(0, middle)) <= tokenBudget) low = middle
+    if (fits(text.slice(0, middle))) low = middle
     else high = middle - 1
   }
   return text.slice(0, low)

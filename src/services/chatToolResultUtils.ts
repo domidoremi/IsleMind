@@ -8,7 +8,7 @@ import { stripWorkflowToolRequestBlocks } from '@/bootstrap/workflowToolCallTrac
 import { redactSensitiveText } from '@/core'
 import { stripProviderTextToolCallBlocks } from '@/modules/providers'
 import type { McpServerConfig, McpToolManifest } from '@/types/mcpContracts'
-import type { ToolContentBlock } from '@/core'
+export { formatToolBlocks } from '@/core'
 export interface ResolvedMcpToolLike {
   server: Pick<McpServerConfig, 'id' | 'name'>
   tool: Pick<McpToolManifest, 'name'>
@@ -32,15 +32,6 @@ export function sanitizeToolRevisionAnswerText(output: string): string {
 
 export function findMcpTool<T extends ResolvedMcpToolLike>(tools: T[], request: McpToolRequest): T | undefined {
   return resolveMcpConversationToolIdentity(tools, request)
-}
-
-export function formatToolBlocks(blocks: ToolContentBlock[]): string {
-  return blocks.map((block) => {
-    if (block.type === 'text') return block.text ?? ''
-    if (block.type === 'resource') return [block.uri, block.text].filter(Boolean).join('\n')
-    if (block.type === 'image') return block.mimeType ? `[image:${block.mimeType}]` : '[image]'
-    return ''
-  }).filter(Boolean).join('\n\n')
 }
 
 export function mergeUsage(base: ProviderRuntimeCompletionResult['usage'], extra: ProviderRuntimeCompletionResult['usage']): ProviderRuntimeCompletionResult['usage'] {
