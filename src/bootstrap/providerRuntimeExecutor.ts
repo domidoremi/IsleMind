@@ -924,6 +924,10 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
     markProviderReportedExecution(response, parsed.reportedExecution)
     if (parsed.usage) {
       observedUsage = { ...observedUsage, ...Object.fromEntries(Object.entries(parsed.usage).filter(([, value]) => value !== undefined)) } as MessageUsage
+      if (wireProviderType === 'anthropic' && observedUsage.inputTokens !== undefined && observedUsage.outputTokens !== undefined) {
+        // Anthropic reports cumulative output separately from the initial input/cache counts.
+        observedUsage.totalTokens = observedUsage.inputTokens + observedUsage.outputTokens
+      }
     }
   }
 

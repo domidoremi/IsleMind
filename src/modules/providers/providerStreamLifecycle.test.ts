@@ -76,3 +76,31 @@ it('does not read answer data after [DONE] or native completion', () => {
     'data: {"type":"response.completed","response":{"status":"completed"}}\n\n' + trailer, 'openai',
   ).text).toBe('')
 })
+
+it.each([
+  {
+    name: 'input usage', startUsage: { input_tokens: 12, output_tokens: 1 }, outputs: [3, 7],
+    expected: { inputTokens: 12, outputTokens: 7, totalTokens: 19 },
+  },
+  {
+    name: 'cache-inclusive input usage',
+    startUsage: { input_tokens: 12, output_tokens: 1, cache_read_input_tokens: 8, cache_creation_input_tokens: 3 },
+    outputs: [3, 7], expected: { inputTokens: 23, outputTokens: 7, totalTokens: 30,
+      cacheReadInputTokens: 8, cacheCreationInputTokens: 3, cachedInputTokens: 11 },
+  },
+  {
+    name: 'explicit zero output', startUsage: { input_tokens: 12, output_tokens: 0 }, outputs: [0],
+    expected: { inputTokens: 12, outputTokens: 0, totalTokens: 12 },
+  },
+])('retains $name across a buffered Anthropic response', ({ startUsage, outputs, expected }) => {
+  const events = [
+    { type: 'message_start', message: { usage: startUsage } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Measured answer' } },
+    ...outputs.map(output => ({ type: 'message_delta', usage: { output_tokens: output } })),
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+    { type: 'message_stop' },
+  ]
+  const parsed = parsing.parseProviderStreamChunk(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), 'anthropic')
+  expect(parsed).toMatchObject({ text: 'Measured answer', terminal: true, usage: { ...expected, source: 'provider' } })
+  expect(finishProviderStream('anthropic', parsed.streamOutcome, parsed.terminal === true).status).toBe('completed')
+})

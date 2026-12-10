@@ -136,7 +136,15 @@ export function createProviderStreamParsingPolicy(
         ...providerToolCalls,
         ...(parsed.providerToolCalls ?? []),
       ])
-      usage = parsed.usage ?? usage
+      if (parsed.usage && providerType === 'anthropic') {
+        usage = { ...usage, ...Object.fromEntries(Object.entries(parsed.usage).filter(([, value]) => value !== undefined)) } as MessageUsage
+        // Claude reports input at message_start and cumulative output in later deltas.
+        if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
+          usage.totalTokens = usage.inputTokens + usage.outputTokens
+        }
+      } else {
+        usage = parsed.usage ?? usage
+      }
       responseId = parsed.responseId ?? responseId
       reportedExecution = parsed.reportedExecution ?? reportedExecution
       reasoningContent += parsed.reasoningContent ?? ''
