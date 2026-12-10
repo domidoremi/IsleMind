@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.103",
-  "sourceAndroidVersionCode": 228,
-  "includedThroughCommit": "d519588733d5efb936f112c282c96b4b8530dec1",
+  "sourceVersion": "1.1.104",
+  "sourceAndroidVersionCode": 229,
+  "includedThroughCommit": "89e2488d4276b3d847f4823b042129181d352514",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.102",
-    "previousVersionCommit": "0521558d298c174043fc55cb67154e48a3221ab9",
-    "previousIncludedThroughCommit": "45b448a4b1bf56119169737a09c2725c25b2cd62",
+    "previousVersion": "1.1.103",
+    "previousVersionCommit": "39308c33c0b88ed3036ddfd46a1dc7d3850930b5",
+    "previousIncludedThroughCommit": "d519588733d5efb936f112c282c96b4b8530dec1",
     "verifiedLatestPushes": [
-      "d519588733d5efb936f112c282c96b4b8530dec1"
+      "89e2488d4276b3d847f4823b042129181d352514"
     ],
-    "checkpointReason": "Model-generated memory candidates now derive source message IDs from the same last-six-message transcript supplied to the model, excluding older user turns, empty messages and unfinished turns. The production callers supply full conversation history, so the previous independent user-message window could persist sources absent from the model input. This persisted data-correctness repair warrants a source patch. Deterministic extraction retains its separate source window and existing candidate merging semantics. Both new offline regressions failed against the previous implementation and passed after the repair. The extraction, conversation runtime and bootstrap suites passed 12 tests; TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Device and real model extraction remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Unmounting the voice composer now waits for pending native recording operations and cancellation cleanup before releasing its recorder, including preparation that assigns a file URI after unmount. Stop and cancel retain the recording URI across asynchronous work. This repairs the main voice-input lifecycle and temporary-file cleanup when switching conversations, warranting a source patch. Web retains Expo's existing recorder hook and unavailable-recording contract. The service, voice-input, draft and quick-action suites passed 211 tests; the final native lifecycle and Web suites passed six additional tests. Regressions failed against the earlier implementation before the corresponding repairs. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Device recording, actual conversation switching and real provider transcription remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
