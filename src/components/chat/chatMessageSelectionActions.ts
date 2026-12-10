@@ -1,5 +1,4 @@
 import type { TFunction } from 'i18next'
-import * as Clipboard from 'expo-clipboard'
 import { randomUUID } from 'expo-crypto'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Linking from 'expo-linking'
@@ -36,9 +35,9 @@ export async function copyConversationLinkToClipboard({
   t: TFunction
   signal?: AbortSignal
 }) {
-  if (signal?.aborted) return false
+  if (signal?.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return false
   const url = buildConversationDeepLink(Linking.createURL('/chat'), conversationId)
-  const copied = await Clipboard.setStringAsync(url).catch(() => false)
+  const copied = await writeClipboardText(url).catch(() => false)
   if (signal?.aborted) return false
   if (!copied) {
     dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'amber' })
@@ -94,7 +93,7 @@ export async function exportSelectedMessagesMarkdown({
   language?: string
   signal?: AbortSignal
 }): Promise<boolean> {
-  if (signal?.aborted) return false
+  if (signal?.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return false
   if (!selectedMessages.length) {
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
     return false
@@ -110,10 +109,10 @@ export async function exportSelectedMessagesMarkdown({
       tone: 'mint',
       signal,
     })
-    if (!confirmed || signal?.aborted) return false
+    if (!confirmed || signal?.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return false
   }
 
-  const copied = await Clipboard.setStringAsync(text).catch(() => false)
+  const copied = await writeClipboardText(text).catch(() => false)
   if (signal?.aborted) return false
   if (!copied) {
     dialog.toast({ title: t('messageBubble.multiSelectExportFailed'), message: t('chat.clipboardUnavailable'), tone: 'amber' })

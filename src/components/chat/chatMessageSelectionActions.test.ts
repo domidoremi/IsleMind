@@ -7,7 +7,7 @@ import * as Sharing from 'expo-sharing'
 import { Platform } from 'react-native'
 
 import en from '@/i18n/resources/en.json'
-import { writeClipboardText } from '@/platform/native/clipboard'
+import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import type { Conversation, Message } from '@/types/chatContracts'
 
 import { copyConversationLinkToClipboard, copySelectedMessagesToClipboard, exportSelectedMessagesMarkdown } from './chatMessageSelectionActions'
@@ -137,6 +137,188 @@ describe('Web selected-message copy', () => {
       await first
     }
   })
+})
+
+describe('Shared clipboard ownership for links and Markdown exports', () => {
+  const actions = ['link', 'export'] as const
+  const run = (action: typeof actions[number], signal?: AbortSignal, includeSources = false) => action === 'link'
+    ? copyConversationLinkToClipboard({ conversationId: conversation.id, dialog, t, signal })
+    : exportSelectedMessagesMarkdown({ conversation, selectedMessages: [{ ...message, citations: includeSources ? message.citations : undefined }], dialog, t, signal })
+  const other = (action: typeof actions[number]) => action === 'link' ? 'export' : 'link'
+  function deferredBoolean() {
+    let resolve!: (value: boolean) => void, reject!: (reason: Error) => void
+    const promise = new Promise<boolean>((complete, fail) => { resolve = complete; reject = fail })
+    return { promise, resolve, reject }
+  }
+  function expectNoExportEffects() {
+    expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+    expect(FileSystem.makeDirectoryAsync).not.toHaveBeenCalled()
+    expect(FileSystem.writeAsStringAsync).not.toHaveBeenCalled()
+    expect(Sharing.shareAsync).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  }
+  beforeEach(() => jest.replaceProperty(Platform, 'OS', 'web'))
+  afterEach(() => jest.restoreAllMocks())
+
+  it.each(actions)('silently skips a Web %s while an external writer owns the clipboard, then permits an explicit retry', async action => {
+    const deferred = deferredBoolean()
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
+    const external = writeClipboardText('Document text')
+    try {
+      expect(await run(action, undefined, true)).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.confirm).not.toHaveBeenCalled()
+      expect(dialog.toast).not.toHaveBeenCalled()
+      expectNoExportEffects()
+    } finally {
+      deferred.resolve(true)
+      await external
+    }
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(await run(action)).toBe(true)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(actions)('a pending Web %s prevents synchronous repeats and the other clipboard entry without replaying them', async action => {
+    const deferred = deferredBoolean()
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
+    const first = run(action)
+    const repeated = run(action)
+    try {
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(await repeated).toBe(false)
+      expect(isWebClipboardWritePending()).toBe(true)
+      expect(await run(other(action))).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).not.toHaveBeenCalled()
+      expectNoExportEffects()
+    } finally {
+      deferred.resolve(true)
+      await Promise.all([first, repeated])
+    }
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(await run(other(action))).toBe(true)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+  })
+
+  it('rechecks Web ownership after source consent and silently skips an export when another write began while waiting', async () => {
+    const consent = deferredBoolean(), deferred = deferredBoolean()
+    dialog.confirm.mockReturnValueOnce(consent.promise)
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
+    const exporting = run('export', undefined, true)
+    let external = Promise.resolve(false)
+    try {
+      expect(dialog.confirm).toHaveBeenCalledTimes(1)
+      expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+      external = writeClipboardText('Document text')
+      consent.resolve(true)
+      expect(await exporting).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).not.toHaveBeenCalled()
+      expect(isWebClipboardWritePending()).toBe(true)
+      expectNoExportEffects()
+    } finally {
+      consent.resolve(true)
+      deferred.resolve(true)
+      await Promise.all([exporting, external])
+    }
+    expect(await run('export')).toBe(true)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['cancelled', 'departed'] as const)('keeps another Web writer occupied after source consent is %s', async outcome => {
+    const consent = deferredBoolean(), deferred = deferredBoolean()
+    const controller = new AbortController()
+    dialog.confirm.mockReturnValueOnce(consent.promise)
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
+    const exporting = run('export', controller.signal, true)
+    const external = writeClipboardText('Document text')
+    try {
+      if (outcome === 'departed') controller.abort()
+      consent.resolve(outcome !== 'cancelled')
+      expect(await exporting).toBe(false)
+      expect(isWebClipboardWritePending()).toBe(true)
+      expect(await run('link')).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).not.toHaveBeenCalled()
+      expectNoExportEffects()
+    } finally {
+      consent.resolve(false)
+      deferred.resolve(true)
+      await Promise.all([exporting, external])
+    }
+    expect(isWebClipboardWritePending()).toBe(false)
+  })
+
+  it.each(actions)('does not release an aborted Web %s write until the underlying clipboard operation settles', async action => {
+    const deferred = deferredBoolean()
+    const controller = new AbortController()
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
+    const first = run(action, controller.signal)
+    try {
+      controller.abort()
+      expect(isWebClipboardWritePending()).toBe(true)
+      expect(await run(other(action))).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).not.toHaveBeenCalled()
+      expectNoExportEffects()
+      deferred.resolve(true)
+      expect(await first).toBe(false)
+      expect(isWebClipboardWritePending()).toBe(false)
+      expect(dialog.toast).not.toHaveBeenCalled()
+      expectNoExportEffects()
+      expect(await run(other(action))).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    } finally {
+      deferred.resolve(true)
+      await first
+    }
+  })
+
+  it.each(actions.flatMap(action => (['false', 'rejection'] as const).map(outcome => ({ action, outcome }))))(
+    'releases a failed Web $action owner after $outcome for a fresh explicit retry', async ({ action, outcome }) => {
+      const deferred = deferredBoolean()
+      jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
+      const first = run(action)
+      try {
+        if (outcome === 'rejection') deferred.reject(new Error('Clipboard unavailable'))
+        else deferred.resolve(false)
+        expect(await first).toBe(false)
+        expect(isWebClipboardWritePending()).toBe(false)
+        expect(dialog.toast).toHaveBeenCalledTimes(1)
+        expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({
+          title: t(action === 'link' ? 'chat.clipboardUnavailable' : 'messageBubble.multiSelectExportFailed'), tone: 'amber',
+        }))
+        expectNoExportEffects()
+        expect(await run(action)).toBe(true)
+        expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+        expect(dialog.toast).toHaveBeenCalledTimes(2)
+        expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ tone: 'mint' }))
+      } finally {
+        deferred.resolve(true)
+        await first
+      }
+    },
+  )
+
+  it.each((['android', 'ios'] as const).flatMap(runtime => actions.map(action => ({ runtime, action }))))(
+    'preserves concurrent $runtime copies while a native $action write is pending', async ({ runtime, action }) => {
+      jest.replaceProperty(Platform, 'OS', runtime)
+      const deferred = deferredBoolean()
+      jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
+      const first = run(action)
+      try {
+        expect(await run(action)).toBe(true)
+        expect(await run(other(action))).toBe(true)
+        expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(3)
+        expect(isWebClipboardWritePending()).toBe(false)
+      } finally {
+        deferred.resolve(true)
+        expect(await first).toBe(true)
+      }
+    },
+  )
 })
 
 it.each(['false', 'rejection'])('does not claim a copied conversation link when the clipboard reports %s', async (failure) => {

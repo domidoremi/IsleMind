@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
+import * as Clipboard from 'expo-clipboard'
 import { router, Stack } from 'expo-router'
 import { renderRouter } from 'expo-router/testing-library'
 import { Keyboard, Platform, ScrollView, StyleSheet, Text, TextInput, type KeyboardEvent, type View } from 'react-native'
@@ -20,10 +21,12 @@ import type { AIProvider } from '@/types/providerContracts'
 import { getReasoningEffortOptions } from '@/utils/modelReasoning'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, type SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
+import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 
 let mockKeyboardViewport: ReturnType<typeof useKeyboardScrollViewport> | undefined
 
 let mockThemeId: CanonicalThemeId = 'minimal'
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 let mockNetwork = { isConnected: true, isInternetReachable: true }
 const mockListModels = jest.fn(async (_input: { providerId: string; modelId: string; limit: number }): Promise<readonly ProviderModelCurrent[]> => [])
 const mockRefresh = jest.fn()
@@ -154,16 +157,87 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
   return { promise, resolve, reject }
 }
-async function panel(options: { providers?: AIProvider[]; chat?: Conversation; settings?: Parameters<typeof ChatOptionsPanel>[0]['settings']; scope?: Parameters<typeof ChatOptionsPanel>[0]['scope']; onDraftChange?: Parameters<typeof ChatOptionsPanel>[0]['onDraftChange'] } = {}) {
+async function panel(options: { providers?: AIProvider[]; chat?: Conversation; settings?: Parameters<typeof ChatOptionsPanel>[0]['settings']; scope?: Parameters<typeof ChatOptionsPanel>[0]['scope']; onDraftChange?: Parameters<typeof ChatOptionsPanel>[0]['onDraftChange']; onCopyLink?: () => void } = {}) {
   const providers = options.providers ?? [a, b]
   useSettingsStore.setState({ providers })
   const chat = options.chat ?? conversation()
   const onSwitchModel = jest.fn()
   const view = await render(<ChatOptionsPanel conversation={chat} provider={providers.find((item) => item.id === chat.providerId)}
     switchableProviders={providers} colors={getColors('light', mockThemeId)} maxHeight={780} placement="sheet" scope={options.scope ?? 'essential'}
-    onSwitchModel={onSwitchModel} onClose={jest.fn()} settings={options.settings} onDraftChange={options.onDraftChange} />)
+    onSwitchModel={onSwitchModel} onClose={jest.fn()} settings={options.settings} onDraftChange={options.onDraftChange} onCopyLink={options.onCopyLink} />)
   return { view, onSwitchModel, chat }
 }
+
+it('keeps conversation link copying disabled across Web clipboard ownership and panel remounts', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = deferred<boolean>()
+  const copy = jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValueOnce(pending.promise)
+  const onCopyLink = jest.fn()
+  let writing: Promise<boolean> | undefined
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = (await panel({ scope: 'full', onCopyLink })).view
+    await openOptions(view)
+    expect(view.getByRole('button', { name: 'chat.copyConversationLink' })).toBeEnabled()
+    await act(() => { writing = writeClipboardText('Text from another clipboard entry') })
+    expect(isWebClipboardWritePending()).toBe(true)
+    const copyLink = view.getByRole('button', { name: 'chat.copyConversationLink' })
+    expect(copyLink).toBeDisabled()
+    expect(copyLink).toHaveProp('accessibilityState', expect.objectContaining({ disabled: true, busy: true }))
+    await fireEvent.press(copyLink)
+    expect(onCopyLink).not.toHaveBeenCalled()
+
+    await view.unmount()
+    view = undefined
+    view = (await panel({ scope: 'full', onCopyLink })).view
+    await openOptions(view)
+    const remountedLink = view.getByRole('button', { name: 'chat.copyConversationLink' })
+    expect(remountedLink).toBeDisabled()
+    expect(remountedLink).toHaveProp('accessibilityState', expect.objectContaining({ disabled: true, busy: true }))
+    await fireEvent.press(remountedLink)
+    expect(onCopyLink).not.toHaveBeenCalled()
+
+    await act(async () => { pending.resolve(true); await writing })
+    expect(isWebClipboardWritePending()).toBe(false)
+    const readyLink = view.getByRole('button', { name: 'chat.copyConversationLink' })
+    expect(readyLink).toBeEnabled()
+    expect(readyLink).toHaveProp('accessibilityState', expect.objectContaining({ disabled: false, busy: false }))
+    await fireEvent.press(readyLink)
+    expect(onCopyLink).toHaveBeenCalledTimes(1)
+    expect(copy.mock.calls).toEqual([['Text from another clipboard entry']])
+  } finally {
+    await act(async () => { pending.resolve(true); await writing })
+    await view?.unmount()
+    copy.mockReset()
+    platform.restore()
+  }
+})
+
+it.each(['android', 'ios'] as const)('does not disable conversation link copying during a pending %s clipboard write', async os => {
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const pending = deferred<boolean>()
+  const copy = jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValueOnce(pending.promise)
+  const onCopyLink = jest.fn()
+  let writing: Promise<boolean> | undefined
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = (await panel({ scope: 'full', onCopyLink })).view
+    await openOptions(view)
+    await act(() => { writing = writeClipboardText('A native clipboard write') })
+    expect(isWebClipboardWritePending()).toBe(false)
+    const copyLink = view.getByRole('button', { name: 'chat.copyConversationLink' })
+    expect(copyLink).toBeEnabled()
+    expect(copyLink.props.accessibilityState?.busy).not.toBe(true)
+    await fireEvent.press(copyLink)
+    expect(onCopyLink).toHaveBeenCalledTimes(1)
+    expect(copy.mock.calls).toEqual([['A native clipboard write']])
+  } finally {
+    await act(async () => { pending.resolve(true); await writing })
+    await view?.unmount()
+    copy.mockReset()
+    platform.restore()
+  }
+})
 
 it('opens the task form from chat options with the original conversation identity', async () => {
   const id = 'saved-chat%2F'

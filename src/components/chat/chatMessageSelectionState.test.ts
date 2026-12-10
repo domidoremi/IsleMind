@@ -204,7 +204,7 @@ describe('Web selected-message copy', () => {
     }
   })
 
-  it('disables only toolbar Copy during a write, rejects queued callbacks, and enables a fresh selection afterward', async () => {
+  it('disables toolbar clipboard actions during a write, rejects queued callbacks, and enables a fresh selection afterward', async () => {
     let finish!: (copied: boolean) => void
     jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const options = createOptions(), onCancel = jest.fn(), onExport = jest.fn(), onDelete = jest.fn()
@@ -230,16 +230,24 @@ describe('Web selected-message copy', () => {
       expect(await controller.copySelectedMessages()).toBe(false)
       expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
       expect(options.dialog.toast).not.toHaveBeenCalled()
-      for (const name of ['messageBubble.export', 'common.delete', 'common.cancel']) {
+      const exportButton = view.getByRole('button', { name: 'messageBubble.export' })
+      expect(exportButton).toBeDisabled()
+      expect(exportButton.props.accessibilityState).toMatchObject({ disabled: true, busy: true })
+      await fireEvent.press(exportButton)
+      expect(onExport).not.toHaveBeenCalled()
+      for (const name of ['common.delete', 'common.cancel']) {
         const button = view.getByRole('button', { name })
         expect(button).toBeEnabled()
         await fireEvent.press(button)
       }
-      expect([onExport.mock.calls.length, onDelete.mock.calls.length, onCancel.mock.calls.length]).toEqual([1, 1, 1])
+      expect([onDelete.mock.calls.length, onCancel.mock.calls.length]).toEqual([1, 1])
       await act(async () => { finish(true); expect(await copying).toBe(false) })
       expect(options.dialog.toast).not.toHaveBeenCalled()
       expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
       expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+      expect(view.getByRole('button', { name: 'messageBubble.export' })).toBeEnabled()
+      await fireEvent.press(view.getByRole('button', { name: 'messageBubble.export' }))
+      expect(onExport).toHaveBeenCalledTimes(1)
       await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
       expect(await copying).toBe(true)
       expect(jest.mocked(Clipboard.setStringAsync).mock.calls[1][0]).toContain(secondMessage.content)
@@ -254,21 +262,26 @@ describe('Web selected-message copy', () => {
     let finish!: (copied: boolean) => void
     jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const external = writeClipboardText('Pending document text')
-    const onCopy = jest.fn()
+    const onCopy = jest.fn(), onExport = jest.fn()
     const toolbar = createElement(MessageMultiSelectBar, {
-      count: 1, bottomOffset: 0, onCopy, onCancel: jest.fn(), onExport: jest.fn(), onDelete: jest.fn(),
+      count: 1, bottomOffset: 0, onCopy, onCancel: jest.fn(), onExport, onDelete: jest.fn(),
     })
     let view = await render(toolbar)
     try {
       expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+      expect(view.getByRole('button', { name: 'messageBubble.export' })).toBeDisabled()
       await view.unmount()
       view = await render(toolbar)
       expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+      expect(view.getByRole('button', { name: 'messageBubble.export' })).toBeDisabled()
       await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      await fireEvent.press(view.getByRole('button', { name: 'messageBubble.export' }))
       expect(onCopy).not.toHaveBeenCalled()
+      expect(onExport).not.toHaveBeenCalled()
       expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
       await act(async () => { finish(true); await external })
       expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+      expect(view.getByRole('button', { name: 'messageBubble.export' })).toBeEnabled()
     } finally {
       await act(async () => { finish(true); await external })
       await view.unmount()

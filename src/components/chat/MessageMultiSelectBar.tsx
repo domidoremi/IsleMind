@@ -58,7 +58,7 @@ export function MessageMultiSelectBar({
           </Text>
         </View>
         <MessageSelectionAction label={t('common.copy')} icon="copy" pending={copyPending} onPress={onCopy} />
-        <MessageSelectionAction label={t('messageBubble.export')} icon="download" onPress={onExport} />
+        <MessageSelectionAction label={t('messageBubble.export')} icon="download" pending={copyPending} onPress={onExport} />
         <MessageSelectionAction label={t('common.delete')} icon="delete" danger onPress={onDelete} />
         <MessageSelectionAction label={t('common.cancel')} icon="close" onPress={onCancel} />
       </View>

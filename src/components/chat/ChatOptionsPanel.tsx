@@ -1,5 +1,5 @@
 import { getConversationReasoningEffortOptions as getReasoningEffortOptions } from '@/bootstrap/providerConversationGeneration'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Keyboard, Platform, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text, TextInput } from '@/components/ui/AppText'
@@ -11,6 +11,7 @@ import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { acceptNumericDraft, commitNumericDraft, type NumericDraftKind, type NumericDraftRange } from '@/components/ui/numericDraft'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IslePanel, IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites } from '@/platform/native/clipboard'
 import { useKeyboardScrollViewport } from '@/presentation/layout/useKeyboardScrollViewport'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
@@ -87,6 +88,7 @@ export function ChatOptionsPanel({
   const catalogRevision = useModelsDevCatalog()
   const evidenceLocale = i18n.resolvedLanguage ?? i18n.language
   const { isLiquidGlass, isMonet, canonicalThemeId } = useAppTheme()
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const { width: windowWidth } = useWindowDimensions()
   const [optionsFor, setOptionsFor] = useState<string | null>(null)
   const showingOptions = optionsFor === conversation.id
@@ -591,6 +593,8 @@ export function ChatOptionsPanel({
             <IslePressable
             haptic
             onPress={onCopyLink}
+            disabled={clipboardWritePending}
+            accessibilityState={{ disabled: clipboardWritePending, busy: clipboardWritePending }}
             accessibilityRole="button"
             accessibilityLabel={t('chat.copyConversationLink')}
             accessibilityHint={t('chat.copyConversationLinkHint')}
