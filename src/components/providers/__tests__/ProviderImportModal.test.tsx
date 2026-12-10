@@ -586,6 +586,25 @@ it('passes a browser-selected File to the bounded reader before reviewing its co
   expect(submit).not.toHaveBeenCalled()
 })
 
+it.each(['empty', 'combined size over the limit'] as const)('does not report file import success for %s content', async content => {
+  const draft = 'existing draft'
+  const text = content === 'empty' ? ' \n\t ' : 'x'.repeat(20 * 1024 * 1024)
+  const uri = 'file:///provider-draft.txt'
+  mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'provider-draft.txt', uri }] })
+  mockReadFile.mockResolvedValueOnce(text)
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), draft)
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', draft)
+    expect(mockToast).toHaveBeenCalledTimes(content === 'empty' ? 0 : 1)
+    if (content !== 'empty') expect(mockToast).toHaveBeenCalledWith({ title: 'error.fileTooLarge', message: 'chat.fileTooLarge20', tone: 'amber' })
+    expect(mockDeleteCopy).toHaveBeenCalledWith(uri, { assumeTemporaryCopy: true })
+    expect(submit).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
+})
+
 it('locks duplicate submission, keeps failed input, and makes persistence retry read-only', async () => {
   const pending = deferred<boolean>()
   const submit = jest.fn(() => pending.promise)

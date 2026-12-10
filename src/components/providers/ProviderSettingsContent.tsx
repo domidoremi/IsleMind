@@ -2384,7 +2384,7 @@ export function ProviderImportModal({
         limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
       })
       if (epoch !== draftEpoch.current) return
-      appendInputText(text)
+      if (!appendInputText(text)) return
       dialog.toast({ title: t('providerSettings.fileRead'), message: asset.name, tone: 'mint' })
     } catch (error) {
       if (epoch !== draftEpoch.current) return
