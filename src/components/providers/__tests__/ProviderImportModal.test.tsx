@@ -24,9 +24,10 @@ jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) =>
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', mockTheme), canonicalThemeId: mockTheme, mode: 'light', isDark: false }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
 jest.mock('expo-clipboard', () => ({ hasStringAsync: () => mockClipboardHasText(), getStringAsync: () => mockClipboard() }))
-jest.mock('expo-document-picker', () => ({ getDocumentAsync: () => mockPicker() }))
+jest.mock('expo-document-picker', () => ({ getDocumentAsync: (...args: unknown[]) => mockPicker(...args) }))
 jest.mock('@/platform/native/boundedImportFile', () => ({
-  MAX_IMPORT_TEXT_FILE_BYTES: 20 * 1024 * 1024, isFileTooLargeError: () => false,
+  MAX_IMPORT_TEXT_FILE_BYTES: 20 * 1024 * 1024,
+  isFileTooLargeError: (error: unknown) => error instanceof Error && error.message === 'error.fileTooLarge',
   readUtf8ImportFile: (...args: unknown[]) => mockReadFile(...args), deleteTemporaryImportCopy: (...args: unknown[]) => mockDeleteCopy(...args),
 }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -793,6 +794,42 @@ it('passes a browser-selected File to the bounded reader before reviewing its co
   expect(screen.getByLabelText('providerSettings.importContent').props.value).toBe(input)
   expect(screen.getByRole('button', { name: 'providerSettings.reviewImport' })).toBeEnabled()
   expect(submit).not.toHaveBeenCalled()
+})
+
+it('rejects an oversized browser file before encoding or reading it and accepts the next valid file', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const { readUtf8ImportFile, MAX_IMPORT_TEXT_FILE_BYTES } = jest.requireActual<typeof import('@/platform/native/boundedImportFile')>('@/platform/native/boundedImportFile')
+  const input = JSON.stringify({ name: 'File fixture', baseUrl: 'https://file-fixture.invalid/v1', apiKey: 'fixture-only' })
+  const readLarge = jest.fn(async () => 'oversized')
+  const readSmall = jest.fn(async () => input)
+  const pick = (uri: string, size: number, read: () => Promise<string>) => async ({ base64 = true }) => {
+    // The public Expo picker encodes the file before returning unless explicitly disabled.
+    if (base64) await read()
+    return { canceled: false, assets: [{ name: 'fixture.json', uri, size, file: { size, text: read } }] }
+  }
+  mockPicker.mockImplementationOnce(pick('blob:oversized-provider', MAX_IMPORT_TEXT_FILE_BYTES + 1, readLarge))
+    .mockImplementationOnce(pick('blob:valid-provider', input.length, readSmall))
+  mockReadFile.mockImplementationOnce(readUtf8ImportFile).mockImplementationOnce(readUtf8ImportFile)
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+    expect(readLarge).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
+    expect(mockToast).toHaveBeenCalledWith({ title: 'error.fileTooLarge', message: 'chat.fileTooLarge20', tone: 'amber' })
+    expect(mockDeleteCopy).toHaveBeenCalledWith('blob:oversized-provider', { assumeTemporaryCopy: true })
+    expect(submit).not.toHaveBeenCalled()
+
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+    expect(readSmall).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', input)
+    expect(screen.getByRole('button', { name: 'providerSettings.reviewImport' })).toBeEnabled()
+    expect(mockDeleteCopy).toHaveBeenCalledWith('blob:valid-provider', { assumeTemporaryCopy: true })
+    expect(submit).not.toHaveBeenCalled()
+  } finally {
+    await screen.unmount()
+    platform.restore()
+  }
 })
 
 it.each(['empty', 'combined size over the limit'] as const)('does not report file import success for %s content', async content => {

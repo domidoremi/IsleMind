@@ -2381,6 +2381,7 @@ export function ProviderImportModal({
       const result = await DocumentPicker.getDocumentAsync({
         type: ['text/plain', 'text/csv', 'application/csv', 'application/json', 'text/json', '*/*'],
         copyToCacheDirectory: true,
+        base64: false, // Web must return the File before the bounded read.
       })
       if (result.canceled || !result.assets[0]) return
       const asset = result.assets[0]
