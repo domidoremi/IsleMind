@@ -744,7 +744,13 @@ export async function executeHttpSseChat(input: HttpSseExecutionInput): Promise<
 
   if (!input.stream) {
     const result = await parseProviderNonStreamingResponse(response, input.req, input.controller.signal).catch(async (error) => {
-      await recordSuccessfulProviderUsageAttempt(response, input, undefined, 'failed', error instanceof Error ? error.name : 'parse_failed')
+      const lifecycleError = error instanceof ProviderStreamLifecycleError ? error : undefined
+      const partial = lifecycleError?.partialResult
+      observedUsage = partial?.usage
+      markProviderReportedExecution(response, partial?.reportedExecution)
+      await recordSuccessfulProviderUsageAttempt(response, input, observedUsage,
+        lifecycleError?.streamOutcome.status === 'incomplete' ? 'partial' : 'failed',
+        lifecycleError?.streamOutcome.reason ?? (error instanceof Error ? error.name : 'parse_failed'))
       throw error
     })
     observedUsage = result.usage
@@ -1834,13 +1840,16 @@ async function observeFailedProviderUsageAttempt(
     retryCount?: number
     statusCode?: number
     errorCode?: string
+    status?: 'partial' | 'failed'
+    usage?: MessageUsage
+    reportedExecution?: Parameters<ProviderRuntimeDoneCallback>[0]['reportedExecution']
     cancellationSignal?: AbortSignal
   },
   attribution?: Pick<ProviderUsageAttemptInput, 'originalProviderId' | 'originalModel' | 'failoverCount'>,
 ): Promise<void> {
   let budgetSettled = false
   try {
-    await settleHarnessProviderUsage(input.req, attempt.target, undefined, 0, true)
+    await settleHarnessProviderUsage(input.req, attempt.target, attempt.usage, 0, true)
     budgetSettled = true
   } finally {
     // A failed budget write does not erase the attempt or its HTTP status.
@@ -1852,7 +1861,7 @@ async function observeFailedProviderUsageAttempt(
       requestedModel: input.req.requestedModel,
       upstreamModel: input.req.model,
       operationSource: providerUsageOperationSource(input.req),
-      status: cancelled ? 'cancelled' : budgetSettled && attempt.statusCode === 429 ? 'limited' : 'failed',
+      status: !budgetSettled ? 'failed' : cancelled ? 'cancelled' : attempt.status ?? (attempt.statusCode === 429 ? 'limited' : 'failed'),
       ...(attempt.statusCode === undefined ? {} : { statusCode: attempt.statusCode }),
       errorCode: !budgetSettled ? BUDGET_SETTLEMENT_FAILED : cancelled ? 'cancelled'
         : attempt.errorCode ?? (attempt.statusCode === undefined ? 'network_error' : `http_${attempt.statusCode}`),
@@ -1862,6 +1871,8 @@ async function observeFailedProviderUsageAttempt(
       attemptReason: attempt.reason,
       retryCount: attempt.retryCount,
       attemptIdentity: attempt.target.attemptId,
+      ...(attempt.usage ? { usage: attempt.usage } : {}),
+      ...(attempt.reportedExecution ? { reportedExecution: attempt.reportedExecution } : {}),
       ...(input.req.usageContext?.execution ? { execution: input.req.usageContext.execution } : {}),
       ...(input.req.usageContext?.correlationId ? { correlationId: input.req.usageContext.correlationId } : {}),
       ...(input.req.conversationId ? { conversationId: input.req.conversationId } : {}),
@@ -2503,13 +2514,18 @@ async function tryRuntimeFallback(input: RuntimeFallbackExecutionInput): Promise
   }
 
   const selectedResult = await parseProviderNonStreamingResponse(selectedResponse, selectedReq, input.controller.signal).catch(async (error) => {
+    const lifecycleError = error instanceof ProviderStreamLifecycleError ? error : undefined
+    const partial = lifecycleError?.partialResult
     await observeFailedProviderUsageAttempt({ req: selectedReq, credentialGroupId: admittedRoute.credentialGroupId, stream: false }, {
       target: selectedTarget,
       startedAt: selectedAttemptStartedAt,
       attempt: selectedAttempt,
       reason: selectedAttempt === 0 ? 'fallback' : 'rectification',
       statusCode: selectedResponse.status,
-      errorCode: error instanceof Error ? error.name : 'parse_failed',
+      status: lifecycleError?.streamOutcome.status === 'incomplete' ? 'partial' : 'failed',
+      errorCode: lifecycleError?.streamOutcome.reason ?? (error instanceof Error ? error.name : 'parse_failed'),
+      usage: partial?.usage,
+      reportedExecution: partial?.reportedExecution,
       cancellationSignal: input.controller.signal,
     }, fallbackUsageAttribution)
     if (input.controller.signal.aborted) {
@@ -2965,13 +2981,19 @@ async function retryWithoutStreaming(
       return
     }
     throwIfProviderRetryAborted(controller.signal)
-    const result = await parseProviderNonStreamingResponse(response, fallbackReq, controller.signal).catch(async (error) => {
-      await recordSuccessfulProviderUsageAttempt(response!, {
+    const receivedResponse = response
+    const result = await parseProviderNonStreamingResponse(receivedResponse, fallbackReq, controller.signal).catch(async (error) => {
+      const lifecycleError = error instanceof ProviderStreamLifecycleError ? error : undefined
+      const partial = lifecycleError?.partialResult
+      observedUsage = partial?.usage
+      markProviderReportedExecution(receivedResponse, partial?.reportedExecution)
+      await recordSuccessfulProviderUsageAttempt(receivedResponse, {
         req: fallbackReq,
         credentialGroupId,
         stream: false,
         controller,
-      }, undefined, 'failed', error instanceof Error ? error.name : 'parse_failed')
+      }, observedUsage, lifecycleError?.streamOutcome.status === 'incomplete' ? 'partial' : 'failed',
+      lifecycleError?.streamOutcome.reason ?? (error instanceof Error ? error.name : 'parse_failed'))
       throw error
     })
     observedUsage = result.usage
