@@ -13,10 +13,12 @@ import { getWorkflowContinuationActionFromMessage } from '@/presentation/feature
 import { useDocumentEditorController } from '@/presentation/features/documents/useDocumentEditorController'
 import { speakText } from '@/services/speech'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
+import { writeClipboardText } from '@/platform/native/clipboard'
 import type { Conversation, Message } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 import { ContextCapacitySheet } from './ContextCapacitySheet'
 import { MessageBubble } from './MessageBubble'
+import { collectVisibleProcessTraces } from './tracePresentation'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
 import ReportRoute from '../../../app/report'
 import RequestDetailRoute from '../../../app/request/[id]'
@@ -113,7 +115,7 @@ jest.mock('@/modules/conversations', () => ({
 }))
 jest.mock('./tracePresentation', () => ({
   ...jest.requireActual('./tracePresentation'),
-  collectVisibleProcessTraces: () => [],
+  collectVisibleProcessTraces: jest.fn(() => []),
 }))
 jest.mock('@/services/speech', () => ({ speakText: jest.fn() }))
 jest.mock('@/bootstrap/contentReporting', () => ({ get contentReporting() { return mockReporting } }))
@@ -163,6 +165,7 @@ beforeEach(() => {
   jest.mocked(mockReporting.submit).mockClear()
   mockUsageDetail.mockReset()
   mockUsageStatistics.mockReset()
+  jest.mocked(collectVisibleProcessTraces).mockReturnValue([])
 })
 
 it('does not copy hidden assistant text after a rendering error', async () => {
@@ -756,6 +759,85 @@ it('locks a pending copy and retains its eventual receipt through every appearan
   await act(() => complete(true))
   expect(view.getByRole('button', { name: 'common.copied' })).toBeEnabled()
   expect(view.queryByText('common.copied')).toBeNull()
+})
+
+it('disables every message copy entry while another Web entry owns the clipboard', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  let finish!: (value: boolean) => void
+  jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const onCopy = jest.fn().mockResolvedValue(true)
+  const onCopyProcessTrace = jest.fn().mockResolvedValue(true)
+  const onCopyWorkArtifact = jest.fn().mockResolvedValue(true)
+  const answer: Message = { ...message, status: 'done', content: '## Summary\n- Ready.\n## Action items\n- Owner: Alex; Next: Review the draft.' }
+  jest.mocked(collectVisibleProcessTraces).mockReturnValue([{ id: 'source', type: 'retrieval', title: 'Sources', content: 'A saved source.', status: 'done', startedAt: 1 }])
+  let first: Promise<boolean> = Promise.resolve(false)
+  try {
+    const view = await render(<MessageBubble {...props} message={answer} onCopy={onCopy}
+      onCopyProcessTrace={onCopyProcessTrace} onCopyWorkArtifact={onCopyWorkArtifact} />)
+    function pressHandler(label: string): () => void {
+      // Capture the callback before busy state so Pressable cannot hide a missing handler guard.
+      let fiber = view.getByRole('button', { name: label }).unstable_fiber
+      while (fiber) {
+        const onPress = fiber.memoizedProps?.onPress
+        if (typeof onPress === 'function') return onPress
+        fiber = fiber.return
+      }
+      throw new Error(`Missing copy handler: ${label}`)
+    }
+    const copy = pressHandler('common.copy')
+    const copyArtifact = pressHandler('messageBubble.copyWorkArtifact')
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+    await fireEvent.press(view.getByRole('button', { name: 'messageBubble.moreActions' }))
+    const copyTrace = pressHandler('messageBubble.copyProcessTrace')
+    await act(() => { first = writeClipboardText('Another clipboard entry') })
+    for (const name of ['common.copy', 'messageBubble.copyProcessTrace', 'messageBubble.copyWorkArtifact']) {
+      for (const button of view.getAllByRole('button', { name })) expect(button).toBeDisabled()
+    }
+    await act(() => { copy(); copyArtifact(); copyTrace() })
+    expect(onCopy).not.toHaveBeenCalled()
+    expect(onCopyProcessTrace).not.toHaveBeenCalled()
+    expect(onCopyWorkArtifact).not.toHaveBeenCalled()
+    expect(view.queryByText('chat.clipboardUnavailable')).toBeNull()
+    await act(async () => { finish(true); await first })
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(onCopy).toHaveBeenCalledWith(answer)
+    expect(view.getByRole('button', { name: 'common.copied' })).toBeTruthy()
+  } finally {
+    finish(true)
+    await act(() => first)
+    platform.restore()
+  }
+})
+
+it.each(['content', 'message', 'unmount'] as const)('keeps a Web write occupied across %s changes until settlement', async change => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  let finish!: (value: boolean) => void
+  jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue(true)
+  const onCopy = jest.fn((item: Message) => writeClipboardText(item.content))
+  const answer: Message = { ...message, status: 'done', content: 'Before the change.' }
+  const next = { ...answer, id: change === 'message' ? 'next-answer' : answer.id, content: 'After the change.' }
+  let view = await render(<MessageBubble {...props} message={answer} onCopy={onCopy} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    if (change === 'unmount') {
+      await view.unmount()
+      view = await render(<MessageBubble {...props} message={next} onCopy={onCopy} />)
+    } else await view.rerender(<MessageBubble {...props} message={next} onCopy={onCopy} />)
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(onCopy).toHaveBeenCalledTimes(1)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+    await act(() => finish(true))
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+    expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+    expect(view.queryByText('chat.clipboardUnavailable')).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('After the change.')
+    expect(view.getByRole('button', { name: 'common.copied' })).toBeTruthy()
+  } finally {
+    await act(() => finish(true))
+    platform.restore()
+  }
 })
 
 it.each([

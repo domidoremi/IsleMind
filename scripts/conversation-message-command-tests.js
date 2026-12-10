@@ -2496,8 +2496,9 @@ function testProductionMessageRuntimeBoundary() {
   const messageBubbleActionsSource = fs.readFileSync(path.join(root, 'src/components/chat/chatMessageBubbleActions.ts'), 'utf8')
   const chatRunnerPath = path.join(root, 'src/services/chatRunner.ts')
 
-  assert.ok(actionCommandSource.includes("from 'expo-clipboard'"), 'the presentation command owns the Expo clipboard composition')
-  assert.ok(actionCommandSource.includes('Clipboard.setStringAsync(text)'), 'the presentation command injects the platform clipboard write')
+  assert.ok(actionCommandSource.includes("from '@/platform/native/clipboard'"), 'the presentation command uses the shared platform clipboard composition')
+  assert.ok(actionCommandSource.includes('writeText: writeClipboardText'), 'the presentation command injects the shared clipboard writer')
+  assert.equal(actionCommandSource.includes("from 'expo-clipboard'"), false, 'the presentation command cannot bypass shared clipboard ownership')
   assert.equal(actionControllerSource.includes("from 'expo-clipboard'"), false, 'the injected controller remains platform independent')
   assert.equal(actionControllerSource.includes('@/store/'), false, 'the final-message action does not access presentation stores')
   assert.equal(actionConfirmationControllerSource.includes('@/store/'), false, 'the injected action-confirmation controller does not access a concrete store')

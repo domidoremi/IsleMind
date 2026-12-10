@@ -1,6 +1,7 @@
 import { act, waitFor } from '@testing-library/react-native'
 import type { TFunction } from 'i18next'
 import * as Clipboard from 'expo-clipboard'
+import { Platform } from 'react-native'
 import type { Message } from '@/types/chatContracts'
 import { WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
 import { summarizeWorkArtifact } from '@/utils/workArtifact'
@@ -8,16 +9,19 @@ import { formatProcessTraceForCopy } from './tracePresentation'
 import { confirmConversationAction, saveConversationWorkflowSkillFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
 import type { AssistantRun } from '@/modules/assistant-runtime'
+import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessageWorkArtifact, copyChatMessageProcessTrace, copyChatMessageText, copyChatMessageWorkArtifact, deleteChatMessageWithConfirmation, saveWorkflowSkillFromMessage } from './chatMessageBubbleActions'
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('@/bootstrap/workspaceEditReview', () => ({ loadWorkspaceEditReview: jest.fn() }))
-jest.mock('@/presentation/features/conversations/conversationMessageActionCommand', () => {
-  const { createConversationMessageActionController } = jest.requireActual('@/presentation/features/conversations/conversationMessageActionController')
-  const controller = createConversationMessageActionController({ writeText: (text: string) => require('expo-clipboard').setStringAsync(text) })
-  return { copyConversationMessageFinalText: controller.copyFinalText, confirmConversationAction: jest.fn(), saveConversationWorkflowSkillFromMessage: jest.fn() }
-})
+jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: jest.fn() } }))
+jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: jest.fn() } }))
+jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({ stopConversationMessage: jest.fn() }))
+jest.mock('@/presentation/features/conversations/conversationMessageActionCommand', () => ({
+  ...jest.requireActual('@/presentation/features/conversations/conversationMessageActionCommand'),
+  confirmConversationAction: jest.fn(), saveConversationWorkflowSkillFromMessage: jest.fn(),
+}))
 
 const t = ((key: string) => key) as TFunction
 const dialog = { toast: jest.fn(), confirm: jest.fn() }
@@ -144,6 +148,47 @@ describe.each([
     expect(await copy({ dialog, message, t })).toBe(outcome === 'success')
     expect(dialog.toast).not.toHaveBeenCalled()
     expect(Clipboard.setStringAsync).toHaveBeenCalledWith(expectedText())
+  })
+
+  it('does not overlap an existing Web write and permits retry after settlement', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    let finish!: (value: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue(true)
+    const first = writeClipboardText('Another clipboard entry')
+    try {
+      expect(await copy({ dialog, message, t })).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).not.toHaveBeenCalled()
+      finish(true)
+      await first
+      expect(await copy({ dialog, message, t })).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(expectedText())
+    } finally {
+      finish(true)
+      await first
+      platform.restore()
+    }
+  })
+
+  it('holds the shared Web lock until its own clipboard write settles', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    let finish!: (value: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue(true)
+    const first = copy({ dialog, message, t })
+    try {
+      expect(isWebClipboardWritePending()).toBe(true)
+      expect(await writeClipboardText('A later clipboard entry')).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledWith(expectedText())
+      finish(true)
+      expect(await first).toBe(true)
+      expect(isWebClipboardWritePending()).toBe(false)
+      expect(await writeClipboardText('A later clipboard entry')).toBe(true)
+    } finally {
+      finish(true)
+      await first
+      platform.restore()
+    }
   })
 })
 

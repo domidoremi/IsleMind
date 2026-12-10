@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { AppBackdrop } from '@/components/ui/AppBackdrop'
@@ -36,6 +36,7 @@ import { hasWideMessageContent, resolveMessageBubbleMaxWidth, resolveMessageBubb
 import { RenderGuard } from '@/components/ui/RenderGuard'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useActionFeedback, type ActionFeedbackPhase } from '@/hooks/useActionFeedback'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites } from '@/platform/native/clipboard'
 import { ActionFeedback } from '@/components/ui/ActionFeedback'
 import type { MotionIntensity } from '@/theme/themeMotion'
 import { getWorkflowContinuationActionFromMessage, getWorkflowEvidenceRepairActionFromMessage, getWorkflowPendingActionFromMessage, getWorkflowRecoveryActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
@@ -528,7 +529,9 @@ function AssistantBrandBadge({ brand }: { brand: ProviderBrand }) {
 
 function useMessageCopyReceipt(identity: unknown, message: Message, onCopy?: (message: Message) => void | Promise<boolean>) {
   const feedback = useActionFeedback(identity)
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const copy = () => {
+    if (isWebClipboardWritePending()) return
     void feedback.run(async () => {
       const result = onCopy?.(message)
       // Legacy callbacks do not expose a verifiable clipboard result.
@@ -536,7 +539,7 @@ function useMessageCopyReceipt(identity: unknown, message: Message, onCopy?: (me
       return result
     })
   }
-  return { phase: feedback.phase, copy }
+  return { phase: clipboardWritePending ? 'pending' as const : feedback.phase, copy }
 }
 
 function MessageCompletedQuickActions({

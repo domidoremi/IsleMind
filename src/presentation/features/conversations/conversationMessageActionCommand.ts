@@ -1,6 +1,5 @@
-import * as Clipboard from 'expo-clipboard'
-
 import { st } from '@/i18n/service'
+import { writeClipboardText } from '@/platform/native/clipboard'
 import { getWorkflowPendingActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
 import {
@@ -34,9 +33,7 @@ import {
 } from './conversationMessageRuntimeBinding'
 
 const messageActionController = createConversationMessageActionController({
-  writeText(text) {
-    return Clipboard.setStringAsync(text)
-  },
+  writeText: writeClipboardText,
 })
 
 const actionConfirmationController = createConversationActionConfirmationController<

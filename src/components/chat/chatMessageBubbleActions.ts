@@ -1,6 +1,5 @@
 import type { TFunction } from 'i18next'
 import { createElement, type ReactNode } from 'react'
-import * as Clipboard from 'expo-clipboard'
 
 import {
   confirmConversationAction,
@@ -8,6 +7,7 @@ import {
   saveConversationWorkflowSkillFromMessage,
 } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { userFacingErrorDetail } from '@/core'
+import { writeClipboardText } from '@/platform/native/clipboard'
 import { IsleButton } from '@/components/ui/isle'
 import { agentConfirmationExpiry, agentConfirmationPreview } from '@/presentation/features/agents/agentRunPresentation'
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
@@ -63,7 +63,7 @@ export async function copyChatMessageProcessTrace({
   if (!traceText.trim()) {
     return false
   }
-  try { return await Clipboard.setStringAsync(traceText) === true } catch { return false }
+  try { return await writeClipboardText(traceText) === true } catch { return false }
 }
 
 export async function copyChatMessageWorkArtifact({
@@ -78,7 +78,7 @@ export async function copyChatMessageWorkArtifact({
   if (!workArtifact.hasWorkArtifact || !workArtifact.handoffText.trim()) {
     return false
   }
-  try { return await Clipboard.setStringAsync(workArtifact.handoffText) === true } catch { return false }
+  try { return await writeClipboardText(workArtifact.handoffText) === true } catch { return false }
 }
 
 export function continueChatMessageWorkArtifact({
