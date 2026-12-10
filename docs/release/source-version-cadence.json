@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.106",
-  "sourceAndroidVersionCode": 231,
-  "includedThroughCommit": "b2d8fb27ad358e03762e227c6a2da8b620b511d2",
+  "sourceVersion": "1.1.107",
+  "sourceAndroidVersionCode": 232,
+  "includedThroughCommit": "06bd3a7f77ed45b32ad2be261f867159f157feb6",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.105",
-    "previousVersionCommit": "47df244e9fb8203969176d6eed9d9184a50101d4",
-    "previousIncludedThroughCommit": "d2830562bef10924cf4aabc439a0361242922ab4",
+    "previousVersion": "1.1.106",
+    "previousVersionCommit": "a14487d3437a2a54f00431686a7ae204e9b53a15",
+    "previousIncludedThroughCommit": "b2d8fb27ad358e03762e227c6a2da8b620b511d2",
     "verifiedLatestPushes": [
-      "58e590084e03092d72a06f895fcd754baed7f1a2",
-      "626ef2106c2bc12b03b5b3234e5c980b347bd2ab",
-      "b2d8fb27ad358e03762e227c6a2da8b620b511d2"
+      "3c2b4fe5555e89dd0e263bdcb395633e1f6cbb16",
+      "06bd3a7f77ed45b32ad2be261f867159f157feb6"
     ],
-    "checkpointReason": "Document revisions now validate their retained source against the same visible reply text used by the editor, while preserving exact raw-text compatibility for earlier documents. Android keyboard scroll restoration now belongs to the actual ScrollView instance, so a late hide event cannot move a replacement model list to the preceding options page's offset. These document and conversation reliability repairs, together with the verified Web image-picker failure cleanup accumulated since the previous source version, warrant a source patch. Document composition, service, capacity and editor suites passed 151 tests; the keyboard scroll hook passed 13 tests, the ChatOptionsPanel suite passed, and provider keyboard plus viewport-inset consumers passed 13 tests. The earlier image-picker repair passed 85 attachment tests. Regression failures were reproduced before the repairs, and independent review found no blocking issue. TypeScript passed with the pre-existing user-edited source-detail test excluded. Actual Android keyboard transitions, live-provider document revisions, browser image selection and phone gallery or camera selection remain unverified. All three repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Usage retention now archives only complete UTC days, preserving the original detail for the boundary day so archiving cannot add earlier usage to the current 90-day window. Complete, explicitly reported zero input and output usage now receives a zero cost estimate when valid pricing is available; missing and partial usage remain unknown. These statistics and cost-display correctness repairs warrant a source patch. The real SQLite repository suite passed 32 tests, pricing and statistics passed 48 tests, and bootstrap plus cost/token presentation consumers passed 29 tests. Both failures were reproduced before the repairs, and independent review found no blocking issue. The service integration fixture now projects token fields separately from measurementSource, matching the bootstrap record shape. Existing partial-day rollups cannot recover lost detail, arbitrary historical partial-day windows retain their existing precision limits, and upstream normalization of malformed provider counts is unchanged. Actual device usage screens, live-provider responses and billing comparisons remain unverified. Both repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
