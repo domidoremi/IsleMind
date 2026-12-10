@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.89` |
-| 源码 Android 版本码 | `214` |
+| 当前源码版本 | `1.1.90` |
+| 源码 Android 版本码 | `215` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 本地朗读改为跟随当前应用语言，不再始终请求中文语音。
-- 停止或取消朗读时，系统语音服务的停止失败不再产生未处理错误。
+- 浏览器缺少语音支持时，朗读会显示失败提示，支持再次尝试。
+- 朗读失败提示仅在当前会话仍有效时显示。
 
-[完整源码更新说明](docs/release/v1.1.89.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.90.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 

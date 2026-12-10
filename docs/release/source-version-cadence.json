@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.89",
-  "sourceAndroidVersionCode": 214,
-  "includedThroughCommit": "fb3bef911677e1d55f2ad85ea5d0fc6b071e1ffd",
+  "sourceVersion": "1.1.90",
+  "sourceAndroidVersionCode": 215,
+  "includedThroughCommit": "26746a79e015fded2b599ec62a471ddbacad8cad",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.88",
-    "previousVersionCommit": "49fb64adf65a63cde30fbad425acdbd7e8eb0599",
-    "previousIncludedThroughCommit": "4dce7522657b0af86e5165823f7a0fb31e1655b8",
+    "previousVersion": "1.1.89",
+    "previousVersionCommit": "f3a7674e29f88e7487ac4956022212c61540c6a1",
+    "previousIncludedThroughCommit": "fb3bef911677e1d55f2ad85ea5d0fc6b071e1ffd",
     "verifiedLatestPushes": [
-      "590f71ab3a60985a656516840d6f15197dc6cfd5",
-      "fb3bef911677e1d55f2ad85ea5d0fc6b071e1ffd"
+      "26746a79e015fded2b599ec62a471ddbacad8cad"
     ],
-    "checkpointReason": "Local read-aloud now passes the effective app language to the system speech engine for both remote-speech fallback and direct local reading. English and Japanese no longer request a Chinese voice. Stopping or cancelling playback now consumes asynchronous system speech-stop failures while preserving synchronous player, listener and temporary-file cleanup. Together these repair user-visible multilingual behavior and error handling in the primary message read-aloud workflow and warrant a source patch. The final speech suite passed 51 tests and TypeScript passed with the pre-existing user-edited source-detail test excluded. The source-version and website contracts passed 26 tests. Four language regressions failed on the old implementation while the Chinese case passed; two stop-failure regressions also failed before their repair. The provider test harness now follows the SDK Promise contract and passed syntax checking; its complete suite was not run. Effective language selection and installed expo-speech compatibility were independently reviewed. Actual device voices, pronunciation, engine fallback and a browser without the speech API remain unverified. Both repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Web local read-aloud now detects a missing speech synthesizer, speak method or utterance constructor before calling the SDK, releases the owner listener and propagates a failure. The message action reports propagated failures with a fixed English, Chinese or Japanese retry hint only while its original workspace owner remains active. This repairs missing failure feedback in the primary read-aloud workflow and warrants a source patch. The speech suite passed 56 tests, two UI suites passed 116 tests, and TypeScript passed with the pre-existing user-edited source-detail test excluded. Four service regressions failed before the guard while its supported-API compatibility case passed; the UI feedback regression also failed before the repair. Independent static review found no blocking issue. Installed expo-speech 57.0.3 does not propagate every asynchronous SDK startup rejection, and the existing playback onError remains cleanup-only; feedback for all startup and playback failures is not claimed. Actual browser and native speech-engine behavior remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
