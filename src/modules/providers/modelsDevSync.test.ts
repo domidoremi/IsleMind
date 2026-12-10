@@ -106,9 +106,36 @@ it('bounds requests including uncooperative transports and ignores late results'
   await jest.advanceTimersByTimeAsync(MODELS_DEV_TIMEOUT_MS)
   expect(await pending).toBe('failed')
   expect(f.fetcher.mock.calls[0][1].signal.aborted).toBe(true)
-  resolve({ ok: true, headers: { get: () => null }, text: async () => JSON.stringify(raw) })
+  const text = jest.fn().mockResolvedValue(JSON.stringify(raw))
+  resolve({ ok: true, headers: { get: () => null }, text })
   await Promise.resolve()
   await Promise.resolve()
+  expect(text).not.toHaveBeenCalled()
+  expect(f.publish).not.toHaveBeenCalled()
+  expect(f.writeCache).not.toHaveBeenCalled()
+})
+
+it('does not parse or publish a response body that arrives after its request timed out', async () => {
+  jest.useFakeTimers()
+  const f = fixture()
+  let finishBody!: (value: string) => void
+  const text = jest.fn(() => new Promise<string>(resolve => { finishBody = resolve }))
+  f.fetcher.mockResolvedValueOnce({ ok: true, headers: { get: () => null }, text })
+  const pending = f.sync.refresh()
+  await jest.advanceTimersByTimeAsync(0)
+  expect(text).toHaveBeenCalledTimes(1)
+  await jest.advanceTimersByTimeAsync(MODELS_DEV_TIMEOUT_MS)
+  expect(await pending).toBe('failed')
+  expect(f.fetcher.mock.calls[0][1].signal.aborted).toBe(true)
+
+  const lateBody = JSON.stringify(raw)
+  const parse = jest.spyOn(JSON, 'parse')
+  try {
+    finishBody(lateBody)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(parse).not.toHaveBeenCalledWith(lateBody)
+  } finally { parse.mockRestore() }
   expect(f.publish).not.toHaveBeenCalled()
   expect(f.writeCache).not.toHaveBeenCalled()
 })
