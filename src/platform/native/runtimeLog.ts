@@ -108,15 +108,11 @@ export async function readRuntimeLogText(maxBytes = 12000): Promise<string> {
 
 export async function clearRuntimeLog(): Promise<void> {
   const path = getRuntimeLogPath()
-  try {
-    await enqueueRuntimeLogMutation(async () => {
-      const info = await FileSystem.getInfoAsync(path)
-      if (!info.exists) return
-      await FileSystem.deleteAsync(path, { idempotent: true })
-    })
-  } catch {
-    // Log maintenance must not block settings interactions.
-  }
+  await enqueueRuntimeLogMutation(async () => {
+    const info = await FileSystem.getInfoAsync(path)
+    if (!info.exists) return
+    await FileSystem.deleteAsync(path, { idempotent: true })
+  })
 }
 
 export async function appendRuntimeLog(event: RuntimeLogEvent, data: Record<string, unknown>, options: RuntimeLogOptions = {}): Promise<void> {

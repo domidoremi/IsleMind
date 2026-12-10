@@ -12,6 +12,7 @@ import { bindConversationComposerDraftPersistence, notifyConversationComposerDra
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, resetPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { PortableImportRecoveryPendingError } from '@/modules/data-management'
 import { PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY } from '@/platform/storage/portableImportRecoveryStore'
+import { clearRuntimeLog } from '@/platform/native/runtimeLog'
 import { useSettingsStore } from '@/store/settingsStore'
 import { APPLICATION_DATA_STORAGE_KEYS, readApplicationDataRecord, ApplicationDataRecordPersistenceError } from './applicationDataRecords'
 import { clearConversationComposerDraftPersistence } from './conversationComposerDrafts'
@@ -431,6 +432,40 @@ it('keeps the connection and credential available for retry if clearing model ev
 
   await portableDataApplication.clearAllData()
   await expectConnectionCleared(readCredential)
+})
+
+it('reports a runtime log clear failure during data reset and allows retry', async () => {
+  jest.mocked(clearRuntimeLog).mockRejectedValueOnce(new Error('Synthetic log deletion failure'))
+
+  await expect(portableDataApplication.clearAllData()).rejects.toThrow('Application data could not be cleared completely.')
+  await expect(portableDataApplication.clearAllData()).resolves.toBeUndefined()
+})
+
+it('retains a committed import until runtime log cleanup succeeds', async () => {
+  const providers = delimiterCollisionProviders()
+  const journalKey = PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY
+  jest.mocked(clearRuntimeLog).mockRejectedValueOnce(new Error('Synthetic log deletion failure'))
+
+  try {
+    await expect(restoreConnections(providers)).resolves.toMatchObject({ status: 'recovery_required' })
+    expect(JSON.parse(records.get(journalKey)!)).toMatchObject({ phase: 'committed' })
+    expect(JSON.parse(records.get(providerKey)!)).toMatchObject(providers.map(provider => ({ id: provider.id })))
+    const committedProviders = records.get(providerKey)
+    const committedJournal = records.get(journalKey)
+
+    jest.mocked(clearRuntimeLog).mockRejectedValueOnce(new Error('Synthetic repeated log deletion failure'))
+    await expect(recoverInterruptedPortableImport()).resolves.toMatchObject({ status: 'recovery_required' })
+    expect(records.get(journalKey)).toBe(committedJournal)
+    expect(records.get(providerKey)).toBe(committedProviders)
+
+    await expect(recoverInterruptedPortableImport()).resolves.toMatchObject({ status: 'committed' })
+    expect(records.has(journalKey)).toBe(false)
+    expect(records.get(providerKey)).toBe(committedProviders)
+    expect(store().providers.map(provider => provider.id)).toEqual(providers.map(provider => provider.id))
+  } finally {
+    jest.mocked(clearRuntimeLog).mockReset().mockResolvedValue(undefined)
+    if (records.has(journalKey)) await recoverInterruptedPortableImport()
+  }
 })
 
 it('leaves settings, credentials, and the recovery record untouched until an interrupted restore is rolled back', async () => {

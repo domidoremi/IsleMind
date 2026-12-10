@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import * as FileSystem from 'expo-file-system/legacy'
-import { appendRuntimeLog, getRuntimeLogPath, readRuntimeLogText } from './runtimeLog'
+import { appendRuntimeLog, clearRuntimeLog, getRuntimeLogPath, readRuntimeLogText } from './runtimeLog'
 
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///documents/',
@@ -8,6 +8,7 @@ jest.mock('expo-file-system/legacy', () => ({
   getInfoAsync: jest.fn(),
   readAsStringAsync: jest.fn(),
   writeAsStringAsync: jest.fn(),
+  deleteAsync: jest.fn(),
 }))
 
 const maxBytes = 4096
@@ -16,6 +17,7 @@ beforeEach(() => {
   jest.mocked(FileSystem.getInfoAsync).mockReset()
   jest.mocked(FileSystem.readAsStringAsync).mockReset()
   jest.mocked(FileSystem.writeAsStringAsync).mockReset()
+  jest.mocked(FileSystem.deleteAsync).mockReset()
 })
 
 function jsonLine(size: number): string {
@@ -92,6 +94,35 @@ it('returns no incomplete line when the tail contains no complete record', async
   setLogFile(jsonLine(5000))
 
   expect(await readRuntimeLogText(maxBytes)).toBe('')
+})
+
+describe('runtime log clearing', () => {
+  it.each(['inspection', 'deletion'] as const)('reports a failed %s and keeps subsequent log operations usable', async stage => {
+    const original = `${JSON.stringify({ marker: 'retained log' })}\n`
+    const error = new Error(`Synthetic log ${stage} failure`)
+    setLogFile(original)
+    if (stage === 'inspection') jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(error)
+    else jest.mocked(FileSystem.deleteAsync).mockRejectedValueOnce(error)
+
+    await expect(clearRuntimeLog()).rejects.toBe(error)
+    expect(await readRuntimeLogText(maxBytes)).toBe(original)
+
+    await appendRuntimeLog('storage.operation', { marker: 'after failed clear' }, { enabled: true, maxBytes })
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    expect(written.trimEnd().split('\n').map(line => JSON.parse(line).marker)).toEqual(['retained log', 'after failed clear'])
+
+    jest.mocked(FileSystem.deleteAsync).mockResolvedValueOnce(undefined)
+    await expect(clearRuntimeLog()).resolves.toBeUndefined()
+    expect(FileSystem.deleteAsync).toHaveBeenLastCalledWith(getRuntimeLogPath(), { idempotent: true })
+  })
+
+  it('keeps clearing an absent log idempotent', async () => {
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: false, uri: getRuntimeLogPath(), isDirectory: false })
+
+    await expect(clearRuntimeLog()).resolves.toBeUndefined()
+
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  })
 })
 
 describe('runtime log retention', () => {

@@ -1504,6 +1504,41 @@ it('keeps log clearing a separate command and invalidates its previous snapshot'
   expect(screen.queryByText('maintenanceExperience.checkedAt')).toBeNull()
 })
 
+it('retains the diagnostic snapshot when log clearing fails and permits a successful retry', async () => {
+  mockBuildDiagnostics.mockResolvedValueOnce({
+    timeline: { repairPlan: { tasks: [] } },
+    log: { size: 100, maxBytes: 500, path: 'file:///retained-runtime-log.json' },
+  })
+  mockClearLog.mockRejectedValueOnce(new Error('Log deletion failed'))
+  const screen = await render(<SystemSettingsPanelContent panel="diagnostics" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
+  await fireEvent.press(screen.container.queryAll(node => node.props.title === 'maintenanceExperience.logDetails')[0])
+
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogClear' }))
+
+  expect(mockClearLog).toHaveBeenCalledTimes(1)
+  expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'settings.runtimeLogClearFailed',
+    tone: 'danger',
+  }))
+  expect(mockDialog.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.runtimeLogCleared' }))
+  expect(screen.getByText('settings.runtimeLogState')).toBeTruthy()
+  expect(screen.getByText('maintenanceExperience.checkedAt')).toBeTruthy()
+  expect(screen.getByText('file:///retained-runtime-log.json')).toBeTruthy()
+  expect(screen.queryByText('maintenanceExperience.logUnknown')).toBeNull()
+  expect(screen.getByRole('button', { name: 'settings.runtimeLogClear' })).toBeEnabled()
+
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogClear' }))
+
+  expect(mockClearLog).toHaveBeenCalledTimes(2)
+  expect(mockBuildDiagnostics).toHaveBeenCalledTimes(1)
+  expect(mockDialog.toast).toHaveBeenLastCalledWith({ title: 'settings.runtimeLogCleared', tone: 'amber' })
+  expect(screen.getByText('maintenanceExperience.logUnknown')).toBeTruthy()
+  expect(screen.queryByText('settings.runtimeLogState')).toBeNull()
+  expect(screen.queryByText('maintenanceExperience.checkedAt')).toBeNull()
+  expect(screen.queryByText('file:///retained-runtime-log.json')).toBeNull()
+})
+
 it.each(['monet', 'liquid-glass'])(
   'keeps every %s background option at least 44 dp wide and high',
   async family => {
