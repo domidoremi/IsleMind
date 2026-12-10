@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.88",
-  "sourceAndroidVersionCode": 213,
-  "includedThroughCommit": "4dce7522657b0af86e5165823f7a0fb31e1655b8",
+  "sourceVersion": "1.1.89",
+  "sourceAndroidVersionCode": 214,
+  "includedThroughCommit": "fb3bef911677e1d55f2ad85ea5d0fc6b071e1ffd",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.87",
-    "previousVersionCommit": "d950fcf037112798418feeeae5ab880047337919",
-    "previousIncludedThroughCommit": "e85c53202e39b97f8b1b2ca8409988257f6b91f1",
+    "previousVersion": "1.1.88",
+    "previousVersionCommit": "49fb64adf65a63cde30fbad425acdbd7e8eb0599",
+    "previousIncludedThroughCommit": "4dce7522657b0af86e5165823f7a0fb31e1655b8",
     "verifiedLatestPushes": [
-      "4dce7522657b0af86e5165823f7a0fb31e1655b8"
+      "590f71ab3a60985a656516840d6f15197dc6cfd5",
+      "fb3bef911677e1d55f2ad85ea5d0fc6b071e1ffd"
     ],
-    "checkpointReason": "Gallery and camera selection now propagate the chat draft cancellation signal through image metadata, compression and reading. Invalidated drafts stop subsequent processing while already admitted native transforms and file reads finish before temporary resources are removed. Cancellation no longer falls back to accepting the original image. This protects the reliability and resource lifecycle of the primary chat attachment workflow and warrants a source patch. Three affected suites passed 93 tests, followed by two added Web gallery and camera read-cancellation cases; ten new cancellation regressions failed on the old implementation. TypeScript passed with the pre-existing user-edited source-detail test excluded. The source-version and website contracts passed 26 tests. Independent review found no material issue. Real-device gallery, camera and draft-switch cancellation behavior remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Local read-aloud now passes the effective app language to the system speech engine for both remote-speech fallback and direct local reading. English and Japanese no longer request a Chinese voice. Stopping or cancelling playback now consumes asynchronous system speech-stop failures while preserving synchronous player, listener and temporary-file cleanup. Together these repair user-visible multilingual behavior and error handling in the primary message read-aloud workflow and warrant a source patch. The final speech suite passed 51 tests and TypeScript passed with the pre-existing user-edited source-detail test excluded. The source-version and website contracts passed 26 tests. Four language regressions failed on the old implementation while the Chinese case passed; two stop-failure regressions also failed before their repair. The provider test harness now follows the SDK Promise contract and passed syntax checking; its complete suite was not run. Effective language selection and installed expo-speech compatibility were independently reviewed. Actual device voices, pronunciation, engine fallback and a browser without the speech API remain unverified. Both repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
