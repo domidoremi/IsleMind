@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.73",
-  "sourceAndroidVersionCode": 198,
-  "includedThroughCommit": "df6a5982d08af1881116b9707c787cd5174a3bb4",
+  "sourceVersion": "1.1.74",
+  "sourceAndroidVersionCode": 199,
+  "includedThroughCommit": "13e23325815af21df89d8f02a4717e3e814881ad",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.72",
-    "previousVersionCommit": "dc34cce26ca4449f23e088cc8bb12a321a28c878",
-    "previousIncludedThroughCommit": "d9fc3d16d26140ecfa85279bb0dd3aeba3417de7",
+    "previousVersion": "1.1.73",
+    "previousVersionCommit": "f93eb31ec1a962f9adf7ef7f6810da800d5d9c20",
+    "previousIncludedThroughCommit": "df6a5982d08af1881116b9707c787cd5174a3bb4",
     "verifiedLatestPushes": [
-      "fa2e9c7cebb6c0e4aee28aea9cd0714ff407f915",
-      "df6a5982d08af1881116b9707c787cd5174a3bb4"
+      "942c3a2b1097df39acbc3b858dc5f716f22f42a3",
+      "13e23325815af21df89d8f02a4717e3e814881ad"
     ],
-    "checkpointReason": "Cancelled Responses WebSocket requests now close a connection that opens after an ineffective close during the Android handshake, preserving the original cancellation and suppressing all sends and late output. Android status notification updates now request stopping the old status service unless foreground operation is explicitly requested and the notification is ongoing; permission denial, construction failure and foreground-start fallback keep their existing behavior. The WebSocket regression failed before the fix and the two affected Jest suites passed all 16 tests. A JVM fixture compiled the actual updateStatus method against platform call stubs: the old method failed for an omitted foregroundService flag, and the fix passed 20 control-flow cases. TypeScript, plugin generation consistency and diff checks passed, and independent reviews found no blocking issues. Both fixes were verified on remote main; complete Actions run ID lists remained at 41. Releasing cancelled connection resources and ending superseded status service requests warrant a source patch. Real Android/iOS handshake cleanup, Android stopService completion, final notification visibility and late queued service starts were not verified; the JVM cases do not prove platform scheduling. APK delivery was not verified; GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Android Q+ backup publication now returns the inserted MediaStore content URI, requires exactly one finalized pending row and deletes only that newly inserted URI after stream, copy or finalize failure. Cleanup errors preserve the original publication error; the private source backup, sharing path and pre-Q file URI path remain intact. This corrects false success after an unfinished publication and guessed addresses that need not identify the saved file. The extracted real Kotlin method failed seven of nine cases before the fix and passed all nine afterward against ContentResolver stubs; the 27 export adapter cases and eight focused Settings export cases passed. Config plugin generation, TypeScript and diff checks passed, and independent review found no blocking issue. Reusing the Kotlin runner also passed all 20 notification control-flow cases. Catalog timeout guards now prevent late headers from starting a body read and stop late completed bodies before parsing; both regressions failed before the fix, and all 50 tests in three affected catalog suites passed. Both repair commits were verified on remote main, with complete Actions run ID lists unchanged at 41. Correct backup publication results warrant a source patch with the catalog resource fix included. Actual device MediaStore visibility, permissions, storage behavior and bridge integration were not verified. The fixtures do not run Android APIs; an uncooperative transport can still finish a body read already in progress. APK delivery was not verified; GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",

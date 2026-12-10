@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.73` |
-| 源码 Android 版本码 | `198` |
+| 当前源码版本 | `1.1.74` |
+| 源码 Android 版本码 | `199` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,10 +65,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 请求在连接建立前取消后，会关闭迟到建立的 WebSocket，且不会发送已取消的请求。
-- Android 状态通知切换时，会停止不再需要的状态前台服务。
+- Android 备份导出返回实际的下载地址，发布失败时清理本次创建的记录。
+- 模型目录请求超时后，不再读取迟到响应的正文或继续解析过期正文。
 
-[完整源码更新说明](docs/release/v1.1.73.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.74.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 
