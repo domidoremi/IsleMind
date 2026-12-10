@@ -4,7 +4,6 @@ import { clampTraceText, redactSensitiveText } from '@/core'
 import { readVisibleChatMessageText } from './chatInternalOutputGuard'
 
 const ANDROID_UNDO_OPERATIONS_PROMPT_LIMIT = 2400
-const ANDROID_UNDO_OPERATION_PROMPT_ITEM_LIMIT = 1200
 const ANDROID_UNDO_OPERATION_PROMPT_MAX_ITEMS = 20
 const ANDROID_UNDO_PROMPT_TEXT_LIMIT = 1400
 const ANDROID_UNDO_PROMPT_FIELD_LIMIT = 360
@@ -13,17 +12,20 @@ export function buildAndroidUndoPromptContext(message: Message, emptyResponse: s
   const undoTrace = findAndroidUndoFollowUpTrace(message)
   const metadata = undoTrace?.metadata
   const summary = safeChatPromptText(metadata?.androidUndoSummary, ANDROID_UNDO_PROMPT_FIELD_LIMIT)
-  const undoOperations = collectAndroidUndoOperationsFromMessage(message)
+  const manifest = collectAndroidUndoOperationsFromMessage(message)
+  const undoOperations = fitAndroidUndoOperationsForPrompt(manifest.operations)
   const undoOperationsJson = undoOperations.length
-    ? safeChatPromptText(JSON.stringify(undoOperations, null, 2), ANDROID_UNDO_OPERATIONS_PROMPT_LIMIT)
+    ? JSON.stringify(undoOperations, null, 2)
     : ''
+  const omittedCount = manifest.totalCount - undoOperations.length
   const previousResult = boundedAndroidUndoResult(message) || emptyResponse
   const toolName = metadata?.androidUndoToolName === 'android.files.undo_operations'
     ? metadata.androidUndoToolName
     : 'android.files.undo_operations'
   return [
     `Undo tool: ${toolName}`,
-    undoOperations.length ? `Undo operations: ${undoOperations.length}` : typeof metadata?.androidUndoOperationCount === 'number' ? `Undo operations: ${Math.max(0, Math.floor(metadata.androidUndoOperationCount))}` : '',
+    manifest.totalCount > 0 ? `Undo operations: ${undoOperations.length}` : typeof metadata?.androidUndoOperationCount === 'number' ? `Undo operations: ${Math.max(0, Math.floor(metadata.androidUndoOperationCount))}` : '',
+    omittedCount > 0 ? `Undo operations included: ${undoOperations.length} of ${manifest.totalCount}; ${omittedCount} omitted from this bounded draft. Only prepare the listed operations; do not infer omitted operations. Review the full receipt for complete details of the remaining operations.` : '',
     undoOperationsJson ? 'Undo operations JSON:' : '',
     undoOperationsJson,
     metadata?.androidUndoRequiresVisibleConfirmation === true ? 'Visible confirmation required: yes' : 'Visible confirmation required: required before applying',
@@ -44,15 +46,34 @@ export function safeChatPromptText(value: unknown, limit: number): string {
   return clampTraceText(redactSensitiveText(value.trim()), limit).trim()
 }
 
-function collectAndroidUndoOperationsFromMessage(message: Message): unknown[] {
+function collectAndroidUndoOperationsFromMessage(message: Message): { operations: Record<string, unknown>[]; totalCount: number } {
   for (const trace of collectMessageTracesForAndroidUndo(message)) {
     if (!isAndroidUndoOperationManifestTrace(trace)) continue
+    const metadataOperations = readArray(trace.metadata?.undoOperations)
+    const safeMetadataOperations = sanitizeAndroidUndoOperationsForPrompt(metadataOperations)
+    if (metadataOperations && safeMetadataOperations.length) {
+      return { operations: safeMetadataOperations, totalCount: metadataOperations.length }
+    }
     const parsed = parseJsonObject(trace.content)
     const undoOperations = parsed ? readArray(parsed.undoOperations) : undefined
     const safeOperations = sanitizeAndroidUndoOperationsForPrompt(undoOperations)
-    if (safeOperations.length) return safeOperations
+    if (undoOperations && safeOperations.length) return { operations: safeOperations, totalCount: undoOperations.length }
+    const totalCount = metadataOperations?.length || undoOperations?.length || 0
+    if (totalCount) return { operations: [], totalCount }
   }
-  return []
+  return { operations: [], totalCount: 0 }
+}
+
+function fitAndroidUndoOperationsForPrompt(operations: Record<string, unknown>[]): Record<string, unknown>[] {
+  const included: Record<string, unknown>[] = []
+  for (const operation of operations) {
+    if (included.length >= ANDROID_UNDO_OPERATION_PROMPT_MAX_ITEMS) break
+    // Keep manifests executable: never cut a URI or serialize part of an operation.
+    if (JSON.stringify([...included, operation], null, 2).length <= ANDROID_UNDO_OPERATIONS_PROMPT_LIMIT) {
+      included.push(operation)
+    }
+  }
+  return included
 }
 
 function findAndroidUndoFollowUpTrace(message: Message): ProcessTrace | undefined {
@@ -129,33 +150,35 @@ function readArray(value: unknown): unknown[] | undefined {
   return Array.isArray(value) ? value : undefined
 }
 
-function sanitizeAndroidUndoOperationsForPrompt(value: unknown[] | undefined): unknown[] {
+function sanitizeAndroidUndoOperationsForPrompt(value: unknown[] | undefined): Record<string, unknown>[] {
   if (!value?.length) return []
   return value
     .map(sanitizeAndroidUndoOperationForPrompt)
     .filter((operation): operation is Record<string, unknown> => Boolean(operation))
-    .slice(0, ANDROID_UNDO_OPERATION_PROMPT_MAX_ITEMS)
 }
 
 function sanitizeAndroidUndoOperationForPrompt(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const sanitized = sanitizeAndroidUndoPromptValue(value, 0)
   if (!sanitized || typeof sanitized !== 'object' || Array.isArray(sanitized)) return undefined
-  const serialized = JSON.stringify(sanitized)
-  if (serialized.length <= ANDROID_UNDO_OPERATION_PROMPT_ITEM_LIMIT) return sanitized as Record<string, unknown>
-  const record = sanitized as Record<string, unknown>
-  return {
-    ...(typeof record.id === 'string' ? { id: record.id } : {}),
-    ...(typeof record.action === 'string' ? { action: record.action } : {}),
-    ...(typeof record.sourceName === 'string' ? { sourceName: record.sourceName } : {}),
-    ...(typeof record.targetName === 'string' ? { targetName: record.targetName } : {}),
-    requiresUserConfirmation: record.requiresUserConfirmation === true,
-    truncated: true,
+  const operation = sanitized as Record<string, unknown>
+  if (operation.action !== 'move' || operation.requiresUserConfirmation !== true) return undefined
+  if (!isNonEmptyAndroidUndoField(operation.id) || !/^[A-Za-z0-9_.:-]{1,160}$/.test(operation.id)) return undefined
+  if (!isNonEmptyAndroidUndoField(operation.targetName)) return undefined
+  if (operation.conflictPolicy !== undefined && operation.conflictPolicy !== 'rename' && operation.conflictPolicy !== 'skip') return undefined
+  for (const key of ['sourceUri', 'sourceParentUri', 'targetParentUri']) {
+    const uri = operation[key]
+    if (!isNonEmptyAndroidUndoField(uri) || uri.length > 4096 || !uri.startsWith('content://') || !uri.includes('/tree/')) return undefined
   }
+  return operation
+}
+
+function isNonEmptyAndroidUndoField(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 function sanitizeAndroidUndoPromptValue(value: unknown, depth: number): unknown {
-  if (typeof value === 'string') return safeChatPromptText(value, ANDROID_UNDO_PROMPT_FIELD_LIMIT)
+  if (typeof value === 'string') return redactSensitiveText(value)
   if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value
   if (Array.isArray(value)) {
     if (depth >= 3) return '[redacted]'

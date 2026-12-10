@@ -6,6 +6,7 @@ export interface WorkflowAndroidUndoFollowUp {
 
 export interface WorkflowAndroidUndoFollowUpObservation {
   readonly output?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
 }
 
 export interface WorkflowAndroidUndoFollowUpStep {
@@ -20,7 +21,8 @@ export function buildWorkflowAndroidUndoFollowUp(
   run: WorkflowAndroidUndoFollowUpRun,
 ): WorkflowAndroidUndoFollowUp | undefined {
   const undoOperationCount = run.steps
-    .map((step) => parseUndoOperationCount(step.observation?.output))
+    .map((step) => readUndoOperationCount(step.observation?.metadata?.undoOperations)
+      ?? parseUndoOperationCount(step.observation?.output))
     .find((count) => count !== undefined && count > 0)
   if (!undoOperationCount) return undefined
 
@@ -66,13 +68,14 @@ function parseUndoOperationCount(value: string | undefined): number | undefined 
   try {
     const parsed: unknown = JSON.parse(value)
     if (!isPlainRecord(parsed)) return undefined
-    const undoOperations = parsed.undoOperations
-    return Array.isArray(undoOperations) && undoOperations.length
-      ? undoOperations.length
-      : undefined
+    return readUndoOperationCount(parsed.undoOperations)
   } catch {
     return undefined
   }
+}
+
+function readUndoOperationCount(value: unknown): number | undefined {
+  return Array.isArray(value) && value.length ? value.length : undefined
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

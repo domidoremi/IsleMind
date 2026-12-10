@@ -12807,7 +12807,10 @@ function assertChatAndroidUndoPromptBehavior() {
           {
             id: 'undo-1',
             action: 'move',
+            sourceUri: 'content://documents/tree/reports/document/report.pdf',
+            sourceParentUri: 'content://documents/tree/reports',
             sourceName: 'report.pdf',
+            targetParentUri: 'content://documents/tree/downloads',
             targetName: 'report.pdf',
             password: 'do-not-leak-password',
             nested: { token: 'do-not-leak-token' },
