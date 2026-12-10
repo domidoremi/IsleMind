@@ -17,19 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.76",
-  "sourceAndroidVersionCode": 201,
-  "includedThroughCommit": "575f8f5b49e67b7c3c9b095e608b16886b58906b",
+  "sourceVersion": "1.1.77",
+  "sourceAndroidVersionCode": 202,
+  "includedThroughCommit": "735335d163bc8e3074a47633fee0bb20c427f64f",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.75",
-    "previousVersionCommit": "b27feef9a4f4ba337a4534f8cf89c089e97693ed",
-    "previousIncludedThroughCommit": "2096e277e3d864c61e459d5c78b44b613aede1dd",
+    "previousVersion": "1.1.76",
+    "previousVersionCommit": "a51a4a79dc6fa300473802444770c99c7fd6d1de",
+    "previousIncludedThroughCommit": "575f8f5b49e67b7c3c9b095e608b16886b58906b",
     "verifiedLatestPushes": [
-      "a25863f427948ee212a789588d7396e67c692426",
-      "575f8f5b49e67b7c3c9b095e608b16886b58906b"
+      "7da651e7083bb466fd6617399ade3a3ba5053d58",
+      "3079d37dbfffccf3ffcd33ef68f1578b53a87669",
+      "2288d6fc1e0875161947723e440bf6de5b359225",
+      "e6243033cbb257d0033e83af1c5058451122c3fc",
+      "ba9c317a69a6da757bb9a4b91acd074171106907",
+      "735335d163bc8e3074a47633fee0bb20c427f64f"
     ],
-    "checkpointReason": "Voice transcription now passes its cancellation signal through default provider selection and checks it again before reading the recording. Three new cases failed before the fix, including modern and React Native cancellation that previously still read the file; all 40 speech and voice input tests passed afterward. Agent definition exports now pass the same signal to the native adapter, preventing publication to Downloads and sharing after cancellation during the file write. The Web-specific adapter releases owned Blob URLs after DOM failures and uses the existing synchronous browser file picker so cancelled selections cannot later read files. Seven of the 21 focused cases failed before the fix; 95 distinct tests across management, Web transfer, shared picker/transfer, composition and screen suites passed afterward. TypeScript and diff checks passed. Independent reviews found no remaining implementation blockers. Both repair commits were verified on remote main, with complete Actions run ID lists unchanged at 41. Cancellation correctness in voice input and file transfer warrants a source patch. Checks used local fixtures; actual device recording, provider transcription, browser chooser/download behavior and native sharing were not verified. GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Web previews respect focus moved elsewhere before asynchronous content becomes available. Provider file imports no longer report success when empty or oversized content was not appended; all 41 related tests passed. Pasted knowledge text records UTF-8 bytes rather than UTF-16 code units. Backup, knowledge and Skill text imports now pass cancellation to the bounded reader, skipping late encoding and unnecessary fallback reads while still awaiting already-started I/O and cleaning owned temporary copies. New browser and native knowledge cancellation cases and the Skill unmount case failed before their respective fixes. All 46 knowledge runtime tests, 36 Skill settings tests and 42 bounded-reader/native-transfer tests passed after the fixes. TypeScript and diff checks passed. These repairs improve import correctness and cancellation responsiveness sufficiently to warrant a source patch. All six included repair commits were verified on remote main, with the complete Actions run ID list unchanged at 41. Tests used local fixtures; actual browser chooser/focus/download behavior, native import behavior and memory changes remain unverified. Already-started file I/O is not interrupted. GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
