@@ -3,7 +3,7 @@ import * as ImagePicker from 'expo-image-picker'
 import * as DocumentPicker from 'expo-document-picker'
 import type { Attachment, AttachmentType } from '@/types/chatContracts'
 import { smartCompressImage } from './imageCompression'
-import { assertImportFileSizeByUri, deleteTemporaryImportCopy, MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
+import { assertImportFileSize, assertImportFileSizeByUri, deleteTemporaryImportCopy, MAX_IMPORT_TEXT_FILE_BYTES, readBlobImportBase64 } from '@/platform/native/boundedImportFile'
 
 function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
@@ -20,11 +20,16 @@ function getAttachmentType(mimeType: string): AttachmentType {
   return 'document'
 }
 
-async function fileToBase64(uri: string): Promise<string> {
+async function readNativeAttachmentFile(uri: string, declaredSize?: number): Promise<{ size: number; base64: string }> {
+  await assertFileSize(uri, declaredSize)
   const base64 = await FileSystem.readAsStringAsync(uri, {
     encoding: FileSystem.EncodingType.Base64,
   })
-  return base64
+  // Expo's native reader returns padded Base64 without line wrapping.
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+  const size = base64.length / 4 * 3 - padding
+  assertImportFileSize(size, MAX_IMPORT_TEXT_FILE_BYTES)
+  return { size, base64 }
 }
 
 export async function pickImage(): Promise<Attachment | null> {
@@ -67,7 +72,7 @@ export async function pickDocument(): Promise<Attachment | null> {
     const mimeType = asset.mimeType || 'application/octet-stream'
     // On Web Expo returns a File, and the legacy filesystem cannot read its blob URL.
     const payload = asset.file ? await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES)
-      : { size: await assertFileSize(importUri, asset.size), base64: await fileToBase64(importUri) }
+      : await readNativeAttachmentFile(importUri, asset.size)
 
     return {
       id: generateId(),
@@ -139,8 +144,7 @@ async function buildCompressedImageAttachment(
     // 自动压缩图片
     const compressed = await smartCompressImage(asset.uri)
     compressedUri = compressed.uri
-    const compressedSize = await assertFileSize(compressedUri, compressed.compressedSize)
-    const base64 = await fileToBase64(compressedUri)
+    const payload = await readNativeAttachmentFile(compressedUri, compressed.compressedSize)
     const sourceName = asset.fileName || defaultName
     const extensionStart = sourceName.lastIndexOf('.')
     const name = compressed.mimeType && !/\.jpe?g$/i.test(sourceName)
@@ -153,8 +157,7 @@ async function buildCompressedImageAttachment(
       uri: compressedUri,
       name,
       mimeType: compressed.mimeType ?? (asset.mimeType || 'image/jpeg'),
-      size: compressedSize,
-      base64,
+      ...payload,
     }
   } finally {
     await cleanupImageAttachmentCopies({ originalUri: asset.uri, compressedUri })

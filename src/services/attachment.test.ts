@@ -11,6 +11,7 @@ jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), laun
 jest.mock('./imageCompression', () => ({ smartCompressImage: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
   readAsStringAsync: jest.fn(), deleteAsync: jest.fn().mockResolvedValue(undefined), EncodingType: { Base64: 'base64' },
+  getInfoAsync: jest.fn().mockResolvedValue({ exists: false }),
 }))
 
 const picker = jest.mocked(DocumentPicker.getDocumentAsync)
@@ -156,5 +157,49 @@ it('keeps the native cache-file path and removes the temporary copy after readin
 
   await expect(pickDocument()).resolves.toMatchObject({ type: 'pdf', base64: 'JVBERg==', size: 4 })
   expect(readNative).toHaveBeenCalledWith(uri, { encoding: 'base64' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it.each([0, 1, 2, 3, 4, 5, 6])('records the actual native payload size for %i bytes', async size => {
+  const uri = 'file:///cache/document.bin'
+  const base64 = Buffer.alloc(size).toString('base64')
+  picker.mockResolvedValueOnce({ canceled: false, assets: [{ uri, name: 'document.bin', size: 1, lastModified: 1 }] })
+  readNative.mockResolvedValueOnce(base64)
+
+  await expect(pickDocument()).resolves.toMatchObject({ size, base64 })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it.each([undefined, 0, 1, 99])('uses the read byte count when native metadata reports %s', async size => {
+  const uri = 'file:///cache/example.pdf'
+  picker.mockResolvedValueOnce({ canceled: false, assets: [{ uri, name: 'example.pdf', size, lastModified: 1 }] })
+  readNative.mockResolvedValueOnce('JVBERg==')
+
+  await expect(pickDocument()).resolves.toMatchObject({ size: 4, base64: 'JVBERg==' })
+})
+
+it('enforces the actual native byte limit, cleans rejected imports and permits a retry', async () => {
+  const uri = 'file:///cache/example.pdf'
+  const selection = { canceled: false as const, assets: [{ uri, name: 'example.pdf', size: 1, lastModified: 1 }] }
+  picker.mockResolvedValueOnce(selection).mockResolvedValueOnce(selection).mockResolvedValueOnce(selection)
+  readNative.mockResolvedValueOnce(Buffer.alloc(MAX_IMPORT_TEXT_FILE_BYTES).toString('base64'))
+    .mockResolvedValueOnce(Buffer.alloc(MAX_IMPORT_TEXT_FILE_BYTES + 1).toString('base64'))
+    .mockResolvedValueOnce('JVBERg==')
+
+  const atLimit = await pickDocument()
+  expect(atLimit?.size).toBe(MAX_IMPORT_TEXT_FILE_BYTES)
+  const oversizedResult = await pickDocument().then(() => 'accepted', error => error.message)
+  expect(oversizedResult).toBe('error.fileTooLarge')
+  await expect(pickDocument()).resolves.toMatchObject({ size: 4, base64: 'JVBERg==' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(3)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+})
+
+it('rejects oversized native metadata without reading and still removes the temporary copy', async () => {
+  const uri = 'file:///cache/oversized.pdf'
+  picker.mockResolvedValueOnce({ canceled: false, assets: [{ uri, name: 'oversized.pdf', size: MAX_IMPORT_TEXT_FILE_BYTES + 1, lastModified: 1 }] })
+
+  await expect(pickDocument()).rejects.toThrow('error.fileTooLarge')
+  expect(readNative).not.toHaveBeenCalled()
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
 })

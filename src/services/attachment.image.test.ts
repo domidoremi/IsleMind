@@ -2,6 +2,7 @@ import * as FileSystem from 'expo-file-system/legacy'
 import * as ImagePicker from 'expo-image-picker'
 import * as ImageManipulator from 'expo-image-manipulator'
 import { Image } from 'react-native'
+import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import {
   buildAnthropicAttachmentPart,
   buildGoogleAttachmentPart,
@@ -61,7 +62,7 @@ it.each([
   expect(manipulate).toHaveBeenCalledWith(originalUri, [{ resize: { width: 1600, height: 1200 } }], expect.objectContaining({ format: 'jpeg' }))
   expect(attachment).toMatchObject({
     type: 'image', uri: jpegUri, name: fileName.replace(/\.[^.]+$/, '.jpg'),
-    mimeType: 'image/jpeg', size: compressedSize, base64: jpegBase64,
+    mimeType: 'image/jpeg', size: 4, base64: jpegBase64,
   })
   expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(jpegUri, { encoding: 'base64' })
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
@@ -103,7 +104,7 @@ it.each([
   compressedSize = originalSize + extraBytes
   selectImage('screenshot.png', 'image/png')
   await expect(pick()).resolves.toMatchObject({
-    uri: originalUri, name: 'screenshot.png', mimeType: 'image/png', size: originalSize, base64: originalBase64,
+    uri: originalUri, name: 'screenshot.png', mimeType: 'image/png', size: 4, base64: originalBase64,
   })
   expect(FileSystem.readAsStringAsync).toHaveBeenCalledTimes(1)
   expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(originalUri, { encoding: 'base64' })
@@ -149,7 +150,7 @@ it.each([
     return { exists: true, uri, isDirectory: false, modificationTime: 1, size: originalSize }
   })
   await expect(pick()).resolves.toMatchObject({
-    uri: originalUri, name: 'screenshot.png', mimeType: 'image/png', size: originalSize, base64: originalBase64,
+    uri: originalUri, name: 'screenshot.png', mimeType: 'image/png', size: 4, base64: originalBase64,
   })
   expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(originalUri, { encoding: 'base64' })
   expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(2)
@@ -176,7 +177,23 @@ it.each([
     manipulate.mockRejectedValueOnce(new Error('Native image transcode failed'))
   }
   await expect(pick()).resolves.toMatchObject({
-    uri: persistentUri, name: 'original.png', mimeType: 'image/png', size: originalSize, base64: originalBase64,
+    uri: persistentUri, name: 'original.png', mimeType: 'image/png', size: 4, base64: originalBase64,
   })
   expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+})
+
+it.each([
+  { source: 'gallery JPEG', pick: pickImage, sourceSize: 6 * MiB, readUri: jpegUri },
+  { source: 'camera original', pick: takePhoto, sourceSize: MiB, readUri: originalUri },
+])('rejects an oversized $source payload after reading and releases its temporary copies', async ({ pick, sourceSize, readUri }) => {
+  originalSize = sourceSize
+  selectImage('photo.png', 'image/png')
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(Buffer.alloc(MAX_IMPORT_TEXT_FILE_BYTES + 1).toString('base64'))
+
+  const outcome = await pick().then(() => 'accepted', error => error.message)
+  expect(outcome).toBe('error.fileTooLarge')
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(readUri, { encoding: 'base64' })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(readUri === jpegUri ? 2 : 1)
+  if (readUri === jpegUri) expect(FileSystem.deleteAsync).toHaveBeenCalledWith(jpegUri, { idempotent: true })
 })
