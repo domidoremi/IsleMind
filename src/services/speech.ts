@@ -165,7 +165,7 @@ export async function speakText(text: string, provider?: AIProvider | null, sign
     signal.addEventListener('abort', cancel, { once: true })
   }
   try {
-    const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider().catch(() => null)
+    const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider({ signal }).catch(() => null)
     if (!isSpeechRequestCurrent(request)) return
     const providerSpeechSupported = !!sourceProvider &&
       sourceProvider.capabilities?.speech === true &&

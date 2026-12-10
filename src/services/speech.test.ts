@@ -344,6 +344,25 @@ it('does not fall back for an outdated request whose provider lookup fails late'
   expect(latest.pause).not.toHaveBeenCalled()
 })
 
+it.each([['modern', AbortController], ['React Native', NativeAbortController]] as const)(
+  'passes %s owner cancellation to the default provider lookup for speech', async (_runtime, Controller) => {
+    const controller = new Controller()
+    const signal = controller.signal as unknown as AbortSignal
+    const lookup = deferred<AIProvider>()
+    mockGetPrimaryConfiguredProvider.mockReturnValueOnce(lookup.promise)
+    const reading = speakText('Leave before provider lookup finishes', undefined, signal)
+    try {
+      expect(mockGetPrimaryConfiguredProvider).toHaveBeenCalledWith({ signal })
+    } finally {
+      controller.abort()
+      lookup.resolve(provider)
+      await expect(reading).resolves.toBeUndefined()
+    }
+    expect(mockSynthesizeSpeech).not.toHaveBeenCalled()
+    expect(mockSpeak).not.toHaveBeenCalled()
+  },
+)
+
 it('passes the voice cancellation signal together with the locally read recording', async () => {
   const controller = new AbortController()
   mockTranscribe.mockResolvedValue('Synthetic transcript')
