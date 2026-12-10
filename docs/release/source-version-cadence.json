@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.86",
-  "sourceAndroidVersionCode": 211,
-  "includedThroughCommit": "d0650f7a283be393b016bd2f52596f47dc396abd",
+  "sourceVersion": "1.1.87",
+  "sourceAndroidVersionCode": 212,
+  "includedThroughCommit": "e85c53202e39b97f8b1b2ca8409988257f6b91f1",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.85",
-    "previousVersionCommit": "55d2c4e4c491eef630bd3ea3e5dd7440e80fbd76",
-    "previousIncludedThroughCommit": "24436dc64163be4f5cde0bb9df70c4ecc79f3379",
+    "previousVersion": "1.1.86",
+    "previousVersionCommit": "358eacb4aaee5edbc9a3afab1e86298686c677ba",
+    "previousIncludedThroughCommit": "d0650f7a283be393b016bd2f52596f47dc396abd",
     "verifiedLatestPushes": [
-      "8b1215fd1f2ef8a3bedcc34319377f882d41f428",
-      "22a0be73cba8357fb6ee996b090a1b80762eefda",
-      "d0650f7a283be393b016bd2f52596f47dc396abd"
+      "5eb4bc2b3d186c6ee78ad07ae147d1cca06803a7",
+      "e85c53202e39b97f8b1b2ca8409988257f6b91f1"
     ],
-    "checkpointReason": "Chat message and source detail copy callbacks now reject retired owners after content changes, navigation blur or unmount, preventing old text from reaching the clipboard. Desktop session text answers now enforce required content and UTF-8 byte limits, retain invalid input for editing and show localized errors. These changes protect two everyday workflows and warrant a source patch. The message copy suites passed 103 tests, the source detail suite passed 108 tests, and the desktop question and session suites passed 96 tests. New source detail regressions and five desktop text validation regressions failed before their fixes. Final TypeScript and product-experience checks passed. Real browser and native clipboard user gestures and device form interactions remain unverified. All three repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Desktop connection handshakes now reject superseded connect, recovery and confirmation attempts so late results cannot replace a newer target or reconnect after disconnection. Desktop session creation now stops further requests after its page unmounts while leaving submitted commands in the native outbox. Both changes protect the reliability of primary desktop workflows and warrant a source patch. The native core passed 52 unit tests, one process-recovery integration test and Clippy with warnings denied; the desktop page suite passed 35 tests. Three native regressions and four page regressions failed on the old implementation, while two native compatibility flows passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. The product-experience gate and 26 source-version and website tests passed. Real-device handshake reordering and page-navigation end-to-end behavior remain unverified. Both repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
