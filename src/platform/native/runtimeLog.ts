@@ -101,10 +101,12 @@ export async function readRuntimeLogText(maxBytes = 12000): Promise<string> {
     if (!info.exists) return ''
     const size = 'size' in info && typeof info.size === 'number' ? info.size : 0
     const position = Math.max(0, size - normalizedMax)
+    // Include the preceding byte to preserve a complete line at the tail boundary.
+    const leadingBytes = position > 0 ? 1 : 0
     const text = await FileSystem.readAsStringAsync(path, {
       encoding: FileSystem.EncodingType.UTF8,
-      position,
-      length: normalizedMax,
+      position: position - leadingBytes,
+      length: normalizedMax + leadingBytes,
     })
     return position > 0 ? trimLeadingPartialLine(text) : text
   } catch {
