@@ -114,7 +114,7 @@ it('binds speech to the workspace lifetime and ignores its retired callback afte
   try {
     const oldSpeak = mockSpeakAnswer
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
-    expect(speakText).toHaveBeenCalledWith(props.message.content, props.provider, controller.signal)
+    expect(speakText).toHaveBeenCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function))
 
     controller.abort()
     const current = new AbortController()
@@ -123,7 +123,7 @@ it('binds speech to the workspace lifetime and ignores its retired callback afte
     expect(speakText).toHaveBeenCalledTimes(1)
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal)
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function))
   } finally { await view.unmount() }
 })
 
@@ -145,7 +145,7 @@ it('shows a current speech failure and allows another reading attempt', async ()
     })
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, controller.signal)
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, controller.signal, expect.any(Function))
     expect(props.dialog.toast).toHaveBeenCalledTimes(1)
   } finally { await view.unmount() }
 })
@@ -170,8 +170,34 @@ it('ignores an old speech failure after returning and permits the new owner to r
     expect(speakText).toHaveBeenCalledTimes(1)
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
-    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal)
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal, expect.any(Function))
     expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each([false, true])('handles an asynchronous playback failure after start with a retired owner: %s', async retired => {
+  const { props, controller } = fixture('regenerate')
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
+    const onPlaybackError = jest.mocked(speakText).mock.calls[0][3]
+    expect(onPlaybackError).toEqual(expect.any(Function))
+    if (retired) {
+      controller.abort()
+      await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => new AbortController().signal} />)
+    }
+    await act(() => { onPlaybackError?.(new Error('Synthetic asynchronous speech failure')) })
+
+    if (retired) expect(props.dialog.toast).not.toHaveBeenCalled()
+    else {
+      expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+      expect(props.dialog.toast).toHaveBeenCalledWith({
+        title: 'speech.readAloudFailed', message: 'speech.readAloudFailedMessage',
+        tone: 'danger', dedupeKey: 'chat-read-aloud-failed',
+      })
+    }
+    await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
+    expect(speakText).toHaveBeenCalledTimes(2)
   } finally { await view.unmount() }
 })
 

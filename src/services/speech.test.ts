@@ -227,7 +227,7 @@ it.each(['provider', 'local'] as const)('releases the owner listener when %s spe
   expect(mockStop).not.toHaveBeenCalled()
 })
 
-it('releases failed provider playback and its listeners without waiting for another speech request', async () => {
+it('releases failed provider playback and falls back locally without waiting for another speech request', async () => {
   const controller = new AbortController()
   const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
   mockSynthesizeSpeech.mockResolvedValueOnce('SUQz')
@@ -242,13 +242,133 @@ it('releases failed provider playback and its listeners without waiting for anot
   expect(active.addListener.mock.results[0].value.remove).toHaveBeenCalledTimes(1)
   expect(mockDelete).toHaveBeenCalledTimes(1)
   expect(mockDelete).toHaveBeenCalledWith(mockWrite.mock.calls[0][0], { idempotent: true })
-  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  expect(mockSpeak).toHaveBeenCalledWith('Audio that cannot be decoded', expect.any(Object))
+  expect(removeListener).not.toHaveBeenCalled()
   update({ error: 'Repeated decoder failure', didJustFinish: false })
   update({ error: null, didJustFinish: true })
+  expect(mockSpeak).toHaveBeenCalledTimes(1)
+  mockSpeak.mock.calls[0][1].onDone()
+  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  mockStop.mockClear()
   controller.abort()
   expect(active.remove).toHaveBeenCalledTimes(1)
   expect(mockDelete).toHaveBeenCalledTimes(1)
   expect(mockStop).not.toHaveBeenCalled()
+})
+
+it('reports a failed asynchronous local fallback once and permits the next reading', async () => {
+  const controller = new AbortController()
+  const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+  const onPlaybackError = jest.fn()
+  const error = new Error('Local audio output is unavailable')
+  mockSynthesizeSpeech.mockResolvedValue('SUQz')
+  mockSpeak.mockImplementationOnce(() => { throw error })
+  await speakText('Current answer with failed audio', provider, controller.signal, onPlaybackError)
+  const active = mockCreatePlayer.mock.results[0].value
+  const update = active.addListener.mock.calls[0][1]
+
+  update({ error: 'Synthetic decoder failure', didJustFinish: false })
+  await new Promise<void>(resolve => setImmediate(resolve))
+
+  expect(onPlaybackError).toHaveBeenCalledTimes(1)
+  expect(onPlaybackError).toHaveBeenCalledWith(error)
+  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  expect(active.remove).toHaveBeenCalledTimes(1)
+  expect(mockDelete).toHaveBeenCalledTimes(1)
+  update({ error: 'Repeated decoder failure', didJustFinish: false })
+  controller.abort()
+  await speakText('Recovered reading', provider)
+  expect(mockCreatePlayer.mock.results[1].value.play).toHaveBeenCalledTimes(1)
+  expect(onPlaybackError).toHaveBeenCalledTimes(1)
+})
+
+it.each(['provider', 'local'] as const)('reports asynchronous %s local voice failure only for its active owner', async kind => {
+  const controller = new AbortController()
+  const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+  const onPlaybackError = jest.fn()
+  mockSynthesizeSpeech.mockResolvedValueOnce(kind === 'provider' ? 'SUQz' : '')
+  await speakText('Current answer', provider, controller.signal, onPlaybackError)
+  if (kind === 'provider') {
+    mockCreatePlayer.mock.results[0].value.addListener.mock.calls[0][1]({ error: 'Synthetic decoder failure' })
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  expect(mockSpeak).toHaveBeenCalledTimes(1)
+  const update = mockSpeak.mock.calls[0][1]
+  const error = new Error('System speech failed after starting')
+
+  update.onError(error)
+  update.onError(error)
+
+  expect(onPlaybackError).toHaveBeenCalledTimes(1)
+  expect(onPlaybackError).toHaveBeenCalledWith(error)
+  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  mockStop.mockClear()
+  controller.abort()
+  expect(mockStop).not.toHaveBeenCalled()
+})
+
+it.each(['stop', 'cancel', 'supersede'] as const)('ignores a local voice failure after %s retires its request', async action => {
+  const controller = new AbortController()
+  const onPlaybackError = jest.fn()
+  mockSynthesizeSpeech.mockResolvedValueOnce('').mockResolvedValueOnce('TkVX')
+  await speakText('Previous local answer', provider, controller.signal, onPlaybackError)
+  const update = mockSpeak.mock.calls[0][1]
+  if (action === 'stop') stopSpeaking()
+  else if (action === 'cancel') controller.abort()
+  else await speakText('Current provider answer', provider)
+
+  update.onError(new Error('Retired local speech failure'))
+
+  expect(onPlaybackError).not.toHaveBeenCalled()
+  if (action === 'supersede') expect(mockCreatePlayer.mock.results[0].value.remove).not.toHaveBeenCalled()
+})
+
+describe('Android asynchronous provider playback fallback', () => {
+  beforeEach(() => { jest.replaceProperty(Platform, 'OS', 'android') })
+  afterEach(() => { jest.restoreAllMocks() })
+
+  it.each(['stop', 'cancel', 'supersede'] as const)('does not resume the fallback after %s during voice initialization', async action => {
+    const controller = new AbortController()
+    const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    const ready = deferred<[]>()
+    const onPlaybackError = jest.fn()
+    mockSynthesizeSpeech.mockResolvedValue('SUQz')
+    mockGetVoices.mockReturnValueOnce(ready.promise)
+    await speakText('Previous answer with failed audio', provider, controller.signal, onPlaybackError)
+    const active = mockCreatePlayer.mock.results[0].value
+    active.addListener.mock.calls[0][1]({ error: 'Synthetic decoder failure' })
+    expect(mockGetVoices).toHaveBeenCalledTimes(1)
+    expect(mockSpeak).not.toHaveBeenCalled()
+
+    if (action === 'stop') stopSpeaking()
+    else if (action === 'cancel') controller.abort()
+    else await speakText('Current provider answer', provider)
+    ready.resolve([])
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    expect(mockSpeak).not.toHaveBeenCalled()
+    expect(onPlaybackError).not.toHaveBeenCalled()
+    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+    expect(active.remove).toHaveBeenCalledTimes(1)
+    if (action === 'supersede') expect(mockCreatePlayer.mock.results[1].value.remove).not.toHaveBeenCalled()
+  })
+
+  it('reports failed fallback voice initialization and releases the owner', async () => {
+    const controller = new AbortController()
+    const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    const onPlaybackError = jest.fn()
+    const error = new Error('System speech initialization is unavailable')
+    mockSynthesizeSpeech.mockResolvedValueOnce('SUQz')
+    mockGetVoices.mockRejectedValueOnce(error)
+    await speakText('Current answer with failed audio', provider, controller.signal, onPlaybackError)
+    mockCreatePlayer.mock.results[0].value.addListener.mock.calls[0][1]({ error: 'Synthetic decoder failure' })
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    expect(onPlaybackError).toHaveBeenCalledTimes(1)
+    expect(onPlaybackError).toHaveBeenCalledWith(error)
+    expect(mockSpeak).not.toHaveBeenCalled()
+    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  })
 })
 
 it('keeps provider playback resources through loading, buffering and pause status updates', async () => {

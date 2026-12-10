@@ -35,6 +35,7 @@ let speechRequestId = 0
 interface SpeechRequest {
   id: number
   signal?: AbortSignal
+  onPlaybackError?: (error: unknown) => void
   removeAbortListener?: () => void
 }
 let pendingSpeechRequest: SpeechRequest | null = null
@@ -153,10 +154,10 @@ export async function transcribeLocalAudio(uri: string, provider?: AIProvider | 
   return transcript
 }
 
-export async function speakText(text: string, provider?: AIProvider | null, signal?: AbortSignal): Promise<void> {
+export async function speakText(text: string, provider?: AIProvider | null, signal?: AbortSignal, onPlaybackError?: (error: unknown) => void): Promise<void> {
   if (!text.trim() || signal?.aborted) return
   releaseSpeechRequest(pendingSpeechRequest)
-  const request: SpeechRequest = { id: ++speechRequestId, signal }
+  const request: SpeechRequest = { id: ++speechRequestId, signal, onPlaybackError }
   pendingSpeechRequest = request
   if (signal) {
     const cancel = () => {
@@ -179,26 +180,42 @@ export async function speakText(text: string, provider?: AIProvider | null, sign
         const base64 = await synthesizeProviderSpeech({ provider: sourceProvider, text, signal })
         if (!isSpeechRequestCurrent(request)) return
         if (base64) {
-          await playProviderSpeechBase64(base64, cacheDirectory, request)
+          await playProviderSpeechBase64(base64, cacheDirectory, text, request)
           return
         }
       } catch {
         // Remote TTS is optional; a current request can use the local voice instead.
       }
     }
+    await startLocalSpeech(text, request)
+  } finally {
+    if (activeSpeechRequest !== request) releaseSpeechRequest(request)
+  }
+}
+
+async function startLocalSpeech(text: string, request: SpeechRequest): Promise<void> {
+  let started = false
+  try {
     if (isSpeechRequestCurrent(request)) {
       if (Platform.OS === 'android') {
         // Android's pre-initialization utterance queue survives Speech.stop().
-        try { await Speech.getAvailableVoicesAsync() } catch { return }
+        try { await Speech.getAvailableVoicesAsync() } catch (error) {
+          reportSpeechPlaybackError(request, error)
+          return
+        }
         if (!isSpeechRequestCurrent(request)) return
       }
-      stopActiveSpeech()
+      stopActiveSpeech(request)
       activeSpeechRequest = request
       pendingSpeechRequest = null
       speakWithLocalVoice(text, request)
+      started = true
     }
   } finally {
-    if (activeSpeechRequest !== request) releaseSpeechRequest(request)
+    if (!started) {
+      if (activeSpeechRequest === request) activeSpeechRequest = null
+      releaseSpeechRequest(request)
+    }
   }
 }
 
@@ -229,7 +246,12 @@ function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
     }
     Speech.speak(text.slice(0, 4000), {
       language: useSettingsStore.getState().settings.language, rate: 0.96, pitch: 1,
-      onDone: finish, onStopped: finish, onError: finish,
+      onDone: finish, onStopped: finish,
+      onError: (error) => {
+        const current = request && activeSpeechRequest === request && isSpeechRequestCurrent(request)
+        finish()
+        if (current) reportSpeechPlaybackError(request, error)
+      },
     })
   } catch (error) {
     finish()
@@ -239,6 +261,10 @@ function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
 
 function isSpeechRequestCurrent(request: SpeechRequest): boolean {
   return request.id === speechRequestId && !request.signal?.aborted
+}
+
+function reportSpeechPlaybackError(request: SpeechRequest, error: unknown): void {
+  if (isSpeechRequestCurrent(request)) request.onPlaybackError?.(error)
 }
 
 function releaseSpeechRequest(request: SpeechRequest | null): void {
@@ -267,7 +293,7 @@ function stopActiveSpeech(preserveRequest?: SpeechRequest): void {
   void Speech.stop().catch(() => undefined)
 }
 
-async function playProviderSpeechBase64(base64: string, cacheDirectory: string, request: SpeechRequest): Promise<void> {
+async function playProviderSpeechBase64(base64: string, cacheDirectory: string, text: string, request: SpeechRequest): Promise<void> {
   const uri = `${cacheDirectory}islemind-tts-${Date.now()}-${request.id}.mp3`
   let adopted = false
   try {
@@ -286,9 +312,15 @@ async function playProviderSpeechBase64(base64: string, cacheDirectory: string, 
       activeProviderAudioStatusSubscription = null
       try { player.remove?.() } catch {}
       activeProviderAudioPlayer = null
-      activeSpeechRequest = null
-      releaseSpeechRequest(request)
       void clearActiveProviderAudioFile()
+      if (status.error && isSpeechRequestCurrent(request)) {
+        // Keep the owner cancellable while Android initializes the fallback voice.
+        pendingSpeechRequest = request
+        void startLocalSpeech(text, request).catch(error => reportSpeechPlaybackError(request, error))
+      } else {
+        activeSpeechRequest = null
+        releaseSpeechRequest(request)
+      }
     }) ?? null
     player.play()
   } catch (error) {
