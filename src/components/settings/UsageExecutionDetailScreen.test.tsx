@@ -130,6 +130,9 @@ it('ignores an older summary handler while an external Web write owns the clipbo
     expect(mockToast).not.toHaveBeenCalled()
 
     await act(async () => { pending.resolve(true); await external })
+    await act(() => copy())
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(isWebClipboardWritePending()).toBe(false)
     expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeEnabled()
     expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' }).props.accessibilityState.busy).toBe(false)
     expect(mockToast).not.toHaveBeenCalled()
@@ -141,6 +144,18 @@ it('ignores an older summary handler while an external Web write owns the clipbo
     await act(async () => { pending.resolve(true); await external })
     await view.unmount()
   }
+})
+
+it.each(['web', 'android', 'ios'] as const)('ignores an unmounted summary handler on %s', async runtime => {
+  jest.replaceProperty(Platform, 'OS', runtime)
+  const write = jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+  const view = await renderCopySummaryScreen()
+  const copy = summaryCopyHandler(view)
+  await view.unmount()
+
+  await act(() => copy())
+  expect(write).not.toHaveBeenCalled()
+  expect(isWebClipboardWritePending()).toBe(false)
 })
 
 it('keeps a Web summary write owned after its initiating screen unmounts', async () => {

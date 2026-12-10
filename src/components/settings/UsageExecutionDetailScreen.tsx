@@ -17,6 +17,7 @@ import { redactedUsageExecutionSummary, usageCostSources, usageKnownCost } from 
 import type { UsageRouteParams } from '@/presentation/features/settings/usageNavigation'
 import { usageRouteIdentity, routeValue, parseUsageRoute, encodeUsageRouteSnapshot, usageRouteSnapshot, buildUsageRecordFilter } from '@/presentation/features/settings/usageNavigation'
 import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
+import { useSettingsLifetime } from './SettingsEditBoundary'
 import { UsageExecutionRequestCard } from './UsageExecutionRequestCard'
 
 type DetailLoader = (reference: UsageDetailReference) => Promise<UsageExecutionDetail | undefined>
@@ -29,6 +30,7 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const dialog = useIsleDialog()
+  const lifetime = useSettingsLifetime()
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const summaryCopyPending = Platform.OS === 'web' && clipboardWritePending
   const [state, setState] = useState<{ kind: 'loading' | 'missing' | 'error' } | { kind: 'ready'; detail: UsageExecutionDetail }>({ kind: 'loading' })
@@ -128,7 +130,8 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
           {state.detail.truncated ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.detailTruncated')}</Text> : null}
           <View style={styles.actions}>
             <IsleButton label={t('usage.copyRedactedSummary')} disabled={summaryCopyPending} busy={summaryCopyPending} onPress={() => {
-              if (Platform.OS === 'web' && isWebClipboardWritePending()) return
+              const signal = lifetime.current?.signal
+              if (!signal || signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
               void writeClipboardText(redactedUsageExecutionSummary(state.detail, t, i18n.language)).then(ok => {
                 dialog.toast({ title: t(ok ? 'common.copied' : 'chat.clipboardUnavailable'), tone: ok ? 'mint' : 'danger' })
               }).catch(() => dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'danger' }))
