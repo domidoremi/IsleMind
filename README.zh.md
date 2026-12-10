@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.107` |
-| 源码 Android 版本码 | `232` |
+| 当前源码版本 | `1.1.108` |
+| 源码 Android 版本码 | `233` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -68,7 +68,7 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 - 修复归档旧用量记录后，最近 90 天统计可能多算边界日更早用量的问题。
 - 修复供应商明确返回完整零用量且有可用价格时，费用仍显示未知的问题。
 
-[完整源码更新说明](docs/release/v1.1.107.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.108.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 

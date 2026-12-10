@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.107",
-  "sourceAndroidVersionCode": 232,
-  "includedThroughCommit": "06bd3a7f77ed45b32ad2be261f867159f157feb6",
+  "sourceVersion": "1.1.108",
+  "sourceAndroidVersionCode": 233,
+  "includedThroughCommit": "fae20ef412a44691872c3dbdfc4a6045baf37693",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.106",
-    "previousVersionCommit": "a14487d3437a2a54f00431686a7ae204e9b53a15",
-    "previousIncludedThroughCommit": "b2d8fb27ad358e03762e227c6a2da8b620b511d2",
+    "previousVersion": "1.1.107",
+    "previousVersionCommit": "e534133e16fd96340df3204e2a328590572fedb9",
+    "previousIncludedThroughCommit": "06bd3a7f77ed45b32ad2be261f867159f157feb6",
     "verifiedLatestPushes": [
-      "3c2b4fe5555e89dd0e263bdcb395633e1f6cbb16",
-      "06bd3a7f77ed45b32ad2be261f867159f157feb6"
+      "fae20ef412a44691872c3dbdfc4a6045baf37693"
     ],
-    "checkpointReason": "Usage retention now archives only complete UTC days, preserving the original detail for the boundary day so archiving cannot add earlier usage to the current 90-day window. Complete, explicitly reported zero input and output usage now receives a zero cost estimate when valid pricing is available; missing and partial usage remain unknown. These statistics and cost-display correctness repairs warrant a source patch. The real SQLite repository suite passed 32 tests, pricing and statistics passed 48 tests, and bootstrap plus cost/token presentation consumers passed 29 tests. Both failures were reproduced before the repairs, and independent review found no blocking issue. The service integration fixture now projects token fields separately from measurementSource, matching the bootstrap record shape. Existing partial-day rollups cannot recover lost detail, arbitrary historical partial-day windows retain their existing precision limits, and upstream normalization of malformed provider counts is unchanged. Actual device usage screens, live-provider responses and billing comparisons remain unverified. Both repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Claude streaming usage now preserves the initial input and cache counts when later events report only cumulative output, and recomputes total tokens after merging those fields. This usage-data correctness repair warrants a source patch. Four related Jest suites passed 91 tests, including actual reader and no-reader execution with real SQLite attempt and summary persistence, cache-inclusive input, cumulative output, explicit zero usage, and OpenAI/Google compatibility cases. The buffered parser and actual reader failures were reproduced before repair; the reader previously returned input 12, output 7 and total 7 instead of 19. TypeScript passed with the original exclusions retained and the pre-existing user-modified test excluded. Independent review found no blocking issue. Live-provider responses, device usage screens and billing comparisons remain unverified. The repair was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
