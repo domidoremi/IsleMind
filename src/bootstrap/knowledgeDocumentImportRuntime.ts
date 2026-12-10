@@ -97,6 +97,7 @@ export async function importKnowledgeFile(
         size: resolvedSize,
         file: asset.file,
         limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
+        signal,
       })
       throwIfAborted(signal)
       await importKnowledgeDocumentThroughTarget(

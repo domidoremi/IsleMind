@@ -225,6 +225,41 @@ it('imports the selected browser text locally, using actual File bytes rather th
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
 })
 
+it.each(['browser', 'native'] as const)('does not encode late %s knowledge text after cancellation', async source => {
+  let finishRead!: (text: string) => void
+  let enteredRead!: () => void
+  const reachedRead = new Promise<void>(resolve => { enteredRead = resolve })
+  const read = jest.fn(() => new Promise<string>(resolve => { finishRead = resolve; enteredRead() }))
+  const file = new BrowserFile(['Late knowledge text'], 'late-text.txt', { type: 'text/plain', lastModified: 0 })
+  Object.defineProperty(file, 'text', { value: read })
+  const uri = source === 'browser' ? 'blob:http://127.0.0.1:8097/late-text' : 'file:///owned-cache/late-text.txt'
+  if (source === 'native') jest.mocked(FileSystem.readAsStringAsync).mockImplementationOnce(read)
+  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: file.name, uri, mimeType: file.type, size: file.size, lastModified: file.lastModified,
+    ...(source === 'browser' ? { file } : {}),
+  }] })
+  const controller = new AbortController()
+  const encode = jest.spyOn(TextEncoder.prototype, 'encode')
+  let settled = false
+  try {
+    const pending = importKnowledgeFile(undefined, undefined, { signal: controller.signal }).finally(() => { settled = true })
+    const outcome = pending.then(value => value, error => error)
+    expect(await Promise.race([reachedRead.then(() => true), outcome.then(() => false)])).toBe(true)
+    expect(read).toHaveBeenCalledTimes(1)
+    controller.abort()
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    finishRead('迟到正文 📚')
+
+    await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+    expect(encode).not.toHaveBeenCalled()
+    expect(mockImport).not.toHaveBeenCalled()
+    if (source === 'native') expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
+  } finally {
+    encode.mockRestore()
+  }
+})
+
 it.each(['file', 'text'] as const)('keeps the cancelled %s application import pending until its owned target port settles', async kind => {
   const controller = new AbortController()
   let finish!: (value: unknown) => void
