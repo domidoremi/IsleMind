@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.94",
-  "sourceAndroidVersionCode": 219,
-  "includedThroughCommit": "6ff7606318dac9d98c57164e240de4962d2ca946",
+  "sourceVersion": "1.1.95",
+  "sourceAndroidVersionCode": 220,
+  "includedThroughCommit": "587e00329391c056506c8037a71284de23a9c149",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.93",
-    "previousVersionCommit": "2f55a539d69e27fe0bbf757c77979a1688d947b0",
-    "previousIncludedThroughCommit": "69ffec800778c19b1811625f3ddb633e1b1891d6",
+    "previousVersion": "1.1.94",
+    "previousVersionCommit": "582c54574815f1e19ad1afd668f1aa12c99e7084",
+    "previousIncludedThroughCommit": "6ff7606318dac9d98c57164e240de4962d2ca946",
     "verifiedLatestPushes": [
-      "6ff7606318dac9d98c57164e240de4962d2ca946"
+      "587e00329391c056506c8037a71284de23a9c149"
     ],
-    "checkpointReason": "Voice transcription now checks the actual decoded audio size against the existing 20 MiB limit after reading and before calling the provider, covering unavailable, missing, unknown or underreported file information. Cancellation is checked before the new size validation. This repairs a reachable oversized-recording request and warrants a source patch. Eight targeted cases produced four failures and four passes on the old implementation; the final speech, bounded import and composer voice suites passed 89 tests, including padded audio at the limit, early metadata rejection and cancellation. TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent diff review found no blocking issue. Actual device recording and SDK metadata failure remain unverified; this post-read check does not bound memory allocation before reading. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Local model and APK downloads now release Expo JavaScript progress subscriptions after success, HTTP failure, native failure or a cancelled result, and wait for cleanup without replacing the original result or error. The local model abort-to-pause path and the APK cancellation lock remain intact. This repairs retained progress callbacks in the installed Expo implementation and warrants a source patch. Thirteen targeted cases failed against the old implementation; the final download and local model installation suites passed 156 tests. Local inference compatibility and script syntax checks passed, TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent diff review found no blocking issue. Device file retention remains unverified; Expo Android's internal taskHandlers records are outside this JavaScript subscription fix. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
