@@ -39,6 +39,7 @@ import { createBaseSkill, deleteSkill, exportSkill, importSkill, listSkills, ups
 import { androidWorkflowCatalog } from '@/bootstrap/androidWorkflowCatalog'
 import { clampProviderPlatformOutputTokens, clampProviderPlatformTemperature } from '@/modules/providers'
 import { deleteTemporaryImportCopy, isFileTooLargeError, MAX_IMPORT_TEXT_FILE_BYTES, readUtf8ImportFile } from '@/platform/native/boundedImportFile'
+import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import { downloadBrowserJsonFile } from '@/platform/native/expoPortableDataTransfer'
 import { listStaticConversationToolManifests } from '@/bootstrap/conversationToolCatalog'
 import { clampTraceText, redactSensitiveText } from '@/core'
@@ -373,35 +374,43 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
 
   async function importFromFile() {
     const signal = lifetime.current?.signal
-    if (signal?.aborted) return
+    if (!signal || signal.aborted) return
     let importUri: string | undefined
     let readComplete = false
     try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: ['application/json', 'text/json', 'text/plain', 'text/markdown', '*/*'],
-        copyToCacheDirectory: true,
-        base64: false, // Web must return the File before the bounded read.
-      })
-      if (result.canceled || !result.assets[0]) return
-      const asset = result.assets[0]
-      importUri = asset.uri
-      if (signal?.aborted) return
-      const supported = /\.isleskill$/i.test(asset.name) || /\.(json|txt|md)$/i.test(asset.name) || ['application/json', 'text/json', 'text/plain', 'text/markdown'].includes(asset.mimeType ?? '')
+      const mimeTypes = ['application/json', 'text/json', 'text/plain', 'text/markdown']
+      let asset: Pick<DocumentPicker.DocumentPickerAsset, 'name' | 'size' | 'mimeType' | 'file'>
+      if (Platform.OS === 'web') {
+        const file = await pickBrowserFile(['.isleskill', '.json', '.txt', '.md', ...mimeTypes, '*/*'], signal)
+        if (!file) return
+        asset = { name: file.name, size: file.size, mimeType: file.type, file }
+      } else {
+        const result = await DocumentPicker.getDocumentAsync({
+          type: [...mimeTypes, '*/*'],
+          copyToCacheDirectory: true,
+          base64: false,
+        })
+        if (result.canceled || !result.assets[0]) return
+        asset = result.assets[0]
+        importUri = result.assets[0].uri
+      }
+      if (signal.aborted) return
+      const supported = /\.isleskill$/i.test(asset.name) || /\.(json|txt|md)$/i.test(asset.name) || mimeTypes.includes(asset.mimeType ?? '')
       if (!supported) {
         dialog.toast({ title: t('skills.unsupportedFile'), message: 'SKILL.md / .isleskill / .json / .txt', tone: 'amber' })
         return
       }
-      const raw = await readUtf8ImportFile(importUri, {
+      const raw = await readUtf8ImportFile(importUri ?? '', {
         size: asset.size,
         file: asset.file,
         limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
         signal,
       })
-      if (signal?.aborted) return
+      if (signal.aborted) return
       readComplete = true
       await importRaw(raw)
     } catch (error) {
-      if (signal?.aborted) return
+      if (signal.aborted) return
       if (readComplete) throw error
       dialog.toast({
         title: isFileTooLargeError(error) ? t('error.fileTooLarge') : t('skills.importFailed'),
@@ -409,7 +418,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
         tone: 'amber',
       })
     } finally {
-      await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
+      if (importUri) await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
     }
   }
 

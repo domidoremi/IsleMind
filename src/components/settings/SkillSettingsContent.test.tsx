@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
+import { Platform } from 'react-native'
 import { SkillSettingsContent } from './SkillSettingsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import type { AIProvider } from '@/types/providerContracts'
@@ -453,33 +454,6 @@ it('cleans a late picker-owned copy without reading or saving it after unmount',
   expect(mockImportCleanup).toHaveBeenCalledWith('file:///owned-cache/import.json', { assumeTemporaryCopy: true })
 })
 
-it('does not encode or import a late browser file read after unmount and cleans its copy once', async () => {
-  const { readUtf8ImportFile } = jest.requireActual('@/platform/native/boundedImportFile')
-  let finishRead!: (text: string) => void
-  const body = new Promise<string>(resolve => { finishRead = resolve })
-  const text = jest.fn(() => body)
-  const uri = 'blob:pending-skill-import'
-  mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ uri, name: 'local.isleskill', size: 7, file: { size: 7, text } }] })
-  mockImportRead.mockImplementationOnce(readUtf8ImportFile)
-  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
-  await fireEvent.press(screen.getByTestId('settings-task-import'))
-  await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
-  expect(text).toHaveBeenCalledTimes(1)
-  const reading = (mockImportRead.mock.results[0].value as Promise<string>).then(value => value, error => error)
-  await screen.unmount()
-  const encode = jest.spyOn(TextEncoder.prototype, 'encode')
-  try {
-    await act(async () => { finishRead('payload'); await reading })
-    expect(encode).not.toHaveBeenCalled()
-    await expect(reading).resolves.toMatchObject({ name: 'AbortError' })
-    expect(mockImport).not.toHaveBeenCalled()
-    expect(mockUpsert).not.toHaveBeenCalled()
-    expect(mockToast).not.toHaveBeenCalled()
-    expect(mockImportCleanup).toHaveBeenCalledTimes(1)
-    expect(mockImportCleanup).toHaveBeenCalledWith(uri, { assumeTemporaryCopy: true })
-  } finally { encode.mockRestore() }
-})
-
 it('keeps an import replacement conflict visible and preserves the competing skill', async () => {
   const original = { ...mockSkills[0], tags: [...mockSkills[0].tags] }
   mockClipboard.mockResolvedValue('payload')
@@ -511,30 +485,234 @@ it('keeps a failed file-import save retryable instead of reporting it as malform
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('rejects an oversized browser file without reading it and can import a smaller file next', async () => {
-  const { readUtf8ImportFile, MAX_IMPORT_TEXT_FILE_BYTES } = jest.requireActual('@/platform/native/boundedImportFile')
-  const readLarge = jest.fn(async () => 'oversized')
-  const readSmall = jest.fn(async () => 'payload')
-  const pick = (uri: string, size: number, read: () => Promise<string>) => async ({ base64 = true }) => {
-    // Expo's web picker reads the file as Base64 before resolving by default.
-    if (base64) await read()
-    return { canceled: false, assets: [{ uri, size, name: 'local.isleskill', file: { size, text: read } }] }
-  }
-  mockPicker.mockImplementationOnce(pick('blob:large', MAX_IMPORT_TEXT_FILE_BYTES + 1, readLarge))
-    .mockImplementationOnce(pick('blob:small', 7, readSmall))
-  mockImportRead.mockImplementationOnce(readUtf8ImportFile).mockImplementationOnce(readUtf8ImportFile)
-  mockImport.mockReturnValue({ ok: true, skill: { ...mockSkills[0], id: 'imported' } })
-  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
-  await fireEvent.press(screen.getByTestId('settings-task-import'))
-  await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
-  expect(readLarge).not.toHaveBeenCalled()
-  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'error.fileTooLarge' }))
-  expect(mockUpsert).not.toHaveBeenCalled()
+describe('Web Skill file selection', () => {
+  const { readUtf8ImportFile, MAX_IMPORT_TEXT_FILE_BYTES } = jest.requireActual<typeof import('@/platform/native/boundedImportFile')>('@/platform/native/boundedImportFile')
+  const makeInput = () => Object.assign(new EventTarget(), { files: [] as File[], showPicker: jest.fn(), remove: jest.fn() })
+  let inputs: ReturnType<typeof makeInput>[]
+  let attached: Set<ReturnType<typeof makeInput>>
+  let restorePlatform: () => void
+  let restoreDocument: () => void
+  let createUrl: jest.SpyInstance
+  let revokeUrl: jest.SpyInstance
 
-  await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
-  expect(readSmall).toHaveBeenCalledTimes(1)
-  expect(mockUpsert).toHaveBeenCalledTimes(1)
-  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'imported' }), expect.anything())
+  beforeEach(() => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    restorePlatform = () => platform.restore()
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    restoreDocument = () => {
+      if (descriptor) Object.defineProperty(globalThis, 'document', descriptor)
+      else Reflect.deleteProperty(globalThis, 'document')
+    }
+    inputs = []; attached = new Set()
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      createElement: () => {
+        const input = makeInput()
+        input.remove.mockImplementation(() => attached.delete(input))
+        inputs.push(input)
+        return input
+      },
+      body: { appendChild: (input: ReturnType<typeof makeInput>) => attached.add(input) },
+    } })
+    createUrl = jest.spyOn(URL, 'createObjectURL')
+    revokeUrl = jest.spyOn(URL, 'revokeObjectURL')
+    mockPicker.mockReset().mockResolvedValue({ canceled: true, assets: null })
+    mockImportRead.mockReset().mockImplementation(readUtf8ImportFile)
+    mockImportCleanup.mockReset().mockResolvedValue(undefined)
+    mockImport.mockReset().mockReturnValue({ ok: true, message: 'Imported fixture', skill: { ...mockSkills[0], id: 'imported' } })
+  })
+
+  afterEach(() => {
+    restoreDocument(); restorePlatform()
+    createUrl.mockRestore(); revokeUrl.mockRestore()
+    mockPicker.mockReset(); mockImportRead.mockReset(); mockImportCleanup.mockReset(); mockImport.mockReset()
+  })
+
+  function fileImportHandler(screen: Awaited<ReturnType<typeof render>>): () => void {
+    let fiber = screen.getByRole('button', { name: 'settings.chooseFile' }).unstable_fiber
+    while (fiber) {
+      const onPress = fiber.memoizedProps?.onPress
+      if (typeof onPress === 'function') return onPress
+      fiber = fiber.return
+    }
+    throw new Error('Missing Skill file import handler')
+  }
+
+  async function selectFile(input: ReturnType<typeof makeInput>, file: File) {
+    await act(async () => {
+      input.files = [file]
+      input.dispatchEvent(new Event('change'))
+      await Promise.resolve()
+      const read = mockImportRead.mock.results.at(-1)
+      if (read?.type === 'return') await Promise.resolve(read.value).catch(() => undefined)
+    })
+  }
+
+  it('opens synchronously once and imports a selected File directly without temporary URLs', async () => {
+    const file = new File(['payload'], 'local.isleskill', { type: 'application/json' })
+    const text = jest.spyOn(file, 'text')
+    const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+    try {
+      await fireEvent.press(screen.getByTestId('settings-task-import'))
+      const choose = fileImportHandler(screen)
+      await act(() => {
+        choose()
+        expect(inputs).toHaveLength(1)
+        expect(inputs[0].showPicker).toHaveBeenCalledTimes(1)
+        choose()
+        expect(inputs).toHaveLength(1)
+      })
+      expect(inputs[0]).toMatchObject({ type: 'file', hidden: true })
+      expect(Reflect.get(inputs[0], 'accept').split(',')).toEqual(expect.arrayContaining([
+        '.isleskill', '.json', '.txt', '.md', 'application/json', 'text/json', 'text/plain', 'text/markdown', '*/*',
+      ]))
+      expect(screen.getByLabelText('settings.chooseFile')).toBeDisabled()
+      await selectFile(inputs[0], file)
+      expect(inputs[0].remove).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(0)
+      expect(mockImportRead).toHaveBeenCalledWith('', expect.objectContaining({ file, size: file.size, limitBytes: MAX_IMPORT_TEXT_FILE_BYTES, signal: expect.anything() }))
+      expect(text).toHaveBeenCalledTimes(1)
+      expect(mockImport).toHaveBeenCalledWith('payload')
+      expect(mockUpsert).toHaveBeenCalledTimes(1)
+      expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'imported' }), expect.objectContaining({ expectedSkill: null, signal: expect.anything() }))
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(createUrl).not.toHaveBeenCalled()
+      expect(revokeUrl).not.toHaveBeenCalled()
+      expect(mockImportCleanup).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('settings.chooseFile')).toBeEnabled()
+    } finally { await screen.unmount() }
+  })
+
+  it('removes a canceled input without reading or saving and permits another selection', async () => {
+    const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+    try {
+      await fireEvent.press(screen.getByTestId('settings-task-import'))
+      await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+      expect(inputs).toHaveLength(1)
+      await act(() => inputs[0].dispatchEvent(new Event('cancel')))
+      expect(inputs[0].remove).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(0)
+      expect(mockImportRead).not.toHaveBeenCalled()
+      expect(mockImport).not.toHaveBeenCalled()
+      expect(mockUpsert).not.toHaveBeenCalled()
+      expect(mockToast).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('settings.chooseFile')).toBeEnabled()
+      await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+      expect(inputs).toHaveLength(2)
+      await selectFile(inputs[1], new File(['payload'], 'SKILL.md', { type: 'text/markdown' }))
+      expect(attached.size).toBe(0)
+      expect(mockImportRead).toHaveBeenCalledTimes(1)
+      expect(mockUpsert).toHaveBeenCalledTimes(1)
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(mockImportCleanup).not.toHaveBeenCalled()
+    } finally { await screen.unmount() }
+  })
+
+  it('releases an unanswered picker on unmount and ignores old selection events during a fresh import', async () => {
+    const stale = new File(['stale'], 'old.isleskill')
+    const staleText = jest.spyOn(stale, 'text')
+    const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+    let unmounted = false
+    let reopened: Awaited<ReturnType<typeof render>> | undefined
+    try {
+      await fireEvent.press(screen.getByTestId('settings-task-import'))
+      await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+      expect(inputs).toHaveLength(1)
+      const retired = inputs[0]
+      await screen.unmount(); unmounted = true
+      expect(retired.remove).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(0)
+      reopened = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+      await fireEvent.press(reopened.getByTestId('settings-task-import'))
+      await fireEvent.press(reopened.getByLabelText('settings.chooseFile'))
+      expect(inputs).toHaveLength(2)
+      await act(() => {
+        retired.files = [stale]
+        retired.dispatchEvent(new Event('change'))
+        retired.dispatchEvent(new Event('cancel'))
+      })
+      expect(retired.remove).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(1)
+      expect(staleText).not.toHaveBeenCalled()
+      expect(mockImportRead).not.toHaveBeenCalled()
+      expect(mockUpsert).not.toHaveBeenCalled()
+      expect(reopened.getByLabelText('settings.chooseFile')).toBeDisabled()
+      await selectFile(inputs[1], new File(['payload'], 'fresh.isleskill'))
+      expect(attached.size).toBe(0)
+      expect(mockImport).toHaveBeenCalledWith('payload')
+      expect(mockUpsert).toHaveBeenCalledTimes(1)
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(mockImportCleanup).not.toHaveBeenCalled()
+    } finally {
+      if (!unmounted) await screen.unmount()
+      await reopened?.unmount()
+    }
+  })
+
+  it('does not encode or import a pending File read after unmount', async () => {
+    let finishRead!: (text: string) => void
+    const body = new Promise<string>(resolve => { finishRead = resolve })
+    const file = new File(['payload'], 'local.isleskill')
+    const text = jest.spyOn(file, 'text').mockImplementation(() => body)
+    const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+    let unmounted = false
+    let encode: jest.SpyInstance | undefined
+    try {
+      await fireEvent.press(screen.getByTestId('settings-task-import'))
+      await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+      expect(inputs).toHaveLength(1)
+      await act(() => {
+        inputs[0].files = [file]
+        inputs[0].dispatchEvent(new Event('change'))
+      })
+      expect(text).toHaveBeenCalledTimes(1)
+      expect(inputs[0].remove).toHaveBeenCalledTimes(1)
+      const reading = (mockImportRead.mock.results[0].value as Promise<string>).then(value => value, error => error)
+      await screen.unmount(); unmounted = true
+      encode = jest.spyOn(TextEncoder.prototype, 'encode')
+      await act(async () => { finishRead('payload'); await reading })
+      await expect(reading).resolves.toMatchObject({ name: 'AbortError' })
+      expect(encode).not.toHaveBeenCalled()
+      expect(mockImport).not.toHaveBeenCalled()
+      expect(mockUpsert).not.toHaveBeenCalled()
+      expect(mockToast).not.toHaveBeenCalled()
+      expect(attached.size).toBe(0)
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(mockImportCleanup).not.toHaveBeenCalled()
+    } finally {
+      finishRead('payload')
+      encode?.mockRestore()
+      if (!unmounted) await screen.unmount()
+    }
+  })
+
+  it('rejects an oversized File before reading and accepts a smaller file on retry', async () => {
+    const large = new File([new Uint8Array(MAX_IMPORT_TEXT_FILE_BYTES + 1)], 'large.isleskill')
+    const small = new File(['payload'], 'local.isleskill')
+    const readLarge = jest.spyOn(large, 'text'), readSmall = jest.spyOn(small, 'text')
+    const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+    try {
+      await fireEvent.press(screen.getByTestId('settings-task-import'))
+      await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+      expect(inputs).toHaveLength(1)
+      await selectFile(inputs[0], large)
+      expect(readLarge).not.toHaveBeenCalled()
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'error.fileTooLarge', message: 'chat.fileTooLarge20' }))
+      expect(mockImport).not.toHaveBeenCalled()
+      expect(mockUpsert).not.toHaveBeenCalled()
+      expect(attached.size).toBe(0)
+      expect(screen.getByLabelText('settings.chooseFile')).toBeEnabled()
+      await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+      expect(inputs).toHaveLength(2)
+      await selectFile(inputs[1], small)
+      expect(readSmall).toHaveBeenCalledTimes(1)
+      expect(mockUpsert).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(0)
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(createUrl).not.toHaveBeenCalled()
+      expect(revokeUrl).not.toHaveBeenCalled()
+      expect(mockImportCleanup).not.toHaveBeenCalled()
+    } finally { await screen.unmount() }
+  })
 })
 
 it('does not export outside its owned directory when an imported skill has an unsafe fallback ID', async () => {
