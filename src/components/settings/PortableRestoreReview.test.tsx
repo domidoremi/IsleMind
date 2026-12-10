@@ -85,7 +85,7 @@ it('reveals large conflict lists in bounded batches without hiding dependency wa
 it('moves Web focus to the first matching record in each new batch', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   const body = {}
-  const ownerDocument = { body, activeElement: body }
+  const ownerDocument = Object.assign(new EventTarget(), { body, activeElement: body })
   const trigger = { ownerDocument }
   const focused: string[] = []
   const native = require('react-native') as typeof import('react-native')

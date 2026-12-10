@@ -341,6 +341,40 @@ test.each([
   }
 })
 
+test.each(['failure', 'unmount'] as const)('releases pending preview focus listeners after %s', async outcome => {
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' })
+  seedPlan()
+  const body = {}
+  const listeners = new Set<(event: { target: object }) => void>()
+  const ownerDocument = { body, activeElement: body,
+    addEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.add(listener),
+    removeEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.delete(listener),
+  }
+  const trigger = { ownerDocument }
+  const heading = { ownerDocument, isConnected: true, focus: jest.fn() }
+  mockPreviewHeading = heading
+  const preview = await port.preview(plan.id, { kind: 'conversation', conversationId: 'c' })
+  let resolve!: (value: typeof preview) => void
+  let reject!: (reason: Error) => void
+  ;(port.preview as jest.Mock).mockImplementationOnce(() => new Promise((finish, fail) => { resolve = finish; reject = fail }))
+  const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+  await fireEvent.press(view.getByTestId('scene-saved-research'))
+  ownerDocument.activeElement = trigger
+  await fireEvent(view.getByTestId('scene-preview'), 'press', { nativeEvent: { type: 'keyup' }, target: trigger, currentTarget: ownerDocument })
+  expect(listeners.size).toBeGreaterThan(0)
+  if (outcome === 'unmount') {
+    await view.unmount()
+    expect(listeners.size).toBe(0)
+    await act(async () => resolve(preview))
+  } else {
+    await act(async () => reject(new Error('preview unavailable')))
+    expect(view.getByRole('alert')).toHaveTextContent('scenes.previewFailed')
+    expect(view.queryByTestId('scene-application-preview')).toBeNull()
+  }
+  expect(heading.focus).not.toHaveBeenCalled()
+  expect(listeners.size).toBe(0)
+})
+
 test.each(['revision', 'content'] as const)('changing the target clears the preview; changed template %s disables the old preview', async change => {
   seedPlan()
   const view = await render(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)

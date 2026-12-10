@@ -12,7 +12,7 @@ import zh from '@/i18n/resources/zh-CN.json'
 const mockI18n = createInstance()
 let mockTheme: CanonicalThemeId = 'minimal'
 let mockMode = 'light'
-type FocusFixture = { body: object; activeElement: object }
+type FocusFixture = EventTarget & { body: object; activeElement: object }
 let mockFocus: { ownerDocument: FocusFixture; trigger: object } | undefined
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => mockI18n.t(key, options) }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockTheme) }) }))
@@ -161,7 +161,7 @@ it.each([true, false])('keeps usable Web focus after the last keys are revealed 
   jest.replaceProperty(Platform, 'OS', 'web')
   await mockI18n.changeLanguage('en')
   const body = {}, outside = {}
-  const ownerDocument: FocusFixture = { body, activeElement: body }
+  const ownerDocument: FocusFixture = Object.assign(new EventTarget(), { body, activeElement: body })
   const trigger = { ownerDocument }
   mockFocus = { ownerDocument, trigger }
   const target = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = target }) }

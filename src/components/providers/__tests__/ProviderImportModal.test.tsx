@@ -44,8 +44,9 @@ jest.mock('@/components/ui/isle', () => {
 })
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(settle => { resolve = settle })
-  return { promise, resolve }
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail })
+  return { promise, resolve, reject }
 }
 beforeEach(() => { jest.clearAllMocks(); mockTheme = 'minimal'; mockConfirm.mockResolvedValue(true) })
 
@@ -85,7 +86,7 @@ it('exposes one checked duplicate policy and keeps it locked until the pending i
 it.each(['focused trigger', 'focus moved before the update'] as const)('handles Web focus after the final connection batch with %s', async focusCase => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   const body = {}, outside = {}
-  const ownerDocument = { body, activeElement: body }
+  const ownerDocument = Object.assign(new EventTarget(), { body, activeElement: body })
   const trigger = { ownerDocument }
   const target = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = target }) }
   mockOnExpandButtonUnmount = () => {
@@ -140,7 +141,7 @@ it.each(['focused trigger', 'focus moved before the update'] as const)('handles 
 it('moves Web focus into review and back to the preserved import input', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   const body = {}
-  const ownerDocument = { body, activeElement: body }
+  const ownerDocument = Object.assign(new EventTarget(), { body, activeElement: body })
   const reviewButton = { ownerDocument }
   const editButton = { ownerDocument }
   const heading = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = heading }) }
@@ -287,12 +288,16 @@ it('pastes into a local review without exposing the manual fields or saving auto
   expect(submit).not.toHaveBeenCalled()
 })
 
-it.each(['paste button', 'document body', 'another control'] as const)('handles Web focus after async clipboard review from %s', async focusOwner => {
+it.each(['paste button', 'document body', 'another control', 'another control then document body'] as const)('handles Web focus after async clipboard review from %s', async focusOwner => {
   const platform = jest.replaceProperty(Platform, 'OS', 'web')
   const pending = deferred<string>()
   mockClipboard.mockReturnValueOnce(pending.promise)
   const body = {}, outside = {}
-  const ownerDocument = { body, activeElement: body }
+  const listeners = new Set<(event: { target: object }) => void>()
+  const ownerDocument = { body, activeElement: body,
+    addEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.add(listener),
+    removeEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.delete(listener),
+  }
   const pasteButton = { ownerDocument }
   const heading = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = heading }) }
   const native = require('react-native') as typeof import('react-native')
@@ -310,17 +315,63 @@ it.each(['paste button', 'document body', 'another control'] as const)('handles 
     ownerDocument.activeElement = pasteButton
     await fireEvent(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }), 'press', { target: pasteButton, currentTarget: ownerDocument, key: 'Enter' })
     expect(screen.getByRole('button', { name: 'providerSettings.clipboardChecking' })).toBeDisabled()
-    if (focusOwner !== 'paste button') ownerDocument.activeElement = focusOwner === 'another control' ? outside : body
+    if (focusOwner.startsWith('another control')) {
+      ownerDocument.activeElement = outside
+      for (const listener of listeners) listener({ target: outside })
+    }
+    if (focusOwner === 'document body' || focusOwner === 'another control then document body') ownerDocument.activeElement = body
+    const handoff = focusOwner === 'paste button' || focusOwner === 'document body'
+    const active = ownerDocument.activeElement
     await act(async () => {
       pending.resolve(JSON.stringify({ name: 'Reviewed clipboard fixture', baseUrl: 'https://clipboard.invalid/v1', apiKey: 'clipboard-fixture' }))
       await pending.promise
     })
     expect(screen.getByTestId('provider-import-review-heading')).toBeTruthy()
-    expect(ownerDocument.activeElement).toBe(focusOwner === 'another control' ? outside : heading)
+    expect(ownerDocument.activeElement).toBe(handoff ? heading : active)
+    expect(heading.focus).toHaveBeenCalledTimes(handoff ? 1 : 0)
+    expect(listeners.size).toBe(0)
     expect(submit).not.toHaveBeenCalled()
   } finally {
     await screen.unmount()
     viewMock.mockRestore()
+    platform.restore()
+  }
+})
+
+it.each(['read failure', 'no configuration', 'hidden modal', 'discarded draft', 'unmounted modal'] as const)('releases Web focus tracking after clipboard %s', async outcome => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = deferred<string>()
+  mockClipboard.mockReturnValueOnce(pending.promise)
+  const body = {}
+  const listeners = new Set<(event: { target: object }) => void>()
+  const ownerDocument = { body, activeElement: body,
+    addEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.add(listener),
+    removeEventListener: (_name: string, listener: (event: { target: object }) => void) => listeners.delete(listener),
+  }
+  const trigger = { ownerDocument }
+  ownerDocument.activeElement = trigger
+  const props = { importProgress: null, onClose: jest.fn(), onSubmit: jest.fn() }
+  const screen = await render(<ProviderImportModal visible {...props} />)
+  let unmounted = false
+  try {
+    await fireEvent(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }), 'press', { target: trigger, currentTarget: ownerDocument })
+    expect(listeners.size).toBe(1)
+    if (outcome === 'hidden modal') await screen.rerender(<ProviderImportModal visible={false} {...props} />)
+    if (outcome === 'discarded draft') await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+    if (outcome === 'unmounted modal') { await screen.unmount(); unmounted = true }
+    if (outcome.endsWith('modal') || outcome === 'discarded draft') expect(listeners.size).toBe(0)
+    await act(async () => {
+      if (outcome === 'read failure') pending.reject(new Error('clipboard unavailable'))
+      else pending.resolve(outcome === 'no configuration' ? '{"providers":[]}'
+        : JSON.stringify({ name: 'Late fixture', baseUrl: 'https://late.invalid/v1', apiKey: 'late-fixture' }))
+      await pending.promise.catch(() => undefined)
+    })
+    expect(listeners.size).toBe(0)
+    if (!unmounted) expect(screen.queryByTestId('provider-import-review')).toBeNull()
+    expect(props.onSubmit).not.toHaveBeenCalled()
+    if (outcome === 'read failure') expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardReadFailed' }))
+  } finally {
+    if (!unmounted) await screen.unmount()
     platform.restore()
   }
 })

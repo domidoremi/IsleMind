@@ -144,7 +144,10 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     const route = doc?.defaultView?.location.href
     let focusMoved = false
     const rememberFocusMove = (next: FocusEvent) => { if (next.target !== trigger) focusMoved = true }
-    const stopWatching = () => doc?.removeEventListener('focusin', rememberFocusMove)
+    const stopWatching = () => {
+      doc?.removeEventListener('focusin', rememberFocusMove)
+      focusReview?.(undefined)
+    }
     doc?.addEventListener('focusin', rememberFocusMove)
     if (doc) signal.addEventListener('abort', stopWatching, { once: true })
     try {

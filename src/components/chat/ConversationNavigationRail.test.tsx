@@ -442,7 +442,7 @@ it.each((['expand', 'collapse'] as const).flatMap(phase => [
   const OriginalView = native.View, OriginalPressable = isle.IslePressable
   const originalPressableDescriptor = Object.getOwnPropertyDescriptor(isle, 'IslePressable')!
   const body = {}, otherControl = {}
-  const ownerDocument = { body, activeElement: body }
+  const ownerDocument = Object.assign(new EventTarget(), { body, activeElement: body })
   function host() {
     const node = { ownerDocument, isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = node }) }
     return node

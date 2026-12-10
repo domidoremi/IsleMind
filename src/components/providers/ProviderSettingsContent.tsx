@@ -2133,6 +2133,7 @@ export function ProviderImportModal({
   inputValue.current = input
   const draftEpoch = useRef(0)
   const manualEditRevision = useRef(0)
+  const clipboardFocusCompletion = useRef<ReturnType<typeof importStageFocus.prepareFocusAfterReveal>>(undefined)
   const submitLock = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const [clipboardState, setClipboardState] = useState<ClipboardReadState>('idle')
@@ -2189,6 +2190,8 @@ export function ProviderImportModal({
   }
   const retireDraftReads = () => {
     draftEpoch.current += 1
+    clipboardFocusCompletion.current?.(undefined)
+    clipboardFocusCompletion.current = undefined
     setClipboardState('idle')
   }
   const resetDraft = () => {
@@ -2302,6 +2305,7 @@ export function ProviderImportModal({
   async function pasteFromClipboard(event: GestureResponderEvent) {
     if (importBusy || submitLock.current || persistencePending) return
     const focusReview = importStageFocus.prepareFocusAfterReveal(event)
+    clipboardFocusCompletion.current = focusReview
     const epoch = draftEpoch.current
     const editRevision = manualEditRevision.current
     setClipboardState('requesting')
@@ -2349,6 +2353,8 @@ export function ProviderImportModal({
         tone: 'amber',
       })
     } finally {
+      focusReview?.(undefined)
+      if (clipboardFocusCompletion.current === focusReview) clipboardFocusCompletion.current = undefined
       if (epoch === draftEpoch.current) setClipboardState('idle')
     }
   }
