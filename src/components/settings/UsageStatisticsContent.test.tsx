@@ -472,6 +472,25 @@ it('requires a history clear confirmation, supports cancellation and shows a dis
   expect(screen.getByRole('button', { name: 'Clear usage' })).not.toBeDisabled()
 })
 
+it('blocks Web usage export controls without implying an export started or blocking other actions', async () => {
+  const value = props()
+  const screen = await render(page({ ...value, exportDisabled: true }))
+  try {
+    expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'JSON' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Exporting' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Clear' })).not.toBeDisabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'CSV' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'JSON' }))
+    expect(value.onExport).not.toHaveBeenCalled()
+    await screen.rerender(page(value))
+    expect(screen.getByRole('button', { name: 'CSV' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'JSON' })).not.toBeDisabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'CSV' }))
+    expect(value.onExport).toHaveBeenCalledWith('csv')
+  } finally { await screen.unmount() }
+})
+
 it('disables the deleting price actions while leaving other prices available', async () => {
   const value = props()
   const price = { id: 'price', providerId: 'p', providerLabel: 'Provider', modelId: 'm', modelLabel: 'Model',

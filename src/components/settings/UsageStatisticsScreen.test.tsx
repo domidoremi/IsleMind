@@ -1,6 +1,7 @@
 import { act, render } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import { Platform } from 'react-native'
+import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { USAGE_LINK_ID_MAX_LENGTH } from '@/core'
 import type { AIProvider } from '@/types/providerContracts'
 import type { SettingsModelDisplayAlias } from '@/types/settingsContracts'
@@ -87,8 +88,8 @@ beforeEach(() => {
   mockSave.mockResolvedValue(undefined)
   mockDeletePricing.mockResolvedValue(undefined)
   mockClear.mockResolvedValue(undefined)
-  mockExport.mockResolvedValue('usage fixture')
-  mockClipboardWrite.mockResolvedValue(true)
+  mockExport.mockReset().mockResolvedValue('usage fixture')
+  mockClipboardWrite.mockReset().mockResolvedValue(true)
   mockFileWrite.mockResolvedValue(undefined)
   mockFileDelete.mockReset().mockResolvedValue(undefined)
   mockSharingAvailable.mockResolvedValue(false)
@@ -1208,6 +1209,150 @@ it('locks repeated export requests before React renders the disabled controls', 
   await act(async () => { finish('pending usage fixture') })
   expect(mockClipboardWrite).toHaveBeenCalledWith('pending usage fixture')
   expect(mockContent.exportingFormat).toBeNull()
+})
+
+function pendingUsageExport<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail })
+  return { promise, resolve, reject }
+}
+
+it('ignores an older Web usage export handler while another source owns the clipboard', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = pendingUsageExport<boolean>()
+  mockClipboardWrite.mockReturnValueOnce(pending.promise)
+  const view = await render(<UsageStatisticsScreen />)
+  let external: Promise<boolean> | undefined
+  try {
+    const exportUsage = mockContent.onExport
+    await act(() => { external = writeClipboardText('Another source') })
+    expect(mockContent.exportDisabled).toBe(true)
+    await act(async () => { exportUsage('json') })
+    expect(mockExport).not.toHaveBeenCalled()
+    expect(mockClipboardWrite.mock.calls).toEqual([['Another source']])
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(mockContent.exportingFormat).toBeNull()
+    await act(async () => { pending.resolve(true); await external })
+    expect(mockContent.exportDisabled).toBe(false)
+    expect(mockExport).not.toHaveBeenCalled()
+    await act(async () => { mockContent.onExport('json') })
+    expect(mockClipboardWrite.mock.calls).toEqual([['Another source'], ['usage fixture']])
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'usage.exportCopied' }))
+  } finally {
+    await act(async () => { pending.resolve(true); await external })
+    await view.unmount()
+    platform.restore()
+  }
+})
+
+it.each(['csv', 'json'] as const)('rechecks Web usage clipboard ownership after reading a %s export', async format => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const payload = pendingUsageExport<string>(), pending = pendingUsageExport<boolean>()
+  mockExport.mockReturnValueOnce(payload.promise)
+  mockClipboardWrite.mockReturnValueOnce(pending.promise)
+  const view = await render(<UsageStatisticsScreen />)
+  let external: Promise<boolean> | undefined
+  try {
+    await act(() => { mockContent.onExport(format) })
+    expect(mockContent.exportingFormat).toBe(format)
+    await act(() => { external = writeClipboardText('Another source') })
+    await act(async () => { payload.resolve('Old usage payload') })
+    expect(mockClipboardWrite.mock.calls).toEqual([['Another source']])
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(mockContent.exportingFormat).toBeNull()
+    expect(mockContent.exportDisabled).toBe(true)
+    await act(async () => { pending.resolve(true); await external })
+    expect(mockContent.exportDisabled).toBe(false)
+    expect(mockClipboardWrite).toHaveBeenCalledTimes(1)
+    await act(async () => { mockContent.onExport(format) })
+    expect(mockClipboardWrite.mock.calls).toEqual([['Another source'], ['usage fixture']])
+    expect(mockExport).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => { payload.resolve('Old usage payload'); pending.resolve(true); await external })
+    await view.unmount()
+    platform.restore()
+  }
+})
+
+it('retains Web usage clipboard ownership when the export screen remounts', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = pendingUsageExport<boolean>()
+  mockClipboardWrite.mockReturnValueOnce(pending.promise)
+  let view = await render(usageFeedbackPage())
+  try {
+    await act(async () => { mockContent.onExport('json') })
+    expect(isWebClipboardWritePending()).toBe(true)
+    expect(mockContent.exportingFormat).toBe('json')
+    await view.unmount()
+    view = await render(usageFeedbackPage())
+    expect(mockContent.exportDisabled).toBe(true)
+    await act(async () => { mockContent.onExport('csv') })
+    expect(mockExport).toHaveBeenCalledTimes(1)
+    expect(mockClipboardWrite).toHaveBeenCalledTimes(1)
+    await act(async () => { pending.resolve(true); await pending.promise })
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(mockContent.exportDisabled).toBe(false)
+    expect(mockToast).not.toHaveBeenCalled()
+    await act(async () => { mockContent.onExport('csv') })
+    expect(mockClipboardWrite).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => { pending.resolve(true); await pending.promise })
+    await view.unmount()
+    platform.restore()
+  }
+})
+
+it.each(['false', 'reject', 'throw'] as const)('releases a failed Web usage export and accepts a fresh retry: %s', async outcome => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = pendingUsageExport<boolean>()
+  if (outcome === 'throw') mockClipboardWrite.mockImplementationOnce(() => { throw new Error('Clipboard unavailable') })
+  else mockClipboardWrite.mockReturnValueOnce(pending.promise)
+  const view = await render(<UsageStatisticsScreen />)
+  try {
+    await act(async () => { mockContent.onExport('json') })
+    if (outcome !== 'throw') {
+      expect(isWebClipboardWritePending()).toBe(true)
+      expect(mockContent.exportDisabled).toBe(true)
+      await act(async () => {
+        if (outcome === 'reject') pending.reject(new Error('Clipboard unavailable'))
+        else pending.resolve(false)
+        await pending.promise.catch(() => undefined)
+      })
+    }
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(mockContent.exportDisabled).toBe(false)
+    expect(mockContent.exportingFormat).toBeNull()
+    expect(mockToast).toHaveBeenCalledTimes(1)
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportFailed', tone: 'danger' }))
+    await act(async () => { mockContent.onExport('json') })
+    expect(mockClipboardWrite.mock.calls).toEqual([['usage fixture'], ['usage fixture']])
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'usage.exportCopied', tone: 'mint' }))
+  } finally {
+    await act(async () => { pending.resolve(true); await pending.promise.catch(() => undefined) })
+    await view.unmount()
+    platform.restore()
+  }
+})
+
+it.each(['android', 'ios'] as const)('preserves independent native usage export fallback copying on %s', async runtime => {
+  const platform = jest.replaceProperty(Platform, 'OS', runtime)
+  const pending = pendingUsageExport<boolean>()
+  mockClipboardWrite.mockReturnValueOnce(pending.promise)
+  const external = writeClipboardText('Native copy elsewhere')
+  const view = await render(<UsageStatisticsScreen />)
+  try {
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(mockContent.exportDisabled).toBe(false)
+    await act(async () => { mockContent.onExport('json') })
+    expect(mockClipboardWrite.mock.calls).toEqual([['Native copy elsewhere'], ['usage fixture']])
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'usage.exportCopied' }))
+    expect(mockShare).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { pending.resolve(true); await external })
+    await view.unmount()
+    platform.restore()
+  }
 })
 
 it('copies on native when sharing is unavailable without depending on a writable file', async () => {

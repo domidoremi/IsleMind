@@ -253,6 +253,7 @@ export interface UsageStatisticsContentProps {
   deletingPricingOverrideIds?: ReadonlySet<string>
   onExport: (format: UsageExportFormat) => void
   exportingFormat?: UsageExportFormat | null
+  exportDisabled?: boolean
   onClear: () => void
   clearing?: boolean
   onRefresh?: () => void
@@ -377,6 +378,7 @@ export function UsageStatisticsContent({
   deletingPricingOverrideIds,
   onExport,
   exportingFormat = null,
+  exportDisabled = false,
   onClear,
   clearing = false,
   onRefresh,
@@ -812,7 +814,7 @@ export function UsageStatisticsContent({
             feedbackPhase={exportingFormat === 'csv' ? 'pending' : 'idle'}
             busy={exportingFormat === 'csv'}
             icon={foreground => <AppIcon name="table" color={foreground} size={14} />}
-            disabled={!!exportingFormat}
+            disabled={exportDisabled || !!exportingFormat}
             onPress={() => onExport('csv')}
           />
           <IsleButton
@@ -822,7 +824,7 @@ export function UsageStatisticsContent({
             feedbackPhase={exportingFormat === 'json' ? 'pending' : 'idle'}
             busy={exportingFormat === 'json'}
             icon={foreground => <AppIcon name="json" color={foreground} size={14} />}
-            disabled={!!exportingFormat}
+            disabled={exportDisabled || !!exportingFormat}
             onPress={() => onExport('json')}
           />
         </View>

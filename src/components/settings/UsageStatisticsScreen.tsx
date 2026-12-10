@@ -1,9 +1,9 @@
 import { formatReportedTokens, reportedTotalTokens, reportedCacheTokens } from '@/presentation/features/settings/usageTokenPresentation'
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Platform, View } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { ModelEnvironmentNavigation } from '@/presentation/features/settings/ModelEnvironmentNavigation'
-import * as Clipboard from 'expo-clipboard'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import * as Crypto from 'expo-crypto'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
@@ -118,6 +118,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   const [refreshing, setRefreshing] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [exportingFormat, setExportingFormat] = useState<UsageExportFormat | null>(null)
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const exportLock = useRef(false)
   const clearLock = useRef(false)
   const [savingPricingOverrideId, setSavingPricingOverrideId] = useState<string | 'new' | null>(null)
@@ -451,14 +452,15 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
   }
 
   async function exportUsage(format: UsageExportFormat) {
-    if (exportLock.current) return
+    if (exportLock.current || (Platform.OS === 'web' && isWebClipboardWritePending())) return
     exportLock.current = true
     setExportingFormat(format)
     try {
       const payload = await exportUsageStatistics(runtimeFilter, format)
       const directory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory
       if (Platform.OS === 'web' || !directory || !(await Sharing.isAvailableAsync())) {
-        if (await Clipboard.setStringAsync(payload) !== true) throw new Error(t('chat.clipboardUnavailable'))
+        if (Platform.OS === 'web' && isWebClipboardWritePending()) return
+        if (await writeClipboardText(payload) !== true) throw new Error(t('chat.clipboardUnavailable'))
         dialog.toast({ title: t('usage.exportCopied'), tone: 'mint' })
         return
       }
@@ -551,6 +553,7 @@ export function UsageStatisticsScreen({ initialFilters = DEFAULT_FILTERS, initia
           deletingPricingOverrideIds={deletingPricingOverrideIds}
           onExport={(format) => void exportUsage(format)}
           exportingFormat={exportingFormat}
+          exportDisabled={Platform.OS === 'web' && clipboardWritePending}
           onClear={() => void clearStatistics()}
           clearing={clearing}
           onRefresh={() => {
