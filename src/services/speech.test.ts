@@ -1,6 +1,7 @@
 import { AbortController as NativeAbortController } from 'abort-controller'
 import { Platform } from 'react-native'
 import type { AIProvider } from '@/types/providerContracts'
+import type { Language } from '@/types/settingsContracts'
 import { DEFAULT_PROVIDER_CAPABILITIES } from '@/modules/providers'
 import { speakText, speakTextLocally, startLocalAudioRecording, stopLocalAudioRecording, stopSpeaking, transcribeLocalAudio } from './speech'
 
@@ -15,6 +16,7 @@ const mockSpeak = jest.fn()
 const mockStop = jest.fn()
 const mockGetVoices = jest.fn()
 const mockGetPrimaryConfiguredProvider = jest.fn()
+let mockLanguage: Language = 'zh-CN'
 
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///speech-cache/', EncodingType: { Base64: 'base64' },
@@ -37,7 +39,7 @@ jest.mock('@/bootstrap/providerRuntime', () => ({
 }))
 jest.mock('@/bootstrap/providerModelAccess', () => ({}))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({
-  settings: {},
+  settings: { language: mockLanguage },
   getPrimaryConfiguredProvider: (...args: unknown[]) => mockGetPrimaryConfiguredProvider(...args),
 }) } }))
 jest.mock('@/i18n/service', () => ({}))
@@ -64,6 +66,7 @@ function player() {
 
 beforeEach(() => {
   jest.resetAllMocks()
+  mockLanguage = 'zh-CN'
   mockWrite.mockResolvedValue(undefined)
   mockRead.mockResolvedValue('AQID')
   mockDelete.mockResolvedValue(undefined)
@@ -334,6 +337,30 @@ it('reads locally when the default provider changes before lookup completes', as
   await expect(speakText('Readable without a provider')).resolves.toBeUndefined()
   expect(mockSpeak).toHaveBeenCalledWith('Readable without a provider', expect.any(Object))
   expect(mockSynthesizeSpeech).not.toHaveBeenCalled()
+})
+
+it.each(['en', 'ja', 'zh-CN'] as const)('uses the effective %s app language for local speech fallback', async language => {
+  mockLanguage = language
+  mockSynthesizeSpeech.mockRejectedValueOnce(new Error('Remote speech is unavailable'))
+
+  await speakText('Read this answer', provider)
+
+  expect(mockSpeak).toHaveBeenCalledWith('Read this answer', expect.objectContaining({ language }))
+})
+
+it.each(['ios', 'android'] as const)('uses the updated app language for subsequent public local speech on %s', async runtime => {
+  const platform = jest.replaceProperty(Platform, 'OS', runtime)
+  try {
+    mockLanguage = 'en'
+    speakTextLocally('Read this answer')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(mockSpeak).toHaveBeenLastCalledWith('Read this answer', expect.objectContaining({ language: 'en' }))
+
+    mockLanguage = 'ja'
+    speakTextLocally('次の回答')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(mockSpeak).toHaveBeenLastCalledWith('次の回答', expect.objectContaining({ language: 'ja' }))
+  } finally { platform.restore() }
 })
 
 describe('Android local speech initialization', () => {

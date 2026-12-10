@@ -219,7 +219,7 @@ function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
   }
   try {
     Speech.speak(text.slice(0, 4000), {
-      language: 'zh-CN', rate: 0.96, pitch: 1,
+      language: useSettingsStore.getState().settings.language, rate: 0.96, pitch: 1,
       onDone: finish, onStopped: finish, onError: finish,
     })
   } catch (error) {
