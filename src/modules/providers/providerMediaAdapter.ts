@@ -81,8 +81,16 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
         body: form,
         signal: input.signal,
       }, dependencies.timeoutMs)
-      if (!response.ok) throw new ProviderHttpError(response.status, await safeProviderResponseText(response))
+      // The native request may finish after its owner has been cancelled. Do
+      // not consume or publish a late response in that case.
+      throwIfAborted(input.signal)
+      if (!response.ok) {
+        const responseText = await safeProviderResponseText(response)
+        throwIfAborted(input.signal)
+        throw new ProviderHttpError(response.status, responseText)
+      }
       const json = await response.json() as { text?: unknown }
+      throwIfAborted(input.signal)
       return typeof json.text === 'string' ? json.text : ''
     },
     async synthesize(input) {
@@ -103,8 +111,17 @@ export function createProviderMediaAdapter(dependencies: ProviderMediaAdapterDep
         }),
         signal: input.signal,
       }, dependencies.timeoutMs)
-      if (!response.ok) throw new ProviderHttpError(response.status, await safeProviderResponseText(response))
-      return arrayBufferToBase64(await response.arrayBuffer())
+      // A completed fetch does not guarantee that its owner is still alive;
+      // check both before consuming the body and after the native body read.
+      throwIfAborted(input.signal)
+      if (!response.ok) {
+        const responseText = await safeProviderResponseText(response)
+        throwIfAborted(input.signal)
+        throw new ProviderHttpError(response.status, responseText)
+      }
+      const buffer = await response.arrayBuffer()
+      throwIfAborted(input.signal)
+      return arrayBufferToBase64(buffer)
     },
   }
 }

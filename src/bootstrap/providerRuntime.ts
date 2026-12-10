@@ -696,17 +696,17 @@ async function observeDirectProviderOperation<T>(
     })
     return result
   } catch (error) {
-    const statusCode = typeof error === 'object' && error !== null && typeof (error as { status?: unknown }).status === 'number'
-      ? (error as { status: number }).status
-      : undefined
+    const failure = typeof error === 'object' && error !== null ? error as { status?: unknown; name?: unknown } : undefined
+    const statusCode = typeof failure?.status === 'number' ? failure.status : undefined
+    const errorName = typeof failure?.name === 'string' ? failure.name : undefined
     void recordProviderUsageAttempt({
       provider,
       upstreamModel: model,
       operationSource: source,
-      status: statusCode === 429 ? 'limited' : error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed',
+      status: statusCode === 429 ? 'limited' : errorName === 'AbortError' ? 'cancelled' : 'failed',
       ...(statusCode === undefined ? {} : { statusCode }),
       errorCode: statusCode === undefined
-        ? error instanceof Error ? error.name : 'request_failed'
+        ? errorName ?? 'request_failed'
         : `http_${statusCode}`,
       startedAt,
       attempt: 0,

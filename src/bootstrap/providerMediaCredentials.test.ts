@@ -1,3 +1,4 @@
+import { AbortController as NativeAbortController } from 'abort-controller'
 import type { AIProvider } from '@/types/providerContracts'
 import { embedProviderText, synthesizeProviderSpeech, transcribeProviderAudio } from './providerRuntime'
 import { recordProviderUsageAttempt } from './usageStatisticsRuntime'
@@ -26,12 +27,34 @@ function provider(): AIProvider {
 
 beforeEach(() => {
   mockRequest.mockReset().mockResolvedValue({ ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer })
+  jest.mocked(recordProviderUsageAttempt).mockClear()
 })
 
 it('uses the configured key for the actual speech request', async () => {
-  await synthesizeProviderSpeech({ provider: provider(), text: 'Test' })
+  await expect(synthesizeProviderSpeech({ provider: provider(), text: 'Test' })).resolves.toBe('AQID')
   expect(mockRequest).toHaveBeenCalledTimes(1)
   expect(mockRequest.mock.calls[0][2].headers.Authorization).toBe('Bearer preferred-key')
+})
+
+it.each(['speech', 'transcription'] as const)('keeps an uncancelled %s rate-limit response and usage classification', async kind => {
+  mockRequest.mockResolvedValueOnce({ ok: false, status: 429, text: async () => 'Synthetic rate limit' })
+  const pending = kind === 'speech' ? synthesizeProviderSpeech({ provider: provider(), text: 'Test' })
+    : transcribeProviderAudio({ provider: provider(), audioBase64: 'AQID', mimeType: 'audio/wav' })
+
+  await expect(pending).rejects.toMatchObject({ name: 'ProviderHttpError', status: 429, responseText: 'Synthetic rate limit' })
+  expect(recordProviderUsageAttempt).toHaveBeenLastCalledWith(expect.objectContaining({
+    operationSource: kind, status: 'limited', statusCode: 429, errorCode: 'http_429',
+  }))
+})
+
+it.each([
+  { failure: new TypeError('Synthetic transport failure'), status: 'failed', errorCode: 'TypeError' },
+  { failure: 'Synthetic transport failure', status: 'failed', errorCode: 'request_failed' },
+])('records $errorCode for a non-cancellation speech failure', async ({ failure, status, errorCode }) => {
+  mockRequest.mockRejectedValueOnce(failure)
+
+  await expect(synthesizeProviderSpeech({ provider: provider(), text: 'Test' })).rejects.toBe(failure)
+  expect(recordProviderUsageAttempt).toHaveBeenLastCalledWith(expect.objectContaining({ operationSource: 'speech', status, errorCode }))
 })
 
 it('uses the configured key for embeddings and blocks a disabled pool before dispatch', async () => {
@@ -44,6 +67,20 @@ it('uses the configured key for embeddings and blocks a disabled pool before dis
   p.credentialGroups!.forEach(group => { group.enabled = false })
   await expect(embedProviderText(p, 'Test')).rejects.toThrow('missing_key')
   expect(mockRequest).toHaveBeenCalledTimes(1)
+})
+
+it('keeps an embedding DOMException cancellation and records its name', async () => {
+  const p = provider()
+  p.models = ['text-embedding-3-small']
+  p.capabilities!.embeddings = true
+  const failure = new DOMException('Synthetic embedding cancellation', 'AbortError')
+  mockRequest.mockRejectedValueOnce(failure)
+
+  await expect(embedProviderText(p, 'Test')).rejects.toBe(failure)
+  expect(recordProviderUsageAttempt).toHaveBeenCalledTimes(1)
+  expect(recordProviderUsageAttempt).toHaveBeenLastCalledWith(expect.objectContaining({
+    operationSource: 'embedding', status: 'cancelled', errorCode: 'AbortError',
+  }))
 })
 
 it.each(['speech', 'transcription'] as const)('does not send a %s request after every key is disabled', async kind => {
@@ -86,3 +123,77 @@ it('asks transport to cancel an in-flight transcription and records it as cancel
   expect(transportSignal?.aborted).toBe(true)
   expect(recordProviderUsageAttempt).toHaveBeenLastCalledWith(expect.objectContaining({ operationSource: 'transcription', status: 'cancelled' }))
 })
+
+describe.each([['modern', AbortController], ['React Native', NativeAbortController]] as const)(
+  '%s media response cancellation', (_runtime, Controller) => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>(done => { resolve = done })
+      return { promise, resolve }
+    }
+
+    function run(kind: 'speech' | 'transcription', signal: AbortSignal) {
+      return kind === 'speech'
+        ? synthesizeProviderSpeech({ provider: provider(), text: 'Synthetic speech', signal })
+        : transcribeProviderAudio({ provider: provider(), audioBase64: 'AQID', mimeType: 'audio/wav', signal })
+    }
+
+    function expectCancelled(kind: 'speech' | 'transcription') {
+      expect(recordProviderUsageAttempt).toHaveBeenCalledTimes(1)
+      expect(recordProviderUsageAttempt).toHaveBeenLastCalledWith(expect.objectContaining({
+        operationSource: kind, status: 'cancelled', errorCode: 'AbortError',
+      }))
+    }
+
+    it.each(['speech', 'transcription'] as const)('skips a late %s response body after cancellation', async kind => {
+      const controller = new Controller()
+      const started = deferred<void>()
+      const response = deferred<unknown>()
+      const body = jest.fn(async () => kind === 'speech' ? new Uint8Array([1, 2, 3]).buffer : { text: 'Outdated transcript' })
+      mockRequest.mockImplementationOnce(() => { started.resolve(undefined); return response.promise })
+      const pending = run(kind, controller.signal as unknown as AbortSignal)
+      await started.promise
+      controller.abort()
+      const result = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      response.resolve({ ok: true, arrayBuffer: body, json: body })
+
+      await result
+      expect(body).not.toHaveBeenCalled()
+      expectCancelled(kind)
+    })
+
+    it.each(['speech', 'transcription'] as const)('discards the %s body completed after cancellation', async kind => {
+      const controller = new Controller()
+      const started = deferred<void>()
+      const body = deferred<unknown>()
+      const read = jest.fn(() => { started.resolve(undefined); return body.promise })
+      mockRequest.mockResolvedValueOnce({ ok: true, arrayBuffer: read, json: read })
+      const pending = run(kind, controller.signal as unknown as AbortSignal)
+      await started.promise
+      controller.abort()
+      const result = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      body.resolve(kind === 'speech' ? new Uint8Array([1, 2, 3]).buffer : { text: 'Outdated transcript' })
+
+      await result
+      expect(read).toHaveBeenCalledTimes(1)
+      expectCancelled(kind)
+    })
+
+    it.each(['speech', 'transcription'] as const)('records cancelled %s instead of a late rate-limit error', async kind => {
+      const controller = new Controller()
+      const started = deferred<void>()
+      const body = deferred<string>()
+      mockRequest.mockResolvedValueOnce({
+        ok: false, status: 429, text: () => { started.resolve(undefined); return body.promise },
+      })
+      const pending = run(kind, controller.signal as unknown as AbortSignal)
+      await started.promise
+      controller.abort()
+      const result = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      body.resolve('Synthetic rate limit')
+
+      await result
+      expectCancelled(kind)
+    })
+  },
+)
