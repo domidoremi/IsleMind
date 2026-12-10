@@ -17,23 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.77",
-  "sourceAndroidVersionCode": 202,
-  "includedThroughCommit": "735335d163bc8e3074a47633fee0bb20c427f64f",
+  "sourceVersion": "1.1.78",
+  "sourceAndroidVersionCode": 203,
+  "includedThroughCommit": "99459018a9b5bb1e14f6bc197dbc935686eea487",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.76",
-    "previousVersionCommit": "a51a4a79dc6fa300473802444770c99c7fd6d1de",
-    "previousIncludedThroughCommit": "575f8f5b49e67b7c3c9b095e608b16886b58906b",
+    "previousVersion": "1.1.77",
+    "previousVersionCommit": "8fee923b2210e547e81989dc45173ea2dbf623e4",
+    "previousIncludedThroughCommit": "735335d163bc8e3074a47633fee0bb20c427f64f",
     "verifiedLatestPushes": [
-      "7da651e7083bb466fd6617399ade3a3ba5053d58",
-      "3079d37dbfffccf3ffcd33ef68f1578b53a87669",
-      "2288d6fc1e0875161947723e440bf6de5b359225",
-      "e6243033cbb257d0033e83af1c5058451122c3fc",
-      "ba9c317a69a6da757bb9a4b91acd074171106907",
-      "735335d163bc8e3074a47633fee0bb20c427f64f"
+      "12714415c27b5c76f001b02db9f9d2618f9fb55e",
+      "69ed6ba19c0cf1b03e36bf8d6f2ac331851741a7",
+      "b2866e90d572cb0e74ab681383a4877bd92c574b",
+      "99459018a9b5bb1e14f6bc197dbc935686eea487"
     ],
-    "checkpointReason": "Web previews respect focus moved elsewhere before asynchronous content becomes available. Provider file imports no longer report success when empty or oversized content was not appended; all 41 related tests passed. Pasted knowledge text records UTF-8 bytes rather than UTF-16 code units. Backup, knowledge and Skill text imports now pass cancellation to the bounded reader, skipping late encoding and unnecessary fallback reads while still awaiting already-started I/O and cleaning owned temporary copies. New browser and native knowledge cancellation cases and the Skill unmount case failed before their respective fixes. All 46 knowledge runtime tests, 36 Skill settings tests and 42 bounded-reader/native-transfer tests passed after the fixes. TypeScript and diff checks passed. These repairs improve import correctness and cancellation responsiveness sufficiently to warrant a source patch. All six included repair commits were verified on remote main, with the complete Actions run ID list unchanged at 41. Tests used local fixtures; actual browser chooser/focus/download behavior, native import behavior and memory changes remain unverified. Already-started file I/O is not interrupted. GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Runtime log tail reads retain complete records beginning at the read window boundary; four of nine tests failed before the fix and all nine passed afterward. Invalidating a provider import draft now cancels pending file body processing; seven invalidation paths failed before the fix and all 52 related tests passed afterward. Cancelled content URI fallback reads skip late response body reads and byte decoding; three new regressions failed before the fix, all 49 related tests passed afterward, and four independent integration cases passed. Cancelled Web Agent definition imports skip late body encoding; the new regression failed before the fix and all 15 related tests passed afterward. TypeScript and diff checks passed. These repairs improve log correctness and import cancellation responsiveness sufficiently to warrant a source patch. All four included repair commits were verified on remote main, with the complete Actions run ID list unchanged at 41. Tests used local fixtures; actual browser interaction, native device behavior and memory changes remain unverified. Already-started file reads and arrayBuffer operations are not interrupted. GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
