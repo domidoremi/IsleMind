@@ -1,12 +1,13 @@
 import { Buffer } from 'node:buffer'
 import * as FileSystem from 'expo-file-system/legacy'
-import { getRuntimeLogPath, readRuntimeLogText } from './runtimeLog'
+import { appendRuntimeLog, getRuntimeLogPath, readRuntimeLogText } from './runtimeLog'
 
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///documents/',
-  EncodingType: { UTF8: 'utf8' },
+  EncodingType: { UTF8: 'utf8', Base64: 'base64' },
   getInfoAsync: jest.fn(),
   readAsStringAsync: jest.fn(),
+  writeAsStringAsync: jest.fn(),
 }))
 
 const maxBytes = 4096
@@ -14,6 +15,7 @@ const maxBytes = 4096
 beforeEach(() => {
   jest.mocked(FileSystem.getInfoAsync).mockReset()
   jest.mocked(FileSystem.readAsStringAsync).mockReset()
+  jest.mocked(FileSystem.writeAsStringAsync).mockReset()
 })
 
 function jsonLine(size: number): string {
@@ -28,7 +30,9 @@ function setLogFile(text: string): Buffer {
   })
   jest.mocked(FileSystem.readAsStringAsync).mockImplementation(async (_uri, options) => {
     const position = options?.position ?? 0
-    return bytes.subarray(position, position + (options?.length ?? bytes.length)).toString('utf8')
+    const range = bytes.subarray(position, position + (options?.length ?? bytes.length))
+    // iOS rejects a UTF-8 range beginning within a multibyte character.
+    return options?.encoding === 'base64' ? range.toString('base64') : new TextDecoder('utf-8', { fatal: true }).decode(range)
   })
   return bytes
 }
@@ -43,7 +47,7 @@ it.each(['\n', jsonLine(75)])('retains the complete final line at the tail bound
   expect(Buffer.byteLength(text)).toBe(maxBytes)
   expect(FileSystem.readAsStringAsync).toHaveBeenCalledTimes(1)
   expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(getRuntimeLogPath(), {
-    encoding: 'utf8', position: Buffer.byteLength(prefix) - 1, length: maxBytes + 1,
+    encoding: 'base64', position: Buffer.byteLength(prefix) - 1, length: maxBytes + 1,
   })
 })
 
@@ -60,7 +64,7 @@ it('discards a partial first line while retaining the following complete lines',
 
   expect(await readRuntimeLogText(maxBytes)).toBe(latest)
   expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(getRuntimeLogPath(), {
-    encoding: 'utf8', position: bytes.length - maxBytes - 1, length: maxBytes + 1,
+    encoding: 'base64', position: bytes.length - maxBytes - 1, length: maxBytes + 1,
   })
 })
 
@@ -88,4 +92,58 @@ it('returns no incomplete line when the tail contains no complete record', async
   setLogFile(jsonLine(5000))
 
   expect(await readRuntimeLogText(maxBytes)).toBe('')
+})
+
+describe('runtime log retention', () => {
+  function labelledLine(index: number): string {
+    const record = { marker: `recent-${index}`, note: '' }
+    record.note = 'x'.repeat(512 - Buffer.byteLength(`${JSON.stringify(record)}\n`))
+    return `${JSON.stringify(record)}\n`
+  }
+
+  it.each([8, 9])('retains the newest complete records from an existing %i-line file at or above capacity', async count => {
+    const lines = Array.from({ length: count }, (_, index) => labelledLine(index))
+    const bytes = setLogFile(lines.join(''))
+
+    await appendRuntimeLog('storage.operation', { marker: 'latest' }, { enabled: true, maxBytes })
+
+    expect(FileSystem.writeAsStringAsync).toHaveBeenCalledTimes(1)
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    const entries = written.trimEnd().split('\n').map(line => JSON.parse(line))
+    expect(entries.map(entry => entry.marker)).toEqual([
+      ...Array.from({ length: 7 }, (_, index) => `recent-${count - 7 + index}`), 'latest',
+    ])
+    expect(Buffer.byteLength(written)).toBeLessThanOrEqual(maxBytes)
+    expect(FileSystem.readAsStringAsync).toHaveBeenCalledTimes(1)
+    expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(getRuntimeLogPath(), {
+      encoding: bytes.length > maxBytes ? 'base64' : 'utf8', position: Math.max(0, bytes.length - maxBytes - 1),
+      length: maxBytes + (bytes.length > maxBytes ? 1 : 0),
+    })
+  })
+
+  it('discards an oversized leading record while preserving the following UTF-8 records', async () => {
+    const recent = `${JSON.stringify({ marker: 'recent', note: '中文🙂' })}\n`
+    setLogFile(jsonLine(5000) + recent)
+
+    await appendRuntimeLog('storage.operation', { marker: 'latest' }, { enabled: true, maxBytes })
+
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    const entries = written.trimEnd().split('\n').map(line => JSON.parse(line))
+    expect(entries.map(entry => entry.marker)).toEqual(['recent', 'latest'])
+    expect(entries[0].note).toBe('中文🙂')
+    expect(Buffer.byteLength(written)).toBeLessThanOrEqual(maxBytes)
+  })
+
+  it.each(['中', '🙂'])('retains complete history when the write window begins inside a UTF-8 %s character', async character => {
+    const recent = `${JSON.stringify({ marker: 'recent', note: '中文🙂' })}\n`
+    const bytes = setLogFile(`${JSON.stringify({ note: character.repeat(2000) + 'xxx' })}\n` + recent)
+    expect(bytes[bytes.length - maxBytes - 1] & 0xc0).toBe(0x80)
+
+    await appendRuntimeLog('storage.operation', { marker: 'latest' }, { enabled: true, maxBytes })
+
+    const written = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0][1]
+    const entries = written.trimEnd().split('\n').map(line => JSON.parse(line))
+    expect(entries.map(entry => entry.marker)).toEqual(['recent', 'latest'])
+    expect(entries[0].note).toBe('中文🙂')
+  })
 })

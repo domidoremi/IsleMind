@@ -100,15 +100,7 @@ export async function readRuntimeLogText(maxBytes = 12000): Promise<string> {
     const info = await FileSystem.getInfoAsync(path)
     if (!info.exists) return ''
     const size = 'size' in info && typeof info.size === 'number' ? info.size : 0
-    const position = Math.max(0, size - normalizedMax)
-    // Include the preceding byte to preserve a complete line at the tail boundary.
-    const leadingBytes = position > 0 ? 1 : 0
-    const text = await FileSystem.readAsStringAsync(path, {
-      encoding: FileSystem.EncodingType.UTF8,
-      position: position - leadingBytes,
-      length: normalizedMax + leadingBytes,
-    })
-    return position > 0 ? trimLeadingPartialLine(text) : text
+    return await readRuntimeLogTail(path, size, normalizedMax)
   } catch {
     return ''
   }
@@ -218,6 +210,22 @@ function trimLeadingPartialLine(value: string): string {
   return value.slice(newlineIndex + 1)
 }
 
+async function readRuntimeLogTail(uri: string, size: number, maxBytes: number): Promise<string> {
+  const position = Math.max(0, size - maxBytes)
+  // Include the preceding byte to preserve a complete line at the tail boundary.
+  const leadingBytes = position > 0 ? 1 : 0
+  const text = await FileSystem.readAsStringAsync(uri, {
+    // iOS rejects UTF-8 ranges starting within a character; trim bytes first.
+    encoding: position > 0 ? FileSystem.EncodingType.Base64 : FileSystem.EncodingType.UTF8,
+    position: position - leadingBytes,
+    length: maxBytes + leadingBytes,
+  })
+  if (position === 0) return text
+  const binary = trimLeadingPartialLine(atob(text))
+  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
+  return new TextDecoder('utf-8').decode(bytes)
+}
+
 function enqueueRuntimeLogMutation<T>(task: () => Promise<T>): Promise<T> {
   const run = runtimeLogMutationChain.catch(() => undefined).then(task)
   runtimeLogMutationChain = run.then(() => undefined, () => undefined)
@@ -226,8 +234,8 @@ function enqueueRuntimeLogMutation<T>(task: () => Promise<T>): Promise<T> {
 
 async function writeRuntimeLogLine(uri: string, line: string, maxBytes: number): Promise<void> {
   const info = await FileSystem.getInfoAsync(uri)
-  const existing = info.exists && 'size' in info && typeof info.size === 'number' && info.size < maxBytes
-    ? await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.UTF8 }).catch(() => '')
+  const existing = info.exists && 'size' in info && typeof info.size === 'number'
+    ? await readRuntimeLogTail(uri, info.size, maxBytes).catch(() => '')
     : ''
   const combined = trimToMaxBytes(`${existing}${line}`, maxBytes)
   await FileSystem.writeAsStringAsync(uri, combined, { encoding: FileSystem.EncodingType.UTF8 })
