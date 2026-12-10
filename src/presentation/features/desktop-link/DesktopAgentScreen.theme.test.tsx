@@ -193,6 +193,68 @@ it.each([true, false])('creates once and keeps an entry point if opening it init
   await screen.unmount()
 })
 
+it.each(['initial snapshot', 'control lease', 'final snapshot'] as const)(
+  'does not submit a creation after leaving while the %s is pending', async phase => {
+    jest.useFakeTimers()
+    let resume!: () => void
+    const delayed = new Promise<void>(resolve => { resume = resolve })
+    try {
+      const view = connectedView()
+      let reads = 0
+      const state = jest.fn(async () => {
+        reads += 1
+        if ((phase === 'initial snapshot' && reads === 2) || (phase === 'final snapshot' && reads === 3)) await delayed
+        return view
+      })
+      const execute = jest.fn(async (action: DesktopAction) => {
+        if (action.type === 'acquireCreate') {
+          if (phase === 'control lease') await delayed
+          return { message: { leaseResponse: { result: { granted: { remainingTtlMs: 15000 } } } } }
+        }
+        if (action.type === 'create') return { message: { submitResponse: { result: { durableReceipt: { commandId: 'create-after-leaving', operation: 1, status: 1 } } } } }
+        return {}
+      })
+      const screen = await render(<DesktopAgentScreen port={{ ...port(true), state, execute }} />)
+      await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.newSession' }))
+      const expectedActions = phase === 'initial snapshot' ? [] : [{ type: 'acquireCreate', catalogIndex: 0 }]
+      const expectedReads = phase === 'final snapshot' ? 3 : 2
+      expect(execute.mock.calls.map(([action]) => action)).toEqual(expectedActions)
+      expect(state).toHaveBeenCalledTimes(expectedReads)
+
+      await screen.unmount()
+      await act(async () => { resume() })
+
+      expect(execute.mock.calls.map(([action]) => action)).toEqual(expectedActions)
+      expect(state).toHaveBeenCalledTimes(expectedReads)
+    } finally { resume(); jest.useRealTimers() }
+  },
+)
+
+it('leaves an already submitted creation to the native outbox when its response fails after leaving', async () => {
+  jest.useFakeTimers()
+  let resume!: () => void
+  const delayed = new Promise<void>(resolve => { resume = resolve })
+  try {
+    const state = jest.fn(async () => connectedView())
+    const execute = jest.fn(async (action: DesktopAction) => {
+      if (action.type === 'acquireCreate') return { message: { leaseResponse: { result: { granted: { remainingTtlMs: 15000 } } } } }
+      if (action.type === 'create') { await delayed; throw new Error('Response lost after submission') }
+      return {}
+    })
+    const screen = await render(<DesktopAgentScreen port={{ ...port(true), state, execute }} />)
+    await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.newSession' }))
+    const submittedActions = [{ type: 'acquireCreate', catalogIndex: 0 }, { type: 'create', catalogIndex: 0 }]
+    expect(execute.mock.calls.map(([action]) => action)).toEqual(submittedActions)
+    expect(state).toHaveBeenCalledTimes(3)
+
+    await screen.unmount()
+    await act(async () => { resume() })
+
+    expect(execute.mock.calls.map(([action]) => action)).toEqual(submittedActions)
+    expect(state).toHaveBeenCalledTimes(3)
+  } finally { resume(); jest.useRealTimers() }
+})
+
 it.each(['denied', 'changed'] as const)('does not create when control is %s', async reason => {
   let view = connectedView()
   const execute = jest.fn(async (action: DesktopAction) => {

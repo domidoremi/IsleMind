@@ -128,35 +128,41 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
     } catch { setError(true); await refresh() } finally { actionInFlight.current = false; setBusy(false) }
   }
   const createSession = async (choice: string) => {
-    if (actionInFlight.current || opening.current || creationPending || !state) return
+    if (!alive.current || actionInFlight.current || opening.current || creationPending || !state) return
     const index = Number(choice); const targetKey = createTargetKey(state, index)
     if (!choice || !targetKey) return
     actionInFlight.current = true; setBusy(true); setError(false)
     let beforeSubmit: DesktopNativeView | undefined
     try {
       const current = await port.state()
+      if (!alive.current) return
       if (createTargetKey(current, index) !== targetKey) throw new Error('Project changed')
       const cached = createLease.current
       if (!cached || cached.key !== targetKey || cached.index !== index || cached.expires <= Date.now()) {
         const response = await port.execute({ type: 'acquireCreate', catalogIndex: index }) as BridgeMessage
+        if (!alive.current) return
         const lease = response?.message && 'leaseResponse' in response.message ? response.message.leaseResponse.result : null
         if (!lease || !('granted' in lease) || !(lease.granted.remainingTtlMs > 0)) throw new Error('Control unavailable')
         createLease.current = { key: targetKey, index, expires: Date.now() + lease.granted.remainingTtlMs - 250 }
       }
       beforeSubmit = await port.state()
+      if (!alive.current) return
       if (createTargetKey(beforeSubmit, index) !== targetKey) throw new Error('Project changed')
       const response = await port.execute({ type: 'create', catalogIndex: index }) as BridgeMessage
+      if (!alive.current) return
       const result = response?.message && 'submitResponse' in response.message ? response.message.submitResponse.result : null
       if (!result || !('durableReceipt' in result)) throw new Error('Creation not confirmed')
       const receipt = result.durableReceipt
       if (receipt.operation !== 1 || !receipt.commandId || ![1, 2, 3, 4, 5, 9].includes(receipt.status)) throw new Error('Creation not completed')
       setCreating({ commandId: receipt.commandId, pairing: pairingKey(beforeSubmit) }); setNewSessionOpen(false)
     } catch {
+      if (!alive.current) return
       setError(true)
       // A transport failure may follow submission. Track the original command instead of submitting again.
       if (beforeSubmit) {
         try {
           const next = await port.state()
+          if (!alive.current) return
           const previous = new Set([...beforeSubmit.pendingCommands, ...beforeSubmit.receipts.map(r => r.commandId)])
           const candidates = new Set([...next.receipts.filter(r => r.operation === 1).map(r => r.commandId), ...next.pendingCommands].filter(id => !previous.has(id)))
           if (candidates.size === 1 && pairingKey(next) === pairingKey(beforeSubmit)) {
@@ -165,7 +171,11 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
           }
         } catch { /* The native outbox retains any submitted command. */ }
       }
-    } finally { await refresh(); actionInFlight.current = false; setBusy(false) }
+    } finally {
+      if (alive.current) await refresh()
+      actionInFlight.current = false
+      if (alive.current) setBusy(false)
+    }
   }
   const scan = async () => {
     if (actionInFlight.current || opening.current || (sas && sas === state?.sas)) return
