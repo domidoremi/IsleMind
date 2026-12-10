@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.104",
-  "sourceAndroidVersionCode": 229,
-  "includedThroughCommit": "89e2488d4276b3d847f4823b042129181d352514",
+  "sourceVersion": "1.1.105",
+  "sourceAndroidVersionCode": 230,
+  "includedThroughCommit": "d2830562bef10924cf4aabc439a0361242922ab4",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.103",
-    "previousVersionCommit": "39308c33c0b88ed3036ddfd46a1dc7d3850930b5",
-    "previousIncludedThroughCommit": "d519588733d5efb936f112c282c96b4b8530dec1",
+    "previousVersion": "1.1.104",
+    "previousVersionCommit": "77f091b69711f8f201bb424a63adafb6adee9561",
+    "previousIncludedThroughCommit": "89e2488d4276b3d847f4823b042129181d352514",
     "verifiedLatestPushes": [
-      "89e2488d4276b3d847f4823b042129181d352514"
+      "d2830562bef10924cf4aabc439a0361242922ab4"
     ],
-    "checkpointReason": "Unmounting the voice composer now waits for pending native recording operations and cancellation cleanup before releasing its recorder, including preparation that assigns a file URI after unmount. Stop and cancel retain the recording URI across asynchronous work. This repairs the main voice-input lifecycle and temporary-file cleanup when switching conversations, warranting a source patch. Web retains Expo's existing recorder hook and unavailable-recording contract. The service, voice-input, draft and quick-action suites passed 211 tests; the final native lifecycle and Web suites passed six additional tests. Regressions failed against the earlier implementation before the corresponding repairs. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Device recording, actual conversation switching and real provider transcription remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Recording audio mode now retains an owner for each preparing or recording instance, so an older recorder's stop or cancellation cannot disable another instance. The installed iOS audio module applies allowsRecording=false to every recorder. A cancelled preparation can enqueue its cleanup after a newly mounted composer's mode change even with native FIFO execution, causing the new recording to fail. This primary voice-input reliability repair warrants a source patch. Android filters allowsRecording in its bridge, so the identified recording-disable impact is specific to iOS. Four new offline regressions failed before the repair; the interleaving tests preserve native FIFO completion order and also verify repeated old cleanup, preparation failure and final-owner restoration. The speech service, lifecycle and Web suites passed 87 tests. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Actual iOS recording and conversation switching remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
