@@ -143,7 +143,7 @@ async function readUtf8ContentUri(
   if (typeof size !== 'number' || !Number.isFinite(size)) {
     throw new Error('error.importReadFailed')
   }
-  const text = await readContentUriUtf8(uri)
+  const text = await readContentUriUtf8(uri, signal)
   throwIfAborted(signal)
   assertUtf8TextSize(text, limitBytes)
   return text

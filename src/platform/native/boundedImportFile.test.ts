@@ -107,10 +107,11 @@ it('preserves a native content URI read at the UTF-8 byte limit', async () => {
 })
 
 it('keeps the content URI fallback for a native read failure with known file size', async () => {
+  const signal = new AbortController().signal
   jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Native reader cannot open this content URI'))
   jest.mocked(readContentUriUtf8).mockResolvedValueOnce('中文')
-  await expect(readUtf8ImportFile(uri, { size: 1, limitBytes: 6 })).resolves.toBe('中文')
-  expect(readContentUriUtf8).toHaveBeenCalledWith(uri)
+  await expect(readUtf8ImportFile(uri, { size: 1, limitBytes: 6, signal })).resolves.toBe('中文')
+  expect(readContentUriUtf8).toHaveBeenCalledWith(uri, signal)
 })
 
 it('checks the fallback result against the same UTF-8 byte limit', async () => {
