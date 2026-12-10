@@ -2,10 +2,9 @@ import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
 import '../src/devLogFilters'
 import '../src/theme/webGlobalStyles'
 import 'react-native-gesture-handler'
-import * as Clipboard from 'expo-clipboard'
 import * as Network from 'expo-network'
 import type { ErrorBoundaryProps, NativeStackNavigationOptions } from 'expo-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { router, Stack, useGlobalSearchParams } from 'expo-router'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { AppState, Platform, View } from 'react-native'
@@ -16,7 +15,9 @@ import { AnimatedNavigationIcon } from '@/components/navigation/AnimatedNavigati
 import { useNavigationTrigger } from '@/components/navigation/AnimatedNavigationTrigger'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { AppStatusSurface } from '@/components/ui/AppStatusSurface'
+import { ActionFeedback } from '@/components/ui/ActionFeedback'
 import { useBootstrap } from '@/hooks/useBootstrap'
+import { useActionFeedback } from '@/hooks/useActionFeedback'
 import { useModelsDevSync } from '@/hooks/useModelsDevSync'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
@@ -39,6 +40,7 @@ import {
 } from '@/platform/native/androidCompatibilityPolicy'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import { assistantExecutionHost } from '@/bootstrap/assistantExecutionHostRuntime'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 
 initI18n()
 
@@ -537,6 +539,10 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   const reference = useRef(`ERR-${Date.now().toString(36).toUpperCase()}`)
   const errorDetails = formatErrorBoundaryMessage(error)
   const errorReport = `${reference.current}\n${errorDetails}`
+  const copyFeedback = useActionFeedback(errorReport)
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
+  const copyPending = copyFeedback.phase === 'pending' || clipboardWritePending
+  const copied = copyFeedback.phase === 'success'
   const backNavigation = useNavigationTrigger(() => {
     if (router.canGoBack()) router.back()
     else router.push('/')
@@ -566,8 +572,13 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 16 }}>
               <IsleButton label={t('common.retry')} tone="primary" icon={foreground => <AppIcon name="retry" color={foreground} size={15} strokeWidth={appIconStroke.strong} />} onPress={() => void retry()} />
               <IsleButton label={t('common.back')} icon={foreground => <AnimatedNavigationIcon glyph="back" active={backNavigation.active} color={foreground} size={18} />} onPress={backNavigation.trigger} />
-              <IsleButton label={t('app.copyPageError')} icon={foreground => <AppIcon name="copy" color={foreground} size={15} strokeWidth={appIconStroke.strong} />} onPress={() => void Clipboard.setStringAsync(errorReport)} />
+              <IsleButton label={copied ? t('common.copied') : t('app.copyPageError')} busy={copyPending} disabled={copyPending}
+                icon={foreground => <AppIcon name={copied ? 'check' : 'copy'} color={foreground} size={15} strokeWidth={appIconStroke.strong} />} onPress={() => {
+                  if (isWebClipboardWritePending()) return
+                  void copyFeedback.run(async () => await writeClipboardText(errorReport) === true)
+                }} />
             </View>
+            <ActionFeedback phase={copyFeedback.phase} successLabel={t('common.copied')} errorLabel={t('common.copyFailed')} />
           </IslePanel>
         </View>
       </IsleScreen>
