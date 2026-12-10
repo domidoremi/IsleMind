@@ -17,6 +17,80 @@ beforeEach(() => {
   jest.mocked(readContentUriUtf8).mockReset()
 })
 
+it.each(['web', 'native'] as const)('does not start a pre-cancelled %s import', async source => {
+  const controller = new AbortController()
+  const file = { size: 2, text: jest.fn(async () => '{}') }
+  controller.abort()
+
+  await expect(readUtf8ImportFile(uri, {
+    limitBytes: 8,
+    signal: controller.signal,
+    ...(source === 'web' ? { file } : {}),
+  })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(file.text).not.toHaveBeenCalled()
+  expect(FileSystem.getInfoAsync).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(readContentUriUtf8).not.toHaveBeenCalled()
+})
+
+it('does not start a native read after cancellation during metadata resolution', async () => {
+  const controller = new AbortController()
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: true, uri, size: 2, isDirectory: false, modificationTime: 0 })
+  const pending = readUtf8ImportFile(uri, { limitBytes: 8, signal: controller.signal })
+  controller.abort()
+
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.getInfoAsync).toHaveBeenCalledWith(uri)
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(readContentUriUtf8).not.toHaveBeenCalled()
+})
+
+it.each(['web', 'native', 'content fallback'] as const)('does not encode a late %s read after cancellation', async source => {
+  const controller = new AbortController()
+  let finishRead!: (text: string) => void
+  let enteredRead!: () => void
+  const reachedRead = new Promise<void>(resolve => { enteredRead = resolve })
+  const read = jest.fn(() => new Promise<string>(resolve => {
+    finishRead = resolve
+    enteredRead()
+  }))
+  if (source === 'native') jest.mocked(FileSystem.readAsStringAsync).mockImplementationOnce(read)
+  if (source === 'content fallback') {
+    jest.mocked(FileSystem.readAsStringAsync).mockRejectedValueOnce(new Error('Use the content reader'))
+    jest.mocked(readContentUriUtf8).mockImplementationOnce(read)
+  }
+  const encode = jest.spyOn(TextEncoder.prototype, 'encode')
+  try {
+    const pending = readUtf8ImportFile(uri, {
+      size: 2,
+      limitBytes: 8,
+      signal: controller.signal,
+      ...(source === 'web' ? { file: { size: 2, text: read } } : {}),
+    })
+    const finished = pending.then(value => value, error => error)
+    expect(await Promise.race([reachedRead.then(() => true), finished.then(() => false)])).toBe(true)
+    controller.abort()
+    finishRead('{}')
+
+    await expect(finished).resolves.toMatchObject({ name: 'AbortError' })
+    expect(encode).not.toHaveBeenCalled()
+  } finally {
+    encode.mockRestore()
+  }
+})
+
+it('does not start the content fallback when a native read fails after cancellation', async () => {
+  const controller = new AbortController()
+  jest.mocked(FileSystem.readAsStringAsync).mockImplementationOnce(async () => {
+    controller.abort()
+    throw new Error('Native reader cannot open this content URI')
+  })
+
+  await expect(readUtf8ImportFile(uri, { size: 2, limitBytes: 8, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledTimes(1)
+  expect(readContentUriUtf8).not.toHaveBeenCalled()
+})
+
 it.each(['{}', '中'.repeat(3)])('rejects an oversized native result without trying another read yielding %s', async fallback => {
   jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('中'.repeat(3))
   jest.mocked(readContentUriUtf8).mockResolvedValueOnce(fallback)

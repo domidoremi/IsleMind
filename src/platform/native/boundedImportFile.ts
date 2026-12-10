@@ -29,24 +29,30 @@ export async function readUtf8ImportFile(
   options: {
     size?: number
     limitBytes: number
+    signal?: AbortSignal
     /** Web pickers provide a File; Expo's native filesystem cannot read blob URLs. */
     file?: Pick<Blob, 'size' | 'text'>
   },
 ): Promise<string> {
+  throwIfAborted(options.signal)
   if (options.file) {
     assertImportFileSize(options.file.size, options.limitBytes)
     const text = await options.file.text()
+    throwIfAborted(options.signal)
     assertUtf8TextSize(text, options.limitBytes)
     return text
   }
   const size = await assertImportFileSizeByUri(uri, options)
+  throwIfAborted(options.signal)
   let text: string
   try {
     text = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.UTF8 })
   } catch (error) {
+    throwIfAborted(options.signal)
     if (!isContentUri(uri)) throw error
-    return readUtf8ContentUri(uri, options.limitBytes, size)
+    return readUtf8ContentUri(uri, options.limitBytes, size, options.signal)
   }
+  throwIfAborted(options.signal)
   assertUtf8TextSize(text, options.limitBytes)
   return text
 }
@@ -132,11 +138,13 @@ async function readUtf8ContentUri(
   uri: string,
   limitBytes: number,
   size: number | undefined,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (typeof size !== 'number' || !Number.isFinite(size)) {
     throw new Error('error.importReadFailed')
   }
   const text = await readContentUriUtf8(uri)
+  throwIfAborted(signal)
   assertUtf8TextSize(text, limitBytes)
   return text
 }

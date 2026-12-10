@@ -137,6 +137,7 @@ export function createExpoPortableDataTransferPort(
           size: asset.size,
           limitBytes: options.maxImportBytes,
           file: asset.file,
+          signal: selectionOptions.signal,
         })
         if (selectionOptions.signal?.aborted) return cancelledSelection()
         return { ok: true, json }
@@ -182,7 +183,7 @@ function selectBrowserJsonFile(
       if (!file) return dismiss()
       closePicker()
       try {
-        const json = await readUtf8ImportFile('', { file, limitBytes })
+        const json = await readUtf8ImportFile('', { file, limitBytes, signal })
         finish({ ok: true, json })
       } catch (error) {
         finish({ ok: false, reason: isFileTooLargeError(error) ? 'file_too_large' : 'read_failed' })

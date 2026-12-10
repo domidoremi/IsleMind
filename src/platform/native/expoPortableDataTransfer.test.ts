@@ -94,19 +94,28 @@ describe('browser backup selection', () => {
     expect(input.remove).toHaveBeenCalledTimes(1)
   })
 
-  it('does not wait for a stalled local read after cancellation', async () => {
+  it('does not wait for or encode a stalled local read after cancellation', async () => {
     let finishRead!: (text: string) => void
-    const text = jest.fn(() => new Promise<string>(resolve => { finishRead = resolve }))
+    const read = new Promise<string>(resolve => { finishRead = resolve })
+    const text = jest.fn(() => read)
     const controller = new AbortController()
-    const selection = port.selectJsonFile({ signal: controller.signal })
-    input.files = [{ size: 2, text }]
-    input.dispatchEvent(new Event('change'))
-    expect(text).toHaveBeenCalledTimes(1)
-    expect(input.remove).toHaveBeenCalledTimes(1)
+    const encode = jest.spyOn(TextEncoder.prototype, 'encode')
+    try {
+      const selection = port.selectJsonFile({ signal: controller.signal })
+      input.files = [{ size: 2, text }]
+      input.dispatchEvent(new Event('change'))
+      expect(text).toHaveBeenCalledTimes(1)
+      expect(input.remove).toHaveBeenCalledTimes(1)
 
-    controller.abort()
-    await expect(selection).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
-    finishRead('{}')
+      controller.abort()
+      await expect(selection).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
+      finishRead('{}')
+      await read
+      expect(encode).not.toHaveBeenCalled()
+      expect(input.remove).toHaveBeenCalledTimes(1)
+    } finally {
+      encode.mockRestore()
+    }
   })
 
   it('handles native browser cancellation and releases the input', async () => {
