@@ -11,6 +11,7 @@ let mockTheme: CanonicalThemeId = 'minimal'
 const mockConfirm = jest.fn()
 const mockNotice = jest.fn()
 const mockToast = jest.fn()
+const mockClipboardHasText = jest.fn()
 const mockClipboard = jest.fn()
 const mockPicker = jest.fn()
 const mockReadFile = jest.fn()
@@ -22,7 +23,7 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', mockTheme), canonicalThemeId: mockTheme, mode: 'light', isDark: false }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
-jest.mock('expo-clipboard', () => ({ hasStringAsync: async () => true, getStringAsync: () => mockClipboard() }))
+jest.mock('expo-clipboard', () => ({ hasStringAsync: () => mockClipboardHasText(), getStringAsync: () => mockClipboard() }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: () => mockPicker() }))
 jest.mock('@/platform/native/boundedImportFile', () => ({
   MAX_IMPORT_TEXT_FILE_BYTES: 20 * 1024 * 1024, isFileTooLargeError: () => false,
@@ -48,7 +49,11 @@ function deferred<T>() {
   const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail })
   return { promise, resolve, reject }
 }
-beforeEach(() => { jest.clearAllMocks(); mockTheme = 'minimal'; mockConfirm.mockResolvedValue(true) })
+beforeEach(() => {
+  jest.clearAllMocks(); mockTheme = 'minimal'; mockConfirm.mockResolvedValue(true)
+  mockClipboardHasText.mockReset().mockResolvedValue(true)
+  mockClipboard.mockReset()
+})
 
 it('exposes one checked duplicate policy and keeps it locked until the pending import settles', async () => {
   const input = JSON.stringify({ name: 'Duplicate fixture', baseUrl: 'https://choice.invalid/v1', apiKey: 'fixture-only' })
@@ -475,6 +480,96 @@ it('keeps editing on cancel rejection, then clears discarded input even if still
   expect(close).toHaveBeenCalledTimes(1)
   expect(screen.getByLabelText('providerSettings.importContent').props.value).toBe('')
   expect(submit).not.toHaveBeenCalled()
+})
+
+function pasteHandler(screen: Awaited<ReturnType<typeof render>>): () => void {
+  let fiber = screen.getByRole('button', { name: 'settingsUx.pasteConfig' }).unstable_fiber
+  while (fiber) {
+    const onPress = fiber.memoizedProps?.onPress
+    if (typeof onPress === 'function') return onPress
+    fiber = fiber.return
+  }
+  throw new Error('Missing import clipboard handler')
+}
+
+it.each(['checking', 'reading'] as const)('appends a quick repeated clipboard paste only once while %s before the button rerenders', async stage => {
+  const hasText = deferred<boolean>()
+  const read = deferred<string>()
+  const text = '{"providers":[]}'
+  if (stage === 'checking') mockClipboardHasText.mockReturnValue(hasText.promise)
+  mockClipboard.mockReturnValue(read.promise)
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={jest.fn()} />)
+  try {
+    const paste = pasteHandler(screen)
+    await act(() => { paste(); paste() })
+    expect(screen.getByRole('button', { name: 'providerSettings.clipboardChecking' })).toBeDisabled()
+    if (stage === 'checking') {
+      expect(mockClipboard).not.toHaveBeenCalled()
+      await act(async () => { hasText.resolve(true); await hasText.promise })
+    }
+    await act(async () => { read.resolve(text); await read.promise })
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', text)
+    expect(mockClipboardHasText).toHaveBeenCalledTimes(1)
+    expect(mockClipboard).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'settingsUx.pasteConfig' })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }))
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', `${text}\n\n${text}`)
+    expect(mockClipboard).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => { hasText.resolve(true); read.resolve(text); await read.promise })
+    await screen.unmount()
+  }
+})
+
+it('keeps a reopened clipboard read locked when an older discarded read settles', async () => {
+  const oldRead = deferred<string>(), currentRead = deferred<string>()
+  const text = '{"providers":[]}'
+  mockClipboard.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(currentRead.promise)
+  const props = { importProgress: null, onClose: jest.fn(), onSubmit: jest.fn() }
+  const screen = await render(<ProviderImportModal visible {...props} />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+    await screen.rerender(<ProviderImportModal visible={false} {...props} />)
+    await screen.rerender(<ProviderImportModal visible {...props} />)
+    const paste = pasteHandler(screen)
+    await act(() => { paste() })
+    expect(mockClipboard).toHaveBeenCalledTimes(2)
+    await act(async () => { oldRead.resolve('Discarded note'); await oldRead.promise })
+    expect(screen.getByRole('button', { name: 'providerSettings.clipboardChecking' })).toBeDisabled()
+    await act(() => { paste() })
+    expect(mockClipboard).toHaveBeenCalledTimes(2)
+    await act(async () => { currentRead.resolve(text); await currentRead.promise })
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', text)
+    expect(screen.getByRole('button', { name: 'settingsUx.pasteConfig' })).toBeEnabled()
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardReadFailed' }))
+  } finally {
+    await act(async () => { oldRead.resolve('Discarded note'); currentRead.resolve(text) })
+    await screen.unmount()
+  }
+})
+
+it.each(['missing text', 'empty text', 'check failed', 'read failed'] as const)('allows a fresh clipboard paste after %s', async outcome => {
+  const text = '{"providers":[]}'
+  if (outcome === 'missing text') mockClipboardHasText.mockResolvedValueOnce(false)
+  if (outcome === 'check failed') mockClipboardHasText.mockRejectedValueOnce(new Error('clipboard unavailable'))
+  if (outcome === 'empty text') mockClipboard.mockResolvedValueOnce(' \n ')
+  if (outcome === 'read failed') mockClipboard.mockRejectedValueOnce(new Error('clipboard unavailable'))
+  mockClipboard.mockResolvedValue(text)
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={jest.fn()} />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }))
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: outcome.endsWith('failed') ? 'providerSettings.clipboardReadFailed' : 'providerSettings.clipboardEmpty',
+    }))
+    expect(screen.getByRole('button', { name: 'settingsUx.pasteConfig' })).toBeEnabled()
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsUx.pasteConfig' }))
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', text)
+    expect(mockClipboardHasText).toHaveBeenCalledTimes(2)
+    expect(mockClipboard).toHaveBeenCalledTimes(outcome === 'empty text' || outcome === 'read failed' ? 2 : 1)
+    expect(screen.getByRole('button', { name: 'settingsUx.pasteConfig' })).toBeEnabled()
+  } finally { await screen.unmount() }
 })
 
 it('ignores clipboard data that arrives after the draft is discarded and reopened', async () => {
