@@ -6,6 +6,7 @@ import { SettingsPersistenceValidationError } from '@/modules/settings'
 import { ProviderMetadataPersistenceValidationError } from '@/modules/providers'
 import { LanguagePreferenceReadError } from '@/i18n/languagePreference'
 import { claimWebStorageOwnership } from '@/platform/storage/webStorageOwnership'
+import { clearStagedApkDownloads } from '@/services/apkInstallCache'
 // Reuse the repository's CommonJS test transform for dynamic imports. Jest 29's
 // Expo preset leaves import() untransformed, and VM modules conflict with its
 // Reanimated setup. The hook source itself is executed unchanged.
@@ -63,8 +64,9 @@ jest.mock('@/platform/native/androidApkUpdates', () => ({
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((yes) => { resolve = yes })
-  return { promise, resolve }
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
 }
 
 beforeEach(() => {
@@ -77,7 +79,56 @@ beforeEach(() => {
   mockWorkspaceReceiptRecovery.mockReset().mockResolvedValue({ status: 'completed', ambiguousReceiptCount: 0, failedReceiptCount: 0 })
   mockTaskRecovery.mockResolvedValue({ ok: true, value: [] })
   mockAutomaticCheck.mockReset().mockResolvedValue({ status: 'unavailable', message: 'current' })
+  jest.mocked(clearStagedApkDownloads).mockReset().mockResolvedValue(0)
   mockSettings.autoUpdateCheckEnabled = false
+})
+
+it.each(['Chat', 'settings'] as const)('does not publish an old %s hydration failure after a new bootstrap mounts', async source => {
+  const hydration = deferred<void>()
+  const load = source === 'Chat' ? mockLoadChats : mockLoadSettings
+  load.mockReturnValueOnce(hydration.promise)
+  const retired = await renderHook(() => useBootstrap())
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+  await retired.unmount()
+
+  const current = await renderHook(() => useBootstrap())
+  await waitFor(() => expect(current.result.current.ready).toBe(true))
+  mockSetError.mockClear()
+  await act(async () => { hydration.reject(new Error('retired hydration failed')) })
+
+  expect(mockSetError).not.toHaveBeenCalled()
+  expect(current.result.current.errorCount).toBe(0)
+  await current.unmount()
+})
+
+it.each(['unmount', 'retry'] as const)('ignores a staged cleanup failure after bootstrap %s', async retirement => {
+  const cleanup = deferred<number>()
+  jest.mocked(clearStagedApkDownloads).mockReturnValueOnce(cleanup.promise)
+  const hook = await renderHook(() => useBootstrap())
+  await waitFor(() => expect(clearStagedApkDownloads).toHaveBeenCalledTimes(1))
+  expect(hook.result.current.ready).toBe(true)
+  if (retirement === 'unmount') await hook.unmount()
+  else {
+    await act(async () => hook.result.current.retry())
+    await waitFor(() => expect(clearStagedApkDownloads).toHaveBeenCalledTimes(2))
+    expect(hook.result.current.ready).toBe(true)
+  }
+  mockSetError.mockClear()
+  await act(async () => { cleanup.reject(new Error('retired cleanup failed')) })
+
+  expect(mockSetError).not.toHaveBeenCalled()
+  expect(hook.result.current.errorCount).toBe(0)
+  if (retirement !== 'unmount') await hook.unmount()
+})
+
+it('reports an active staged cleanup failure without closing startup admission', async () => {
+  jest.mocked(clearStagedApkDownloads).mockRejectedValueOnce(new Error('active cleanup failed'))
+  const hook = await renderHook(() => useBootstrap())
+  await waitFor(() => expect(hook.result.current.errorCount).toBe(1))
+  expect(hook.result.current.ready).toBe(true)
+  expect(hook.result.current.updateChecksReady).toBe(false)
+  expect(mockSetError).toHaveBeenCalledWith('bootstrap.failed')
+  await hook.unmount()
 })
 
 it('does not run automatic update effects from defaults after a tolerated optional settings hydration failure', async () => {

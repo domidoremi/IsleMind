@@ -81,6 +81,18 @@ export function useBootstrap() {
       }))
     }
 
+    async function safeBootstrap(label: string, task: () => Promise<void>): Promise<void> {
+      try {
+        await task()
+      } catch (error) {
+        if (mounted && !recoveryController.signal.aborted) {
+          const message = extractUserFacingErrorDetail(error) || st('error.unknownError')
+          useChatStore.getState().setError(st('bootstrap.failed', { label, message }))
+        }
+        throw error
+      }
+    }
+
     async function recoverStartupRuntimeState(): Promise<void> {
       try {
         const [
@@ -242,14 +254,4 @@ function formatBootstrapFailureMessage(error: unknown): string {
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{20,}\b/gi, '$1***')
     .replace(/([?&](?:api[_-]?key|key|token|access_token)=)[^&\s]+/gi, '$1***')
     .slice(0, 320)
-}
-
-async function safeBootstrap(label: string, task: () => Promise<void>): Promise<void> {
-  try {
-    await task()
-  } catch (error) {
-    const message = extractUserFacingErrorDetail(error) || st('error.unknownError')
-    useChatStore.getState().setError(st('bootstrap.failed', { label, message }))
-    throw error
-  }
 }
