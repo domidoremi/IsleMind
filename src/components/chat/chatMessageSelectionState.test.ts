@@ -1,4 +1,6 @@
-import { act, renderHook } from '@testing-library/react-native'
+import { createElement } from 'react'
+import { act, fireEvent, render, renderHook } from '@testing-library/react-native'
+import { Platform } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
@@ -12,7 +14,9 @@ import {
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { lockConversation } from '@/services/conversationLock'
 import { useChatStore } from '@/store/chatStore'
+import { writeClipboardText } from '@/platform/native/clipboard'
 import { useChatMessageSelectionController } from './chatMessageSelectionState'
+import { MessageMultiSelectBar } from './MessageMultiSelectBar'
 
 const mockEdit = jest.fn()
 const mockUser = { id: 'user', role: 'user' as const, content: 'Draft', timestamp: 1, status: 'done' as const }
@@ -20,6 +24,12 @@ const mockConversation = { id: 'conversation', messages: [mockUser] } as Convers
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({ settings: {}, providers: [] }) } }))
 jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({ cancelAllConversationAssistantDetachedWork: jest.fn() }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
+jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
+  colors: jest.requireActual('@/theme/colors').getColors('light', 'minimal'), isLiquidGlass: false,
+}) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('@/components/ui/isle', () => ({ IslePressable: require('react-native').Pressable }))
+jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('expo-linking', () => ({ createURL: () => 'islemind://chat' }))
 jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(), shareAsync: jest.fn() }))
@@ -32,6 +42,238 @@ jest.mock('./chatMessageDraftActions', () => ({
 beforeEach(() => {
   jest.clearAllMocks()
   useChatStore.setState({ conversations: [mockConversation], draftConversationIds: new Set(), currentId: mockConversation.id })
+})
+
+describe('Web selected-message copy', () => {
+  const secondMessage: Message = { ...mockUser, id: 'second', content: 'Second selection' }
+  const createOptions = () => ({
+    active: true, conversation: { ...mockConversation, messages: [mockUser, secondMessage] }, language: 'en',
+    dialog: { toast: jest.fn(), confirm: jest.fn() }, onApplyStarter: jest.fn(), safeStopMessage: jest.fn(),
+    setActiveActionMessageId: jest.fn(), updateConversation: jest.fn(), t: (key: string) => key,
+  }) as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    jest.mocked(Clipboard.setStringAsync).mockReset().mockResolvedValue(true)
+  })
+  afterEach(() => jest.restoreAllMocks())
+
+  it.each((['selection', 'content', 'language'] as const).flatMap(change =>
+    (['success', 'false', 'rejection'] as const).map(outcome => ({ change, outcome })),
+  ))('silences a late $outcome after committed $change changes and rejects the saved callback', async ({ change, outcome }) => {
+    let finish!: (copied: boolean) => void, fail!: (error: Error) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise((resolve, reject) => { finish = resolve; fail = reject }))
+    const options = createOptions()
+    const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+    let copying: Promise<boolean> | undefined
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      const savedCopy = view.result.current.copySelectedMessages
+      copying = savedCopy()
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      if (change === 'selection') await act(() => view.result.current.startMessageMultiSelect(secondMessage))
+      else await view.rerender(change === 'language' ? { ...options, language: 'ja' } : {
+        ...options, conversation: { ...options.conversation, messages: [{ ...mockUser, content: 'Updated selected text' }, secondMessage] },
+      })
+      if (outcome === 'rejection') fail(new Error('Clipboard unavailable'))
+      else finish(outcome === 'success')
+      expect(await copying).toBe(false)
+      expect(options.dialog.toast).not.toHaveBeenCalled()
+      expect(await savedCopy()).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(await view.result.current.copySelectedMessages()).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+      expect(options.dialog.toast).toHaveBeenCalledTimes(1)
+      expect(jest.mocked(Clipboard.setStringAsync).mock.calls[1][0]).toContain(
+        change === 'selection' ? secondMessage.content : change === 'content' ? 'Updated selected text' : mockUser.content,
+      )
+    } finally {
+      finish(true)
+      await copying
+      await view.unmount()
+    }
+  })
+
+  it('keeps the pending receipt valid when only an unselected message changes', async () => {
+    let finish!: (copied: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const options = createOptions()
+    const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+    let copying: Promise<boolean> | undefined
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      const savedCopy = view.result.current.copySelectedMessages
+      copying = savedCopy()
+      await view.rerender({ ...options, conversation: { ...options.conversation,
+        messages: [mockUser, { ...secondMessage, content: 'Unselected response continues streaming' }],
+      } })
+      finish(true)
+      expect(await copying).toBe(true)
+      expect(options.dialog.toast).toHaveBeenCalledTimes(1)
+      expect(await savedCopy()).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    } finally {
+      finish(true)
+      await copying
+      await view.unmount()
+    }
+  })
+
+  it('keeps the old A receipt invalid after switching A to B and back to A', async () => {
+    let finish!: (copied: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const options = createOptions()
+    const view = await renderHook(() => useChatMessageSelectionController(options))
+    let copying: Promise<boolean> | undefined
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      const savedCopy = view.result.current.copySelectedMessages
+      copying = savedCopy()
+      await act(() => view.result.current.startMessageMultiSelect(secondMessage))
+      await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      finish(true)
+      expect(await copying).toBe(false)
+      expect(await savedCopy()).toBe(false)
+      expect(options.dialog.toast).not.toHaveBeenCalled()
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(await view.result.current.copySelectedMessages()).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    } finally {
+      finish(true)
+      await copying
+      await view.unmount()
+    }
+  })
+
+  it.each(['covered', 'changed conversation', 'unmounted'] as const)(
+    'holds the write and silences the old receipt after the Web owner is %s', async departure => {
+      let finish!: (copied: boolean) => void
+      jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const options = createOptions()
+      const view = await renderHook((props: typeof options) => useChatMessageSelectionController(props), { initialProps: options })
+      let copying: Promise<boolean> | undefined
+      try {
+        await act(() => view.result.current.startMessageMultiSelect(mockUser))
+        const savedCopy = view.result.current.copySelectedMessages
+        copying = savedCopy()
+        if (departure === 'unmounted') await view.unmount()
+        else {
+          await view.rerender(departure === 'covered' ? { ...options, active: false } : {
+            ...options, conversation: { ...options.conversation, id: 'next-conversation' },
+          })
+          await view.rerender(options)
+          await act(() => view.result.current.startMessageMultiSelect(mockUser))
+          expect(await view.result.current.copySelectedMessages()).toBe(false)
+        }
+        expect(await writeClipboardText('Other owner before the old write settles')).toBe(false)
+        expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+        finish(true)
+        expect(await copying).toBe(false)
+        expect(await savedCopy()).toBe(false)
+        expect(options.dialog.toast).not.toHaveBeenCalled()
+        expect(await writeClipboardText('Other owner after the old write settles')).toBe(true)
+        expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+      } finally {
+        finish(true)
+        await copying
+        if (departure !== 'unmounted') await view.unmount()
+      }
+    },
+  )
+
+  it.each(['android', 'ios'] as const)('retains native copy feedback across selection changes on %s', async runtime => {
+    jest.replaceProperty(Platform, 'OS', runtime)
+    let finish!: (copied: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const options = createOptions()
+    const view = await renderHook(() => useChatMessageSelectionController(options))
+    let copying: Promise<boolean> | undefined
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      copying = view.result.current.copySelectedMessages()
+      await act(() => view.result.current.startMessageMultiSelect(secondMessage))
+      expect(await view.result.current.copySelectedMessages()).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+      finish(true)
+      expect(await copying).toBe(true)
+      expect(options.dialog.toast).toHaveBeenCalledTimes(2)
+    } finally {
+      finish(true)
+      await copying
+      await view.unmount()
+    }
+  })
+
+  it('disables only toolbar Copy during a write, rejects queued callbacks, and enables a fresh selection afterward', async () => {
+    let finish!: (copied: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const options = createOptions(), onCancel = jest.fn(), onExport = jest.fn(), onDelete = jest.fn()
+    let controller!: ReturnType<typeof useChatMessageSelectionController>
+    let copying: Promise<boolean> | undefined
+    function Toolbar() {
+      controller = useChatMessageSelectionController(options)
+      return createElement(MessageMultiSelectBar, {
+        count: controller.selectedMessages.length, bottomOffset: 0, onCancel, onExport, onDelete,
+        onCopy: () => { copying = controller.copySelectedMessages() },
+      })
+    }
+    const view = await render(createElement(Toolbar))
+    try {
+      await act(() => controller.startMessageMultiSelect(mockUser))
+      await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      const copy = view.getByRole('button', { name: 'common.copy' })
+      expect(copy).toBeDisabled()
+      expect(copy.props.accessibilityState).toMatchObject({ disabled: true, busy: true })
+      await fireEvent.press(copy)
+      await act(() => controller.startMessageMultiSelect(secondMessage))
+      expect(await controller.copySelectedMessages()).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(options.dialog.toast).not.toHaveBeenCalled()
+      for (const name of ['messageBubble.export', 'common.delete', 'common.cancel']) {
+        const button = view.getByRole('button', { name })
+        expect(button).toBeEnabled()
+        await fireEvent.press(button)
+      }
+      expect([onExport.mock.calls.length, onDelete.mock.calls.length, onCancel.mock.calls.length]).toEqual([1, 1, 1])
+      await act(async () => { finish(true); expect(await copying).toBe(false) })
+      expect(options.dialog.toast).not.toHaveBeenCalled()
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+      await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      expect(await copying).toBe(true)
+      expect(jest.mocked(Clipboard.setStringAsync).mock.calls[1][0]).toContain(secondMessage.content)
+      expect(options.dialog.toast).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(async () => { finish(true); await copying })
+      await view.unmount()
+    }
+  })
+
+  it('keeps new toolbar instances disabled until another owner settles, including across unmount', async () => {
+    let finish!: (copied: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const external = writeClipboardText('Pending document text')
+    const onCopy = jest.fn()
+    const toolbar = createElement(MessageMultiSelectBar, {
+      count: 1, bottomOffset: 0, onCopy, onCancel: jest.fn(), onExport: jest.fn(), onDelete: jest.fn(),
+    })
+    let view = await render(toolbar)
+    try {
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+      await view.unmount()
+      view = await render(toolbar)
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+      await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      expect(onCopy).not.toHaveBeenCalled()
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      await act(async () => { finish(true); await external })
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+    } finally {
+      await act(async () => { finish(true); await external })
+      await view.unmount()
+    }
+  })
 })
 
 it.each(['user', 'assistant'] as const)('inserts a well-formed long %s quote without changing the saved transcript', async role => {

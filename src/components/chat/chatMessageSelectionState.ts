@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
+import { Platform } from 'react-native'
 
 import type { Attachment, Conversation, Message } from '@/types/chatContracts'
 
@@ -75,6 +76,23 @@ export function useChatMessageSelectionController({
     () => conversation.messages.filter((message) => selectedMessageIds.has(message.id)),
     [conversation.messages, selectedMessageIds]
   )
+  const committedCopySelection = useRef<{
+    selectedMessages: Message[]
+    language: string | undefined
+    selectionLifetime: typeof selectionLifetime
+  } | null>(null)
+  const copySelection = useMemo(() => {
+    const committed = committedCopySelection.current
+    // An unselected message may stream without changing the text being copied.
+    if (committed && committed.language === language && committed.selectionLifetime === selectionLifetime
+      && committed.selectedMessages.length === selectedMessages.length
+      && selectedMessages.every((message, index) => message === committed.selectedMessages[index])) return committed
+    return { selectedMessages, language, selectionLifetime }
+  }, [language, selectedMessages, selectionLifetime])
+  useLayoutEffect(() => {
+    committedCopySelection.current = copySelection
+    return () => { committedCopySelection.current = null }
+  }, [copySelection])
 
   const clearMessageSelection = useCallback(() => {
     clearChatMessageSelection({ setMultiSelectActive, setSelectedMessageIds })
@@ -136,8 +154,11 @@ export function useChatMessageSelectionController({
   }, [])
 
   const copySelectedMessages = useCallback(async () => {
-    return copySelectedMessagesToClipboard({ selectedMessages, dialog, t, language, signal: selectionLifetime.controller.signal })
-  }, [dialog, language, selectedMessages, selectionLifetime, t])
+    return copySelectedMessagesToClipboard({
+      selectedMessages, dialog, t, language, signal: selectionLifetime.controller.signal,
+      isCurrent: Platform.OS === 'web' ? () => committedCopySelection.current === copySelection : undefined,
+    })
+  }, [copySelection, dialog, language, selectedMessages, selectionLifetime, t])
 
   const exportSelectedMessages = useCallback(async () => {
     return exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, language, signal: selectionLifetime.controller.signal })

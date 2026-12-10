@@ -4,8 +4,10 @@ import * as Crypto from 'expo-crypto'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Linking from 'expo-linking'
 import * as Sharing from 'expo-sharing'
+import { Platform } from 'react-native'
 
 import en from '@/i18n/resources/en.json'
+import { writeClipboardText } from '@/platform/native/clipboard'
 import type { Conversation, Message } from '@/types/chatContracts'
 
 import { copyConversationLinkToClipboard, copySelectedMessagesToClipboard, exportSelectedMessagesMarkdown } from './chatMessageSelectionActions'
@@ -72,6 +74,69 @@ it.each(['false', 'rejection'])('does not claim an ordinary copy when the clipbo
   else jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Unavailable'))
   expect(await copySelectedMessagesToClipboard({ selectedMessages: [message], dialog, t })).toBe(false)
   expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: t('chat.clipboardUnavailable'), tone: 'amber' }))
+})
+
+describe('Web selected-message copy', () => {
+  beforeEach(() => jest.replaceProperty(Platform, 'OS', 'web'))
+  afterEach(() => jest.restoreAllMocks())
+
+  it('starts immediately and silently rejects overlapping selections without replaying them', async () => {
+    let finish!: (copied: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const first = copySelectedMessagesToClipboard({ selectedMessages: [message], dialog, t })
+    try {
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(jest.mocked(Clipboard.setStringAsync).mock.calls[0][0]).toContain(message.content)
+      expect(await copySelectedMessagesToClipboard({ selectedMessages: [selectedMessages[0]], dialog, t })).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).not.toHaveBeenCalled()
+    } finally {
+      finish(true)
+      await first
+    }
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+    expect(await copySelectedMessagesToClipboard({ selectedMessages: [selectedMessages[0]], dialog, t })).toBe(true)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    expect(jest.mocked(Clipboard.setStringAsync).mock.calls[1][0]).toContain(userProtocolExample)
+  })
+
+  it('silently rejects a selection while another clipboard owner is pending', async () => {
+    let finish!: (copied: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const external = writeClipboardText('Document text')
+    try {
+      expect(await copySelectedMessagesToClipboard({ selectedMessages: [message], dialog, t })).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      expect(dialog.toast).not.toHaveBeenCalled()
+    } finally {
+      finish(true)
+      await external
+    }
+  })
+
+  it.each(['false', 'rejection'] as const)('allows a fresh explicit copy after a %s result', async outcome => {
+    if (outcome === 'false') jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false)
+    else jest.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('Unavailable'))
+    expect(await copySelectedMessagesToClipboard({ selectedMessages: [message], dialog, t })).toBe(false)
+    expect(dialog.toast).toHaveBeenCalledTimes(1)
+    expect(dialog.toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: t('chat.clipboardUnavailable'), tone: 'amber' }))
+    expect(await copySelectedMessagesToClipboard({ selectedMessages: [message], dialog, t })).toBe(true)
+    expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['android', 'ios'] as const)('preserves overlapping native selection copies on %s', async runtime => {
+    jest.replaceProperty(Platform, 'OS', runtime)
+    let finish!: (copied: boolean) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const first = copySelectedMessagesToClipboard({ selectedMessages: [message], dialog, t })
+    try {
+      expect(await copySelectedMessagesToClipboard({ selectedMessages: [selectedMessages[0]], dialog, t })).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+    } finally {
+      finish(true)
+      await first
+    }
+  })
 })
 
 it.each(['false', 'rejection'])('does not claim a copied conversation link when the clipboard reports %s', async (failure) => {

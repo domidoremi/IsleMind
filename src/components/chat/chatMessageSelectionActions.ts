@@ -4,7 +4,9 @@ import { randomUUID } from 'expo-crypto'
 import * as FileSystem from 'expo-file-system/legacy'
 import * as Linking from 'expo-linking'
 import * as Sharing from 'expo-sharing'
+import { Platform } from 'react-native'
 
+import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { buildConversationDeepLink } from '@/presentation/app-shell/conversationDeepLink'
 import { getConversationStoreRestoreRevision, isConversationStoreRestoreBlocked } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Conversation, Message } from '@/types/chatContracts'
@@ -52,21 +54,23 @@ export async function copySelectedMessagesToClipboard({
   t,
   language,
   signal,
+  isCurrent,
 }: {
   selectedMessages: Message[]
   dialog: MessageActionDialog
   t: TFunction
   language?: string
   signal?: AbortSignal
+  isCurrent?: () => boolean
 }): Promise<boolean> {
-  if (signal?.aborted) return false
+  if (signal?.aborted || isCurrent?.() === false || (Platform.OS === 'web' && isWebClipboardWritePending())) return false
   if (!selectedMessages.length) {
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
     return false
   }
   const text = formatSelectedMessagesForExport(selectedMessages, t, { language })
-  const copied = await Clipboard.setStringAsync(text).catch(() => false)
-  if (signal?.aborted) return false
+  const copied = await writeClipboardText(text).catch(() => false)
+  if (signal?.aborted || isCurrent?.() === false) return false
   if (!copied) {
     dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'amber' })
     return false

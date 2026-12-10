@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -6,6 +7,7 @@ import { AppIcon, appIconStroke, type AppIconName } from '@/components/ui/AppIco
 import { IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { glassShadowStyle } from '@/components/ui/isle/glassShadowStyle'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites } from '@/platform/native/clipboard'
 
 export function MessageMultiSelectBar({
   count,
@@ -24,6 +26,7 @@ export function MessageMultiSelectBar({
 }) {
   const { colors, isLiquidGlass } = useAppTheme()
   const { t } = useTranslation()
+  const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const surface = isLiquidGlass ? colors.ui.semantic.chrome.background : colors.ui.semantic.surface.base
   const border = isLiquidGlass ? colors.ui.actionBar.border : colors.ui.semantic.chrome.border
   return (
@@ -54,7 +57,7 @@ export function MessageMultiSelectBar({
             {t('messageBubble.multiSelectCount', { count })}
           </Text>
         </View>
-        <MessageSelectionAction label={t('common.copy')} icon="copy" onPress={onCopy} />
+        <MessageSelectionAction label={t('common.copy')} icon="copy" pending={copyPending} onPress={onCopy} />
         <MessageSelectionAction label={t('messageBubble.export')} icon="download" onPress={onExport} />
         <MessageSelectionAction label={t('common.delete')} icon="delete" danger onPress={onDelete} />
         <MessageSelectionAction label={t('common.cancel')} icon="close" onPress={onCancel} />
@@ -63,7 +66,7 @@ export function MessageMultiSelectBar({
   )
 }
 
-function MessageSelectionAction({ label, icon, danger = false, onPress }: { label: string; icon: AppIconName; danger?: boolean; onPress: () => void }) {
+function MessageSelectionAction({ label, icon, danger = false, pending = false, onPress }: { label: string; icon: AppIconName; danger?: boolean; pending?: boolean; onPress: () => void }) {
   const { colors, isLiquidGlass } = useAppTheme()
   const foreground = danger ? colors.ui.tone.danger.foreground : colors.textSecondary
   const background = danger ? colors.ui.tone.danger.background : isLiquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted
@@ -73,6 +76,8 @@ function MessageSelectionAction({ label, icon, danger = false, onPress }: { labe
       haptic
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled: pending, busy: pending }}
+      disabled={pending}
       onPress={onPress}
       style={{
         minWidth: 54,
