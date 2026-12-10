@@ -1,12 +1,22 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const Module = require('node:module')
 const vm = require('node:vm')
 const { parseTypeScriptModule, transformTypeScriptModule } = require('./node-ts-support')
-const { getColors } = await import('../src/theme/colors')
-const { resolveBackgroundEnvironment } = await import('../src/theme/backgroundEnvironment')
+
+const root = path.resolve(__dirname, '..')
+const originalResolve = Module._resolveFilename
+Module._resolveFilename = function (request, parent, ...rest) {
+  return originalResolve.call(this, request.startsWith('@/') ? path.join(root, 'src', request.slice(2)) : request, parent, ...rest)
+}
+const compile = (module, filename) => module._compile(transformTypeScriptModule(fs.readFileSync(filename, 'utf8'), filename), filename)
+require.extensions['.ts'] = compile
+require.extensions['.tsx'] = compile
+const { getColors } = require('../src/theme/colors.ts')
+const { resolveBackgroundEnvironment } = require('../src/theme/backgroundEnvironment.ts')
 
 const filename = path.resolve(__dirname, '../app/_layout.tsx')
 const source = fs.readFileSync(filename, 'utf8')
