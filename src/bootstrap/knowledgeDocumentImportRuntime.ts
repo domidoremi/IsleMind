@@ -21,6 +21,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { Settings } from '@/types/settingsContracts'
 import {
   MAX_IMPORT_TEXT_FILE_BYTES,
+  assertImportFileSize,
   assertImportFileSizeByUri,
   deleteTemporaryImportCopy,
   isFileTooLargeError,
@@ -123,7 +124,7 @@ export async function importKnowledgeFile(
       if (current.model !== reviewedModel) throw new ProviderConfigurationConflictError()
       assertProviderSelectionConfiguration(current.provider, reviewedProvider)
     })
-    const base64 = await readKnowledgePdfBase64(asset, signal)
+    const { size, base64 } = await readKnowledgePdfBase64(asset, signal)
     throwIfAborted(signal)
     await checkPdfProvider?.()
     throwIfAborted(signal)
@@ -139,7 +140,7 @@ export async function importKnowledgeFile(
         uri: asset.uri,
         name: asset.name,
         mimeType: 'application/pdf',
-        size: resolvedSize,
+        size,
         base64,
       }],
       temperature: 0.1,
@@ -155,7 +156,7 @@ export async function importKnowledgeFile(
     throwIfAborted(signal)
     if (!text.trim()) return { ok: false, message: st('contextImport.pdfExtractFailed') }
     await importKnowledgeDocumentThroughTarget(
-      { title: asset.name, mimeType: 'application/pdf', size: resolvedSize, text, sourceUri: asset.name },
+      { title: asset.name, mimeType: 'application/pdf', size, text, sourceUri: asset.name },
       provider,
       options,
       lifetime,
@@ -249,11 +250,17 @@ function selectKnowledgeFile(signal: AbortSignal): Promise<DocumentPicker.Docume
     : { canceled: true, assets: null })
 }
 
-async function readKnowledgePdfBase64(asset: { uri: string; file?: Blob }, signal: AbortSignal): Promise<string> {
+async function readKnowledgePdfBase64(asset: { uri: string; file?: Blob }, signal: AbortSignal): Promise<{ size: number; base64: string }> {
   if (!asset.file) {
-    return FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 })
+    const base64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 })
+    throwIfAborted(signal)
+    // Expo's native reader returns padded Base64 without line wrapping.
+    const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+    const size = base64.length / 4 * 3 - padding
+    assertImportFileSize(size, MAX_IMPORT_TEXT_FILE_BYTES)
+    return { size, base64 }
   }
-  return (await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES, signal)).base64
+  return readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES, signal)
 }
 
 function captureKnowledgeImportOptions(options: KnowledgeDocumentImportOptions): KnowledgeDocumentImportOptions {

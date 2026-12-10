@@ -16,7 +16,7 @@ jest.mock('react-native', () => ({ Platform: { OS: 'web' } }))
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
 jest.mock('@/platform/native/browserFilePicker', () => ({ pickBrowserFile: jest.fn() }))
 jest.mock('expo-file-system/legacy', () => ({
-  readAsStringAsync: jest.fn(), getInfoAsync: jest.fn(), deleteAsync: jest.fn(async () => undefined), EncodingType: { UTF8: 'utf8' },
+  readAsStringAsync: jest.fn(), getInfoAsync: jest.fn(), deleteAsync: jest.fn(async () => undefined), EncodingType: { UTF8: 'utf8', Base64: 'base64' },
 }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('@/modules/knowledge', () => ({
@@ -441,11 +441,12 @@ it('does not release cancelled partial-import readback before the actual importe
   expect(documents[0].status).toBe('error')
 })
 
-it('extracts a browser PDF from its actual binary File bytes without a native blob-URI read', async () => {
+it.each([false, true])('extracts a browser PDF from its actual binary File bytes without a native blob-URI read (understated size: %s)', async understatedSize => {
   const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
   generateProviderText.mockReset().mockResolvedValueOnce('Owned extracted PDF body')
   const bytes = Uint8Array.from({ length: 68003 }, (_, index) => index % 256)
-  const file = new Blob([bytes], { type: 'application/pdf' })
+  const file = new Blob([understatedSize ? bytes.subarray(0, 1) : bytes], { type: 'application/pdf' })
+  if (understatedSize) Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer })
   jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
     name: 'owned.pdf', uri: 'blob:http://127.0.0.1:8097/owned-pdf', mimeType: 'application/pdf', size: 1, file,
   }] } as never)
@@ -458,14 +459,15 @@ it('extracts a browser PDF from its actual binary File bytes without a native bl
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
   const { signal: operationSignal } = mockImport.mock.calls[0][1] as { signal: AbortSignal }
   expect(generateProviderText.mock.calls[0][0].signal).toBe(operationSignal)
+  expect(generateProviderText.mock.calls[0][0].attachments[0].size).toBe(bytes.byteLength)
   expect(generateProviderText).toHaveBeenCalledWith(expect.objectContaining({
     model: 'owned-model',
     attachments: [expect.objectContaining({
-      name: 'owned.pdf', size: file.size, base64: Buffer.from(bytes).toString('base64'),
+      name: 'owned.pdf', base64: Buffer.from(bytes).toString('base64'),
     })],
   }))
   expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({
-    title: 'owned.pdf', text: 'Owned extracted PDF body', size: file.size, sourceUri: 'owned.pdf',
+    title: 'owned.pdf', text: 'Owned extracted PDF body', size: bytes.byteLength, sourceUri: 'owned.pdf',
   }), { signal: expect.any(AbortSignal) })
 })
 
@@ -587,6 +589,64 @@ it('bounds the actual browser PDF read result even if an adapter reports a small
   expect(generateProviderText).not.toHaveBeenCalled()
   expect(mockImport).not.toHaveBeenCalled()
   expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+})
+
+it.each([1, undefined])('rejects oversized native PDF bytes with declared size %s, cleans the copy, and permits a retry', async declaredSize => {
+  const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
+  generateProviderText.mockReset().mockResolvedValue('Owned extracted PDF body')
+  const oversizedUri = 'file:///owned-cache/oversized.pdf'
+  const retryUri = 'file:///owned-cache/retry.pdf'
+  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: 'oversized.pdf', uri: oversizedUri, mimeType: 'application/pdf', size: declaredSize, lastModified: 0,
+  }] }).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: 'retry.pdf', uri: retryUri, mimeType: 'application/pdf', size: 1, lastModified: 0,
+  }] })
+  if (declaredSize === undefined) {
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: false, uri: oversizedUri, isDirectory: false })
+  }
+  jest.mocked(FileSystem.readAsStringAsync)
+    .mockResolvedValueOnce(Buffer.alloc(MAX_IMPORT_TEXT_FILE_BYTES + 1).toString('base64'))
+    .mockResolvedValueOnce('JVBERg==')
+  const provider = { id: 'owned', apiKey: 'owned-inert-key' } as AIProvider
+  await expect(importKnowledgeFile(provider, 'owned-model', { signal: new AbortController().signal })).resolves.toEqual({
+    ok: false, message: 'chat.fileTooLarge20',
+  })
+  expect(generateProviderText).not.toHaveBeenCalled()
+  expect(mockImport).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(oversizedUri, { idempotent: true })
+
+  await expect(importKnowledgeFile(provider, 'owned-model', { signal: new AbortController().signal })).resolves.toEqual({
+    ok: true, message: 'contextImport.pdfImported',
+  })
+  expect(generateProviderText).toHaveBeenCalledTimes(1)
+  expect(generateProviderText).toHaveBeenCalledWith(expect.objectContaining({
+    attachments: [expect.objectContaining({ name: 'retry.pdf', size: 4, base64: 'JVBERg==' })],
+  }))
+  expect(mockImport).toHaveBeenCalledTimes(1)
+  expect(mockImport).toHaveBeenCalledWith(expect.objectContaining({ title: 'retry.pdf', size: 4 }), { signal: expect.any(AbortSignal) })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(2)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(retryUri, { idempotent: true })
+})
+
+it('imports a native PDF at the byte limit using its actual payload size', async () => {
+  const { generateProviderText } = jest.requireMock('@/bootstrap/providerRuntime')
+  generateProviderText.mockReset().mockResolvedValueOnce('Owned extracted PDF body')
+  const uri = 'file:///owned-cache/at-limit.pdf'
+  const base64 = Buffer.alloc(MAX_IMPORT_TEXT_FILE_BYTES).toString('base64')
+  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: 'at-limit.pdf', uri, mimeType: 'application/pdf', size: 1, lastModified: 0,
+  }] })
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(base64)
+  await expect(importKnowledgeFile({ id: 'owned', apiKey: 'owned-inert-key' } as AIProvider,
+    'owned-model', { signal: new AbortController().signal })).resolves.toEqual({
+    ok: true, message: 'contextImport.pdfImported',
+  })
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(uri, { encoding: FileSystem.EncodingType.Base64 })
+  expect(generateProviderText.mock.calls[0][0].attachments[0].size).toBe(MAX_IMPORT_TEXT_FILE_BYTES)
+  expect(generateProviderText.mock.calls[0][0].attachments[0].base64).toBe(base64)
+  expect((mockImport.mock.calls[0][0] as { size: number }).size).toBe(MAX_IMPORT_TEXT_FILE_BYTES)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
 })
 
 it('continues to refuse an uncredentialed browser PDF before reading bytes or acquiring provider effects', async () => {
