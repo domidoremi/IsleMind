@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.105` |
-| 源码 Android 版本码 | `230` |
+| 当前源码版本 | `1.1.106` |
+| 源码 Android 版本码 | `231` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -65,9 +65,11 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 ### 当前源码更新亮点
 
-- 修复 iOS 切换会话后重新开始语音输入时，旧录音清理可能导致新录音启动失败的问题。
+- 修复原回答含有隐藏思考或状态前缀时，文档修订误报来源不可用的问题。
+- 修复 Android 键盘关闭时，从会话参数返回模型列表可能跳到上一页滚动位置的问题。
+- 修复 Web 选择空图片或不支持的图片失败后，临时图片资源仍占用内存的问题。
 
-[完整源码更新说明](docs/release/v1.1.105.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.106.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 

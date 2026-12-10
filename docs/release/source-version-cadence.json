@@ -17,18 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.105",
-  "sourceAndroidVersionCode": 230,
-  "includedThroughCommit": "d2830562bef10924cf4aabc439a0361242922ab4",
+  "sourceVersion": "1.1.106",
+  "sourceAndroidVersionCode": 231,
+  "includedThroughCommit": "b2d8fb27ad358e03762e227c6a2da8b620b511d2",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.104",
-    "previousVersionCommit": "77f091b69711f8f201bb424a63adafb6adee9561",
-    "previousIncludedThroughCommit": "89e2488d4276b3d847f4823b042129181d352514",
+    "previousVersion": "1.1.105",
+    "previousVersionCommit": "47df244e9fb8203969176d6eed9d9184a50101d4",
+    "previousIncludedThroughCommit": "d2830562bef10924cf4aabc439a0361242922ab4",
     "verifiedLatestPushes": [
-      "d2830562bef10924cf4aabc439a0361242922ab4"
+      "58e590084e03092d72a06f895fcd754baed7f1a2",
+      "626ef2106c2bc12b03b5b3234e5c980b347bd2ab",
+      "b2d8fb27ad358e03762e227c6a2da8b620b511d2"
     ],
-    "checkpointReason": "Recording audio mode now retains an owner for each preparing or recording instance, so an older recorder's stop or cancellation cannot disable another instance. The installed iOS audio module applies allowsRecording=false to every recorder. A cancelled preparation can enqueue its cleanup after a newly mounted composer's mode change even with native FIFO execution, causing the new recording to fail. This primary voice-input reliability repair warrants a source patch. Android filters allowsRecording in its bridge, so the identified recording-disable impact is specific to iOS. Four new offline regressions failed before the repair; the interleaving tests preserve native FIFO completion order and also verify repeated old cleanup, preparation failure and final-owner restoration. The speech service, lifecycle and Web suites passed 87 tests. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Actual iOS recording and conversation switching remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Document revisions now validate their retained source against the same visible reply text used by the editor, while preserving exact raw-text compatibility for earlier documents. Android keyboard scroll restoration now belongs to the actual ScrollView instance, so a late hide event cannot move a replacement model list to the preceding options page's offset. These document and conversation reliability repairs, together with the verified Web image-picker failure cleanup accumulated since the previous source version, warrant a source patch. Document composition, service, capacity and editor suites passed 151 tests; the keyboard scroll hook passed 13 tests, the ChatOptionsPanel suite passed, and provider keyboard plus viewport-inset consumers passed 13 tests. The earlier image-picker repair passed 85 attachment tests. Regression failures were reproduced before the repairs, and independent review found no blocking issue. TypeScript passed with the pre-existing user-edited source-detail test excluded. Actual Android keyboard transitions, live-provider document revisions, browser image selection and phone gallery or camera selection remain unverified. All three repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
