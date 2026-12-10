@@ -17,21 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.82",
-  "sourceAndroidVersionCode": 207,
-  "includedThroughCommit": "3c4c01127d1a23eb4c3ae3c6acd1e9b9af5d604a",
+  "sourceVersion": "1.1.83",
+  "sourceAndroidVersionCode": 208,
+  "includedThroughCommit": "697a4b5bfd662e78fd89f020531b862d7eec9bcc",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.81",
-    "previousVersionCommit": "43c2241d8b7dcf3601347a89ec6741c0d5e0bd6c",
-    "previousIncludedThroughCommit": "f0385333811f533e25da06c13d2f00ba310192f9",
+    "previousVersion": "1.1.82",
+    "previousVersionCommit": "cfc1b04480430071ee0f1fb864e78026e1f021f2",
+    "previousIncludedThroughCommit": "3c4c01127d1a23eb4c3ae3c6acd1e9b9af5d604a",
     "verifiedLatestPushes": [
-      "cf5609d8462abd9d128cc976f15593830cae76ac",
-      "a06fc62ace9d686236e22733cb70ab9c7379a107",
-      "d9de593382b6153397f14f8d4212607a52808326",
-      "3c4c01127d1a23eb4c3ae3c6acd1e9b9af5d604a"
+      "70326a5a3dd55ff19b6a2581d870e761e154f609",
+      "ad3d0f9ec7b0e9a9e8ad40782868205c460e424c",
+      "fa01c4666e3a7f1ccb6edbeb28776babc6265ff2",
+      "4f4a8174773041a74dca2a1dcfffd85c7e117178",
+      "fd0e6e6a2dc6d3901e705fdb1a0bc58f2f2cbf8b",
+      "697a4b5bfd662e78fd89f020531b862d7eec9bcc"
     ],
-    "checkpointReason": "Individual message, draft, rich-content, conversation link and Markdown export copying now share the Web clipboard write lock. Draft and rich-content copy feedback ignores replaced content or unmounted owners, and draft focus restoration rechecks its owner before running. Link and export controls expose pending state; export rechecks the lock after source-disclosure confirmation. Cancelling or leaving an action does not release a clipboard write that has not settled. Native copying retains concurrency. These related fixes improve the reliability of primary conversation copying enough to warrant a source patch. Deferred-write regression cases failed before their corresponding fixes. Related single-message and draft suites passed 323 cases; rich-content clipboard feedback and Markdown theme suites passed 565 cases; link/export actions, selection state/navigation and ChatOptionsPanel suites passed 277 cases. TypeScript, product-experience, message-content-special-format and conversation-message-command contracts and diff checks passed for the affected changes. All 22 release version contract tests passed, and direct consistency checks confirmed source 1.1.82/207, three-language links, the included commit range and unchanged APK candidate and publication identity. The four repair commits were pushed to main; all 41 Actions run IDs remained unchanged. Tests used local fixtures and mocked platform clipboard APIs. Actual browser clipboard activation, permissions and fallback timing, and Android/iOS device behavior remain unverified. Copy entries outside these conversation paths are not included in this checkpoint. GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Error report, usage detail/export and runtime log copying now use the shared Web clipboard write lock. Page error report copying adds pending, success and failure feedback tied to the error report identity. Provider bulk import acquires its read lock before awaiting clipboard availability and keeps old completions from unlocking a newer import. Provider connection editing rejects clipboard work from an earlier provider session, including switching away and back. These fixes prevent duplicate imports and stale connection drafts and improve diagnostic copying reliability enough to warrant a source patch. The bulk-import regressions exposed three failures before the fix; its complete suite passed 59 cases. Six provider-session regressions failed before the fix; the two complete ApiKeyPanel suites passed 152 cases. The related root error/layout suites passed 85 cases. TypeScript, product-experience and theme-prepaint checks passed for the affected changes. The theme-web-bridge check could not resolve animal-island-ui-rn/theme, so its 34 assertions remain unverified. All 22 release version contract tests passed. Direct consistency checks confirmed source 1.1.83/208, the six pushed repair commits, three-language notes and links, and unchanged APK candidate and publication identity. All six repair commits were pushed to main; all 41 Actions run IDs remained unchanged. Tests used local fixtures and mocked clipboard APIs. Actual browser activation, permissions, legacy fallback and system sharing, and Android/iOS device behavior remain unverified. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",

@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.82` |
-| Source Android versionCode | `207` |
+| Current source version | `1.1.83` |
+| Source Android versionCode | `208` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,12 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Web copying of individual messages, drafts, code blocks, tables, diagrams, structured data, conversation links, and Markdown exports now respects an ongoing clipboard write.
-- Replacing or leaving a draft or rich-content block no longer shows outdated copy feedback or restores focus from an earlier copy action.
-- Conversation link copying and Markdown export controls show when the Web clipboard is busy and become available again when the write finishes.
+- Copying error reports, usage details and exports, and runtime logs on the Web now respects an ongoing clipboard write.
+- Copying a page error report now shows success or failure feedback.
+- Rapidly pressing Paste in provider bulk import no longer reads or appends the same clipboard content more than once.
+- Switching providers while reading the clipboard, including switching away and back, no longer applies an earlier read to the current connection draft.
 
-[Full source update notes](docs/release/v1.1.82.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.83.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -239,7 +240,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.82-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.83-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
