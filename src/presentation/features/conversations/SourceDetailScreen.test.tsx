@@ -594,6 +594,56 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(write).toHaveBeenLastCalledWith('Cited document\n\nA replacement excerpt')
   })
 
+  it('ignores a retained copy callback after selecting another citation', async () => {
+    const write = jest.mocked(Clipboard.setStringAsync).mockReset().mockResolvedValue(true)
+    const readLocalSource = async () => undefined
+    const nextCitation: MessageCitation = { ...citation, id: 'citation-b', title: 'Other document', excerpt: 'Other captured excerpt', documentId: 'document-b' }
+    citations = [citation, nextCitation]
+    const view = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    try {
+      const oldCopy = mockSourceCopyPress.current!
+      useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: nextCitation.id })
+      await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+
+      await act(() => oldCopy())
+      expect(write).not.toHaveBeenCalled()
+      expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+
+      await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      expect(write.mock.calls).toEqual([['Other document\n\nOther captured excerpt']])
+      expect(await view.findByRole('button', { name: 'common.copied' })).toBeTruthy()
+    } finally { await view.unmount() }
+  })
+
+  it('retires copy callbacks across focus changes and unmount', async () => {
+    const write = jest.mocked(Clipboard.setStringAsync).mockReset().mockResolvedValue(true)
+    const readLocalSource = async () => undefined
+    const view = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    try {
+      const oldCopy = mockSourceCopyPress.current!
+      mockSourceFocused = false
+      await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+      const unfocusedCopy = mockSourceCopyPress.current!
+      await act(() => { oldCopy(); unfocusedCopy() })
+      expect(write).not.toHaveBeenCalled()
+
+      mockSourceFocused = true
+      await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+      await act(() => { oldCopy(); unfocusedCopy() })
+      expect(write).not.toHaveBeenCalled()
+      expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+
+      const currentCopy = mockSourceCopyPress.current!
+      await act(() => currentCopy())
+      expect(write.mock.calls).toEqual([['Cited document\n\nCaptured excerpt']])
+      expect(await view.findByRole('button', { name: 'common.copied' })).toBeTruthy()
+
+      await view.unmount()
+      await act(() => currentCopy())
+      expect(write).toHaveBeenCalledTimes(1)
+    } finally { await view.unmount() }
+  })
+
   it.each(['body update', 'source navigation'] as const)('keeps Web clipboard writes locked across a %s until the original write settles', async change => {
     jest.replaceProperty(Platform, 'OS', 'web')
     const firstWrite = deferred<boolean>()

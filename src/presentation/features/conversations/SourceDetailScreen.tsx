@@ -86,6 +86,11 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   const copyIdentity = useMemo(() => [conversationId, messageId, selectedCitationId, mode, copyText, focused], [conversationId, messageId, selectedCitationId, mode, copyText, focused])
   const copyFeedback = useActionFeedback(copyIdentity)
   const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
+  const committedCopyIdentity = useRef<typeof copyIdentity | undefined>(undefined)
+  useLayoutEffect(() => {
+    committedCopyIdentity.current = focused ? copyIdentity : undefined
+    return () => { committedCopyIdentity.current = undefined }
+  }, [copyIdentity, focused])
   // A new target or Refresh needs fresh state and callback ownership, not just a new WebView URI.
   const webReaderKey = JSON.stringify([conversationId, messageId, citation?.id, webUrl, webKey])
   const readingIdentity = JSON.stringify([conversationId, messageId, selectedCitationId, requestedSectionId, mode, webUrl, webKey])
@@ -168,7 +173,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   }
 
   async function copyCurrent() {
-    if (isWebClipboardWritePending()) return
+    if (committedCopyIdentity.current !== copyIdentity || isWebClipboardWritePending()) return
     if (copyText) await copyFeedback.run(() => writeClipboardText(copyText))
   }
 
