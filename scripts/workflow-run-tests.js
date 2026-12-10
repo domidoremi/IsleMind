@@ -38,6 +38,14 @@ async function main() {
     knowledgeModule,
     taskModule,
   })
+  await testHandledChatWorkflowToolCancellation({
+    core,
+    runtimeModule,
+    runStoreModule,
+    providerModule,
+    knowledgeModule,
+    taskModule,
+  })
   await testChatWorkflowContextFailureDoesNotStartActivity({
     core,
     runtimeModule,
@@ -1931,6 +1939,131 @@ async function testChatWorkflowRunCancellation(input) {
   assert.equal(result.error.code, 'cancelled')
   assert.equal((await fixture.runStore.get(handle.runId))?.kind, 'chat')
   assert.equal((await fixture.runStore.get(handle.runId))?.status, 'cancelled')
+}
+
+async function testHandledChatWorkflowToolCancellation(input) {
+  const { createConversationChatWorkflowReplyStarter } = await import(
+    '../src/modules/conversations/application/conversationChatWorkflowReplyStart.ts'
+  )
+  const fixture = createFixture(input)
+  const runtime = {
+    ...fixture.chatWorkflows,
+    workflowCheckpoints: createCheckpointStoreFixture(input).store,
+  }
+  const content = 'Run the workflow until its tool is cancelled.'
+  const cancelledOutput = 'The tool was cancelled after retaining its partial output.'
+  const steps = [
+    { id: 'completed-step', status: 'done' },
+    {
+      id: 'cancelled-tool-step',
+      status: 'cancelled',
+      observation: { status: 'skipped', errorCode: 'cancelled', output: cancelledOutput },
+    },
+  ]
+  const conversation = {
+    id: 'handled-tool-cancellation-conversation',
+    title: 'Handled tool cancellation',
+    messages: [{ id: 'handled-tool-cancellation-user', role: 'user', content, status: 'done', timestamp: 1 }],
+  }
+  const controller = new AbortController()
+  const activityStatuses = []
+  let activeStream
+  let handle
+  let observedSignal
+  const start = createConversationChatWorkflowReplyStarter({
+    clock: fixture.clock,
+    createMessageId: () => 'handled-tool-cancellation-assistant',
+    createAbortController: () => controller,
+    stopConversation() {},
+    addMessage: (_conversationId, message) => conversation.messages.push(message),
+    getConversation: () => conversation,
+    getMessage: (_conversationId, messageId) => conversation.messages.find((message) => message.id === messageId),
+    updateMessage: (_conversationId, messageId, updates) => {
+      Object.assign(conversation.messages.find((message) => message.id === messageId), updates)
+    },
+    removeMessage() { throw new Error('Handled cancellation must retain its assistant message.') },
+    startConversationTaskActivity: () => activityStatuses.push('running'),
+    bindConversationTaskCancellation: () => () => undefined,
+    finishConversationTaskActivity: (_conversationId, _messageId, status) => activityStatuses.push(status),
+    getActiveStream: () => activeStream,
+    setActiveStream: (_conversationId, stream) => { activeStream = stream },
+    clearActiveStream: () => { activeStream = undefined },
+    commitStreamingText() {},
+    commitStreamingTraces() {},
+    clearStreaming() {},
+    readSettings: () => ({}),
+    resolveRunLimits: () => ({
+      maxSteps: 2,
+      maxToolCallsPerStep: 1,
+      allowReadOnlyTools: true,
+      allowReadWriteTools: false,
+      allowDestructiveTools: false,
+      allowBackgroundContinuation: false,
+      requireTrace: true,
+      outputCharLimit: 1024,
+    }),
+    retrieveContext: async () => { throw new Error('Cancelled resolution must not retrieve context.') },
+    createChatWorkflowRuntime: () => runtime,
+    startChatWorkflowRun: ({ runtime: admittedRuntime, controller: requestController, ...runInput }) => {
+      handle = admittedRuntime.start({ ...runInput, cancellationSignal: requestController.signal })
+      return handle
+    },
+    resolveChatWorkflowReply: async ({ signal }) => {
+      observedSignal = signal
+      assert.equal(signal.aborted, false, 'tool cancellation is reported without aborting the parent request')
+      return {
+        handled: true,
+        patch: {
+          status: 'cancelled',
+          content: cancelledOutput,
+          responseText: cancelledOutput,
+          completedAt: fixture.clock.now(),
+          durationMs: 1,
+        },
+        reply: {
+          handled: true,
+          status: 'cancelled',
+          content: cancelledOutput,
+          failureCode: 'cancelled',
+          traces: [],
+          run: { status: 'cancelled', steps },
+        },
+      }
+    },
+    startOrdinaryReply: async () => { throw new Error('Handled cancellation must not start an ordinary reply.') },
+    classifyChatError: () => 'unknown',
+    toUserFacingError: (message) => message,
+    sendFailedFallback: () => 'Unexpected Chat workflow failure.',
+    reportError: (message) => { throw new Error(message) },
+    buildEstimatedUsage: () => { throw new Error('Handled cancellation must not estimate failure usage.') },
+    estimateTextTokens: () => { throw new Error('Handled cancellation must not estimate failure tokens.') },
+  })
+
+  await start(conversation, content)
+
+  assert.equal(controller.signal.aborted, false, 'the upstream request remains active throughout tool cancellation')
+  assert.notEqual(observedSignal, controller.signal, 'the real Assistant Runtime owns the executor signal')
+  assert.equal(observedSignal.aborted, false)
+  const message = conversation.messages.find((entry) => entry.id === 'handled-tool-cancellation-assistant')
+  assert.equal(message?.status, 'cancelled')
+  assert.equal(message?.content, cancelledOutput)
+  assert.equal(message?.responseText, cancelledOutput)
+  assert.deepEqual(activityStatuses, ['running', 'cancelled'])
+
+  const persisted = await fixture.runStore.get(handle.runId)
+  assert.equal(persisted?.status, 'cancelled', 'handled tool cancellation must cancel the durable parent Chat run')
+  assert.equal(persisted?.kind, 'chat')
+  const completion = await handle.completion
+  assert.equal(completion.ok, false)
+  if (completion.ok) throw new Error('Expected handled Chat workflow cancellation.')
+  assert.equal(completion.error.code, 'cancelled')
+  assert.deepEqual(
+    (await fixture.runStore.list(handle.runId)).map((entry) => entry.type),
+    ['run.created', 'run.started', 'run.cancelled'],
+    'tool cancellation must not append succeeded or failed journal events',
+  )
+  assert.equal(persisted.checkpoint?.outputText, cancelledOutput, 'cancellation retains its output checkpoint')
+  assert.equal(persisted.checkpoint?.streamEventCount, steps.length, 'cancellation retains its event-count checkpoint')
 }
 
 async function testChatWorkflowContextFailureDoesNotStartActivity(input) {

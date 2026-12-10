@@ -634,12 +634,12 @@ export interface ResumePendingModelOperationInput {
 }
 
 export interface AssistantActivityExecutionResult {
-  /** Visible output retained as the durable final run result. */
+  /** Visible output retained in the durable result or terminal checkpoint. */
   outputText?: string
   /** Activity implementations may report a bounded unit count; defaults to zero. */
   eventCount?: number
-  /** A completed activity can report a durable failure without throwing. */
-  outcome?: 'succeeded' | 'failed'
+  /** An activity can report durable failure or cancellation without throwing. */
+  outcome?: 'succeeded' | 'failed' | 'cancelled'
   failureMessage?: string
 }
 

@@ -567,7 +567,9 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
                 }
               },
             })
-            if (deferFirstRequestCapture && execution?.outcome !== 'failed') assertFirstDispatchCommitted()
+            if (deferFirstRequestCapture && execution?.outcome !== 'failed' && execution?.outcome !== 'cancelled') {
+              assertFirstDispatchCommitted()
+            }
           } finally {
             checkpointsClosed = true
             // Executor rejection/cancellation also fences in-flight writes:
@@ -637,6 +639,13 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           return err('output_limit_exceeded', failed.failure?.message ?? 'The assistant activity output exceeded the configured run limit.', {
             retryable: false,
             details: { runId: failed.id },
+          })
+        }
+        if (normalized.outcome === 'cancelled') {
+          const cancelled = await finishCancelled(active)
+          return err('cancelled', 'The assistant run was cancelled.', {
+            retryable: true,
+            details: { runId: cancelled.id },
           })
         }
         if (normalized.outcome === 'failed') {
@@ -2029,11 +2038,11 @@ function createQueuedActivityRun(
 
 function normalizeActivityExecution(
   value: AssistantActivityExecutionResult,
-): { outputText?: string; eventCount?: number; outcome: 'succeeded' | 'failed'; failureMessage?: string } | undefined {
+): { outputText?: string; eventCount?: number; outcome: 'succeeded' | 'failed' | 'cancelled'; failureMessage?: string } | undefined {
   if (!value || typeof value !== 'object') return undefined
   if (value.outputText !== undefined && typeof value.outputText !== 'string') return undefined
   if (value.eventCount !== undefined && (!Number.isSafeInteger(value.eventCount) || value.eventCount < 0)) return undefined
-  if (value.outcome !== undefined && value.outcome !== 'succeeded' && value.outcome !== 'failed') return undefined
+  if (value.outcome !== undefined && value.outcome !== 'succeeded' && value.outcome !== 'failed' && value.outcome !== 'cancelled') return undefined
   if (value.failureMessage !== undefined && (typeof value.failureMessage !== 'string' || value.failureMessage.length > 2_000)) return undefined
   return {
     ...(value.outputText !== undefined ? { outputText: value.outputText } : {}),

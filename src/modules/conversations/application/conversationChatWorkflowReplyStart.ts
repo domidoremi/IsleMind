@@ -314,6 +314,7 @@ export function createConversationChatWorkflowReplyStarter(
               return {
                 outputText: resolution.reply.content,
                 eventCount: workflowEventCount,
+                ...(resolution.patch.status === 'cancelled' ? { outcome: 'cancelled' as const } : {}),
               }
             }
 

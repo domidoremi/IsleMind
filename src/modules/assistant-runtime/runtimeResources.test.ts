@@ -122,6 +122,56 @@ describe('Harness managed text lifecycle', () => {
     expect(fx.resources.retainedTextBytes).toBe(0)
   })
 
+  it.each([false, true])('persists reported cancellation and releases retained output before first dispatch is deferred=%s', async deferredDispatch => {
+    const stream = jest.fn(async function* () { throw new Error('Cancelled activity must not dispatch a provider') })
+    const fx = fixture({ describe: () => undefined, stream })
+    const controller = new AbortController()
+    const outputText = 'Tool cancelled; retain the completed work.'
+    const result = await fx.runtime.executeActivity({
+      runId: id, kind: 'chat', conversationId: request.conversationId, context,
+      providerId: request.providerId, model: request.model, cancellationSignal: controller.signal,
+      ...(deferredDispatch ? { deferFirstRequestCapture: true } : { request }),
+      executor: { async execute() { return { outcome: 'cancelled', outputText, eventCount: 2 } } },
+    })
+    expect(result).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+    expect(controller.signal.aborted).toBe(false)
+    expect(await fx.persistence.get(id)).toMatchObject({
+      status: 'cancelled', checkpoint: { outputText, streamEventCount: 2 },
+    })
+    expect((await fx.persistence.list(id)).map(entry => entry.type)).toEqual(['run.created', 'run.started', 'run.cancelled'])
+    expect(stream).not.toHaveBeenCalled()
+    expect(fx.resources.retainedTextBytes).toBe(0)
+  })
+
+  it('does not acknowledge reported cancellation when its terminal write fails', async () => {
+    const fx = fixture({ describe: () => undefined, async *stream() {} })
+    const append = fx.persistence.appendAndSave
+    fx.persistence.appendAndSave = async (...args) => {
+      if (args[0].type === 'run.cancelled') throw new Error('Cancellation persistence failed')
+      return append(...args)
+    }
+    const result = await fx.runtime.executeActivity({
+      runId: id, kind: 'chat', conversationId: request.conversationId, context,
+      executor: { async execute() { return { outcome: 'cancelled', outputText: 'Stopped' } } },
+    })
+    expect(result).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+    expect((await fx.persistence.get(id))?.status).toBe('running')
+    expect((await fx.persistence.list(id)).map(entry => entry.type)).toEqual(['run.created', 'run.started'])
+    expect(fx.resources.retainedTextBytes).toBe(0)
+  })
+
+  it('keeps reported cancellation subject to the activity output limit', async () => {
+    const fx = fixture({ describe: () => undefined, async *stream() {} }, undefined, 8)
+    const result = await fx.runtime.executeActivity({
+      runId: id, kind: 'chat', conversationId: request.conversationId, context,
+      executor: { async execute() { return { outcome: 'cancelled', outputText: '123456789' } } },
+    })
+    expect(result).toMatchObject({ ok: false, error: { code: 'output_limit_exceeded' } })
+    expect((await fx.persistence.get(id))?.status).toBe('failed')
+    expect((await fx.persistence.list(id)).some(entry => entry.type === 'run.cancelled')).toBe(false)
+    expect(fx.resources.retainedTextBytes).toBe(0)
+  })
+
   it('refuses an oversized original request before freezing or dispatching and releases failed admission', async () => {
     let dispatched = false
     const fx = fixture({ describe: () => undefined, async *stream() { dispatched = true } }, 24_000)
