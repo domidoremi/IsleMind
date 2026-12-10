@@ -19,6 +19,7 @@ import {
   type ConversationComposerDraftEnvelope,
 } from '@/modules/conversations'
 import { createSqliteDocumentRepository, readSavedDocumentAttachment, type DocumentRepository } from '@/modules/documents'
+import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { restoreAccessibilityFocus } from '@/platform/native/restoreAccessibilityFocus'
 import { createAsyncStorageApplicationRecordStorage, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from '@/platform/storage'
 import {
@@ -69,8 +70,8 @@ jest.mock('@/hooks/useAppTheme', () => ({
 jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = require('react-native')
   return {
-    IsleButton: ({ label, onPress }: { label: string; onPress: () => void }) =>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}><Text>{label}</Text></Pressable>,
+    IsleButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) =>
+      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}><Text>{label}</Text></Pressable>,
     IslePressable: Pressable,
     IsleSheet: View,
     ISLE_MIN_TOUCH_TARGET: 44,
@@ -564,6 +565,8 @@ it.each(['text', 'saved document'] as const)('explains a Web draft conflict for 
   }
   const persistence = createConversationComposerDraftPersistence({ storage })
   const otherTab = createConversationComposerDraftPersistence({ storage })
+  let finishPeerCopy: ((copied: boolean) => void) | undefined
+  let peerCopy: Promise<boolean> | undefined
   bindConversationComposerDraftPersistence(persistence)
   let view: Awaited<ReturnType<typeof render>> | undefined
   try {
@@ -593,6 +596,20 @@ it.each(['text', 'saved document'] as const)('explains a Web draft conflict for 
     expect(await otherTab.load(key)).toMatchObject({ content: otherText })
     if (hasText) {
       expect(input()).toHaveProp('value', text)
+      const peerWrite = new Promise<boolean>(resolve => { finishPeerCopy = resolve })
+      copy.mockReturnValueOnce(peerWrite)
+      mockToast.mockClear()
+      await act(() => { peerCopy = writeClipboardText('Text copied from another entry') })
+      expect(isWebClipboardWritePending()).toBe(true)
+      const copyButton = screen.getByRole('button', { name: 'chat.composerCopyAll' })
+      expect(copyButton).toBeDisabled()
+      await fireEvent.press(await openDraftCopyToolbar(screen))
+      expect(copy).toHaveBeenCalledTimes(1)
+      expect(copy).toHaveBeenCalledWith('Text copied from another entry')
+      expect(mockToast).not.toHaveBeenCalled()
+      await fireEvent.press(screen.getByRole('button', { name: 'chat.composerCollapseDraft' }))
+      await act(async () => { finishPeerCopy!(true); await peerCopy })
+      expect(screen.getByRole('button', { name: 'chat.composerCopyAll' })).toBeEnabled()
       await fireEvent.press(screen.getByRole('button', { name: 'chat.composerCopyAll' }))
       expect(copy).toHaveBeenCalledWith(text)
 
@@ -611,11 +628,156 @@ it.each(['text', 'saved document'] as const)('explains a Web draft conflict for 
     }
     expect(screen.queryByText(label)).toBeNull()
   } finally {
+    await act(async () => { finishPeerCopy?.(true); await peerCopy })
     finishWrite()
     await view?.unmount()
     notifyConversationComposerDraftReset()
     releaseConversationComposerDraftPersistence(persistence)
     copy.mockReset()
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+    platform.restore()
+    jest.useRealTimers()
+  }
+})
+
+async function openDraftCopyToolbar(screen: Awaited<ReturnType<typeof render>>) {
+  if (Platform.OS === 'android') {
+    await fireEvent(screen.getByTestId('composer-text-measurement', { includeHiddenElements: true }), 'layout', {
+      nativeEvent: { layout: { height: 8 * 22 + 16 } },
+    })
+  } else {
+    await fireEvent(screen.getByLabelText('chat.inputAccessibility'), 'contentSizeChange', {
+      nativeEvent: { contentSize: { width: 300, height: 8 * 22 + 16 } },
+    })
+  }
+  const expand = screen.queryByRole('button', { name: 'chat.composerExpandDraft' })
+  if (expand) await fireEvent.press(expand)
+  await fireEvent.press(screen.getByRole('button', { name: 'chat.composerMoreTools' }))
+  return screen.getByTestId('composer-tool-copy-all')
+}
+
+function observeDraftCopyFocus() {
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalInput = native.TextInput
+  const inputHost = { focus: jest.fn() }
+  const inputMock = jest.spyOn(native, 'TextInput', 'get').mockReturnValue(function CopyFocusInput(
+    { ref, ...props }: ComponentProps<typeof TextInput> & { ref?: Ref<TextInput> },
+  ) {
+    useImperativeHandle(ref, () => inputHost as unknown as TextInput)
+    return <OriginalInput {...props} />
+  } as unknown as typeof TextInput)
+  return { focus: inputHost.focus, restore: () => inputMock.mockRestore() }
+}
+
+it.each([
+  { os: 'web', outcome: 'success' },
+  { os: 'web', outcome: 'false' },
+  { os: 'web', outcome: 'reject' },
+  { os: 'android', outcome: 'success' },
+] as const)('settles a current $os draft copy after $outcome and preserves native concurrency', async ({ os, outcome }) => {
+  jest.useFakeTimers()
+  const platform = jest.replaceProperty(Platform, 'OS', os)
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  const { focus: focusInput, restore: restoreInput } = observeDraftCopyFocus()
+  const frames: FrameRequestCallback[] = []
+  const animation = jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length })
+  let finish!: () => void
+  const pending = new Promise<boolean>((resolve, reject) => {
+    finish = () => outcome === 'reject' ? reject(new Error('Clipboard unavailable')) : resolve(outcome === 'success')
+  })
+  const settled = pending.then(() => undefined, () => undefined)
+  const copy = jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValue(pending)
+  const text = 'Copy this entire draft.\nSecond line.\nThird line.\nFourth line.\nFifth line.\nSixth line.\nSeventh line.'
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(<Composer initialDraft={text} initialDraftKey="copy-draft" onSend={jest.fn()}
+      viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+    const button = await openDraftCopyToolbar(screen)
+    frames.length = 0
+    focusInput.mockClear()
+    mockToast.mockClear()
+    await fireEvent.press(button)
+    await fireEvent.press(button)
+    const admitted = os === 'web' ? 1 : 2
+    expect(copy).toHaveBeenCalledTimes(admitted)
+    expect(copy).toHaveBeenCalledWith(text)
+    expect(mockToast).not.toHaveBeenCalled()
+    await act(async () => { finish(); await settled })
+    expect(mockToast).toHaveBeenCalledTimes(admitted)
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: outcome === 'success' ? 'common.copied' : 'common.copyFailed' }))
+    await act(() => { frames.splice(0).forEach(callback => callback(0)) })
+    expect(focusInput).toHaveBeenCalledTimes(admitted)
+  } finally {
+    await act(async () => { finish(); await settled })
+    await view?.unmount()
+    copy.mockReset()
+    animation.mockRestore()
+    restoreInput()
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+    platform.restore()
+    jest.useRealTimers()
+  }
+})
+
+it.each([
+  { change: 'edit', outcome: 'success' },
+  { change: 'edit', outcome: 'false' },
+  { change: 'edit', outcome: 'reject' },
+  { change: 'switch drafts', outcome: 'false' },
+  { change: 'unmount', outcome: 'reject' },
+  { change: 'edit after copy completes', outcome: 'success' },
+] as const)('ignores an old draft copy after $change when the clipboard returns $outcome', async ({ change, outcome }) => {
+  jest.useFakeTimers()
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  const { focus: focusInput, restore: restoreInput } = observeDraftCopyFocus()
+  const frames: FrameRequestCallback[] = []
+  const animation = jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length })
+  let finish!: () => void
+  const pending = new Promise<boolean>((resolve, reject) => {
+    finish = () => outcome === 'reject' ? reject(new Error('Clipboard unavailable')) : resolve(outcome === 'success')
+  })
+  const settled = pending.then(() => undefined, () => undefined)
+  const copy = jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValue(pending)
+  const persistence = createConversationComposerDraftPersistence({ storage: {
+    read: async () => null, write: async () => {}, remove: async () => {},
+  } })
+  bindConversationComposerDraftPersistence(persistence)
+  const text = 'Copy this entire draft.\nSecond line.\nThird line.\nFourth line.\nFifth line.\nSixth line.\nSeventh line.'
+  const composer = (key: string) => <Composer draftPersistenceKey={key} initialDraft={text} initialDraftKey="copy-draft" onSend={jest.fn()}
+    viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    const screen = view = await render(composer('draft-copy-owner'))
+    const button = await openDraftCopyToolbar(screen)
+    await fireEvent.press(button)
+    expect(copy).toHaveBeenCalledTimes(1)
+    if (change === 'edit') await fireEvent.changeText(screen.getByLabelText('chat.inputAccessibility'), 'A newer draft.')
+    else if (change === 'switch drafts') await screen.rerender(composer('another-draft'))
+    else if (change === 'unmount') { await screen.unmount(); view = undefined }
+    frames.length = 0
+    focusInput.mockClear()
+    mockToast.mockClear()
+    await act(async () => { finish(); await settled })
+    if (change === 'edit after copy completes') {
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'common.copied' }))
+      expect(frames).toHaveLength(1)
+      await fireEvent.changeText(screen.getByLabelText('chat.inputAccessibility'), 'A draft edited before refocusing.')
+    } else expect(mockToast).not.toHaveBeenCalled()
+    await act(() => { frames.splice(0).forEach(callback => callback(0)) })
+    expect(focusInput).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { finish(); await settled })
+    await view?.unmount()
+    notifyConversationComposerDraftReset()
+    releaseConversationComposerDraftPersistence(persistence)
+    copy.mockReset()
+    animation.mockRestore()
+    restoreInput()
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
     else Reflect.deleteProperty(globalThis, 'window')
     platform.restore()

@@ -1,9 +1,9 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { Keyboard, Platform, StyleSheet, View } from 'react-native'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { resolveComposerInputLineHeight } from './composerLongDraftState'
 import { Text, TextInput } from '@/components/ui/AppText'
-import * as Clipboard from 'expo-clipboard'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { useTranslation } from 'react-i18next'
 import { AppIcon, appIconStroke, type AppIconName } from '@/components/ui/AppIcon'
 import type { Attachment, CommandReference } from '@/types/chatContracts'
@@ -165,6 +165,7 @@ export function Composer({
   const { colors, canonicalThemeId } = useAppTheme()
   const { t } = useTranslation()
   const dialog = useIsleDialog()
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   useEffect(() => { setWorkspaceOpen(false) }, [draftPersistenceKey])
   const {
@@ -694,8 +695,14 @@ export function Composer({
   }
 
   async function copyEntireDraft() {
+    if (Platform.OS === 'web' && isWebClipboardWritePending()) return
+    const ownsDraft = captureDraftOwner()
+    if (!ownsDraft()) return
+    const text = editor.currentText()
+    const isCurrent = () => ownsDraft() && editor.currentText() === text
     try {
-      const copied = await Clipboard.setStringAsync(editor.currentText())
+      const copied = await writeClipboardText(text)
+      if (!isCurrent()) return
       if (!copied) throw new Error('Clipboard write failed')
       dialog.toast({
         title: t('common.copied'),
@@ -704,6 +711,7 @@ export function Composer({
         dedupeKey: 'composer-draft-copied',
       })
     } catch {
+      if (!isCurrent()) return
       dialog.toast({
         title: t('common.copyFailed'),
         tone: 'danger',
@@ -711,7 +719,7 @@ export function Composer({
         dedupeKey: 'composer-draft-copy-failed',
       })
     } finally {
-      editor.refocus()
+      if (isCurrent()) requestAnimationFrame(() => { if (isCurrent()) editor.inputRef.current?.focus() })
     }
   }
 
@@ -892,7 +900,7 @@ export function Composer({
             : t(draftRestoreFailed ? 'chat.draftRestoreFailed' : 'chat.draftSaveFailed')}
         </Text>
         {webDraftConflict
-          ? content.trim() ? <IsleButton compact label={t('chat.composerCopyAll')} onPress={() => void copyEntireDraft()} /> : null
+          ? content.trim() ? <IsleButton compact label={t('chat.composerCopyAll')} disabled={Platform.OS === 'web' && clipboardWritePending} onPress={() => void copyEntireDraft()} /> : null
           : <IsleButton compact label={t(draftRestoreFailed ? 'common.retry' : 'chat.retryDraftSave')}
               onPress={draftRestoreFailed ? retryDraftRestore : event => {
                 const trigger = focusedWebPressTarget(event)
