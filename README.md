@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.75` |
-| Source Android versionCode | `200` |
+| Current source version | `1.1.76` |
+| Source Android versionCode | `201` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,10 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Image attachments now keep their original format when compression produces a larger, unchanged, empty or missing output.
-- Late startup failures no longer overwrite chat errors after the startup instance has been replaced or unmounted.
+- Cancelling voice transcription while the default provider is loading no longer starts a late read of the recording.
+- Cancelling an Agent definition export while its file is being written prevents it from later being saved to Downloads or shared.
+- Web Agent definition imports ignore late file selections after cancellation, and downloads release temporary resources even when they fail.
 
-[Full source update notes](docs/release/v1.1.75.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.76.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -238,7 +239,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.75-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.76-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 

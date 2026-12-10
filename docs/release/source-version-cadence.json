@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.75",
-  "sourceAndroidVersionCode": 200,
-  "includedThroughCommit": "2096e277e3d864c61e459d5c78b44b613aede1dd",
+  "sourceVersion": "1.1.76",
+  "sourceAndroidVersionCode": 201,
+  "includedThroughCommit": "575f8f5b49e67b7c3c9b095e608b16886b58906b",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.74",
-    "previousVersionCommit": "73fb46fdd1bff14ec8e6df41c7175963419a4feb",
-    "previousIncludedThroughCommit": "13e23325815af21df89d8f02a4717e3e814881ad",
+    "previousVersion": "1.1.75",
+    "previousVersionCommit": "b27feef9a4f4ba337a4534f8cf89c089e97693ed",
+    "previousIncludedThroughCommit": "2096e277e3d864c61e459d5c78b44b613aede1dd",
     "verifiedLatestPushes": [
-      "ee296dce2a05acfeae038326ada625e583328547",
-      "2096e277e3d864c61e459d5c78b44b613aede1dd"
+      "a25863f427948ee212a789588d7396e67c692426",
+      "575f8f5b49e67b7c3c9b095e608b16886b58906b"
     ],
-    "checkpointReason": "Image compression now keeps the source bytes and format unless the output exists, is nonempty and is smaller, deleting only the discarded transformed copy. This prevents larger uploads and avoids reading an empty or missing output. The four new size/output regressions failed before the fix; the 42 compression and native image attachment tests passed afterward, including gallery and camera metadata, byte reads and cleanup order. The unchanged Web/document attachment suite also passed all 18 cases. Bootstrap error publication now shares its owning effect's mounted and cancellation checks, preventing late hydration or staged APK cleanup failures from overwriting current chat errors after unmount or retry. Four of five new lifecycle cases failed before the fix; 85 tests across both hook suites and two persistence/update compositions passed afterward. Active failure reporting, startup retry, optional settings policy and update admission remain covered. TypeScript and diff checks passed. Independent image review identified the old consumer expectation, which was corrected and checked; no remaining implementation blocker was found. Both repair commits were verified on remote main, with complete Actions run ID lists unchanged at 41. Attachment data correctness and startup error ownership warrant a source patch. All checks were offline; actual native image transcoding, filesystem behavior, device lifecycle and APK delivery were not verified. GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Voice transcription now passes its cancellation signal through default provider selection and checks it again before reading the recording. Three new cases failed before the fix, including modern and React Native cancellation that previously still read the file; all 40 speech and voice input tests passed afterward. Agent definition exports now pass the same signal to the native adapter, preventing publication to Downloads and sharing after cancellation during the file write. The Web-specific adapter releases owned Blob URLs after DOM failures and uses the existing synchronous browser file picker so cancelled selections cannot later read files. Seven of the 21 focused cases failed before the fix; 95 distinct tests across management, Web transfer, shared picker/transfer, composition and screen suites passed afterward. TypeScript and diff checks passed. Independent reviews found no remaining implementation blockers. Both repair commits were verified on remote main, with complete Actions run ID lists unchanged at 41. Cancellation correctness in voice input and file transfer warrants a source patch. Checks used local fixtures; actual device recording, provider transcription, browser chooser/download behavior and native sharing were not verified. GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
