@@ -3,7 +3,7 @@ import type { AgentDefinitionRepository } from '../agentDefinitionRepository'
 
 export interface AgentDefinitionFilePort {
   selectJsonFile(options?: { signal?: AbortSignal }): Promise<{ ok: true; json: string } | { ok: false; reason: string }>
-  exportJsonFile(json: string): Promise<{ uri: string }>
+  exportJsonFile(json: string, options?: { signal?: AbortSignal }): Promise<{ uri: string }>
 }
 
 export interface AgentDefinitionManagement extends AgentDefinitionRepository {
@@ -34,7 +34,7 @@ export function createAgentDefinitionManagement({ repository, files, newId }: {
       const definition = await repository.get(id)
       if (signal?.aborted) return
       if (!definition) throw new Error('Agent definition not found')
-      await files.exportJsonFile(encodeAgentDefinition(definition))
+      await files.exportJsonFile(encodeAgentDefinition(definition), { signal })
     },
   }
 }

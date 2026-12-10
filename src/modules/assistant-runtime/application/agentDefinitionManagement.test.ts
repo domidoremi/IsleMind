@@ -1,5 +1,19 @@
+import * as FileSystem from 'expo-file-system/legacy'
+import * as Sharing from 'expo-sharing'
+import { publishPortableJsonFileToDownloads } from '@/platform/native/androidDownloadsPublisher'
+import { createExpoPortableDataTransferPort } from '@/platform/native/expoPortableDataTransfer'
 import { createAgentDefinition, encodeAgentDefinition } from '../agentDefinition'
 import { createAgentDefinitionManagement } from './agentDefinitionManagement'
+
+jest.mock('react-native', () => ({ Platform: { OS: 'android' } }))
+jest.mock('expo-crypto', () => ({ getRandomBytes: () => new Uint8Array(16) }))
+jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }))
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///documents/', EncodingType: { UTF8: 'utf8' },
+  writeAsStringAsync: jest.fn(), deleteAsync: jest.fn(),
+}))
+jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn(async () => true), shareAsync: jest.fn(async () => undefined) }))
+jest.mock('@/platform/native/androidDownloadsPublisher', () => ({ publishPortableJsonFileToDownloads: jest.fn(async () => null) }))
 
 const definition = createAgentDefinition({ id: 'original', name: 'Research', providerId: 'provider', modelId: 'model' })
 function fixture(json = encodeAgentDefinition(definition)) {
@@ -54,4 +68,29 @@ test('an already-cancelled export does not read storage or open a file operation
   await management.exportSaved('original', controller.signal)
   expect(repository.get).not.toHaveBeenCalled()
   expect(files.exportJsonFile).not.toHaveBeenCalled()
+})
+
+test('passes cancellation through the real native export so an interrupted write cannot publish or share later', async () => {
+  const { repository } = fixture()
+  let startWrite!: () => void
+  const writing = new Promise<void>(resolve => { startWrite = resolve })
+  let finishWrite!: () => void
+  const written = new Promise<void>(resolve => { finishWrite = resolve })
+  jest.mocked(FileSystem.writeAsStringAsync).mockImplementationOnce(() => { startWrite(); return written })
+  const port = createExpoPortableDataTransferPort({ maxImportBytes: 64, exportDialogTitle: () => 'Export' })
+  const exportJsonFile = jest.fn(port.exportJsonFile)
+  const management = createAgentDefinitionManagement({ repository, files: { ...port, exportJsonFile }, newId: () => 'local-copy' })
+  const controller = new AbortController()
+  const exporting = management.exportSaved('original', controller.signal).then(() => undefined, error => error)
+  await writing
+  controller.abort()
+  finishWrite()
+  const failure = await exporting
+
+  expect(publishPortableJsonFileToDownloads).not.toHaveBeenCalled()
+  expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+  expect(Sharing.shareAsync).not.toHaveBeenCalled()
+  expect(failure).toMatchObject({ name: 'AbortError' })
+  expect(exportJsonFile).toHaveBeenCalledWith(encodeAgentDefinition(definition), { signal: controller.signal })
+  expect(exportJsonFile.mock.calls[0][1]?.signal).toBe(controller.signal)
 })
