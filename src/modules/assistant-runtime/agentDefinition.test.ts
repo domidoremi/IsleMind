@@ -10,6 +10,26 @@ test('versioned definitions use safe defaults and round trip as data only', () =
   expect(original.modelBinding.actionCapability).toBe('text_only')
 })
 
+test('decodes one leading BOM without changing instruction text', () => {
+  const original = { ...definition(), instructions: '  \uFEFFKeep this text\uFEFF\n ' }
+  expect(decodeAgentDefinition(`\uFEFF${encodeAgentDefinition(original)}`)).toEqual(original)
+})
+
+test.each(['\uFEFF\uFEFF{}', ' \uFEFF{}', '\uFEFF{"schema":', '\uFEFF'])(
+  'keeps invalid JSON invalid when the source is %j', source => {
+    expect(() => decodeAgentDefinition(source)).toThrow(SyntaxError)
+  },
+)
+
+test('counts the BOM toward the original UTF-8 import byte limit', () => {
+  const original = definition()
+  const json = encodeAgentDefinition(original)
+  const atLimit = `\uFEFF${json.padEnd(MAX_AGENT_DEFINITION_BYTES - 3, ' ')}`
+  const overLimit = `\uFEFF${json.padEnd(MAX_AGENT_DEFINITION_BYTES - 2, ' ')}`
+  expect(decodeAgentDefinition(atLimit)).toEqual(original)
+  expect(() => decodeAgentDefinition(overLimit)).toThrow('Agent definition exceeds size limit')
+})
+
 test.each(['apiKey', 'credentials', 'baseUrl', 'grants', 'script', '__proto__'])('rejects untrusted top-level %s instead of importing executable authority', (key) => {
   const source = JSON.parse(encodeAgentDefinition(definition()))
   Object.defineProperty(source, key, { value: 'untrusted', enumerable: true })

@@ -30,6 +30,14 @@ test('import is an unsaved preview with a fresh identity and never overwrites or
   expect(repository.remove).not.toHaveBeenCalled()
 })
 
+test('imports a BOM-prefixed file as an unsaved preview with a fresh identity', async () => {
+  const original = { ...definition, revision: 4, instructions: '\uFEFFKeep this text\uFEFF' }
+  const { repository, management } = fixture(`\uFEFF${encodeAgentDefinition(original)}`)
+  await expect(management.importDraft()).resolves.toEqual({ ...original, id: 'local-copy', revision: 1 })
+  expect(repository.save).not.toHaveBeenCalled()
+  expect(repository.remove).not.toHaveBeenCalled()
+})
+
 test('rejects unknown authority fields before any save and handles cancellation without mutation', async () => {
   const { repository, files, management } = fixture(JSON.stringify({ ...definition, credentials: { secret: 'untrusted' } }))
   await expect(management.importDraft()).rejects.toThrow()

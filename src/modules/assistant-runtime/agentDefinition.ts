@@ -66,7 +66,7 @@ export function parseAgentDefinition(value: unknown): AgentDefinition {
 
 export function decodeAgentDefinition(json: string): AgentDefinition {
   assertDefinitionSize(json)
-  return parseAgentDefinition(JSON.parse(json))
+  return parseAgentDefinition(JSON.parse(json.replace(/^\uFEFF/, '')))
 }
 
 export function encodeAgentDefinition(definition: AgentDefinition): string {
