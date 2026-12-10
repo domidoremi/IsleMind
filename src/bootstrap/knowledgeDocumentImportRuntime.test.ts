@@ -365,6 +365,46 @@ it('waits for a late picker result and owned temporary-copy cleanup without disp
   await rejection
 })
 
+it.each([false, true])('honors cancellation that begins during temporary-copy cleanup (background upgrade: %s)', async backgroundUpgrade => {
+  let enterCleanup!: () => void
+  const cleanupStarted = new Promise<void>(resolve => { enterCleanup = resolve })
+  let finishCleanup!: () => void
+  const cleanup = new Promise<void>(resolve => { finishCleanup = resolve })
+  let finishUpgrade!: () => void
+  const upgrade = new Promise<void>(resolve => { finishUpgrade = resolve })
+  jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{
+    name: 'qa.txt', uri: 'file:///owned-cache/qa.txt', mimeType: 'text/plain', size: 10, lastModified: 0,
+  }] })
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce('Owned local text')
+  jest.mocked(FileSystem.deleteAsync).mockImplementationOnce(() => { enterCleanup(); return cleanup })
+  mockImport.mockImplementationOnce(async () => {
+    if (backgroundUpgrade) mockObserveUpgrade.mock.calls[0][0](upgrade)
+    return { documentId: 'owned-document', title: 'qa.txt', chunkCount: 1 }
+  })
+  const controller = new AbortController()
+  let settled = false
+  const outcome = importKnowledgeFile(undefined, undefined, { signal: controller.signal })
+    .then(result => { settled = true; return { result } }, (error: unknown) => { settled = true; return { error } })
+
+  try {
+    expect(await Promise.race([cleanupStarted.then(() => true), outcome.then(() => false)])).toBe(true)
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith('file:///owned-cache/qa.txt', { idempotent: true })
+    controller.abort()
+    expect(settled).toBe(false)
+    finishCleanup()
+    if (backgroundUpgrade) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(settled).toBe(false)
+    }
+    finishUpgrade()
+    await expect(outcome).resolves.toMatchObject({ error: { name: 'AbortError' } })
+  } finally {
+    finishCleanup()
+    finishUpgrade()
+    await outcome
+  }
+})
+
 it('does not release cancelled partial-import readback before the actual importer records its recoverable status', async () => {
   const { createKnowledgeDocumentImporter } = jest.requireActual('@/modules/knowledge/application/knowledgeDocumentImporter')
   const documents: any[] = []

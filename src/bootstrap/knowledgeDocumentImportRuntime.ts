@@ -59,6 +59,7 @@ export async function importKnowledgeFile(
   provider = snapshotProviderConfiguration(provider)
   const lifetime = beginKnowledgeImport(options.signal)
   const { signal } = lifetime
+  const upgrades: Promise<void>[] = []
   let importUri: string | undefined
   let importTitle: string | undefined
   let sourceType: 'text' | 'pdf' | undefined
@@ -105,6 +106,7 @@ export async function importKnowledgeFile(
         provider,
         options,
         lifetime,
+        upgrades,
       )
       throwIfAborted(signal)
       return { ok: true, message: st('contextImport.importedFile', { name: asset.name }) }
@@ -157,6 +159,7 @@ export async function importKnowledgeFile(
       provider,
       options,
       lifetime,
+      upgrades,
     )
     throwIfAborted(signal)
     return { ok: true, message: st('contextImport.pdfImported', { name: asset.name }) }
@@ -182,8 +185,15 @@ export async function importKnowledgeFile(
     }
     throw error
   } finally {
-    lifetime.close()
-    await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
+    try {
+      await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
+      if (signal.aborted) {
+        await Promise.all(upgrades)
+        throwIfAborted(signal)
+      }
+    } finally {
+      lifetime.close()
+    }
   }
 }
 
@@ -266,10 +276,10 @@ async function importKnowledgeDocumentThroughTarget(
   provider: AIProvider | undefined,
   options: KnowledgeDocumentImportOptions,
   lifetime: ReturnType<typeof beginKnowledgeImport>,
+  upgrades: Promise<void>[] = [],
 ) {
   const { signal, trackEffect } = lifetime
   const { settings } = options
-  const upgrades: Promise<void>[] = []
   const port = createKnowledgeDocumentImporter({
     repository: knowledgeRepository,
     index: createKnowledgeDocumentIndex({
