@@ -17,23 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.83",
-  "sourceAndroidVersionCode": 208,
-  "includedThroughCommit": "697a4b5bfd662e78fd89f020531b862d7eec9bcc",
+  "sourceVersion": "1.1.84",
+  "sourceAndroidVersionCode": 209,
+  "includedThroughCommit": "43a9259c3a17691b2680f66d80884ca9698f94f2",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.82",
-    "previousVersionCommit": "cfc1b04480430071ee0f1fb864e78026e1f021f2",
-    "previousIncludedThroughCommit": "3c4c01127d1a23eb4c3ae3c6acd1e9b9af5d604a",
+    "previousVersion": "1.1.83",
+    "previousVersionCommit": "f20ed5002fb8e8a27a7ee8ae4af3739652dd84b9",
+    "previousIncludedThroughCommit": "697a4b5bfd662e78fd89f020531b862d7eec9bcc",
     "verifiedLatestPushes": [
-      "70326a5a3dd55ff19b6a2581d870e761e154f609",
-      "ad3d0f9ec7b0e9a9e8ad40782868205c460e424c",
-      "fa01c4666e3a7f1ccb6edbeb28776babc6265ff2",
-      "4f4a8174773041a74dca2a1dcfffd85c7e117178",
-      "fd0e6e6a2dc6d3901e705fdb1a0bc58f2f2cbf8b",
-      "697a4b5bfd662e78fd89f020531b862d7eec9bcc"
+      "00bd229998a0e04c8fe1c3f53fabef3a276dc2bf",
+      "687741d7715b9b74425784084736931ae47bd55a",
+      "19a200f5d9ad51d96a3f709d102ca4f836582fa6",
+      "706f664fcf91a25e994d6c0072d0ef2fdd5e5397",
+      "43a9259c3a17691b2680f66d80884ca9698f94f2"
     ],
-    "checkpointReason": "Error report, usage detail/export and runtime log copying now use the shared Web clipboard write lock. Page error report copying adds pending, success and failure feedback tied to the error report identity. Provider bulk import acquires its read lock before awaiting clipboard availability and keeps old completions from unlocking a newer import. Provider connection editing rejects clipboard work from an earlier provider session, including switching away and back. These fixes prevent duplicate imports and stale connection drafts and improve diagnostic copying reliability enough to warrant a source patch. The bulk-import regressions exposed three failures before the fix; its complete suite passed 59 cases. Six provider-session regressions failed before the fix; the two complete ApiKeyPanel suites passed 152 cases. The related root error/layout suites passed 85 cases. TypeScript, product-experience and theme-prepaint checks passed for the affected changes. The theme-web-bridge check could not resolve animal-island-ui-rn/theme, so its 34 assertions remain unverified. All 22 release version contract tests passed. Direct consistency checks confirmed source 1.1.83/208, the six pushed repair commits, three-language notes and links, and unchanged APK candidate and publication identity. All six repair commits were pushed to main; all 41 Actions run IDs remained unchanged. Tests used local fixtures and mocked clipboard APIs. Actual browser activation, permissions, legacy fallback and system sharing, and Android/iOS device behavior remain unverified. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Provider file import holds a synchronous lock while choosing, reading and cleaning up a file, preventing duplicate appends and stale cleanup from unlocking a newer session. Web selection now uses the existing browser picker helper and passes its File directly to the bounded reader without Base64 encoding or blob URLs; canceling, closing, hiding or reviewing the draft releases the pending input and listeners. Usage detail summary copying rejects handlers from an unmounted page. These changes improve import correctness, memory bounds and operation lifetimes enough to warrant a source patch. The usage detail regressions exposed four failures before the fix and its complete suite passed 26 cases. The earlier file-size regression exposed one failure, the three reentry regressions exposed three failures, and the browser picker regressions exposed six failures before their fixes. The final complete import suite passed 73 cases, with 94 tests passing across it and the browser picker and bounded reader suites. Final TypeScript and product-experience checks passed. The Node theme bridge loader restored all 34 previously unverified scenarios and the complete theme-prepaint command passed. All 22 release version contract tests and four website identity tests passed. Direct consistency checks confirmed source 1.1.84/209, the five repair commits, three-language notes and links, and unchanged APK candidate and publication identity. All five repair commits were pushed to main; all 41 Actions run IDs remained unchanged. A real browser check of the public Expo picker and bounded reader confirmed oversized-file rejection before File.text or Base64 encoding and a single read of a small valid file. The browser helper was separately exercised with an actual file chooser selection and with dispatched DOM cancel/abort events. Full-page browser picker interaction, system-dialog cancellation, native file-picker interaction and rapid taps, actual clipboard activation, permissions, legacy fallback and system sharing, and Android/iOS device behavior remain unverified. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
