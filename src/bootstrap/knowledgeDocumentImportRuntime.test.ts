@@ -52,6 +52,19 @@ beforeEach(() => {
   mockSettings = { embeddingMode: 'local', localEmbeddingModelId: 'reviewed-local' } as Settings
 })
 
+it.each([
+  { input: 'Plain text', text: 'Plain text', size: 10 },
+  { input: '知'.repeat(1024), text: '知'.repeat(1024), size: 3072 },
+  { input: '📚🧠', text: '📚🧠', size: 8 },
+  { input: ' \n 知识 📚 \t ', text: '知识 📚', size: 11 },
+])('records $size UTF-8 bytes for pasted text while preserving its trimmed body', async ({ input, text, size }) => {
+  const signal = new AbortController().signal
+  await expect(importKnowledgePlainText('  Pasted notes  ', input, undefined, { signal }))
+    .resolves.toEqual({ ok: true, message: 'contextImport.pastedTextImported' })
+  expect(mockImport).toHaveBeenCalledTimes(1)
+  expect(mockImport).toHaveBeenCalledWith({ title: 'Pasted notes', mimeType: 'text/plain', size, text }, { signal: expect.any(AbortSignal) })
+})
+
 it.each(['explicit', 'current'] as const)('retains the %s indexing settings before awaited repository admission', async mode => {
   let admit!: () => void
   mockInitialize.mockImplementationOnce(() => new Promise<[]>(resolve => { admit = () => resolve([]) }))

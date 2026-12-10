@@ -204,7 +204,7 @@ export async function importKnowledgePlainText(
     const content = text.trim()
     if (!content) return { ok: false, message: st('contextImport.emptyText') }
     await importKnowledgeDocumentThroughTarget(
-      { title: resolvedTitle, mimeType: 'text/plain', size: content.length, text: content },
+      { title: resolvedTitle, mimeType: 'text/plain', size: new TextEncoder().encode(content).byteLength, text: content },
       provider,
       options,
       lifetime,
