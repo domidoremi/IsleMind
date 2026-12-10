@@ -1,16 +1,16 @@
 import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { BackHandler, Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { router, useFocusEffect, type Href } from 'expo-router'
 import { useTranslation } from 'react-i18next'
-import * as Clipboard from 'expo-clipboard'
 import { redactSensitiveText } from '@/core'
 import type { UsageDetailReference, UsageExecutionDetail } from '@/modules/diagnostics'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, useIsleDialog } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { ThemeDetailFrame } from '@/presentation/app-shell/ThemeDetailFrame'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { redactedUsageExecutionSummary, usageCostSources, usageKnownCost } from '@/presentation/features/settings/usageExecutionPresentation'
@@ -29,6 +29,8 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const dialog = useIsleDialog()
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
+  const summaryCopyPending = Platform.OS === 'web' && clipboardWritePending
   const [state, setState] = useState<{ kind: 'loading' | 'missing' | 'error' } | { kind: 'ready'; detail: UsageExecutionDetail }>({ kind: 'loading' })
   const [reload, setReload] = useState(0)
   const titleRef = useRef<View>(null)
@@ -125,8 +127,9 @@ export function UsageExecutionDetailScreen({ reference, params, loadDetail }: {
             .map(name => <Text key={name} style={[typography.body, { color: colors.text }]}>{t('routing.receipt', { name: redactSensitiveText(name) })}</Text>)}
           {state.detail.truncated ? <Text accessibilityRole="alert" style={[typography.body, { color: colors.ui.tone.warning.foreground }]}>{t('usage.detailTruncated')}</Text> : null}
           <View style={styles.actions}>
-            <IsleButton label={t('usage.copyRedactedSummary')} onPress={() => {
-              void Clipboard.setStringAsync(redactedUsageExecutionSummary(state.detail, t, i18n.language)).then(ok => {
+            <IsleButton label={t('usage.copyRedactedSummary')} disabled={summaryCopyPending} busy={summaryCopyPending} onPress={() => {
+              if (Platform.OS === 'web' && isWebClipboardWritePending()) return
+              void writeClipboardText(redactedUsageExecutionSummary(state.detail, t, i18n.language)).then(ok => {
                 dialog.toast({ title: t(ok ? 'common.copied' : 'chat.clipboardUnavailable'), tone: ok ? 'mint' : 'danger' })
               }).catch(() => dialog.toast({ title: t('chat.clipboardUnavailable'), tone: 'danger' }))
             }} />

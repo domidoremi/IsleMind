@@ -1,6 +1,9 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { BackHandler, Platform } from 'react-native'
+import * as Clipboard from 'expo-clipboard'
+import { IsleButton } from '@/components/ui/isle'
 import type { UsageExecutionDetail, UsageRecord } from '@/modules/diagnostics'
+import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { buildUsageRecordFilter, parseUsageRoute } from '@/presentation/features/settings/usageNavigation'
 import { useSettingsStore } from '@/store/settingsStore'
 import { UsageExecutionDetailScreen } from './UsageExecutionDetailScreen'
@@ -9,6 +12,7 @@ const mockPush = jest.fn(), mockReplace = jest.fn(), mockBack = jest.fn(), mockT
 let mockHasBack = false, mockFocused = true
 let mockTitle: ReturnType<typeof webFocusHost>['title'] | undefined
 const initialProviders = useSettingsStore.getState().providers
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('expo-router', () => ({ router: { push: (...args: unknown[]) => mockPush(...args), replace: (...args: unknown[]) => mockReplace(...args),
   back: () => mockBack(), canGoBack: () => mockHasBack },
   useFocusEffect: (callback: () => unknown) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
@@ -21,7 +25,12 @@ jest.mock('@/presentation/app-shell/ThemeDetailFrame', () => ({ ThemeDetailFrame
   useImperativeHandle(titleRef, () => mockTitle, [])
   return <View><Pressable testID="page-back" onPress={onBack}><Text>Back</Text></Pressable>{children}</View>
 } }))
-jest.mock('@/components/ui/isle', () => ({ ...jest.requireActual('@/components/ui/isle'), useIsleDialog: () => ({ toast: mockToast }) }))
+jest.mock('@/components/ui/isle', () => {
+  const actual = jest.requireActual<typeof import('@/components/ui/isle')>('@/components/ui/isle')
+  return { ...actual, useIsleDialog: () => ({ toast: mockToast }),
+    IsleButton: jest.fn((props: import('@/components/ui/isle').IsleButtonProps) => <actual.IsleButton {...props} />),
+  }
+})
 const attempt = (id: string, overrides: Partial<UsageRecord> = {}): UsageRecord => ({
   schema: 'islemind.usage-record.v1', id, attemptIdentity: id, occurredAt: 100, completedAt: 200,
   providerId: 'original', providerName: 'Connection at execution', requestedModel: 'selected', upstreamModel: 'upstream',
@@ -42,7 +51,173 @@ function detail(): UsageExecutionDetail {
     summary: summarizeUsageRecords(attempts), truncated: false }
 }
 beforeEach(() => { jest.clearAllMocks(); mockHasBack = false; mockFocused = true; mockTitle = undefined })
-afterEach(() => { useSettingsStore.setState({ providers: initialProviders }); jest.restoreAllMocks() })
+afterEach(() => { useSettingsStore.setState({ providers: initialProviders }); jest.mocked(Clipboard.setStringAsync).mockReset(); jest.restoreAllMocks() })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail })
+  return { promise, resolve, reject }
+}
+
+async function renderCopySummaryScreen() {
+  const value = detail(), loader = jest.fn(async () => value)
+  const view = await render(<UsageExecutionDetailScreen reference={value.reference} params={{}} loadDetail={loader} />)
+  await view.findByTestId('usage-execution-detail')
+  return view
+}
+
+function summaryCopyHandler(view: Awaited<ReturnType<typeof render>>): () => void {
+  expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeTruthy()
+  const handler = jest.mocked(IsleButton).mock.calls.filter(([props]) => props.label === 'usage.copyRedactedSummary').pop()?.[0].onPress
+  if (!handler) throw new Error('Summary copy handler is unavailable')
+  return handler as () => void
+}
+
+it('blocks same-tick Web summary copies without replay or failure feedback', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = deferred<boolean>()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(pending.promise).mockResolvedValue(true)
+  const view = await renderCopySummaryScreen()
+  try {
+    const copy = summaryCopyHandler(view)
+    await act(() => { copy(); copy() })
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledWith(expect.stringContaining('usage.requestDetail'))
+    expect(isWebClipboardWritePending()).toBe(true)
+    const button = view.getByRole('button', { name: 'usage.copyRedactedSummary' })
+    expect(button).toBeDisabled()
+    expect(button.props.accessibilityState.busy).toBe(true)
+    expect(mockToast).not.toHaveBeenCalled()
+
+    await act(async () => { pending.resolve(true); await pending.promise })
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
+    expect(mockToast).toHaveBeenCalledWith({ title: 'common.copied', tone: 'mint' })
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeEnabled()
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' }).props.accessibilityState.busy).toBe(false)
+    expect(write).toHaveBeenCalledTimes(1)
+  } finally {
+    await act(async () => { pending.resolve(true); await pending.promise })
+    await view.unmount()
+  }
+})
+
+it('ignores an older summary handler while an external Web write owns the clipboard across remounts', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = deferred<boolean>()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(pending.promise).mockResolvedValue(true)
+  let view = await renderCopySummaryScreen()
+  let external: Promise<boolean> | undefined
+  try {
+    const copy = summaryCopyHandler(view)
+    await act(() => { external = writeClipboardText('Another source') })
+    expect(isWebClipboardWritePending()).toBe(true)
+    await act(() => copy())
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeDisabled()
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' }).props.accessibilityState.busy).toBe(true)
+
+    await view.unmount()
+    view = await renderCopySummaryScreen()
+    const button = view.getByRole('button', { name: 'usage.copyRedactedSummary' })
+    expect(button).toBeDisabled()
+    expect(button.props.accessibilityState.busy).toBe(true)
+    await fireEvent.press(button)
+    await act(() => summaryCopyHandler(view)())
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(mockToast).not.toHaveBeenCalled()
+
+    await act(async () => { pending.resolve(true); await external })
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeEnabled()
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' }).props.accessibilityState.busy).toBe(false)
+    expect(mockToast).not.toHaveBeenCalled()
+    await fireEvent.press(view.getByRole('button', { name: 'usage.copyRedactedSummary' }))
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
+    expect(mockToast).toHaveBeenCalledWith({ title: 'common.copied', tone: 'mint' })
+    expect(write).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => { pending.resolve(true); await external })
+    await view.unmount()
+  }
+})
+
+it('keeps a Web summary write owned after its initiating screen unmounts', async () => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = deferred<boolean>()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(pending.promise).mockResolvedValue(true)
+  let view = await renderCopySummaryScreen()
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'usage.copyRedactedSummary' }))
+    expect(isWebClipboardWritePending()).toBe(true)
+    await view.unmount()
+    view = await renderCopySummaryScreen()
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeDisabled()
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' }).props.accessibilityState.busy).toBe(true)
+    await act(() => summaryCopyHandler(view)())
+    expect(write).toHaveBeenCalledTimes(1)
+
+    await act(async () => { pending.resolve(true); await pending.promise })
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeEnabled()
+    await fireEvent.press(view.getByRole('button', { name: 'usage.copyRedactedSummary' }))
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2))
+  } finally {
+    await act(async () => { pending.resolve(true); await pending.promise })
+    await view.unmount()
+  }
+})
+
+it.each(['false', 'reject'] as const)('releases a failed Web summary copy and permits a fresh retry after %s', async outcome => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const pending = deferred<boolean>()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(pending.promise).mockResolvedValue(true)
+  const view = await renderCopySummaryScreen()
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'usage.copyRedactedSummary' }))
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeDisabled()
+    await act(async () => {
+      if (outcome === 'reject') pending.reject(new Error('Clipboard unavailable'))
+      else pending.resolve(false)
+      await pending.promise.catch(() => undefined)
+    })
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
+    expect(mockToast).toHaveBeenCalledWith({ title: 'chat.clipboardUnavailable', tone: 'danger' })
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeEnabled()
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' }).props.accessibilityState.busy).toBe(false)
+
+    await fireEvent.press(view.getByRole('button', { name: 'usage.copyRedactedSummary' }))
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(2))
+    expect(mockToast).toHaveBeenLastCalledWith({ title: 'common.copied', tone: 'mint' })
+    expect(write).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => { pending.resolve(true); await pending.promise.catch(() => undefined) })
+    await view.unmount()
+  }
+})
+
+it.each(['android', 'ios'] as const)('preserves concurrent native summary copies on %s', async runtime => {
+  jest.replaceProperty(Platform, 'OS', runtime)
+  const pending = deferred<boolean>()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(pending.promise).mockResolvedValue(true)
+  const view = await renderCopySummaryScreen()
+  try {
+    const copy = summaryCopyHandler(view)
+    await act(() => { copy(); copy() })
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' })).toBeEnabled()
+    expect(view.getByRole('button', { name: 'usage.copyRedactedSummary' }).props.accessibilityState.busy).toBe(false)
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
+    await act(async () => { pending.resolve(true); await pending.promise })
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(2))
+  } finally {
+    await act(async () => { pending.resolve(true); await pending.promise })
+    await view.unmount()
+  }
+})
 
 function webFocusHost() {
   jest.replaceProperty(Platform, 'OS', 'web')

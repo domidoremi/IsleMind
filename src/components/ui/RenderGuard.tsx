@@ -1,7 +1,6 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Component, type ErrorInfo, type ReactNode, useSyncExternalStore } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
-import * as Clipboard from 'expo-clipboard'
 import { useTranslation } from 'react-i18next'
 import { AppIcon, appIconStroke } from '@/components/ui/AppIcon'
 import { IsleButton } from '@/components/ui/isle'
@@ -9,6 +8,7 @@ import { IslePanel } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import { logRenderError } from '@/services/runtimeHealthLog'
 import { useActionFeedback } from '@/hooks/useActionFeedback'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { ActionFeedback } from './ActionFeedback'
 
 interface RenderGuardProps {
@@ -92,14 +92,17 @@ class RenderGuardBoundary extends Component<RenderGuardBoundaryProps, RenderGuar
 
 function RenderGuardCopyAction({ text, label }: { text: string; label: string }) {
   const { t } = useTranslation()
-  const { colors } = useAppTheme()
   const feedback = useActionFeedback(text)
-  const pending = feedback.phase === 'pending'
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
+  const pending = feedback.phase === 'pending' || clipboardWritePending
   const copied = feedback.phase === 'success'
   return <View style={{ minWidth: 0, flexShrink: 1, alignItems: 'flex-start' }}>
     <IsleButton compact testID="render-guard-copy" label={copied ? t('common.copied') : label}
       icon={foreground => <AppIcon name={copied ? 'check' : 'copy'} color={foreground} size={13} />}
-      busy={pending} disabled={pending} onPress={() => void feedback.run(async () => await Clipboard.setStringAsync(text) === true)} />
+      busy={pending} disabled={pending} onPress={() => {
+        if (isWebClipboardWritePending()) return
+        void feedback.run(async () => await writeClipboardText(text) === true)
+      }} />
     <ActionFeedback testID="render-guard-copy-feedback" phase={feedback.phase} errorLabel={t('common.copyFailed')} />
   </View>
 }
