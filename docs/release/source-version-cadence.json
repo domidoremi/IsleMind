@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.102",
-  "sourceAndroidVersionCode": 227,
-  "includedThroughCommit": "45b448a4b1bf56119169737a09c2725c25b2cd62",
+  "sourceVersion": "1.1.103",
+  "sourceAndroidVersionCode": 228,
+  "includedThroughCommit": "d519588733d5efb936f112c282c96b4b8530dec1",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.101",
-    "previousVersionCommit": "653420d97cc61935c9cc9e214599437bd65fbadd",
-    "previousIncludedThroughCommit": "ac89abfe6811ddd69315298aa12fc4cf39d55268",
+    "previousVersion": "1.1.102",
+    "previousVersionCommit": "0521558d298c174043fc55cb67154e48a3221ab9",
+    "previousIncludedThroughCommit": "45b448a4b1bf56119169737a09c2725c25b2cd62",
     "verifiedLatestPushes": [
-      "45b448a4b1bf56119169737a09c2725c25b2cd62"
+      "d519588733d5efb936f112c282c96b4b8530dec1"
     ],
-    "checkpointReason": "Handled workflow cancellation now reaches the durable parent Chat run as an explicit activity outcome, correcting a cancelled message and activity being recorded as a successful run. This terminal-state consistency repair warrants a source patch. The existing cancellation terminal writer retains output and event-count checkpoints, permits cancellation before a deferred first provider dispatch, preserves output limits, reports persistence failures, and releases managed text. The new offline regressions failed against the previous implementation and passed after the repair. The workflow-run integration script passed with the real conversation starter, Chat workflow runtime, Assistant Runtime and in-memory run store. The managed-text and workflow reply starter suites passed 19 tests; four real SQLite first-dispatch checks passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Device, real MCP and native tool cancellation remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Model-generated memory candidates now derive source message IDs from the same last-six-message transcript supplied to the model, excluding older user turns, empty messages and unfinished turns. The production callers supply full conversation history, so the previous independent user-message window could persist sources absent from the model input. This persisted data-correctness repair warrants a source patch. Deterministic extraction retains its separate source window and existing candidate merging semantics. Both new offline regressions failed against the previous implementation and passed after the repair. The extraction, conversation runtime and bootstrap suites passed 12 tests; TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Device and real model extraction remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
