@@ -17,19 +17,23 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.80",
-  "sourceAndroidVersionCode": 205,
-  "includedThroughCommit": "7e6bf68b24d156b81433173fda2a94db3d7d76bc",
+  "sourceVersion": "1.1.81",
+  "sourceAndroidVersionCode": 206,
+  "includedThroughCommit": "f0385333811f533e25da06c13d2f00ba310192f9",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.79",
-    "previousVersionCommit": "5950837a6376b716b093c096e4b28315fe181190",
-    "previousIncludedThroughCommit": "4154d8c3a56ea851fe10f66cf5cf3f4202d5cb6b",
+    "previousVersion": "1.1.80",
+    "previousVersionCommit": "25d9d92183a790b606ccb0871ac80b467979ecd1",
+    "previousIncludedThroughCommit": "7e6bf68b24d156b81433173fda2a94db3d7d76bc",
     "verifiedLatestPushes": [
-      "9dbdf8c0bb81098f212239fffe0b3345f8fdcab5",
-      "7e6bf68b24d156b81433173fda2a94db3d7d76bc"
+      "ed2f92feeeb5478b7c7dc1b1d818ad21f08fffca",
+      "49367c7742d3f8ddae5a90a160794b3d72c09f56",
+      "451656b3eb516b2c645bfaf5c51c4fe6e22125f8",
+      "cc374409e0fef867e518defac370ff0c4e2e8b47",
+      "bd06d76cdee9c0b44de595f61672b9b385cba3e7",
+      "f0385333811f533e25da06c13d2f00ba310192f9"
     ],
-    "checkpointReason": "Android local speech waits for speech engine initialization before speaking and rechecks request ownership, so cancellation or replacement during initialization prevents obsolete utterances from entering Expo's delayed queue. All ten new Android regressions failed before repair; speech and composer voice tests passed all 54 cases, with 44 speech cases rerun after the final fixture type correction. Source and document copying now share a Web write lock that lasts through the complete Expo operation, including its legacy fallback, across content changes, navigation and unmount. All six new source regressions failed before repair; the full source screen suite passed 106 cases, the adapter passed seven, and 14 selected document copy regressions passed. TypeScript and diff checks passed. These repairs improve local speech cancellation and copy correctness sufficiently to warrant a source patch. Both repair commits were verified on remote main, with the complete Actions run ID list unchanged at 41. Tests used local fixtures; actual Android TTS cold-start timing and browser activation, permission and fallback timing remain unverified. The clipboard lock currently covers source and document copy entries only. GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Web message selection copying now shares the clipboard write lock and ignores feedback for replaced selections. Backup and assistant definition JSON imports accept one leading UTF-8 BOM while retaining original byte limits and validation. Native attachments and knowledge PDFs validate actual decoded Base64 byte counts against the 20 MiB limit and retain actual sizes. Knowledge file import cancellation remains effective during temporary-copy cleanup and waits for registered index upgrades before completing. These changes improve import correctness and copy reliability sufficiently to warrant a source patch. Message selection regression suites passed 192 cases; backup payload tests passed 127; assistant definition suites passed 38; attachment suites passed 75; the final knowledge file runtime suite passed 52, including two cleanup cancellation cases and native/browser PDF size regressions. New cancellation cases and four PDF size cases failed before repair. TypeScript, diff checks and all 22 release version contract tests passed. All six repair commits were pushed to main; the complete Actions run ID list remained unchanged at 41. Tests used local fixtures. Actual Android/iOS file reads, native picker and cleanup timing, and browser clipboard activation, permissions and fallback timing remain unverified. Single-message copy entries are not included in the shared clipboard lock in this checkpoint. GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
