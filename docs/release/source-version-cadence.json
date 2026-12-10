@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.79",
-  "sourceAndroidVersionCode": 204,
-  "includedThroughCommit": "4154d8c3a56ea851fe10f66cf5cf3f4202d5cb6b",
+  "sourceVersion": "1.1.80",
+  "sourceAndroidVersionCode": 205,
+  "includedThroughCommit": "7e6bf68b24d156b81433173fda2a94db3d7d76bc",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.78",
-    "previousVersionCommit": "dee4d316646ff200862b9ffa1dd8e82888f7c68d",
-    "previousIncludedThroughCommit": "99459018a9b5bb1e14f6bc197dbc935686eea487",
+    "previousVersion": "1.1.79",
+    "previousVersionCommit": "5950837a6376b716b093c096e4b28315fe181190",
+    "previousIncludedThroughCommit": "4154d8c3a56ea851fe10f66cf5cf3f4202d5cb6b",
     "verifiedLatestPushes": [
-      "975ee92529e0bf5cfdf4c69f732e6094b554fc3c",
-      "177209b41684cb0e85f8d1f95f67a69af4fe2809",
-      "4154d8c3a56ea851fe10f66cf5cf3f4202d5cb6b"
+      "9dbdf8c0bb81098f212239fffe0b3345f8fdcab5",
+      "7e6bf68b24d156b81433173fda2a94db3d7d76bc"
     ],
-    "checkpointReason": "Runtime log rotation retains recent complete records at and above capacity, and byte-range reads trim UTF-8 fragments before decoding; the new retention and strict UTF-8 cases failed before repair, and all 14 log tests passed afterward. Speech provider selection now forwards owner cancellation to pending credential reads; both runtime regressions failed before repair, all 42 speech/composer tests and seven existing storage cancellation cases passed. Media synthesis and transcription reject late response and body results, skip unnecessary encoding after cancellation and classify DOMException cancellation by name; all 12 new cancellation cases failed before repair, and all 117 related tests passed after repair including uncancelled rate-limit, ordinary failure and embedding cancellation checks. TypeScript and diff checks passed. These repairs improve log retention and audio cancellation correctness sufficiently to warrant a source patch. All three included repair commits were verified on remote main, with the complete Actions run ID list unchanged at 41. Tests used local fixtures; actual iOS/Android file I/O, native credential timing and response body timing remain unverified. Already-started native reads are not interrupted. GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Android local speech waits for speech engine initialization before speaking and rechecks request ownership, so cancellation or replacement during initialization prevents obsolete utterances from entering Expo's delayed queue. All ten new Android regressions failed before repair; speech and composer voice tests passed all 54 cases, with 44 speech cases rerun after the final fixture type correction. Source and document copying now share a Web write lock that lasts through the complete Expo operation, including its legacy fallback, across content changes, navigation and unmount. All six new source regressions failed before repair; the full source screen suite passed 106 cases, the adapter passed seven, and 14 selected document copy regressions passed. TypeScript and diff checks passed. These repairs improve local speech cancellation and copy correctness sufficiently to warrant a source patch. Both repair commits were verified on remote main, with the complete Actions run ID list unchanged at 41. Tests used local fixtures; actual Android TTS cold-start timing and browser activation, permission and fallback timing remain unverified. The clipboard lock currently covers source and document copy entries only. GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
