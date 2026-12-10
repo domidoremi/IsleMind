@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.87",
-  "sourceAndroidVersionCode": 212,
-  "includedThroughCommit": "e85c53202e39b97f8b1b2ca8409988257f6b91f1",
+  "sourceVersion": "1.1.88",
+  "sourceAndroidVersionCode": 213,
+  "includedThroughCommit": "4dce7522657b0af86e5165823f7a0fb31e1655b8",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.86",
-    "previousVersionCommit": "358eacb4aaee5edbc9a3afab1e86298686c677ba",
-    "previousIncludedThroughCommit": "d0650f7a283be393b016bd2f52596f47dc396abd",
+    "previousVersion": "1.1.87",
+    "previousVersionCommit": "d950fcf037112798418feeeae5ab880047337919",
+    "previousIncludedThroughCommit": "e85c53202e39b97f8b1b2ca8409988257f6b91f1",
     "verifiedLatestPushes": [
-      "5eb4bc2b3d186c6ee78ad07ae147d1cca06803a7",
-      "e85c53202e39b97f8b1b2ca8409988257f6b91f1"
+      "4dce7522657b0af86e5165823f7a0fb31e1655b8"
     ],
-    "checkpointReason": "Desktop connection handshakes now reject superseded connect, recovery and confirmation attempts so late results cannot replace a newer target or reconnect after disconnection. Desktop session creation now stops further requests after its page unmounts while leaving submitted commands in the native outbox. Both changes protect the reliability of primary desktop workflows and warrant a source patch. The native core passed 52 unit tests, one process-recovery integration test and Clippy with warnings denied; the desktop page suite passed 35 tests. Three native regressions and four page regressions failed on the old implementation, while two native compatibility flows passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. The product-experience gate and 26 source-version and website tests passed. Real-device handshake reordering and page-navigation end-to-end behavior remain unverified. Both repair commits were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Gallery and camera selection now propagate the chat draft cancellation signal through image metadata, compression and reading. Invalidated drafts stop subsequent processing while already admitted native transforms and file reads finish before temporary resources are removed. Cancellation no longer falls back to accepting the original image. This protects the reliability and resource lifecycle of the primary chat attachment workflow and warrants a source patch. Three affected suites passed 93 tests, followed by two added Web gallery and camera read-cancellation cases; ten new cancellation regressions failed on the old implementation. TypeScript passed with the pre-existing user-edited source-detail test excluded. The source-version and website contracts passed 26 tests. Independent review found no material issue. Real-device gallery, camera and draft-switch cancellation behavior remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
