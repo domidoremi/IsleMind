@@ -52,19 +52,20 @@ export async function compressImage(
   }
 
   const originalSize = existingFileSize(info)
+  const originalResult: CompressionResult = {
+    uri,
+    originalSize,
+    compressedSize: originalSize,
+    compressionRatio: 1,
+    savings: 0,
+  }
 
   // 如果文件已经足够小，跳过压缩
   if (originalSize < opts.maxSizeBytes) {
     if (__DEV__) {
       console.log(`[ImageCompression] Skipped: ${originalSize} bytes < ${opts.maxSizeBytes} bytes`)
     }
-    return {
-      uri,
-      originalSize,
-      compressedSize: originalSize,
-      compressionRatio: 1,
-      savings: 0,
-    }
+    return originalResult
   }
 
   let compressedUri: string | undefined
@@ -94,6 +95,12 @@ export async function compressImage(
     // 获取压缩后文件信息
     const compressedInfo = await FileSystem.getInfoAsync(result.uri)
     const compressedSize = existingFileSize(compressedInfo)
+    if (!(compressedSize > 0 && compressedSize < originalSize)) {
+      if (compressedUri !== uri) {
+        await deleteTemporaryImportCopy(compressedUri, { assumeTemporaryCopy: true })
+      }
+      return originalResult
+    }
 
     const compressionRatio = originalSize > 0 ? compressedSize / originalSize : 1
     const savings = ((1 - compressionRatio) * 100).toFixed(1)
@@ -119,13 +126,7 @@ export async function compressImage(
       await deleteTemporaryImportCopy(compressedUri, { assumeTemporaryCopy: true })
     }
     // 压缩失败时返回原始图片
-    return {
-      uri,
-      originalSize,
-      compressedSize: originalSize,
-      compressionRatio: 1,
-      savings: 0,
-    }
+    return originalResult
   }
 }
 

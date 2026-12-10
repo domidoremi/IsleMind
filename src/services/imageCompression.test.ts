@@ -83,6 +83,32 @@ it('skips dimension lookup and transformation below the byte threshold', async (
   expect(manipulate).not.toHaveBeenCalled()
 })
 
+it.each([
+  { output: 'larger than the source', size: 7 * MiB },
+  { output: 'the same size as the source', size: 6 * MiB },
+  { output: 'empty', size: 0 },
+  { output: 'missing', size: undefined },
+])('keeps the source format and removes an output that is $output', async ({ size }) => {
+  jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => uri === sourceUri
+    ? { exists: true, uri, isDirectory: false, modificationTime: 1, size: sourceBytes }
+    : size === undefined ? { exists: false, uri, isDirectory: false }
+      : { exists: true, uri, isDirectory: false, modificationTime: 1, size })
+
+  await expect(compressImage(sourceUri)).resolves.toEqual({
+    uri: sourceUri, originalSize: sourceBytes, compressedSize: sourceBytes, compressionRatio: 1, savings: 0,
+  })
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(outputUri, { idempotent: true })
+})
+
+it('never deletes the source if transformation returns the original URI', async () => {
+  manipulate.mockResolvedValueOnce({ uri: sourceUri, width: 1920, height: 1440 })
+  await expect(compressImage(sourceUri)).resolves.toEqual({
+    uri: sourceUri, originalSize: sourceBytes, compressedSize: sourceBytes, compressionRatio: 1, savings: 0,
+  })
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+})
+
 it('preserves the original format when image dimensions cannot be decoded', async () => {
   const failure = new Error('Image dimension lookup failed')
   jest.mocked(Image.getSize).mockImplementationOnce((_uri, _success, onFailure) => onFailure?.(failure))

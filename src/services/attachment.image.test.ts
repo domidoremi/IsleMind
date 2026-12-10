@@ -94,10 +94,23 @@ it('retains an existing JPEG extension after transcoding', async () => {
   await expect(takePhoto()).resolves.toMatchObject({ name: 'photo.JPEG', mimeType: 'image/jpeg', base64: jpegBase64 })
 })
 
-it('reports JPEG after a successful transcode even when it does not save bytes', async () => {
-  compressedSize = originalSize + 100
+it.each([
+  { source: 'library', pick: pickImage, extraBytes: 100 },
+  { source: 'camera', pick: takePhoto, extraBytes: 100 },
+  { source: 'library', pick: pickImage, extraBytes: 0 },
+  { source: 'camera', pick: takePhoto, extraBytes: 0 },
+])('keeps the $source image format and bytes when transcoding adds $extraBytes bytes', async ({ pick, extraBytes }) => {
+  compressedSize = originalSize + extraBytes
   selectImage('screenshot.png', 'image/png')
-  await expect(pickImage()).resolves.toMatchObject({ name: 'screenshot.jpg', mimeType: 'image/jpeg', size: compressedSize })
+  await expect(pick()).resolves.toMatchObject({
+    uri: originalUri, name: 'screenshot.png', mimeType: 'image/png', size: originalSize, base64: originalBase64,
+  })
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(originalUri, { encoding: 'base64' })
+  expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual([
+    [jpegUri, { idempotent: true }],
+    [originalUri, { idempotent: true }],
+  ])
 })
 
 it('preserves the source format and name when compression is skipped', async () => {
