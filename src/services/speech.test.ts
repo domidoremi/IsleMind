@@ -1,7 +1,8 @@
 import { AbortController as NativeAbortController } from 'abort-controller'
+import { Platform } from 'react-native'
 import type { AIProvider } from '@/types/providerContracts'
 import { DEFAULT_PROVIDER_CAPABILITIES } from '@/modules/providers'
-import { speakText, startLocalAudioRecording, stopLocalAudioRecording, stopSpeaking, transcribeLocalAudio } from './speech'
+import { speakText, speakTextLocally, startLocalAudioRecording, stopLocalAudioRecording, stopSpeaking, transcribeLocalAudio } from './speech'
 
 const mockSynthesizeSpeech = jest.fn()
 const mockTranscribe = jest.fn()
@@ -12,6 +13,7 @@ const mockCreatePlayer = jest.fn()
 const mockSetAudioMode = jest.fn()
 const mockSpeak = jest.fn()
 const mockStop = jest.fn()
+const mockGetVoices = jest.fn()
 const mockGetPrimaryConfiguredProvider = jest.fn()
 
 jest.mock('expo-file-system/legacy', () => ({
@@ -21,7 +23,10 @@ jest.mock('expo-file-system/legacy', () => ({
   writeAsStringAsync: (...args: unknown[]) => mockWrite(...args),
   deleteAsync: (...args: unknown[]) => mockDelete(...args),
 }))
-jest.mock('expo-speech', () => ({ speak: (...args: unknown[]) => mockSpeak(...args), stop: () => mockStop() }))
+jest.mock('expo-speech', () => ({
+  speak: (...args: unknown[]) => mockSpeak(...args), stop: () => mockStop(),
+  getAvailableVoicesAsync: () => mockGetVoices(),
+}))
 jest.mock('expo-audio', () => ({
   createAudioPlayer: (...args: unknown[]) => mockCreatePlayer(...args),
   setAudioModeAsync: (...args: unknown[]) => mockSetAudioMode(...args),
@@ -64,6 +69,7 @@ beforeEach(() => {
   mockDelete.mockResolvedValue(undefined)
   mockCreatePlayer.mockImplementation(player)
   mockSetAudioMode.mockResolvedValue(undefined)
+  mockGetVoices.mockResolvedValue([])
 })
 afterEach(() => stopSpeaking())
 
@@ -328,6 +334,150 @@ it('reads locally when the default provider changes before lookup completes', as
   await expect(speakText('Readable without a provider')).resolves.toBeUndefined()
   expect(mockSpeak).toHaveBeenCalledWith('Readable without a provider', expect.any(Object))
   expect(mockSynthesizeSpeech).not.toHaveBeenCalled()
+})
+
+describe('Android local speech initialization', () => {
+  const localProvider: AIProvider = { ...provider, capabilities: { ...DEFAULT_PROVIDER_CAPABILITIES, speech: false } }
+
+  beforeEach(() => { jest.replaceProperty(Platform, 'OS', 'android') })
+  afterEach(() => { jest.restoreAllMocks() })
+
+  it.each([['modern', AbortController], ['React Native', NativeAbortController]] as const)(
+    'does not enqueue speech after %s owner cancellation during initialization', async (_runtime, Controller) => {
+      const controller = new Controller()
+      const signal = controller.signal as unknown as AbortSignal
+      const removeListener = jest.spyOn(signal, 'removeEventListener')
+      const ready = deferred<[]>()
+      mockGetVoices.mockReturnValueOnce(ready.promise)
+      const reading = speakText('Leave before local speech is ready', localProvider, signal)
+
+      controller.abort()
+      ready.resolve([])
+      await reading
+
+      expect(mockSpeak).not.toHaveBeenCalled()
+      expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+    },
+  )
+
+  it('does not enqueue speech when stopped during initialization', async () => {
+    const ready = deferred<[]>()
+    mockGetVoices.mockReturnValueOnce(ready.promise)
+    const reading = speakText('Stop before local speech is ready', localProvider)
+
+    stopSpeaking()
+    ready.resolve([])
+    await reading
+
+    expect(mockSpeak).not.toHaveBeenCalled()
+  })
+
+  it('keeps the latest local speech when the superseded initialization completes late', async () => {
+    const ready = deferred<[]>()
+    const previous = new AbortController()
+    const removeListener = jest.spyOn(previous.signal, 'removeEventListener')
+    mockGetVoices.mockReturnValueOnce(ready.promise)
+    const older = speakText('Old local answer', localProvider, previous.signal)
+    await speakText('New local answer', localProvider)
+    mockStop.mockClear()
+
+    ready.resolve([])
+    await older
+    previous.abort()
+
+    expect(mockSpeak).toHaveBeenCalledTimes(1)
+    expect(mockSpeak).toHaveBeenCalledWith('New local answer', expect.any(Object))
+    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+    expect(mockStop).not.toHaveBeenCalled()
+  })
+
+  it('starts the current local speech only after initialization completes', async () => {
+    const ready = deferred<[]>()
+    mockGetVoices.mockReturnValueOnce(ready.promise)
+    const reading = speakText('Ready local answer', localProvider)
+    try {
+      expect(mockSpeak).not.toHaveBeenCalled()
+    } finally {
+      ready.resolve([])
+      await reading
+    }
+
+    expect(mockGetVoices).toHaveBeenCalledTimes(1)
+    expect(mockSpeak).toHaveBeenCalledWith('Ready local answer', expect.any(Object))
+  })
+
+  it('releases the owner listener when initialization fails without rejecting the reading', async () => {
+    const controller = new AbortController()
+    const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    mockGetVoices.mockRejectedValueOnce(new Error('Local speech initialization failed'))
+
+    await expect(speakText('Unavailable local speech', localProvider, controller.signal)).resolves.toBeUndefined()
+    mockStop.mockClear()
+    controller.abort()
+
+    expect(mockSpeak).not.toHaveBeenCalled()
+    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+    expect(mockStop).not.toHaveBeenCalled()
+  })
+
+  it('waits for initialization before speaking through the public local API', async () => {
+    const ready = deferred<[]>()
+    mockGetVoices.mockReturnValueOnce(ready.promise)
+    expect(speakTextLocally('Public local answer')).toBeUndefined()
+    try {
+      expect(mockSpeak).not.toHaveBeenCalled()
+    } finally {
+      ready.resolve([])
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+
+    expect(mockSpeak).toHaveBeenCalledWith('Public local answer', expect.any(Object))
+  })
+
+  it('does not enqueue a stopped public local request after initialization', async () => {
+    const ready = deferred<[]>()
+    mockGetVoices.mockReturnValueOnce(ready.promise)
+    speakTextLocally('Stopped public local answer')
+    stopSpeaking()
+    ready.resolve([])
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    expect(mockSpeak).not.toHaveBeenCalled()
+  })
+
+  it('keeps a new reading when public local initialization completes late', async () => {
+    const ready = deferred<[]>()
+    mockGetVoices.mockReturnValueOnce(ready.promise)
+    speakTextLocally('Old public local answer')
+    await speakText('New owned answer', localProvider)
+    mockStop.mockClear()
+    ready.resolve([])
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    expect(mockSpeak).toHaveBeenCalledTimes(1)
+    expect(mockSpeak).toHaveBeenCalledWith('New owned answer', expect.any(Object))
+    expect(mockStop).not.toHaveBeenCalled()
+  })
+
+  it('handles public local initialization failure and permits the next reading', async () => {
+    mockGetVoices.mockRejectedValueOnce(new Error('Local speech initialization failed'))
+    expect(speakTextLocally('Unavailable public local speech')).toBeUndefined()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(mockSpeak).not.toHaveBeenCalled()
+
+    await speakText('Recovered local answer', localProvider)
+    expect(mockSpeak).toHaveBeenCalledTimes(1)
+    expect(mockSpeak).toHaveBeenCalledWith('Recovered local answer', expect.any(Object))
+  })
+})
+
+it.each(['ios', 'web'] as const)('keeps public local speech synchronous on %s', runtime => {
+  const platform = jest.replaceProperty(Platform, 'OS', runtime)
+  try {
+    expect(speakTextLocally('Immediate local answer')).toBeUndefined()
+    expect(mockSpeak).toHaveBeenCalledWith('Immediate local answer', expect.any(Object))
+    expect(mockGetVoices).not.toHaveBeenCalled()
+  } finally { platform.restore() }
 })
 
 it('does not fall back for an outdated request whose provider lookup fails late', async () => {

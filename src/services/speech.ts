@@ -184,6 +184,11 @@ export async function speakText(text: string, provider?: AIProvider | null, sign
       }
     }
     if (isSpeechRequestCurrent(request)) {
+      if (Platform.OS === 'android') {
+        // Android's pre-initialization utterance queue survives Speech.stop().
+        try { await Speech.getAvailableVoicesAsync() } catch { return }
+        if (!isSpeechRequestCurrent(request)) return
+      }
       stopActiveSpeech()
       activeSpeechRequest = request
       pendingSpeechRequest = null
@@ -196,6 +201,13 @@ export async function speakText(text: string, provider?: AIProvider | null, sign
 
 export function speakTextLocally(text: string): void {
   stopSpeaking()
+  if (Platform.OS === 'android') {
+    const requestId = speechRequestId
+    void Speech.getAvailableVoicesAsync().then(() => {
+      if (requestId === speechRequestId) speakWithLocalVoice(text)
+    }).catch(() => undefined)
+    return
+  }
   speakWithLocalVoice(text)
 }
 
