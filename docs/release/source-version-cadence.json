@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.91",
-  "sourceAndroidVersionCode": 216,
-  "includedThroughCommit": "ff7df8a70e8193573b4d3daa1ccdf8acfb65c9e8",
+  "sourceVersion": "1.1.92",
+  "sourceAndroidVersionCode": 217,
+  "includedThroughCommit": "268e607eb21157d288e46390e27bd6fba8bc7e3e",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.90",
-    "previousVersionCommit": "81a0751ff2f02e2c7e0ca1849a07d698c5a9337e",
-    "previousIncludedThroughCommit": "26746a79e015fded2b599ec62a471ddbacad8cad",
+    "previousVersion": "1.1.91",
+    "previousVersionCommit": "d26cf06005ff58a4f358d6ee449764332be087aa",
+    "previousIncludedThroughCommit": "ff7df8a70e8193573b4d3daa1ccdf8acfb65c9e8",
     "verifiedLatestPushes": [
-      "ff7df8a70e8193573b4d3daa1ccdf8acfb65c9e8"
+      "268e607eb21157d288e46390e27bd6fba8bc7e3e"
     ],
-    "checkpointReason": "Chat error fallback classification now requires numeric boundaries for HTTP 401, 403, 429 and 404, and for the existing API error 400 phrase. Longer token counts and request numbers no longer select misleading authentication, rate-limit, model or base-URL guidance; keyword and classification precedence remain intact. This fixes error recovery guidance in reachable conversation reply and stream-failure paths and warrants a source patch. The targeted suite passed 30 tests, including bare status codes, compact HTTP prefixes, punctuation, descriptive errors and user-facing detail retention; the old implementation failed 17 of these tests while 13 compatibility cases passed. TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent static review found no blocking issue. Actual browser and native chat error presentation remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Android undo completion counts and drafts now read structured metadata before legacy receipt JSON, preserving undo follow-ups when receipt text is truncated or a later operation fails. Drafts include complete sanitized move manifests within the final 2400-character JSON budget and explicitly count omitted operations instead of cutting URIs or serializing incomplete objects. Required move fields reject entries damaged by metadata normalization while legitimate filename punctuation remains intact. The targeted Jest suite passed 29 tests, the provider-intelligence Android undo focus passed, and TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent in-memory review confirmed metadata budget exhaustion is reachable below the native 24000-character receipt limit and the current checks reject the damaged entry; no blocking issue remained. Android Provider execution and the actual undo button and draft interaction remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
