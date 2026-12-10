@@ -977,7 +977,7 @@ Module._load = function loadWithMocks(request, parent, isMain) {
   }
   if (request === 'expo-speech') {
     return {
-      stop: () => undefined,
+      stop: async () => undefined,
       speak: () => undefined,
     }
   }

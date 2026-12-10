@@ -73,6 +73,7 @@ beforeEach(() => {
   mockCreatePlayer.mockImplementation(player)
   mockSetAudioMode.mockResolvedValue(undefined)
   mockGetVoices.mockResolvedValue([])
+  mockStop.mockResolvedValue(undefined)
 })
 afterEach(() => stopSpeaking())
 
@@ -167,6 +168,28 @@ it.each(['provider', 'local'] as const)('stops active %s speech on owner cancell
   } else {
     expect(mockSpeak).toHaveBeenCalledTimes(1)
   }
+})
+
+it.each(['stop', 'cancel'] as const)('settles %s cleanup when the system speech stop rejects', async action => {
+  const controller = new AbortController()
+  const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+  mockSynthesizeSpeech.mockResolvedValue('SUQz')
+  await speakText('Current answer', provider, controller.signal)
+  const active = mockCreatePlayer.mock.results[0].value
+  const uri = mockWrite.mock.calls[0][0]
+  mockStop.mockRejectedValueOnce(new Error('System speech stop is unavailable'))
+
+  if (action === 'stop') stopSpeaking()
+  else controller.abort()
+  await new Promise<void>(resolve => setImmediate(resolve))
+
+  expect(active.pause).toHaveBeenCalledTimes(1)
+  expect(active.remove).toHaveBeenCalledTimes(1)
+  expect(active.addListener.mock.results[0].value.remove).toHaveBeenCalledTimes(1)
+  expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  expect(mockDelete).toHaveBeenCalledWith(uri, { idempotent: true })
+  await speakText('Next answer', provider)
+  expect(mockCreatePlayer.mock.results[1].value.play).toHaveBeenCalledTimes(1)
 })
 
 it.each(['provider', 'local'] as const)('releases the owner listener when %s speech finishes normally', async kind => {

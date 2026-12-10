@@ -255,7 +255,7 @@ function stopActiveSpeech(preserveRequest?: SpeechRequest): void {
   try { activeProviderAudioPlayer?.remove?.() } catch {}
   activeProviderAudioPlayer = null
   void clearActiveProviderAudioFile()
-  Speech.stop()
+  void Speech.stop().catch(() => undefined)
 }
 
 async function playProviderSpeechBase64(base64: string, cacheDirectory: string, request: SpeechRequest): Promise<void> {
