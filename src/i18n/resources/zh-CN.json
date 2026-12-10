@@ -3,6 +3,8 @@
     "connectionOptions": "连接选项", "hideConnectionOptions": "收起连接选项",
     "computerNumber": "电脑 {{number}}", "connectComputer": "连接电脑", "loading": "正在检查连接…",
     "newSession": "新建会话", "cancelNewSession": "取消", "project": "选择项目和助手", "chooseOption": "请选择",
+    "questionTextRequired": "请填写“{{field}}”的回答。",
+    "questionTextTooLong": "“{{field}}”的回答过长，请缩短后再提交。",
     "emptySessions": "还没有会话。", "emptySessionsReadOnly": "暂无可查看的会话。", "untitledSession": "未命名会话", "numberedSession": "{{title}}（{{number}}）",
     "creatingSession": "正在新建会话…", "checkCreation": "查看创建结果", "createUnknown": "这次创建还无法确认。请先在电脑上核对。", "openCreatedSession": "打开新会话",
     "modelSettings": "模型设置", "hideModelSettings": "收起模型设置", "sessionDetails": "会话详情", "hideDetails": "收起详情",

@@ -2,7 +2,9 @@ import { fireEvent, render } from '@testing-library/react-native'
 import type { QuestionRequestedEvent } from '@/modules/desktop-link'
 import { DesktopQuestionForm } from './DesktopQuestionForm'
 
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { field: string }) =>
+  key === 'desktopAgent.questionTextRequired' || key === 'desktopAgent.questionTextTooLong' ? `${key}:${values?.field}` : key,
+}) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
 jest.mock('@/components/ui/AppText', () => ({ Text: require('react-native').Text }))
 jest.mock('@/components/ui/isle', () => {
@@ -60,5 +62,81 @@ it('disables selection, typing and submission while the form is unavailable', as
   await fireEvent.press(screen.getByRole('button', { name: 'Continue?' }))
   await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
   expect(onAnswer).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it('requires nonblank text and preserves the surrounding spaces of a valid answer', async () => {
+  const onAnswer = jest.fn()
+  const textQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'text', label: 'Details', required: true, input: { textInput: { maxTextBytes: 100 } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={textQuestion} disabled={false} onAnswer={onAnswer} />)
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeDisabled()
+  expect(screen.getByLabelText('Details')).toHaveProp('status', 'error')
+  expect(screen.getByRole('alert')).toHaveTextContent('desktopAgent.questionTextRequired:Details')
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).not.toHaveBeenCalled()
+
+  await fireEvent.changeText(screen.getByLabelText('Details'), ' \t\n ')
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('desktopAgent.questionTextRequired:Details')
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).not.toHaveBeenCalled()
+
+  const value = '  Proceed as written  '
+  await fireEvent.changeText(screen.getByLabelText('Details'), value)
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeEnabled()
+  expect(screen.getByLabelText('Details').props.status).toBeUndefined()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'text', value: { value: { text: value } } }])
+  await screen.unmount()
+})
+
+it('allows an optional text field to stay empty and omits it from the submitted answers', async () => {
+  const onAnswer = jest.fn()
+  const textQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'required', label: 'Required details', required: true, input: { textInput: { maxTextBytes: 100 } } },
+    { fieldId: 'optional', label: 'Optional details', required: false, input: { textInput: { maxTextBytes: 1 } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={textQuestion} disabled={false} onAnswer={onAnswer} />)
+  await fireEvent.changeText(screen.getByLabelText('Required details'), 'Proceed')
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeEnabled()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'required', value: { value: { text: 'Proceed' } } }])
+  await screen.unmount()
+})
+
+it.each([
+  { required: true, kind: 'Chinese', value: '汉字', excess: '汉字文', maxTextBytes: 6 },
+  { required: false, kind: 'Chinese', value: '汉字', excess: '汉字文', maxTextBytes: 6 },
+  { required: true, kind: 'emoji', value: '😀😀', excess: '😀😀😀', maxTextBytes: 8 },
+  { required: false, kind: 'emoji', value: '😀😀', excess: '😀😀😀', maxTextBytes: 8 },
+])('enforces the UTF-8 limit for $kind text (required: $required) and accepts a corrected answer', async ({ required, value, excess, maxTextBytes }) => {
+  const onAnswer = jest.fn()
+  const textQuestion: QuestionRequestedEvent = { ...question, fields: [
+    { fieldId: 'text', label: 'Details', required, input: { textInput: { maxTextBytes } } },
+  ] }
+  const screen = await render(<DesktopQuestionForm question={textQuestion} disabled={false} onAnswer={onAnswer} />)
+  await fireEvent.changeText(screen.getByLabelText('Details'), value)
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeEnabled()
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  await fireEvent.changeText(screen.getByLabelText('Details'), excess)
+  expect(screen.getByLabelText('Details')).toHaveProp('value', excess)
+  expect(screen.getByLabelText('Details')).toHaveProp('status', 'error')
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('desktopAgent.questionTextTooLong:Details')
+  expect(screen.getByLabelText('Details').props.maxLength).toBeUndefined()
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).not.toHaveBeenCalled()
+
+  await fireEvent.changeText(screen.getByLabelText('Details'), value)
+  expect(screen.getByRole('button', { name: 'desktopAgent.answer' })).toBeEnabled()
+  expect(screen.getByLabelText('Details').props.status).toBeUndefined()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await fireEvent.press(screen.getByRole('button', { name: 'desktopAgent.answer' }))
+  expect(onAnswer).toHaveBeenCalledWith([{ fieldId: 'text', value: { value: { text: value } } }])
   await screen.unmount()
 })

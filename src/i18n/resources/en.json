@@ -3,6 +3,8 @@
     "connectionOptions": "Connection options", "hideConnectionOptions": "Hide connection options",
     "computerNumber": "Computer {{number}}", "connectComputer": "Connect to computer", "loading": "Checking connection…",
     "newSession": "New session", "cancelNewSession": "Cancel", "project": "Project and assistant", "chooseOption": "Choose an option",
+    "questionTextRequired": "Enter an answer for {{field}}.",
+    "questionTextTooLong": "The answer for {{field}} is too long. Shorten it to continue.",
     "emptySessions": "No sessions yet.", "emptySessionsReadOnly": "No sessions available to view.", "untitledSession": "Untitled session", "numberedSession": "{{title}} ({{number}})",
     "creatingSession": "Creating session…", "checkCreation": "Check creation status", "createUnknown": "The session may have been created. Check on the computer first.", "openCreatedSession": "Open new session",
     "modelSettings": "Model settings", "hideModelSettings": "Hide model settings", "sessionDetails": "Session details", "hideDetails": "Hide details",
