@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.90",
-  "sourceAndroidVersionCode": 215,
-  "includedThroughCommit": "26746a79e015fded2b599ec62a471ddbacad8cad",
+  "sourceVersion": "1.1.91",
+  "sourceAndroidVersionCode": 216,
+  "includedThroughCommit": "ff7df8a70e8193573b4d3daa1ccdf8acfb65c9e8",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.89",
-    "previousVersionCommit": "f3a7674e29f88e7487ac4956022212c61540c6a1",
-    "previousIncludedThroughCommit": "fb3bef911677e1d55f2ad85ea5d0fc6b071e1ffd",
+    "previousVersion": "1.1.90",
+    "previousVersionCommit": "81a0751ff2f02e2c7e0ca1849a07d698c5a9337e",
+    "previousIncludedThroughCommit": "26746a79e015fded2b599ec62a471ddbacad8cad",
     "verifiedLatestPushes": [
-      "26746a79e015fded2b599ec62a471ddbacad8cad"
+      "ff7df8a70e8193573b4d3daa1ccdf8acfb65c9e8"
     ],
-    "checkpointReason": "Web local read-aloud now detects a missing speech synthesizer, speak method or utterance constructor before calling the SDK, releases the owner listener and propagates a failure. The message action reports propagated failures with a fixed English, Chinese or Japanese retry hint only while its original workspace owner remains active. This repairs missing failure feedback in the primary read-aloud workflow and warrants a source patch. The speech suite passed 56 tests, two UI suites passed 116 tests, and TypeScript passed with the pre-existing user-edited source-detail test excluded. Four service regressions failed before the guard while its supported-API compatibility case passed; the UI feedback regression also failed before the repair. Independent static review found no blocking issue. Installed expo-speech 57.0.3 does not propagate every asynchronous SDK startup rejection, and the existing playback onError remains cleanup-only; feedback for all startup and playback failures is not claimed. Actual browser and native speech-engine behavior remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Chat error fallback classification now requires numeric boundaries for HTTP 401, 403, 429 and 404, and for the existing API error 400 phrase. Longer token counts and request numbers no longer select misleading authentication, rate-limit, model or base-URL guidance; keyword and classification precedence remain intact. This fixes error recovery guidance in reachable conversation reply and stream-failure paths and warrants a source patch. The targeted suite passed 30 tests, including bare status codes, compact HTTP prefixes, punctuation, descriptive errors and user-facing detail retention; the old implementation failed 17 of these tests while 13 compatibility cases passed. TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent static review found no blocking issue. Actual browser and native chat error presentation remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
