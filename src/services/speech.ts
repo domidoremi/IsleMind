@@ -7,7 +7,9 @@ import {
   setAudioModeAsync,
   useAudioRecorder,
   useAudioRecorderState,
+  type AudioRecorder,
 } from 'expo-audio'
+import { useReleasingSharedObjectWithLifecycle } from 'expo-modules-core'
 import { Platform } from 'react-native'
 import { throwIfAborted } from '@/core/abortSignal'
 import type { AIProvider } from '@/types/providerContracts'
@@ -18,7 +20,9 @@ import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess
 import { assertImportFileSize, assertImportFileSizeByUri, MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import { providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/providers'
 
-type LocalAudioRecorder = ReturnType<typeof useAudioRecorder>
+type LocalAudioRecorder = AudioRecorder
+
+const pendingRecorderOperations = new WeakMap<LocalAudioRecorder, Set<Promise<unknown>>>()
 
 export type AudioRecordingAvailability = 'available' | 'unavailable' | 'web-insecure' | 'web-unsupported'
 
@@ -53,14 +57,56 @@ export function isAudioRecordingAvailable(): boolean {
   return getAudioRecordingAvailability() === 'available'
 }
 
+function useNativeAudioRecorder(): LocalAudioRecorder {
+  return useReleasingSharedObjectWithLifecycle({
+    factory: () => {
+      const { android, ios, web, ...common } = RecordingPresets.HIGH_QUALITY
+      return new AudioModule.AudioRecorder({
+        ...common,
+        isMeteringEnabled: common.isMeteringEnabled ?? false,
+        ...(Platform.OS === 'android' ? android : Platform.OS === 'ios' ? ios : web),
+      })
+    },
+    release: releaseLocalAudioRecorder,
+  }, [])
+}
+
+function useWebAudioRecorder(): LocalAudioRecorder {
+  return useAudioRecorder(RecordingPresets.HIGH_QUALITY)
+}
+
+const usePlatformAudioRecorder = Platform.OS === 'web' ? useWebAudioRecorder : useNativeAudioRecorder
+
 export function useLocalAudioRecorder(): { recorder: LocalAudioRecorder; durationMillis: number; isRecording: boolean } {
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY)
+  const recorder = usePlatformAudioRecorder()
   const recorderState = useAudioRecorderState(recorder, 200)
   return {
     recorder,
     durationMillis: recorderState.durationMillis,
     isRecording: recorderState.isRecording,
   }
+}
+
+function trackRecorderOperation<T>(recorder: LocalAudioRecorder, operation: () => Promise<T>): Promise<T> {
+  let pending = pendingRecorderOperations.get(recorder)
+  if (!pending) {
+    pending = new Set()
+    pendingRecorderOperations.set(recorder, pending)
+  }
+  const result = operation()
+  pending.add(result)
+  void result.then(() => pending.delete(result), () => pending.delete(result))
+  return result
+}
+
+function releaseLocalAudioRecorder(recorder: LocalAudioRecorder): void {
+  const pending = pendingRecorderOperations.get(recorder)
+  if (!pending?.size) {
+    recorder.release()
+    return
+  }
+  // Preparation may assign the URI after unmount; keep the object alive for its cancellation cleanup.
+  void Promise.allSettled([...pending]).then(() => releaseLocalAudioRecorder(recorder))
 }
 
 export async function requestMicrophonePermission(): Promise<MicrophonePermissionResult> {
@@ -80,43 +126,51 @@ export async function requestMicrophonePermission(): Promise<MicrophonePermissio
   }
 }
 
-export async function startLocalAudioRecording(recorder: LocalAudioRecorder, signal?: AbortSignal): Promise<void> {
-  throwIfAborted(signal)
-  let prepared = false
-  try {
-    await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true })
+export function startLocalAudioRecording(recorder: LocalAudioRecorder, signal?: AbortSignal): Promise<void> {
+  return trackRecorderOperation(recorder, async () => {
     throwIfAborted(signal)
-    await recorder.prepareToRecordAsync()
-    prepared = true
-    throwIfAborted(signal)
-    recorder.record()
-  } catch (error) {
-    // Android needs stop() to release a prepared recorder even before record().
-    await cancelLocalAudioRecording(recorder, prepared)
-    throw error
-  }
+    let prepared = false
+    try {
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true })
+      throwIfAborted(signal)
+      await recorder.prepareToRecordAsync()
+      prepared = true
+      throwIfAborted(signal)
+      recorder.record()
+    } catch (error) {
+      // Android needs stop() to release a prepared recorder even before record().
+      await cancelLocalAudioRecording(recorder, prepared)
+      throw error
+    }
+  })
 }
 
-export async function stopLocalAudioRecording(recorder: LocalAudioRecorder): Promise<string | null> {
-  try {
-    await recorder.stop()
-    return recorder.uri
-  } catch (error) {
-    await deleteLocalAudioRecording(recorder.uri)
-    throw error
-  } finally {
-    await restoreLocalAudioMode()
-  }
+export function stopLocalAudioRecording(recorder: LocalAudioRecorder): Promise<string | null> {
+  return trackRecorderOperation(recorder, async () => {
+    const uri = recorder.uri
+    try {
+      await recorder.stop()
+      return uri
+    } catch (error) {
+      await deleteLocalAudioRecording(uri)
+      throw error
+    } finally {
+      await restoreLocalAudioMode()
+    }
+  })
 }
 
-export async function cancelLocalAudioRecording(recorder: LocalAudioRecorder, shouldStopRecorder: boolean): Promise<void> {
-  try {
-    if (shouldStopRecorder) await recorder.stop()
-  } catch {
-  } finally {
-    await restoreLocalAudioMode()
-    await deleteLocalAudioRecording(recorder.uri)
-  }
+export function cancelLocalAudioRecording(recorder: LocalAudioRecorder, shouldStopRecorder: boolean): Promise<void> {
+  return trackRecorderOperation(recorder, async () => {
+    const uri = recorder.uri
+    try {
+      if (shouldStopRecorder) await recorder.stop()
+    } catch {
+    } finally {
+      await restoreLocalAudioMode()
+      await deleteLocalAudioRecording(uri)
+    }
+  })
 }
 
 export async function deleteLocalAudioRecording(uri: string | null | undefined): Promise<void> {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef } from 'react'
 import { Linking } from 'react-native'
 
 import {
@@ -195,7 +195,8 @@ export function useComposerVoiceInput({
     if (!enabled && state.phase !== 'idle') void cancel()
   }, [cancel, enabled, state.phase])
 
-  useEffect(() => {
+  // Register cancellation before the native recorder's passive release cleanup.
+  useLayoutEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false

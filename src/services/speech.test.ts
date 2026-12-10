@@ -4,7 +4,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { Language } from '@/types/settingsContracts'
 import { DEFAULT_PROVIDER_CAPABILITIES } from '@/modules/providers'
 import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
-import { speakText, speakTextLocally, startLocalAudioRecording, stopLocalAudioRecording, stopSpeaking, transcribeLocalAudio } from './speech'
+import { cancelLocalAudioRecording, speakText, speakTextLocally, startLocalAudioRecording, stopLocalAudioRecording, stopSpeaking, transcribeLocalAudio } from './speech'
 
 const mockSynthesizeSpeech = jest.fn()
 const mockTranscribe = jest.fn()
@@ -882,5 +882,43 @@ it('deletes the recording and restores audio mode when native stopping fails', a
   const recorder = { uri: 'file:///speech-cache/interrupted.wav', stop: jest.fn().mockRejectedValue(error) }
   await expect(stopLocalAudioRecording(recorder as unknown as Parameters<typeof stopLocalAudioRecording>[0])).rejects.toBe(error)
   expect(mockDelete).toHaveBeenCalledWith(recorder.uri, { idempotent: true })
+  expect(mockSetAudioMode).toHaveBeenLastCalledWith({ allowsRecording: false, playsInSilentMode: true })
+})
+
+it.each(['resolved', 'rejected'] as const)('retains the recording URI when the recorder is released during a %s stop', async outcome => {
+  const stopped = deferred<void>()
+  const failure = new Error('Native recorder could not stop')
+  const uri = 'file:///speech-cache/released-during-stop.m4a'
+  let released = false
+  const recorder = {
+    get uri() { if (released) throw new Error('Native recorder already released'); return uri },
+    stop: jest.fn(() => stopped.promise),
+  }
+  const result = stopLocalAudioRecording(recorder as unknown as Parameters<typeof stopLocalAudioRecording>[0])
+    .then(value => ({ uri: value }), error => ({ error }))
+  released = true
+  if (outcome === 'resolved') stopped.resolve(undefined)
+  else stopped.reject(failure)
+
+  await expect(result).resolves.toEqual(outcome === 'resolved' ? { uri } : { error: failure })
+  if (outcome === 'rejected') expect(mockDelete).toHaveBeenCalledWith(uri, { idempotent: true })
+  expect(mockSetAudioMode).toHaveBeenLastCalledWith({ allowsRecording: false, playsInSilentMode: true })
+})
+
+it('deletes the captured recording when cancellation outlives the native recorder', async () => {
+  const stopped = deferred<void>()
+  const uri = 'file:///speech-cache/released-during-cancel.m4a'
+  let released = false
+  const recorder = {
+    get uri() { if (released) throw new Error('Native recorder already released'); return uri },
+    stop: jest.fn(() => stopped.promise),
+  }
+  const cancelled = cancelLocalAudioRecording(recorder as unknown as Parameters<typeof cancelLocalAudioRecording>[0], true)
+    .then(() => undefined, error => error)
+  released = true
+  stopped.resolve(undefined)
+
+  await expect(cancelled).resolves.toBeUndefined()
+  expect(mockDelete).toHaveBeenCalledWith(uri, { idempotent: true })
   expect(mockSetAudioMode).toHaveBeenLastCalledWith({ allowsRecording: false, playsInSilentMode: true })
 })
