@@ -1250,6 +1250,75 @@ it('does not read or apply clipboard contents after a late availability result o
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardRead' }))
 })
 
+it.each([
+  { stage: 'availability', returnToFirst: false },
+  { stage: 'availability', returnToFirst: true },
+  { stage: 'text', returnToFirst: false },
+  { stage: 'text', returnToFirst: true },
+])('discards clipboard $stage results after a provider switch (return to first: $returnToFirst) and allows retry', async ({ stage, returnToFirst }) => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  let complete!: () => void
+  const pending = stage === 'availability'
+    ? new Promise<boolean>(resolve => { complete = () => resolve(true) })
+    : new Promise<string>(resolve => { complete = () => resolve(JSON.stringify({ baseUrl: 'https://obsolete-clipboard.invalid/v1', apiKey: 'synthetic-obsolete-clipboard-key' })) })
+  mockClipboardHasText.mockResolvedValue(true)
+  mockClipboardText.mockResolvedValue(JSON.stringify({ baseUrl: 'https://obsolete-clipboard.invalid/v1', apiKey: 'synthetic-obsolete-clipboard-key' }))
+  if (stage === 'availability') mockClipboardHasText.mockReturnValueOnce(pending)
+  else mockClipboardText.mockReturnValueOnce(pending)
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(stage === 'availability' ? mockClipboardHasText : mockClipboardText).toHaveBeenCalledTimes(1))
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="connection" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  mockToast.mockClear()
+  await act(async () => { complete(); await pending })
+  expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', first.baseUrl)
+  expect(mockClipboardText).toHaveBeenCalledTimes(stage === 'text' ? 1 : 0)
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(mockUpdate).not.toHaveBeenCalled()
+
+  const currentAddress = 'https://current-clipboard.invalid/v1'
+  mockClipboardText.mockResolvedValueOnce(JSON.stringify({ baseUrl: currentAddress, apiKey: 'synthetic-current-clipboard-key' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', currentAddress))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardDetected' }))
+})
+
+it.each([false, true])('ignores a retained clipboard handler after a provider switch (return to first: %s)', async returnToFirst => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  mockClipboardHasText.mockResolvedValue(true)
+  mockClipboardText.mockResolvedValue(JSON.stringify({ baseUrl: 'https://obsolete-handler.invalid/v1', apiKey: 'synthetic-obsolete-handler-key' }))
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  // Retain the operation handler, not the native press wrapper that may read updated props.
+  let action = screen.getByRole('button', { name: 'settings.pasteClipboard' }).unstable_fiber
+  while (action && action.memoizedProps?.label !== 'settings.pasteClipboard') action = action.return
+  if (!action) throw Error('Clipboard action not found')
+  const retainedPress = action.memoizedProps.onPress as () => void
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="connection" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  await act(async () => { retainedPress() })
+  expect(mockClipboardHasText).not.toHaveBeenCalled()
+  expect(mockClipboardText).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', first.baseUrl)
+})
+
+it.each(['availability', 'text'])('allows clipboard retry after a failed %s read', async stage => {
+  mockClipboardHasText.mockResolvedValue(true)
+  mockClipboardText.mockResolvedValue(JSON.stringify({ baseUrl: 'https://retry-clipboard.invalid/v1', apiKey: 'synthetic-retry-clipboard-key' }))
+  if (stage === 'availability') mockClipboardHasText.mockRejectedValueOnce(Error('Clipboard unavailable'))
+  else mockClipboardText.mockRejectedValueOnce(Error('Clipboard unavailable'))
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardReadFailed' })))
+  expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', fixture().baseUrl)
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.pasteClipboard' }))
+  await waitFor(() => expect(screen.getByLabelText('providerSettings.baseUrl')).toHaveProp('value', 'https://retry-clipboard.invalid/v1'))
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.clipboardDetected' }))
+})
+
 it('does not start interface probing from a credential read completed after unmount', async () => {
   let hydrate!: (value: AIProvider) => void
   mockHydrate.mockReturnValueOnce(new Promise<AIProvider>(resolve => { hydrate = resolve }))

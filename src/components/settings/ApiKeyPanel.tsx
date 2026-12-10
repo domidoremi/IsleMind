@@ -368,6 +368,10 @@ export function ApiKeyPanel({
   const dirty = draftSnapshot !== baseline.current
   const saveLock = useRef<'saving' | 'clipboard' | 'probing' | null>(null)
   const lifetime = useSettingsLifetime()
+  const providerSession = useRef({ id: provider.id })
+  // Returning to the same provider must not revive clipboard work from its previous visit.
+  if (providerSession.current.id !== provider.id) providerSession.current = { id: provider.id }
+  const renderedProviderSession = providerSession.current
   function resetEditor(next = provider) {
     baseline.current = JSON.stringify({ name: next.name, baseUrl: next.baseUrl ?? '', presetId: initialProviderPresetId(next), wireProtocol: initialProviderWireProtocol(next), enabledModels: next.enabledModels, modelsText: formatModelEntries(next), aliasDrafts: next.modelAliases ?? [], draftGroups: next.credentialGroups ?? [], credentialSelection: next.credentialSelection ?? { strategy: 'balanced' }, credentialText: '', parameterDrafts: modelParameterDrafts(next.modelParameterOverrides), deploymentDrafts: modelDeploymentDrafts(next.modelDeploymentOverrides), clearedDeploymentFeedback: [], capabilitiesDraft: next.capabilities, compatibilityDraft: normalizeProviderClientCompatibilityMode(next.clientCompatibilityProfile) })
     serverBaseline.current = providerEditVersion(next)
@@ -711,7 +715,8 @@ export function ApiKeyPanel({
 
   async function readProviderClipboard() {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || isBusy || saveLock.current) return
+    const isCurrent = () => !signal?.aborted && providerSession.current === renderedProviderSession
+    if (!isCurrent() || isBusy || saveLock.current) return
     saveLock.current = 'clipboard'
     setTask('clipboard')
     dialog.toast({
@@ -722,13 +727,13 @@ export function ApiKeyPanel({
     })
     try {
       const hasText = await Clipboard.hasStringAsync()
-      if (signal?.aborted) return
+      if (!isCurrent()) return
       if (!hasText) {
         dialog.toast({ title: t('providerSettings.clipboardEmpty'), tone: 'amber' })
         return
       }
       const text = await Clipboard.getStringAsync()
-      if (signal?.aborted) return
+      if (!isCurrent()) return
       if (currentDraftSnapshot.current !== draftSnapshot) {
         dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber' })
         return
@@ -741,7 +746,7 @@ export function ApiKeyPanel({
         dialog.toast({ title: t('providerSettings.clipboardRead'), message: t('providerSettings.clipboardNoConfig'), tone: 'amber' })
       }
     } catch (error) {
-      if (!signal?.aborted) dialog.toast({
+      if (isCurrent()) dialog.toast({
         title: t('providerSettings.clipboardReadFailed'),
         message: clipboardReadFailureMessage(error, t),
         tone: 'amber',
