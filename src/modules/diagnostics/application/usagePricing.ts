@@ -75,7 +75,14 @@ export function calculateUsageCost(
     ? Math.max(0, compatibilityCached - cacheCreation)
     : finiteTokenCount(tokens.cacheReadInputTokens)
   const reasoning = finiteTokenCount(tokens.reasoningTokens)
-  if (![input, output, cacheRead, cacheCreation, reasoning].some((value) => value > 0)) {
+  const hasCompleteZeroUsage = tokens.inputTokens === 0 && tokens.outputTokens === 0 && [
+    tokens.totalTokens,
+    tokens.cacheReadInputTokens,
+    tokens.cacheCreationInputTokens,
+    tokens.cachedInputTokens,
+    tokens.reasoningTokens,
+  ].every((value) => value === undefined || value === 0)
+  if (!hasCompleteZeroUsage && ![input, output, cacheRead, cacheCreation, reasoning].some((value) => value > 0)) {
     return { provenance: 'unavailable' }
   }
 

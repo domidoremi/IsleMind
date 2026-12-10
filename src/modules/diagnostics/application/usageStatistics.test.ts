@@ -1,7 +1,8 @@
-import type { UsagePricingEntry, UsageRecord, UsageRecordRepository } from '../contracts'
+import type { UsagePricingEntry, UsageRecord, UsageRecordRepository, UsageTokenCounts } from '../contracts'
 import { calculateUsageCost, isBuiltInUsagePricingEndpoint, resolveUsagePricingEntry } from './usagePricing'
 import { createUsageStatisticsService, summarizeUsageRecords } from './usageStatistics'
 import { DEFAULT_USAGE_PRICING_ENTRIES } from './usagePricingCatalog'
+import { extractUsage } from '@/modules/providers/providerUsage'
 
 function usageRecord(overrides: Partial<UsageRecord>): UsageRecord {
   return {
@@ -90,6 +91,46 @@ it('retains measured usage without a guessed cost when custom pricing is unreada
   expect(stored[1]).toMatchObject({ costProvenance: 'price-table-estimate', pricing: { source: 'built-in' }, totalCostNanodollars: 2_250_000_000 })
 })
 
+it('records and summarizes explicit zero provider usage as a priced zero while absent usage stays unknown', async () => {
+  const stored: UsageRecord[] = []
+  const service = createUsageStatisticsService({
+    async append(record: UsageRecord) { stored.push(record); return true },
+    async listAll() { return stored },
+    async listRollups() { return [] },
+    async listPricingEntries() { return [] },
+  } as unknown as UsageRecordRepository, { builtInPricing: DEFAULT_USAGE_PRICING_ENTRIES })
+  const occurredAt = Date.parse('2026-10-31T12:00:00+08:00')
+  const usage = extractUsage({ usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } }, 'openai')
+  expect(usage).toMatchObject({ inputTokens: 0, outputTokens: 0, totalTokens: 0, source: 'provider' })
+  const record = usageRecord({
+    id: 'explicit-zero', providerType: 'openai', upstreamModel: 'gpt-5', occurredAt, completedAt: occurredAt + 1,
+    status: 'success', measurementSource: usage?.source ?? 'unavailable',
+    tokens: { inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens, totalTokens: usage?.totalTokens },
+  })
+
+  await expect(service.record(record)).resolves.toBe(true)
+  const pricing = DEFAULT_USAGE_PRICING_ENTRIES.find(entry => entry.id === 'openai:gpt-5')!
+  expect(stored[0]).toMatchObject({
+    totalCostNanodollars: 0, costProvenance: 'price-table-estimate',
+    pricing: { entryId: pricing.id, version: pricing.version, source: pricing.source, rates: pricing.rates },
+  })
+  const measured = await service.snapshot()
+  expect(measured.summary).toMatchObject({
+    requestCount: 1, totalTokens: 0, tokenSampleCount: 1, costSampleCount: 1, unknownCostCount: 0,
+    totalCostNanodollars: 0, estimatedCostNanodollars: 0,
+  })
+
+  const absent = extractUsage({}, 'openai')
+  expect(absent).toBeUndefined()
+  await service.record({ ...record, id: 'absent-usage', measurementSource: 'unavailable', tokens: absent ?? {} })
+  expect(stored[1]).toMatchObject({ costProvenance: 'unavailable' })
+  expect(stored[1]?.totalCostNanodollars).toBeUndefined()
+  expect(stored[1]?.pricing).toBeUndefined()
+  expect((await service.snapshot()).summary).toMatchObject({
+    requestCount: 2, totalTokens: 0, tokenSampleCount: 1, costSampleCount: 1, unknownCostCount: 1, totalCostNanodollars: 0,
+  })
+})
+
 it('still reports a rejected append after a pricing read fails', async () => {
   const appendFailure = new Error('usage append failed')
   const append = jest.fn().mockRejectedValue(appendFailure)
@@ -134,6 +175,51 @@ describe('usage pricing', () => {
       reasoningBilling: 'separate',
     },
   }
+
+  it.each<[string, UsageTokenCounts]>([
+    ['input and output only', { inputTokens: 0, outputTokens: 0 }],
+    ['all token counts', {
+      inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0,
+    }],
+  ])('prices complete explicit zero usage with %s', (_label, tokens) => {
+    expect(calculateUsageCost(tokens, directOpenAiPrice)).toEqual({
+      totalCostNanodollars: 0,
+      provenance: 'price-table-estimate',
+      pricing: {
+        entryId: directOpenAiPrice.id, version: directOpenAiPrice.version,
+        source: directOpenAiPrice.source, rates: directOpenAiPrice.rates,
+      },
+    })
+  })
+
+  it.each<[string, UsageTokenCounts]>([
+    ['absent usage', {}],
+    ['input-only zero', { inputTokens: 0 }],
+    ['output-only zero', { outputTokens: 0 }],
+    ['total-only zero', { totalTokens: 0 }],
+    ['nonfinite input', { inputTokens: Number.NaN, outputTokens: 0 }],
+    ['negative output', { inputTokens: 0, outputTokens: -1 }],
+    ['fractional input', { inputTokens: 0.5, outputTokens: 0 }],
+    ['unsafe output', { inputTokens: 0, outputTokens: Number.MAX_SAFE_INTEGER + 1 }],
+    ['contradictory total', { inputTokens: 0, outputTokens: 0, totalTokens: 1 }],
+    ['invalid cache read', { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: Number.NaN }],
+    ['invalid cache creation', { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: -1 }],
+    ['invalid compatibility cache', { inputTokens: 0, outputTokens: 0, cachedInputTokens: Number.POSITIVE_INFINITY }],
+    ['invalid reasoning', { inputTokens: 0, outputTokens: 0, reasoningTokens: 0.5 }],
+  ])('keeps %s from becoming a priced zero', (_label, tokens) => {
+    expect(calculateUsageCost(tokens, directOpenAiPrice)).toEqual({ provenance: 'unavailable' })
+  })
+
+  it('requires valid pricing even for complete explicit zero usage', () => {
+    const tokens = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+    expect(calculateUsageCost(tokens, undefined)).toEqual({ provenance: 'unavailable' })
+    const invalidPricing = {
+      ...directOpenAiPrice,
+      rates: { ...directOpenAiPrice.rates, inputNanodollarsPerMillionTokens: Number.NaN },
+    }
+    expect(calculateUsageCost(tokens, invalidPricing)).toEqual({ provenance: 'unavailable' })
+  })
 
   it('does not apply direct-provider pricing to an aggregator with the same model id', () => {
     expect(resolveUsagePricingEntry(
