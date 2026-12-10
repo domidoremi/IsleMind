@@ -13,7 +13,7 @@ export function buildSetupGuide(): string {
 
 export function classifyChatError(message: string): ChatErrorCode {
   const text = message.toLowerCase()
-  if (text.includes('401') || text.includes('403') || text.includes('unauthorized') || text.includes('invalid api key') || text.includes('permission')) {
+  if (/(?:^|\D)(?:401|403)(?:\D|$)/.test(text) || text.includes('unauthorized') || text.includes('invalid api key') || text.includes('permission')) {
     return 'bad_auth'
   }
   if (text.includes('credential_mismatch') || text.includes('token plan') || text.includes('tp-') || text.includes('sk-')) {
@@ -28,15 +28,15 @@ export function classifyChatError(message: string): ChatErrorCode {
   if (text.includes('no response body') || text.includes('empty response') || text.includes('模型返回为空')) {
     return 'network_error'
   }
-  if (text.includes('rate limit') || text.includes('too many requests') || text.includes('429') || text.includes('quota') || text.includes('额度')) return 'rate_limited'
+  if (text.includes('rate limit') || text.includes('too many requests') || /(?:^|\D)429(?:\D|$)/.test(text) || text.includes('quota') || text.includes('额度')) return 'rate_limited'
   if (text.includes('max_tokens') || text.includes('max_completion_tokens') || text.includes('too many tokens') || text.includes('context length') || text.includes('输出上限')) return 'max_tokens_exceeded'
-  if (text.includes('404') || text.includes('model') || text.includes('not found')) {
+  if (/(?:^|\D)404(?:\D|$)/.test(text) || text.includes('model') || text.includes('not found')) {
     return 'model_unavailable'
   }
   if (text.includes('failed to fetch') || text.includes('network') || text.includes('timeout')) {
     return 'network_error'
   }
-  if (text.includes('api error 400') || text.includes('base url') || text.includes('unsupported url')) {
+  if (/api error 400(?:\D|$)/.test(text) || text.includes('base url') || text.includes('unsupported url')) {
     return 'bad_base_url'
   }
   return 'unknown'
