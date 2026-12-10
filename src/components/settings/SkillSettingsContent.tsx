@@ -372,6 +372,8 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   }
 
   async function importFromFile() {
+    const signal = lifetime.current?.signal
+    if (signal?.aborted) return
     let importUri: string | undefined
     let readComplete = false
     try {
@@ -383,7 +385,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       if (result.canceled || !result.assets[0]) return
       const asset = result.assets[0]
       importUri = asset.uri
-      if (lifetime.current?.signal.aborted) return
+      if (signal?.aborted) return
       const supported = /\.isleskill$/i.test(asset.name) || /\.(json|txt|md)$/i.test(asset.name) || ['application/json', 'text/json', 'text/plain', 'text/markdown'].includes(asset.mimeType ?? '')
       if (!supported) {
         dialog.toast({ title: t('skills.unsupportedFile'), message: 'SKILL.md / .isleskill / .json / .txt', tone: 'amber' })
@@ -393,12 +395,13 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
         size: asset.size,
         file: asset.file,
         limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
+        signal,
       })
-      if (lifetime.current?.signal.aborted) return
+      if (signal?.aborted) return
       readComplete = true
       await importRaw(raw)
     } catch (error) {
-      if (lifetime.current?.signal.aborted) return
+      if (signal?.aborted) return
       if (readComplete) throw error
       dialog.toast({
         title: isFileTooLargeError(error) ? t('error.fileTooLarge') : t('skills.importFailed'),

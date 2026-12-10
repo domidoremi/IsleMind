@@ -453,6 +453,33 @@ it('cleans a late picker-owned copy without reading or saving it after unmount',
   expect(mockImportCleanup).toHaveBeenCalledWith('file:///owned-cache/import.json', { assumeTemporaryCopy: true })
 })
 
+it('does not encode or import a late browser file read after unmount and cleans its copy once', async () => {
+  const { readUtf8ImportFile } = jest.requireActual('@/platform/native/boundedImportFile')
+  let finishRead!: (text: string) => void
+  const body = new Promise<string>(resolve => { finishRead = resolve })
+  const text = jest.fn(() => body)
+  const uri = 'blob:pending-skill-import'
+  mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ uri, name: 'local.isleskill', size: 7, file: { size: 7, text } }] })
+  mockImportRead.mockImplementationOnce(readUtf8ImportFile)
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-import'))
+  await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+  expect(text).toHaveBeenCalledTimes(1)
+  const reading = (mockImportRead.mock.results[0].value as Promise<string>).then(value => value, error => error)
+  await screen.unmount()
+  const encode = jest.spyOn(TextEncoder.prototype, 'encode')
+  try {
+    await act(async () => { finishRead('payload'); await reading })
+    expect(encode).not.toHaveBeenCalled()
+    await expect(reading).resolves.toMatchObject({ name: 'AbortError' })
+    expect(mockImport).not.toHaveBeenCalled()
+    expect(mockUpsert).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(mockImportCleanup).toHaveBeenCalledTimes(1)
+    expect(mockImportCleanup).toHaveBeenCalledWith(uri, { assumeTemporaryCopy: true })
+  } finally { encode.mockRestore() }
+})
+
 it('keeps an import replacement conflict visible and preserves the competing skill', async () => {
   const original = { ...mockSkills[0], tags: [...mockSkills[0].tags] }
   mockClipboard.mockResolvedValue('payload')
