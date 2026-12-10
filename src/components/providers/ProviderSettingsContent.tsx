@@ -2136,9 +2136,11 @@ export function ProviderImportModal({
   const manualEditRevision = useRef(0)
   const clipboardFocusCompletion = useRef<ReturnType<typeof importStageFocus.prepareFocusAfterReveal>>(undefined)
   const clipboardReadLock = useRef(false)
+  const fileReadLock = useRef<number | null>(null)
   const submitLock = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const [clipboardState, setClipboardState] = useState<ClipboardReadState>('idle')
+  const [fileReadPending, setFileReadPending] = useState(false)
   const [contentHeight, setContentHeight] = useState(0)
   const [keyboardFrame, setKeyboardFrame] = useState<KeyboardFrameSnapshot | null>(null)
   const webKeyboardInset = useWebVisualKeyboardInset(visible && importProgress === null)
@@ -2193,6 +2195,7 @@ export function ProviderImportModal({
   const cancelDraftReads = () => {
     draftEpoch.current += 1
     clipboardReadLock.current = false
+    fileReadLock.current = null
     draftReadAbort.current?.abort()
     draftReadAbort.current = null
   }
@@ -2201,6 +2204,7 @@ export function ProviderImportModal({
     clipboardFocusCompletion.current?.(undefined)
     clipboardFocusCompletion.current = undefined
     setClipboardState('idle')
+    setFileReadPending(false)
   }
   const resetDraft = () => {
     retireDraftReads()
@@ -2372,8 +2376,10 @@ export function ProviderImportModal({
   }
 
   async function importFromFile() {
-    if (importBusy || submitLock.current || persistencePending) return
+    if (importBusy || submitLock.current || persistencePending || fileReadLock.current !== null) return
     const epoch = draftEpoch.current
+    fileReadLock.current = epoch
+    setFileReadPending(true)
     const controller = draftReadAbort.current ?? new AbortController()
     draftReadAbort.current = controller
     let importUri: string | undefined
@@ -2410,7 +2416,14 @@ export function ProviderImportModal({
         tone: 'amber',
       })
     } finally {
-      await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
+      try {
+        await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
+      } finally {
+        if (fileReadLock.current === epoch) {
+          fileReadLock.current = null
+          setFileReadPending(false)
+        }
+      }
     }
   }
 
@@ -2469,7 +2482,8 @@ export function ProviderImportModal({
                       compact
                       icon={foreground => <AppIcon name="json" color={foreground} size={16} />}
                       onPress={() => void importFromFile()}
-                      disabled={importBusy || persistencePending}
+                      busy={fileReadPending}
+                      disabled={fileReadPending || importBusy || persistencePending}
                       style={modalActionStyle}
                     />
                   </View>

@@ -493,6 +493,150 @@ function pasteHandler(screen: Awaited<ReturnType<typeof render>>): () => void {
   throw new Error('Missing import clipboard handler')
 }
 
+function fileImportHandler(screen: Awaited<ReturnType<typeof render>>): () => void {
+  let fiber = screen.getByRole('button', { name: 'settings.chooseFile' }).unstable_fiber
+  while (fiber) {
+    const onPress = fiber.memoizedProps?.onPress
+    if (typeof onPress === 'function') return onPress
+    fiber = fiber.return
+  }
+  throw new Error('Missing import file handler')
+}
+
+it.each(['picker', 'reading'] as const)('starts only one provider file operation while %s is pending', async stage => {
+  const pick = deferred<unknown>(), read = deferred<string>()
+  const input = JSON.stringify({ name: 'File operation fixture', baseUrl: 'https://file-operation.invalid/v1', apiKey: 'fixture-only' })
+  const selected = { canceled: false, assets: [{ name: 'fixture.json', uri: 'file:///file-operation.json' }] }
+  mockPicker.mockReset().mockReturnValue(pick.promise)
+  mockReadFile.mockReset().mockReturnValue(read.promise)
+  const submit = jest.fn()
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+  try {
+    const choose = fileImportHandler(screen)
+    if (stage === 'picker') await act(() => { choose(); choose() })
+    else {
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      await act(async () => { pick.resolve(selected); await pick.promise })
+      expect(mockReadFile).toHaveBeenCalledTimes(1)
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+    }
+    expect(mockPicker).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toHaveProp('busy', true)
+    await act(async () => { pick.resolve(selected); await pick.promise })
+    expect(mockReadFile).toHaveBeenCalledTimes(1)
+    await act(async () => { read.resolve(input); await read.promise })
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', input)
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toHaveProp('busy', false)
+    await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+    expect(screen.getAllByTestId('provider-import-connection-review')).toHaveLength(1)
+    expect(screen.getByText('File operation fixture')).toBeTruthy()
+    expect(mockNotice).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { pick.resolve(selected); read.resolve(input); await read.promise })
+    await screen.unmount()
+    mockPicker.mockReset(); mockReadFile.mockReset()
+  }
+})
+
+it('holds a file operation through copy cleanup and then permits another intentional selection', async () => {
+  const cleanup = deferred<void>()
+  const uri = 'file:///selected-source.txt'
+  mockPicker.mockReset().mockResolvedValue({ canceled: false, assets: [{ name: 'source.txt', uri }] })
+  mockReadFile.mockReset().mockResolvedValue('File source')
+  mockDeleteCopy.mockReset().mockReturnValueOnce(cleanup.promise).mockResolvedValue(undefined)
+  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={jest.fn()} />)
+  try {
+    const choose = fileImportHandler(screen)
+    await act(() => choose())
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', 'File source')
+    expect(mockDeleteCopy).toHaveBeenCalledWith(uri, { assumeTemporaryCopy: true })
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toHaveProp('busy', true)
+    await act(() => choose())
+    expect(mockPicker).toHaveBeenCalledTimes(1)
+    expect(mockReadFile).toHaveBeenCalledTimes(1)
+    await act(async () => { cleanup.resolve(); await cleanup.promise })
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toHaveProp('busy', false)
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+    expect(mockPicker).toHaveBeenCalledTimes(2)
+    expect(mockReadFile).toHaveBeenCalledTimes(2)
+    expect(mockDeleteCopy).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', 'File source\n\nFile source')
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+  } finally {
+    await act(async () => { cleanup.resolve(); await cleanup.promise })
+    await screen.unmount()
+    mockPicker.mockReset(); mockReadFile.mockReset(); mockDeleteCopy.mockReset()
+  }
+})
+
+it.each(['canceled', 'missing asset', 'picker failure', 'empty content', 'read failure'] as const)(
+  'permits a fresh file selection after %s', async outcome => {
+    const selected = { canceled: false, assets: [{ name: 'source.txt', uri: 'file:///source.txt' }] }
+    mockPicker.mockReset().mockResolvedValue(selected)
+    mockReadFile.mockReset().mockResolvedValue('Fresh file source')
+    mockDeleteCopy.mockReset().mockResolvedValue(undefined)
+    if (outcome === 'canceled') mockPicker.mockResolvedValueOnce({ canceled: true, assets: null })
+    if (outcome === 'missing asset') mockPicker.mockResolvedValueOnce({ canceled: false, assets: [] })
+    if (outcome === 'picker failure') mockPicker.mockRejectedValueOnce(new Error('picker unavailable'))
+    if (outcome === 'empty content') mockReadFile.mockResolvedValueOnce(' \n\t ')
+    if (outcome === 'read failure') mockReadFile.mockRejectedValueOnce(new Error('file unavailable'))
+    const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={jest.fn()} />)
+    try {
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
+      expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.fileRead' }))
+      expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toHaveProp('busy', false)
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      expect(mockPicker).toHaveBeenCalledTimes(2)
+      expect(mockReadFile).toHaveBeenCalledTimes(outcome === 'empty content' || outcome === 'read failure' ? 2 : 1)
+      expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', 'Fresh file source')
+      expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+      expect(mockToast).toHaveBeenCalledWith({ title: 'providerSettings.fileRead', message: 'source.txt', tone: 'mint' })
+    } finally {
+      await screen.unmount()
+      mockPicker.mockReset(); mockReadFile.mockReset(); mockDeleteCopy.mockReset()
+    }
+  },
+)
+
+it('does not release a reopened file operation when a retired copy cleanup settles', async () => {
+  const oldCleanup = deferred<void>(), currentRead = deferred<string>()
+  mockPicker.mockReset().mockResolvedValueOnce({ canceled: false, assets: [{ name: 'old.txt', uri: 'file:///old-draft.txt' }] })
+    .mockResolvedValue({ canceled: false, assets: [{ name: 'current.txt', uri: 'file:///current-draft.txt' }] })
+  mockReadFile.mockReset().mockResolvedValueOnce('Old draft').mockReturnValue(currentRead.promise)
+  mockDeleteCopy.mockReset().mockReturnValueOnce(oldCleanup.promise).mockResolvedValue(undefined)
+  const props = { importProgress: null, onClose: jest.fn(), onSubmit: jest.fn() }
+  const screen = await render(<ProviderImportModal visible {...props} />)
+  try {
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+    expect(mockDeleteCopy).toHaveBeenCalledTimes(1)
+    await fireEvent.press(screen.getByRole('button', { name: 'common.cancel' }))
+    await screen.rerender(<ProviderImportModal visible={false} {...props} />)
+    await screen.rerender(<ProviderImportModal visible {...props} />)
+    const choose = fileImportHandler(screen)
+    await act(() => choose())
+    expect(mockReadFile).toHaveBeenCalledTimes(2)
+    await act(async () => { oldCleanup.resolve(); await oldCleanup.promise })
+    await act(() => choose())
+    expect(mockPicker).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeDisabled()
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
+    await act(async () => { currentRead.resolve('Current draft'); await currentRead.promise })
+    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', 'Current draft')
+    expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+  } finally {
+    await act(async () => { oldCleanup.resolve(); currentRead.resolve('Current draft'); await currentRead.promise })
+    await screen.unmount()
+    mockPicker.mockReset(); mockReadFile.mockReset(); mockDeleteCopy.mockReset()
+  }
+})
+
 it.each(['checking', 'reading'] as const)('appends a quick repeated clipboard paste only once while %s before the button rerenders', async stage => {
   const hasText = deferred<boolean>()
   const read = deferred<string>()
