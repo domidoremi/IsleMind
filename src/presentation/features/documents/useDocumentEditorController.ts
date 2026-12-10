@@ -117,7 +117,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (Platform.OS === 'web') resetCopyFeedback()
   }, [resetCopyFeedback]))
   const [readAttempt, setReadAttempt] = useState(0)
-  const promotedRecovery = useRef<{ repository: DocumentRepository; id: string; generation: string } | null>(null)
+  const promotedRecovery = useRef<{ repository: DocumentRepository; id: string; recovery: RecoverySession } | null>(null)
   const [view, dispatchView] = useReducer(documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW)
   const preview = view.mode === 'preview'
   const [writingFocused, setWritingFocused] = useState(false)
@@ -140,8 +140,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     const recovery = promotedRecovery.current
     promotedRecovery.current = null
     if (promoted && recovery?.repository === repository && recovery.id === scope.id) {
-      // Newly created IDs have no recovery row. Keep the generation from the committed save.
-      session.recovery = recoverySession(new DocumentRecoveryCursor(documentRecoveryKey(scope), recovery.generation, null), null)
+      // Edits may already be writing under the saved ID before the route adopts it.
+      session.recovery = recovery.recovery
     }
     if (previous.scope !== scope) publishState(promoted ? { ...previous, scope, promotedId: undefined, operation: null } : { scope, ...emptyContent })
     if (!promoted) {
@@ -169,6 +169,11 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     }
   }
 
+  function updateRecoveryError(recovery: RecoverySession, recoveryError: RecoveryError | null) {
+    const session = sessionRef.current
+    if (session?.recovery === recovery) update(session, { recoveryError })
+  }
+
   function requestRecovery(session: EditorSession, snapshot: EditorContent = latestState.current): Promise<boolean> {
     const recovery = session.recovery
     const store = session.scope.repository.draftRecovery
@@ -186,11 +191,11 @@ export function useDocumentEditorController(repository: DocumentRepository) {
         try {
           await store.write(recovery.cursor, next)
           recovery.content = next
-          update(session, { recoveryError: null })
+          updateRecoveryError(recovery, null)
         } catch (reason) {
           if (recovery.pending === undefined) recovery.pending = next
           recovery.conflicted = reason instanceof DocumentRecoveryConflictError
-          update(session, { recoveryError: recovery.conflicted ? 'recoveryConflict' : 'recoverySaveFailed' })
+          updateRecoveryError(recovery, recovery.conflicted ? 'recoveryConflict' : 'recoverySaveFailed')
           return false
         }
       }
@@ -523,8 +528,10 @@ export function useDocumentEditorController(repository: DocumentRepository) {
         ? await repository.save(saved.id, saved.revision, { title: draft.title, body: draft.body, reviewContext: draft.reviewContext ?? null }, ...recoveryArgs)
         : await repository.create(draft, ...recoveryArgs)
       recoveryCommitted(session, !saved || asCopy)
-      if (isCurrent(session) && (!saved || asCopy) && generation) promotedRecovery.current = {
-        repository, id: result.id, generation,
+      if (isCurrent(session) && (!saved || asCopy) && generation) {
+        // Retain further edits immediately, even while setParams is still pending.
+        session.recovery = recoverySession(new DocumentRecoveryCursor(documentRecoveryKey({ id: result.id }), generation, null), null)
+        promotedRecovery.current = { repository, id: result.id, recovery: session.recovery }
       }
       update(session, { saved: result, draft: result, error: null, recoveryError: null, ...((!saved || asCopy) && result.id !== id ? { promotedId: result.id } : {}) })
     } catch (reason) {

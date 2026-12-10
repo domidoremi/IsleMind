@@ -406,6 +406,93 @@ it('continues retaining edits under a new saved ID after atomically clearing the
   await view.unmount()
 })
 
+async function saveBeforeRoutePromotion(kind: 'first save' | 'save copy') {
+  if (kind === 'first save') delete mockRoute.id
+  const f = fixture(), recovery = enableRecovery(f)
+  const originalKey = recovery.key()
+  let created: SavedDocument | undefined
+  f.get.mockImplementation(async id => created && id === created.id ? created : f.durable())
+  f.create.mockImplementationOnce(async (draft, cursor?: DocumentRecoveryCursor) => {
+    if (cursor) await recovery.write(cursor, null)
+    created = parseSavedDocument({ ...f.durable(), ...draft, id: 'promoted', revision: 'promoted-r1', origin: draft.origin })
+    return created
+  })
+  const editor = await renderHook(() => useDocumentEditorController(f.repository))
+  await act(() => editor.result.current.editDraft({ body: 'First saved body' }))
+  if (kind === 'save copy') {
+    f.save.mockRejectedValueOnce(new DocumentConflictError())
+    await act(() => editor.result.current.save())
+    expect(editor.result.current.error).toBe('conflict')
+  }
+  await act(() => editor.result.current.save(kind === 'save copy'))
+  expect(editor.result.current.busy).toBe(false)
+  expect(mockSetEditorParams).toHaveBeenCalledWith({ id: 'promoted' })
+  expect(mockRoute.id).toBe(kind === 'first save' ? undefined : 'saved')
+  return { f, recovery, originalKey, editor }
+}
+
+it.each(['first save', 'save copy'] as const)('cold-restores an edit made before the route adopts its %s ID', async kind => {
+  const { f, recovery, originalKey, editor } = await saveBeforeRoutePromotion(kind)
+  const latest = 'Unsaved edit after save acknowledgement, before route adoption.\n'
+  await act(() => editor.result.current.editDraft({ body: latest }))
+  mockRoute.id = 'promoted'
+  await editor.rerender(undefined)
+  expect(editor.result.current.draft?.body).toBe(latest)
+  await editor.unmount()
+
+  const reopened = await renderHook(() => useDocumentEditorController(f.repository))
+  try {
+    expect(reopened.result.current.draft?.body).toBe(latest)
+    expect(reopened.result.current.dirty).toBe(true)
+    expect((await recovery.load(originalKey)).content).toBeNull()
+  } finally { await reopened.unmount() }
+})
+
+it.each(['first save', 'save copy'] as const)('stages a pending edit on page exit before the route adopts its %s ID', async kind => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const { browser, restore } = installTestBrowser()
+  const { recovery, editor } = await saveBeforeRoutePromotion(kind)
+  const gate = deferred<void>(), write = recovery.write.getMockImplementation()!
+  recovery.write.mockImplementationOnce(async (cursor, content) => { await gate.promise; await write(cursor, content) })
+  const latest = 'Latest page-exit edit before the new route ID arrives.\n'
+  try {
+    await act(() => editor.result.current.editDraft({ body: latest }))
+    browser.dispatchEvent(new Event('pagehide'))
+    expect(recovery.stagePageExit).toHaveBeenCalledWith(
+      expect.objectContaining({ key: documentRecoveryKey({ id: 'promoted' }) }),
+      expect.objectContaining({ saved: expect.objectContaining({ id: 'promoted' }), draft: expect.objectContaining({ body: latest }) }),
+    )
+  } finally {
+    await act(() => gate.resolve())
+    await editor.unmount()
+    restore()
+  }
+})
+
+it('reports and retries a recovery write that fails after the route adopts the saved ID', async () => {
+  const { recovery, editor } = await saveBeforeRoutePromotion('first save')
+  const gate = deferred<void>(), latest = 'Draft pending while the route adopts its saved ID.'
+  recovery.write.mockImplementationOnce(async () => { await gate.promise; throw Error('Recovery write failed after promotion') })
+  try {
+    await act(() => editor.result.current.editDraft({ body: latest }))
+    mockRoute.id = 'promoted'
+    await editor.rerender(undefined)
+    await act(() => gate.resolve())
+    expect(editor.result.current.recoveryError).toBe('recoverySaveFailed')
+    expect(editor.result.current.draft?.body).toBe(latest)
+    await act(() => editor.result.current.retryRecovery())
+    expect(editor.result.current.recoveryError).toBeNull()
+    expect((await recovery.read()).content?.draft.body).toBe(latest)
+
+    await act(() => editor.result.current.editDraft({ body: 'A later edit using the same recovery cursor.' }))
+    expect(editor.result.current.recoveryError).toBeNull()
+    expect((await recovery.read()).content?.draft.body).toBe('A later edit using the same recovery cursor.')
+  } finally {
+    await act(() => gate.resolve())
+    await editor.unmount()
+  }
+})
+
 it('offers a safe copy after a concurrent recovery write without clearing the other session', async () => {
   const f = fixture(), recovery = enableRecovery(f)
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
