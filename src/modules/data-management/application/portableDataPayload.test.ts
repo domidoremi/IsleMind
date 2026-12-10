@@ -994,6 +994,49 @@ function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assi
   }
 }
 
+describe('portable backup JSON decoding', () => {
+  it.each([
+    { format: 'payload', selection: undefined },
+    { format: 'backup envelope', selection: { mode: 'full' as const } },
+  ])('restores a BOM-prefixed $format with the same preview and data as plain JSON', async ({ selection }) => {
+    const providerName = 'Portable\uFEFF provider'
+    const source = runtime([], [], null, [provider({ name: providerName })])
+    const { json } = await source.payloadRuntime.exportJson({ selection })
+    const bomJson = `\uFEFF${json}`
+    const plain = runtime()
+    const withBom = runtime()
+    const confirmPlain = jest.fn(async (_preview: PortableDataRestorePreview) => true)
+    const confirmWithBom = jest.fn(async (_preview: PortableDataRestorePreview) => true)
+
+    const plainResult = await plain.payloadRuntime.importJson(json, { confirmRestore: confirmPlain })
+    expect(plainResult).toEqual({ ok: true, kind: 'islemind', conversations: 0 })
+    await expect(withBom.payloadRuntime.importJson(bomJson, {
+      confirmRestore: confirmWithBom,
+    })).resolves.toEqual(plainResult)
+    expect(confirmWithBom).toHaveBeenCalledTimes(1)
+    expect(confirmWithBom.mock.calls).toEqual(confirmPlain.mock.calls)
+    expect(plain.importedPlans).toHaveLength(1)
+    expect(withBom.importedPlans).toEqual([{ ...plain.importedPlans[0], portableSource: bomJson }])
+    expect(withBom.importedPlans[0].providerMetadata[0].name).toBe(providerName)
+  })
+
+  it.each<[string, (json: string) => string]>([
+    ['malformed JSON', json => `\uFEFF${json.slice(0, -1)}`],
+    ['two leading BOMs', json => `\uFEFF\uFEFF${json}`],
+    ['a BOM after whitespace', json => ` \uFEFF${json}`],
+  ])('rejects %s before preview or restore', async (_description, createInput) => {
+    const { json } = await runtime().payloadRuntime.exportJson()
+    const target = runtime()
+    const confirmRestore = jest.fn(async () => true)
+
+    await expect(target.payloadRuntime.importJson(createInput(json), { confirmRestore })).resolves.toEqual({
+      ok: false, kind: 'invalid', reason: 'invalid_json',
+    })
+    expect(confirmRestore).not.toHaveBeenCalled()
+    expect(target.importedPlans).toEqual([])
+  })
+})
+
 it.each<[
   Awaited<ReturnType<PortableDataPayloadRuntimeDependencies['recovery']['importApplication']>>,
   PortableDataImportFailureReason,

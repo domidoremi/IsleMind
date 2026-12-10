@@ -309,7 +309,7 @@ export function createPortableDataPayloadRuntime(
 
     let data: unknown
     try {
-      data = JSON.parse(json)
+      data = JSON.parse(json.startsWith('\uFEFF') ? json.slice(1) : json)
     } catch (error) {
       await dependencies.reportFailure({
         operation: 'import',
