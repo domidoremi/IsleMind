@@ -138,7 +138,8 @@ export function createUsageStatisticsService(
           }, null, 2)
         : usageRecordsToCsv(records, rollups, routeSwitchIds)
     },
-    runRetention: (now = Date.now()) => repository.compactBefore(now - retentionMs),
+    // Keep the cutoff UTC day intact; a daily rollup cannot preserve a partial-day window.
+    runRetention: (now = Date.now()) => repository.compactBefore(Math.floor((now - retentionMs) / USAGE_DAY_MS) * USAGE_DAY_MS),
     clear: legacyImportMarkerId => repository.clear(legacyImportMarkerId),
   }
 }

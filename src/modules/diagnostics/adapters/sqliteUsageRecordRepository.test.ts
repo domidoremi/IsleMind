@@ -10,7 +10,7 @@ import type {
   SqliteValue,
 } from '@/platform/storage'
 import { LEGACY_CONVERSATION_USAGE_IMPORT, USAGE_PORTABLE_SNAPSHOT_SCHEMA, type UsagePortableSnapshot, type UsageRecord } from '../contracts'
-import { createUsageStatisticsService } from '../application/usageStatistics'
+import { createUsageStatisticsService, DEFAULT_USAGE_RETENTION_MS } from '../application/usageStatistics'
 import { createSqliteUsagePortableSnapshotRepository, createSqliteUsageRecordRepository } from './sqliteUsageRecordRepository'
 
 interface BunQuery {
@@ -669,6 +669,69 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
       await expect(repository.append({ ...record, id: 'unsafe', execution: { ...record.execution!, logicalRequestId: 'bad\n' } })).rejects.toThrow()
       await expect(repository.append({ ...record, id: 'overflow', tokens: { totalTokens: Number.MAX_SAFE_INTEGER + 1 } })).rejects.toThrow()
       await expect(repository.append({ ...record, id: 'future', execution: { ...record.execution!, requestStartedAt: record.occurredAt + 1 } })).rejects.toThrow()
+    } finally { fixture.close() }
+  })
+
+  it('keeps the same 90-day snapshot after retaining the partially elapsed cutoff day', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const service = createUsageStatisticsService(repository)
+      const now = Date.UTC(2026, 11, 11, 12)
+      const cutoff = now - DEFAULT_USAGE_RETENTION_MS
+      const cutoffDay = Date.UTC(2026, 8, 12)
+      for (const [id, occurredAt, totalTokens] of [
+        ['complete-day', cutoffDay - 1, 50],
+        ['before-window', cutoff - 60 * 60 * 1000, 100],
+        ['inside-window', cutoff + 60 * 60 * 1000, 200],
+      ] as const) {
+        await repository.append(callAttempt(id, {
+          occurredAt, completedAt: occurredAt + 1, status: 'success', measurementSource: 'provider',
+          execution: { schema: 'islemind.request-execution.v1', logicalRequestId: `request-${id}`,
+            responseExecutionId: `response-${id}`, requestStartedAt: occurredAt },
+          tokens: { totalTokens }, totalCostNanodollars: totalTokens, costProvenance: 'supplier-known',
+        }))
+      }
+      const request = { filter: { startAt: cutoff, endAt: now } }
+      const before = await service.snapshot(request)
+      expect(before.summary).toMatchObject({ requestCount: 1, logicalRequestCount: 1, totalTokens: 200, totalCostNanodollars: 200 })
+
+      await service.runRetention(now)
+
+      expect(await service.snapshot(request)).toEqual(before)
+      expect((await repository.listAll()).map(record => record.id)).toEqual(['inside-window', 'before-window'])
+      expect(await repository.listRollups()).toEqual([
+        expect.objectContaining({ dayStart: cutoffDay - 24 * 60 * 60 * 1000, requestCount: 1, totalTokens: 50 }),
+      ])
+    } finally { fixture.close() }
+  })
+
+  it('archives a complete UTC day at midnight while retaining attempts at the cutoff until the following day', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      const service = createUsageStatisticsService(repository)
+      const now = Date.UTC(2026, 11, 11)
+      const cutoff = now - DEFAULT_USAGE_RETENTION_MS
+      await repository.append(callAttempt('last-old-day', { execution: undefined, occurredAt: cutoff - 1,
+        completedAt: cutoff, tokens: { totalTokens: 100 } }))
+      await repository.append(callAttempt('first-retained-day', { execution: undefined, occurredAt: cutoff,
+        completedAt: cutoff + 1, tokens: { totalTokens: 200 } }))
+
+      await service.runRetention(now)
+
+      expect((await repository.listAll()).map(record => record.id)).toEqual(['first-retained-day'])
+      expect(await repository.listRollups()).toEqual([
+        expect.objectContaining({ dayStart: cutoff - 24 * 60 * 60 * 1000, requestCount: 1, totalTokens: 100 }),
+      ])
+
+      await service.runRetention(now + 24 * 60 * 60 * 1000)
+
+      expect(await repository.listAll()).toEqual([])
+      expect(await repository.listRollups()).toEqual([
+        expect.objectContaining({ dayStart: cutoff, requestCount: 1, totalTokens: 200 }),
+        expect.objectContaining({ dayStart: cutoff - 24 * 60 * 60 * 1000, requestCount: 1, totalTokens: 100 }),
+      ])
     } finally { fixture.close() }
   })
 
