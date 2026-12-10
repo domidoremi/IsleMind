@@ -52,19 +52,17 @@ class AndroidStatusNotificationModule(
       AndroidStatusNotificationSupport.ensureChannel(reactContext)
       val notification = AndroidStatusNotificationSupport.buildNotification(reactContext, payload, requestPromotedOngoing)
       var notificationPosted = false
-      if (payload.foregroundService == true) {
-        if (payload.effectiveOngoing()) {
-          try {
-            AndroidStatusNotificationSupport.notificationManager(reactContext).notify(NOTIFICATION_ID, notification)
-            notificationPosted = true
-            startForegroundStatus(payload, requestPromotedOngoing)
-            foregroundServiceStarted = true
-          } catch (error: Exception) {
-            foregroundServiceError = error
-          }
-        } else {
-          stopForegroundStatus()
+      if (payload.foregroundService == true && payload.effectiveOngoing()) {
+        try {
+          AndroidStatusNotificationSupport.notificationManager(reactContext).notify(NOTIFICATION_ID, notification)
+          notificationPosted = true
+          startForegroundStatus(payload, requestPromotedOngoing)
+          foregroundServiceStarted = true
+        } catch (error: Exception) {
+          foregroundServiceError = error
         }
+      } else {
+        stopForegroundStatus()
       }
 
       if (!notificationPosted) {

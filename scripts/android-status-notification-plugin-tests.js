@@ -1,7 +1,10 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
+const { spawnSync } = require('node:child_process')
 const { runArchitectureContractSmoke } = require('./architecture-contract-smoke')
+const { selectAndroidJava } = require('./android-build-toolchain')
 
 const root = path.resolve(__dirname, '..')
 const appJsonPath = path.join(root, 'app.json')
@@ -14,6 +17,60 @@ const mainApplicationPath = path.join(root, 'android', 'app', 'src', 'main', 'ja
 const manifestPath = path.join(root, 'android', 'app', 'src', 'main', 'AndroidManifest.xml')
 const nativeIconPath = path.join(root, 'android', 'app', 'src', 'main', 'res', 'drawable', 'ic_islemind_status.xml')
 
+function runJvmLifecycle(moduleText) {
+  const native = path.dirname(require.resolve('react-native/package.json', { paths: [root] }))
+  const kotlin = /^kotlin\s*=\s*"([^"]+)"/m.exec(fs.readFileSync(path.join(native, 'gradle/libs.versions.toml'), 'utf8'))[1]
+  const cache = path.join(process.env.GRADLE_USER_HOME || path.join(os.homedir(), '.gradle'), 'caches/modules-2/files-2.1')
+  function jar(group, name, version) {
+    const folder = path.join(cache, group, name, version)
+    if (fs.existsSync(folder)) {
+      for (const entry of fs.readdirSync(folder)) {
+        const file = path.join(folder, entry, `${name}-${version}.jar`)
+        if (fs.existsSync(file)) return file
+      }
+    }
+    throw new Error(`Missing cached ${name} ${version} for the optional JVM lifecycle test.`)
+  }
+  const stdlib = jar('org.jetbrains.kotlin', 'kotlin-stdlib', kotlin)
+  const annotations = jar('org.jetbrains', 'annotations', '13.0')
+  const compiler = [
+    jar('org.jetbrains.kotlin', 'kotlin-compiler-embeddable', kotlin), stdlib,
+    jar('org.jetbrains.kotlin', 'kotlin-script-runtime', kotlin),
+    jar('org.jetbrains.kotlin', 'kotlin-reflect', '1.6.10'),
+    jar('org.jetbrains.intellij.deps', 'trove4j', '1.0.20200330'),
+    jar('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm', '1.8.0'), annotations,
+  ]
+  const java = selectAndroidJava().executable
+  // Extract the real method intact. The fixture records Android calls and does not mirror its branching.
+  const method = moduleText.match(/^  fun updateStatus\([\s\S]*?(?=\r?\n  @ReactMethod)/m)?.[0]
+  assert.ok(method, 'The lifecycle fixture must exercise the actual updateStatus method.')
+  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/AndroidStatusNotificationLifecycleTest.kt'), 'utf8')
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'islemind-status-lifecycle-'))
+  const verifyTemporary = () => {
+    assert.equal(path.dirname(fs.realpathSync(temporary)), fs.realpathSync(os.tmpdir()))
+    assert.ok(path.basename(temporary).startsWith('islemind-status-lifecycle-'))
+  }
+  verifyTemporary()
+  const exec = args => {
+    const result = spawnSync(java, args, {
+      cwd: root, encoding: 'utf8', shell: false, windowsHide: true, timeout: 120000, maxBuffer: 4 * 1024 * 1024,
+    })
+    if (result.error || result.status !== 0) throw result.error || new Error(result.stderr || result.stdout)
+    if (result.stdout.trim()) console.log(result.stdout.trim())
+  }
+  try {
+    const source = path.join(temporary, 'AndroidStatusNotificationLifecycleTest.kt')
+    const output = path.join(temporary, 'lifecycle.jar')
+    fs.writeFileSync(source, fixture.replace('/* UPDATE_STATUS_SOURCE */', () => method), 'utf8')
+    exec(['-cp', compiler.join(path.delimiter), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
+      '-no-stdlib', '-no-reflect', '-classpath', [stdlib, annotations].join(path.delimiter), '-d', output, source])
+    exec(['-cp', [output, stdlib].join(path.delimiter), 'AndroidStatusNotificationLifecycleTestKt'])
+  } finally {
+    verifyTemporary()
+    fs.rmSync(temporary, { recursive: true, force: true })
+  }
+}
+
 function run() {
   const appJson = JSON.parse(fs.readFileSync(appJsonPath, 'utf8'))
   const pluginText = fs.readFileSync(pluginManifestPath, 'utf8')
@@ -24,6 +81,9 @@ function run() {
   const mainApplicationText = fs.readFileSync(mainApplicationPath, 'utf8')
   const manifestText = fs.readFileSync(manifestPath, 'utf8')
   const nativeIconText = fs.readFileSync(nativeIconPath, 'utf8')
+
+  assert.equal(nativeModuleText, moduleText.replace(/^package .+$/m, `package ${appJson.expo.android.package}`),
+    'Generated native status notification module must match the plugin source.')
 
   assert.ok(
     Array.isArray(appJson?.expo?.plugins) && appJson.expo.plugins.includes('./plugins/android-status-notification/withAndroidStatusNotification'),
@@ -65,6 +125,8 @@ function run() {
   assert.ok(pluginText.includes('ic_islemind_status.xml'), 'Android status notification plugin must install the monochrome status icon.')
   assert.match(pluginIconText, /android:fillColor="#FFFFFFFF"/, 'Status icon source must be a monochrome white notification glyph.')
   assert.equal(nativeIconText, pluginIconText, 'Generated native status icon must match the plugin source.')
+
+  if (process.argv.includes('--jvm')) runJvmLifecycle(moduleText)
 
   runArchitectureContractSmoke({
     label: 'Android status notification plugin',
