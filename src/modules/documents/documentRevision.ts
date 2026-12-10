@@ -1,4 +1,4 @@
-import type { Conversation } from '@/types/chatContracts'
+import type { Conversation, Message } from '@/types/chatContracts'
 import { buildKnowledgeScope, filterKnowledgeSources, LOCAL_USER_MEMORY_SCOPE_ID, type KnowledgeLocalSource, type KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import { DOCUMENT_REVIEW_SOURCE_LIMIT, parseDocumentDraft, type DocumentCitation, type DocumentDraft, type DocumentOrigin, type DocumentRevisionSource } from './document'
 
@@ -39,6 +39,7 @@ export class DocumentRevisionError extends Error {
 export function createDocumentRevisionService(dependencies: {
   getConversation(id: string): Conversation | undefined
   ensureConversation(id: string, signal: AbortSignal): Promise<void>
+  readMessageText?(message: Message): string
   readLocalSource: KnowledgeLocalSourceReader['readLocalSource']
   listTargets: DocumentRevisionPort['listTargets']
   generate(input: { target: DocumentRevisionTarget; systemPrompt: string; userPrompt: string; signal: AbortSignal }): Promise<string>
@@ -47,7 +48,7 @@ export function createDocumentRevisionService(dependencies: {
     checkAbort(signal)
     await dependencies.ensureConversation(origin.conversationId, signal)
     checkAbort(signal)
-    const resolve = () => revisionCitation(origin, citationId, dependencies.getConversation(origin.conversationId))
+    const resolve = () => revisionCitation(origin, citationId, dependencies.getConversation(origin.conversationId), dependencies.readMessageText)
     const citation = resolve()
     const reference = citation.type === 'knowledge' && citation.documentId
       ? { type: 'knowledge' as const, documentId: citation.documentId }
@@ -101,7 +102,7 @@ export function createDocumentRevisionService(dependencies: {
       // Source authority may have changed during another selected source's read.
       for (const selected of sources) {
         const conversation = dependencies.getConversation(draft.origin!.conversationId)
-        revisionCitation(draft.origin!, selected.citationId, conversation)
+        revisionCitation(draft.origin!, selected.citationId, conversation, dependencies.readMessageText)
         if (selected.type === 'knowledge' && !filterKnowledgeSources([selected], buildKnowledgeScope(conversation!.knowledgeSources ?? conversation!.skillSnapshot?.knowledgeSources)).length) {
           throw new DocumentRevisionError('sourceUnavailable')
         }
@@ -130,13 +131,14 @@ export function buildDocumentRevisionPrompt(draft: DocumentDraft, instruction: s
   }
 }
 
-function revisionCitation(origin: DocumentOrigin, citationId: string, conversation?: Conversation): DocumentCitation {
+function revisionCitation(origin: DocumentOrigin, citationId: string, conversation?: Conversation, readMessageText?: (message: Message) => string): DocumentCitation {
   const message = conversation?.messages.find((item) => item.id === origin.messageId)
   const captured = origin.citations.filter((item) => item.id === citationId)
   const current = message?.citations?.filter((item) => item.id === citationId) ?? []
   if (!conversation || conversation.id !== origin.conversationId || !message || message.role !== 'assistant'
     || message.status !== origin.messageStatus || message.timestamp !== origin.messageTimestamp
-    || (message.responseText ?? message.content) !== origin.originalText
+    // Current documents retain the visible answer; older ones can retain the raw text.
+    || ((message.responseText ?? message.content) !== origin.originalText && readMessageText?.(message) !== origin.originalText)
     || message.providerId !== origin.providerId || message.model !== origin.model
     || captured.length !== 1 || current.length !== 1 || !sameCitation(captured[0], current[0])) {
     throw new DocumentRevisionError('sourceUnavailable')

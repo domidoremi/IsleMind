@@ -9,6 +9,7 @@ import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
 import { resolveProviderModelAlias } from '@/utils/providerModels'
 import { safeHttpUrl } from '@/utils/sourceUrlSafety'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 import { getPolicyAllowedProviderModels } from './providerModelAccess'
 import { knowledgeRepository } from './knowledgeRepository'
 import { captureProviderModelDeploymentFeedbackScope } from './providerModelDeploymentFeedback'
@@ -38,6 +39,7 @@ export const documentRevision = createDocumentRevisionService({
   ensureConversation: async (id, signal) => {
     await useChatStore.getState().ensureLoaded(id, signal)
   },
+  readMessageText: readVisibleChatMessageText,
   readLocalSource: (reference, options) => knowledgeRepository.readLocalSource(reference, options),
   listTargets,
   async generate({ target, systemPrompt, userPrompt, signal }) {

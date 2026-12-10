@@ -5,6 +5,7 @@ import type { Settings } from '@/types/settingsContracts'
 import type { ProviderRuntimeChatRequest } from '@/modules/providers'
 import type { Conversation } from '@/types/chatContracts'
 import { documentDraftFromMessage } from '@/modules/documents'
+import { readVisibleChatMessageText } from '@/services/chatInternalOutputGuard'
 
 const mockState = {
   providers: [] as AIProvider[], settings: {} as Settings,
@@ -41,6 +42,22 @@ function request() {
   return { draft: { title: 'Report', body: 'Keep this status pending.' }, instruction: 'Make it concise.', sources: [], target: documentRevision.listTargets()[0] }
 }
 
+function retainedSourceFixture(raw: string, responseText = false) {
+  const conversation: Conversation = { id: 'source-chat', title: 'Reviewed plan', providerId: 'local', model: 'revision-model',
+    systemPrompt: '', temperature: 0.2, maxTokens: 512, createdAt: 1, updatedAt: 2, knowledgeSources: ['local-source'],
+    messages: [{ id: 'answer', role: 'assistant', status: 'done', timestamp: 2,
+      content: responseText ? 'Stale fallback' : raw, ...(responseText ? { responseText: raw } : {}),
+      citations: [{ id: 'source-citation', type: 'knowledge', documentId: 'local-source', title: 'Local source' }] }] }
+  const message = conversation.messages[0]
+  const text = readVisibleChatMessageText(message)
+  const draft = documentDraftFromMessage(conversation, { ...message, content: text, responseText: text })
+  const source = { type: 'knowledge', document: { id: 'local-source', title: 'Local source', status: 'ready', updatedAt: 3 },
+    chunks: [{ id: 'section', documentId: 'local-source', content: 'Current local source' }] }
+  mockChat.conversations = [conversation]
+  readLocalSource.mockResolvedValue(source)
+  return { conversation, message, draft, source, signal: new AbortController().signal }
+}
+
 it('loads only the addressed conversation before rechecking a retained source', async () => {
   const conversation: Conversation = { id: 'archived', title: 'Archived plan', providerId: 'local', model: 'revision-model',
     systemPrompt: '', temperature: 0.2, maxTokens: 512, createdAt: 1, updatedAt: 2, knowledgeSources: ['local-source'],
@@ -56,6 +73,48 @@ it('loads only the addressed conversation before rechecking a retained source', 
   expect(mockChat.ensureLoaded).toHaveBeenCalledTimes(1)
   expect(mockChat.ensureLoaded).toHaveBeenCalledWith('archived', signal)
   expect(readLocalSource).toHaveBeenCalledWith({ type: 'knowledge', documentId: 'local-source' }, { signal })
+  expect(streamProviderChat).not.toHaveBeenCalled()
+})
+
+it.each(['content', 'responseText', 'status preamble'] as const)('reuses the visible answer retained from %s when revising with its sources', async kind => {
+  const visible = 'Retained answer'
+  const raw = kind === 'status preamble' ? `Thinking · ...\n${visible}` : `<think>Draft notes</think>\n${visible}`
+  const { message, draft, signal } = retainedSourceFixture(raw, kind === 'responseText')
+  const original = { ...message }
+
+  expect(draft.origin?.originalText).toBe(visible)
+  const source = await documentRevision.readSource(draft.origin!, 'source-citation', signal)
+  await expect(documentRevision.propose({ ...request(), draft, sources: [source] }, signal)).resolves.toBe('Proposed body')
+  const sent: ProviderRuntimeChatRequest = streamProviderChat.mock.calls[0][0]
+  expect(JSON.parse(sent.messages[0].content as string)).toMatchObject({ document: { body: visible }, sources: [{ text: source.text }] })
+  expect(sent.messages[0].content).not.toContain('Draft notes')
+  expect(message).toEqual(original)
+
+  readLocalSource.mockClear()
+  if (kind === 'responseText') message.responseText = `${raw} changed`
+  else message.content = `${raw} changed`
+  await expect(documentRevision.readSource(draft.origin!, 'source-citation', signal)).rejects.toMatchObject({ code: 'sourceUnavailable' })
+  expect(readLocalSource).not.toHaveBeenCalled()
+})
+
+it('still resolves an older document that retained the exact raw answer', async () => {
+  const raw = '<think>Draft notes</think>\nRetained answer'
+  const { conversation, message, signal } = retainedSourceFixture(raw)
+  const draft = documentDraftFromMessage(conversation, message)
+  await expect(documentRevision.readSource(draft.origin!, 'source-citation', signal)).resolves.toMatchObject({ text: expect.stringContaining('Current local source') })
+  expect(draft.origin?.originalText).toBe(raw)
+  expect(message.content).toBe(raw)
+  expect(streamProviderChat).not.toHaveBeenCalled()
+})
+
+it('rechecks the visible answer after reading a retained source', async () => {
+  const { message, draft, source, signal } = retainedSourceFixture('<think>Draft notes</think>\nRetained answer', true)
+  readLocalSource.mockImplementationOnce(async () => {
+    message.responseText = '<think>Draft notes</think>\nChanged answer'
+    return source
+  })
+  await expect(documentRevision.readSource(draft.origin!, 'source-citation', signal)).rejects.toMatchObject({ code: 'sourceUnavailable' })
+  expect(readLocalSource).toHaveBeenCalledTimes(1)
   expect(streamProviderChat).not.toHaveBeenCalled()
 })
 
