@@ -6,6 +6,7 @@ import { speakText, startLocalAudioRecording, stopLocalAudioRecording, stopSpeak
 const mockSynthesizeSpeech = jest.fn()
 const mockTranscribe = jest.fn()
 const mockWrite = jest.fn()
+const mockRead = jest.fn()
 const mockDelete = jest.fn()
 const mockCreatePlayer = jest.fn()
 const mockSetAudioMode = jest.fn()
@@ -16,7 +17,7 @@ const mockGetPrimaryConfiguredProvider = jest.fn()
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///speech-cache/', EncodingType: { Base64: 'base64' },
   getInfoAsync: async () => ({ exists: true, size: 3 }),
-  readAsStringAsync: async () => 'AQID',
+  readAsStringAsync: (...args: unknown[]) => mockRead(...args),
   writeAsStringAsync: (...args: unknown[]) => mockWrite(...args),
   deleteAsync: (...args: unknown[]) => mockDelete(...args),
 }))
@@ -32,7 +33,7 @@ jest.mock('@/bootstrap/providerRuntime', () => ({
 jest.mock('@/bootstrap/providerModelAccess', () => ({}))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => ({
   settings: {},
-  getPrimaryConfiguredProvider: () => mockGetPrimaryConfiguredProvider(),
+  getPrimaryConfiguredProvider: (...args: unknown[]) => mockGetPrimaryConfiguredProvider(...args),
 }) } }))
 jest.mock('@/i18n/service', () => ({}))
 jest.mock('@/modules/providers', () => ({
@@ -59,6 +60,7 @@ function player() {
 beforeEach(() => {
   jest.resetAllMocks()
   mockWrite.mockResolvedValue(undefined)
+  mockRead.mockResolvedValue('AQID')
   mockDelete.mockResolvedValue(undefined)
   mockCreatePlayer.mockImplementation(player)
   mockSetAudioMode.mockResolvedValue(undefined)
@@ -349,6 +351,40 @@ it('passes the voice cancellation signal together with the locally read recordin
   expect(mockTranscribe).toHaveBeenCalledWith(expect.objectContaining({
     audioBase64: 'AQID', mimeType: 'audio/wav', fileName: 'recording.wav', signal: controller.signal,
   }))
+})
+
+it.each([['modern', AbortController], ['React Native', NativeAbortController]] as const)(
+  'does not read the recording after %s cancellation during provider selection', async (_runtime, Controller) => {
+    const controller = new Controller()
+    const signal = controller.signal as unknown as AbortSignal
+    const lookupStarted = deferred<void>()
+    const lookup = deferred<AIProvider>()
+    mockGetPrimaryConfiguredProvider.mockImplementationOnce(() => {
+      lookupStarted.resolve(undefined)
+      return lookup.promise
+    })
+    const transcription = transcribeLocalAudio('file:///speech-cache/recording.wav', undefined, signal)
+    const cancelled = expect(transcription).rejects.toMatchObject({ name: 'AbortError' })
+    await lookupStarted.promise
+    controller.abort()
+    lookup.resolve(provider)
+    await cancelled
+
+    expect(mockRead).not.toHaveBeenCalled()
+    expect(mockTranscribe).not.toHaveBeenCalled()
+    expect(mockGetPrimaryConfiguredProvider).toHaveBeenCalledWith({ signal })
+  },
+)
+
+it('keeps the cancellation signal while selecting a provider for an active transcription', async () => {
+  const controller = new AbortController()
+  mockGetPrimaryConfiguredProvider.mockResolvedValueOnce(provider)
+  mockTranscribe.mockResolvedValueOnce('Selected provider transcript')
+  await expect(transcribeLocalAudio('file:///speech-cache/recording.wav', undefined, controller.signal))
+    .resolves.toBe('Selected provider transcript')
+  expect(mockGetPrimaryConfiguredProvider).toHaveBeenCalledWith({ signal: controller.signal })
+  expect(mockRead).toHaveBeenCalledTimes(1)
+  expect(mockTranscribe).toHaveBeenCalledWith(expect.objectContaining({ provider, signal: controller.signal }))
 })
 
 it('starts recording with the React Native cancellation signal', async () => {

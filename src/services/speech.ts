@@ -133,7 +133,8 @@ export async function transcribeLocalAudio(uri: string, provider?: AIProvider | 
   await assertImportFileSizeByUri(uri, { limitBytes: MAX_IMPORT_TEXT_FILE_BYTES })
   throwIfTranscriptionAborted(signal)
   const settings = useSettingsStore.getState().settings
-  const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider()
+  const sourceProvider = provider ?? await useSettingsStore.getState().getPrimaryConfiguredProvider({ signal })
+  throwIfTranscriptionAborted(signal)
   if (!sourceProvider) throw new Error(st('speech.transcriptionNeedsProvider'))
   const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 })
   throwIfTranscriptionAborted(signal)
