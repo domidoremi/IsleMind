@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.101",
-  "sourceAndroidVersionCode": 226,
-  "includedThroughCommit": "ac89abfe6811ddd69315298aa12fc4cf39d55268",
+  "sourceVersion": "1.1.102",
+  "sourceAndroidVersionCode": 227,
+  "includedThroughCommit": "45b448a4b1bf56119169737a09c2725c25b2cd62",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.100",
-    "previousVersionCommit": "5de2071ef831768b0c8e5d283900f4a4c22eb537",
-    "previousIncludedThroughCommit": "cda3d69e6d5c7d30525f9f8baf158401073d02f4",
+    "previousVersion": "1.1.101",
+    "previousVersionCommit": "653420d97cc61935c9cc9e214599437bd65fbadd",
+    "previousIncludedThroughCommit": "ac89abfe6811ddd69315298aa12fc4cf39d55268",
     "verifiedLatestPushes": [
-      "ac89abfe6811ddd69315298aa12fc4cf39d55268"
+      "45b448a4b1bf56119169737a09c2725c25b2cd62"
     ],
-    "checkpointReason": "The workflow step executor now maps an explicit tool cancellation to a cancelled step even when the upstream workflow signal remains active. This corrects the user-visible failure classification and restores cancellation progress metadata, warranting a source patch. The original observation, output blocks and durable task evidence are preserved. Both new offline regressions failed against the previous implementation and passed after the repair. Workflow-run and task-adapter integration scripts passed, including independent task cancellation and cancellation replay without another tool invocation or journal write. The task runtime and workflow reply starter suites passed 21 tests. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Device, real MCP and native tool cancellation remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Handled workflow cancellation now reaches the durable parent Chat run as an explicit activity outcome, correcting a cancelled message and activity being recorded as a successful run. This terminal-state consistency repair warrants a source patch. The existing cancellation terminal writer retains output and event-count checkpoints, permits cancellation before a deferred first provider dispatch, preserves output limits, reports persistence failures, and releases managed text. The new offline regressions failed against the previous implementation and passed after the repair. The workflow-run integration script passed with the real conversation starter, Chat workflow runtime, Assistant Runtime and in-memory run store. The managed-text and workflow reply starter suites passed 19 tests; four real SQLite first-dispatch checks passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Device, real MCP and native tool cancellation remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
