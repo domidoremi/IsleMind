@@ -31,6 +31,24 @@ function existingFileSize(info: Awaited<ReturnType<typeof FileSystem.getInfoAsyn
   return info.exists && typeof info.size === 'number' ? info.size : 0
 }
 
+function originalImageResult(uri: string, size = 0): CompressionResult {
+  return { uri, originalSize: size, compressedSize: size, compressionRatio: 1, savings: 0 }
+}
+
+async function readSourceImageInfo(uri: string, signal?: AbortSignal) {
+  let info: Awaited<ReturnType<typeof FileSystem.getInfoAsync>>
+  try {
+    info = await FileSystem.getInfoAsync(uri)
+  } catch (error) {
+    throwIfAborted(signal)
+    console.error('[ImageCompression] Failed:', error)
+    return undefined
+  }
+  throwIfAborted(signal)
+  if (!info.exists) throw new Error('Image file not found')
+  return info
+}
+
 /**
  * 自动压缩图片以减少上传时间和存储空间
  *
@@ -49,20 +67,12 @@ export async function compressImage(
   const opts = { ...DEFAULT_OPTIONS, ...options }
 
   // 获取原始文件信息
-  const info = await FileSystem.getInfoAsync(uri)
+  const info = await readSourceImageInfo(uri, signal)
   throwIfAborted(signal)
-  if (!info.exists) {
-    throw new Error('Image file not found')
-  }
+  if (!info) return originalImageResult(uri)
 
   const originalSize = existingFileSize(info)
-  const originalResult: CompressionResult = {
-    uri,
-    originalSize,
-    compressedSize: originalSize,
-    compressionRatio: 1,
-    savings: 0,
-  }
+  const originalResult = originalImageResult(uri, originalSize)
 
   // 如果文件已经足够小，跳过压缩
   if (originalSize < opts.maxSizeBytes) {
@@ -145,8 +155,9 @@ export async function compressImage(
  */
 export async function smartCompressImage(uri: string, signal?: AbortSignal): Promise<CompressionResult> {
   throwIfAborted(signal)
-  const info = await FileSystem.getInfoAsync(uri)
+  const info = await readSourceImageInfo(uri, signal)
   throwIfAborted(signal)
+  if (!info) return originalImageResult(uri)
   const size = existingFileSize(info)
 
   // 根据文件大小调整压缩策略

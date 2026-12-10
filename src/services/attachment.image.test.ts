@@ -32,8 +32,9 @@ let compressedSize: number
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void
-  const promise = new Promise<Value>(finish => { resolve = finish })
-  return { promise, resolve }
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<Value>((finish, fail) => { resolve = finish; reject = fail })
+  return { promise, resolve, reject }
 }
 
 function selectImage(fileName: string | null, mimeType: string) {
@@ -144,6 +145,71 @@ it.each(['dimension lookup', 'transcoding'])('preserves the source format and na
   })
   expect(errorLog).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
   if (stage === 'dimension lookup') expect(manipulate).not.toHaveBeenCalled()
+})
+
+it.each([
+  { source: 'library', pick: pickImage, failedQuery: 1 },
+  { source: 'library', pick: pickImage, failedQuery: 2 },
+  { source: 'camera', pick: takePhoto, failedQuery: 1 },
+  { source: 'camera', pick: takePhoto, failedQuery: 2 },
+])('reads the original $source image when source stat query $failedQuery fails', async ({ pick, failedQuery }) => {
+  const failure = new Error('Source image stat failed')
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  selectImage('screenshot.png', 'image/png')
+  if (failedQuery === 2) {
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({
+      exists: true, uri: originalUri, isDirectory: false, modificationTime: 1, size: originalSize,
+    })
+  }
+  jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(failure)
+
+  await expect(pick()).resolves.toMatchObject({
+    uri: originalUri, name: 'screenshot.png', mimeType: 'image/png', size: 4, base64: originalBase64,
+  })
+  expect(Image.getSize).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(originalUri, { encoding: 'base64' })
+  expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual([[originalUri, { idempotent: true }]])
+  expect(errorLog).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
+})
+
+it.each([1, 2])('does not read the image after cancellation while source stat query %i rejects', async failedQuery => {
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  selectImage('screenshot.png', 'image/png')
+  if (failedQuery === 2) {
+    jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({
+      exists: true, uri: originalUri, isDirectory: false, modificationTime: 1, size: originalSize,
+    })
+  }
+  const entered = deferred<void>()
+  const metadata = deferred<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>()
+  jest.mocked(FileSystem.getInfoAsync).mockImplementationOnce(() => { entered.resolve(); return metadata.promise })
+  const controller = new AbortController()
+  const outcome = pickImage(controller.signal).then(value => value, error => error)
+  expect(await Promise.race([entered.promise.then(() => true), outcome.then(() => false)])).toBe(true)
+
+  controller.abort()
+  metadata.reject(new Error('Source stat failed after cancellation'))
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(Image.getSize).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual([[originalUri, { idempotent: true }]])
+  expect(errorLog).not.toHaveBeenCalled()
+})
+
+it('still rejects an oversized original after source stat fails and cleans its temporary copy', async () => {
+  jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  selectImage('screenshot.png', 'image/png')
+  jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(new Error('Source image stat failed'))
+  jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(Buffer.alloc(MAX_IMPORT_TEXT_FILE_BYTES + 1).toString('base64'))
+
+  await expect(pickImage()).rejects.toThrow('error.fileTooLarge')
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith(originalUri, { encoding: 'base64' })
+  expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual([[originalUri, { idempotent: true }]])
 })
 
 it.each([

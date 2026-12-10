@@ -16,8 +16,9 @@ let sourceBytes: number
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void
-  const promise = new Promise<Value>(finish => { resolve = finish })
-  return { promise, resolve }
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<Value>((finish, fail) => { resolve = finish; reject = fail })
+  return { promise, resolve, reject }
 }
 
 beforeEach(() => {
@@ -125,6 +126,63 @@ it('preserves the original format when image dimensions cannot be decoded', asyn
   expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   expect(console.error).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
 })
+
+it.each(['direct compression', 'smart lookup', 'smart compression lookup'])(
+  'keeps the source when its metadata query fails during %s', async stage => {
+    const failure = new Error('Source image stat failed')
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    if (stage === 'smart compression lookup') {
+      jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({
+        exists: true, uri: sourceUri, isDirectory: false, modificationTime: 1, size: sourceBytes,
+      })
+    }
+    jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(failure)
+
+    await expect(stage === 'direct compression' ? compressImage(sourceUri) : smartCompressImage(sourceUri)).resolves.toEqual({
+      uri: sourceUri, originalSize: 0, compressedSize: 0, compressionRatio: 1, savings: 0,
+    })
+    expect(Image.getSize).not.toHaveBeenCalled()
+    expect(manipulate).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+    expect(errorLog).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
+  },
+)
+
+it.each(['direct compression', 'smart compression'])('still rejects a missing source during %s', async stage => {
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: false, uri: sourceUri, isDirectory: false })
+
+  await expect(stage === 'direct compression' ? compressImage(sourceUri) : smartCompressImage(sourceUri)).rejects.toThrow('Image file not found')
+  expect(FileSystem.getInfoAsync).toHaveBeenCalledTimes(1)
+  expect(Image.getSize).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+})
+
+it.each(['direct compression', 'smart lookup', 'smart compression lookup'])(
+  'keeps cancellation authoritative when the source query rejects during %s', async stage => {
+    const entered = deferred<void>()
+    const metadata = deferred<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>()
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    if (stage === 'smart compression lookup') {
+      jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({
+        exists: true, uri: sourceUri, isDirectory: false, modificationTime: 1, size: sourceBytes,
+      })
+    }
+    jest.mocked(FileSystem.getInfoAsync).mockImplementationOnce(() => { entered.resolve(); return metadata.promise })
+    const controller = new AbortController()
+    const pending = stage === 'direct compression' ? compressImage(sourceUri, {}, controller.signal) : smartCompressImage(sourceUri, controller.signal)
+    const outcome = pending.then(value => value, error => error)
+    expect(await Promise.race([entered.promise.then(() => true), outcome.then(() => false)])).toBe(true)
+
+    controller.abort()
+    metadata.reject(new Error('Source stat failed after cancellation'))
+
+    await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+    expect(Image.getSize).not.toHaveBeenCalled()
+    expect(manipulate).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+    expect(errorLog).not.toHaveBeenCalled()
+  },
+)
 
 it.each([false, true])('releases an unusable output and keeps the source when output stat fails (delete failure: %s)', async deleteFails => {
   const failure = new Error('Compressed image stat failed')
