@@ -5,6 +5,7 @@ import { AgentRunScreen } from './AgentRunScreen'
 import { createAgentDefinition, type AssistantRun, type AssistantRunProjection, type RunJournalEntry, type OperationActivityPage } from '@/modules/assistant-runtime'
 import { createRunBudget } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
+import type { BrowserLeave } from '@/presentation/app-shell/browserLeaveGuards'
 import { asAssistantRunId, asTaskId, CHAT_REQUEST_SCHEMA } from '@/core'
 import type { TaskEffectPage } from '@/modules/tasks'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
@@ -17,10 +18,12 @@ const mockConfirm = jest.fn()
 const mockNotice = jest.fn()
 const mockDispatch = jest.fn()
 let mockRemove: (event: { data: { action: unknown } }) => void
+let mockBrowserLeave: BrowserLeave
 beforeEach(() => { mockTheme = 'minimal'; mockMode = 'light'; mockFocused = true; mockConfirm.mockReset().mockResolvedValue(false); mockNotice.mockClear(); mockDispatch.mockClear() })
 
 jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }), useFocusEffect: (callback: () => void) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]) }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
+jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => ({ useBrowserLeaveGuard: (_blocked: boolean, leave: BrowserLeave) => { mockBrowserLeave = leave } }))
 jest.mock('@/components/ui/isle', () => ({ ...jest.requireActual('@/components/ui/isle'), useIsleDialog: () => ({ confirm: mockConfirm, notice: mockNotice }) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { shown: number; count: number }) =>
   key === 'taskExperience.pageCount' ? `Showing ${values?.shown} of ${values?.count} records on this page` : key,
@@ -1245,6 +1248,91 @@ it.each([
   expect(mockDispatch).toHaveBeenCalledWith(action); expect(input.props.value).toBe('')
   expect(fx.mocks.start).not.toHaveBeenCalled()
   await view.unmount()
+})
+
+it.each([false, true])('retires launch discard consent after being covered (refocused before settlement: %s)', async refocused => {
+  const fx = fixture(), action = { type: 'GO_BACK' }
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise(resolve => { approve = resolve }))
+  const element = () => <AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
+  const view = await render(element())
+  try {
+    await waitFor(() => expect(view.getByLabelText('agentTasks.request')).toBeTruthy())
+    await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep the task draft while another page is open')
+    await act(async () => mockRemove({ data: { action } }))
+    const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+    mockFocused = false
+    await view.rerender(element())
+    if (refocused) { mockFocused = true; await view.rerender(element()) }
+    await act(async () => approve(true))
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep the task draft while another page is open')
+    expect(signal.aborted).toBe(true)
+
+    if (!refocused) { mockFocused = true; await view.rerender(element()) }
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => mockRemove({ data: { action } }))
+    expect(mockDispatch.mock.calls).toEqual([[action]])
+    expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', '')
+    expect(fx.mocks.start).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it('keeps a replacement discard confirmation pending when the covered confirmation settles', async () => {
+  const fx = fixture(), action = { type: 'GO_BACK' }
+  let approveOld!: (accepted: boolean) => void, approveNew!: (accepted: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise(resolve => { approveOld = resolve }))
+    .mockImplementationOnce(() => new Promise(resolve => { approveNew = resolve }))
+  const element = () => <AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
+  const view = await render(element())
+  try {
+    await waitFor(() => expect(view.getByLabelText('agentTasks.request')).toBeTruthy())
+    await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep the replacement confirmation')
+    await act(async () => mockRemove({ data: { action } }))
+    mockFocused = false; await view.rerender(element())
+    mockFocused = true; await view.rerender(element())
+    await act(async () => mockRemove({ data: { action } }))
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    await act(async () => approveOld(true))
+    await act(async () => mockRemove({ data: { action } }))
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep the replacement confirmation')
+    await act(async () => approveNew(true))
+    expect(mockDispatch.mock.calls).toEqual([[action]])
+    expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', '')
+  } finally { await view.unmount() }
+})
+
+it('keeps browser discard approval current until the launch screen is covered', async () => {
+  const fx = fixture(), allow = jest.fn()
+  let isCurrent!: () => boolean
+  const stage = jest.fn((validate: () => boolean) => { isCurrent = validate })
+  mockConfirm.mockResolvedValue(true)
+  const element = () => <AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
+  const view = await render(element())
+  try {
+    await waitFor(() => expect(view.getByLabelText('agentTasks.request')).toBeTruthy())
+    await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Keep the staged browser draft')
+    await act(async () => mockBrowserLeave(allow, stage))
+    expect(stage).toHaveBeenCalledTimes(1)
+    expect(allow).toHaveBeenCalledTimes(1)
+    expect(isCurrent()).toBe(true)
+    expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep the staged browser draft')
+    const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    mockFocused = false; await view.rerender(element())
+    expect(signal.aborted).toBe(true)
+    expect(isCurrent()).toBe(false)
+    mockFocused = true; await view.rerender(element())
+    expect(isCurrent()).toBe(false)
+    await act(async () => mockBrowserLeave(allow, stage))
+    expect(allow).toHaveBeenCalledTimes(2)
+    expect(isCurrent()).toBe(true)
+    expect(mockDispatch).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+  expect(isCurrent()).toBe(false)
+  expect((mockConfirm.mock.calls[1][0].signal as AbortSignal).aborted).toBe(true)
 })
 
 it.each(['success', 'failure'])('explains a pending launch on leave and retires the notice on %s', async outcome => {

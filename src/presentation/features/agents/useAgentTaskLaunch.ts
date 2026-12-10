@@ -18,6 +18,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   const sessions = useRef(new Map<string, LaunchSession>())
   const navigation = useNavigation(); const dialog = useIsleDialog(); const { t } = useTranslation()
   const revision = useRef(0); const confirming = useRef(false); const lifetime = useRef<AbortController | undefined>(undefined)
+  const confirmation = useRef<AbortController | undefined>(undefined)
   const pendingNotice = useRef<AbortController | undefined>(undefined)
   const currentSource = useRef(conversationId)
   currentSource.current = conversationId
@@ -25,9 +26,11 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
   const [, render] = useState(0)
   useEffect(() => {
     mounted.current = true; const controller = new AbortController(); lifetime.current = controller
-    return () => { mounted.current = false; controller.abort(); pendingNotice.current?.abort(); sessions.current.clear() }
+    return () => { mounted.current = false; controller.abort(); confirmation.current?.abort(); pendingNotice.current?.abort(); sessions.current.clear() }
   }, [])
-  useFocusEffect(useCallback(() => { focused.current = true; return () => { focused.current = false; pendingNotice.current?.abort() } }, []))
+  useFocusEffect(useCallback(() => { focused.current = true; return () => {
+    focused.current = false; confirmation.current?.abort(); confirming.current = false; pendingNotice.current?.abort()
+  } }, []))
   const current = conversationId ? sessions.current.get(conversationId) : undefined
   const draft = current?.draft ?? emptyDraft()
   const busy = !!current?.command
@@ -68,12 +71,14 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
       return
     }
     const reviewed = revision.current
-    const isCurrent = () => mounted.current && !signal?.aborted && revision.current === reviewed
+    confirmation.current?.abort()
+    const controller = new AbortController(); confirmation.current = controller
+    const isCurrent = () => mounted.current && !signal?.aborted && !controller.signal.aborted && revision.current === reviewed
     if (![...sessions.current.values()].some(session => !!session.draft.text.trim())) { stageApproval?.(isCurrent); action(); return }
     confirming.current = true
     try {
       const accepted = await dialog.confirm({ title: t('taskExperience.discardLaunchTitle'), message: t('taskExperience.discardLaunchMessage'),
-        confirmLabel: t('taskExperience.discardLaunch'), cancelLabel: t('settingsWorkspace.keepEditing'), tone: 'danger', signal }).catch(() => false)
+        confirmLabel: t('taskExperience.discardLaunch'), cancelLabel: t('settingsWorkspace.keepEditing'), tone: 'danger', signal: controller.signal }).catch(() => false)
       if (!accepted || !isCurrent()) return
       if (stageApproval) stageApproval(isCurrent)
       else {
@@ -81,7 +86,7 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
         notify()
       }
       action()
-    } finally { confirming.current = false }
+    } finally { if (confirmation.current === controller) confirming.current = false }
   }
   usePreventRemove(blocked, ({ data }) => { void leave(() => navigation.dispatch(data.action)) })
   useBrowserLeaveGuard(blocked, leave)
