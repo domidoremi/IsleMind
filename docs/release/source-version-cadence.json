@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.93",
-  "sourceAndroidVersionCode": 218,
-  "includedThroughCommit": "69ffec800778c19b1811625f3ddb633e1b1891d6",
+  "sourceVersion": "1.1.94",
+  "sourceAndroidVersionCode": 219,
+  "includedThroughCommit": "6ff7606318dac9d98c57164e240de4962d2ca946",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.92",
-    "previousVersionCommit": "9dd8ff841683db0ce31d78deab162f0e9339214e",
-    "previousIncludedThroughCommit": "268e607eb21157d288e46390e27bd6fba8bc7e3e",
+    "previousVersion": "1.1.93",
+    "previousVersionCommit": "2f55a539d69e27fe0bbf757c77979a1688d947b0",
+    "previousIncludedThroughCommit": "69ffec800778c19b1811625f3ddb633e1b1891d6",
     "verifiedLatestPushes": [
-      "69ffec800778c19b1811625f3ddb633e1b1891d6"
+      "6ff7606318dac9d98c57164e240de4962d2ca946"
     ],
-    "checkpointReason": "Image compression now preserves the original image when either source file information query throws, allowing readable gallery and camera attachments to continue through the existing actual-byte size validation. Cancellation remains authoritative when a pending query rejects, and an explicit missing-file result still fails immediately. Source-format identity and temporary-copy cleanup are unchanged. This repairs a reachable attachment import failure and warrants a source patch. Fifteen new targeted cases produced 13 failures and two passing missing-file compatibility cases on the old implementation; the final compression, image attachment and general attachment suites passed 110 tests, including fallback bytes, MIME and names, cancellation, cleanup and the 20 MiB actual-byte limit. TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent review found no blocking issue. Actual device SDK query failure and picker interactions remain unverified; unknown-size content is still limited after reading, not proven bounded before allocation. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Voice transcription now checks the actual decoded audio size against the existing 20 MiB limit after reading and before calling the provider, covering unavailable, missing, unknown or underreported file information. Cancellation is checked before the new size validation. This repairs a reachable oversized-recording request and warrants a source patch. Eight targeted cases produced four failures and four passes on the old implementation; the final speech, bounded import and composer voice suites passed 89 tests, including padded audio at the limit, early metadata rejection and cancellation. TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent diff review found no blocking issue. Actual device recording and SDK metadata failure remain unverified; this post-read check does not bound memory allocation before reading. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
