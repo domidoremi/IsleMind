@@ -713,6 +713,8 @@ async function downloadApkWithProgress(
     } finally {
       acceptingProgress = false
       options.signal?.removeEventListener('abort', cancel)
+      // Also release Expo's progress subscription after success or failure.
+      cancel()
       await cancellation
     }
   }

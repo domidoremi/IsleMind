@@ -862,6 +862,10 @@ Module._load = function loadWithMocks(request, parent, isMain) {
       createDownloadResumable: (url, uri, _options, onProgress) => {
         let paused = false
         return {
+          cancelAsync: async () => {
+            paused = true
+            localFileOperations.push({ type: 'cancel', url, uri })
+          },
           pauseAsync: async () => {
             paused = true
             localFileOperations.push({ type: 'pause', url, uri })

@@ -37,6 +37,7 @@ export interface ExpoLocalModelArtifactFileSystem extends ExpoLocalModelFileSyst
   ): {
     downloadAsync(): Promise<{ status: number } | null | undefined>
     pauseAsync?(): Promise<unknown>
+    cancelAsync(): Promise<void>
   }
 }
 
@@ -76,12 +77,13 @@ export function createExpoLocalModelArtifactInstallerPort(
     signal?: AbortSignal,
   ): Promise<LocalModelArtifactDownloadResult | null> {
     throwIfAborted(signal)
+    let acceptingProgress = true
     const resumable = fileSystem.createDownloadResumable(
       sourceUrl,
       targetUri,
       {},
       (progress) => {
-        if (!signal?.aborted) onProgress(progress.totalBytesWritten)
+        if (acceptingProgress && !signal?.aborted) onProgress(progress.totalBytesWritten)
       },
     )
     const abort = () => {
@@ -93,7 +95,10 @@ export function createExpoLocalModelArtifactInstallerPort(
       throwIfAborted(signal)
       return result ? { status: result.status } : null
     } finally {
+      acceptingProgress = false
       signal?.removeEventListener('abort', abort)
+      // Expo keeps its progress subscription after downloadAsync settles.
+      await resumable.cancelAsync().catch(() => undefined)
     }
   }
 

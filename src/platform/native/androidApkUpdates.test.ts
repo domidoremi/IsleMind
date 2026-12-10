@@ -29,6 +29,15 @@ jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///cache/', createDownloadResumable: jest.fn(),
   downloadAsync: jest.fn(), getContentUriAsync: jest.fn(), getInfoAsync: jest.fn(),
 }))
+jest.mock('../../../node_modules/expo-file-system/src/legacy/ExponentFileSystem', () => ({
+  cacheDirectory: 'file:///cache/',
+  addListener: (_name: string, listener: () => void) => {
+    mockProgressListeners.add(listener)
+    return { remove: () => mockProgressListeners.delete(listener) }
+  },
+  downloadResumableStartAsync: () => mockDownload(),
+  networkTaskCancelAsync: () => mockCancel(),
+}))
 jest.mock('expo-intent-launcher', () => ({ startActivityAsync: jest.fn() }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('@/platform/localModels', () => ({ createExpoLocalModelFileIntegrityPort: () => ({
@@ -72,6 +81,7 @@ const verifiedTaggedRelease = {
 }
 const mockDownload = jest.fn<Promise<FileSystem.FileSystemDownloadResult | undefined>, []>()
 const mockCancel = jest.fn<Promise<void>, []>()
+const mockProgressListeners = new Set<() => void>()
 let nativeProgress: FileSystem.FileSystemNetworkTaskProgressCallback<FileSystem.DownloadProgressData>
 
 function deferred<T>() {
@@ -83,6 +93,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   jest.resetAllMocks()
+  mockProgressListeners.clear()
   extra.distributionChannel = 'google-play'
   jest.mocked(fetchLatestGithubTagVersionSnapshot).mockResolvedValue(currentTag)
   jest.mocked(fetchGithubReleaseNotesSnapshot).mockResolvedValue({ entries: [], complete: true })
@@ -338,6 +349,37 @@ describe('direct APK update lifecycle', () => {
     expect(IntentLauncher.startActivityAsync).not.toHaveBeenCalled()
     expect(discardDownloadedApk).toHaveBeenCalledWith(downloaded.uri)
     expect((await downloadAndOpenApkInstaller(release)).status).toBe('downloaded')
+  })
+
+  it.each(['success', 'http failure', 'native failure', 'cancelled result'] as const)(
+    'releases the real Expo progress subscription after a %s', async outcome => {
+      const actual = jest.requireActual<typeof FileSystem>('expo-file-system/legacy')
+      jest.mocked(FileSystem.createDownloadResumable).mockImplementation((url, uri, options, progress) => {
+        downloaded.uri = uri
+        return actual.createDownloadResumable(url, uri, options, progress)
+      })
+      if (outcome === 'http failure') mockDownload.mockResolvedValueOnce({ ...downloaded, status: 503 })
+      if (outcome === 'native failure') mockDownload.mockRejectedValueOnce(new Error('Connection failed'))
+      if (outcome === 'cancelled result') mockDownload.mockResolvedValueOnce(undefined)
+
+      expect((await downloadAndOpenApkInstaller(release)).status).toBe(
+        outcome === 'success' ? 'downloaded' : outcome === 'cancelled result' ? 'cancelled' : 'error',
+      )
+      expect(mockProgressListeners.size).toBe(0)
+    },
+  )
+
+  it('retains the completed APK when native disposal rejects after removing its progress listener', async () => {
+    const actual = jest.requireActual<typeof FileSystem>('expo-file-system/legacy')
+    jest.mocked(FileSystem.createDownloadResumable).mockImplementation((url, uri, options, progress) => {
+      downloaded.uri = uri
+      return actual.createDownloadResumable(url, uri, options, progress)
+    })
+    mockCancel.mockRejectedValueOnce(new Error('Native task already finished'))
+
+    expect((await downloadAndOpenApkInstaller(release)).status).toBe('downloaded')
+    expect(discardDownloadedApk).not.toHaveBeenCalled()
+    expect(mockProgressListeners.size).toBe(0)
   })
 
   it('keeps the install lock until both native download and cancellation settle', async () => {
