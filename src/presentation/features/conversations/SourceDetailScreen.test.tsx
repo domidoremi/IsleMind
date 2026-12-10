@@ -7,12 +7,14 @@ import type { MessageCitation } from '@/types/contextContracts'
 import { createProviderCitationSupportBinder, type ProcessTrace } from '@/core'
 import { WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
 import { st } from '@/i18n/service'
+import { writeClipboardText } from '@/platform/native/clipboard'
 import { CanonicalSourceReader, type CanonicalSourceReaderProps } from './CanonicalSourceReader'
 import SourceDetailScreen from './SourceDetailScreen'
 import { registerConversationDraftAppender } from './conversationComposerDraftCommand'
 
 let mockSourceFocused = true
 const mockSourceExcerptPress: { current?: () => void } = {}
+const mockSourceCopyPress: { current?: () => void } = {}
 let mockSourceTitle: { focus(): void } | undefined
 let mockRetryFocus: { ownerDocument: { body: object; activeElement: object }; trigger: object } | undefined
 
@@ -38,6 +40,7 @@ jest.mock('@/components/ui/isle', () => {
   const { Pressable, Text, View } = jest.requireActual('react-native')
   const Button = ({ label, onPress, ...props }: { label: string; onPress: () => void; testID?: string }) => {
     if (props.testID === 'source-excerpt-add') mockSourceExcerptPress.current = onPress
+    if (label === 'common.copy' || label === 'common.copied') mockSourceCopyPress.current = onPress
     require('react').useLayoutEffect(() => () => {
       const focus = mockRetryFocus
       if (label === 'common.retry' && focus && focus.ownerDocument.activeElement === focus.trigger) focus.ownerDocument.activeElement = focus.ownerDocument.body
@@ -296,6 +299,7 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     mockSourceFocused = true
     mockSourceTitle = undefined
     mockRetryFocus = undefined
+    mockSourceCopyPress.current = undefined
     citations = [citation]
     content = 'Current answer 日本語 😀'
     responseText = undefined
@@ -588,6 +592,99 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
     expect(await view.findByRole('button', { name: 'common.copied' })).toBeTruthy()
     expect(write).toHaveBeenLastCalledWith('Cited document\n\nA replacement excerpt')
+  })
+
+  it.each(['body update', 'source navigation'] as const)('keeps Web clipboard writes locked across a %s until the original write settles', async change => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    const firstWrite = deferred<boolean>()
+    const write = jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValueOnce(firstWrite.promise).mockResolvedValueOnce(true)
+    const readLocalSource = async () => undefined
+    const nextCitation: MessageCitation = { ...citation, id: 'citation-b', title: 'Other document', excerpt: 'Other captured excerpt', documentId: 'document-b' }
+    if (change === 'source navigation') citations = [citation, nextCitation]
+    const view = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    try {
+      await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      expect(write).toHaveBeenCalledTimes(1)
+      if (change === 'body update') citations = [{ ...citation, excerpt: 'A replacement excerpt' }]
+      else useLocalSearchParams.mockReturnValue({ conversationId: 'conversation-a', messageId: 'message-a', citationId: nextCitation.id })
+      await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+
+      // A queued callback must also respect the lock when the rendered control is disabled.
+      await act(() => mockSourceCopyPress.current!())
+      expect(write).toHaveBeenCalledTimes(1)
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+      expect(view.getByTestId('source-copy-feedback')).toHaveTextContent(/^$/)
+
+      await act(async () => firstWrite.resolve(true))
+      expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+      expect(write).toHaveBeenCalledTimes(1)
+      await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      expect(await view.findByRole('button', { name: 'common.copied' })).toBeTruthy()
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(write).toHaveBeenLastCalledWith(change === 'body update'
+        ? 'Cited document\n\nA replacement excerpt' : 'Other document\n\nOther captured excerpt')
+    } finally {
+      await act(async () => firstWrite.resolve(true))
+    }
+  })
+
+  it.each(['success', 'false', 'rejection'] as const)('retains the Web clipboard lock across unmount and a new instance until the previous %s settles', async outcome => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    const firstWrite = deferred<boolean>()
+    const original = firstWrite.promise.then(value => {
+      if (outcome === 'rejection') throw new Error('Clipboard write failed late')
+      return value
+    })
+    const write = jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValueOnce(original).mockResolvedValueOnce(true)
+    const readLocalSource = async () => undefined
+    const previous = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+    try {
+      await fireEvent.press(previous.getByRole('button', { name: 'common.copy' }))
+      await previous.unmount()
+      citations = [{ ...citation, excerpt: 'Newly opened source' }]
+      const current = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+      await act(() => mockSourceCopyPress.current!())
+      expect(write).toHaveBeenCalledTimes(1)
+      expect(current.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+
+      await act(async () => firstWrite.resolve(outcome === 'success'))
+      expect(current.queryByRole('button', { name: 'common.copied' })).toBeNull()
+      expect(current.getByTestId('source-copy-feedback')).toHaveTextContent(/^$/)
+      expect(current.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+      expect(write).toHaveBeenCalledTimes(1)
+      await fireEvent.press(current.getByRole('button', { name: 'common.copy' }))
+      expect(await current.findByRole('button', { name: 'common.copied' })).toBeTruthy()
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(write).toHaveBeenLastCalledWith('Cited document\n\nNewly opened source')
+    } finally {
+      await act(async () => firstWrite.resolve(outcome === 'success'))
+    }
+  })
+
+  it('disables source copying while another entry owns the Web clipboard write', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web')
+    const externalWrite = deferred<boolean>()
+    const write = jest.mocked(Clipboard.setStringAsync).mockReset().mockReturnValueOnce(externalWrite.promise).mockResolvedValueOnce(true)
+    const pending = writeClipboardText('Text copied from another entry')
+    try {
+      const view = await render(<SourceDetailScreen readLocalSource={async () => undefined} />)
+      await act(() => mockSourceCopyPress.current!())
+      expect(write).toHaveBeenCalledTimes(1)
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+      expect(view.getByTestId('source-copy-feedback')).toHaveTextContent(/^$/)
+
+      await act(async () => { externalWrite.resolve(true); await pending })
+      expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+      expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+      expect(write).toHaveBeenCalledTimes(1)
+      await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      expect(await view.findByRole('button', { name: 'common.copied' })).toBeTruthy()
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(write).toHaveBeenLastCalledWith('Cited document\n\nCaptured excerpt')
+    } finally {
+      await act(async () => { externalWrite.resolve(true); await pending })
+    }
   })
 
   it('keeps copying a safe standalone Web link when no captured citation is available', async () => {

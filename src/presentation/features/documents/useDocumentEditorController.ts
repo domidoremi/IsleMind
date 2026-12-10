@@ -3,7 +3,7 @@ import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'exp
 import { usePreventRemove, type NavigationAction, type NavigationProp, type ParamListBase } from 'expo-router/react-navigation'
 import { AccessibilityInfo, AppState, BackHandler, Platform } from 'react-native'
 import type { TextInput } from '@/components/ui/AppText'
-import * as Clipboard from 'expo-clipboard'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { useTranslation } from 'react-i18next'
 import { useActionFeedback } from '@/hooks/useActionFeedback'
 import { useIsleDialog } from '@/components/ui/isle'
@@ -76,19 +76,6 @@ function recoveryContent(snapshot: EditorContent): DocumentRecoveryContent | nul
   return resolveDocumentDraftState(snapshot).dirty ? { draft, saved, initialDraft } : null
 }
 
-// A browser write (including the clipboard adapter's fallback) cannot be cancelled by unmounting the editor.
-let webDocumentCopyPending = false
-const documentCopyListeners = new Set<() => void>()
-function subscribeDocumentCopy(listener: () => void) {
-  documentCopyListeners.add(listener)
-  return () => { documentCopyListeners.delete(listener) }
-}
-function isWebDocumentCopyPending() { return webDocumentCopyPending }
-function setWebDocumentCopyPending(pending: boolean) {
-  webDocumentCopyPending = pending
-  for (const listener of documentCopyListeners) listener()
-}
-
 function isPromotion(state: EditorState, next: EditorScope) {
   return !next.invalidLink && !!state.promotedId && state.promotedId === next.id && state.scope.repository === next.repository
     && state.scope.conversationId === next.conversationId && state.scope.messageId === next.messageId
@@ -123,7 +110,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
   // Hide the former document immediately, except when adopting our own create/copy result.
   const { draft, saved, initialDraft, loading, error, recoveryError, operation } = state.scope === scope || isPromotion(state, scope) ? state : emptyContent
   const busy = operation !== null
-  const copyPending = useSyncExternalStore(subscribeDocumentCopy, isWebDocumentCopyPending, isWebDocumentCopyPending)
+  const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const sessionRef = useRef<EditorSession | null>(null)
   useFocusEffect(useCallback(() => () => {
     cancelConfirmation(sessionRef.current, 'editor')
@@ -604,14 +591,8 @@ export function useDocumentEditorController(repository: DocumentRepository) {
     if (!currentSession() || !navigation.isFocused()) return
     const body = latestState.current.draft?.body
     if (!body?.length) return
-    if (Platform.OS !== 'web') { await copyFeedback.run(() => Clipboard.setStringAsync(body)); return }
-    if (isWebDocumentCopyPending()) return
-    await copyFeedback.run(async () => {
-      setWebDocumentCopyPending(true)
-      // Start inside the activation and never replay a blocked press after the write settles.
-      try { return await Clipboard.setStringAsync(body) }
-      finally { setWebDocumentCopyPending(false) }
-    })
+    if (isWebClipboardWritePending()) return
+    await copyFeedback.run(() => writeClipboardText(body))
   }
 
   async function acceptRevision(base: DocumentRevisionBase, body: string, sources?: readonly DocumentRevisionSource[]): Promise<boolean> {

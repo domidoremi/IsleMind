@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { BackHandler, Linking, Platform, View, type GestureResponderEvent } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
 import type { WebViewProps } from 'react-native-webview'
-import * as Clipboard from 'expo-clipboard'
 import { router, useLocalSearchParams, useFocusEffect, useIsFocused } from 'expo-router'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +30,7 @@ import { SourceCitationNavigation } from './SourceCitationNavigation'
 import { useWorkspaceLayout } from '@/presentation/layout/useWorkspaceLayout'
 import { ProviderCitationPassages } from './ProviderCitationPassages'
 import { useActionFeedback } from '@/hooks/useActionFeedback'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { ActionFeedback } from '@/components/ui/ActionFeedback'
 import { PageFeedbackRegion } from '@/components/ui/PageFeedback'
 import { IsleEmptyState } from '@/components/ui/isle/EmptyState'
@@ -85,6 +85,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   const focused = useIsFocused()
   const copyIdentity = useMemo(() => [conversationId, messageId, selectedCitationId, mode, copyText, focused], [conversationId, messageId, selectedCitationId, mode, copyText, focused])
   const copyFeedback = useActionFeedback(copyIdentity)
+  const copyPending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   // A new target or Refresh needs fresh state and callback ownership, not just a new WebView URI.
   const webReaderKey = JSON.stringify([conversationId, messageId, citation?.id, webUrl, webKey])
   const readingIdentity = JSON.stringify([conversationId, messageId, selectedCitationId, requestedSectionId, mode, webUrl, webKey])
@@ -167,7 +168,8 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
   }
 
   async function copyCurrent() {
-    if (copyText) await copyFeedback.run(() => Clipboard.setStringAsync(copyText))
+    if (isWebClipboardWritePending()) return
+    if (copyText) await copyFeedback.run(() => writeClipboardText(copyText))
   }
 
   async function openExternal() {
@@ -204,7 +206,7 @@ export default function SourceScreen({ readLocalSource }: Pick<KnowledgeLocalSou
       actions={
         <View style={{ flexDirection: 'row', gap: 7 }}>
           {copyText ? <IsleIconButton label={t(copyFeedback.phase === 'success' ? 'common.copied' : 'common.copy')} size="sm"
-            disabled={copyFeedback.phase === 'pending'} onPress={() => void copyCurrent()}>
+            disabled={copyPending || copyFeedback.phase === 'pending'} onPress={() => void copyCurrent()}>
             {foreground => <AppIcon name={copyFeedback.phase === 'success' ? 'check' : 'copy'} color={copyFeedback.phase === 'success' ? colors.ui.tone.success.foreground : foreground} size={17} strokeWidth={appIconStroke.fine} />}
           </IsleIconButton> : null}
           {webUrl && webPreviewSupported ? (
