@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.98",
-  "sourceAndroidVersionCode": 223,
-  "includedThroughCommit": "694872b2e7dc3c89100e9b3130c348adf9e6f07b",
+  "sourceVersion": "1.1.99",
+  "sourceAndroidVersionCode": 224,
+  "includedThroughCommit": "f2b9a6d732527358d610f119e7f0f9f998caea8f",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.97",
-    "previousVersionCommit": "e57c7fb2a75677c4f1a91885bb6313d467763237",
-    "previousIncludedThroughCommit": "2f6bf98aac55af337fd83825da9a2e7da03d277c",
+    "previousVersion": "1.1.98",
+    "previousVersionCommit": "cabc85c18fa896923765aae0ded6e1c6a1680a56",
+    "previousIncludedThroughCommit": "694872b2e7dc3c89100e9b3130c348adf9e6f07b",
     "verifiedLatestPushes": [
-      "694872b2e7dc3c89100e9b3130c348adf9e6f07b"
+      "f2b9a6d732527358d610f119e7f0f9f998caea8f"
     ],
-    "checkpointReason": "Content digests now encode unpaired UTF-16 surrogates as U+FFFD so incomplete Unicode text matches standard UTF-8 hashing. Valid Unicode digests are unchanged, and context artifacts preserve the original source text. This corrects shared content identity for truncated text and warrants a source patch. Nine Node crypto comparison cases failed against the old implementation; the final digest, artifact, citation and signed catalog suites passed 55 tests, and the existing unified Chat context orchestration check passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent compatibility review found no migration requirement for the examined artifact, fragment receipt and citation consumers; an old malformed fragment may record one source hash change. Native/Hermes runtime behavior remains unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Tool output truncation now charges the complete shared rendering, including resource URIs, image placeholders, separators and the artifact marker. Resource identities stay complete, and oversized identities can be omitted while later short observations remain eligible. This repairs the tool context budget on the MCP continuation path and warrants a source patch. Six of the initial seven regression cases failed against the previous implementation; the final tool budget, artifact and direct consumer suites passed 31 tests, and the existing unified Chat context orchestration check passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no budget or formatter compatibility regression. Native/Hermes runtime behavior remains unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
