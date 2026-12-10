@@ -35,13 +35,18 @@ export function createMemoryExtractionUseCase(
       throwIfMemoryExtractionAborted(input.signal)
       if (!input.memoryEnabled) return []
 
-      const recent = input.messages
+      const recentMessages = input.messages
         .filter((message) => message.status === 'done' && message.content.trim())
         .slice(-6)
+      const recent = recentMessages
         .map((message) => `${message.role}: ${message.content}`)
         .join('\n')
       if (!recent) return []
 
+      const modelSourceMessageIds = recentMessages.flatMap((message) => {
+        const messageId = message.role === 'user' ? message.id?.trim() : undefined
+        return messageId ? [messageId] : []
+      })
       const deterministicItems = extractDeterministicStructuredMemoryCandidates(input.messages)
       let modelItems: string[] = []
       if (input.modelExtraction) {
@@ -58,10 +63,6 @@ export function createMemoryExtractionUseCase(
       }
 
       throwIfMemoryExtractionAborted(input.signal)
-      const modelSourceMessageIds = input.messages
-        .filter((message) => message.role === 'user' && message.status === 'done' && message.id?.trim())
-        .slice(-6)
-        .map((message) => message.id!.trim())
       return persistence.persist({
         conversationId: input.conversationId,
         scope: { kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID },
