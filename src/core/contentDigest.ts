@@ -130,12 +130,17 @@ function utf8Bytes(value: string): Uint8Array {
   const bytes: number[] = []
   for (let index = 0; index < value.length; index += 1) {
     let codePoint = value.charCodeAt(index)
-    if (codePoint >= 0xd800 && codePoint <= 0xdbff && index + 1 < value.length) {
+    if (codePoint >= 0xd800 && codePoint <= 0xdbff) {
       const low = value.charCodeAt(index + 1)
       if (low >= 0xdc00 && low <= 0xdfff) {
         codePoint = 0x10000 + ((codePoint - 0xd800) << 10) + low - 0xdc00
         index += 1
+      } else {
+        // Standard UTF-8 encoders replace unpaired UTF-16 surrogates.
+        codePoint = 0xfffd
       }
+    } else if (codePoint >= 0xdc00 && codePoint <= 0xdfff) {
+      codePoint = 0xfffd
     }
     if (codePoint <= 0x7f) {
       bytes.push(codePoint)
