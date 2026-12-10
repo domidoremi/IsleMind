@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.74",
-  "sourceAndroidVersionCode": 199,
-  "includedThroughCommit": "13e23325815af21df89d8f02a4717e3e814881ad",
+  "sourceVersion": "1.1.75",
+  "sourceAndroidVersionCode": 200,
+  "includedThroughCommit": "2096e277e3d864c61e459d5c78b44b613aede1dd",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.73",
-    "previousVersionCommit": "f93eb31ec1a962f9adf7ef7f6810da800d5d9c20",
-    "previousIncludedThroughCommit": "df6a5982d08af1881116b9707c787cd5174a3bb4",
+    "previousVersion": "1.1.74",
+    "previousVersionCommit": "73fb46fdd1bff14ec8e6df41c7175963419a4feb",
+    "previousIncludedThroughCommit": "13e23325815af21df89d8f02a4717e3e814881ad",
     "verifiedLatestPushes": [
-      "942c3a2b1097df39acbc3b858dc5f716f22f42a3",
-      "13e23325815af21df89d8f02a4717e3e814881ad"
+      "ee296dce2a05acfeae038326ada625e583328547",
+      "2096e277e3d864c61e459d5c78b44b613aede1dd"
     ],
-    "checkpointReason": "Android Q+ backup publication now returns the inserted MediaStore content URI, requires exactly one finalized pending row and deletes only that newly inserted URI after stream, copy or finalize failure. Cleanup errors preserve the original publication error; the private source backup, sharing path and pre-Q file URI path remain intact. This corrects false success after an unfinished publication and guessed addresses that need not identify the saved file. The extracted real Kotlin method failed seven of nine cases before the fix and passed all nine afterward against ContentResolver stubs; the 27 export adapter cases and eight focused Settings export cases passed. Config plugin generation, TypeScript and diff checks passed, and independent review found no blocking issue. Reusing the Kotlin runner also passed all 20 notification control-flow cases. Catalog timeout guards now prevent late headers from starting a body read and stop late completed bodies before parsing; both regressions failed before the fix, and all 50 tests in three affected catalog suites passed. Both repair commits were verified on remote main, with complete Actions run ID lists unchanged at 41. Correct backup publication results warrant a source patch with the catalog resource fix included. Actual device MediaStore visibility, permissions, storage behavior and bridge integration were not verified. The fixtures do not run Android APIs; an uncooperative transport can still finish a body read already in progress. APK delivery was not verified; GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Image compression now keeps the source bytes and format unless the output exists, is nonempty and is smaller, deleting only the discarded transformed copy. This prevents larger uploads and avoids reading an empty or missing output. The four new size/output regressions failed before the fix; the 42 compression and native image attachment tests passed afterward, including gallery and camera metadata, byte reads and cleanup order. The unchanged Web/document attachment suite also passed all 18 cases. Bootstrap error publication now shares its owning effect's mounted and cancellation checks, preventing late hydration or staged APK cleanup failures from overwriting current chat errors after unmount or retry. Four of five new lifecycle cases failed before the fix; 85 tests across both hook suites and two persistence/update compositions passed afterward. Active failure reporting, startup retry, optional settings policy and update admission remain covered. TypeScript and diff checks passed. Independent image review identified the old consumer expectation, which was corrected and checked; no remaining implementation blocker was found. Both repair commits were verified on remote main, with complete Actions run ID lists unchanged at 41. Attachment data correctness and startup error ownership warrant a source patch. All checks were offline; actual native image transcoding, filesystem behavior, device lifecycle and APK delivery were not verified. GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
