@@ -3,6 +3,7 @@ import { AppState, Linking, type AppStateStatus } from 'react-native'
 import { IsleButton } from '@/components/ui/isle'
 import { ContentReportScreen } from './ContentReportScreen'
 import { ContentReportError, prepareContentReport, type ContentReporting } from '@/modules/conversations'
+import type { BrowserLeave } from '@/presentation/app-shell/browserLeaveGuards'
 
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
@@ -27,9 +28,12 @@ const configuration = { endpoint: 'https://reports.islemind.org/v1/reports', ope
 const mockConfirm = jest.fn()
 const mockDialog = { confirm: mockConfirm }
 const mockDispatch = jest.fn()
+let mockFocused = true
 let mockRemove: (event: { data: { action: unknown } }) => void
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }) }))
+let mockBrowserLeave: BrowserLeave
+jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }), useFocusEffect: (callback: () => void) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]) }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
+jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => ({ useBrowserLeaveGuard: (_blocked: boolean, leave: BrowserLeave) => { mockBrowserLeave = leave } }))
 function fixture() {
   let count = 0
   const reporting: ContentReporting = {
@@ -41,6 +45,7 @@ function fixture() {
 }
 beforeEach(() => {
   jest.clearAllMocks()
+  mockFocused = true
   mockConfirm.mockResolvedValue(false)
   jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() })
 })
@@ -91,6 +96,95 @@ it('does not act on duplicate, stale, or unmounted leave confirmations', async (
   expect(signal.aborted).toBe(true)
   await act(() => approve(true))
   expect(close).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('retires report discard consent after being covered (refocused before settlement: %s)', async refocused => {
+  const { reporting, close } = fixture(), action = { type: 'POP' }
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+  const element = () => <ContentReportScreen source="Answer" reporting={reporting} onClose={close} />
+  const screen = await render(element())
+  try {
+    await fireEvent.changeText(screen.getByLabelText('contentReport.note'), 'Keep this report draft')
+    await act(() => mockRemove({ data: { action } }))
+    const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+    mockFocused = false; await screen.rerender(element())
+    if (refocused) { mockFocused = true; await screen.rerender(element()) }
+    await act(() => approve(true))
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(close).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('contentReport.note')).toHaveProp('value', 'Keep this report draft')
+    expect(signal.aborted).toBe(true)
+    if (!refocused) { mockFocused = true; await screen.rerender(element()) }
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(() => mockRemove({ data: { action } }))
+    expect(mockDispatch.mock.calls).toEqual([[action]])
+    expect(screen.getByLabelText('contentReport.note')).toHaveProp('value', '')
+    expect(reporting.submit).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
+})
+
+it('keeps a replacement report confirmation pending when the covered confirmation settles', async () => {
+  const { reporting, close } = fixture()
+  let approveOld!: (accepted: boolean) => void, approveNew!: (accepted: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approveOld = resolve }))
+    .mockImplementationOnce(() => new Promise<boolean>(resolve => { approveNew = resolve }))
+  const element = () => <ContentReportScreen source="Answer" reporting={reporting} onClose={close} />
+  const screen = await render(element())
+  const requestClose = () => fireEvent.press(screen.getByRole('button', { name: 'common.close' }))
+  try {
+    await fireEvent.changeText(screen.getByLabelText('contentReport.note'), 'Keep the replacement report confirmation')
+    await requestClose()
+    mockFocused = false; await screen.rerender(element())
+    mockFocused = true; await screen.rerender(element())
+    await requestClose()
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    await act(() => approveOld(true))
+    await requestClose()
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(close).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('contentReport.note')).toHaveProp('value', 'Keep the replacement report confirmation')
+    await act(() => approveNew(true))
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('contentReport.note')).toHaveProp('value', '')
+  } finally { await screen.unmount() }
+})
+
+it.each([false, true])('expires a background report approval on refocus (settled first: %s)', async settled => {
+  const { reporting, close } = fixture(), allow = jest.fn()
+  let approve!: (accepted: boolean) => void, leaving!: Promise<void>, isCurrent!: () => boolean
+  const stage = jest.fn((validate: () => boolean) => { isCurrent = validate })
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+  mockFocused = false
+  const element = () => <ContentReportScreen source="Answer" reporting={reporting} onClose={close} />
+  const screen = await render(element())
+  try {
+    await fireEvent.changeText(screen.getByLabelText('contentReport.note'), 'Retain this background report draft')
+    await act(() => { leaving = mockBrowserLeave(allow, stage) })
+    const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    if (settled) {
+      await act(async () => { approve(true); await leaving })
+      expect(isCurrent()).toBe(true)
+      expect(signal.aborted).toBe(false)
+    }
+    mockFocused = true; await screen.rerender(element())
+    if (!settled) await act(async () => { approve(true); await leaving })
+    expect(signal.aborted).toBe(true)
+    expect(allow).toHaveBeenCalledTimes(settled ? 1 : 0)
+    expect(stage).toHaveBeenCalledTimes(settled ? 1 : 0)
+    if (settled) expect(isCurrent()).toBe(false)
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => mockBrowserLeave(allow, stage))
+    expect(allow).toHaveBeenCalledTimes(settled ? 2 : 1)
+    expect(isCurrent()).toBe(true)
+    expect(screen.getByLabelText('contentReport.note')).toHaveProp('value', 'Retain this background report draft')
+    mockFocused = false; await screen.rerender(element())
+    expect(isCurrent()).toBe(false)
+    expect(close).not.toHaveBeenCalled()
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(reporting.submit).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
 })
 
 it('discards a pending report only after consent and ignores a late receipt for the abandoned attempt', async () => {

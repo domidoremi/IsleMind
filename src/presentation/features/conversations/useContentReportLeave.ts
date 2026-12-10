@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { useNavigation } from 'expo-router'
+import { useCallback, useEffect, useRef } from 'react'
+import { useFocusEffect, useNavigation } from 'expo-router'
 import { usePreventRemove } from 'expo-router/react-navigation'
 import { useTranslation } from 'react-i18next'
 import { useIsleDialog } from '@/components/ui/isle'
@@ -16,28 +16,38 @@ export function useContentReportLeave(blocked: boolean, snapshot: object, discar
   const confirming = useRef(false)
   const approved = useRef<object | null>(null)
   const lifetime = useRef<AbortController | null>(null)
+  const confirmation = useRef<AbortController | null>(null)
   useEffect(() => {
     const controller = new AbortController()
     lifetime.current = controller
-    return () => controller.abort()
+    return () => { controller.abort(); confirmation.current?.abort() }
   }, [])
+  useFocusEffect(useCallback(() => {
+    const retire = () => { confirmation.current?.abort(); confirming.current = false }
+    retire()
+    return retire
+  }, []))
   useAppUpdateBlocker(blocked, 'content-report')
   async function leave(action: () => void, stageApproval?: StageBrowserApproval) {
     const signal = lifetime.current?.signal
     if (signal?.aborted) return
     const reviewed = current.current
-    const isCurrent = () => !signal?.aborted && current.current.snapshot === reviewed.snapshot
-    if (!reviewed.blocked || approved.current === reviewed.snapshot) { stageApproval?.(isCurrent); action(); return }
-    if (confirming.current) return
+    const needsConsent = reviewed.blocked && approved.current !== reviewed.snapshot
+    if (confirming.current && needsConsent) return
+    confirmation.current?.abort()
+    const controller = new AbortController()
+    confirmation.current = controller
+    const isCurrent = () => !signal?.aborted && !controller.signal.aborted && current.current.snapshot === reviewed.snapshot
+    if (!needsConsent) { confirming.current = false; stageApproval?.(isCurrent); action(); return }
     confirming.current = true
     try {
       const accepted = await dialog.confirm({ title: t('contentReport.discardTitle'), message: t('contentReport.leaveNotice'),
-        confirmLabel: t('contentReport.discard'), cancelLabel: t('contentReport.keepEditing'), tone: 'danger', signal }).catch(() => false)
+        confirmLabel: t('contentReport.discard'), cancelLabel: t('contentReport.keepEditing'), tone: 'danger', signal: controller.signal }).catch(() => false)
       if (!accepted || !isCurrent()) return
       if (stageApproval) stageApproval(isCurrent)
       else { approved.current = reviewed.snapshot; reviewed.discard() }
       action()
-    } finally { confirming.current = false }
+    } finally { if (confirmation.current === controller) confirming.current = false }
   }
   usePreventRemove(blocked, ({ data }) => { void leave(() => navigation.dispatch(data.action)) })
   useBrowserLeaveGuard(blocked, leave)
