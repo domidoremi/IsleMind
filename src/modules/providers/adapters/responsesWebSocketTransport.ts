@@ -137,6 +137,10 @@ function runResponsesWebSocketTransport(
     ws.onopen = () => {
       if (!isActive()) {
         if (input.signal.aborted) abort()
+        // Android can finish its handshake after an earlier close while connecting.
+        try {
+          ws.close()
+        } catch {}
         return
       }
       try {

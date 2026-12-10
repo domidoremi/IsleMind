@@ -28,7 +28,7 @@ const originalSocket = globalThis.WebSocket
 beforeEach(() => { globalThis.WebSocket = FixtureSocket as unknown as typeof WebSocket })
 afterEach(() => { globalThis.WebSocket = originalSocket })
 
-function startResponsesSocket() {
+function startResponsesSocket(options: { openImmediately?: boolean } = {}) {
   const controller = new AbortController()
   const onDone = jest.fn()
   const onChunk = jest.fn()
@@ -44,7 +44,7 @@ function startResponsesSocket() {
     extractCitations: () => [], onDone, onChunk, onError: jest.fn(),
   })
   const socket = FixtureSocket.active
-  socket.onopen?.()
+  if (options.openImmediately !== false) socket.onopen?.()
   return { controller, socket, onDone, onChunk, pending }
 }
 
@@ -134,4 +134,31 @@ it('does not deliver completion or model evidence after cancellation', async () 
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(onDone).not.toHaveBeenCalled()
   expect(socket.close).toHaveBeenCalledTimes(1)
+})
+
+it('closes a late Android connection after cancellation during its handshake', async () => {
+  const { controller, socket, onDone, onChunk, pending } = startResponsesSocket({ openImmediately: false })
+  let nativeConnectionOpen = false
+  socket.close.mockImplementation(() => {
+    // Android only registers the native socket once its handshake has completed.
+    if (!nativeConnectionOpen) return
+    nativeConnectionOpen = false
+    socket.onclose?.()
+  })
+
+  const reason = new Error('cancel before the handshake completes')
+  controller.abort(reason)
+  await expect(pending).rejects.toBe(reason)
+  expect(socket.close).toHaveBeenCalledTimes(1)
+
+  nativeConnectionOpen = true
+  socket.onopen?.()
+  socket.message(delta)
+  socket.message(completed())
+
+  expect(nativeConnectionOpen).toBe(false)
+  expect(socket.close).toHaveBeenCalledTimes(2)
+  expect(socket.send).not.toHaveBeenCalled()
+  expect(onChunk).not.toHaveBeenCalled()
+  expect(onDone).not.toHaveBeenCalled()
 })
