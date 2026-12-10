@@ -844,11 +844,12 @@ describe('transcription audio size limit', () => {
 it('starts recording with the React Native cancellation signal', async () => {
   const controller = new NativeAbortController()
   const signal = controller.signal as unknown as AbortSignal
-  const recorder = { prepareToRecordAsync: jest.fn(async () => undefined), record: jest.fn() }
+  const recorder = { uri: null, prepareToRecordAsync: jest.fn(async () => undefined), record: jest.fn(), stop: jest.fn(async () => undefined) }
   await expect(startLocalAudioRecording(recorder as unknown as Parameters<typeof startLocalAudioRecording>[0], signal)).resolves.toBeUndefined()
   expect(mockSetAudioMode).toHaveBeenCalledWith({ allowsRecording: true, playsInSilentMode: true })
   expect(recorder.prepareToRecordAsync).toHaveBeenCalledTimes(1)
   expect(recorder.record).toHaveBeenCalledTimes(1)
+  await cancelLocalAudioRecording(recorder as unknown as Parameters<typeof cancelLocalAudioRecording>[0], true)
 })
 
 it.each([['modern', AbortController], ['React Native', NativeAbortController]] as const)(
@@ -921,4 +922,110 @@ it('deletes the captured recording when cancellation outlives the native recorde
   await expect(cancelled).resolves.toBeUndefined()
   expect(mockDelete).toHaveBeenCalledWith(uri, { idempotent: true })
   expect(mockSetAudioMode).toHaveBeenLastCalledWith({ allowsRecording: false, playsInSilentMode: true })
+})
+
+describe('recording audio mode ownership', () => {
+  let allowsRecording: boolean
+
+  beforeEach(() => {
+    allowsRecording = false
+    mockSetAudioMode.mockImplementation(async (mode: { allowsRecording: boolean }) => { allowsRecording = mode.allowsRecording })
+  })
+
+  function recorder(uri: string) {
+    return {
+      uri,
+      prepareToRecordAsync: jest.fn(async (): Promise<void> => undefined),
+      record: jest.fn(() => { if (!allowsRecording) throw new Error('Recording mode is disabled') }),
+      stop: jest.fn(async (): Promise<void> => undefined),
+    }
+  }
+
+  it('keeps a new recording enabled when an aborted preparation finishes cleanup', async () => {
+    const older = recorder('file:///speech-cache/older-preparation.m4a')
+    const newer = recorder('file:///speech-cache/newer-preparation.m4a')
+    const controller = new AbortController()
+    const preparationStarted = deferred<void>()
+    const preparationFinished = deferred<void>()
+    const stopStarted = deferred<void>()
+    const stopFinished = deferred<void>()
+    older.prepareToRecordAsync.mockImplementation(() => { preparationStarted.resolve(undefined); return preparationFinished.promise })
+    older.stop.mockImplementation(() => { stopStarted.resolve(undefined); return stopFinished.promise })
+    const olderStart = startLocalAudioRecording(older as unknown as Parameters<typeof startLocalAudioRecording>[0], controller.signal)
+      .then(() => null, error => error)
+    await preparationStarted.promise
+    controller.abort()
+    preparationFinished.resolve(undefined)
+    await stopStarted.promise
+
+    let finishNewMode!: () => void
+    mockSetAudioMode.mockImplementationOnce((mode: { allowsRecording: boolean }) => new Promise<void>(resolve => {
+      finishNewMode = () => { allowsRecording = mode.allowsRecording; resolve() }
+    }))
+    const newerStart = startLocalAudioRecording(newer as unknown as Parameters<typeof startLocalAudioRecording>[0])
+      .then(() => null, error => error)
+    // Native FIFO completes the old stop before the new mode change; the old JS cleanup resumes afterward.
+    stopFinished.resolve(undefined)
+    finishNewMode()
+
+    try {
+      expect(await olderStart).toMatchObject({ name: 'AbortError' })
+      expect(await newerStart).toBeNull()
+      expect(newer.record).toHaveBeenCalledTimes(1)
+      expect(allowsRecording).toBe(true)
+      expect(mockDelete).toHaveBeenCalledWith(older.uri, { idempotent: true })
+    } finally {
+      await cancelLocalAudioRecording(newer as unknown as Parameters<typeof cancelLocalAudioRecording>[0], true)
+    }
+    expect(allowsRecording).toBe(false)
+  })
+
+  it.each(['stop', 'cancel'] as const)('keeps a new preparation enabled when an older %s finishes', async action => {
+    const older = recorder('file:///speech-cache/older-recording.m4a')
+    const newer = recorder('file:///speech-cache/newer-recording.m4a')
+    await startLocalAudioRecording(older as unknown as Parameters<typeof startLocalAudioRecording>[0])
+    const stopFinished = deferred<void>()
+    older.stop.mockReturnValueOnce(stopFinished.promise)
+    const cleanup = action === 'stop'
+      ? stopLocalAudioRecording(older as unknown as Parameters<typeof stopLocalAudioRecording>[0])
+      : cancelLocalAudioRecording(older as unknown as Parameters<typeof cancelLocalAudioRecording>[0], true)
+
+    let finishNewMode!: () => void
+    mockSetAudioMode.mockImplementationOnce((mode: { allowsRecording: boolean }) => new Promise<void>(resolve => {
+      finishNewMode = () => { allowsRecording = mode.allowsRecording; resolve() }
+    }))
+    const starting = startLocalAudioRecording(newer as unknown as Parameters<typeof startLocalAudioRecording>[0])
+      .then(() => null, error => error)
+    stopFinished.resolve(undefined)
+    finishNewMode()
+
+    try {
+      await cleanup
+      expect(await starting).toBeNull()
+      expect(newer.record).toHaveBeenCalledTimes(1)
+      expect(allowsRecording).toBe(true)
+      await cancelLocalAudioRecording(older as unknown as Parameters<typeof cancelLocalAudioRecording>[0], false)
+      expect(allowsRecording).toBe(true)
+    } finally {
+      await cancelLocalAudioRecording(newer as unknown as Parameters<typeof cancelLocalAudioRecording>[0], true)
+    }
+    expect(allowsRecording).toBe(false)
+  })
+
+  it('preserves the earlier recording when a newer preparation fails', async () => {
+    const older = recorder('file:///speech-cache/retained-recording.m4a')
+    const newer = recorder('file:///speech-cache/failed-preparation.m4a')
+    const failure = new Error('Native preparation failed')
+    newer.prepareToRecordAsync.mockRejectedValueOnce(failure)
+    await startLocalAudioRecording(older as unknown as Parameters<typeof startLocalAudioRecording>[0])
+
+    try {
+      await expect(startLocalAudioRecording(newer as unknown as Parameters<typeof startLocalAudioRecording>[0])).rejects.toBe(failure)
+      expect(allowsRecording).toBe(true)
+      expect(older.stop).not.toHaveBeenCalled()
+    } finally {
+      await cancelLocalAudioRecording(older as unknown as Parameters<typeof cancelLocalAudioRecording>[0], true)
+    }
+    expect(allowsRecording).toBe(false)
+  })
 })

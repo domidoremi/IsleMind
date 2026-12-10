@@ -23,6 +23,7 @@ import { providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/p
 type LocalAudioRecorder = AudioRecorder
 
 const pendingRecorderOperations = new WeakMap<LocalAudioRecorder, Set<Promise<unknown>>>()
+const recordingAudioModeOwners = new Set<LocalAudioRecorder>()
 
 export type AudioRecordingAvailability = 'available' | 'unavailable' | 'web-insecure' | 'web-unsupported'
 
@@ -129,6 +130,7 @@ export async function requestMicrophonePermission(): Promise<MicrophonePermissio
 export function startLocalAudioRecording(recorder: LocalAudioRecorder, signal?: AbortSignal): Promise<void> {
   return trackRecorderOperation(recorder, async () => {
     throwIfAborted(signal)
+    recordingAudioModeOwners.add(recorder)
     let prepared = false
     try {
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true })
@@ -155,7 +157,7 @@ export function stopLocalAudioRecording(recorder: LocalAudioRecorder): Promise<s
       await deleteLocalAudioRecording(uri)
       throw error
     } finally {
-      await restoreLocalAudioMode()
+      await restoreLocalAudioMode(recorder)
     }
   })
 }
@@ -167,7 +169,7 @@ export function cancelLocalAudioRecording(recorder: LocalAudioRecorder, shouldSt
       if (shouldStopRecorder) await recorder.stop()
     } catch {
     } finally {
-      await restoreLocalAudioMode()
+      await restoreLocalAudioMode(recorder)
       await deleteLocalAudioRecording(uri)
     }
   })
@@ -178,7 +180,10 @@ export async function deleteLocalAudioRecording(uri: string | null | undefined):
   await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined)
 }
 
-async function restoreLocalAudioMode(): Promise<void> {
+async function restoreLocalAudioMode(recorder: LocalAudioRecorder): Promise<void> {
+  recordingAudioModeOwners.delete(recorder)
+  // Recording mode is global on iOS; older cleanup must preserve another recorder's preparation or recording.
+  if (recordingAudioModeOwners.size > 0) return
   await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => undefined)
 }
 
