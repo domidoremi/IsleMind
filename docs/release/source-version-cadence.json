@@ -17,21 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.78",
-  "sourceAndroidVersionCode": 203,
-  "includedThroughCommit": "99459018a9b5bb1e14f6bc197dbc935686eea487",
+  "sourceVersion": "1.1.79",
+  "sourceAndroidVersionCode": 204,
+  "includedThroughCommit": "4154d8c3a56ea851fe10f66cf5cf3f4202d5cb6b",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.77",
-    "previousVersionCommit": "8fee923b2210e547e81989dc45173ea2dbf623e4",
-    "previousIncludedThroughCommit": "735335d163bc8e3074a47633fee0bb20c427f64f",
+    "previousVersion": "1.1.78",
+    "previousVersionCommit": "dee4d316646ff200862b9ffa1dd8e82888f7c68d",
+    "previousIncludedThroughCommit": "99459018a9b5bb1e14f6bc197dbc935686eea487",
     "verifiedLatestPushes": [
-      "12714415c27b5c76f001b02db9f9d2618f9fb55e",
-      "69ed6ba19c0cf1b03e36bf8d6f2ac331851741a7",
-      "b2866e90d572cb0e74ab681383a4877bd92c574b",
-      "99459018a9b5bb1e14f6bc197dbc935686eea487"
+      "975ee92529e0bf5cfdf4c69f732e6094b554fc3c",
+      "177209b41684cb0e85f8d1f95f67a69af4fe2809",
+      "4154d8c3a56ea851fe10f66cf5cf3f4202d5cb6b"
     ],
-    "checkpointReason": "Runtime log tail reads retain complete records beginning at the read window boundary; four of nine tests failed before the fix and all nine passed afterward. Invalidating a provider import draft now cancels pending file body processing; seven invalidation paths failed before the fix and all 52 related tests passed afterward. Cancelled content URI fallback reads skip late response body reads and byte decoding; three new regressions failed before the fix, all 49 related tests passed afterward, and four independent integration cases passed. Cancelled Web Agent definition imports skip late body encoding; the new regression failed before the fix and all 15 related tests passed afterward. TypeScript and diff checks passed. These repairs improve log correctness and import cancellation responsiveness sufficiently to warrant a source patch. All four included repair commits were verified on remote main, with the complete Actions run ID list unchanged at 41. Tests used local fixtures; actual browser interaction, native device behavior and memory changes remain unverified. Already-started file reads and arrayBuffer operations are not interrupted. GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Runtime log rotation retains recent complete records at and above capacity, and byte-range reads trim UTF-8 fragments before decoding; the new retention and strict UTF-8 cases failed before repair, and all 14 log tests passed afterward. Speech provider selection now forwards owner cancellation to pending credential reads; both runtime regressions failed before repair, all 42 speech/composer tests and seven existing storage cancellation cases passed. Media synthesis and transcription reject late response and body results, skip unnecessary encoding after cancellation and classify DOMException cancellation by name; all 12 new cancellation cases failed before repair, and all 117 related tests passed after repair including uncancelled rate-limit, ordinary failure and embedding cancellation checks. TypeScript and diff checks passed. These repairs improve log retention and audio cancellation correctness sufficiently to warrant a source patch. All three included repair commits were verified on remote main, with the complete Actions run ID list unchanged at 41. Tests used local fixtures; actual iOS/Android file I/O, native credential timing and response body timing remain unverified. Already-started native reads are not interrupted. GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
