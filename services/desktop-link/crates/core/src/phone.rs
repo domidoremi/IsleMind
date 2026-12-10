@@ -244,6 +244,7 @@ struct State {
     connected: bool,
     sas: Option<(String, Instant)>,
     generation: u64,
+    connection_intent: u64,
 }
 struct Rpc {
     request: ClientRequest,
@@ -299,6 +300,7 @@ impl Phone {
                 connected: false,
                 sas: None,
                 generation: 0,
+                connection_intent: 0,
             })),
             connection: Mutex::new(None),
             pairing: tokio::sync::Mutex::new(None),
@@ -358,7 +360,13 @@ impl Phone {
         *pairing = Some(pending);
         Ok(sas)
     }
-    fn attach(&self, mut client: Client, device: PairedDesktop) -> Result<()> {
+    fn attach(
+        &self,
+        mut client: Client,
+        device: PairedDesktop,
+        intent: u64,
+        finish_pairing: bool,
+    ) -> Result<()> {
         ensure!(
             client.bootstrap.device_id == device.device_id
                 && client.bootstrap.bridge_identity_epoch == device.identity_epoch,
@@ -377,26 +385,40 @@ impl Phone {
         let (normal, mut normal_rx) = mpsc::channel::<Rpc>(32);
         let (stop, mut stop_rx) = mpsc::channel::<Rpc>(4);
         let (shutdown, mut shutdown_rx) = tokio::sync::watch::channel(false);
-        self.disconnect();
         let generation = {
+            let mut connection = self.connection.lock().unwrap();
             let mut s = self.state.lock().unwrap();
+            ensure!(s.connection_intent == intent, "connection superseded");
+            if finish_pairing {
+                s.devices.retain(|old| old.device_id != device.device_id);
+                s.devices.push(device.clone());
+                s.store
+                    .set_metadata("paired-desktops", &serde_json::to_vec(&s.devices)?)?;
+                s.store.set_metadata("provisional-pairing", b"null")?;
+                s.sas = None;
+            }
+            if let Some(previous) = connection.take() {
+                let _ = previous.shutdown.send(true);
+            }
             s.bootstrap = Some(client.bootstrap.clone());
             s.current = Some(device);
             s.leases.clear();
             s.lease_sequences.clear();
             s.session_summaries.clear();
             s.verified_snapshots.clear();
+            s.synced_runtime_epochs.clear();
             s.unknowns.clear();
             s.connected = true;
             s.updates.clear();
+            s.stop_lookups_not_found.clear();
             s.generation += 1;
+            *connection = Some(Connection {
+                normal,
+                stop,
+                shutdown,
+            });
             s.generation
         };
-        *self.connection.lock().unwrap() = Some(Connection {
-            normal,
-            stop,
-            shutdown,
-        });
         let state = self.state.clone();
         tokio::spawn(async move {
             let mut pending: HashMap<Vec<u8>, oneshot::Sender<Result<BridgeMessage>>> =
@@ -434,15 +456,30 @@ impl Phone {
         Ok(())
     }
     pub fn disconnect(&self) {
-        if let Some(connection) = self.connection.lock().unwrap().take() {
-            let _ = connection.shutdown.send(true);
-        }
+        self.begin_connection(true);
+    }
+    fn begin_connection(&self, disconnect_current: bool) -> u64 {
+        let mut connection = self.connection.lock().unwrap();
         let mut s = self.state.lock().unwrap();
-        s.connected = false;
-        s.leases.clear();
-        s.synced_runtime_epochs.clear();
-        s.stop_lookups_not_found.clear();
-        s.generation += 1;
+        Self::begin_connection_locked(&mut connection, &mut s, disconnect_current)
+    }
+    fn begin_connection_locked(
+        connection: &mut Option<Connection>,
+        s: &mut State,
+        disconnect_current: bool,
+    ) -> u64 {
+        s.connection_intent += 1;
+        if disconnect_current {
+            if let Some(previous) = connection.take() {
+                let _ = previous.shutdown.send(true);
+            }
+            s.connected = false;
+            s.leases.clear();
+            s.synced_runtime_epochs.clear();
+            s.stop_lookups_not_found.clear();
+            s.generation += 1;
+        }
+        s.connection_intent
     }
     async fn rpc(
         &self,
@@ -504,17 +541,20 @@ impl Phone {
                 device_id,
                 route_id,
             } => {
-                let d = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .devices
-                    .iter()
-                    .find(|d| d.device_id == device_id)
-                    .cloned()
-                    .context("unpaired desktop")?;
-                // Path changes always close the old channel and perform fresh Noise IK.
-                self.disconnect();
+                let (d, intent) = {
+                    let mut connection = self.connection.lock().unwrap();
+                    let mut s = self.state.lock().unwrap();
+                    let d = s
+                        .devices
+                        .iter()
+                        .find(|d| d.device_id == device_id)
+                        .cloned()
+                        .context("unpaired desktop")?;
+                    // Select the pin and register its intent together. Path changes always
+                    // close the old channel and perform fresh Noise IK.
+                    let intent = Self::begin_connection_locked(&mut connection, &mut s, true);
+                    (d, intent)
+                };
                 let client = if let Some(route_id) = route_id {
                     let route = self
                         .routes
@@ -533,45 +573,54 @@ impl Phone {
                 } else {
                     Client::connect(&d.endpoint, &self.identity, &d.bridge_key).await?
                 };
-                self.attach(client, d)?;
+                self.attach(client, d, intent, false)?;
                 return Ok(serde_json::json!({"connected":true}));
             }
             ConfirmPairing { sas } => {
+                // Record the intent before waiting so an obsolete confirmation cannot consume
+                // a pairing that finishes scanning after a newer connect or disconnect.
+                let intent = self.begin_connection(false);
                 let mut pairing = self.pairing.lock().await;
-                let p = pairing.take().context("no pending pairing")?;
-                self.state.lock().unwrap().sas = None;
-                ensure!(p.deadline() > Instant::now(), "pairing expired; scan again");
-                ensure!(sas == p.sas, "SAS mismatch");
-                let d = PairedDesktop {
-                    device_id: String::new(),
-                    endpoint: p.endpoint.clone(),
-                    bridge_key: p.bridge_key.clone(),
-                    client_device_id: p.device.clone(),
-                    pairing_epoch: p.epoch.clone(),
-                    identity_epoch: String::new(),
+                let (p, d) = {
+                    let mut s = self.state.lock().unwrap();
+                    ensure!(s.connection_intent == intent, "connection superseded");
+                    let p = pairing.take().context("no pending pairing")?;
+                    s.sas = None;
+                    ensure!(p.deadline() > Instant::now(), "pairing expired; scan again");
+                    ensure!(sas == p.sas, "SAS mismatch");
+                    let d = PairedDesktop {
+                        device_id: String::new(),
+                        endpoint: p.endpoint.clone(),
+                        bridge_key: p.bridge_key.clone(),
+                        client_device_id: p.device.clone(),
+                        pairing_epoch: p.epoch.clone(),
+                        identity_epoch: String::new(),
+                    };
+                    s.store
+                        .set_metadata("provisional-pairing", &serde_json::to_vec(&Some(&d))?)?;
+                    (p, d)
                 };
-                self.state
-                    .lock()
-                    .unwrap()
-                    .store
-                    .set_metadata("provisional-pairing", &serde_json::to_vec(&Some(&d))?)?;
                 let client = p.confirm(&self.identity, &sas).await?;
-                self.finish_pairing(client, d)?;
+                self.finish_pairing(client, d, intent)?;
                 return Ok(serde_json::json!({"paired":true}));
             }
             RecoverPairing => {
-                let d: PairedDesktop = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .store
-                    .metadata("provisional-pairing")?
-                    .map(|v| serde_json::from_slice::<Option<PairedDesktop>>(&v))
-                    .transpose()?
-                    .flatten()
-                    .context("no provisional pairing")?;
+                let (d, intent) = {
+                    let mut connection = self.connection.lock().unwrap();
+                    let mut s = self.state.lock().unwrap();
+                    let d = s
+                        .store
+                        .metadata("provisional-pairing")?
+                        .map(|v| serde_json::from_slice::<Option<PairedDesktop>>(&v))
+                        .transpose()?
+                        .flatten()
+                        .context("no provisional pairing")?;
+                    // A recovery cannot claim a newer intent with an older pairing snapshot.
+                    let intent = Self::begin_connection_locked(&mut connection, &mut s, false);
+                    (d, intent)
+                };
                 let client = Client::connect(&d.endpoint, &self.identity, &d.bridge_key).await?;
-                self.finish_pairing(client, d)?;
+                self.finish_pairing(client, d, intent)?;
                 return Ok(serde_json::json!({"paired":true}));
             }
             Catalog { cursor } => {
@@ -1605,7 +1654,7 @@ impl Phone {
         }
         anyhow::bail!("event synchronization budget exhausted; retry from durable cursor")
     }
-    fn finish_pairing(&self, client: Client, mut d: PairedDesktop) -> Result<()> {
+    fn finish_pairing(&self, client: Client, mut d: PairedDesktop, intent: u64) -> Result<()> {
         let grant = client
             .bootstrap
             .grant_snapshot
@@ -1617,16 +1666,7 @@ impl Phone {
         );
         d.device_id = client.bootstrap.device_id.clone();
         d.identity_epoch = client.bootstrap.bridge_identity_epoch.clone();
-        {
-            let mut s = self.state.lock().unwrap();
-            s.devices.retain(|old| old.device_id != d.device_id);
-            s.devices.push(d.clone());
-            s.store
-                .set_metadata("paired-desktops", &serde_json::to_vec(&s.devices)?)?;
-            s.store.set_metadata("provisional-pairing", b"null")?;
-            s.sas = None;
-        }
-        self.attach(client, d)
+        self.attach(client, d, intent, true)
     }
 }
 fn draft_id(d: &PairedDesktop, session: &str) -> String {
@@ -1987,6 +2027,324 @@ mod pairing_lifetime_tests {
         let directory = tempfile::tempdir()?;
         let phone = Phone::open(directory.path(), &Phone::generate_record()?)?;
         Ok((directory, phone))
+    }
+
+    struct ConnectionPeer {
+        device: PairedDesktop,
+        qr: String,
+        hello: oneshot::Receiver<()>,
+        release: Option<oneshot::Sender<()>>,
+        task: JoinHandle<Result<()>>,
+    }
+    impl ConnectionPeer {
+        async fn new(phone: &Phone, device_id: &str, pairing: bool) -> Result<Self> {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = format!("ws://{}", listener.local_addr()?);
+            let identity = Identity::generate()?;
+            let device = PairedDesktop {
+                device_id: device_id.into(),
+                endpoint: endpoint.clone(),
+                bridge_key: identity.public.clone(),
+                client_device_id: "fixture-phone".into(),
+                pairing_epoch: "fixture-pairing".into(),
+                identity_epoch: "fixture-bridge".into(),
+            };
+            let offer = Offers::default().create(&endpoint)?;
+            let qr = serde_json::to_string(&offer)?;
+            let psk: [u8; 32] = hex::decode(&offer.psk)?.try_into().unwrap();
+            let peer_device = device.clone();
+            let phone_key = phone.identity.public.clone();
+            let (hello_tx, hello) = oneshot::channel();
+            let (release_tx, release_rx) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                let mut bootstrap = BridgeSessionBootstrap {
+                    device_id: peer_device.device_id,
+                    bridge_identity_epoch: peer_device.identity_epoch,
+                    grant_snapshot: Some(PairingGrantSnapshot {
+                        client_device_id: peer_device.client_device_id,
+                        pairing_epoch: peer_device.pairing_epoch,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                let hello = || ProtocolHelloFrame {
+                    hello: Some(protocol_hello_frame::Hello::ServerHello(ServerHello {
+                        selected_version: Some(SupportedProtocolVersion {
+                            major: 1,
+                            minor: 0,
+                            schema_fingerprint: schema_fingerprint(),
+                        }),
+                        bridge_build: "offline-connection-intent".into(),
+                    })),
+                };
+                // Confirmation reconnects with the same identity after the pairing receipt.
+                let pairing_channel = if pairing {
+                    let (socket, _) = listener.accept().await?;
+                    let mut ws = tokio_tungstenite::accept_async(socket).await?;
+                    let mut hs = identity.pairing(&psk, false)?;
+                    let mut buffer = vec![0; 65535];
+                    hs.read_message(&read_binary(&mut ws).await?, &mut buffer)?;
+                    let n = hs.write_message(&[], &mut buffer)?;
+                    write_binary(&mut ws, buffer[..n].to_vec()).await?;
+                    hs.read_message(&read_binary(&mut ws).await?, &mut buffer)?;
+                    let mut channel = Channel::new(ws, Cipher::new(hs)?, false);
+                    channel.receive_hello().await?;
+                    channel.send_hello(hello()).await?;
+                    let protocol_envelope::Body::ClientRequest(ClientRequest {
+                        request: Some(client_request::Request::FinalizePairing(finalize)),
+                    }) = channel.receive().await?
+                    else {
+                        anyhow::bail!("pairing finalization required");
+                    };
+                    bootstrap.grant_snapshot = Some(PairingGrantSnapshot {
+                        client_device_id: finalize.client_device_id.clone(),
+                        pairing_epoch: finalize.pairing_epoch.clone(),
+                        ..Default::default()
+                    });
+                    channel
+                        .send(protocol_envelope::Body::BridgeMessage(BridgeMessage {
+                            message: Some(bridge_message::Message::PairingFinalized(
+                                PairingFinalized {
+                                    request_nonce: finalize.request_nonce,
+                                    client_device_id: finalize.client_device_id,
+                                    pairing_epoch: finalize.pairing_epoch,
+                                    ..Default::default()
+                                },
+                            )),
+                        }))
+                        .await?;
+                    Some(channel)
+                } else {
+                    None
+                };
+                let (socket, _) = listener.accept().await?;
+                let mut ws = tokio_tungstenite::accept_async(socket).await?;
+                let mut hs = identity.paired(&phone_key, false)?;
+                let mut buffer = vec![0; 65535];
+                hs.read_message(&read_binary(&mut ws).await?, &mut buffer)?;
+                let n = hs.write_message(&[], &mut buffer)?;
+                write_binary(&mut ws, buffer[..n].to_vec()).await?;
+                let mut channel = Channel::new(ws, Cipher::new(hs)?, false);
+                channel.receive_hello().await?;
+                let _ = hello_tx.send(());
+                release_rx.await?;
+                channel.send_hello(hello()).await?;
+                channel
+                    .send(protocol_envelope::Body::BridgeMessage(BridgeMessage {
+                        message: Some(bridge_message::Message::Bootstrap(bootstrap)),
+                    }))
+                    .await?;
+                drop(pairing_channel);
+                let _ = channel.receive().await;
+                Ok(())
+            });
+            Ok(Self {
+                device,
+                qr,
+                hello,
+                release: Some(release_tx),
+                task,
+            })
+        }
+        async fn action(&self, phone: &Phone, entry: &str) -> Result<Action> {
+            match entry {
+                "connect" => {
+                    phone
+                        .state
+                        .lock()
+                        .unwrap()
+                        .devices
+                        .push(self.device.clone());
+                    Ok(Action::Connect {
+                        device_id: self.device.device_id.clone(),
+                        route_id: None,
+                    })
+                }
+                "recover" => {
+                    phone.state.lock().unwrap().store.set_metadata(
+                        "provisional-pairing",
+                        &serde_json::to_vec(&Some(&self.device))?,
+                    )?;
+                    Ok(Action::RecoverPairing)
+                }
+                "pair" => Ok(Action::ConfirmPairing {
+                    sas: phone.scan_pairing(&self.qr).await?,
+                }),
+                _ => unreachable!(),
+            }
+        }
+        fn release(&mut self) {
+            if let Some(release) = self.release.take() {
+                let _ = release.send(());
+            }
+        }
+    }
+    impl Drop for ConnectionPeer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_intent_keeps_newer_target_when_handshakes_finish_out_of_order() -> Result<()>
+    {
+        for entry in ["connect", "recover", "pair"] {
+            for newer_finishes_first in [false, true] {
+                let (_directory, phone) = phone()?;
+                let mut old = ConnectionPeer::new(&phone, "old", entry == "pair").await?;
+                let action = old.action(&phone, entry).await?;
+                let old_phone = phone.clone();
+                let old_connect = tokio::spawn(async move { old_phone.execute(action).await });
+                timeout(Duration::from_secs(2), &mut old.hello).await??;
+                let mut newer = ConnectionPeer::new(&phone, "new", false).await?;
+                let action = newer.action(&phone, "connect").await?;
+                let new_phone = phone.clone();
+                let new_connect = tokio::spawn(async move { new_phone.execute(action).await });
+                timeout(Duration::from_secs(2), &mut newer.hello).await??;
+                let provisional = phone
+                    .state
+                    .lock()
+                    .unwrap()
+                    .store
+                    .metadata("provisional-pairing")?;
+                let result = if newer_finishes_first {
+                    newer.release();
+                    timeout(Duration::from_secs(2), new_connect).await???;
+                    old.release();
+                    timeout(Duration::from_secs(2), old_connect).await??
+                } else {
+                    old.release();
+                    let result = timeout(Duration::from_secs(2), old_connect).await??;
+                    assert!(!phone.view()?.connected, "{entry}");
+                    newer.release();
+                    timeout(Duration::from_secs(2), new_connect).await???;
+                    result
+                };
+                assert_eq!(result.unwrap_err().to_string(), "connection superseded");
+                timeout(Duration::from_secs(2), &mut old.task).await???;
+                let view = phone.view()?;
+                assert!(view.connected, "{entry}");
+                assert_eq!(
+                    view.bootstrap.context("current bootstrap")?.device_id,
+                    "new"
+                );
+                assert_eq!(
+                    phone
+                        .state
+                        .lock()
+                        .unwrap()
+                        .store
+                        .metadata("provisional-pairing")?,
+                    provisional,
+                    "{entry}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disconnect_intent_prevents_late_handshakes_from_reconnecting() -> Result<()> {
+        for entry in ["connect", "recover", "pair"] {
+            let (_directory, phone) = phone()?;
+            let mut peer = ConnectionPeer::new(&phone, "desktop", entry == "pair").await?;
+            let action = peer.action(&phone, entry).await?;
+            let connecting_phone = phone.clone();
+            let connecting = tokio::spawn(async move { connecting_phone.execute(action).await });
+            timeout(Duration::from_secs(2), &mut peer.hello).await??;
+            phone.execute(Action::Disconnect).await?;
+            peer.release();
+            let result = timeout(Duration::from_secs(2), connecting).await??;
+            timeout(Duration::from_secs(2), &mut peer.task).await???;
+            assert!(!phone.view()?.connected, "{entry}");
+            assert!(phone.connection.lock().unwrap().is_none(), "{entry}");
+            assert_eq!(result.unwrap_err().to_string(), "connection superseded");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connection_intent_waiting_confirmation_preserves_new_pending_pairing() -> Result<()> {
+        let (_directory, phone) = phone()?;
+        let mut peer = PairingPeer::new(120000, true).await?;
+        let scanning_phone = phone.clone();
+        let qr = peer.qr.clone();
+        let scan = tokio::spawn(async move { scanning_phone.scan_pairing(&qr).await });
+        timeout(Duration::from_secs(2), &mut peer.hello).await??;
+        let mut confirm = Box::pin(phone.execute(Action::ConfirmPairing {
+            sas: "obsolete confirmation".into(),
+        }));
+        assert!(futures_util::poll!(confirm.as_mut()).is_pending());
+        phone.execute(Action::Disconnect).await?;
+        peer.release();
+        let sas = timeout(Duration::from_secs(2), scan).await???;
+        let result = timeout(Duration::from_secs(2), confirm).await?;
+        assert_eq!(result.unwrap_err().to_string(), "connection superseded");
+        assert!(phone.pairing.lock().await.is_some());
+        let view = phone.view()?;
+        assert_eq!(view.sas.as_deref(), Some(sas.as_str()));
+        assert!(!view.connected);
+        assert!(!view.pairing_recovery);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connection_intent_pairing_keeps_current_connection_until_ready() -> Result<()> {
+        for entry in ["recover", "pair"] {
+            let (_directory, phone) = phone()?;
+            let mut previous = ConnectionPeer::new(&phone, "previous", false).await?;
+            let action = previous.action(&phone, "connect").await?;
+            previous.release();
+            timeout(Duration::from_secs(2), phone.execute(action)).await??;
+            // A queued RPC can retain senders after replacement; shutdown must still close
+            // the previous transport instead of relying on the last sender being dropped.
+            let _previous_connection = phone.connection.lock().unwrap().clone().unwrap();
+            let mut peer = ConnectionPeer::new(&phone, "desktop", entry == "pair").await?;
+            let action = peer.action(&phone, entry).await?;
+            let pairing_phone = phone.clone();
+            let pairing = tokio::spawn(async move { pairing_phone.execute(action).await });
+            timeout(Duration::from_secs(2), &mut peer.hello).await??;
+            let view = phone.view()?;
+            assert!(view.connected, "{entry}");
+            assert_eq!(
+                view.bootstrap.context("previous bootstrap")?.device_id,
+                "previous"
+            );
+            peer.release();
+            timeout(Duration::from_secs(2), pairing).await???;
+            timeout(Duration::from_secs(2), &mut previous.task).await???;
+            let view = phone.view()?;
+            assert!(view.connected, "{entry}");
+            assert_eq!(
+                view.bootstrap.context("current bootstrap")?.device_id,
+                "desktop"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connection_intent_entry_points_still_connect() -> Result<()> {
+        for entry in ["connect", "recover", "pair"] {
+            let (_directory, phone) = phone()?;
+            let mut peer = ConnectionPeer::new(&phone, "desktop", entry == "pair").await?;
+            let action = peer.action(&phone, entry).await?;
+            peer.release();
+            timeout(Duration::from_secs(2), phone.execute(action)).await??;
+            let view = phone.view()?;
+            assert!(view.connected, "{entry}");
+            assert_eq!(
+                view.bootstrap.context("current bootstrap")?.device_id,
+                "desktop"
+            );
+            assert!(phone.connection.lock().unwrap().is_some(), "{entry}");
+            assert!(view
+                .devices
+                .iter()
+                .any(|device| device.device_id == "desktop"));
+            assert!(!view.pairing_recovery, "{entry}");
+        }
+        Ok(())
     }
 
     fn rpc_queue(phone: &Phone) -> mpsc::Receiver<Rpc> {
