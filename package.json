@@ -31,6 +31,7 @@
     "test:android-workflow-templates": "node scripts/android-workflow-template-audit.js",
     "test:android-device-tools": "node scripts/android-device-tool-policy-tests.js",
     "test:android-file-runtime": "node scripts/android-file-operations-tests.js",
+    "test:android-downloads-publisher": "node scripts/android-downloads-publisher-tests.js",
     "test:android-permission-audit": "node scripts/android-permission-audit.js",
     "test:android-device-native-audit": "node scripts/android-device-native-audit.js",
     "test:android-external-blockers": "node scripts/android-external-blocker-audit.js",

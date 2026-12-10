@@ -155,7 +155,7 @@ it.each(['unavailable', 'availability error', 'share sheet error'] as const)('pr
   const json = '{"savedDocuments":[{"id":"synthetic-doc","body":"Keep the exact document body."}]}'
   const filename = `islemind-export-2026-10-08T00-00-00-000Z-${'01'.repeat(16)}.json`
   const uri = `file:///documents/${filename}`
-  const publicUri = `file:///storage/emulated/0/Download/${filename}`
+  const publicUri = 'content://media/external_primary/downloads/73'
   const failure = new Error('System share is unavailable')
   try {
     jest.mocked(publishPortableJsonFileToDownloads).mockResolvedValueOnce(publicUri)
@@ -172,6 +172,7 @@ it.each(['unavailable', 'availability error', 'share sheet error'] as const)('pr
     expect(publishPortableJsonFileToDownloads).toHaveBeenCalledTimes(1)
     expect(publishPortableJsonFileToDownloads).toHaveBeenCalledWith(uri, filename)
     expect(Sharing.shareAsync).toHaveBeenCalledTimes(stage === 'share sheet error' ? 1 : 0)
+    if (stage === 'share sheet error') expect(Sharing.shareAsync).toHaveBeenCalledWith(uri, expect.any(Object))
     expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   } finally {
     platform.restore()

@@ -104,9 +104,7 @@ class AndroidDeviceToolsModule(
       val source = Uri.parse(sourceUri)
       val safeName = sanitizeDisplayName(displayName)
       val resolvedMimeType = mimeType?.takeIf { it.isNotBlank() } ?: "application/json"
-      val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-      val publicFile = File(downloadsDir, safeName)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val publicUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val values = ContentValues().apply {
           put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
           put(MediaStore.MediaColumns.MIME_TYPE, resolvedMimeType)
@@ -116,17 +114,29 @@ class AndroidDeviceToolsModule(
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val published = reactContext.contentResolver.insert(collection, values)
             ?: throw IllegalStateException("Download publication returned no URI.")
-        reactContext.contentResolver.openInputStream(source).use { input ->
-          reactContext.contentResolver.openOutputStream(published, "w").use { output ->
-            if (input == null || output == null) throw IllegalStateException("Unable to open portable export file streams.")
-            input.copyTo(output)
+        try {
+          reactContext.contentResolver.openInputStream(source).use { input ->
+            reactContext.contentResolver.openOutputStream(published, "w").use { output ->
+              if (input == null || output == null) throw IllegalStateException("Unable to open portable export file streams.")
+              input.copyTo(output)
+            }
           }
+          val completed = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+          if (reactContext.contentResolver.update(published, completed, null, null) != 1) {
+            throw IllegalStateException("Download publication could not be finalized.")
+          }
+        } catch (error: Exception) {
+          try {
+            reactContext.contentResolver.delete(published, null, null)
+          } catch (cleanupError: Exception) {
+            error.addSuppressed(cleanupError)
+          }
+          throw error
         }
-        ContentValues().apply {
-          put(MediaStore.MediaColumns.IS_PENDING, 0)
-          reactContext.contentResolver.update(published, this, null, null)
-        }
+        published
       } else {
+        val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val publicFile = File(downloadsDir, safeName)
         if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
           throw IllegalStateException("Unable to create the Downloads directory.")
         }
@@ -136,9 +146,11 @@ class AndroidDeviceToolsModule(
             input.copyTo(output)
           }
         }
+        Uri.fromFile(publicFile).also {
+          reactContext.sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, it))
+        }
       }
-      reactContext.sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(publicFile)))
-      promise.resolve(Uri.fromFile(publicFile).toString())
+      promise.resolve(publicUri.toString())
     } catch (error: Exception) {
       promise.reject("android_device_publish_failed", error.message, error)
     }
