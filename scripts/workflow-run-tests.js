@@ -54,6 +54,7 @@ async function main() {
   testWorkflowIntentClassifier(taskModule)
   testWorkflowPlanner(taskModule)
   await testWorkflowStepExecutor(taskModule)
+  await testWorkflowToolCancellationOutcome(taskModule)
   await testWorkflowCheckpointProjection({ core, taskModule })
   await testWorkflowCheckpointLongStepIdentities({ core, taskModule })
   await testWorkflowCheckpointPersistenceFailure({ core, taskModule })
@@ -981,6 +982,55 @@ async function testWorkflowStepExecutor(taskModule) {
   assert.equal(stringifyProxyReads, 0, 'safe descriptor projection avoids throwing JSON stringify proxy traps')
   assert.equal(toJsonCalls, 0, 'tool argument toJSON callbacks are never executed')
   assert.ok(hostileTraces.length > 0)
+}
+
+async function testWorkflowToolCancellationOutcome(taskModule) {
+  let now = 1_000
+  const clock = { now: () => now++ }
+  const redactText = (value) => value
+  const continuation = taskModule.createWorkflowContinuationPolicy({ clock, redactText })
+  const unexpectedFailure = () => { throw new Error('Tool cancellation must use the cancellation outcome.') }
+  const outcomePolicy = taskModule.createWorkflowStepOutcomePolicy({
+    cancel: continuation.cancel,
+    buildPendingAction: unexpectedFailure,
+    formatPendingActionOutput: unexpectedFailure,
+    formatToolFailureDetails: unexpectedFailure,
+    projectFailureMetadata: unexpectedFailure,
+    extractRuntimeState: unexpectedFailure,
+    mergeRuntimeState: unexpectedFailure,
+  })
+  for (const status of ['skipped', 'error']) {
+    const signal = new AbortController().signal
+    const observation = {
+      ok: false, status, errorCode: 'cancelled', output: 'Tool stopped; inspect the retained task evidence.',
+      blocks: [{ type: 'text', text: 'Retained task evidence.' }],
+      diagnostic: { id: 'tool-cancelled', type: 'tool', title: 'Tool stopped', status: 'cancelled' },
+      metadata: { taskId: 'cancelled-task', taskStatus: 'cancelled' },
+    }
+    const step = await taskModule.createWorkflowStepExecutor({
+      clock, redactText, projectTrace: (trace) => trace,
+      executeTool: async () => observation,
+    })({
+      id: 'cancelled-step', title: 'Cancelled tool', toolRequest: { toolId: 'fixture:read' }, signal,
+    })
+    assert.equal(signal.aborted, false, 'a tool can cancel independently of the workflow signal')
+    assert.equal(step.status, 'cancelled', 'tool cancellation is a cancelled step regardless of observation status')
+    assert.equal(step.observation.output, observation.output, 'cancellation retains the actual tool output')
+    assert.deepEqual(step.observation.blocks, observation.blocks)
+    assert.deepEqual(step.observation.metadata, observation.metadata, 'durable task evidence is retained')
+    const outcome = outcomePolicy.resolve({
+      runId: 'tool-cancelled-run', goal: 'Read two records',
+      planSteps: [{ id: 'first', title: 'Read first record' }, { id: step.id, title: step.title }],
+      observedSteps: [{ id: 'first', title: 'Read first record', status: 'done' }, step], step, runtimeState: {},
+    })
+    assert.equal(outcome.kind, 'terminal')
+    assert.equal(outcome.completion.status, 'cancelled', 'tool cancellation must not become workflow failure')
+    assert.equal(outcome.completion.transitionReason, 'cancelled')
+    assert.equal(outcome.completion.failureCode, 'cancelled')
+    assert.equal(outcome.completion.progressMetadata.completedStepCount, 1)
+    assert.equal(outcome.completion.progressMetadata.cancelledAtStepNumber, 2)
+    assert.ok(outcome.completion.finalOutput.includes(observation.output))
+  }
 }
 
 async function testWorkflowCheckpointLifecycle(input) {

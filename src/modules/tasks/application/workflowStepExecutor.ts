@@ -198,7 +198,7 @@ export function createWorkflowStepExecutor<
       input,
       traces,
       attributedObservation,
-      attributedObservation.status === 'done' ? 'done' : attributedObservation.status,
+      attributedObservation.errorCode === 'cancelled' ? 'cancelled' : attributedObservation.status,
       startedAt,
       dependencies.clock,
     )

@@ -361,6 +361,9 @@ async function main() {
     async executeAndroidTool(tool, argumentsValue, options) {
       executions += 1
       assert.equal(tool.id, manifest.id)
+      if (argumentsValue.target === 'independent-cancel') {
+        return externalResult({ ok: false, status: 'skipped', output: 'Tool cancelled independently.', errorCode: 'cancelled' })
+      }
       if (argumentsValue.target === 'throw-cancel') {
         throwingCancellationExecutorStarted()
         await new Promise((resolve) => options.signal.addEventListener('abort', resolve, { once: true }))
@@ -1165,6 +1168,31 @@ async function main() {
   assert.equal(replayedCancellation.errorCode, 'cancelled', 'idempotent cancelled task replay preserves cancellation')
   assert.equal(replayedCancellation.metadata.taskStatus, 'cancelled')
   assert.equal(executions, cancelledReplayExecutionCount, 'cancelled replay never repeats the external side effect')
+
+  const independentController = new AbortController()
+  const independentRequest = { toolId: manifest.id, arguments: { target: 'independent-cancel' } }
+  const independentJournal = []
+  const independentExecutionsBefore = executions
+  const executeIndependentStep = taskModule.createWorkflowStepExecutor({
+    clock: { now: () => 120_000 }, redactText: (value) => value, projectTrace: (value) => value,
+    executeTool: (input) => adapter.execute(input),
+  })
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const step = await executeIndependentStep({
+      id: 'independent-cancel-step', title: 'Independent cancellation', toolRequest: independentRequest,
+      signal: independentController.signal,
+      options: { manifests: [manifest], intentVisible: true, userConfirmed: true },
+    })
+    assert.equal(independentController.signal.aborted, false, 'task cancellation does not abort the upstream workflow signal')
+    assert.equal(step.observation.metadata.taskStatus, 'cancelled')
+    assert.equal(step.status, 'cancelled', 'independent and replayed task cancellation both remain cancelled steps')
+    assert.equal(executions, independentExecutionsBefore + 1, 'cancelled replay never calls the tool again')
+    const task = await persistence.get(step.observation.metadata.taskId)
+    assert.equal(task.status, 'cancelled')
+    const journal = await persistence.list(task.id)
+    if (attempt === 0) independentJournal.push(...journal)
+    else assert.deepEqual(journal, independentJournal, 'cancelled replay adds no task execution or journal writes')
+  }
 
   const throwingCancellationController = new AbortController()
   const throwingCancelledRequest = { toolId: manifest.id, arguments: { target: 'throw-cancel' } }
