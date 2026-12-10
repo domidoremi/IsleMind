@@ -6,8 +6,9 @@ import {
 } from 'react-native'
 import { useKeyboardScrollViewport } from './useKeyboardScrollViewport'
 
+let mockFocused = true
 jest.mock('expo-router', () => ({
-  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]),
 }))
 
 const listeners = new Map<string, (event: KeyboardEvent) => void>()
@@ -38,7 +39,7 @@ async function emit(name: string, event = keyboardEvent) {
   await flushFrame()
 }
 
-async function fixture() {
+async function fixture(routeKey = 'document-1') {
   let currentOffset = 120
   let inputTop = 700
   const input = {
@@ -47,7 +48,7 @@ async function fixture() {
   }
   focusedInput = input as unknown as NonNullable<typeof focusedInput>
   const hook = await renderHook<ReturnType<typeof useKeyboardScrollViewport>, { routeKey: string }>(({ routeKey }) => useKeyboardScrollViewport(routeKey), {
-    initialProps: { routeKey: 'document-1' },
+    initialProps: { routeKey },
   })
   const measureFrame = jest.fn((callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 110, 390, 740))
   const scrollTo = jest.fn(({ y }: { y: number }) => {
@@ -67,7 +68,7 @@ async function fixture() {
 }
 
 beforeEach(() => {
-  listeners.clear(); frames.clear(); removals.length = 0; focusedInput = null; frameId = 0
+  listeners.clear(); frames.clear(); removals.length = 0; focusedInput = null; frameId = 0; mockFocused = true
   jest.replaceProperty(Platform, 'OS', 'android')
   jest.spyOn(Keyboard, 'metrics').mockReturnValue(undefined)
   jest.spyOn(Keyboard, 'addListener').mockImplementation((name, callback) => {
@@ -193,6 +194,61 @@ it('handles an already-visible keyboard on entry and retains the original baseli
   await act(() => { f.hook.result.current.onScrollLayout(layout(740)) })
   await flushFrame()
   expect(f.scrollTo).toHaveBeenLastCalledWith({ y: 0, animated: false })
+})
+
+it('does not restore the replaced options scroll offset into the model list when keyboard hide arrives after the route change', async () => {
+  const f = await fixture('chat-options-chat:options')
+  await emit('keyboardDidShow')
+  await act(() => f.hook.result.current.onScrollLayout(layout(440)))
+  await flushFrame()
+  expect(f.scrollTo).toHaveBeenLastCalledWith({ y: 358, animated: false })
+
+  // ChatOptionsPanel dismisses the keyboard and replaces the keyed ScrollView
+  // in one commit. Native keyboardDidHide can arrive after that commit.
+  jest.mocked(Keyboard.metrics).mockReturnValue(keyboardEvent.endCoordinates)
+  focusedInput = null
+  let modelOffset = 0
+  const modelScrollTo = jest.fn(({ y }: { y: number }) => {
+    modelOffset = y
+    f.hook.result.current.onScroll(scroll(y))
+  })
+  await act(() => {
+    f.hook.result.current.scrollRef.current = { scrollTo: modelScrollTo } as unknown as ScrollView
+  })
+  await f.hook.rerender({ routeKey: 'chat-options-chat:models' })
+  await act(() => f.hook.result.current.onScrollLayout(layout(440)))
+  await flushFrame()
+  expect(f.hook.result.current.keyboardVisible).toBe(true)
+
+  await emit('keyboardDidHide')
+  await act(() => f.hook.result.current.onScrollLayout(layout(740)))
+  await flushFrame()
+  expect(f.hook.result.current.bottomInset).toBe(0)
+  expect(modelOffset).toBe(0)
+  expect(f.scrollTo).toHaveBeenCalledTimes(1)
+  await f.hook.unmount()
+})
+
+it('retains the same scroll viewport offset across refocus while the keyboard is still visible', async () => {
+  const f = await fixture()
+  await emit('keyboardDidShow')
+  await act(() => f.hook.result.current.onScrollLayout(layout(440)))
+  await flushFrame()
+  expect(f.scrollTo).toHaveBeenLastCalledWith({ y: 358, animated: false })
+  f.scrollTo.mockClear()
+
+  mockFocused = false
+  await f.hook.rerender({ routeKey: 'document-1' })
+  jest.mocked(Keyboard.metrics).mockReturnValue(keyboardEvent.endCoordinates)
+  mockFocused = true
+  await f.hook.rerender({ routeKey: 'document-1' })
+  await flushFrame()
+  await emit('keyboardDidHide')
+  await act(() => f.hook.result.current.onScrollLayout(layout(740)))
+  await flushFrame()
+  expect(f.scrollTo).toHaveBeenCalledTimes(1)
+  expect(f.scrollTo).toHaveBeenLastCalledWith({ y: 358, animated: false })
+  await f.hook.unmount()
 })
 
 it.each(['route', 'unmount'] as const)('cancels pending frames and stale native callbacks on %s', async change => {

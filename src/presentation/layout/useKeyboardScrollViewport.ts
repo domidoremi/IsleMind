@@ -10,6 +10,7 @@ import { resolveFocusedInputScroll, resolveKeyboardViewportInset } from './keybo
 export function useKeyboardScrollViewport(routeKey: string) {
   const frameRef = useRef<View>(null)
   const scrollRef = useRef<ScrollView>(null)
+  const scrollOwner = useRef<ScrollView | null>(null)
   const active = useRef(false)
   const ownsFocus = useRef(false)
   const keyboardTop = useRef<number | null>(null)
@@ -24,6 +25,23 @@ export function useKeyboardScrollViewport(routeKey: string) {
   const [visibleHeight, setVisibleHeight] = useState(0)
   const [keyboardVisible, setKeyboardVisible] = useState(false)
 
+  const bindScrollViewport = useCallback(() => {
+    const scroll = scrollRef.current
+    if (scroll && scroll !== scrollOwner.current) {
+      // A keyed page can replace its ScrollView while the keyboard is hiding.
+      // Retain offsets across refocus, but never restore them into a new view.
+      if (scrollOwner.current) {
+        scrollHeight.current = 0
+        offset.current = 0
+        beforeKeyboardOffset.current = null
+        restoreOffset.current = null
+        userScrolled.current = false
+      }
+      scrollOwner.current = scroll
+    }
+    return scroll
+  }, [])
+
   const cancelMeasurement = useCallback(() => {
     generation.current += 1
     if (pendingFrame.current !== null) cancelAnimationFrame(pendingFrame.current)
@@ -32,13 +50,14 @@ export function useKeyboardScrollViewport(routeKey: string) {
 
   const measureViewport = useCallback(() => {
     if (Platform.OS !== 'android' || !active.current) return
+    const scroll = bindScrollViewport()
     cancelMeasurement()
     const epoch = generation.current
     pendingFrame.current = requestAnimationFrame(() => {
       pendingFrame.current = null
       // This parent never shrinks with the inset, so overlap cannot feed back.
       frameRef.current?.measureInWindow((_x, top, _width, height) => {
-        if (!active.current || generation.current !== epoch || height <= 0) return
+        if (!active.current || generation.current !== epoch || scroll !== scrollRef.current || height <= 0) return
         const inset = resolveKeyboardViewportInset({ top, height }, keyboardTop.current)
         const available = Math.max(0, height - inset)
         setBottomInset(current => Math.abs(current - inset) < 0.5 ? current : inset)
@@ -50,7 +69,7 @@ export function useKeyboardScrollViewport(routeKey: string) {
             const restored = restoreOffset.current
             restoreOffset.current = null
             offset.current = restored
-            scrollRef.current?.scrollTo({ y: restored, animated: false })
+            scroll?.scrollTo({ y: restored, animated: false })
           }
           return
         }
@@ -58,7 +77,7 @@ export function useKeyboardScrollViewport(routeKey: string) {
         const input = TextInput.State.currentlyFocusedInput()
         input?.measureInWindow((_inputX, inputTop, _inputWidth, inputHeight) => {
           if (!active.current || generation.current !== epoch || !ownsFocus.current
-            || input !== TextInput.State.currentlyFocusedInput() || keyboardTop.current === null) return
+            || scroll !== scrollRef.current || input !== TextInput.State.currentlyFocusedInput() || keyboardTop.current === null) return
           const next = resolveFocusedInputScroll({
             viewport: { top, height: available },
             input: { top: inputTop, height: inputHeight },
@@ -66,17 +85,18 @@ export function useKeyboardScrollViewport(routeKey: string) {
           })
           if (Math.abs(next - offset.current) < 1) return
           offset.current = next
-          scrollRef.current?.scrollTo({ y: next, animated: false })
+          scroll?.scrollTo({ y: next, animated: false })
         })
       })
     })
-  }, [cancelMeasurement])
+  }, [bindScrollViewport, cancelMeasurement])
 
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return
     active.current = true
     const show = (event: Pick<KeyboardEvent, 'endCoordinates'>) => {
       if (event.endCoordinates.height <= 0 || !Number.isFinite(event.endCoordinates.screenY)) return
+      bindScrollViewport()
       if (keyboardTop.current === null) {
         beforeKeyboardOffset.current = offset.current
         userScrolled.current = false
@@ -87,6 +107,7 @@ export function useKeyboardScrollViewport(routeKey: string) {
       measureViewport()
     }
     const hide = () => {
+      bindScrollViewport()
       if (keyboardTop.current === null) return
       // Restore automatic reveal only; never undo the user's deliberate scroll.
       restoreOffset.current = userScrolled.current ? null : beforeKeyboardOffset.current
@@ -114,7 +135,7 @@ export function useKeyboardScrollViewport(routeKey: string) {
       setVisibleHeight(0)
       setKeyboardVisible(false)
     }
-  }, [routeKey, cancelMeasurement, measureViewport]))
+  }, [routeKey, bindScrollViewport, cancelMeasurement, measureViewport]))
 
   const onInputFocus = useCallback(() => {
     ownsFocus.current = true
@@ -128,13 +149,15 @@ export function useKeyboardScrollViewport(routeKey: string) {
     if (ownsFocus.current && keyboardTop.current !== null) measureViewport()
   }, [measureViewport])
   const onScrollLayout = useCallback((event: LayoutChangeEvent) => {
+    bindScrollViewport()
     scrollHeight.current = event.nativeEvent.layout.height
     measureViewport()
-  }, [measureViewport])
+  }, [bindScrollViewport, measureViewport])
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    bindScrollViewport()
     offset.current = Math.max(0, event.nativeEvent.contentOffset.y)
-  }, [])
-  const onScrollBeginDrag = useCallback(() => { userScrolled.current = true }, [])
+  }, [bindScrollViewport])
+  const onScrollBeginDrag = useCallback(() => { bindScrollViewport(); userScrolled.current = true }, [bindScrollViewport])
 
   return {
     frameRef, scrollRef, bottomInset, visibleHeight, keyboardVisible,
