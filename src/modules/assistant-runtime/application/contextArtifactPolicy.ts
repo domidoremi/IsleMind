@@ -1,4 +1,5 @@
 import { redactSensitiveText, sha256Hex } from '@/core'
+import { sliceContextTextPrefix } from './contextTextPrefix'
 
 /**
  * Bounded, session-only payloads kept outside the model prefix. Artifacts are
@@ -278,7 +279,7 @@ function toPreview(value: string, previewChars: number | undefined): string {
   // A preview is model-visible metadata.  Redact common credentials before
   // storing it so a pointer can safely appear in traces or a compacted prompt.
   const normalized = redactSensitiveText(value.replace(/\s+/g, ' ').trim())
-  return normalized.length <= limit ? normalized : `${normalized.slice(0, Math.max(1, limit - 3))}...`
+  return normalized.length <= limit ? normalized : `${sliceContextTextPrefix(normalized, Math.max(1, limit - 3))}...`
 }
 
 function utf8ByteLength(value: string): number {

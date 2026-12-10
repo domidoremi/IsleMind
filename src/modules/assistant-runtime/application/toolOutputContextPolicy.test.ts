@@ -101,7 +101,7 @@ it('preserves short blocks and exact deduplication without creating an artifact'
   const { policy } = setup()
   const blocks: ToolContentBlock[] = [
     { type: 'resource', uri: 'file:///report.txt', text: 'Report entry' },
-    { type: 'text', text: 'Summary' },
+    { type: 'text', text: 'Summary 🙂' },
     { type: 'image', mimeType: 'image/png', data: 'image-data' },
   ]
   const result = policy.truncate([...blocks, blocks[0]], 1200, { conversationId: 'chat-resource-budget' })
@@ -109,4 +109,34 @@ it('preserves short blocks and exact deduplication without creating an artifact'
   expect(result.blocks).toEqual(blocks)
   expect(result.artifactPointers).toEqual([])
   expect(result.deduplicatedBlockCount).toBe(1)
+})
+
+it.each(['text', 'resource'] as const)('does not split emoji when truncating a %s body', type => {
+  const { policy } = setup()
+  const text = '中' + '🙂'.repeat(1000)
+  const uri = type === 'resource' ? 'file:///report.txt' : undefined
+  const result = policy.truncate([{ type, text, ...(uri ? { uri } : {}) }], 128)
+  const body = result.blocks.find(block => block.type === type)?.text ?? ''
+
+  expect(body.length).toBeGreaterThan(1)
+  expect(body.length).toBeLessThan(text.length)
+  expect(text.startsWith(body)).toBe(true)
+  expect(Buffer.from(body, 'utf8').toString('utf8')).toBe(body)
+  if (uri) expect(result.blocks.find(block => block.type === type)?.uri).toBe(uri)
+  expect(estimateTextTokens(formatToolBlocks(result.blocks))).toBeLessThanOrEqual(128)
+})
+
+it('does not split emoji when the truncation label itself exceeds the budget', () => {
+  const { artifacts } = setup()
+  const policy = createToolOutputContextPolicy({
+    artifacts,
+    estimateTextTokens,
+    outputTruncatedLabel: () => '中' + '🙂'.repeat(1000),
+  })
+  const result = policy.truncate([{ type: 'text', text: 'Detailed report entry. '.repeat(600) }], 128)
+  const rendered = formatToolBlocks(result.blocks)
+
+  expect(rendered).toContain('🙂')
+  expect(Buffer.from(rendered, 'utf8').toString('utf8')).toBe(rendered)
+  expect(estimateTextTokens(rendered)).toBeLessThanOrEqual(128)
 })

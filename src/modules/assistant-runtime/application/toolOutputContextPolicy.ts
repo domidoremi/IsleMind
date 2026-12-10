@@ -5,6 +5,7 @@ import {
   type ContextArtifactPointer,
   type ContextArtifactPolicy,
 } from './contextArtifactPolicy'
+import { sliceContextTextPrefix } from './contextTextPrefix'
 
 export interface ToolOutputContextOptions {
   readonly conversationId?: string
@@ -115,10 +116,10 @@ function truncateTextToFit(
   let high = text.length
   while (low < high) {
     const middle = Math.ceil((low + high) / 2)
-    if (fits(text.slice(0, middle))) low = middle
+    if (fits(sliceContextTextPrefix(text, middle))) low = middle
     else high = middle - 1
   }
-  return text.slice(0, low)
+  return sliceContextTextPrefix(text, low)
 }
 
 function deduplicateToolBlocks(blocks: ToolContentBlock[]): ToolContentBlock[] {
