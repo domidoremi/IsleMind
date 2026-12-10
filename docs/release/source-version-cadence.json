@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.100",
-  "sourceAndroidVersionCode": 225,
-  "includedThroughCommit": "cda3d69e6d5c7d30525f9f8baf158401073d02f4",
+  "sourceVersion": "1.1.101",
+  "sourceAndroidVersionCode": 226,
+  "includedThroughCommit": "ac89abfe6811ddd69315298aa12fc4cf39d55268",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.99",
-    "previousVersionCommit": "29c65a503a3b826db72e89e80d74f1aec9274978",
-    "previousIncludedThroughCommit": "f2b9a6d732527358d610f119e7f0f9f998caea8f",
+    "previousVersion": "1.1.100",
+    "previousVersionCommit": "5de2071ef831768b0c8e5d283900f4a4c22eb537",
+    "previousIncludedThroughCommit": "cda3d69e6d5c7d30525f9f8baf158401073d02f4",
     "verifiedLatestPushes": [
-      "cda3d69e6d5c7d30525f9f8baf158401073d02f4"
+      "ac89abfe6811ddd69315298aa12fc4cf39d55268"
     ],
-    "checkpointReason": "Tool output bodies, oversized truncation labels and context artifact previews now retreat from a cut inside a valid UTF-16 surrogate pair. This prevents the truncation path from introducing broken emoji into model-visible context and warrants a source patch. A module-internal prefix helper retains the existing UTF-16 limits and preserves source text containing unmatched code units; resource URIs, artifact content, digests and byte counts keep their contracts. Six of the initial sixteen regression cases failed against the previous implementation. The final tool budget, artifact and digest suites passed 37 tests, and the existing unified Chat context orchestration check passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no convergence, budget or source preservation regression. Native/Hermes runtime behavior remains unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "The workflow step executor now maps an explicit tool cancellation to a cancelled step even when the upstream workflow signal remains active. This corrects the user-visible failure classification and restores cancellation progress metadata, warranting a source patch. The original observation, output blocks and durable task evidence are preserved. Both new offline regressions failed against the previous implementation and passed after the repair. Workflow-run and task-adapter integration scripts passed, including independent task cancellation and cancellation replay without another tool invocation or journal write. The task runtime and workflow reply starter suites passed 21 tests. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no blocking issue. Device, real MCP and native tool cancellation remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
