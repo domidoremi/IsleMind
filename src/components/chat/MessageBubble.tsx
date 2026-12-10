@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { AppBackdrop } from '@/components/ui/AppBackdrop'
@@ -528,10 +528,16 @@ function AssistantBrandBadge({ brand }: { brand: ProviderBrand }) {
 }
 
 function useMessageCopyReceipt(identity: unknown, message: Message, onCopy?: (message: Message) => void | Promise<boolean>) {
+  const owner = useMemo(() => ({}), [identity])
+  const currentOwner = useRef<object | null>(null)
+  useLayoutEffect(() => {
+    currentOwner.current = owner
+    return () => { currentOwner.current = null }
+  }, [owner])
   const feedback = useActionFeedback(identity)
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const copy = () => {
-    if (isWebClipboardWritePending()) return
+    if (currentOwner.current !== owner || isWebClipboardWritePending()) return
     void feedback.run(async () => {
       const result = onCopy?.(message)
       // Legacy callbacks do not expose a verifiable clipboard result.

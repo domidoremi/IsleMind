@@ -158,6 +158,15 @@ jest.mock('./chatMessageBubbleActions', () => ({}))
 
 const message: Message = { id: 'cancelled-answer', role: 'assistant', status: 'cancelled', content: '', timestamp: 1 }
 const props = { conversationId: 'chat', message, index: 0, motion: 'none' as const, viewportHeight: 800 }
+function copyPressHandler(view: Awaited<ReturnType<typeof render>>, label: string, role: 'button' | 'menuitem' = 'button'): () => void {
+  let fiber = view.getByRole(role, { name: label }).unstable_fiber
+  while (fiber) {
+    const onPress = fiber.memoizedProps?.onPress
+    if (typeof onPress === 'function') return onPress
+    fiber = fiber.return
+  }
+  throw new Error(`Missing copy handler: ${label}`)
+}
 beforeEach(() => {
   mockFamily = 'minimal'; mockMode = 'light'; mockChatState.conversations = []
   mockReportConfiguration = null
@@ -774,21 +783,12 @@ it('disables every message copy entry while another Web entry owns the clipboard
   try {
     const view = await render(<MessageBubble {...props} message={answer} onCopy={onCopy}
       onCopyProcessTrace={onCopyProcessTrace} onCopyWorkArtifact={onCopyWorkArtifact} />)
-    function pressHandler(label: string): () => void {
-      // Capture the callback before busy state so Pressable cannot hide a missing handler guard.
-      let fiber = view.getByRole('button', { name: label }).unstable_fiber
-      while (fiber) {
-        const onPress = fiber.memoizedProps?.onPress
-        if (typeof onPress === 'function') return onPress
-        fiber = fiber.return
-      }
-      throw new Error(`Missing copy handler: ${label}`)
-    }
-    const copy = pressHandler('common.copy')
-    const copyArtifact = pressHandler('messageBubble.copyWorkArtifact')
+    // Capture callbacks before busy state so Pressable cannot hide a missing handler guard.
+    const copy = copyPressHandler(view, 'common.copy')
+    const copyArtifact = copyPressHandler(view, 'messageBubble.copyWorkArtifact')
     await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
     await fireEvent.press(view.getByRole('button', { name: 'messageBubble.moreActions' }))
-    const copyTrace = pressHandler('messageBubble.copyProcessTrace')
+    const copyTrace = copyPressHandler(view, 'messageBubble.copyProcessTrace')
     await act(() => { first = writeClipboardText('Another clipboard entry') })
     for (const name of ['common.copy', 'messageBubble.copyProcessTrace', 'messageBubble.copyWorkArtifact']) {
       for (const button of view.getAllByRole('button', { name })) expect(button).toBeDisabled()
@@ -927,6 +927,89 @@ it('cannot mark a changed answer copied when an older clipboard operation finish
   expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
   expect(view.getByText('Updated version.')).toBeTruthy()
   expect(view.getByRole('button', { name: 'common.copy' })).toBeEnabled()
+})
+
+it.each(['content', 'responseText', 'message', 'conversation'] as const)('rejects a retained copy handler after the %s changes', async change => {
+  const onCopy = jest.fn().mockResolvedValue(true)
+  const answer: Message = { ...message, status: 'done', content: 'First version.' }
+  const view = await render(<MessageBubble {...props} message={answer} onCopy={onCopy} />)
+  const copy = copyPressHandler(view, 'common.copy')
+  const next: Message = {
+    ...answer,
+    ...(change === 'content' ? { content: 'Updated version.' } : {}),
+    ...(change === 'responseText' ? { responseText: 'Updated response.' } : {}),
+    ...(change === 'message' ? { id: 'another-answer' } : {}),
+  }
+  await view.rerender(<MessageBubble {...props} conversationId={change === 'conversation' ? 'another-chat' : props.conversationId}
+    message={next} onCopy={onCopy} />)
+
+  await act(() => { copy() })
+  expect(onCopy).not.toHaveBeenCalled()
+  expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+  expect(view.queryByText('chat.clipboardUnavailable')).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+  expect(onCopy).toHaveBeenCalledTimes(1)
+  expect(onCopy).toHaveBeenCalledWith(next)
+  expect(view.getByRole('button', { name: 'common.copied' })).toBeTruthy()
+})
+
+it('rejects a retained process-trace copy handler after the trace changes', async () => {
+  const onCopyProcessTrace = jest.fn().mockResolvedValue(true)
+  const trace = { id: 'source', type: 'retrieval' as const, title: 'Sources', content: 'A saved source.', status: 'done' as const, startedAt: 1 }
+  jest.mocked(collectVisibleProcessTraces).mockImplementation(item => item.retrievalTrace ?? [])
+  const answer: Message = { ...message, status: 'done', content: 'Answer.', retrievalTrace: [trace] }
+  const view = await render(<MessageBubble {...props} message={answer} onCopyProcessTrace={onCopyProcessTrace} />)
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+  const copy = copyPressHandler(view, 'messageBubble.copyProcessTrace', 'menuitem')
+  const next: Message = { ...answer, retrievalTrace: [{ ...trace, content: 'Updated saved source.' }] }
+  await view.rerender(<MessageBubble {...props} message={next} onCopyProcessTrace={onCopyProcessTrace} />)
+
+  await act(() => { copy() })
+  expect(onCopyProcessTrace).not.toHaveBeenCalled()
+  expect(view.queryByRole('menuitem', { name: 'common.copied' })).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.actions' }))
+  await fireEvent.press(view.getByRole('menuitem', { name: 'messageBubble.copyProcessTrace' }))
+  expect(onCopyProcessTrace).toHaveBeenCalledTimes(1)
+  expect(onCopyProcessTrace).toHaveBeenCalledWith(next)
+})
+
+it('rejects a retained work-artifact copy handler after its content changes', async () => {
+  const onCopyWorkArtifact = jest.fn().mockResolvedValue(true)
+  const answer: Message = { ...message, status: 'done', content: '## Summary\n- Ready.\n## Action items\n- Owner: Alex; Next: Review the draft.' }
+  const view = await render(<MessageBubble {...props} message={answer} onCopyWorkArtifact={onCopyWorkArtifact} />)
+  const copy = copyPressHandler(view, 'messageBubble.copyWorkArtifact')
+  const next = { ...answer, content: answer.content.replace('Review the draft.', 'Review the updated draft.') }
+  await view.rerender(<MessageBubble {...props} message={next} onCopyWorkArtifact={onCopyWorkArtifact} />)
+
+  await act(() => { copy() })
+  expect(onCopyWorkArtifact).not.toHaveBeenCalled()
+  expect(view.queryByRole('button', { name: 'common.copied' })).toBeNull()
+  await fireEvent.press(view.getByRole('button', { name: 'messageBubble.copyWorkArtifact' }))
+  expect(onCopyWorkArtifact).toHaveBeenCalledTimes(1)
+  expect(onCopyWorkArtifact).toHaveBeenCalledWith(next)
+})
+
+it('keeps a retained copy handler usable through an appearance change', async () => {
+  const onCopy = jest.fn().mockResolvedValue(true)
+  const answer: Message = { ...message, status: 'done', content: 'Same answer.' }
+  const view = await render(<MessageBubble {...props} message={answer} onCopy={onCopy} />)
+  const copy = copyPressHandler(view, 'common.copy')
+  mockFamily = 'material'; mockMode = 'dark'
+  await view.rerender(<MessageBubble {...props} index={1} message={answer} onCopy={onCopy} />)
+
+  await act(() => { copy() })
+  expect(onCopy).toHaveBeenCalledTimes(1)
+  expect(onCopy).toHaveBeenCalledWith(answer)
+  expect(view.getByRole('button', { name: 'common.copied' })).toBeTruthy()
+})
+
+it('rejects a retained copy handler after unmount', async () => {
+  const onCopy = jest.fn().mockResolvedValue(true)
+  const view = await render(<MessageBubble {...props} message={{ ...message, status: 'done', content: 'Answer.' }} onCopy={onCopy} />)
+  const copy = copyPressHandler(view, 'common.copy')
+  await view.unmount()
+  await act(() => { copy() })
+  expect(onCopy).not.toHaveBeenCalled()
 })
 
 it('does not fabricate success or failure for a legacy void copy handler', async () => {
