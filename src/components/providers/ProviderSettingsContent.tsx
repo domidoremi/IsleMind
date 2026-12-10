@@ -47,6 +47,7 @@ import { DEFAULT_PROVIDER_PRESET_ID, DEFAULT_PROVIDER_WIRE_PROTOCOL, PROVIDER_SE
 import { resolveProviderConfigDraft } from '@/bootstrap/providerPolicies'
 import { activationItemProgress } from '@/services/providerActivationJob'
 import { deleteTemporaryImportCopy, isFileTooLargeError, MAX_IMPORT_TEXT_FILE_BYTES, readUtf8ImportFile } from '@/platform/native/boundedImportFile'
+import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import { parseModels } from '@/utils/text'
 import { getProviderGatewayInfo } from '@/utils/providerGateway'
 import { getPolicyAllowedProviderModels, hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
@@ -2384,22 +2385,30 @@ export function ProviderImportModal({
     draftReadAbort.current = controller
     let importUri: string | undefined
     try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: ['text/plain', 'text/csv', 'application/csv', 'application/json', 'text/json', '*/*'],
-        copyToCacheDirectory: true,
-        base64: false, // Web must return the File before the bounded read.
-      })
-      if (result.canceled || !result.assets[0]) return
-      const asset = result.assets[0]
-      importUri = asset.uri
+      const mimeTypes = ['text/plain', 'text/csv', 'application/csv', 'application/json', 'text/json']
+      let asset: Pick<DocumentPicker.DocumentPickerAsset, 'name' | 'size' | 'mimeType' | 'file'>
+      if (Platform.OS === 'web') {
+        const file = await pickBrowserFile(['.txt', '.csv', '.json', ...mimeTypes, '*/*'], controller.signal)
+        if (!file) return
+        asset = { name: file.name, size: file.size, mimeType: file.type, file }
+      } else {
+        const result = await DocumentPicker.getDocumentAsync({
+          type: [...mimeTypes, '*/*'],
+          copyToCacheDirectory: true,
+          base64: false,
+        })
+        if (result.canceled || !result.assets[0]) return
+        asset = result.assets[0]
+        importUri = result.assets[0].uri
+      }
       if (epoch !== draftEpoch.current) return
       const name = asset.name.toLowerCase()
-      const supported = /\.(txt|csv|json)$/i.test(name) || ['text/plain', 'text/csv', 'application/csv', 'application/json', 'text/json'].includes(asset.mimeType ?? '')
+      const supported = /\.(txt|csv|json)$/i.test(name) || mimeTypes.includes(asset.mimeType ?? '')
       if (!supported) {
         dialog.toast({ title: t('providerSettings.fileUnsupported'), message: t('providerSettings.fileUnsupportedMessage'), tone: 'amber' })
         return
       }
-      const text = await readUtf8ImportFile(importUri, {
+      const text = await readUtf8ImportFile(importUri ?? '', {
         size: asset.size,
         file: asset.file,
         limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
@@ -2417,7 +2426,7 @@ export function ProviderImportModal({
       })
     } finally {
       try {
-        await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
+        if (importUri) await deleteTemporaryImportCopy(importUri, { assumeTemporaryCopy: true })
       } finally {
         if (fileReadLock.current === epoch) {
           fileReadLock.current = null

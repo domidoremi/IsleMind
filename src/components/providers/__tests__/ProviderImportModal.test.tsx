@@ -926,54 +926,196 @@ it.each([
   expect(submit).toHaveBeenCalledWith(reviewed, true)
 })
 
-it('passes a browser-selected File to the bounded reader before reviewing its configuration', async () => {
-  const input = JSON.stringify({ name: 'Browser fixture', baseUrl: 'http://127.0.0.1:8097/v1', models: ['local-model'] })
-  const file = { size: input.length, text: jest.fn(async () => input) }
-  mockPicker.mockResolvedValueOnce({ canceled: false, assets: [{ name: 'fixture.json', uri: 'blob:local-fixture', size: file.size, file }] })
-  mockReadFile.mockResolvedValueOnce(input)
-  const submit = jest.fn()
-  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
-  await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
-  expect(mockReadFile).toHaveBeenCalledWith('blob:local-fixture', expect.objectContaining({ file, size: file.size }))
-  expect(screen.getByLabelText('providerSettings.importContent').props.value).toBe(input)
-  expect(screen.getByRole('button', { name: 'providerSettings.reviewImport' })).toBeEnabled()
-  expect(submit).not.toHaveBeenCalled()
-})
-
-it('rejects an oversized browser file before encoding or reading it and accepts the next valid file', async () => {
-  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+describe('Web provider file selection', () => {
   const { readUtf8ImportFile, MAX_IMPORT_TEXT_FILE_BYTES } = jest.requireActual<typeof import('@/platform/native/boundedImportFile')>('@/platform/native/boundedImportFile')
-  const input = JSON.stringify({ name: 'File fixture', baseUrl: 'https://file-fixture.invalid/v1', apiKey: 'fixture-only' })
-  const readLarge = jest.fn(async () => 'oversized')
-  const readSmall = jest.fn(async () => input)
-  const pick = (uri: string, size: number, read: () => Promise<string>) => async ({ base64 = true }) => {
-    // The public Expo picker encodes the file before returning unless explicitly disabled.
-    if (base64) await read()
-    return { canceled: false, assets: [{ name: 'fixture.json', uri, size, file: { size, text: read } }] }
-  }
-  mockPicker.mockImplementationOnce(pick('blob:oversized-provider', MAX_IMPORT_TEXT_FILE_BYTES + 1, readLarge))
-    .mockImplementationOnce(pick('blob:valid-provider', input.length, readSmall))
-  mockReadFile.mockImplementationOnce(readUtf8ImportFile).mockImplementationOnce(readUtf8ImportFile)
-  const submit = jest.fn()
-  const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
-  try {
-    await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
-    expect(readLarge).not.toHaveBeenCalled()
-    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
-    expect(mockToast).toHaveBeenCalledWith({ title: 'error.fileTooLarge', message: 'chat.fileTooLarge20', tone: 'amber' })
-    expect(mockDeleteCopy).toHaveBeenCalledWith('blob:oversized-provider', { assumeTemporaryCopy: true })
-    expect(submit).not.toHaveBeenCalled()
+  const makeInput = () => Object.assign(new EventTarget(), { files: [] as File[], showPicker: jest.fn(), remove: jest.fn() })
+  let inputs: ReturnType<typeof makeInput>[]
+  let attached: Set<ReturnType<typeof makeInput>>
+  let restorePlatform: () => void
+  let restoreDocument: () => void
+  let createUrl: jest.SpyInstance
+  let revokeUrl: jest.SpyInstance
 
-    await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
-    expect(readSmall).toHaveBeenCalledTimes(1)
-    expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', input)
-    expect(screen.getByRole('button', { name: 'providerSettings.reviewImport' })).toBeEnabled()
-    expect(mockDeleteCopy).toHaveBeenCalledWith('blob:valid-provider', { assumeTemporaryCopy: true })
-    expect(submit).not.toHaveBeenCalled()
-  } finally {
-    await screen.unmount()
-    platform.restore()
+  beforeEach(() => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    restorePlatform = () => platform.restore()
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    restoreDocument = () => {
+      if (descriptor) Object.defineProperty(globalThis, 'document', descriptor)
+      else Reflect.deleteProperty(globalThis, 'document')
+    }
+    inputs = []; attached = new Set()
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+      createElement: () => {
+        const input = makeInput()
+        input.remove.mockImplementation(() => attached.delete(input))
+        inputs.push(input)
+        return input
+      },
+      body: { appendChild: (input: ReturnType<typeof makeInput>) => attached.add(input) },
+    } })
+    createUrl = jest.spyOn(URL, 'createObjectURL')
+    revokeUrl = jest.spyOn(URL, 'revokeObjectURL')
+    mockPicker.mockReset().mockResolvedValue({ canceled: true, assets: null })
+    mockReadFile.mockReset().mockImplementation(readUtf8ImportFile)
+    mockDeleteCopy.mockReset().mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    restoreDocument(); restorePlatform()
+    createUrl.mockRestore(); revokeUrl.mockRestore()
+    mockPicker.mockReset(); mockReadFile.mockReset(); mockDeleteCopy.mockReset()
+  })
+
+  async function selectFile(input: ReturnType<typeof makeInput>, file: File) {
+    await act(async () => {
+      input.files = [file]
+      input.dispatchEvent(new Event('change'))
+      await Promise.resolve()
+      const read = mockReadFile.mock.results.at(-1)
+      if (read?.type === 'return') await Promise.resolve(read.value).catch(() => undefined)
+    })
   }
+
+  it('opens synchronously, removes the selected input, and reads one File directly before review', async () => {
+    const input = JSON.stringify({ name: 'Browser fixture', baseUrl: 'https://browser-file.invalid/v1', apiKey: 'fixture-only' })
+    const file = new File([input], 'fixture.json', { type: 'application/json' })
+    const text = jest.spyOn(file, 'text')
+    const submit = jest.fn()
+    const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+    try {
+      const choose = fileImportHandler(screen)
+      await act(() => {
+        choose()
+        expect(inputs).toHaveLength(1)
+        expect(inputs[0].showPicker).toHaveBeenCalledTimes(1)
+      })
+      expect(inputs[0]).toMatchObject({ type: 'file', hidden: true })
+      expect(Reflect.get(inputs[0], 'accept').split(',')).toEqual(expect.arrayContaining([
+        '.txt', '.csv', '.json', 'text/plain', 'text/csv', 'application/csv', 'application/json', 'text/json', '*/*',
+      ]))
+      expect(attached.size).toBe(1)
+      await act(() => choose())
+      expect(inputs).toHaveLength(1)
+      await selectFile(inputs[0], file)
+      expect(inputs[0].remove).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(0)
+      expect(mockReadFile).toHaveBeenCalledTimes(1)
+      expect(mockReadFile).toHaveBeenCalledWith('', expect.objectContaining({ file, size: file.size, limitBytes: MAX_IMPORT_TEXT_FILE_BYTES }))
+      expect(text).toHaveBeenCalledTimes(1)
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(createUrl).not.toHaveBeenCalled()
+      expect(revokeUrl).not.toHaveBeenCalled()
+      expect(mockDeleteCopy).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', input)
+      expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+      await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+      expect(screen.getAllByTestId('provider-import-connection-review')).toHaveLength(1)
+      expect(screen.getByText('Browser fixture')).toBeTruthy()
+      expect(mockNotice).not.toHaveBeenCalled()
+      expect(submit).not.toHaveBeenCalled()
+    } finally { await screen.unmount() }
+  })
+
+  it('removes a canceled input and permits a fresh selection without reading the canceled picker', async () => {
+    const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={jest.fn()} />)
+    try {
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      expect(inputs).toHaveLength(1)
+      await act(() => inputs[0].dispatchEvent(new Event('cancel')))
+      expect(inputs[0].remove).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(0)
+      expect(mockReadFile).not.toHaveBeenCalled()
+      expect(mockToast).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      expect(inputs).toHaveLength(2)
+      await selectFile(inputs[1], new File(['Fresh source'], 'fresh.txt', { type: 'text/plain' }))
+      expect(attached.size).toBe(0)
+      expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', 'Fresh source')
+      expect(mockReadFile).toHaveBeenCalledTimes(1)
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(mockDeleteCopy).not.toHaveBeenCalled()
+    } finally { await screen.unmount() }
+  })
+
+  it.each(['closed', 'hidden', 'reviewed'] as const)('aborts an unanswered picker when its draft is %s and keeps a fresh picker locked against old events', async outcome => {
+    const reviewed = JSON.stringify({ name: 'Reviewed fixture', baseUrl: 'https://reviewed-file.invalid/v1', apiKey: 'fixture-only' })
+    const stale = new File(['Stale source'], 'stale.txt', { type: 'text/plain' })
+    const staleText = jest.spyOn(stale, 'text')
+    const props = { importProgress: null, onClose: jest.fn(), onSubmit: jest.fn() }
+    const screen = await render(<ProviderImportModal visible {...props} />)
+    try {
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      expect(inputs).toHaveLength(1)
+      const retired = inputs[0]
+      if (outcome === 'closed') await fireEvent.press(screen.getByRole('button', { name: 'dialog.close' }))
+      if (outcome === 'hidden') await screen.rerender(<ProviderImportModal visible={false} {...props} />)
+      if (outcome === 'reviewed') {
+        await fireEvent.changeText(screen.getByLabelText('providerSettings.importContent'), reviewed)
+        await fireEvent.press(screen.getByRole('button', { name: 'providerSettings.reviewImport' }))
+        expect(screen.getByText('Reviewed fixture')).toBeTruthy()
+      }
+      expect(retired.remove).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(0)
+      expect(mockReadFile).not.toHaveBeenCalled()
+      if (outcome === 'hidden') await screen.rerender(<ProviderImportModal visible {...props} />)
+      if (outcome === 'reviewed') await fireEvent.press(screen.getByRole('button', { name: 'common.edit' }))
+      const choose = fileImportHandler(screen)
+      await act(() => choose())
+      expect(inputs).toHaveLength(2)
+      await act(() => {
+        retired.files = [stale]
+        retired.dispatchEvent(new Event('change'))
+        retired.dispatchEvent(new Event('cancel'))
+        choose()
+      })
+      expect(inputs).toHaveLength(2)
+      expect(attached.size).toBe(1)
+      expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeDisabled()
+      expect(mockReadFile).not.toHaveBeenCalled()
+      expect(staleText).not.toHaveBeenCalled()
+      await selectFile(inputs[1], new File(['Fresh source'], 'fresh.txt', { type: 'text/plain' }))
+      expect(attached.size).toBe(0)
+      expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', outcome === 'reviewed' ? `${reviewed}\n\nFresh source` : 'Fresh source')
+      expect(mockReadFile).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(mockDeleteCopy).not.toHaveBeenCalled()
+      expect(props.onSubmit).not.toHaveBeenCalled()
+    } finally { await screen.unmount() }
+  })
+
+  it('rejects an oversized File before reading it and accepts the next valid file', async () => {
+    const input = JSON.stringify({ name: 'File fixture', baseUrl: 'https://file-fixture.invalid/v1', apiKey: 'fixture-only' })
+    const large = new File([new Uint8Array(MAX_IMPORT_TEXT_FILE_BYTES + 1)], 'oversized.json', { type: 'application/json' })
+    const small = new File([input], 'valid.json', { type: 'application/json' })
+    const readLarge = jest.spyOn(large, 'text'), readSmall = jest.spyOn(small, 'text')
+    const submit = jest.fn()
+    const screen = await render(<ProviderImportModal visible importProgress={null} onClose={jest.fn()} onSubmit={submit} />)
+    try {
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      expect(inputs).toHaveLength(1)
+      await selectFile(inputs[0], large)
+      expect(readLarge).not.toHaveBeenCalled()
+      expect(attached.size).toBe(0)
+      expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', '')
+      expect(mockToast).toHaveBeenCalledWith({ title: 'error.fileTooLarge', message: 'chat.fileTooLarge20', tone: 'amber' })
+      expect(screen.getByRole('button', { name: 'settings.chooseFile' })).toBeEnabled()
+      await fireEvent.press(screen.getByRole('button', { name: 'settings.chooseFile' }))
+      expect(inputs).toHaveLength(2)
+      await selectFile(inputs[1], small)
+      expect(readSmall).toHaveBeenCalledTimes(1)
+      expect(attached.size).toBe(0)
+      expect(screen.getByLabelText('providerSettings.importContent')).toHaveProp('value', input)
+      expect(screen.getByRole('button', { name: 'providerSettings.reviewImport' })).toBeEnabled()
+      expect(mockPicker).not.toHaveBeenCalled()
+      expect(createUrl).not.toHaveBeenCalled()
+      expect(revokeUrl).not.toHaveBeenCalled()
+      expect(mockDeleteCopy).not.toHaveBeenCalled()
+      expect(submit).not.toHaveBeenCalled()
+    } finally { await screen.unmount() }
+  })
 })
 
 it.each(['empty', 'combined size over the limit'] as const)('does not report file import success for %s content', async content => {
