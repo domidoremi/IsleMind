@@ -3,11 +3,13 @@ import { Platform } from 'react-native'
 import type { AIProvider } from '@/types/providerContracts'
 import type { Language } from '@/types/settingsContracts'
 import { DEFAULT_PROVIDER_CAPABILITIES } from '@/modules/providers'
+import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import { speakText, speakTextLocally, startLocalAudioRecording, stopLocalAudioRecording, stopSpeaking, transcribeLocalAudio } from './speech'
 
 const mockSynthesizeSpeech = jest.fn()
 const mockTranscribe = jest.fn()
 const mockWrite = jest.fn()
+const mockGetInfo = jest.fn()
 const mockRead = jest.fn()
 const mockDelete = jest.fn()
 const mockCreatePlayer = jest.fn()
@@ -20,7 +22,7 @@ let mockLanguage: Language = 'zh-CN'
 
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///speech-cache/', EncodingType: { Base64: 'base64' },
-  getInfoAsync: async () => ({ exists: true, size: 3 }),
+  getInfoAsync: (...args: unknown[]) => mockGetInfo(...args),
   readAsStringAsync: (...args: unknown[]) => mockRead(...args),
   writeAsStringAsync: (...args: unknown[]) => mockWrite(...args),
   deleteAsync: (...args: unknown[]) => mockDelete(...args),
@@ -80,6 +82,7 @@ beforeEach(() => {
   jest.resetAllMocks()
   mockLanguage = 'zh-CN'
   mockWrite.mockResolvedValue(undefined)
+  mockGetInfo.mockResolvedValue({ exists: true, size: 3 })
   mockRead.mockResolvedValue('AQID')
   mockDelete.mockResolvedValue(undefined)
   mockCreatePlayer.mockImplementation(player)
@@ -657,6 +660,65 @@ it('keeps the cancellation signal while selecting a provider for an active trans
   expect(mockGetPrimaryConfiguredProvider).toHaveBeenCalledWith({ signal: controller.signal })
   expect(mockRead).toHaveBeenCalledTimes(1)
   expect(mockTranscribe).toHaveBeenCalledWith(expect.objectContaining({ provider, signal: controller.signal }))
+})
+
+describe('transcription audio size limit', () => {
+  const uri = 'file:///speech-cache/recording.m4a'
+  function audioBase64(size: number): string {
+    return 'AAAA'.repeat(Math.floor(size / 3)) + (size % 3 === 1 ? 'AA==' : size % 3 === 2 ? 'AAA=' : '')
+  }
+
+  it.each(['unavailable', 'missing', 'unknown', 'underreported'] as const)(
+    'rejects oversized audio before transcription when file information is %s', async information => {
+      if (information === 'unavailable') mockGetInfo.mockRejectedValueOnce(new Error('File information is unavailable'))
+      else mockGetInfo.mockResolvedValueOnce(information === 'missing' ? { exists: false }
+        : information === 'unknown' ? { exists: true } : { exists: true, size: 3 })
+      mockRead.mockResolvedValueOnce(audioBase64(MAX_IMPORT_TEXT_FILE_BYTES + 1))
+      mockTranscribe.mockResolvedValueOnce('Oversized audio must not be sent')
+
+      await expect(transcribeLocalAudio(uri, provider)).rejects.toThrow('error.fileTooLarge')
+
+      expect(mockRead).toHaveBeenCalledTimes(1)
+      expect(mockTranscribe).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([MAX_IMPORT_TEXT_FILE_BYTES - 1, MAX_IMPORT_TEXT_FILE_BYTES])(
+    'preserves padded audio within the actual byte limit (%i bytes)', async size => {
+      mockGetInfo.mockRejectedValueOnce(new Error('File information is unavailable'))
+      const base64 = audioBase64(size)
+      mockRead.mockResolvedValueOnce(base64)
+      mockTranscribe.mockResolvedValueOnce('Within the audio limit')
+
+      await expect(transcribeLocalAudio(uri, provider)).resolves.toBe('Within the audio limit')
+
+      expect(mockTranscribe).toHaveBeenCalledTimes(1)
+      expect(mockTranscribe).toHaveBeenCalledWith(expect.objectContaining({ audioBase64: base64 }))
+    },
+  )
+
+  it('rejects oversized file information before reading audio or selecting a provider', async () => {
+    mockGetInfo.mockResolvedValueOnce({ exists: true, size: MAX_IMPORT_TEXT_FILE_BYTES + 1 })
+
+    await expect(transcribeLocalAudio(uri)).rejects.toThrow('error.fileTooLarge')
+
+    expect(mockGetPrimaryConfiguredProvider).not.toHaveBeenCalled()
+    expect(mockRead).not.toHaveBeenCalled()
+    expect(mockTranscribe).not.toHaveBeenCalled()
+  })
+
+  it('preserves cancellation when an oversized read finishes after the owner leaves', async () => {
+    const controller = new AbortController()
+    mockRead.mockImplementationOnce(async () => {
+      controller.abort()
+      return audioBase64(MAX_IMPORT_TEXT_FILE_BYTES + 1)
+    })
+
+    await expect(transcribeLocalAudio(uri, provider, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockRead).toHaveBeenCalledTimes(1)
+    expect(mockTranscribe).not.toHaveBeenCalled()
+  })
 })
 
 it('starts recording with the React Native cancellation signal', async () => {

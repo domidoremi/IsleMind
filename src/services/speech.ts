@@ -15,7 +15,7 @@ import { synthesizeProviderSpeech, transcribeProviderAudio } from '@/bootstrap/p
 import { useSettingsStore } from '@/store/settingsStore'
 import { st } from '@/i18n/service'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
-import { assertImportFileSizeByUri, MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
+import { assertImportFileSize, assertImportFileSizeByUri, MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import { providerCompatibilityCapabilityCanBeSentForProvider } from '@/modules/providers'
 
 type LocalAudioRecorder = ReturnType<typeof useAudioRecorder>
@@ -138,6 +138,9 @@ export async function transcribeLocalAudio(uri: string, provider?: AIProvider | 
   if (!sourceProvider) throw new Error(st('speech.transcriptionNeedsProvider'))
   const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 })
   throwIfTranscriptionAborted(signal)
+  // Expo returns padded Base64 without line wrapping, even when file metadata is unavailable.
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+  assertImportFileSize(base64.length / 4 * 3 - padding, MAX_IMPORT_TEXT_FILE_BYTES)
   const transcript = await transcribeProviderAudio({
     provider: sourceProvider,
     audioBase64: base64,
