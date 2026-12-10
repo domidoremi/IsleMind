@@ -28,9 +28,12 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     mounted.current = true; const controller = new AbortController(); lifetime.current = controller
     return () => { mounted.current = false; controller.abort(); confirmation.current?.abort(); pendingNotice.current?.abort(); sessions.current.clear() }
   }, [])
-  useFocusEffect(useCallback(() => { focused.current = true; return () => {
-    focused.current = false; confirmation.current?.abort(); confirming.current = false; pendingNotice.current?.abort()
-  } }, []))
+  useFocusEffect(useCallback(() => {
+    confirmation.current?.abort(); confirming.current = false; focused.current = true
+    return () => {
+      focused.current = false; confirmation.current?.abort(); confirming.current = false; pendingNotice.current?.abort()
+    }
+  }, []))
   const current = conversationId ? sessions.current.get(conversationId) : undefined
   const draft = current?.draft ?? emptyDraft()
   const busy = !!current?.command

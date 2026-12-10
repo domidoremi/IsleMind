@@ -1335,6 +1335,41 @@ it('keeps browser discard approval current until the launch screen is covered', 
   expect((mockConfirm.mock.calls[1][0].signal as AbortSignal).aborted).toBe(true)
 })
 
+it.each([false, true])('expires a background launch approval on refocus (settled first: %s)', async settled => {
+  const fx = fixture(), allow = jest.fn()
+  let approve!: (accepted: boolean) => void, leaving!: Promise<void>, isCurrent!: () => boolean
+  const stage = jest.fn((validate: () => boolean) => { isCurrent = validate })
+  mockConfirm.mockImplementationOnce(() => new Promise(resolve => { approve = resolve }))
+  mockFocused = false
+  const element = () => <AgentTasksScreen runtime={fx.runtime} conversationId="chat" onOpenRun={jest.fn()} onManageAgents={jest.fn()} />
+  const view = await render(element())
+  try {
+    await waitFor(() => expect(view.getByLabelText('agentTasks.request')).toBeTruthy())
+    await fireEvent.changeText(view.getByLabelText('agentTasks.request'), 'Retain this background launch draft')
+    await act(() => { leaving = mockBrowserLeave(allow, stage) })
+    const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    if (settled) {
+      await act(async () => { approve(true); await leaving })
+      expect(isCurrent()).toBe(true)
+      expect(signal.aborted).toBe(false)
+    }
+    mockFocused = true; await view.rerender(element())
+    if (!settled) await act(async () => { approve(true); await leaving })
+    expect(signal.aborted).toBe(true)
+    expect(allow).toHaveBeenCalledTimes(settled ? 1 : 0)
+    expect(stage).toHaveBeenCalledTimes(settled ? 1 : 0)
+    if (settled) expect(isCurrent()).toBe(false)
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => mockBrowserLeave(allow, stage))
+    expect(allow).toHaveBeenCalledTimes(settled ? 2 : 1)
+    expect(isCurrent()).toBe(true)
+    expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Retain this background launch draft')
+    expect(mockDispatch).not.toHaveBeenCalled()
+    expect(fx.mocks.start).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it.each(['success', 'failure'])('explains a pending launch on leave and retires the notice on %s', async outcome => {
   const fx = fixture(), open = jest.fn(); let finish!: () => void
   fx.mocks.start.mockImplementationOnce(() => new Promise((resolve, reject) => {
