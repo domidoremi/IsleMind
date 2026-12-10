@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.99",
-  "sourceAndroidVersionCode": 224,
-  "includedThroughCommit": "f2b9a6d732527358d610f119e7f0f9f998caea8f",
+  "sourceVersion": "1.1.100",
+  "sourceAndroidVersionCode": 225,
+  "includedThroughCommit": "cda3d69e6d5c7d30525f9f8baf158401073d02f4",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.98",
-    "previousVersionCommit": "cabc85c18fa896923765aae0ded6e1c6a1680a56",
-    "previousIncludedThroughCommit": "694872b2e7dc3c89100e9b3130c348adf9e6f07b",
+    "previousVersion": "1.1.99",
+    "previousVersionCommit": "29c65a503a3b826db72e89e80d74f1aec9274978",
+    "previousIncludedThroughCommit": "f2b9a6d732527358d610f119e7f0f9f998caea8f",
     "verifiedLatestPushes": [
-      "f2b9a6d732527358d610f119e7f0f9f998caea8f"
+      "cda3d69e6d5c7d30525f9f8baf158401073d02f4"
     ],
-    "checkpointReason": "Tool output truncation now charges the complete shared rendering, including resource URIs, image placeholders, separators and the artifact marker. Resource identities stay complete, and oversized identities can be omitted while later short observations remain eligible. This repairs the tool context budget on the MCP continuation path and warrants a source patch. Six of the initial seven regression cases failed against the previous implementation; the final tool budget, artifact and direct consumer suites passed 31 tests, and the existing unified Chat context orchestration check passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no budget or formatter compatibility regression. Native/Hermes runtime behavior remains unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Tool output bodies, oversized truncation labels and context artifact previews now retreat from a cut inside a valid UTF-16 surrogate pair. This prevents the truncation path from introducing broken emoji into model-visible context and warrants a source patch. A module-internal prefix helper retains the existing UTF-16 limits and preserves source text containing unmatched code units; resource URIs, artifact content, digests and byte counts keep their contracts. Six of the initial sixteen regression cases failed against the previous implementation. The final tool budget, artifact and digest suites passed 37 tests, and the existing unified Chat context orchestration check passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent review found no convergence, budget or source preservation regression. Native/Hermes runtime behavior remains unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
