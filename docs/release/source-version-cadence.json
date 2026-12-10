@@ -17,23 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.81",
-  "sourceAndroidVersionCode": 206,
-  "includedThroughCommit": "f0385333811f533e25da06c13d2f00ba310192f9",
+  "sourceVersion": "1.1.82",
+  "sourceAndroidVersionCode": 207,
+  "includedThroughCommit": "3c4c01127d1a23eb4c3ae3c6acd1e9b9af5d604a",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.80",
-    "previousVersionCommit": "25d9d92183a790b606ccb0871ac80b467979ecd1",
-    "previousIncludedThroughCommit": "7e6bf68b24d156b81433173fda2a94db3d7d76bc",
+    "previousVersion": "1.1.81",
+    "previousVersionCommit": "43c2241d8b7dcf3601347a89ec6741c0d5e0bd6c",
+    "previousIncludedThroughCommit": "f0385333811f533e25da06c13d2f00ba310192f9",
     "verifiedLatestPushes": [
-      "ed2f92feeeb5478b7c7dc1b1d818ad21f08fffca",
-      "49367c7742d3f8ddae5a90a160794b3d72c09f56",
-      "451656b3eb516b2c645bfaf5c51c4fe6e22125f8",
-      "cc374409e0fef867e518defac370ff0c4e2e8b47",
-      "bd06d76cdee9c0b44de595f61672b9b385cba3e7",
-      "f0385333811f533e25da06c13d2f00ba310192f9"
+      "cf5609d8462abd9d128cc976f15593830cae76ac",
+      "a06fc62ace9d686236e22733cb70ab9c7379a107",
+      "d9de593382b6153397f14f8d4212607a52808326",
+      "3c4c01127d1a23eb4c3ae3c6acd1e9b9af5d604a"
     ],
-    "checkpointReason": "Web message selection copying now shares the clipboard write lock and ignores feedback for replaced selections. Backup and assistant definition JSON imports accept one leading UTF-8 BOM while retaining original byte limits and validation. Native attachments and knowledge PDFs validate actual decoded Base64 byte counts against the 20 MiB limit and retain actual sizes. Knowledge file import cancellation remains effective during temporary-copy cleanup and waits for registered index upgrades before completing. These changes improve import correctness and copy reliability sufficiently to warrant a source patch. Message selection regression suites passed 192 cases; backup payload tests passed 127; assistant definition suites passed 38; attachment suites passed 75; the final knowledge file runtime suite passed 52, including two cleanup cancellation cases and native/browser PDF size regressions. New cancellation cases and four PDF size cases failed before repair. TypeScript, diff checks and all 22 release version contract tests passed. All six repair commits were pushed to main; the complete Actions run ID list remained unchanged at 41. Tests used local fixtures. Actual Android/iOS file reads, native picker and cleanup timing, and browser clipboard activation, permissions and fallback timing remain unverified. Single-message copy entries are not included in the shared clipboard lock in this checkpoint. GitHub Release and APK candidate identities are unchanged."
+    "checkpointReason": "Individual message, draft, rich-content, conversation link and Markdown export copying now share the Web clipboard write lock. Draft and rich-content copy feedback ignores replaced content or unmounted owners, and draft focus restoration rechecks its owner before running. Link and export controls expose pending state; export rechecks the lock after source-disclosure confirmation. Cancelling or leaving an action does not release a clipboard write that has not settled. Native copying retains concurrency. These related fixes improve the reliability of primary conversation copying enough to warrant a source patch. Deferred-write regression cases failed before their corresponding fixes. Related single-message and draft suites passed 323 cases; rich-content clipboard feedback and Markdown theme suites passed 565 cases; link/export actions, selection state/navigation and ChatOptionsPanel suites passed 277 cases. TypeScript, product-experience, message-content-special-format and conversation-message-command contracts and diff checks passed for the affected changes. All 22 release version contract tests passed, and direct consistency checks confirmed source 1.1.82/207, three-language links, the included commit range and unchanged APK candidate and publication identity. The four repair commits were pushed to main; all 41 Actions run IDs remained unchanged. Tests used local fixtures and mocked platform clipboard APIs. Actual browser clipboard activation, permissions and fallback timing, and Android/iOS device behavior remain unverified. Copy entries outside these conversation paths are not included in this checkpoint. GitHub Release and APK candidate identities are unchanged."
   },
   "lastPublication": {
     "date": "2026-12-07",
