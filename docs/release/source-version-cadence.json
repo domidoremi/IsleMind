@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.97",
-  "sourceAndroidVersionCode": 222,
-  "includedThroughCommit": "2f6bf98aac55af337fd83825da9a2e7da03d277c",
+  "sourceVersion": "1.1.98",
+  "sourceAndroidVersionCode": 223,
+  "includedThroughCommit": "694872b2e7dc3c89100e9b3130c348adf9e6f07b",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.96",
-    "previousVersionCommit": "e5c1c3466e287a826ffdbb29da28cbe4dfcfd602",
-    "previousIncludedThroughCommit": "8fa5a471dd265cee3b6638a72f8ebb5900dc040e",
+    "previousVersion": "1.1.97",
+    "previousVersionCommit": "e57c7fb2a75677c4f1a91885bb6313d467763237",
+    "previousIncludedThroughCommit": "2f6bf98aac55af337fd83825da9a2e7da03d277c",
     "verifiedLatestPushes": [
-      "2f6bf98aac55af337fd83825da9a2e7da03d277c"
+      "694872b2e7dc3c89100e9b3130c348adf9e6f07b"
     ],
-    "checkpointReason": "Runtime log clearing now reports file inspection and deletion errors instead of returning success while the log remains. Settings retain the diagnostic snapshot after failure, and reset/import recovery can report and retry the failed cleanup. This repairs misleading completion feedback and warrants a source patch. Both low-level failure cases failed against the old implementation; the final runtime log, reset/import and targeted settings checks passed 40 tests. TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent diff review found no blocking issue. Actual native filesystem deletion failures and device behavior remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Content digests now encode unpaired UTF-16 surrogates as U+FFFD so incomplete Unicode text matches standard UTF-8 hashing. Valid Unicode digests are unchanged, and context artifacts preserve the original source text. This corrects shared content identity for truncated text and warrants a source patch. Nine Node crypto comparison cases failed against the old implementation; the final digest, artifact, citation and signed catalog suites passed 55 tests, and the existing unified Chat context orchestration check passed. TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent compatibility review found no migration requirement for the examined artifact, fragment receipt and citation consumers; an old malformed fragment may record one source hash change. Native/Hermes runtime behavior remains unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
