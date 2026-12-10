@@ -2132,6 +2132,7 @@ export function ProviderImportModal({
   const inputValue = useRef(input)
   inputValue.current = input
   const draftEpoch = useRef(0)
+  const draftReadAbort = useRef<AbortController | null>(null)
   const manualEditRevision = useRef(0)
   const clipboardFocusCompletion = useRef<ReturnType<typeof importStageFocus.prepareFocusAfterReveal>>(undefined)
   const submitLock = useRef(false)
@@ -2188,8 +2189,13 @@ export function ProviderImportModal({
     if (review && nextLimit >= review.providers.length) previewRevealFocus.focusAfterReveal(event, review.providers[previewLimit]?.id)
     setPreviewLimit(nextLimit)
   }
-  const retireDraftReads = () => {
+  const cancelDraftReads = () => {
     draftEpoch.current += 1
+    draftReadAbort.current?.abort()
+    draftReadAbort.current = null
+  }
+  const retireDraftReads = () => {
+    cancelDraftReads()
     clipboardFocusCompletion.current?.(undefined)
     clipboardFocusCompletion.current = undefined
     setClipboardState('idle')
@@ -2208,7 +2214,7 @@ export function ProviderImportModal({
     if (!submitLock.current) void requestDiscard(() => undefined)
   }
   const keyboardRequestClose = useKeyboardAwareModalRequestClose(closeWithoutSubmit)
-  useEffect(() => { if (!visible) resetDraft(); return () => { draftEpoch.current += 1 } }, [visible])
+  useEffect(() => { if (!visible) resetDraft(); return cancelDraftReads }, [visible])
 
   useEffect(() => {
     if (!visible) {
@@ -2362,6 +2368,8 @@ export function ProviderImportModal({
   async function importFromFile() {
     if (importBusy || submitLock.current || persistencePending) return
     const epoch = draftEpoch.current
+    const controller = draftReadAbort.current ?? new AbortController()
+    draftReadAbort.current = controller
     let importUri: string | undefined
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -2382,6 +2390,7 @@ export function ProviderImportModal({
         size: asset.size,
         file: asset.file,
         limitBytes: MAX_IMPORT_TEXT_FILE_BYTES,
+        signal: controller.signal,
       })
       if (epoch !== draftEpoch.current) return
       if (!appendInputText(text)) return
