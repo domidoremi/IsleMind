@@ -508,6 +508,7 @@ function summarizeRuntimeTimelineIssues(entries: RuntimeTimelineEntry[]): Runtim
         issue.providerId ?? '',
         issue.credentialGroupId ?? '',
         issue.model ?? '',
+        issue.actionTarget.conversationId ?? '',
         issue.event,
         issue.nextAction,
       ].join('|')
