@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.95",
-  "sourceAndroidVersionCode": 220,
-  "includedThroughCommit": "587e00329391c056506c8037a71284de23a9c149",
+  "sourceVersion": "1.1.96",
+  "sourceAndroidVersionCode": 221,
+  "includedThroughCommit": "8fa5a471dd265cee3b6638a72f8ebb5900dc040e",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.94",
-    "previousVersionCommit": "582c54574815f1e19ad1afd668f1aa12c99e7084",
-    "previousIncludedThroughCommit": "6ff7606318dac9d98c57164e240de4962d2ca946",
+    "previousVersion": "1.1.95",
+    "previousVersionCommit": "19697c6d8934bbbba2a2b77f586abbb923d07046",
+    "previousIncludedThroughCommit": "587e00329391c056506c8037a71284de23a9c149",
     "verifiedLatestPushes": [
-      "587e00329391c056506c8037a71284de23a9c149"
+      "8fa5a471dd265cee3b6638a72f8ebb5900dc040e"
     ],
-    "checkpointReason": "Local model and APK downloads now release Expo JavaScript progress subscriptions after success, HTTP failure, native failure or a cancelled result, and wait for cleanup without replacing the original result or error. The local model abort-to-pause path and the APK cancellation lock remain intact. This repairs retained progress callbacks in the installed Expo implementation and warrants a source patch. Thirteen targeted cases failed against the old implementation; the final download and local model installation suites passed 156 tests. Local inference compatibility and script syntax checks passed, TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent diff review found no blocking issue. Device file retention remains unverified; Expo Android's internal taskHandlers records are outside this JavaScript subscription fix. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Remote speech playback errors now release the player, listener and cached audio before falling back to the device voice for the current request. Failed local playback reports through the existing UI feedback, while stopped, cancelled and superseded requests cannot resume or report late errors. This repairs silent read-aloud failures and warrants a source patch. Eight targeted cases failed against the old implementation; the final speech and caller suites passed 192 tests. TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent diff review found no blocking issue. Actual device decoder failures, system audio interruptions and listening behavior remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
