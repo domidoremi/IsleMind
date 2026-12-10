@@ -218,6 +218,12 @@ function speakWithLocalVoice(text: string, request?: SpeechRequest): void {
     releaseSpeechRequest(request)
   }
   try {
+    if (Platform.OS === 'web' && (
+      typeof globalThis.SpeechSynthesisUtterance !== 'function' ||
+      typeof globalThis.speechSynthesis?.speak !== 'function'
+    )) {
+      throw new Error('Local speech synthesis is unavailable in this browser.')
+    }
     Speech.speak(text.slice(0, 4000), {
       language: useSettingsStore.getState().settings.language, rate: 0.96, pitch: 1,
       onDone: finish, onStopped: finish, onError: finish,

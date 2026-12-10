@@ -64,6 +64,18 @@ function player() {
   return { play: jest.fn(), pause: jest.fn(), remove: jest.fn(), addListener: jest.fn(() => ({ remove: jest.fn() })) }
 }
 
+function installWebSpeechApis(synthesis: unknown, utterance: unknown): () => void {
+  const properties = { speechSynthesis: synthesis, SpeechSynthesisUtterance: utterance }
+  const originals = Object.fromEntries(Object.keys(properties).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]))
+  for (const [name, value] of Object.entries(properties)) Object.defineProperty(globalThis, name, { configurable: true, value })
+  return () => {
+    for (const [name, descriptor] of Object.entries(originals)) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else Reflect.deleteProperty(globalThis, name)
+    }
+  }
+}
+
 beforeEach(() => {
   jest.resetAllMocks()
   mockLanguage = 'zh-CN'
@@ -523,11 +535,52 @@ describe('Android local speech initialization', () => {
 
 it.each(['ios', 'web'] as const)('keeps public local speech synchronous on %s', runtime => {
   const platform = jest.replaceProperty(Platform, 'OS', runtime)
+  const restoreApis = installWebSpeechApis({ speak: jest.fn() }, class {})
   try {
     expect(speakTextLocally('Immediate local answer')).toBeUndefined()
     expect(mockSpeak).toHaveBeenCalledWith('Immediate local answer', expect.any(Object))
     expect(mockGetVoices).not.toHaveBeenCalled()
-  } finally { platform.restore() }
+  } finally { restoreApis(); platform.restore() }
+})
+
+describe('Web local speech availability', () => {
+  const localProvider: AIProvider = { ...provider, capabilities: { ...DEFAULT_PROVIDER_CAPABILITIES, speech: false } }
+  beforeEach(() => { jest.replaceProperty(Platform, 'OS', 'web') })
+  afterEach(() => { jest.restoreAllMocks() })
+
+  it.each([
+    { missing: 'synthesizer', synthesis: undefined, utterance: class {} },
+    { missing: 'speak method', synthesis: {}, utterance: class {} },
+    { missing: 'utterance constructor', synthesis: { speak: jest.fn() }, utterance: undefined },
+  ])('rejects an unavailable Web $missing before calling the SDK and releases the owner', async ({ synthesis, utterance }) => {
+    const restoreApis = installWebSpeechApis(synthesis, utterance)
+    const controller = new AbortController()
+    const removeListener = jest.spyOn(controller.signal, 'removeEventListener')
+    try {
+      await expect(speakText('Unsupported browser reading', localProvider, controller.signal)).rejects.toThrow('Local speech synthesis is unavailable in this browser.')
+      expect(mockSpeak).not.toHaveBeenCalled()
+      expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+      mockStop.mockClear()
+      controller.abort()
+      expect(mockStop).not.toHaveBeenCalled()
+    } finally { restoreApis() }
+  })
+
+  it('keeps local reading available when both Web speech APIs exist', async () => {
+    const restoreApis = installWebSpeechApis({ speak: jest.fn() }, class {})
+    try {
+      await expect(speakText('Supported browser reading', localProvider)).resolves.toBeUndefined()
+      expect(mockSpeak).toHaveBeenCalledWith('Supported browser reading', expect.objectContaining({ language: 'zh-CN' }))
+    } finally { restoreApis() }
+  })
+
+  it('reports unavailable Web speech through the synchronous local API', () => {
+    const restoreApis = installWebSpeechApis(undefined, undefined)
+    try {
+      expect(() => speakTextLocally('Unsupported public reading')).toThrow('Local speech synthesis is unavailable in this browser.')
+      expect(mockSpeak).not.toHaveBeenCalled()
+    } finally { restoreApis() }
+  })
 })
 
 it('does not fall back for an outdated request whose provider lookup fails late', async () => {

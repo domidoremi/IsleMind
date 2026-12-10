@@ -21,7 +21,7 @@ jest.mock('@/store/chatStore', () => ({ useChatStore: Object.assign(
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: (state: object) => unknown) => select({ providers: [] }) }))
 jest.mock('@/components/ui/ProviderBrandIcon', () => ({ resolveProviderBrand: () => undefined }))
 jest.mock('@/bootstrap/contentReporting', () => ({ contentReporting: { configuration: null } }))
-jest.mock('@/services/speech', () => ({ speakText: jest.fn() }))
+jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}) }))
 jest.mock('@/modules/conversations', () => jest.requireActual('@/modules/conversations/domain/conversationAnswerVersions'))
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({
   regenerateLastConversationAssistant: jest.fn(async () => {}), retryConversationMessage: jest.fn(async () => {}),
@@ -124,6 +124,54 @@ it('binds speech to the workspace lifetime and ignores its retired callback afte
     await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
     expect(speakText).toHaveBeenCalledTimes(2)
     expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal)
+  } finally { await view.unmount() }
+})
+
+it('shows a current speech failure and allows another reading attempt', async () => {
+  const { props, controller } = fixture('regenerate')
+  let reject!: (error: Error) => void
+  const reading = new Promise<void>((_, fail) => { reject = fail })
+  void reading.catch(() => undefined)
+  jest.mocked(speakText).mockReturnValueOnce(reading)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
+    await act(() => reject(new Error('Synthetic current speech failure')))
+
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledWith({
+      title: 'speech.readAloudFailed', message: 'speech.readAloudFailedMessage',
+      tone: 'danger', dedupeKey: 'chat-read-aloud-failed',
+    })
+    await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
+    expect(speakText).toHaveBeenCalledTimes(2)
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, controller.signal)
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it('ignores an old speech failure after returning and permits the new owner to read', async () => {
+  const { props, controller } = fixture('regenerate')
+  let reject!: (error: Error) => void
+  const reading = new Promise<void>((_, fail) => { reject = fail })
+  void reading.catch(() => undefined)
+  jest.mocked(speakText).mockReturnValueOnce(reading)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    const oldSpeak = mockSpeakAnswer
+    await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
+    controller.abort()
+    const current = new AbortController()
+    await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => current.signal} />)
+    await act(() => reject(new Error('Synthetic retired speech failure')))
+
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+    await act(() => oldSpeak())
+    expect(speakText).toHaveBeenCalledTimes(1)
+    await fireEvent.press(view.getByRole('button', { name: 'Speak answer' }))
+    expect(speakText).toHaveBeenCalledTimes(2)
+    expect(speakText).toHaveBeenLastCalledWith(props.message.content, props.provider, current.signal)
+    expect(props.dialog.toast).not.toHaveBeenCalled()
   } finally { await view.unmount() }
 })
 

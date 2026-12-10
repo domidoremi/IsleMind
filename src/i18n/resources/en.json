@@ -4775,7 +4775,9 @@
     "webSource": "Web source"
   },
   "speech": {
-    "transcriptionNeedsProvider": "Configure a provider that supports audio transcription first."
+    "transcriptionNeedsProvider": "Configure a provider that supports audio transcription first.",
+    "readAloudFailed": "Could not read aloud",
+    "readAloudFailedMessage": "Try again and check whether your browser or device supports read aloud."
   },
   "providerTrace": {
     "reasoningSummary": "Model reasoning summary",

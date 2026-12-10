@@ -288,7 +288,16 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         }}
         onSpeak={(text) => {
           const signal = getMessageActionSignal()
-          if (!signal.aborted) void speakText(text, provider, signal)
+          if (signal.aborted) return
+          void speakText(text, provider, signal).catch(() => {
+            if (signal.aborted) return
+            dialog.toast({
+              title: t('speech.readAloudFailed'),
+              message: t('speech.readAloudFailedMessage'),
+              tone: 'danger',
+              dedupeKey: 'chat-read-aloud-failed',
+            })
+          })
         }}
         onQuote={quoteMessage}
         onBranch={isDraftConversation ? undefined : (item) => {

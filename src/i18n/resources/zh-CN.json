@@ -4757,7 +4757,9 @@
     "webSource": "网页来源"
   },
   "speech": {
-    "transcriptionNeedsProvider": "请先配置支持音频转写的服务商。"
+    "transcriptionNeedsProvider": "请先配置支持音频转写的服务商。",
+    "readAloudFailed": "朗读失败",
+    "readAloudFailedMessage": "请重试，并检查浏览器或设备是否支持朗读。"
   },
   "providerTrace": {
     "reasoningSummary": "模型思考摘要",

@@ -117,7 +117,7 @@ jest.mock('./tracePresentation', () => ({
   ...jest.requireActual('./tracePresentation'),
   collectVisibleProcessTraces: jest.fn(() => []),
 }))
-jest.mock('@/services/speech', () => ({ speakText: jest.fn() }))
+jest.mock('@/services/speech', () => ({ speakText: jest.fn(async () => {}) }))
 jest.mock('@/bootstrap/contentReporting', () => ({ get contentReporting() { return mockReporting } }))
 jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
   loadRecord: jest.fn(async () => { throw new Error('Unexpected report storage read') }),

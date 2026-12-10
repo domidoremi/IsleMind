@@ -4740,7 +4740,9 @@
     "webSource": "Web ソース"
   },
   "speech": {
-    "transcriptionNeedsProvider": "音声文字起こしに対応するプロバイダーを先に設定してください。"
+    "transcriptionNeedsProvider": "音声文字起こしに対応するプロバイダーを先に設定してください。",
+    "readAloudFailed": "読み上げに失敗しました",
+    "readAloudFailedMessage": "もう一度お試しいただき、ブラウザーまたはデバイスが読み上げに対応しているか確認してください。"
   },
   "providerTrace": {
     "reasoningSummary": "モデル推論概要",
