@@ -550,8 +550,9 @@ function assertSourceIntegration() {
     'partial streaming MCP request tags stay hidden before the closing tag arrives',
   )
   assert.ok(messageContentSource.includes('copyText ?? rows.map'), 'bounded table previews keep a full-copy escape hatch')
-  assert.ok(messageContentSource.includes('Clipboard.setStringAsync(content)'), 'rich message content preserves full-block copy when rendering is bounded')
-  assert.ok(messageContentSource.includes('Clipboard.setStringAsync(tableCopyText)'), 'rich table content preserves full-table copy when rendering is bounded')
+  assert.ok(messageContentSource.includes('writeClipboardText(content)'), 'rich message content preserves full-block copy through the shared clipboard writer when rendering is bounded')
+  assert.ok(messageContentSource.includes('writeClipboardText(tableCopyText)'), 'rich table content preserves full-table copy through the shared clipboard writer when rendering is bounded')
+  assert.equal(messageContentSource.includes("from 'expo-clipboard'"), false, 'rich content cannot bypass shared clipboard ownership')
 
   const tracePresentationSource = fs.readFileSync(path.join(root, 'src/components/chat/tracePresentation.ts'), 'utf8')
   assert.ok(tracePresentationSource.includes('countTraceStatuses'), 'trace summary counts statuses in one pass')

@@ -1,9 +1,9 @@
 import { APP_FONT_FAMILY } from '@/theme/font'
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { StyleSheet, View, useWindowDimensions } from 'react-native'
 import { ScrollView } from '@/components/ui/AppScrollView'
 import { Text } from '@/components/ui/AppText'
-import * as Clipboard from 'expo-clipboard'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import Markdown from 'react-native-markdown-display'
 import type { RenderRules } from 'react-native-markdown-display'
 import type { TFunction } from 'i18next'
@@ -448,8 +448,9 @@ function CodeBlockCard({ content, language, isUser }: { content: string; languag
         compact
         codeSurface
         dividerColor={isUser ? userMessage.userActionBackground : colors.ui.code.border}
+        contentIdentity={content}
         actions={isUser ? [] : [
-          { label: t('common.copy'), kind: 'copy', onPress: () => Clipboard.setStringAsync(content) },
+          { label: t('common.copy'), kind: 'copy', onPress: () => writeClipboardText(content) },
         ]}
       />
       <SourceLineRows
@@ -708,8 +709,9 @@ function TableBlockCard({
         icon={<AppIcon name="table" color={isUser ? userMessage.userForeground : colors.ui.icon.accentForeground} size={14} strokeWidth={appIconStroke.strong} />}
         title={displayTitle}
         isUser={isUser}
+        contentIdentity={tableCopyText}
         actions={isUser ? [] : [
-          { label: t('common.copy'), kind: 'copy', onPress: () => Clipboard.setStringAsync(tableCopyText) },
+          { label: t('common.copy'), kind: 'copy', onPress: () => writeClipboardText(tableCopyText) },
         ]}
       />
       {shouldStackRows ? (
@@ -748,8 +750,9 @@ function DiagramBlockCard({ content, language, isUser }: { content: string; lang
         icon={<AppIcon name="workflow" color={isUser ? userMessage.userForeground : colors.ui.icon.accentForeground} size={14} strokeWidth={appIconStroke.strong} />}
         title={t('messageContent.sourceCode', { language: language || 'diagram' })}
         isUser={isUser}
+        contentIdentity={content}
         actions={isUser ? [] : [
-          { label: t('common.copy'), kind: 'copy', onPress: () => Clipboard.setStringAsync(content) },
+          { label: t('common.copy'), kind: 'copy', onPress: () => writeClipboardText(content) },
         ]}
       />
       {hasDiagramPreview ? (
@@ -794,8 +797,9 @@ function DataBlockCard({ content, language, title, isUser, selectionEnabled }: {
         icon={<AppIcon name="chart" color={isUser ? userMessage.userForeground : colors.ui.icon.accentForeground} size={14} strokeWidth={appIconStroke.strong} />}
         title={title}
         isUser={isUser}
+        contentIdentity={content}
         actions={isUser ? [] : [
-          { label: t('common.copy'), kind: 'copy', onPress: () => Clipboard.setStringAsync(content) },
+          { label: t('common.copy'), kind: 'copy', onPress: () => writeClipboardText(content) },
         ]}
       />
       {summaryItems.length ? <DataSummaryPanel items={summaryItems} isUser={isUser} /> : null}
@@ -1138,6 +1142,7 @@ function CardHeader({
   title,
   actions,
   isUser,
+  contentIdentity,
   compact = false,
   dividerColor,
   codeSurface = false,
@@ -1146,12 +1151,15 @@ function CardHeader({
   title: string
   actions: RichCardAction[]
   isUser: boolean
+  contentIdentity: string
   compact?: boolean
   dividerColor?: string
   codeSurface?: boolean
 }) {
   const { colors } = useAppTheme()
   const { t } = useTranslation()
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
+  const feedbackOwner = useRef({ contentIdentity, isUser, generation: 0, mounted: false })
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [actionFeedback, setActionFeedback] = useState<{ key: string; label: string; failed: boolean } | null>(null)
   const userMessage = colors.ui.message
@@ -1160,19 +1168,27 @@ function CardHeader({
   const actionSurface = codeSurface ? 'transparent' : isUser ? userMessage.userActionBackground : assistantSurfaces.headerActionSurface
   const iconSurface = codeSurface ? 'transparent' : family === 'liquid-glass' ? actionSurface : family === 'material' ? colors.ui.semantic.surface.muted : 'transparent'
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const owner = feedbackOwner.current
+    owner.contentIdentity = contentIdentity
+    owner.isUser = isUser
+    owner.mounted = true
+    owner.generation += 1
+    setActionFeedback(null)
     return () => {
-      if (feedbackTimer.current) clearTimeout(feedbackTimer.current)
+      owner.mounted = false
+      owner.generation += 1
+      if (feedbackTimer.current !== null) clearTimeout(feedbackTimer.current)
       feedbackTimer.current = null
     }
-  }, [])
+  }, [contentIdentity, isUser])
 
   function actionKey(action: RichCardAction) {
     return `${action.kind ?? 'action'}:${action.label}`
   }
 
   function showActionFeedback(action: RichCardAction, label: string, failed = false) {
-    if (feedbackTimer.current) clearTimeout(feedbackTimer.current)
+    if (feedbackTimer.current !== null) clearTimeout(feedbackTimer.current)
     setActionFeedback({ key: actionKey(action), label, failed })
     feedbackTimer.current = setTimeout(() => {
       feedbackTimer.current = null
@@ -1182,13 +1198,17 @@ function CardHeader({
 
   function runAction(action: RichCardAction) {
     return async () => {
+      const owner = feedbackOwner.current
+      if (!owner.mounted || owner.contentIdentity !== contentIdentity || owner.isUser !== isUser || isWebClipboardWritePending()) return
+      const generation = ++owner.generation
+      let failed = false
       try {
-        const copied = await action.onPress()
-        if (copied === false) throw new Error('Clipboard write failed')
-        showActionFeedback(action, t('common.copied'))
+        failed = await action.onPress() === false
       } catch {
-        showActionFeedback(action, t('common.copyFailed'), true)
+        failed = true
       }
+      if (!owner.mounted || owner.generation !== generation) return
+      showActionFeedback(action, t(failed ? 'common.copyFailed' : 'common.copied'), failed)
     }
   }
 
@@ -1221,6 +1241,8 @@ function CardHeader({
             haptic
             accessibilityRole="button"
             onPress={runAction(action)}
+            disabled={clipboardWritePending}
+            accessibilityState={{ disabled: clipboardWritePending, busy: clipboardWritePending }}
             accessibilityLabel={feedback && !feedback.failed ? `${action.label}. ${feedback.label}` : displayLabel}
             accessibilityHint={accessibilityHint}
             style={{

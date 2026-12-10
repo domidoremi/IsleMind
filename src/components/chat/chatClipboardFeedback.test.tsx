@@ -3,6 +3,7 @@ import { Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native'
 import { WorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import * as Clipboard from 'expo-clipboard'
 import { useIsleDialog } from '@/components/ui/isle'
+import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
 import { Composer } from './Composer'
 import { MessageContent } from './MessageContent'
 
@@ -141,6 +142,29 @@ jest.mock('@/bootstrap/builtInWorkspaceFileRuntime', () => ({ builtInWritableWor
 
 const toast = jest.fn()
 const cases = ['success', 'false', 'rejection', 'throw'] as const
+const richCopyCases = [
+  { kind: 'code', content: '```js\nconst answer = 42\n```', copied: 'const answer = 42\n', nextContent: '```js\nconst answer = 99\n```', nextCopied: 'const answer = 99\n' },
+  { kind: 'Markdown table', content: '| Name | Value |\n| --- | --- |\n| Apples | 42 |', copied: 'Name\tValue\nApples\t42', nextContent: '| Name | Value |\n| --- | --- |\n| Pears | 99 |', nextCopied: 'Name\tValue\nPears\t99' },
+  { kind: 'diagram', content: '```mermaid\ngraph TD\nA --> B\n```', copied: 'graph TD\nA --> B\n', nextContent: '```mermaid\ngraph TD\nC --> D\n```', nextCopied: 'graph TD\nC --> D\n' },
+  { kind: 'JSON data', content: '```json\n{"count":42}\n```', copied: '{"count":42}\n', nextContent: '```json\n{"count":99}\n```', nextCopied: '{"count":99}\n' },
+] as const
+
+function deferredClipboardWrite() {
+  let resolve!: (value: boolean) => void
+  const promise = new Promise<boolean>(complete => { resolve = complete })
+  return { promise, resolve }
+}
+
+function richCopyHandler(view: Awaited<ReturnType<typeof render>>): () => void {
+  // Keep the old callback to exercise its guard without disabled Pressable filtering.
+  let fiber = view.getByRole('button', { name: 'common.copy' }).unstable_fiber
+  while (fiber) {
+    const onPress = fiber.memoizedProps?.onPress
+    if (typeof onPress === 'function') return onPress
+    fiber = fiber.return
+  }
+  throw new Error('Missing rich-block copy handler')
+}
 
 it.each(['image', 'saved'] as const)('explains the refresh boundary for %s attachments', async kind => {
   const attachment = kind === 'image'
@@ -236,6 +260,121 @@ it('keeps a failed rich-block action available for an immediate successful retry
   expect(view.getByRole('button', { name: 'common.copy. common.copied' })).toBeTruthy()
   expect(view.getByText('common.copy')).toBeTruthy()
   expect(jest.mocked(Clipboard.setStringAsync).mock.calls).toEqual([['const answer = 42\n'], ['const answer = 42\n']])
+})
+
+it.each(richCopyCases)('rich-block Web $kind waits for another clipboard entry and can retry after settlement', async ({ content, copied }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const deferred = deferredClipboardWrite()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise).mockResolvedValue(true)
+  let first = Promise.resolve(false)
+  try {
+    const view = await render(<MessageContent content={content} />)
+    const copy = richCopyHandler(view)
+    await act(() => { first = writeClipboardText('Another clipboard entry') })
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+    await act(() => { copy(); copy() })
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(view.queryByRole('button', { name: 'common.copyFailed' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'common.copy. common.copied' })).toBeNull()
+    await act(async () => { deferred.resolve(true); await first })
+    expect(view.getByRole('button', { name: 'common.copy' })).not.toBeDisabled()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(write.mock.calls).toEqual([['Another clipboard entry'], [copied]])
+    expect(view.getByRole('button', { name: 'common.copy. common.copied' })).toBeTruthy()
+  } finally {
+    await act(async () => { deferred.resolve(true); await first })
+    platform.restore()
+  }
+})
+
+it.each(richCopyCases)('rich-block Web $kind holds shared ownership across repeated handlers, replacement and remount', async ({ content, copied, nextContent, nextCopied }) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const deferred = deferredClipboardWrite()
+  const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise).mockResolvedValue(true)
+  try {
+    let view = await render(<MessageContent content={content} />)
+    const copy = richCopyHandler(view)
+    await act(() => { copy(); copy() })
+    expect(write.mock.calls).toEqual([[copied]])
+    expect(isWebClipboardWritePending()).toBe(true)
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+    expect(await writeClipboardText('A competing entry')).toBe(false)
+    await view.rerender(<MessageContent content={nextContent} />)
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+    await view.unmount()
+    view = await render(<MessageContent content={nextContent} />)
+    expect(view.getByRole('button', { name: 'common.copy' })).toBeDisabled()
+    await act(() => { copy() })
+    expect(write).toHaveBeenCalledTimes(1)
+    await act(async () => { deferred.resolve(true); await deferred.promise })
+    expect(isWebClipboardWritePending()).toBe(false)
+    expect(view.getByRole('button', { name: 'common.copy' })).not.toBeDisabled()
+    expect(view.queryByRole('button', { name: 'common.copy. common.copied' })).toBeNull()
+    await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+    expect(write.mock.calls).toEqual([[copied], [nextCopied]])
+    expect(view.getByRole('button', { name: 'common.copy. common.copied' })).toBeTruthy()
+  } finally {
+    await act(async () => { deferred.resolve(true); await deferred.promise })
+    platform.restore()
+  }
+})
+
+it.each(richCopyCases.flatMap(sample => [true, false].map(succeeded => ({ ...sample, succeeded }))))(
+  'rich-block Web $kind discards a replaced source receipt (success: $succeeded)',
+  async ({ content, copied, nextContent, nextCopied, succeeded }) => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'web')
+    const deferred = deferredClipboardWrite()
+    const write = jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise).mockResolvedValue(true)
+    try {
+      const view = await render(<MessageContent content={content} />)
+      const copy = richCopyHandler(view)
+      await act(() => { copy() })
+      await view.rerender(<MessageContent content={nextContent} />)
+      await act(async () => { deferred.resolve(succeeded); await deferred.promise })
+      expect(view.getByRole('button', { name: 'common.copy' })).not.toBeDisabled()
+      expect(view.queryByRole('button', { name: 'common.copy. common.copied' })).toBeNull()
+      expect(view.queryByRole('button', { name: 'common.copyFailed' })).toBeNull()
+      await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+      expect(write.mock.calls).toEqual([[copied], [nextCopied]])
+      expect(view.getByRole('button', { name: 'common.copy. common.copied' })).toBeTruthy()
+    } finally {
+      await act(async () => { deferred.resolve(true); await deferred.promise })
+      platform.restore()
+    }
+  },
+)
+
+it.each([true, false])('rich-block Web settlement does not create feedback timers after unmount (success: %s)', async succeeded => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web')
+  const deferred = deferredClipboardWrite()
+  jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(deferred.promise)
+  try {
+    const view = await render(<MessageContent content={richCopyCases[0].content} />)
+    const copy = richCopyHandler(view)
+    await act(() => { copy() })
+    await view.unmount()
+    const schedule = jest.spyOn(globalThis, 'setTimeout')
+    try {
+      await act(async () => { deferred.resolve(succeeded); await deferred.promise })
+      expect(schedule.mock.calls.filter(([, timeout]) => timeout === 1300)).toEqual([])
+    } finally {
+      schedule.mockRestore()
+    }
+  } finally {
+    await act(async () => { deferred.resolve(true); await deferred.promise })
+    platform.restore()
+  }
+})
+
+it.each([
+  { language: 'csv', original: 'name,value\r\n"Alpha, one",42\r\nBeta,99\r\n' },
+  { language: 'tsv', original: 'name\tvalue\r\nAlpha\t42\r\nBeta\t99\r\n' },
+])('rich-block $language copy retains the original delimited source', async ({ language, original }) => {
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+  const view = await render(<MessageContent content={`\`\`\`${language}\n${original}\`\`\``} />)
+  await fireEvent.press(view.getByRole('button', { name: 'common.copy' }))
+  expect(Clipboard.setStringAsync).toHaveBeenCalledWith(original)
+  expect(view.getByRole('button', { name: 'common.copy. common.copied' })).toBeTruthy()
 })
 
 it.each(cases)('draft copy reports %s and preserves the full editable draft', async (outcome) => {
