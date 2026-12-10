@@ -6,7 +6,7 @@ import { SettingsSection, useSettingsTarget, useSettingsUndoAction } from './Set
 import { SETTINGS_DESTINATIONS } from '@/presentation/features/settings/settingsRegistry'
 import { SettingsPageShell } from './SettingsPageShell'
 import { RadioGroup } from 'animal-island-ui-rn'
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Platform, StyleSheet, View, type GestureResponderEvent, type ViewStyle } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { FeedbackGlyph } from '@/components/ui/FeedbackGlyph'
@@ -54,6 +54,7 @@ import {
 import { formatImportSizeLimit, MAX_IMPORT_JSON_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import type { ApkInstallProgress, ApkInstallProgressStage, ApkReleaseInfo } from '@/platform/native/androidApkUpdates'
 import { isGooglePlayDistribution, openGooglePlayListing } from '@/platform/native/appDistribution'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
 import { useIsleDialog } from '@/components/ui/isle'
 import { DeleteAllConversationsButton } from '@/components/conversations/DeleteAllConversationsButton'
 import { useApkUpdatePrompt } from '@/components/updates/useApkUpdatePrompt'
@@ -364,6 +365,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const [cancellingApk, setCancellingApk] = useState(false)
   const diagnosticsOperation = useSettingsOperation(panel)
   const logOperation = useSettingsOperation(panel)
+  const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
+  const logCopyPending = Platform.OS === 'web' && clipboardWritePending
   const maintenanceOperation = useSettingsOperation(panel)
   const [maintenanceOutcome, setMaintenanceOutcome] = useState<'resetDone' | 'clearDone' | 'resetRecoveryPending' | 'clearRecoveryPending' | null>(null)
   const [deletingConversations, setDeletingConversations] = useState(false)
@@ -1098,14 +1101,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   async function copyRuntimeLogTail(signal: AbortSignal) {
+    if (signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
     try {
-      const [{ readRuntimeLogText }, Clipboard] = await Promise.all([
-        import('@/platform/native/runtimeLog'),
-        import('expo-clipboard'),
-      ])
+      const { readRuntimeLogText } = await import('@/platform/native/runtimeLog')
       const text = await readRuntimeLogText()
-      if (signal.aborted) return
-      if (await Clipboard.setStringAsync(text || t('settings.runtimeLogEmpty')) !== true) throw new Error(t('chat.clipboardUnavailable'))
+      if (signal.aborted || (Platform.OS === 'web' && isWebClipboardWritePending())) return
+      if (await writeClipboardText(text || t('settings.runtimeLogEmpty')) !== true) throw new Error(t('chat.clipboardUnavailable'))
       if (!signal.aborted) dialog.toast({ title: t('settings.runtimeLogCopied'), tone: 'mint' })
     } catch (error) {
       if (!signal.aborted) dialog.toast({
@@ -1476,7 +1477,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
               <Text style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 22 }}>{diagnostics
                 ? t('settings.runtimeLogState', { size: diagnostics.log.size, max: diagnostics.log.maxBytes })
                 : t('maintenanceExperience.logUnknown')}</Text>
-              <IsleButton label={t('settings.runtimeLogCopy')} disabled={logOperation.busy || refreshingDiagnostics}
+              <IsleButton label={t('settings.runtimeLogCopy')} busy={logCopyPending} disabled={logOperation.busy || refreshingDiagnostics || logCopyPending}
                 icon={foreground => <AppIcon name="json" color={foreground} size={16} />} onPress={() => void logOperation.run(copyRuntimeLogTail)} />
               <IsleDisclosure title={t('maintenanceExperience.logDetails')} expanded={logDetailsOpen} onPress={() => setLogDetailsOpen(open => !open)} />
               {logDetailsOpen ? <View style={{ gap: 12 }}>
