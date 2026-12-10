@@ -250,6 +250,31 @@ describe.each([
     expect(revoke).toHaveBeenCalledWith(imageUri)
   })
 
+  it('drains an admitted File read before releasing the URL of a cancelled image', async () => {
+    const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const encode = jest.spyOn(globalThis, 'btoa')
+    const controller = new NativeAbortController()
+    const bytes = deferred<ArrayBuffer>()
+    const started = deferred<void>()
+    const arrayBuffer = jest.fn(() => { started.resolve(); return bytes.promise })
+    selectImage({ size: 3, arrayBuffer })
+    const picking = pick(controller.signal as unknown as AbortSignal)
+    await started.promise
+
+    controller.abort()
+    await Promise.resolve()
+    expect(revoke).not.toHaveBeenCalled()
+    bytes.resolve(Uint8Array.of(1, 2, 3).buffer)
+
+    await expect(picking).rejects.toMatchObject({ name: 'AbortError' })
+    expect(arrayBuffer).toHaveBeenCalledTimes(1)
+    expect(encode).not.toHaveBeenCalled()
+    expect(readNative).not.toHaveBeenCalled()
+    expect(smartCompressImage).not.toHaveBeenCalled()
+    expect(revoke).toHaveBeenCalledTimes(1)
+    expect(revoke).toHaveBeenCalledWith(imageUri)
+  })
+
   it('uses the File name and format when picker metadata is missing', async () => {
     const revoke = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
     const file = { name: fileName, type: mimeType, size: 4, arrayBuffer: async () => Uint8Array.of(1, 2, 3, 4).buffer }

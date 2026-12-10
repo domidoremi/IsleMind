@@ -1,6 +1,7 @@
 import * as ImageManipulator from 'expo-image-manipulator'
 import * as FileSystem from 'expo-file-system/legacy'
 import { Image } from 'react-native'
+import { throwIfAborted } from '@/core/abortSignal'
 import { deleteTemporaryImportCopy } from '@/platform/native/boundedImportFile'
 export interface CompressionOptions {
   maxWidth?: number
@@ -41,12 +42,15 @@ function existingFileSize(info: Awaited<ReturnType<typeof FileSystem.getInfoAsyn
  */
 export async function compressImage(
   uri: string,
-  options: CompressionOptions = {}
+  options: CompressionOptions = {},
+  signal?: AbortSignal,
 ): Promise<CompressionResult> {
+  throwIfAborted(signal)
   const opts = { ...DEFAULT_OPTIONS, ...options }
 
   // 获取原始文件信息
   const info = await FileSystem.getInfoAsync(uri)
+  throwIfAborted(signal)
   if (!info.exists) {
     throw new Error('Image file not found')
   }
@@ -73,6 +77,7 @@ export async function compressImage(
     const { width, height } = await new Promise<{ width: number; height: number }>((resolve, reject) => {
       Image.getSize(uri, (width, height) => resolve({ width, height }), reject)
     })
+    throwIfAborted(signal)
     const scale = Math.min(1, opts.maxWidth / width, opts.maxHeight / height)
     const actions: ImageManipulator.Action[] = scale < 1 ? [{
       resize: {
@@ -91,14 +96,18 @@ export async function compressImage(
       }
     )
     compressedUri = result.uri
+    throwIfAborted(signal)
 
     // 获取压缩后文件信息
     const compressedInfo = await FileSystem.getInfoAsync(result.uri)
+    throwIfAborted(signal)
     const compressedSize = existingFileSize(compressedInfo)
     if (!(compressedSize > 0 && compressedSize < originalSize)) {
       if (compressedUri !== uri) {
         await deleteTemporaryImportCopy(compressedUri, { assumeTemporaryCopy: true })
       }
+      compressedUri = undefined
+      throwIfAborted(signal)
       return originalResult
     }
 
@@ -121,10 +130,11 @@ export async function compressImage(
       savings: parseFloat(savings),
     }
   } catch (error) {
-    console.error('[ImageCompression] Failed:', error)
     if (compressedUri && compressedUri !== uri) {
       await deleteTemporaryImportCopy(compressedUri, { assumeTemporaryCopy: true })
     }
+    throwIfAborted(signal)
+    console.error('[ImageCompression] Failed:', error)
     // 压缩失败时返回原始图片
     return originalResult
   }
@@ -133,8 +143,10 @@ export async function compressImage(
 /**
  * 智能压缩：根据图片大小自动调整压缩参数
  */
-export async function smartCompressImage(uri: string): Promise<CompressionResult> {
+export async function smartCompressImage(uri: string, signal?: AbortSignal): Promise<CompressionResult> {
+  throwIfAborted(signal)
   const info = await FileSystem.getInfoAsync(uri)
+  throwIfAborted(signal)
   const size = existingFileSize(info)
 
   // 根据文件大小调整压缩策略
@@ -145,7 +157,7 @@ export async function smartCompressImage(uri: string): Promise<CompressionResult
       maxHeight: 2560,
       quality: 0.9,
       maxSizeBytes: 1 * 1024 * 1024,
-    })
+    }, signal)
   } else if (size < 5 * 1024 * 1024) {
     // 1-5MB: 标准压缩
     return compressImage(uri, {
@@ -153,7 +165,7 @@ export async function smartCompressImage(uri: string): Promise<CompressionResult
       maxHeight: 1920,
       quality: 0.8,
       maxSizeBytes: 5 * 1024 * 1024,
-    })
+    }, signal)
   } else {
     // > 5MB: 激进压缩
     return compressImage(uri, {
@@ -161,6 +173,6 @@ export async function smartCompressImage(uri: string): Promise<CompressionResult
       maxHeight: 1600,
       quality: 0.7,
       maxSizeBytes: 5 * 1024 * 1024,
-    })
+    }, signal)
   }
 }

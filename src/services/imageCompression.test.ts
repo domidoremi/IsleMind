@@ -14,6 +14,12 @@ let sourceWidth: number
 let sourceHeight: number
 let sourceBytes: number
 
+function deferred<Value>() {
+  let resolve!: (value: Value) => void
+  const promise = new Promise<Value>(finish => { resolve = finish })
+  return { promise, resolve }
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
   jest.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -133,4 +139,64 @@ it.each([false, true])('releases an unusable output and keeps the source when ou
   expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(outputUri, { idempotent: true })
   expect(console.error).toHaveBeenCalledWith('[ImageCompression] Failed:', failure)
+})
+
+it('does not start compression after cancellation during the smart size lookup', async () => {
+  const metadata = deferred<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>()
+  jest.mocked(FileSystem.getInfoAsync).mockReturnValueOnce(metadata.promise)
+  const controller = new AbortController()
+  const outcome = smartCompressImage(sourceUri, controller.signal).then(value => value, error => error)
+  expect(FileSystem.getInfoAsync).toHaveBeenCalledTimes(1)
+
+  controller.abort()
+  metadata.resolve({ exists: true, uri: sourceUri, isDirectory: false, modificationTime: 1, size: sourceBytes })
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.getInfoAsync).toHaveBeenCalledTimes(1)
+  expect(Image.getSize).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+})
+
+it('does not transcode after cancellation during dimension lookup', async () => {
+  const entered = deferred<void>()
+  let finishDimensions!: (width: number, height: number) => void
+  jest.mocked(Image.getSize).mockImplementationOnce((_uri, success) => { finishDimensions = success; entered.resolve() })
+  const controller = new AbortController()
+  const outcome = compressImage(sourceUri, {}, controller.signal).then(value => value, error => error)
+  expect(await Promise.race([entered.promise.then(() => true), outcome.then(() => false)])).toBe(true)
+
+  controller.abort()
+  finishDimensions(sourceWidth, sourceHeight)
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+})
+
+it('drains an admitted transform and removes its output when compression is cancelled', async () => {
+  const entered = deferred<void>()
+  const transformed = deferred<Awaited<ReturnType<typeof ImageManipulator.manipulateAsync>>>()
+  manipulate.mockImplementationOnce(() => { entered.resolve(); return transformed.promise })
+  const controller = new AbortController()
+  const outcome = compressImage(sourceUri, {}, controller.signal).then(value => value, error => error)
+  expect(await Promise.race([entered.promise.then(() => true), outcome.then(() => false)])).toBe(true)
+
+  controller.abort()
+  await Promise.resolve()
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  transformed.resolve({ uri: outputUri, width: 1920, height: 1440 })
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.getInfoAsync).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual([[outputUri, { idempotent: true }]])
+})
+
+it('keeps cancellation authoritative when a native transform fails', async () => {
+  const controller = new AbortController()
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  manipulate.mockImplementationOnce(async () => { controller.abort(); throw new Error('Native transform failed after cancellation') })
+
+  await expect(compressImage(sourceUri, {}, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(errorLog).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
 })

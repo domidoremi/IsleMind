@@ -40,7 +40,8 @@ async function readNativeAttachmentFile(uri: string, declaredSize?: number, sign
   return { size, base64 }
 }
 
-export async function pickImage(): Promise<Attachment | null> {
+export async function pickImage(signal?: AbortSignal): Promise<Attachment | null> {
+  throwIfAborted(signal)
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images'],
     quality: 0.85,
@@ -49,10 +50,11 @@ export async function pickImage(): Promise<Attachment | null> {
 
   if (result.canceled || !result.assets[0]) return null
 
-  return buildCompressedImageAttachment(result.assets[0], 'image.jpg')
+  return buildCompressedImageAttachment(result.assets[0], 'image.jpg', signal)
 }
 
-export async function takePhoto(): Promise<Attachment | null> {
+export async function takePhoto(signal?: AbortSignal): Promise<Attachment | null> {
+  throwIfAborted(signal)
   const result = await ImagePicker.launchCameraAsync({
     quality: 0.85,
     base64: false,
@@ -60,7 +62,7 @@ export async function takePhoto(): Promise<Attachment | null> {
 
   if (result.canceled || !result.assets[0]) return null
 
-  return buildCompressedImageAttachment(result.assets[0], 'photo.jpg')
+  return buildCompressedImageAttachment(result.assets[0], 'photo.jpg', signal)
 }
 
 export async function pickDocument(signal?: AbortSignal): Promise<Attachment | null> {
@@ -135,12 +137,14 @@ async function buildCompressedImageAttachment(
     fileSize?: number | null
     file?: File
   },
-  defaultName: string
+  defaultName: string,
+  signal?: AbortSignal,
 ): Promise<Attachment> {
   // Web pickers expose a File; the native filesystem cannot read its blob URL.
   if (asset.file) {
     try {
-      const payload = await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES)
+      const payload = await readBlobImportBase64(asset.file, MAX_IMPORT_TEXT_FILE_BYTES, signal)
+      throwIfAborted(signal)
       return {
         id: generateId(),
         type: 'image',
@@ -156,12 +160,16 @@ async function buildCompressedImageAttachment(
 
   let compressedUri: string | undefined
   try {
+    throwIfAborted(signal)
     await assertFileSize(asset.uri, asset.fileSize ?? undefined)
+    throwIfAborted(signal)
 
     // 自动压缩图片
-    const compressed = await smartCompressImage(asset.uri)
+    const compressed = await smartCompressImage(asset.uri, signal)
     compressedUri = compressed.uri
-    const payload = await readNativeAttachmentFile(compressedUri, compressed.compressedSize)
+    throwIfAborted(signal)
+    const payload = await readNativeAttachmentFile(compressedUri, compressed.compressedSize, signal)
+    throwIfAborted(signal)
     const sourceName = asset.fileName || defaultName
     const extensionStart = sourceName.lastIndexOf('.')
     const name = compressed.mimeType && !/\.jpe?g$/i.test(sourceName)

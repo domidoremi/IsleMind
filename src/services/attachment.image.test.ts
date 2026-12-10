@@ -30,10 +30,17 @@ const manipulate = jest.mocked(ImageManipulator.manipulateAsync)
 let originalSize: number
 let compressedSize: number
 
+function deferred<Value>() {
+  let resolve!: (value: Value) => void
+  const promise = new Promise<Value>(finish => { resolve = finish })
+  return { promise, resolve }
+}
+
 function selectImage(fileName: string | null, mimeType: string) {
   const result = { canceled: false as const, assets: [{ uri: originalUri, fileName, mimeType, fileSize: originalSize, width: 2400, height: 1800 }] }
   libraryPicker.mockResolvedValue(result)
   cameraPicker.mockResolvedValue(result)
+  return result
 }
 
 beforeEach(() => {
@@ -196,4 +203,81 @@ it.each([
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
   expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(readUri === jpegUri ? 2 : 1)
   if (readUri === jpegUri) expect(FileSystem.deleteAsync).toHaveBeenCalledWith(jpegUri, { idempotent: true })
+})
+
+it.each([
+  { source: 'library', picker: libraryPicker, pick: pickImage },
+  { source: 'camera', picker: cameraPicker, pick: takePhoto },
+])('does not open the $source picker for an already cancelled draft', async ({ picker, pick }) => {
+  selectImage('photo.png', 'image/png')
+  const controller = new AbortController()
+  controller.abort()
+
+  await expect(pick(controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(picker).not.toHaveBeenCalled()
+  expect(FileSystem.getInfoAsync).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+})
+
+it.each([
+  { source: 'library', picker: libraryPicker, pick: pickImage },
+  { source: 'camera', picker: cameraPicker, pick: takePhoto },
+])('cleans a late $source selection without processing a cancelled draft', async ({ picker, pick }) => {
+  const selection = selectImage('photo.png', 'image/png')
+  const selected = deferred<typeof selection>()
+  picker.mockReturnValueOnce(selected.promise)
+  const controller = new AbortController()
+  const outcome = pick(controller.signal).then(value => value, error => error)
+  expect(picker).toHaveBeenCalledTimes(1)
+
+  controller.abort()
+  selected.resolve(selection)
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.getInfoAsync).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual([[originalUri, { idempotent: true }]])
+})
+
+it('does not start image compression after cancellation during source metadata lookup', async () => {
+  const selection = selectImage('photo.png', 'image/png')
+  libraryPicker.mockResolvedValueOnce({ ...selection, assets: [{ ...selection.assets[0], fileSize: undefined }] })
+  const entered = deferred<void>()
+  const metadata = deferred<Awaited<ReturnType<typeof FileSystem.getInfoAsync>>>()
+  jest.mocked(FileSystem.getInfoAsync).mockImplementationOnce(() => { entered.resolve(); return metadata.promise })
+  const controller = new AbortController()
+  const outcome = pickImage(controller.signal).then(value => value, error => error)
+  expect(await Promise.race([entered.promise.then(() => true), outcome.then(() => false)])).toBe(true)
+
+  controller.abort()
+  metadata.resolve({ exists: true, uri: originalUri, isDirectory: false, modificationTime: 1, size: originalSize })
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.getInfoAsync).toHaveBeenCalledTimes(1)
+  expect(Image.getSize).not.toHaveBeenCalled()
+  expect(manipulate).not.toHaveBeenCalled()
+  expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled()
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
+})
+
+it('drains an admitted image read before cleaning a cancelled attachment', async () => {
+  originalSize = MiB
+  selectImage('photo.png', 'image/png')
+  const entered = deferred<void>()
+  const read = deferred<string>()
+  jest.mocked(FileSystem.readAsStringAsync).mockImplementationOnce(() => { entered.resolve(); return read.promise })
+  const controller = new AbortController()
+  const outcome = pickImage(controller.signal).then(value => value, error => error)
+  expect(await Promise.race([entered.promise.then(() => true), outcome.then(() => false)])).toBe(true)
+
+  controller.abort()
+  await Promise.resolve()
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+  read.resolve(originalBase64)
+
+  await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
+  expect(FileSystem.readAsStringAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(originalUri, { idempotent: true })
 })
