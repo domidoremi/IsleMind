@@ -41,6 +41,7 @@ export function createAgentDefinitionFileTransfer(options: ExpoPortableDataTrans
           try {
             if (file.size > options.maxImportBytes) return finish({ ok: false, reason: 'file_too_large' })
             const json = await file.text()
+            if (settled) return
             if (new TextEncoder().encode(json).byteLength > options.maxImportBytes) return finish({ ok: false, reason: 'file_too_large' })
             finish({ ok: true, json })
           } catch { finish({ ok: false, reason: 'read_failed' }) }

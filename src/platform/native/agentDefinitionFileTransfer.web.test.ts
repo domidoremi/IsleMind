@@ -113,7 +113,7 @@ it('cancels a retired picker without reading late files and permits a fresh sele
   await expect(retry).resolves.toEqual({ ok: true, json: '[]' })
 })
 
-it('does not wait for a stalled read after cancellation or accept its later result', async () => {
+it('does not wait for a stalled read or encode its later result after cancellation', async () => {
   const input = pickerInput()
   let finishRead!: (json: string) => void
   const file = { size: 2, text: jest.fn(() => new Promise<string>(resolve => { finishRead = resolve })) }
@@ -124,11 +124,17 @@ it('does not wait for a stalled read after cancellation or accept its later resu
   input.dispatchEvent(new Event('change'))
   await Promise.resolve()
   expect(file.text).toHaveBeenCalledTimes(1)
-  controller.abort()
-  await expect(selection).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
-  finishRead('{}')
-  await Promise.resolve()
-  expect(input.remove).toHaveBeenCalledTimes(1)
+  const encode = jest.spyOn(TextEncoder.prototype, 'encode')
+  try {
+    controller.abort()
+    await expect(selection).resolves.toEqual({ ok: false, reason: 'operation_cancelled' })
+    finishRead('中'.repeat(22))
+    await Promise.resolve()
+    expect(encode).not.toHaveBeenCalled()
+    expect(input.remove).toHaveBeenCalledTimes(1)
+  } finally {
+    encode.mockRestore()
+  }
 })
 
 it.each(['cancel', 'change'])('returns selection_cancelled when the browser dismisses with %s', async event => {
