@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.92",
-  "sourceAndroidVersionCode": 217,
-  "includedThroughCommit": "268e607eb21157d288e46390e27bd6fba8bc7e3e",
+  "sourceVersion": "1.1.93",
+  "sourceAndroidVersionCode": 218,
+  "includedThroughCommit": "69ffec800778c19b1811625f3ddb633e1b1891d6",
   "lastUpdate": {
     "date": "2026-12-10",
-    "previousVersion": "1.1.91",
-    "previousVersionCommit": "d26cf06005ff58a4f358d6ee449764332be087aa",
-    "previousIncludedThroughCommit": "ff7df8a70e8193573b4d3daa1ccdf8acfb65c9e8",
+    "previousVersion": "1.1.92",
+    "previousVersionCommit": "9dd8ff841683db0ce31d78deab162f0e9339214e",
+    "previousIncludedThroughCommit": "268e607eb21157d288e46390e27bd6fba8bc7e3e",
     "verifiedLatestPushes": [
-      "268e607eb21157d288e46390e27bd6fba8bc7e3e"
+      "69ffec800778c19b1811625f3ddb633e1b1891d6"
     ],
-    "checkpointReason": "Android undo completion counts and drafts now read structured metadata before legacy receipt JSON, preserving undo follow-ups when receipt text is truncated or a later operation fails. Drafts include complete sanitized move manifests within the final 2400-character JSON budget and explicitly count omitted operations instead of cutting URIs or serializing incomplete objects. Required move fields reject entries damaged by metadata normalization while legitimate filename punctuation remains intact. The targeted Jest suite passed 29 tests, the provider-intelligence Android undo focus passed, and TypeScript passed with the pre-existing user-edited source-detail test excluded. Independent in-memory review confirmed metadata budget exhaustion is reachable below the native 24000-character receipt limit and the current checks reject the damaged entry; no blocking issue remained. Android Provider execution and the actual undo button and draft interaction remain unverified. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Image compression now preserves the original image when either source file information query throws, allowing readable gallery and camera attachments to continue through the existing actual-byte size validation. Cancellation remains authoritative when a pending query rejects, and an explicit missing-file result still fails immediately. Source-format identity and temporary-copy cleanup are unchanged. This repairs a reachable attachment import failure and warrants a source patch. Fifteen new targeted cases produced 13 failures and two passing missing-file compatibility cases on the old implementation; the final compression, image attachment and general attachment suites passed 110 tests, including fallback bytes, MIME and names, cancellation, cleanup and the 20 MiB actual-byte limit. TypeScript passed with the pre-existing user-edited source-detail test excluded, and independent review found no blocking issue. Actual device SDK query failure and picker interactions remain unverified; unknown-size content is still limited after reading, not proven bounded before allocation. The repair commit was pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
   },
   "lastPublication": {
     "date": "2026-12-07",
