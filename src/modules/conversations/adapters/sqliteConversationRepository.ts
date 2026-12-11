@@ -83,6 +83,9 @@ const SELECT_SEARCH_REVISION = 'SELECT CAST(revision AS TEXT) AS searchRevision 
 const SELECT_RECORD_REVISION = 'SELECT CAST(snapshotRevision AS TEXT) FROM conversation_record_state WHERE conversationId = ?'
 const CONVERSATION_MESSAGE_COLUMNS = 'conversationId, id, ordinal, messageJson'
 const SELECT_CONVERSATION_MESSAGES = `SELECT ${CONVERSATION_MESSAGE_COLUMNS} FROM conversation_message_records`
+const SELECT_HISTORY_CANDIDATES = `SELECT record.id, record.title, record.updatedAt, state.messageCount
+  FROM conversation_records AS record
+  JOIN conversation_record_state AS state ON state.conversationId = record.id`
 const WORKSPACE_WRITEBACK_TRACE_PREFIX = 'workspace-writeback:'
 
 interface ConversationMessageRow {
@@ -248,7 +251,7 @@ class ConversationPayloadMirrorPendingError extends Error {
 export function createSqliteConversationRepository(
   databaseProvider: SqliteDatabaseProvider,
 ): ConversationRepository & ConversationProviderReferenceReader & ConversationRecordRemoval
-  & ConversationRecordTitleWriter & ConversationSummaryReader & ConversationSearchPageReader & ConversationHistoryPageReader
+  & Required<ConversationRecordTitleWriter> & ConversationSummaryReader & ConversationSearchPageReader & ConversationHistoryPageReader
   & ProviderConversationRecencyReader & ConversationTitleReader & ConversationRecoveredWorkspaceWritebackTraceWriter & {
     hasAcceptedComposerSubmission(id: string, conversationId?: string): Promise<boolean>
     readComposerDraftOwner(conversationId: string): Promise<ConversationComposerDraftOwner | null>
@@ -290,6 +293,39 @@ export function createSqliteConversationRepository(
     await advanceSearchRevision(transaction)
   }
 
+  async function renameStoredRecord<Result>(
+    conversationId: string, title: string, updatedAt: number, project: (transaction: SqliteExecutor) => Result | Promise<Result>,
+  ): Promise<Result | false> {
+    if (typeof title !== 'string' || !Number.isSafeInteger(updatedAt)) throw new TypeError('Invalid conversation title or timestamp.')
+    const value = await database()
+    return value.transaction(async transaction => {
+      const row = await transaction.getFirst<Pick<ConversationPageRow, 'stateJson' | 'messageCount'>>(
+        `SELECT state.stateJson, state.messageCount
+         FROM conversation_records AS record
+         LEFT JOIN conversation_record_state AS state ON state.conversationId = record.id
+         WHERE record.id = ?`,
+        [conversationId],
+      )
+      if (!row) return false
+      if (typeof row.stateJson !== 'string' || row.messageCount === null
+        || !Number.isSafeInteger(row.messageCount) || row.messageCount < 0) throw new ConversationRepositoryDataError()
+      const state = parseConversationMetadata(row.stateJson, conversationId)
+      if (!state || !isFullConversationRecord(state)) throw new ConversationRepositoryDataError()
+
+      // Preserve all other JSON fields and any legacy payload mirror in place.
+      const recordWrite = await transaction.run('UPDATE conversation_records SET title = ?, updatedAt = ? WHERE id = ?',
+        [title, updatedAt, conversationId])
+      // Some adapters report trigger side effects in their affected-row count.
+      const stateWrite = await transaction.getFirst<{ conversationId: string }>(
+        `UPDATE conversation_record_state SET stateJson = json_set(stateJson, '$.title', ?, '$.updatedAt', ?)
+         WHERE conversationId = ? RETURNING conversationId`,
+        [title, updatedAt, conversationId],
+      )
+      if (recordWrite.changes !== 1 || stateWrite?.conversationId !== conversationId) throw new ConversationRepositoryDataError()
+      return project(transaction)
+    })
+  }
+
   return {
     async remove(conversationId) {
       const value = await database()
@@ -304,34 +340,16 @@ export function createSqliteConversationRepository(
         await transaction.run('DELETE FROM conversation_records WHERE id = ?', [conversationId])
       })
     },
-    async renameRecord(conversationId, title, updatedAt) {
-      if (typeof title !== 'string' || !Number.isSafeInteger(updatedAt)) throw new TypeError('Invalid conversation title or timestamp.')
-      const value = await database()
-      return value.transaction(async transaction => {
-        const row = await transaction.getFirst<Pick<ConversationPageRow, 'stateJson' | 'messageCount'>>(
-          `SELECT state.stateJson, state.messageCount
-           FROM conversation_records AS record
-           LEFT JOIN conversation_record_state AS state ON state.conversationId = record.id
-           WHERE record.id = ?`,
-          [conversationId],
+    renameRecord(conversationId, title, updatedAt) {
+      return renameStoredRecord(conversationId, title, updatedAt, () => true)
+    },
+    renameRecordWithHistoryRow(conversationId, title, updatedAt) {
+      return renameStoredRecord(conversationId, title, updatedAt, async transaction => {
+        const row = await transaction.getFirst<ConversationHistoryProjection>(
+          historyProjectionSql(`${SELECT_HISTORY_CANDIDATES} WHERE record.id = ?`), [conversationId],
         )
-        if (!row) return false
-        if (typeof row.stateJson !== 'string' || row.messageCount === null
-          || !Number.isSafeInteger(row.messageCount) || row.messageCount < 0) throw new ConversationRepositoryDataError()
-        const state = parseConversationMetadata(row.stateJson, conversationId)
-        if (!state || !isFullConversationRecord(state)) throw new ConversationRepositoryDataError()
-
-        // Preserve all other JSON fields and any legacy payload mirror in place.
-        const recordWrite = await transaction.run('UPDATE conversation_records SET title = ?, updatedAt = ? WHERE id = ?',
-          [title, updatedAt, conversationId])
-        // Some adapters report trigger side effects in their affected-row count.
-        const stateWrite = await transaction.getFirst<{ conversationId: string }>(
-          `UPDATE conversation_record_state SET stateJson = json_set(stateJson, '$.title', ?, '$.updatedAt', ?)
-           WHERE conversationId = ? RETURNING conversationId`,
-          [title, updatedAt, conversationId],
-        )
-        if (recordWrite.changes !== 1 || stateWrite?.conversationId !== conversationId) throw new ConversationRepositoryDataError()
-        return true
+        if (!row) throw new ConversationRepositoryDataError()
+        return toConversationHistoryRow(row)
       })
     },
     async persistRecoveredWorkspaceWritebackTrace(conversationId, assistantMessageId, trace, signal) {
@@ -503,12 +521,11 @@ export function createSqliteConversationRepository(
     async loadHistoryPage({ cursor: pageCursor, limit: pageLimit } = {}) {
       const limit = normalizeConversationPageLimit(pageLimit)
       const cursor = decodeConversationPageCursor(pageCursor)
-      const projections = await readConversationHistoryPage(await database(), limit, cursor)
+      const projections = await readOrderedConversationRows<ConversationHistoryProjection>(
+        await database(), SELECT_HISTORY_CANDIDATES, 'id', cursor, limit + 1, historyProjectionSql,
+      )
       const hasMore = projections.length > limit
-      const rows = projections.slice(0, limit).map(({ id, title, updatedAt, excerpt, status }) => ({
-        id, title, updatedAt, preview: formatHistoryPreview(excerpt),
-        ...(isMessageStatus(status) ? { status } : {}),
-      }))
+      const rows = projections.slice(0, limit).map(toConversationHistoryRow)
       const last = rows.at(-1)
       return { rows, hasMore, ...(hasMore && last ? { nextCursor: encodeConversationPageCursor(last.updatedAt, last.id) } : {}) }
     },
@@ -1086,11 +1103,11 @@ async function readConversationSearchMetadata(
   return { rows: rows.filter(row => row.conversationId !== null), searchRevision }
 }
 
-function readConversationHistoryPage(
-  database: SqliteDatabase,
-  limit: number,
-  cursor: ReturnType<typeof decodeConversationPageCursor>,
-): Promise<readonly ConversationHistoryProjection[]> {
+function toConversationHistoryRow({ id, title, updatedAt, excerpt, status }: ConversationHistoryProjection): ConversationHistoryRow {
+  return { id, title, updatedAt, preview: formatHistoryPreview(excerpt), ...(isMessageStatus(status) ? { status } : {}) }
+}
+
+function historyProjectionSql(candidates: string): string {
   const assistantDiagnostic = (field: 'content' | 'responseText') => {
     const text = `coalesce(${field}, '')`
     const leading = `ltrim(${text}, ${SQL_TRIM_WHITESPACE})`
@@ -1119,11 +1136,7 @@ function readConversationHistoryPage(
     WHEN lowerText GLOB ('*<[' || ${SQL_TRIM_WHITESPACE} || ']*') AND (${possibleSpacedTag})
       THEN ${hasPrivateTag(normalizedTagText)}
     ELSE 0 END`
-  return readOrderedConversationRows<ConversationHistoryProjection>(database,
-    `SELECT record.id, record.title, record.updatedAt, state.messageCount
-     FROM conversation_records AS record
-     JOIN conversation_record_state AS state ON state.conversationId = record.id`,
-    'id', cursor, limit + 1, ordered => `WITH history_page AS MATERIALIZED (${ordered}),
+  return `WITH history_page AS MATERIALIZED (${candidates}),
     last_message AS MATERIALIZED (
       SELECT page.id, page.title, page.updatedAt, ${extract('role')} AS role, ${extract('status')} AS status,
         ${extract('content')} AS content, ${extract('responseText')} AS responseText
@@ -1143,8 +1156,7 @@ function readConversationHistoryPage(
     SELECT id, title, updatedAt, status, CASE WHEN length(text) > ${HISTORY_PREVIEW_HEAD_SCAN + HISTORY_PREVIEW_TAIL_SCAN}
       THEN substr(text, 1, ${HISTORY_PREVIEW_HEAD_SCAN}) || '${HISTORY_PREVIEW_SEPARATOR}' || substr(text, -${HISTORY_PREVIEW_TAIL_SCAN})
       ELSE substr(text, 1, ${HISTORY_PREVIEW_HEAD_SCAN + HISTORY_PREVIEW_TAIL_SCAN}) END AS excerpt
-    FROM visible_message ORDER BY updatedAt DESC, id ASC`,
-  )
+    FROM visible_message ORDER BY updatedAt DESC, id ASC`
 }
 
 function readOrderedConversationRows<Row extends object>(

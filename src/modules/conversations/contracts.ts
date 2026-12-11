@@ -43,6 +43,8 @@ export interface ConversationRecordRemoval {
 /** Rename one saved conversation without replacing its messages or settings. */
 export interface ConversationRecordTitleWriter {
   renameRecord(conversationId: string, title: string, updatedAt: number): Promise<boolean>
+  /** Return the saved browse row from the same write, or false when the record is missing. */
+  renameRecordWithHistoryRow?(conversationId: string, title: string, updatedAt: number): Promise<ConversationHistoryRow | false>
 }
 
 export type RecoveredWorkspaceWritebackTraceWrite =

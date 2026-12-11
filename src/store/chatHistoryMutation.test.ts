@@ -182,6 +182,43 @@ it.each(['c-30', 'c-80'])('renames only unloaded %s metadata and patches an exis
   expectNoHydrationOrFullWrite(state.conversations)
 })
 
+it.each([5_000, 0])('keeps a renamed search result in history across a failed next page (new timestamp %i)', async updatedAt => {
+  const ordered = [...database.values()].slice(2, 42).reverse()
+  const target = { ...record(1), id: 'c-\u{1f30a}' }
+  const last = { ...record(0), id: 'c-\ue000' }
+  ordered.push(target, last)
+  database = new Map(ordered.map(conversation => [conversation.id, conversation]))
+  const firstPage = ordered.slice(0, 40).map(row)
+  const boundary = firstPage[39]
+  const chat = useChatStore.getState
+  useChatStore.setState({ currentId: ordered[0].id, conversations: [ordered[0]], historyRows: firstPage })
+  persistence.renameRecordWithHistoryRow = jest.fn(async (id, title, timestamp) => {
+    if (!await renameRecord(id, title, timestamp)) return false
+    return row(database.get(id)!)
+  })
+  jest.mocked(persistence.loadHistoryPage)
+    .mockRejectedValueOnce(new Error('database unavailable'))
+    .mockImplementation(async () => ({
+      rows: [last, database.get(target.id)!].filter(conversation => conversation.updatedAt < boundary.updatedAt).map(row),
+      hasMore: false,
+    }))
+
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(updatedAt)
+  try {
+    expect(await chat().loadMore()).toBe(false)
+    expect(await chat().rename(target.id, 'Found and renamed')).toBe(true)
+  } finally { clock.mockRestore() }
+  const renamed = row(database.get(target.id)!)
+  expect(chat().historyRows).toEqual(updatedAt ? [renamed, ...firstPage] : [...firstPage, renamed])
+  expect(chat()).toMatchObject({ historyCursor: 'older', historyHasMore: true, historyPageFailed: true })
+  expect(await chat().loadMore({ retry: true })).toBe(true)
+
+  expect(chat().historyRows).toEqual(updatedAt ? [renamed, ...firstPage, row(last)] : [...firstPage, row(last), renamed])
+  expect(chat()).toMatchObject({ historyHasMore: false, historyPageFailed: false })
+  expect(persistence.loadHistoryPage).toHaveBeenNthCalledWith(2, { cursor: 'older', limit: 40 })
+  expect(persistence.loadRecord).not.toHaveBeenCalled()
+})
+
 it.each(['missing', 'locked', 'persistence error'] as const)('does not acknowledge an unloaded rename with %s', async reason => {
   const id = reason === 'missing' ? 'missing' : 'c-80'
   const title = 'Uncommitted title'

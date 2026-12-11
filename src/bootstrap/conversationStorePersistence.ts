@@ -25,6 +25,8 @@ export const conversationStorePersistence: ConversationStorePersistencePort =
     loadRecord: (conversationId, signal) => conversationPersistence.loadRecord(conversationId, signal),
     saveRecord: (conversation) => conversationPersistence.save(conversation),
     renameRecord: (conversationId, title, updatedAt) => conversationPersistence.renameRecord(conversationId, title, updatedAt),
+    renameRecordWithHistoryRow: (conversationId, title, updatedAt) =>
+      conversationPersistence.renameRecordWithHistoryRow(conversationId, title, updatedAt),
     persistRecoveredWorkspaceWritebackTrace: (conversationId, assistantMessageId, trace, signal) =>
       conversationPersistence.persistRecoveredWorkspaceWritebackTrace(conversationId, assistantMessageId, trace, signal),
     deleteRecord: (conversationId) => conversationPersistence.remove(conversationId),

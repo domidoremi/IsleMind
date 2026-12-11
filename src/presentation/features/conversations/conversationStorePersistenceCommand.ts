@@ -1,6 +1,7 @@
 import type {
   ConversationHistoryPage,
   ConversationHistoryPageInput,
+  ConversationHistoryRow,
   ConversationSearchPage,
   ConversationSearchPageInput,
   ConversationStorePersistencePort,
@@ -265,7 +266,9 @@ export function saveConversationUserTurn(
   }, conversation.id)
 }
 
-export function renameConversationRecord(conversationId: string, title: string, updatedAt: number, onCommitted?: () => void): Promise<boolean> {
+export function renameConversationRecord(
+  conversationId: string, title: string, updatedAt: number, onCommitted?: (row?: ConversationHistoryRow) => void,
+): Promise<boolean> {
   if (isConversationStoreRestoreBlocked()) return Promise.reject(new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR))
   const boundPersistence = requirePersistence()
   const rename: PendingConversationRename = { title, updatedAt, committed: false }
@@ -274,12 +277,18 @@ export function renameConversationRecord(conversationId: string, title: string, 
   pendingRecordRenames.set(conversationId, pending)
   return enqueueConversationMutation(async () => {
     try {
-      if (!boundPersistence.renameRecord) throw new Error('conversation_title_write_unavailable')
-      rename.committed = await boundPersistence.renameRecord(conversationId, title, updatedAt)
+      let result: boolean | ConversationHistoryRow
+      if (boundPersistence.renameRecordWithHistoryRow) {
+        result = await boundPersistence.renameRecordWithHistoryRow(conversationId, title, updatedAt)
+      } else {
+        if (!boundPersistence.renameRecord) throw new Error('conversation_title_write_unavailable')
+        result = await boundPersistence.renameRecord(conversationId, title, updatedAt)
+      }
+      rename.committed = Boolean(result)
       // Publish before the queue releases: snapshots taken while waiting retain
       // this result and snapshots taken afterwards already contain the new title.
-      if (rename.committed) {
-        try { onCommitted?.() } catch { /* An observer cannot reject a committed rename. */ }
+      if (result) {
+        try { onCommitted?.(result === true ? undefined : result) } catch { /* An observer cannot reject a committed rename. */ }
       }
       return rename.committed
     } finally {

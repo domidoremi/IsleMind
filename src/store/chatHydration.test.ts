@@ -172,7 +172,7 @@ it('still represents a successfully read empty database as empty, not as a start
 })
 
 it('keeps the cursor and earlier records after a page read fails, and retries it only on request', async () => {
-  const older = conversation('older')
+  const older = { ...conversation('older'), updatedAt: retained.updatedAt - 1 }
   loadHistoryPage.mockResolvedValueOnce({ rows: [historyRow(retained)], hasMore: true, nextCursor: 'retained-cursor' })
     .mockRejectedValueOnce(new Error('temporary lock conflict'))
     .mockResolvedValueOnce({ rows: [historyRow(retained), historyRow(older)], hasMore: false })

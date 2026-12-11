@@ -1036,6 +1036,41 @@ describe('addressed conversation titles through host SQLite', () => {
     } finally { native.close() }
   })
 
+  it('returns the saved history preview and status when renaming a conversation outside the first page', async () => {
+    const { native, repository } = referenceDatabase()
+    try {
+      const first = referenceRecord('first', 3)
+      const target = referenceRecord('target', 2)
+      target.messages.push({ id: 'answer', role: 'assistant', status: 'streaming', timestamp: 2,
+        content: '', responseText: '  Latest\nanswer  ' })
+      await repository.replaceAll([first, target])
+      const before = await repository.loadHistoryPage({ limit: 1 })
+      expect(before.rows.map(row => row.id)).toEqual([first.id])
+
+      const renamed = await repository.renameRecordWithHistoryRow(target.id, 'Search result renamed', 4)
+      expect(renamed).toEqual({ id: target.id, title: 'Search result renamed', updatedAt: 4,
+        preview: 'Latest answer', status: 'streaming' })
+      expect((await repository.loadHistoryPage({ limit: 1 })).rows).toEqual([renamed])
+      expect(await repository.loadHistoryPage({ limit: 1, cursor: before.nextCursor })).toEqual({ rows: [], hasMore: false })
+      expect(await repository.renameRecordWithHistoryRow('missing', 'Missing', 4)).toBe(false)
+      expect((await repository.loadRecord(target.id))?.messages).toEqual(target.messages)
+    } finally { native.close() }
+  })
+
+  it('rolls back a rename when its history row cannot be read in the write transaction', async () => {
+    const { native, repository } = referenceDatabase(sql => {
+      if (sql.includes('WITH history_page AS MATERIALIZED')) throw new Error('fixture history projection failure')
+    })
+    try {
+      const target = referenceRecord('target')
+      await repository.save(target)
+      await expect(repository.renameRecordWithHistoryRow(target.id, 'Pending title', 2)).rejects.toThrow('fixture history projection failure')
+      expect(native.query('SELECT title, updatedAt FROM conversation_records WHERE id = ?').get(target.id))
+        .toEqual({ title: target.title, updatedAt: target.updatedAt })
+      expect(await repository.loadRecord(target.id)).toEqual(target)
+    } finally { native.close() }
+  })
+
   it('rolls back the title index if updating normalized state fails and preserves a deferred legacy mirror', async () => {
     const { native, repository } = referenceDatabase()
     try {

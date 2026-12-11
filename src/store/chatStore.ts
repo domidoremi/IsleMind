@@ -409,7 +409,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const existingIds = new Set(current.historyRows.map(row => row.id))
         const appended = page.rows.filter(row => !existingIds.has(row.id))
         return {
-          historyRows: appended.length ? [...current.historyRows, ...appended] : current.historyRows,
+          historyRows: mergeOrderedHistoryRows(current.historyRows, appended),
           hasLoadedHistoryPage: true,
           historyCursor: page.nextCursor ?? null,
           historyHasMore: page.hasMore,
@@ -625,22 +625,25 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     // Keep the last saved title until this metadata-only write commits.
     const previousUpdatedAt = state.conversations.find(conversation => conversation.id === id)?.updatedAt
-    const write = trackConversationPersistence(renameConversationRecord(id, title, updatedAt, () => {
+    const write = trackConversationPersistence(renameConversationRecord(id, title, updatedAt, row => {
       // A page started before this commit can contain the old title even if
       // the affected chat was never opened. Retry that read against storage.
       historyRowRevision++
       if (readRevision !== conversationReadRevision) return
-      set(current => ({
-        conversations: current.conversations.some(conversation => conversation.id === id)
-          ? current.conversations.map(conversation => conversation.id === id ? {
-              ...conversation, title,
-              updatedAt: conversation.updatedAt === previousUpdatedAt ? updatedAt : Math.max(conversation.updatedAt, updatedAt),
-            } : conversation)
-          : current.conversations,
-        historyRows: current.historyRows.some(row => row.id === id)
-          ? current.historyRows.map(row => row.id === id ? { ...row, title, updatedAt } : row)
-          : current.historyRows,
-      }))
+      set(current => {
+        const existing = row ?? current.historyRows.find(item => item.id === id)
+        return {
+          conversations: current.conversations.some(conversation => conversation.id === id)
+            ? current.conversations.map(conversation => conversation.id === id ? {
+                ...conversation, title,
+                updatedAt: conversation.updatedAt === previousUpdatedAt ? updatedAt : Math.max(conversation.updatedAt, updatedAt),
+              } : conversation)
+            : current.conversations,
+          historyRows: existing
+            ? mergeOrderedHistoryRows(current.historyRows.filter(item => item.id !== id), [row ?? { ...existing, title, updatedAt }])
+            : current.historyRows,
+        }
+      })
     }))
     pendingConversationProjectionWrites.add(write)
     try { return await write } catch { return false }
@@ -1370,6 +1373,32 @@ function trackConversationPersistence<T>(operation: Promise<T>): Promise<T> {
 
 function prepareConversationsForStore(conversations: Conversation[]): Conversation[] {
   return sanitizeConversationGenerationParameterOverridesForStore(sanitizeConversationInternalOutputsForStore(sanitizeConversationAttachmentsForStore(sanitizeConversationTracesForStore(conversations))))
+}
+
+function compareHistoryRows(left: ConversationHistoryRow, right: ConversationHistoryRow): number {
+  if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt
+  // SQLite BINARY compares UTF-8, whose order follows Unicode code points.
+  for (let index = 0; index < left.id.length && index < right.id.length;) {
+    const leftPoint = left.id.codePointAt(index)!
+    const rightPoint = right.id.codePointAt(index)!
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint
+    index += leftPoint > 0xffff ? 2 : 1
+  }
+  return left.id.length - right.id.length
+}
+
+function mergeOrderedHistoryRows(rows: ConversationHistoryRow[], incoming: ConversationHistoryRow[]): ConversationHistoryRow[] {
+  if (!incoming.length) return rows
+  const last = rows.at(-1)
+  if (!last || compareHistoryRows(last, incoming[0]) <= 0) return [...rows, ...incoming]
+  // A renamed row may move past the current cursor before those rows are loaded.
+  const merged: ConversationHistoryRow[] = []
+  let next = 0
+  for (const row of rows) {
+    while (next < incoming.length && compareHistoryRows(incoming[next], row) < 0) merged.push(incoming[next++])
+    merged.push(row)
+  }
+  return merged.concat(incoming.slice(next))
 }
 
 async function readCurrentHistory<T>(
