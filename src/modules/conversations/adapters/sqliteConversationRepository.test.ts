@@ -1728,7 +1728,10 @@ it.each(['history', 'search', 'summary', 'lightweight history'] as const)('seeks
   }
   try {
     const tied = Array.from({ length: 130 }, (_, index) => referenceRecord(`tied-${String(index).padStart(3, '0')}`, 5))
-    await repository.replaceAll([referenceRecord('older:b', 4), ...tied.toReversed(), referenceRecord('older:a', 4), referenceRecord('newer', 6)])
+    await repository.replaceAll([
+      referenceRecord('older:b', 4.5), ...tied.toReversed(), referenceRecord('older:a', 4.5),
+      referenceRecord('oldest', 4), referenceRecord('newer', 6),
+    ])
     let cursor = '5:tied-127'
     if (kind === 'search') {
       const initial = await repository.loadSearchPage({ limit: 100 })
@@ -1741,13 +1744,13 @@ it.each(['history', 'search', 'summary', 'lightweight history'] as const)('seeks
     inspecting = true
     const first = await page(cursor)
     expect(first).toEqual({ ids: ['tied-128', 'tied-129', 'older:a'], hasMore: true,
-      nextCursor: kind === 'search' ? expect.stringMatching(/^search-v1:\d+:4:older%3Aa$/) : '4:older%3Aa',
+      nextCursor: kind === 'search' ? expect.stringMatching(/^search-v1:\d+:4\.5:older%3Aa$/) : '4.5:older%3Aa',
     })
     expect(plans).toEqual(expect.arrayContaining([
       expect.stringMatching(/SEARCH .*conversation_records_history_order \(updatedAt=\? AND id>\?\)/i),
       expect.stringMatching(/SEARCH .*conversation_records_history_order \(updatedAt<\?\)/i),
     ]))
-    expect(await page(first.nextCursor!)).toEqual({ ids: ['older:b'], hasMore: false })
+    expect(await page(first.nextCursor!)).toEqual({ ids: ['older:b', 'oldest'], hasMore: false })
   } finally { native.close() }
 })
 

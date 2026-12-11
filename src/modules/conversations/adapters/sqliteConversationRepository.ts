@@ -1507,8 +1507,12 @@ function preserveCommittedWorkspaceWritebackTraces(
   return changed || committedById.size ? { ...message, retrievalTrace: [...merged, ...committedById.values()] } : message
 }
 
+function isConversationPageTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Math.abs(value) <= Number.MAX_SAFE_INTEGER
+}
+
 function encodeConversationPageCursor(updatedAt: number | undefined, id: string): string {
-  if (!Number.isSafeInteger(updatedAt)) throw new ConversationRepositoryDataError()
+  if (!isConversationPageTimestamp(updatedAt)) throw new ConversationRepositoryDataError()
   return `${updatedAt}:${encodeURIComponent(id)}`
 }
 
@@ -1523,7 +1527,7 @@ function decodeConversationPageCursor(value: string | undefined): { updatedAt: n
   } catch {
     throw new ConversationRepositoryDataError()
   }
-  if (!Number.isSafeInteger(updatedAt) || !id) throw new ConversationRepositoryDataError()
+  if (!isConversationPageTimestamp(updatedAt) || !id) throw new ConversationRepositoryDataError()
   return { updatedAt, id }
 }
 
