@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.112",
-  "sourceAndroidVersionCode": 237,
-  "includedThroughCommit": "ca22a2c9c0533debb70a004e98030ffda33d31a3",
+  "sourceVersion": "1.1.113",
+  "sourceAndroidVersionCode": 238,
+  "includedThroughCommit": "35bd45e49c581e5da662f6280a6c9b9e3a4f7390",
   "lastUpdate": {
     "date": "2026-12-11",
-    "previousVersion": "1.1.111",
-    "previousVersionCommit": "fd75f5e2ec915259e2c71cb6bc5e6ee6cfc44751",
-    "previousIncludedThroughCommit": "f3d8a375f18cab4e29aa62011d1bdcf8a3cda454",
+    "previousVersion": "1.1.112",
+    "previousVersionCommit": "8b40a0d806112a5766b1a368ce5ef5ee3d75f793",
+    "previousIncludedThroughCommit": "ca22a2c9c0533debb70a004e98030ffda33d31a3",
     "verifiedLatestPushes": [
-      "ca22a2c9c0533debb70a004e98030ffda33d31a3"
+      "35bd45e49c581e5da662f6280a6c9b9e3a4f7390"
     ],
-    "checkpointReason": "设置草稿的放弃修改确认和已保存 Agent 的导出、删除确认现在按焦点与组件生命周期退役旧请求，避免失焦后过期确认清空草稿、执行旧导航或继续未经当前确认的操作。此次草稿一致性与删除确认修复足以形成源码补丁版本。相关 19 套件共 703 项回归测试及排除用户正在修改文件的 TypeScript 检查已通过；真实浏览器焦点事件顺序、多页面联合浏览器遍历和真机运行仍未验证。修复提交已推送到 main；APK 候选和 lastPublication 保持原有身份。"
+    "checkpointReason": "场景配置捕获现在串行处理最新路由意图，旧捕获结果与错误不会覆盖新页面，忙碌期间的新请求保留到操作结算，替换未保存草稿前通过当前意图的确认，并同步预览目标。此次草稿一致性与会话配置正确性修复足以形成源码补丁版本。相关 4 套件共 64 项回归测试及排除用户正在修改文件的 TypeScript 检查已通过，含真实 Expo Router 参数复用的两项测试；真实浏览器与原生设备运行仍未验证。修复提交已推送到 main；APK 候选和 lastPublication 保持原有身份。"
   },
   "lastPublication": {
     "date": "2026-12-07",
