@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { IsleButton, useIsleDialog } from '@/components/ui/isle'
 import { AppIcon } from '@/components/ui/AppIcon'
@@ -16,33 +17,42 @@ export function DeleteAllConversationsButton({ compact = false, disabled = false
   const loading = useChatStore(state => state.isLoading)
   const [deleting, setDeleting] = useState(false)
   const lifetime = useRef<AbortController | undefined>(undefined)
+  const confirmationLifetime = useRef<AbortController | undefined>(undefined)
   const locked = useRef(false)
   useEffect(() => {
     const controller = new AbortController()
     lifetime.current = controller
     return () => controller.abort()
   }, [])
+  useFocusEffect(useCallback(() => {
+    const controller = new AbortController()
+    confirmationLifetime.current = controller
+    return () => controller.abort()
+  }, []))
 
   async function removeAll() {
     const signal = lifetime.current?.signal
-    if (disabled || locked.current || !signal || signal.aborted || !hasConversations || loading) return
+    const confirmationSignal = confirmationLifetime.current?.signal
+    if (disabled || locked.current || !hasConversations || loading || !signal || signal.aborted
+      || !confirmationSignal || confirmationSignal.aborted) return
     locked.current = true
     onBusyChange?.(true)
+    let confirmed = false
     try {
-      const confirmed = await dialog.confirm({
+      confirmed = await dialog.confirm({
         title: t('conversation.deleteAll.title'),
         message: t('conversation.deleteAll.confirm'),
         confirmLabel: t('conversation.deleteAll.title'),
         cancelLabel: t('common.cancel'),
         tone: 'danger',
-        signal,
+        signal: confirmationSignal,
       })
-      if (!confirmed || signal.aborted) return
+      if (!confirmed || signal.aborted || confirmationSignal.aborted) return
       setDeleting(true)
       await deleteAllConversations(signal)
       if (!signal.aborted) dialog.toast({ title: t('conversation.deleteAll.done'), tone: 'mint' })
     } catch (error) {
-      if (!signal?.aborted) dialog.toast({
+      if (!signal.aborted && (confirmed || !confirmationSignal.aborted)) dialog.toast({
         title: t('conversation.deleteAll.failed'),
         message: t(error instanceof PortableImportRecoveryPendingError
           ? 'conversation.deleteAll.recoveryPending'
@@ -51,7 +61,7 @@ export function DeleteAllConversationsButton({ compact = false, disabled = false
       })
     } finally {
       locked.current = false
-      if (!signal?.aborted) { setDeleting(false); onBusyChange?.(false) }
+      if (!signal.aborted) { setDeleting(false); onBusyChange?.(false) }
     }
   }
 

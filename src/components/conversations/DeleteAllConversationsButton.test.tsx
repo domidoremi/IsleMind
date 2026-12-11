@@ -1,8 +1,10 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { createContext } from 'react'
 import { initializeConversationStorePersistence } from '@/bootstrap/conversationStorePersistence'
 import { PortableImportRecoveryPendingError } from '@/modules/data-management'
 import { DeleteAllConversationsButton } from './DeleteAllConversationsButton'
 
+const mockFocusContext = createContext(true)
 const mockConfirm = jest.fn()
 const mockToast = jest.fn()
 const mockClear = jest.fn()
@@ -14,6 +16,13 @@ jest.mock('@/bootstrap/portableImportRecovery', () => ({
   withSettledPortableImport: (work: () => Promise<void>) => mockWithSettledPortableImport(work),
 }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('expo-router', () => ({
+  useFocusEffect: (callback: () => void | (() => void)) => {
+    const React = require('react')
+    const focused = React.useContext(mockFocusContext)
+    React.useEffect(() => focused ? callback() : undefined, [callback, focused])
+  },
+}))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: Object.assign(
@@ -110,4 +119,94 @@ it('honors the maintenance lock and reports its own pending confirmation', async
   await screen.rerender(<DeleteAllConversationsButton onBusyChange={busy} />)
   await fireEvent.press(screen.getByRole('button', { name: 'conversation.deleteAll.title' }))
   expect(busy.mock.calls).toEqual([[true], [false]])
+})
+
+describe('delete-all confirmation focus lifetime', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
+    return { promise, resolve, reject }
+  }
+
+  async function renderFocusedButton() {
+    const onBusyChange = jest.fn()
+    const element = (focused: boolean) => (
+      <mockFocusContext.Provider value={focused}>
+        <DeleteAllConversationsButton onBusyChange={onBusyChange} />
+      </mockFocusContext.Provider>
+    )
+    const view = await render(element(true))
+    const button = () => view.getByRole('button', { name: 'conversation.deleteAll.title' })
+    return { button, onBusyChange, press: () => fireEvent.press(button()), focus: (focused: boolean) => view.rerender(element(focused)) }
+  }
+
+  it.each(['approval', 'rejection'] as const)('cancels a pending confirmation on blur and ignores late %s after refocus', async result => {
+    const review = deferred<boolean>()
+    mockConfirm.mockReturnValueOnce(review.promise)
+    const { onBusyChange, press, focus } = await renderFocusedButton()
+    await press()
+    const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+    await focus(false)
+    const abortedOnBlur = signal.aborted
+    await focus(true)
+    await press()
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(onBusyChange.mock.calls).toEqual([[true]])
+
+    await act(async () => {
+      if (result === 'approval') review.resolve(true)
+      else review.reject(new Error('Confirmation no longer active'))
+    })
+    expect(abortedOnBlur).toBe(true)
+    expect(mockWithSettledPortableImport).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(onBusyChange.mock.calls).toEqual([[true], [false]])
+
+    mockConfirm.mockResolvedValueOnce(true)
+    await press()
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(mockClear).toHaveBeenCalledTimes(1)
+    expect(mockToast).toHaveBeenCalledWith({ title: 'conversation.deleteAll.done', tone: 'mint' })
+  })
+
+  it('reports confirmation errors while the page is still focused', async () => {
+    mockConfirm.mockRejectedValueOnce(new Error('Confirmation unavailable'))
+    const { onBusyChange, press } = await renderFocusedButton()
+    await press()
+    expect(mockWithSettledPortableImport).not.toHaveBeenCalled()
+    expect(mockToast).toHaveBeenCalledWith({
+      title: 'conversation.deleteAll.failed', message: 'conversation.deleteAll.retryHint', tone: 'danger',
+    })
+    expect(onBusyChange.mock.calls).toEqual([[true], [false]])
+  })
+
+  it.each(['success', 'failure'] as const)('keeps an approved deletion locked through recovery and blur until %s', async outcome => {
+    const recovery = deferred<void>()
+    const deletion = deferred<void>()
+    mockConfirm.mockResolvedValueOnce(true)
+    mockWithSettledPortableImport.mockImplementationOnce(async work => { await recovery.promise; await work() })
+    mockClear.mockReturnValueOnce(deletion.promise)
+    const { button, onBusyChange, press, focus } = await renderFocusedButton()
+    await press()
+    expect(mockWithSettledPortableImport).toHaveBeenCalledTimes(1)
+    expect(mockClear).not.toHaveBeenCalled()
+    await focus(false)
+    expect(onBusyChange.mock.calls).toEqual([[true]])
+
+    await act(async () => { recovery.resolve() })
+    expect(mockClear).toHaveBeenCalledTimes(1)
+    expect(button()).toBeDisabled()
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(onBusyChange.mock.calls).toEqual([[true]])
+    await act(async () => {
+      if (outcome === 'success') deletion.resolve()
+      else deletion.reject(new Error('Storage unavailable'))
+    })
+    expect(onBusyChange.mock.calls).toEqual([[true], [false]])
+    expect(button()).toBeEnabled()
+    expect(mockToast.mock.calls).toEqual([[outcome === 'success'
+      ? { title: 'conversation.deleteAll.done', tone: 'mint' }
+      : { title: 'conversation.deleteAll.failed', message: 'conversation.deleteAll.retryHint', tone: 'danger' }]])
+  })
 })
