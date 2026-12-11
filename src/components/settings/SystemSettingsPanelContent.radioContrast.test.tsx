@@ -48,7 +48,10 @@ jest.mock('@/platform/native/androidApkUpdates', () => ({
   formatApkSizeBytes: (size: number) => `${size} B`,
 }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
-jest.mock('expo-router', () => ({ router: { push: jest.fn(), replace: jest.fn() } }))
+jest.mock('expo-router', () => ({
+  router: { push: jest.fn(), replace: jest.fn() },
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('expo-application', () => ({ nativeApplicationVersion: '1.0.0', nativeBuildVersion: '1' }))
 jest.mock('expo-constants', () => ({ expoConfig: {} }))
 jest.mock('animal-island-ui-rn', () => ({ ...jest.requireActual('animal-island-ui-rn'), RadioGroup: require('react-native').View }))

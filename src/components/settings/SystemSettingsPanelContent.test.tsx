@@ -53,6 +53,7 @@ jest.mock('@/bootstrap/pluginManifest', () => ({ loadPluginManifestCatalogSnapsh
 jest.mock('@/bootstrap/runtimeDiagnostics', () => ({ buildRuntimeDiagnosticsSummary: (...args: unknown[]) => mockBuildDiagnostics(...args) }))
 jest.mock('@/components/conversations/DeleteAllConversationsButton', () => ({ DeleteAllConversationsButton: () => null }))
 const mockAppLanguageContext = createContext('zh-CN')
+const mockFocusContext = createContext(true)
 let mockShowLocalizedTime = false
 const mockTranslate = (key: string, values?: { time?: string }) => mockShowLocalizedTime && values?.time ? `${key}: ${values.time}` : key
 const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilitySinkApiKey: mockReadObservabilityKey, setObservabilitySinkApiKey: mockWriteObservabilityKey, settings: {
@@ -63,6 +64,7 @@ const mockState = { providers: [], setLanguage: mockSetLanguage, getObservabilit
   apkUpdateChannel: 'stable' as 'stable' | 'every-release',
 } }
 let mockMotion = 'full'
+let mockFocused = true
 const mockDialog = { toast: jest.fn(), confirm: jest.fn(), notice: jest.fn(), banner: jest.fn(), dismissBanner: jest.fn(),
   hasPendingDialogs: () => false, subscribeDialogs: (_listener: () => void): (() => void) => () => undefined }
 const mockSettingsListeners = new Set<(state: typeof mockState) => void>()
@@ -118,7 +120,14 @@ jest.mock('@/i18n', () => ({ changeAppLanguage: jest.fn() }))
 jest.mock('@/modules/integrations', () => ({ resolveSearchProvider: () => 'off' }))
 jest.mock('@/presentation/features/settings/portableDataCommand', () => ({ clearPortableApplicationData: () => mockClearData(), exportPortableDataToJsonFile: (...args: unknown[]) => mockExportData(...args), importPortableDataFromJsonFile: (...args: unknown[]) => mockImportData(...args) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: require('react').useContext(mockAppLanguageContext) } }) }))
-jest.mock('expo-router', () => ({ router: { push: jest.fn(), replace: jest.fn() } }))
+jest.mock('expo-router', () => ({
+  router: { push: jest.fn(), replace: jest.fn() },
+  useFocusEffect: (callback: () => void | (() => void)) => {
+    const React = require('react')
+    const focused = React.useContext(mockFocusContext)
+    React.useEffect(() => focused ? callback() : undefined, [callback, focused])
+  },
+}))
 jest.mock('expo-application', () => ({ nativeApplicationVersion: '1.0.0', nativeBuildVersion: '1' }))
 jest.mock('expo-constants', () => ({ expoConfig: {} }))
 jest.mock('@/platform/native/androidApkUpdates', () => ({
@@ -180,6 +189,7 @@ beforeEach(() => {
   mockLoadCatalog.mockReset().mockResolvedValue({})
   mockClearLog.mockReset().mockResolvedValue(undefined)
   mockMotion = 'full'
+  mockFocused = true
   mockShowLocalizedTime = false
   mockState.settings.themeId = 'material'
   mockState.settings.backgroundMotion = undefined
@@ -1487,6 +1497,147 @@ it('cancels a pending log-clear confirmation when the panel changes', async () =
   await act(() => confirmation.resolve(true))
   expect(signal.aborted).toBe(true)
   expect(mockClearLog).not.toHaveBeenCalled()
+})
+
+describe('runtime-log clear focus lifetime', () => {
+  async function logClearScreen() {
+    mockBuildDiagnostics.mockResolvedValueOnce({
+      timeline: { repairPlan: { tasks: [] } },
+      log: { size: 100, maxBytes: 500, path: 'file:///focused-runtime-log.json' },
+    })
+    const element = () => <mockFocusContext.Provider value={mockFocused}><SystemSettingsPanelContent panel="diagnostics" /></mockFocusContext.Provider>
+    const screen = await render(element())
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRun' }))
+    await openRuntimeLogDetails(screen)
+    return {
+      screen,
+      clear: () => fireEvent.press(screen.getByRole('button', { name: 'settings.runtimeLogClear' })),
+      focus: async (focused: boolean) => { mockFocused = focused; await screen.rerender(element()) },
+    }
+  }
+
+  function expectRetainedSnapshot(screen: Awaited<ReturnType<typeof render>>) {
+    expect(screen.getByText('settings.runtimeLogState')).toBeTruthy()
+    expect(screen.getByText('maintenanceExperience.checkedAt')).toBeTruthy()
+    expect(screen.getByText('file:///focused-runtime-log.json')).toBeTruthy()
+    expect(screen.queryByText('maintenanceExperience.logUnknown')).toBeNull()
+    expect(mockBuildDiagnostics).toHaveBeenCalledTimes(1)
+  }
+
+  it('cancels a pending review on blur while keeping the page mounted and the command locked', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, clear, focus } = await logClearScreen()
+    try {
+      await clear()
+      const signal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
+      await focus(false)
+      expect(signal.aborted).toBe(true)
+      expect(screen.getByRole('button', { name: 'settings.runtimeLogClear' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.runtimeLogCopy' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' })).toBeDisabled()
+      expectRetainedSnapshot(screen)
+      expect(mockClearLog).not.toHaveBeenCalled()
+      expect(mockDialog.toast).not.toHaveBeenCalled()
+      await act(async () => { review.resolve(true); await review.promise })
+      expect(mockClearLog).not.toHaveBeenCalled()
+      expectRetainedSnapshot(screen)
+      expect(mockDialog.toast).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('ignores stale approval after refocus, retains diagnostics and accepts fresh consent', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, clear, focus } = await logClearScreen()
+    try {
+      await clear()
+      await focus(false)
+      await focus(true)
+      expect(screen.getByRole('button', { name: 'settings.runtimeLogClear' })).toBeDisabled()
+      await act(async () => { review.resolve(true); await review.promise })
+      expect(mockClearLog).not.toHaveBeenCalled()
+      expectRetainedSnapshot(screen)
+      expect(mockDialog.toast).not.toHaveBeenCalled()
+      expect(mockDialog.notice).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'settings.runtimeLogClear' })).toBeEnabled()
+      await clear()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(mockClearLog).toHaveBeenCalledTimes(1)
+      expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogCleared', tone: 'amber' })
+      expect(screen.getByText('maintenanceExperience.logUnknown')).toBeTruthy()
+      expect(screen.queryByText('maintenanceExperience.checkedAt')).toBeNull()
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('suppresses an expired review rejection after refocus and accepts fresh consent', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, clear, focus } = await logClearScreen()
+    try {
+      await clear()
+      await focus(false)
+      await focus(true)
+      await act(async () => { review.reject(new Error('Review rejected after blur')); await review.promise.catch(() => undefined) })
+      expect(mockClearLog).not.toHaveBeenCalled()
+      expectRetainedSnapshot(screen)
+      expect(mockDialog.toast).not.toHaveBeenCalled()
+      expect(mockDialog.notice).not.toHaveBeenCalled()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByRole('button', { name: 'settings.runtimeLogClear' })).toBeEnabled()
+      await clear()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(mockClearLog).toHaveBeenCalledTimes(1)
+      expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogCleared', tone: 'amber' })
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it.each(['success', 'failure'] as const)('keeps an invoked clear locked across blur until its real promise settles: %s', async outcome => {
+    const commit = deferred<void>()
+    mockClearLog.mockReturnValueOnce(commit.promise)
+    const { screen, clear, focus } = await logClearScreen()
+    try {
+      await clear()
+      expect(mockClearLog).toHaveBeenCalledTimes(1)
+      await focus(false)
+      await focus(true)
+      expect(screen.getByRole('button', { name: 'settings.runtimeLogClear' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.runtimeLogCopy' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.runtimeDiagnosticsRefresh' })).toBeDisabled()
+      const clearProps = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === 'settings.runtimeLogClear')![0]
+      await act(() => { clearProps.onPress?.({} as any) })
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+      expect(mockClearLog).toHaveBeenCalledTimes(1)
+      expectRetainedSnapshot(screen)
+      expect(mockDialog.toast).not.toHaveBeenCalled()
+      await act(async () => {
+        if (outcome === 'success') commit.resolve()
+        else commit.reject(new Error('Invoked clear failed after blur'))
+        await commit.promise.catch(() => undefined)
+      })
+      expect(screen.getByRole('button', { name: 'settings.runtimeLogClear' })).toBeEnabled()
+      if (outcome === 'success') {
+        expect(mockDialog.toast).toHaveBeenCalledWith({ title: 'settings.runtimeLogCleared', tone: 'amber' })
+        expect(screen.getByText('maintenanceExperience.logUnknown')).toBeTruthy()
+        expect(screen.queryByText('maintenanceExperience.checkedAt')).toBeNull()
+      } else {
+        expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.runtimeLogClearFailed', tone: 'danger' }))
+        expectRetainedSnapshot(screen)
+      }
+    } finally {
+      await act(async () => { commit.resolve(); await commit.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
 })
 
 it('keeps log clearing a separate command and invalidates its previous snapshot', async () => {

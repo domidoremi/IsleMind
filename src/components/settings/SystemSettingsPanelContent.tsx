@@ -11,7 +11,7 @@ import { Platform, StyleSheet, View, type GestureResponderEvent, type ViewStyle 
 import { Text } from '@/components/ui/AppText'
 import { FeedbackGlyph } from '@/components/ui/FeedbackGlyph'
 
-import { router } from 'expo-router'
+import { router, useFocusEffect } from 'expo-router'
 import * as Application from 'expo-application'
 import Constants from 'expo-constants'
 import sourceAppConfig from '../../../app.json'
@@ -365,6 +365,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const [cancellingApk, setCancellingApk] = useState(false)
   const diagnosticsOperation = useSettingsOperation(panel)
   const logOperation = useSettingsOperation(panel)
+  const logClearConfirmation = useRef<AbortController | undefined>(undefined)
+  useFocusEffect(useCallback(() => {
+    const retire = () => logClearConfirmation.current?.abort()
+    retire()
+    return retire
+  }, []))
   const clipboardWritePending = useSyncExternalStore(subscribeWebClipboardWrites, isWebClipboardWritePending, isWebClipboardWritePending)
   const logCopyPending = Platform.OS === 'web' && clipboardWritePending
   const maintenanceOperation = useSettingsOperation(panel)
@@ -1145,13 +1151,19 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   async function clearRuntimeLogFile(signal: AbortSignal) {
+    if (signal.aborted) return
+    const confirmation = new AbortController()
+    const abort = () => confirmation.abort(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    logClearConfirmation.current = confirmation
     try {
       const confirmed = await dialog.confirm({ title: t('settings.runtimeLogClear'),
-        message: t('maintenanceExperience.clearLogScope'), tone: 'danger', signal,
+        message: t('maintenanceExperience.clearLogScope'), tone: 'danger', signal: confirmation.signal,
         confirmLabel: t('settings.runtimeLogClear'), cancelLabel: t('common.cancel') })
-      if (!confirmed || signal.aborted) return
+      if (!confirmed || signal.aborted || confirmation.signal.aborted) return
       const { clearRuntimeLog } = await import('@/platform/native/runtimeLog')
-      if (signal.aborted) return
+      if (signal.aborted || confirmation.signal.aborted) return
+      if (logClearConfirmation.current === confirmation) logClearConfirmation.current = undefined
       await clearRuntimeLog()
       if (!signal.aborted) {
         setDiagnostics(null)
@@ -1159,11 +1171,14 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
         dialog.toast({ title: t('settings.runtimeLogCleared'), tone: 'amber' })
       }
     } catch (error) {
-      if (!signal.aborted) dialog.toast({
+      if (!signal.aborted && !confirmation.signal.aborted) dialog.toast({
         title: t('settings.runtimeLogClearFailed'),
         message: userFacingErrorDetail(error),
         tone: 'danger',
       })
+    } finally {
+      signal.removeEventListener('abort', abort)
+      if (logClearConfirmation.current === confirmation) logClearConfirmation.current = undefined
     }
   }
 
