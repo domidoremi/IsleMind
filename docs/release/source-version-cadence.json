@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.124",
-  "sourceAndroidVersionCode": 249,
-  "includedThroughCommit": "acc561432fda59918c922582a4ddb7fd26e84071",
+  "sourceVersion": "1.1.125",
+  "sourceAndroidVersionCode": 250,
+  "includedThroughCommit": "40b5c86f1865b13d60d126ac8732334787a36cfd",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.123",
-    "previousVersionCommit": "ca3468c2421591cc0189369df4a4251ce6090eff",
-    "previousIncludedThroughCommit": "ac3fc247a28562fe1e127ae486dec140397ae92a",
+    "previousVersion": "1.1.124",
+    "previousVersionCommit": "1515cff63143bda6af9c7ab5aebc81b9acc3fbc8",
+    "previousIncludedThroughCommit": "acc561432fda59918c922582a4ddb7fd26e84071",
     "verifiedLatestPushes": [
-      "81509758f46c8e71120359641dcd2123834fc538",
-      "acc561432fda59918c922582a4ddb7fd26e84071"
+      "a5eb1e0fc09b47bfef4be6a450d2f5ffaeb45438",
+      "40b5c86f1865b13d60d126ac8732334787a36cfd"
     ],
-    "checkpointReason": "任务启动失败后保留用户选择的助手，修复备份中的小数时间戳导致会话历史、全文搜索和来源选择无法翻页的问题。两项修复均已推送到main。助手任务界面112项、SQLite会话仓库91项、备份数据127项、任务来源选择器9项测试通过，覆盖四个分页入口和同一时间戳内的翻页顺序。排除用户原有未提交导航测试的TypeScript检查通过。真实浏览器、真机备份恢复和实际助手启动还没验证。"
+    "checkpointReason": "从搜索结果重命名会话后，普通历史保留该条目和翻页位置。历史滚动结束后恢复查找当前对话按钮。两项修复均已推送到main。历史状态与界面109项、SQLite会话仓库与增量保存93项测试通过。排除用户原有未提交导航测试的TypeScript检查通过。原生真机滚动还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
