@@ -2496,7 +2496,7 @@ function testProductionMessageRuntimeBoundary() {
   const messageBubbleActionsSource = fs.readFileSync(path.join(root, 'src/components/chat/chatMessageBubbleActions.ts'), 'utf8')
   const chatRunnerPath = path.join(root, 'src/services/chatRunner.ts')
 
-  assert.ok(actionCommandSource.includes("from '@/platform/native/clipboard'"), 'the presentation command uses the shared platform clipboard composition')
+  assert.ok(actionCommandSource.includes("from '@/presentation/app-shell/clipboardRuntime'"), 'the presentation command uses the app clipboard binding')
   assert.ok(actionCommandSource.includes('writeText: writeClipboardText'), 'the presentation command injects the shared clipboard writer')
   assert.equal(actionCommandSource.includes("from 'expo-clipboard'"), false, 'the presentation command cannot bypass shared clipboard ownership')
   assert.equal(actionControllerSource.includes("from 'expo-clipboard'"), false, 'the injected controller remains platform independent')

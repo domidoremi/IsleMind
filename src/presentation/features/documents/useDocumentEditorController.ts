@@ -3,7 +3,7 @@ import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'exp
 import { usePreventRemove, type NavigationAction, type NavigationProp, type ParamListBase } from 'expo-router/react-navigation'
 import { AccessibilityInfo, AppState, BackHandler, Platform } from 'react-native'
 import type { TextInput } from '@/components/ui/AppText'
-import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/presentation/app-shell/clipboardRuntime'
 import { useTranslation } from 'react-i18next'
 import { useActionFeedback } from '@/hooks/useActionFeedback'
 import { useIsleDialog } from '@/components/ui/isle'

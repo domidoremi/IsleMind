@@ -11,8 +11,9 @@ import { fontFamilyForTheme } from '@/theme/font'
 import { getColors } from '@/theme/colors'
 import { resolveBackgroundEnvironment } from '@/theme/backgroundEnvironment'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
-import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
+import { isWebClipboardWritePending, writeClipboardText } from './clipboardRuntime'
 
+jest.unmock('./clipboardRuntime')
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 let mockFamily: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
@@ -83,7 +84,8 @@ const imports: Record<string, unknown> = {
   '@/hooks/useAppTheme': { useAppTheme },
   '@/hooks/useActionFeedback': require('@/hooks/useActionFeedback'),
   '@/components/ui/ActionFeedback': require('@/components/ui/ActionFeedback'),
-  '@/platform/native/clipboard': require('@/platform/native/clipboard'),
+  '@/presentation/app-shell/clipboardRuntime': require('./clipboardRuntime'),
+  '@/bootstrap/clipboardRuntime': require('@/bootstrap/clipboardRuntime'),
   '@/hooks/useMotionPreference': { useMotionPreference: () => mockMotion },
   '@/theme/useAppFontsReady': require('@/theme/useAppFontsReady'),
   '@/components/updates/useAppUpdateActivityBridge': { useAppUpdateActivityBridge: () => ({}) },

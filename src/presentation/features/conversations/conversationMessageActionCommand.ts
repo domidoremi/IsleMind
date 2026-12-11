@@ -1,5 +1,5 @@
 import { st } from '@/i18n/service'
-import { writeClipboardText } from '@/platform/native/clipboard'
+import { writeClipboardText } from '@/presentation/app-shell/clipboardRuntime'
 import { getWorkflowPendingActionFromMessage } from '@/presentation/features/conversations/workflowMessageActionSelectors'
 import { getWorkflowSkillSuggestionFromMessage } from '@/presentation/features/conversations/workflowSkillSuggestionSelector'
 import {

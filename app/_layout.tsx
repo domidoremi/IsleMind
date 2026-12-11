@@ -40,8 +40,11 @@ import {
 } from '@/platform/native/androidCompatibilityPolicy'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import { assistantExecutionHost } from '@/bootstrap/assistantExecutionHostRuntime'
-import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/platform/native/clipboard'
+import { initializeClipboardRuntime } from '@/bootstrap/clipboardRuntime'
+import { isWebClipboardWritePending, subscribeWebClipboardWrites, writeClipboardText } from '@/presentation/app-shell/clipboardRuntime'
 
+// The root error boundary can render before application bootstrap completes.
+initializeClipboardRuntime()
 initI18n()
 
 const SETTINGS_PROVIDER_SCREEN_OPTIONS: NativeStackNavigationOptions = {

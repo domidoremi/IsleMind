@@ -43,6 +43,13 @@ jest.mock('react-native-worklets', () =>
 )
 require('react-native-reanimated').setUpTests()
 
+// Screens rendered without the root layout still share the clipboard adapter.
+jest.mock('./src/presentation/app-shell/clipboardRuntime', () => {
+  const runtime = jest.requireActual('./src/presentation/app-shell/clipboardRuntime')
+  runtime.bindClipboardRuntime(require('./src/platform/native/clipboard'))
+  return runtime
+})
+
 // Silence the warning: Animated: `useNativeDriver` is not supported
 jest.mock('react-native/src/private/animated/NativeAnimatedHelper')
 
