@@ -366,8 +366,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const diagnosticsOperation = useSettingsOperation(panel)
   const logOperation = useSettingsOperation(panel)
   const logClearConfirmation = useRef<AbortController | undefined>(undefined)
+  const maintenanceConfirmation = useRef<AbortController | undefined>(undefined)
   useFocusEffect(useCallback(() => {
-    const retire = () => logClearConfirmation.current?.abort()
+    const retire = () => {
+      logClearConfirmation.current?.abort()
+      maintenanceConfirmation.current?.abort()
+    }
     retire()
     return retire
   }, []))
@@ -669,23 +673,39 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     if (deletingConversations) return
     void maintenanceOperation.run(async signal => {
       setMaintenanceOutcome(null)
-      const confirmed = await dialog.confirm({
-        title: t(kind === 'reset' ? 'settings.resetSettings' : 'settings.clearData'),
-        message: t(kind === 'reset' ? 'maintenanceExperience.resetScope' : 'maintenanceExperience.clearScope'),
-        tone: 'danger', signal,
-        confirmLabel: t(kind === 'reset' ? 'settings.reset' : 'settings.clearData'),
-        cancelLabel: t('common.cancel'),
-      })
-      if (!confirmed || signal.aborted) return
+      const confirmation = new AbortController()
+      const abort = () => confirmation.abort(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+      maintenanceConfirmation.current = confirmation
       try {
-        if (kind === 'reset') await resetPersistedSettings(signal)
-        else await clearPortableApplicationData()
-      } catch (error) {
-        if (!(error instanceof PortableImportRecoveryPendingError)) throw error
-        if (!signal.aborted) setMaintenanceOutcome(kind === 'reset' ? 'resetRecoveryPending' : 'clearRecoveryPending')
-        return
+        let confirmed: boolean
+        try {
+          confirmed = await dialog.confirm({
+            title: t(kind === 'reset' ? 'settings.resetSettings' : 'settings.clearData'),
+            message: t(kind === 'reset' ? 'maintenanceExperience.resetScope' : 'maintenanceExperience.clearScope'),
+            tone: 'danger', signal: confirmation.signal,
+            confirmLabel: t(kind === 'reset' ? 'settings.reset' : 'settings.clearData'),
+            cancelLabel: t('common.cancel'),
+          })
+        } catch (error) {
+          if (signal.aborted || confirmation.signal.aborted) return
+          throw error
+        }
+        if (!confirmed || signal.aborted || confirmation.signal.aborted) return
+        if (maintenanceConfirmation.current === confirmation) maintenanceConfirmation.current = undefined
+        try {
+          if (kind === 'reset') await resetPersistedSettings(signal)
+          else await clearPortableApplicationData()
+        } catch (error) {
+          if (!(error instanceof PortableImportRecoveryPendingError)) throw error
+          if (!signal.aborted) setMaintenanceOutcome(kind === 'reset' ? 'resetRecoveryPending' : 'clearRecoveryPending')
+          return
+        }
+        if (!signal.aborted) setMaintenanceOutcome(kind === 'reset' ? 'resetDone' : 'clearDone')
+      } finally {
+        signal.removeEventListener('abort', abort)
+        if (maintenanceConfirmation.current === confirmation) maintenanceConfirmation.current = undefined
       }
-      if (!signal.aborted) setMaintenanceOutcome(kind === 'reset' ? 'resetDone' : 'clearDone')
     })
   }
 

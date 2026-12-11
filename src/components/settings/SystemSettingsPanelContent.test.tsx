@@ -1201,7 +1201,10 @@ it.each(['reset', 'clear'] as const)('serializes %s confirmation and waits for d
   expect(screen.getByRole('button', { name: label })).toBeDisabled()
   await act(() => confirm.resolve(true))
   expect(command).toHaveBeenCalledTimes(1)
-  if (kind === 'reset') expect(command).toHaveBeenCalledWith(mockDialog.confirm.mock.calls[0][0].signal)
+  if (kind === 'reset') {
+    expect(command).toHaveBeenCalledWith(expect.any(AbortSignal))
+    expect((command.mock.calls[0][0] as AbortSignal).aborted).toBe(false)
+  }
   expect(screen.queryByText(`maintenanceExperience.${kind}Done`)).toBeNull()
   await act(() => commit.resolve())
   expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
@@ -1241,6 +1244,145 @@ it.each(['reset', 'clear'] as const)('reports that pending import recovery preve
   expect(command).toHaveBeenCalledTimes(2)
   expect(screen.queryByText(`maintenanceExperience.${kind}RecoveryPending`)).toBeNull()
   expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
+})
+
+describe('maintenance confirmation focus lifetime', () => {
+  async function maintenanceScreen(kind: 'reset' | 'clear') {
+    const label = kind === 'reset' ? 'settings.resetSettings' : 'settings.clearData'
+    const element = () => <mockFocusContext.Provider value={mockFocused}><SystemSettingsPanelContent panel="danger" /></mockFocusContext.Provider>
+    const screen = await render(element())
+    return {
+      screen,
+      label,
+      command: kind === 'reset' ? mockResetSettings : mockClearData,
+      press: () => fireEvent.press(screen.getByRole('button', { name: label })),
+      focus: async (focused: boolean) => { mockFocused = focused; await screen.rerender(element()) },
+    }
+  }
+
+  function expectNoMaintenanceOutcome(screen: Awaited<ReturnType<typeof render>>) {
+    for (const outcome of ['resetDone', 'clearDone', 'resetRecoveryPending', 'clearRecoveryPending', 'maintenanceFailed']) {
+      expect(screen.queryByText(`maintenanceExperience.${outcome}`)).toBeNull()
+    }
+    expect(mockDialog.toast).not.toHaveBeenCalled()
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+  }
+
+  it.each(['reset', 'clear'] as const)('cancels pending %s review on blur without releasing its command lock', async kind => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, command, press, focus } = await maintenanceScreen(kind)
+    try {
+      await press()
+      const signal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
+      await focus(false)
+      expect(signal.aborted).toBe(true)
+      expect(screen.getByRole('button', { name: 'settings.resetSettings' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.clearData' })).toBeDisabled()
+      expect(command).not.toHaveBeenCalled()
+      expectNoMaintenanceOutcome(screen)
+      await act(async () => { review.resolve(true); await review.promise })
+      expect(command).not.toHaveBeenCalled()
+      expectNoMaintenanceOutcome(screen)
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it.each(['reset', 'clear'] as const)('ignores stale %s approval after refocus and accepts fresh consent', async kind => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, label, command, press, focus } = await maintenanceScreen(kind)
+    try {
+      await press()
+      await focus(false)
+      await focus(true)
+      expect(screen.getByRole('button', { name: label })).toBeDisabled()
+      await act(async () => { review.resolve(true); await review.promise })
+      expect(command).not.toHaveBeenCalled()
+      expectNoMaintenanceOutcome(screen)
+      expect(screen.getByRole('button', { name: label })).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(command).toHaveBeenCalledTimes(1)
+      expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
+      expect(screen.queryByText('maintenanceExperience.maintenanceFailed')).toBeNull()
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it.each(['reset', 'clear'] as const)('suppresses expired %s review rejection after refocus and accepts fresh consent', async kind => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, label, command, press, focus } = await maintenanceScreen(kind)
+    try {
+      await press()
+      await focus(false)
+      await focus(true)
+      await act(async () => { review.reject(new Error('Maintenance review rejected after blur')); await review.promise.catch(() => undefined) })
+      expect(command).not.toHaveBeenCalled()
+      expectNoMaintenanceOutcome(screen)
+      expect(screen.getByRole('button', { name: label })).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(command).toHaveBeenCalledTimes(1)
+      expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
+      expect(screen.queryByText('maintenanceExperience.maintenanceFailed')).toBeNull()
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it.each([
+    ['reset', 'success'], ['reset', 'failure'], ['clear', 'success'], ['clear', 'failure'],
+  ] as const)('keeps invoked %s locked across blur until its real promise settles: %s', async (kind, outcome) => {
+    const commit = deferred<void>()
+    const { screen, label, command, press, focus } = await maintenanceScreen(kind)
+    command.mockReturnValueOnce(commit.promise)
+    try {
+      await press()
+      expect(command).toHaveBeenCalledTimes(1)
+      const writeSignal = kind === 'reset' ? command.mock.calls[0][0] as AbortSignal : undefined
+      await focus(false)
+      expect(writeSignal?.aborted).not.toBe(true)
+      expect(screen.getByRole('button', { name: 'settings.resetSettings' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.clearData' })).toBeDisabled()
+      await focus(true)
+      expect(writeSignal?.aborted).not.toBe(true)
+      expect(screen.getByRole('button', { name: 'settings.resetSettings' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.clearData' })).toBeDisabled()
+      const props = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === label)![0]
+      await act(() => { props.onPress?.({} as any) })
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+      expect(command).toHaveBeenCalledTimes(1)
+      expectNoMaintenanceOutcome(screen)
+      await act(async () => {
+        if (outcome === 'success') commit.resolve()
+        else commit.reject(new Error('Invoked maintenance command failed after blur'))
+        await commit.promise.catch(() => undefined)
+      })
+      expect(screen.getByRole('button', { name: 'settings.resetSettings' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'settings.clearData' })).toBeEnabled()
+      if (outcome === 'success') {
+        expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
+        expect(screen.queryByText('maintenanceExperience.maintenanceFailed')).toBeNull()
+      } else {
+        expect(screen.getByText('maintenanceExperience.maintenanceFailed')).toBeTruthy()
+        expect(screen.queryByText(`maintenanceExperience.${kind}Done`)).toBeNull()
+        await press()
+        expect(command).toHaveBeenCalledTimes(2)
+        expect(screen.getByText(`maintenanceExperience.${kind}Done`)).toBeTruthy()
+        expect(screen.queryByText('maintenanceExperience.maintenanceFailed')).toBeNull()
+      }
+    } finally {
+      await act(async () => { commit.resolve(); await commit.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
 })
 
 it('does not treat unread logs as empty or offer duplicate diagnostic commands', async () => {
