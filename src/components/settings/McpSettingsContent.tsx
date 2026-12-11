@@ -1,7 +1,8 @@
 import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
 import { useSettingsStore } from '@/store/settingsStore'
-import { useId, useRef } from 'react'
+import { useCallback, useId, useRef } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { SettingsSection, SettingsSectionContext } from './SettingsSection'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { SettingsHelpButton } from './SettingsHelp'
@@ -64,6 +65,13 @@ export function McpSettingsContent() {
   const operationLock = useRef(false)
   const saveLock = useRef(false)
   const lifetime = useSettingsLifetime()
+  const removalConfirmation = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => removalConfirmation.current?.abort(), [])
+  useFocusEffect(useCallback(() => {
+    const retire = () => removalConfirmation.current?.abort()
+    retire()
+    return retire
+  }, []))
   const readGeneration = useRef(0)
   const draftServerId = useRef<string | null>(null)
   const { resetScroll } = useContext(SettingsSectionContext)
@@ -324,15 +332,19 @@ export function McpSettingsContent() {
     operationLock.current = true
     setPendingServerId(server.id)
     try {
-      const confirmed = await dialog.confirm({
-      title: t('mcp.deleteTitle'),
-      message: server.name,
-      confirmLabel: t('common.delete'),
-      cancelLabel: t('common.cancel'),
-      tone: 'danger',
-      signal,
-      }).catch(() => false)
-      if (!confirmed || signal?.aborted || saveLock.current) return
+      const controller = new AbortController()
+      removalConfirmation.current = controller
+      try {
+        const confirmed = await dialog.confirm({
+          title: t('mcp.deleteTitle'),
+          message: server.name,
+          confirmLabel: t('common.delete'),
+          cancelLabel: t('common.cancel'),
+          tone: 'danger',
+          signal: controller.signal,
+        }).catch(() => false)
+        if (!confirmed || controller.signal.aborted || signal?.aborted || saveLock.current) return
+      } finally { if (removalConfirmation.current === controller) removalConfirmation.current = undefined }
       readGeneration.current += 1
       setOperationError(undefined)
       await removeMcpServer(server.id, { expectedServer: server, signal })

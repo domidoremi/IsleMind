@@ -16,9 +16,10 @@ const mockToast = jest.fn()
 const mockConfirm = jest.fn()
 const mockNotice = jest.fn()
 const mockList = jest.fn(async (_options?: unknown) => mockServers)
+let mockFocused = true
 jest.mock('expo-router', () => ({
   useNavigation: jest.fn(),
-  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('@/bootstrap/mcpCatalog', () => ({ listMcpServers: (...args: unknown[]) => mockList(...args), refreshMcpManifest: (...args: unknown[]) => mockRefreshManifest(...args), upsertMcpServer: (...args: unknown[]) => mockUpsert(...args), removeMcpServer: (...args: unknown[]) => mockRemove(...args) }))
@@ -79,7 +80,7 @@ it('exposes busy tool approvals as disabled and keeps their captured state until
   expect(screen.getByRole('switch', { name: 'selected' })).toBeEnabled()
   expect(screen.getByRole('switch', { name: 'selected' }).props.accessibilityState.checked).toBe(true)
 })
-beforeEach(() => { mockServers = []; mockPresets = []; mockTarget = 'mcp-add'; mockEnabled = true; mockButtonPresses = {}; jest.clearAllMocks(); mockToast.mockReset(); mockList.mockReset().mockImplementation(async () => mockServers); mockConfirm.mockReset().mockResolvedValue(false) })
+beforeEach(() => { mockServers = []; mockPresets = []; mockTarget = 'mcp-add'; mockEnabled = true; mockFocused = true; mockButtonPresses = {}; jest.clearAllMocks(); mockToast.mockReset(); mockList.mockReset().mockImplementation(async () => mockServers); mockConfirm.mockReset().mockResolvedValue(false) })
 
 it('replaces a corrected URL warning with the current save failure and then its successful retry', async () => {
   let feedback = EMPTY_APP_TOAST_QUEUE
@@ -300,6 +301,76 @@ it('does not turn a late removal approval after unmount into a catalog mutation'
   expect(options.signal).toBeInstanceOf(AbortSignal)
   expect(options.signal.aborted).toBe(true)
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'mcp.deleted' }))
+})
+
+it('retires removal consent on blur and accepts a fresh confirmation after refocus', async () => {
+  mockTarget = undefined
+  const original = remoteServer()
+  mockServers = [original]
+  const confirmation = deferred<boolean>()
+  mockConfirm.mockReturnValueOnce(confirmation.promise)
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  const remove = mockButtonPresses['common.delete']
+  await fireEvent.press(screen.getByLabelText('common.delete'))
+  const options = mockConfirm.mock.calls.at(-1)![0]
+  mockFocused = false
+  await screen.rerender(<McpSettingsContent />)
+  mockFocused = true
+  await screen.rerender(<McpSettingsContent />)
+  await act(() => remove())
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText('common.delete')).toBeDisabled()
+  await act(async () => { confirmation.resolve(true); await confirmation.promise })
+
+  expect(mockRemove).not.toHaveBeenCalled()
+  expect(options.signal.aborted).toBe(true)
+  expect(mockServers).toEqual([original])
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'mcp.deleted' }))
+  expect(screen.getByLabelText('common.delete')).toBeEnabled()
+  mockConfirm.mockResolvedValueOnce(true)
+  mockRemove.mockImplementationOnce(async () => { mockServers = [] })
+  await fireEvent.press(screen.getByLabelText('common.delete'))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockRemove).toHaveBeenCalledTimes(1)
+  expect(mockRemove).toHaveBeenCalledWith(original.id, { expectedServer: original, signal: expect.any(AbortSignal) })
+  expect(screen.queryByTestId('mcp-server-detail-remote')).toBeNull()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'mcp.deleted' }))
+})
+
+it('finishes removal persistence already started before blur and keeps the operation locked', async () => {
+  mockTarget = undefined
+  mockServers = [remoteServer()]
+  const write = deferred<void>()
+  mockConfirm.mockResolvedValueOnce(true)
+  mockRemove.mockImplementationOnce(async () => { await write.promise; mockServers = [] })
+  const screen = await render(<McpSettingsContent />)
+  await fireEvent.press(screen.getByLabelText('Example MCP'))
+  const remove = mockButtonPresses['common.delete']
+  const refresh = mockButtonPresses['settingsSubsystem.refreshManifest']
+  try {
+    await fireEvent.press(screen.getByLabelText('common.delete'))
+    expect(mockRemove).toHaveBeenCalledTimes(1)
+    const options = mockRemove.mock.calls.at(-1)![1]
+    mockFocused = false
+    await screen.rerender(<McpSettingsContent />)
+    await act(() => { remove(); refresh() })
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(mockRemove).toHaveBeenCalledTimes(1)
+    expect(mockRefreshManifest).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('common.delete')).toBeDisabled()
+    expect(options.signal.aborted).toBe(false)
+    await act(async () => { write.resolve(); await write.promise })
+
+    mockFocused = true
+    await screen.rerender(<McpSettingsContent />)
+    expect(mockServers).toEqual([])
+    expect(screen.queryByTestId('mcp-server-detail-remote')).toBeNull()
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'mcp.deleted' }))
+    expect(mockRemove).toHaveBeenCalledTimes(1)
+    expect(options.signal.aborted).toBe(false)
+    expect(screen.queryByRole('alert')).toBeNull()
+  } finally { write.resolve() }
 })
 
 it('owns the removal prompt before awaiting approval and rejects duplicate clicks', async () => {
