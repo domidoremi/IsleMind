@@ -177,6 +177,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
   const scrollToIndexRetry = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeConversationScrollFrame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null)
   const currentConversationVisibilityFrame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null)
+  const syncCurrentConversationActionVisibilityRef = useRef<(() => void) | null>(null)
   const searchResetFrame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null)
   const searchResetKeyRef = useRef('')
   const lastNonSearchScrollOffsetRef = useRef(0)
@@ -549,6 +550,7 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     clearListInteractionReleaseTimer()
     clearListInteractionFailsafeTimer()
     listInteractionActiveRef.current = false
+    syncCurrentConversationActionVisibilityRef.current?.()
     flushPendingRelativeTimeRefresh()
     if (!persistentPagerGestureLockRef.current) releasePagerGestureForHistory()
   }, [clearListInteractionFailsafeTimer, clearListInteractionReleaseTimer, flushPendingRelativeTimeRefresh, releasePagerGestureForHistory])
@@ -732,13 +734,18 @@ function ConversationsScreenBody({ active = true, shellNavigation = false, onHom
     if (!visible && currentConversationActionLockedRef.current) clearCurrentConversationActionLock()
   }, [active, clearCurrentConversationActionLock, currentConversationIndex, isConversationIndexLikelyVisible, searchActive, searchPending, setCurrentConversationActionVisibility])
 
+  useLayoutEffect(() => {
+    syncCurrentConversationActionVisibilityRef.current = syncCurrentConversationActionVisibility
+    return () => { syncCurrentConversationActionVisibilityRef.current = null }
+  }, [syncCurrentConversationActionVisibility])
+
   const scheduleCurrentConversationActionVisibilitySync = useCallback(() => {
     if (currentConversationVisibilityFrame.current !== null) return
     currentConversationVisibilityFrame.current = requestAnimationFrame(() => {
       currentConversationVisibilityFrame.current = null
-      syncCurrentConversationActionVisibility()
+      syncCurrentConversationActionVisibilityRef.current?.()
     })
-  }, [syncCurrentConversationActionVisibility])
+  }, [])
 
   const scrollListToOffset = useCallback((offset: number, animated = false) => {
     const targetOffset = Math.max(0, Math.floor(offset))

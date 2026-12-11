@@ -74,7 +74,8 @@ jest.mock('@/components/ui/isle', () => {
   }
 })
 type RowData = React.ComponentProps<typeof import('@/components/conversations/ConversationRow').ConversationRow>['conversation']
-type MockListProps = Pick<ViewProps, 'accessibilityRole' | 'accessibilityLabel' | 'accessibilityState' | 'accessibilityValue' | 'aria-busy'> & {
+type MockListProps = Pick<ViewProps, 'accessibilityRole' | 'accessibilityLabel' | 'accessibilityState' | 'accessibilityValue' | 'aria-busy'> &
+  Pick<FlatListProps<RowData>, 'onScrollBeginDrag' | 'onScrollEndDrag' | 'onMomentumScrollBegin' | 'onMomentumScrollEnd'> & {
   data: RowData[]; renderItem: (args: { item: RowData; index: number }) => React.ReactNode
   ListEmptyComponent?: React.ReactNode; onEndReached?: () => void
   CellRendererComponent?: FlatListProps<RowData>['CellRendererComponent']
@@ -87,9 +88,11 @@ function mockHistoryList({ data, renderItem, ListEmptyComponent, CellRendererCom
   window?: { start: number; size: number; onScroll: FlatListProps<RowData>['onScroll'] }) {
   const { View } = require('react-native')
   const { accessibilityRole, accessibilityLabel, accessibilityState, accessibilityValue, 'aria-busy': ariaBusy, 'aria-describedby': describedBy } = props
+  const { onScrollBeginDrag, onScrollEndDrag, onMomentumScrollBegin, onMomentumScrollEnd } = props
   const start = window?.start ?? 0
   const visible = window ? data.slice(start, start + window.size) : data
   return <View {...{ accessibilityRole, accessibilityLabel, accessibilityState, accessibilityValue, onEndReached, onViewableItemsChanged, data, keyExtractor: props.keyExtractor }}
+    {...{ onScrollBeginDrag, onScrollEndDrag, onMomentumScrollBegin, onMomentumScrollEnd }}
     {...(window ? { onScroll: window.onScroll } : {})} testID={testID} aria-busy={ariaBusy} aria-describedby={describedBy}>
     {data.length ? visible.map((item, offset) => {
       const index = start + offset
@@ -377,6 +380,39 @@ it('ignores stale FlashList tokens without losing valid history row visibility',
   // A recycled holder can still identify the current conversation with its old index.
   await act(() => onViewableItemsChanged!({ viewableItems: [stale, token(data[0], 1)], changed: [] }))
   expect(screen.queryByRole('button', currentAction)).toBeNull()
+})
+
+it.each([
+  { release: 'a drag without momentum', momentum: false },
+  { release: 'the resulting momentum ends', momentum: true },
+])('shows Find current chat after $release without another viewability report', async ({ momentum }) => {
+  const older = Array.from({ length: 12 }, (_, index) => record(`older-${index}`, `Older chat ${index}`))
+  useChatStore.setState({ conversations: [recent, ...older] })
+  jest.useFakeTimers()
+  try {
+    const screen = await render(<ConversationsScreenContent />)
+    const list = screen.getByTestId('history-list')
+    const { data, onViewableItemsChanged } = list.props as MockListProps
+    const currentAction = { name: 'conversation.scrollToCurrent' }
+    const index = 8
+    const item = data[index]
+
+    await fireEvent(list, 'scrollBeginDrag')
+    await act(() => onViewableItemsChanged!({ viewableItems: [{ item, key: item.id, index, isViewable: true }], changed: [] }))
+    expect(screen.queryByRole('button', currentAction)).toBeNull()
+
+    await fireEvent(list, 'scrollEndDrag')
+    if (momentum) {
+      await fireEvent(list, 'momentumScrollBegin')
+      await act(() => { jest.advanceTimersByTime(200) })
+      expect(screen.queryByRole('button', currentAction)).toBeNull()
+      await fireEvent(list, 'momentumScrollEnd')
+    }
+    await act(() => { jest.advanceTimersByTime(200) })
+    expect(screen.getByRole('button', currentAction)).toBeVisible()
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 it('retains Web browse history while the ordered search list reports busy and ready states', async () => {
