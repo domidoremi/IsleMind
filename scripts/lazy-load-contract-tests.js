@@ -19,6 +19,10 @@ const settingsScreenSource = fs.readFileSync(
   path.join(root, 'src', 'components', 'settings', 'SystemSettingsPanelContent.tsx'),
   'utf8',
 )
+const settingsOperationSource = fs.readFileSync(
+  path.join(root, 'src', 'components', 'settings', 'useSettingsOperation.ts'),
+  'utf8',
+)
 const runtimeDiagnosticsDetailsSource = fs.readFileSync(
   path.join(root, 'src', 'components', 'settings', 'RuntimeDiagnosticsDetails.tsx'),
   'utf8',
@@ -45,6 +49,10 @@ const globalApkUpdatePromptSource = fs.readFileSync(
 )
 const apkUpdatePromptSource = fs.readFileSync(
   path.join(root, 'src', 'components', 'updates', 'useApkUpdatePrompt.tsx'),
+  'utf8',
+)
+const automaticApkUpdateInstallSource = fs.readFileSync(
+  path.join(root, 'src', 'components', 'updates', 'useAutomaticApkUpdateInstall.ts'),
   'utf8',
 )
 const lazyFactory = lazyLoadSource.match(
@@ -150,24 +158,42 @@ for (const [label, pattern] of [
   ['plugin manifest catalog', /import\('@\/bootstrap\/pluginManifest'\)/],
   ['Android status notification bridge', /import\('@\/bootstrap\/androidStatusNotification'\)/],
   ['runtime log implementation', /import\('@\/platform\/native\/runtimeLog'\)/],
-  ['Chat store destructive action', /import\('@\/store\/chatStore'\)/],
-  ['clipboard bridge', /import\('expo-clipboard'\)/],
   ['sharing bridge', /import\('expo-sharing'\)/],
 ]) {
   assert.match(settingsScreenSource, pattern, `Settings defers ${label} until its low-frequency action is used`)
 }
 assert.doesNotMatch(
   settingsScreenSource,
-  /^import (?!type\b).*from ['"](?:expo-(?:clipboard|sharing)|@\/(?:bootstrap\/pluginManifest|platform\/native\/(?:androidApkUpdates|runtimeLog)|bootstrap\/androidStatusNotification|store\/chatStore))['"]\s*$/gm,
+  /^import (?!type\b).*from ['"](?:expo-sharing|@\/(?:bootstrap\/pluginManifest|platform\/native\/(?:androidApkUpdates|runtimeLog)|bootstrap\/androidStatusNotification))['"]\s*$/gm,
   'Settings does not statically evaluate low-frequency native and diagnostics modules',
 )
 assert.match(
-  globalApkUpdatePromptSource,
-  /await import\('@\/platform\/native\/androidApkUpdates'\)/,
-  'automatic update installation keeps the native implementation behind explicit confirmation',
+  settingsScreenSource,
+  /import \{[^}]*\bclearPortableApplicationData\b[^}]*\} from '@\/presentation\/features\/settings\/portableDataCommand'[\s\S]*?await clearPortableApplicationData\(\)/,
+  'Settings delegates local data clearing to the portable data command',
+)
+assert.match(
+  settingsScreenSource,
+  /import \{[^}]*\bwriteClipboardText\b[^}]*\} from '@\/platform\/native\/clipboard'[\s\S]*?async function copyRuntimeLogTail\([\s\S]*?await writeClipboardText\(/,
+  'Settings copies runtime logs through the shared clipboard adapter',
 )
 assert.doesNotMatch(
-  `${globalApkUpdatePromptSource}\n${apkUpdatePromptSource}`,
+  settingsScreenSource,
+  /['"](?:expo-clipboard|@\/store\/chatStore)['"]/,
+  'Settings keeps direct clipboard and Chat store access behind its delegated commands',
+)
+assert.match(
+  globalApkUpdatePromptSource,
+  /latest\.current\.prompt\([\s\S]*?\)\.then\(\(consented\) => \{\s*if \(consented && mounted\.current\) return latest\.current\.startInstall\(consented\)/,
+  'the automatic update reminder starts installation after explicit confirmation',
+)
+assert.match(
+  automaticApkUpdateInstallSource,
+  /open: async \(prepared, options\) => \{\s*const native = await import\('@\/platform\/native\/androidApkUpdates'\)[\s\S]*?return native\.openPreparedApkInstaller\(prepared, options\)/,
+  'the installer callback loads the native APK module when it opens the prepared update',
+)
+assert.doesNotMatch(
+  `${globalApkUpdatePromptSource}\n${apkUpdatePromptSource}\n${automaticApkUpdateInstallSource}`,
   /^import (?!type\b).*from ['"]@\/platform\/native\/androidApkUpdates['"]\s*$/gm,
   'update reminder presentation does not eagerly evaluate native APK installation',
 )
@@ -193,13 +219,18 @@ assert.match(
 )
 assert.match(
   settingsScreenSource,
-  /diagnostics \? \([\s\S]*?<IsleDisclosure[\s\S]*?expanded=\{diagnosticDetailsOpen\}[\s\S]*?diagnosticDetailsOpen \? \([\s\S]*?<RuntimeDiagnosticsDetails[\s\S]*?: null[\s\S]*?: \([\s\S]*?runtimeDiagnosticsRun[\s\S]*?void refreshRuntimeDiagnostics\(\)/,
-  'Settings loads the heavy diagnostic projection only after an explicit disclosure action and exposes an explicit refresh action',
+  /\{diagnostics \? <View[^>]*>\s*<IsleDisclosure\b[\s\S]*?expanded=\{diagnosticDetailsOpen\}[\s\S]*?\{diagnosticDetailsOpen \? <RuntimeDiagnosticsDetails\b[^>]*\/> : null\}\s*<\/View> : null\}/,
+  'Settings mounts the deferred diagnostic detail when results exist and the disclosure is expanded',
 )
-assert.doesNotMatch(
+assert.match(
   settingsScreenSource,
-  /if \(!expandedGroups\.diagnostics \|\| diagnostics \|\| refreshingDiagnostics\) return[\s\S]*?void refreshRuntimeDiagnostics\(\)/,
-  'opening the diagnostics panel does not automatically evaluate low-frequency provider contracts',
+  /<IsleButton testID="settings-diagnostics-run"[\s\S]*?onPress=\{\(\) => void refreshRuntimeDiagnostics\(\)\}/,
+  'Settings exposes the diagnostics check as an explicit action',
+)
+assert.equal(
+  settingsScreenSource.match(/\brefreshRuntimeDiagnostics\b/g)?.length,
+  2,
+  'the diagnostics check appears only in its declaration and button handler',
 )
 assert.match(
   runtimeDiagnosticsDetailsSource,
@@ -213,8 +244,13 @@ assert.match(
 )
 assert.match(
   settingsScreenSource,
-  /const diagnosticsRefreshInFlightRef = useRef\(false\)[\s\S]*?if \(diagnosticsRefreshInFlightRef\.current\) return[\s\S]*?diagnosticsRefreshInFlightRef\.current = true[\s\S]*?diagnosticsRefreshInFlightRef\.current = false/,
-  'runtime diagnostics reject duplicate refresh work before React can publish the disabled button state',
+  /const diagnosticsOperation = useSettingsOperation\(panel\)[\s\S]*?async function refreshRuntimeDiagnostics\(\) \{\s*await diagnosticsOperation\.run\(/,
+  'runtime diagnostics refresh uses the settings operation for its panel',
+)
+assert.match(
+  settingsOperationSource,
+  /const locked = useRef\(false\)[\s\S]*?if \(locked\.current \|\| [^\n]+\) return\s*locked\.current = true\s*setBusy\(true\)[\s\S]*?await action\(controller\.signal\)[\s\S]*?finally \{\s*if \(lifetime\.current === controller\) locked\.current = false/,
+  'settings operations lock synchronously before starting work and release their lock on completion',
 )
 assert.doesNotMatch(
   settingsScreenSource,
@@ -227,13 +263,13 @@ assert.match(
   'the deferred diagnostic component owns the complete detail projection surface',
 )
 assert.equal(
-  runtimeDiagnosticsDetailsSource.match(/useWindowDimensions\(\)/g)?.length,
+  runtimeDiagnosticsDetailsSource.match(/\b(?:useWorkspaceViewport|useWindowDimensions)\(\)/g)?.length,
   1,
-  'diagnostic cards share one viewport subscription instead of subscribing per row',
+  'diagnostic cards share a single viewport read',
 )
 assert.match(
   runtimeDiagnosticsDetailsSource,
-  /const \{ colors \} = useAppTheme\(\)[\s\S]*?visibleRows\.map[\s\S]*?colors=\{colors\}[\s\S]*?compact=\{compact\}/,
+  /const \{ colors \} = useAppTheme\(\)\s*const \{ width, fontScale \} = useWorkspaceViewport\(\)[\s\S]*?visibleRows\.map[\s\S]*?colors=\{colors\}[\s\S]*?compact=\{compact\}/,
   'diagnostic cards receive shared theme and viewport projection props',
 )
 for (const marker of [
