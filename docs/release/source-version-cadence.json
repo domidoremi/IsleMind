@@ -17,20 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.126",
-  "sourceAndroidVersionCode": 251,
-  "includedThroughCommit": "55647280758a4ae604137549eadde3e9681febc6",
+  "sourceVersion": "1.1.127",
+  "sourceAndroidVersionCode": 252,
+  "includedThroughCommit": "cdeaf4b4ca714b8750532910381c1aac8ca61b43",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.125",
-    "previousVersionCommit": "7b2ade1f2646ce579778212654b5f4b775233b0e",
-    "previousIncludedThroughCommit": "40b5c86f1865b13d60d126ac8732334787a36cfd",
+    "previousVersion": "1.1.126",
+    "previousVersionCommit": "b73c1458a44431b964fe5e2925278abfd221afdf",
+    "previousIncludedThroughCommit": "55647280758a4ae604137549eadde3e9681febc6",
     "verifiedLatestPushes": [
-      "11cfa23ced403a4c06d96b3905f384c4dde7f0ac",
-      "926add531710e28e0dbbd8da27b3168bc54ce944",
-      "55647280758a4ae604137549eadde3e9681febc6"
+      "e5f9888f1bd820ad33fbe13852af67ce5b43cdde",
+      "dd7e124ea2c8cdf408067b3d1f622302d0b8604e",
+      "3f3e3b35c09e5c80415e0c81885db851afe2748c",
+      "59d6349ba5593bc4e16cc8b4141fac284e80aa70",
+      "cdeaf4b4ca714b8750532910381c1aac8ca61b43"
     ],
-    "checkpointReason": "文档删除后目录立即移除旧条目，删除期间发起的刷新保留正确结果。Web 知识库阅读页刷新时恢复丢失的键盘焦点。任务输出翻页保留完整的补充平面字符。三项修复均已推送到 main。文档定向回归、44 项 SQLite 文档测试、39 项知识库界面与导航测试、116 项任务界面与导航测试和 TypeScript 检查通过。真实浏览器键盘和原生设备交互还没验证。"
+    "checkpointReason": "等候来源摘录写入时，切换来源仍可添加摘录，返回原来源后保留本次选择。任务历史搜索匹配等价的 Unicode 写法。两项修复均已推送到 main。109 项来源详情测试、43 项来源导航、摘录与草稿命令测试、117 项任务界面与导航测试和 TypeScript 检查通过。真实浏览器和原生设备上的交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
