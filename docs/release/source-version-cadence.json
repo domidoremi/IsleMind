@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.123",
-  "sourceAndroidVersionCode": 248,
-  "includedThroughCommit": "ac3fc247a28562fe1e127ae486dec140397ae92a",
+  "sourceVersion": "1.1.124",
+  "sourceAndroidVersionCode": 249,
+  "includedThroughCommit": "acc561432fda59918c922582a4ddb7fd26e84071",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.122",
-    "previousVersionCommit": "e2fdda1d43fd3539ca7d983ad754de318f8214ee",
-    "previousIncludedThroughCommit": "bb6532ea477652a45dd5085c411d6162b5169c69",
+    "previousVersion": "1.1.123",
+    "previousVersionCommit": "ca3468c2421591cc0189369df4a4251ce6090eff",
+    "previousIncludedThroughCommit": "ac3fc247a28562fe1e127ae486dec140397ae92a",
     "verifiedLatestPushes": [
-      "970a4cd8c22fa420b963ef3c44dd1cac08710b7b",
-      "ac3fc247a28562fe1e127ae486dec140397ae92a"
+      "81509758f46c8e71120359641dcd2123834fc538",
+      "acc561432fda59918c922582a4ddb7fd26e84071"
     ],
-    "checkpointReason": "取消已失效的会话删除确认，避免离开设置页、会话列表失活或等待搜索时由迟到结果触发删除或错误提示。已获准的删除继续处理并反馈实际结果。两项修复及对应测试均已推送到main。会话删除、列表和主导航共91项回归通过，覆盖新增10项确认回归。排除用户原有未提交导航测试的TypeScript检查通过。实际持久化、真实浏览器及真机交互还没验证。"
+    "checkpointReason": "任务启动失败后保留用户选择的助手，修复备份中的小数时间戳导致会话历史、全文搜索和来源选择无法翻页的问题。两项修复均已推送到main。助手任务界面112项、SQLite会话仓库91项、备份数据127项、任务来源选择器9项测试通过，覆盖四个分页入口和同一时间戳内的翻页顺序。排除用户原有未提交导航测试的TypeScript检查通过。真实浏览器、真机备份恢复和实际助手启动还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
