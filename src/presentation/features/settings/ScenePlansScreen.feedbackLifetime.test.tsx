@@ -12,9 +12,10 @@ import {
 } from './settingsStorePersistenceCommand'
 
 const mockConfirm = jest.fn(async () => true)
+let mockFocused = true
 jest.mock('expo-router', () => ({
   router: { push: jest.fn(), dismissTo: jest.fn() },
-  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
   useNavigation: () => ({ dispatch: jest.fn() }),
   useNavigationContainerRef: () => ({ getRootState: () => undefined }),
 }))
@@ -87,6 +88,7 @@ let save: jest.Mock
 let port: ScenePlanWorkspacePort
 beforeEach(() => {
   Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' })
+  mockFocused = true
   mockConfirm.mockReset().mockResolvedValue(true)
   save = jest.fn(async () => undefined)
   persistence = {
@@ -199,6 +201,86 @@ it('retains failed deletion feedback for retry and keeps the successful deletion
   expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.deleted')
   expect(view.getByTestId('scene-feedback').props.accessibilityRole).not.toBe('alert')
   expect(useSettingsStore.getState().settings.scenePlans).toEqual([])
+})
+
+it('retires pending scene deletion consent on blur and accepts a fresh confirmation after refocus', async () => {
+  const confirmation = deferred<boolean>()
+  mockConfirm.mockImplementationOnce(() => confirmation.promise)
+  const removePlan = jest.fn(initialSettings.removeScenePlan)
+  useSettingsStore.setState({ removeScenePlan: removePlan })
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
+  await fireEvent.press(view.getByTestId('scene-delete'))
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+  const options = (mockConfirm as jest.Mock).mock.calls[0][0] as { signal: AbortSignal }
+  mockFocused = false
+  await view.rerender(workspace())
+  mockFocused = true
+  await view.rerender(workspace())
+  expect(view.getByTestId('scene-delete')).toBeDisabled()
+  await fireEvent.press(view.getByTestId('scene-delete'))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await act(async () => { confirmation.resolve(true); await confirmation.promise; await flushPersistedSettings() })
+
+  expect(removePlan).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(options.signal.aborted).toBe(true)
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([original])
+  expect(view.getByTestId('scene-name')).toHaveProp('value', original.name)
+  await waitFor(() => expect(view.getByTestId('scene-delete')).not.toBeDisabled())
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(view.getByTestId('scene-delete'))
+  await waitFor(() => expect(view.queryByTestId('scene-editor')).toBeNull())
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(removePlan).toHaveBeenCalledTimes(1)
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([])
+  expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.deleted')
+})
+
+it('cancels pending scene deletion consent when the screen unmounts', async () => {
+  const confirmation = deferred<boolean>()
+  mockConfirm.mockImplementationOnce(() => confirmation.promise)
+  const removePlan = jest.fn(initialSettings.removeScenePlan)
+  useSettingsStore.setState({ removeScenePlan: removePlan })
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
+  await fireEvent.press(view.getByTestId('scene-delete'))
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+  const options = (mockConfirm as jest.Mock).mock.calls[0][0] as { signal: AbortSignal }
+  await view.unmount()
+  expect(options.signal.aborted).toBe(true)
+  await act(async () => { confirmation.resolve(true); await confirmation.promise; await flushPersistedSettings() })
+  expect(removePlan).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(useSettingsStore.getState().settings.scenePlans).toEqual([original])
+})
+
+it('completes scene deletion persistence already started before blur', async () => {
+  const pending = deferred<void>()
+  const removePlan = jest.fn(initialSettings.removeScenePlan)
+  useSettingsStore.setState({ removeScenePlan: removePlan })
+  save.mockImplementationOnce(() => pending.promise)
+  const view = await screen()
+  await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
+  try {
+    await fireEvent.press(view.getByTestId('scene-delete'))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(removePlan).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0][0].scenePlans).toEqual([])
+    mockFocused = false
+    await view.rerender(workspace())
+    await act(async () => { pending.resolve(); await pending.promise; await flushPersistedSettings() })
+
+    expect(useSettingsStore.getState().settings.scenePlans).toEqual([])
+    mockFocused = true
+    await view.rerender(workspace())
+    expect(view.queryByTestId('scene-editor')).toBeNull()
+    expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.deleted')
+    expect(view.queryAllByRole('alert')).toHaveLength(0)
+    expect(removePlan).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledTimes(1)
+  } finally { pending.resolve() }
 })
 
 it.each(['create', 'save', 'delete'] as const)('waits for %s persistence without showing an optimistic template change as a conflict', async operation => {

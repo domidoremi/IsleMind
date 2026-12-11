@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -69,6 +70,13 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const [reviewingCapture, setReviewingCapture] = useState(false)
   const openedPlan = useRef<string | undefined>(undefined)
   const lifetime = useSettingsLifetime()
+  const confirmation = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => confirmation.current?.abort(), [])
+  useFocusEffect(useCallback(() => {
+    const retire = () => confirmation.current?.abort()
+    retire()
+    return retire
+  }, []))
   const dialog = useIsleDialog()
   const leave = useSettingsLeave()
   const signature = JSON.stringify(form)
@@ -224,8 +232,13 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       <IsleButton label={t('common.cancel')} disabled={busy} onPress={() => void leave(() => { clearDraft(); setTask(undefined) })} />
       {base?.plan ? <IsleButton testID="scene-delete" label={t('common.delete')} tone="danger" disabled={busy}
         onPress={() => void operation(async signal => {
-          if (!await dialog.confirm({ title: t('scenes.deleteTitle'), message: t('scenes.deleteMessage', { name: form.plan.name }),
-            confirmLabel: t('common.delete'), cancelLabel: t('common.cancel'), tone: 'danger', signal }) || signal.aborted) return
+          const controller = new AbortController()
+          confirmation.current = controller
+          try {
+            if (!await dialog.confirm({ title: t('scenes.deleteTitle'), message: t('scenes.deleteMessage', { name: form.plan.name }),
+              confirmLabel: t('common.delete'), cancelLabel: t('common.cancel'), tone: 'danger', signal: controller.signal })
+              || controller.signal.aborted || signal.aborted) return
+          } finally { if (confirmation.current === controller) confirmation.current = undefined }
           await removePlan(form.plan.id, base.plan!)
           if (!signal.aborted) { clearDraft(); setTask(undefined); setFeedback({ key: 'scenes.deleted', error: false }) }
         }, 'scenes.deleteFailed')} /> : null}

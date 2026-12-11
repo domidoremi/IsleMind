@@ -8,7 +8,9 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { ScenePlanCatalog, ScenePlanWorkspacePort } from '@/presentation/features/settings/scenePlanWorkspacePort'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, type SettingsStorePersistence } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 
-jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() }, useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
+jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() },
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(callback, [callback]),
+  useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
 let mockLanguage = 'zh-CN'
 jest.mock('react-i18next', () => ({ useTranslation: () => {
   const actual = jest.requireActual('i18next')

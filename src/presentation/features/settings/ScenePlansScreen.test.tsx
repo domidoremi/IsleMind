@@ -19,7 +19,9 @@ jest.mock('@/components/ui/AppText', () => {
     return <Text {...props} />
   } }
 })
-jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() }, useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
+jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() },
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(callback, [callback]),
+  useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
   const state = jest.requireActual('@/store/settingsStore').useSettingsStore((state: typeof initialSettings) => state.settings)
