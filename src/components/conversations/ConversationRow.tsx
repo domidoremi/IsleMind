@@ -65,7 +65,7 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
   const returnFocusToActions = useRef(false)
   const parkedSaveFocus = useRef(false)
   const renameSubmitHandled = useRef(false)
-  const deleteConfirmOpen = useRef(false)
+  const deleteOperation = useRef<{ confirmation: AbortController; approved: boolean }>(undefined)
   const renameFocusFrame = useRef<ReturnType<typeof requestAnimationFrame> | null>(null)
   const openPendingReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const rowLifetime = useRef<AbortController>(undefined)
@@ -129,17 +129,27 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
     if (canRestore) target?.focus({ preventScroll: true })
   }, [renaming, renameSaving])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController()
     rowLifetime.current = controller
     return () => {
       controller.abort()
+      deleteOperation.current?.confirmation.abort()
       if (renameFocusFrame.current !== null) cancelAnimationFrame(renameFocusFrame.current)
       renameFocusFrame.current = null
       if (openPendingReleaseTimer.current) clearTimeout(openPendingReleaseTimer.current)
       openPendingReleaseTimer.current = null
     }
   }, [])
+
+  useLayoutEffect(() => {
+    if (!interactionDisabled) return
+    const operation = deleteOperation.current
+    if (!operation || operation.approved) return
+    deleteOperation.current = undefined
+    operation.confirmation.abort()
+    setDeleteConfirming(false)
+  }, [interactionDisabled])
 
   const { active: opening, trigger: openConversation } = useNavigationTrigger(() => {
     if (openPendingRef.current) return
@@ -175,8 +185,10 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
 
   function confirmDelete() {
     const signal = rowLifetime.current?.signal
-    if (deleteConfirmOpen.current || !signal || signal.aborted) return
-    deleteConfirmOpen.current = true
+    if (interactionDisabled || deleteOperation.current || !signal || signal.aborted) return
+    const operation = { confirmation: new AbortController(), approved: false }
+    const confirmationSignal = operation.confirmation.signal
+    deleteOperation.current = operation
     setDeleteConfirming(true)
     void (async () => {
       try {
@@ -186,9 +198,10 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
           tone: 'danger',
           confirmLabel: t('common.delete'),
           cancelLabel: t('common.cancel'),
-          signal,
+          signal: confirmationSignal,
         })
-        if (!confirmed || signal.aborted) return
+        if (!confirmed || signal.aborted || confirmationSignal.aborted) return
+        operation.approved = true
         setActionsOpen(false)
         if (!await remove(conversation.id)) throw new Error('conversation_delete_not_completed')
         dialog.toast({
@@ -198,11 +211,13 @@ export const ConversationRow = memo(function ConversationRow({ conversation, ind
           durationMs: 2400,
         })
       } catch {
-        dialog.toast({ title: t('conversation.deleteFailed'), tone: 'danger' })
+        if (operation.approved || (!signal.aborted && !confirmationSignal.aborted)) {
+          dialog.toast({ title: t('conversation.deleteFailed'), tone: 'danger' })
+        }
       } finally {
-        if (!signal.aborted) {
-          deleteConfirmOpen.current = false
-          setDeleteConfirming(false)
+        if (deleteOperation.current === operation) {
+          deleteOperation.current = undefined
+          if (!signal.aborted) setDeleteConfirming(false)
         }
       }
     })()

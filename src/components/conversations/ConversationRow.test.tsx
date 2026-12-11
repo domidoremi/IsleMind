@@ -276,6 +276,79 @@ it('does not save an existing draft while search is pending', async () => {
   expect(mockRename.mock.calls).toEqual([[conversation.id, 'Revised notes']])
 })
 
+describe('delete confirmation lifetime', () => {
+  function deferredResult() {
+    let resolve!: (value: boolean) => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<boolean>((accept, fail) => { resolve = accept; reject = fail })
+    return { promise, resolve, reject }
+  }
+
+  async function pressDelete() {
+    if (!screen.queryByRole('button', { name: deleteLabel })) await fireEvent.press(button(actionsLabel))
+    await fireEvent.press(button(deleteLabel))
+  }
+
+  it.each(['approval', 'rejection'] as const)('ignores late %s after a disabled row becomes interactive again', async outcome => {
+    const confirmation = deferredResult()
+    mockConfirm.mockReturnValueOnce(confirmation.promise)
+    const view = await render(row())
+    await pressDelete()
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    const signal: AbortSignal = mockConfirm.mock.calls[0][0].signal
+
+    await view.rerender(row({ interactionDisabled: true }))
+    const abortedWhileDisabled = signal.aborted
+    await view.rerender(row())
+    await act(async () => {
+      if (outcome === 'approval') confirmation.resolve(true)
+      else confirmation.reject(new Error('Confirmation unavailable'))
+    })
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(abortedWhileDisabled).toBe(true)
+
+    mockConfirm.mockResolvedValueOnce(true)
+    await pressDelete()
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(mockDelete.mock.calls).toEqual([[conversation.id]])
+  })
+
+  it('ignores a confirmation error after the row unmounts', async () => {
+    const confirmation = deferredResult()
+    mockConfirm.mockReturnValueOnce(confirmation.promise)
+    const view = await render(row())
+    await pressDelete()
+    const signal: AbortSignal = mockConfirm.mock.calls[0][0].signal
+
+    await view.unmount()
+    await act(async () => { confirmation.reject(new Error('Confirmation unavailable')) })
+    expect(signal.aborted).toBe(true)
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [true, 'conversation.deleteCompleted', 'mint'],
+    [false, 'conversation.deleteFailed', 'danger'],
+  ] as const)('reports the result of an approved deletion while the row is disabled (%s)', async (deleted, title, tone) => {
+    const deletion = deferredResult()
+    mockConfirm.mockResolvedValueOnce(true)
+    mockDelete.mockReturnValueOnce(deletion.promise)
+    const view = await render(row())
+    await pressDelete()
+    expect(mockDelete.mock.calls).toEqual([[conversation.id]])
+
+    await view.rerender(row({ interactionDisabled: true }))
+    expect(mockToast).not.toHaveBeenCalled()
+    await act(async () => { deletion.resolve(deleted) })
+    expect(mockToast).toHaveBeenCalledTimes(1)
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title, tone }))
+    await view.rerender(row())
+    expect(button(actionsLabel)).toBeEnabled()
+  })
+})
+
 describe('Web row activation', () => {
   beforeEach(() => {
     jest.replaceProperty(Platform, 'OS', 'web')
