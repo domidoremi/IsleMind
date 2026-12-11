@@ -162,16 +162,23 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const [operationError, setOperationError] = useState<string>()
   const saveLock = useRef(false)
   const skillReviewOperationRef = useRef<SkillReviewOperation | null>(null)
+  const skillFocusRef = useRef<AbortController | null>(null)
   const pendingId = useRef<string | undefined>(undefined)
   const editingSnapshot = useRef<SkillDefinition | undefined>(undefined)
   const lifetime = useSettingsLifetime()
   useFocusEffect(useCallback(() => {
+    const controller = new AbortController()
+    skillFocusRef.current = controller
     const retire = () => {
       const operation = skillReviewOperationRef.current
       if (operation?.phase === 'review') operation.controller.abort()
     }
     retire()
-    return retire
+    return () => {
+      controller.abort()
+      if (skillFocusRef.current === controller) skillFocusRef.current = null
+      retire()
+    }
   }, []))
   const refreshVersion = useRef(0)
   const enabled = useSettingsStore(state => state.settings.skillsEnabled ?? true)
@@ -406,13 +413,21 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   }
 
   async function importFromClipboard() {
-    const raw = await Clipboard.getStringAsync()
-    if (lifetime.current?.signal.aborted) return
-    await importRaw(raw)
+    const signal = skillFocusRef.current?.signal
+    if (!signal || signal.aborted) return
+    let raw: string
+    try {
+      raw = await Clipboard.getStringAsync()
+    } catch (error) {
+      if (signal.aborted) return
+      throw error
+    }
+    if (signal.aborted) return
+    await importRaw(raw, signal)
   }
 
   async function importFromFile() {
-    const signal = lifetime.current?.signal
+    const signal = skillFocusRef.current?.signal
     if (!signal || signal.aborted) return
     let importUri: string | undefined
     let readComplete = false
@@ -447,10 +462,10 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       })
       if (signal.aborted) return
       readComplete = true
-      await importRaw(raw)
+      await importRaw(raw, signal)
     } catch (error) {
-      if (signal.aborted) return
       if (readComplete) throw error
+      if (signal.aborted) return
       dialog.toast({
         title: isFileTooLargeError(error) ? t('error.fileTooLarge') : t('skills.importFailed'),
         message: isFileTooLargeError(error) ? t('chat.fileTooLarge20') : t('skills.importJsonFailed'),
@@ -461,17 +476,23 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     }
   }
 
-  async function importRaw(raw: string) {
+  async function importRaw(raw: string, preparationSignal: AbortSignal) {
     const signal = lifetime.current?.signal
-    if (signal?.aborted) return
+    if (signal?.aborted || preparationSignal.aborted) return
     const result = importSkill(raw)
     if (!result.ok || !result.skill) {
       dialog.notice({ title: t('skills.importFailed'), message: result.message, tone: 'danger' })
       return
     }
     const imported = result.skill
-    const existing = (await listSkills()).find(skill => skill.id === imported.id)
-    if (signal?.aborted) return
+    let existing: SkillDefinition | undefined
+    try {
+      existing = (await listSkills()).find(skill => skill.id === imported.id)
+    } catch (error) {
+      if (signal?.aborted || preparationSignal.aborted) return
+      throw error
+    }
+    if (signal?.aborted || preparationSignal.aborted) return
     const expected = existing ? JSON.parse(JSON.stringify(existing)) as SkillDefinition : null
     const persistImport = async () => {
       await upsertSkill(imported, { expectedSkill: expected, signal })

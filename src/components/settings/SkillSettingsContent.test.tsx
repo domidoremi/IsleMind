@@ -401,6 +401,259 @@ describe('skill confirmation focus lifetime', () => {
     }
   })
 
+  it('does not open an import replacement confirmation if its catalog lookup finishes while blurred', async () => {
+    mockClipboard.mockResolvedValue('payload')
+    mockImport.mockReturnValue({ ok: true, skill: { ...mockSkills[0], systemPrompt: 'Reviewed import' } })
+    let resolveCatalog!: (skills: typeof mockSkills) => void
+    const catalog = new Promise<typeof mockSkills>(resolve => { resolveCatalog = resolve })
+    const { screen, label, press, adapter, focus } = await confirmationScreen('import')
+    mockList.mockReturnValueOnce(catalog)
+    try {
+      await act(async () => { press() })
+      expect(mockList).toHaveBeenCalledTimes(2)
+      await focus(false)
+      await focus(true)
+      expect(screen.getByLabelText(label)).toBeDisabled()
+      await act(async () => { press() })
+      await act(async () => { resolveCatalog(mockSkills); await catalog })
+      expect(mockConfirm).not.toHaveBeenCalled()
+      expect(adapter).not.toHaveBeenCalled()
+      expect(mockToast).not.toHaveBeenCalled()
+      await waitFor(() => expect(screen.getByLabelText(label)).toBeEnabled())
+
+      expect(mockConfirm).not.toHaveBeenCalled()
+      await act(async () => { press() })
+      await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1))
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(async () => { resolveCatalog(mockSkills); await catalog })
+      await screen.unmount()
+    }
+  })
+
+  describe('import preparation focus lifetime', () => {
+    async function importScreen() {
+      const element = () => <SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>
+      const screen = await render(element())
+      await fireEvent.press(screen.getByTestId('settings-task-import'))
+      return {
+        screen,
+        focus: async (focused: boolean) => { mockFocused = focused; await screen.rerender(element()) },
+      }
+    }
+
+    function useFreshImportedSkill() {
+      mockImport.mockReturnValue({ ok: true, skill: { ...mockSkills[0], id: 'fresh-skill', name: 'Fresh skill' } })
+    }
+
+    it('ignores clipboard text that arrives after blur/refocus, keeps the operation locked, then permits a fresh import', async () => {
+      const clipboard = deferred<string>()
+      mockClipboard.mockReturnValueOnce(clipboard.promise).mockResolvedValueOnce('payload')
+      useFreshImportedSkill()
+      const { screen, focus } = await importScreen()
+      const reads = mockList.mock.calls.length
+      try {
+        await fireEvent.press(screen.getByLabelText('skills.importClipboard'))
+        await focus(false)
+        await focus(true)
+        expect(screen.getByLabelText('skills.importClipboard')).toBeDisabled()
+        await fireEvent.press(screen.getByLabelText('skills.importClipboard'))
+        await act(async () => { clipboard.resolve('payload'); await clipboard.promise })
+        await waitFor(() => expect(screen.getByLabelText('skills.importClipboard')).toBeEnabled())
+        expect(mockImport).not.toHaveBeenCalled()
+        expect(mockList).toHaveBeenCalledTimes(reads)
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockUpsert).not.toHaveBeenCalled()
+        expect(mockToast).not.toHaveBeenCalled()
+
+        await fireEvent.press(screen.getByLabelText('skills.importClipboard'))
+        await waitFor(() => expect(mockUpsert).toHaveBeenCalledTimes(1))
+        expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'fresh-skill' }), expect.objectContaining({ expectedSkill: null }))
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockToast).toHaveBeenCalledTimes(1)
+      } finally {
+        await act(async () => { clipboard.resolve('payload'); await clipboard.promise })
+        await screen.unmount()
+      }
+    })
+
+    it('suppresses a clipboard read failure from a blurred operation and allows retry', async () => {
+      const clipboard = deferred<string>()
+      mockClipboard.mockReturnValueOnce(clipboard.promise).mockResolvedValueOnce('payload')
+      useFreshImportedSkill()
+      const { screen, focus } = await importScreen()
+      try {
+        await fireEvent.press(screen.getByLabelText('skills.importClipboard'))
+        await focus(false)
+        await focus(true)
+        expect(screen.getByLabelText('skills.importClipboard')).toBeDisabled()
+        await act(async () => { clipboard.reject(new Error('Clipboard unavailable')); await clipboard.promise.catch(() => undefined) })
+        await waitFor(() => expect(screen.getByLabelText('skills.importClipboard')).toBeEnabled())
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(mockImport).not.toHaveBeenCalled()
+        expect(mockList).toHaveBeenCalledTimes(1)
+        expect(mockUpsert).not.toHaveBeenCalled()
+        expect(mockToast).not.toHaveBeenCalled()
+
+        await fireEvent.press(screen.getByLabelText('skills.importClipboard'))
+        await waitFor(() => expect(mockUpsert).toHaveBeenCalledTimes(1))
+        expect(mockToast).toHaveBeenCalledTimes(1)
+      } finally {
+        await act(async () => { clipboard.resolve('payload'); await clipboard.promise.catch(() => undefined) })
+        await screen.unmount()
+      }
+    })
+
+    it('does not save an unconflicted skill when its catalog lookup finishes after blur/refocus', async () => {
+      const catalog = deferred<typeof mockSkills>()
+      useFreshImportedSkill()
+      const { screen, focus } = await importScreen()
+      mockList.mockReturnValueOnce(catalog.promise)
+      try {
+        await fireEvent.press(screen.getByLabelText('skills.importClipboard'))
+        expect(mockList).toHaveBeenCalledTimes(2)
+        await focus(false)
+        await focus(true)
+        expect(screen.getByLabelText('skills.importClipboard')).toBeDisabled()
+        await act(async () => { catalog.resolve(mockSkills); await catalog.promise })
+        await waitFor(() => expect(screen.getByLabelText('skills.importClipboard')).toBeEnabled())
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockUpsert).not.toHaveBeenCalled()
+        expect(mockToast).not.toHaveBeenCalled()
+
+        await fireEvent.press(screen.getByLabelText('skills.importClipboard'))
+        await waitFor(() => expect(mockUpsert).toHaveBeenCalledTimes(1))
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockToast).toHaveBeenCalledTimes(1)
+      } finally {
+        await act(async () => { catalog.resolve(mockSkills); await catalog.promise })
+        await screen.unmount()
+      }
+    })
+
+    it('cleans up a native picker result that arrives after blur/refocus without reading it', async () => {
+      const selection = deferred<unknown>()
+      const uri = 'file:///owned-cache/late-skill.json'
+      mockPicker.mockReturnValueOnce(selection.promise).mockResolvedValueOnce({ canceled: false, assets: [{ uri, name: 'late-skill.json' }] })
+      useFreshImportedSkill()
+      const { screen, focus } = await importScreen()
+      try {
+        await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+        await focus(false)
+        await focus(true)
+        expect(screen.getByLabelText('settings.chooseFile')).toBeDisabled()
+        await act(async () => { selection.resolve({ canceled: false, assets: [{ uri, name: 'late-skill.json' }] }); await selection.promise })
+        await waitFor(() => expect(screen.getByLabelText('settings.chooseFile')).toBeEnabled())
+        expect(mockImportCleanup).toHaveBeenCalledWith(uri, { assumeTemporaryCopy: true })
+        expect(mockImportRead).not.toHaveBeenCalled()
+        expect(mockImport).not.toHaveBeenCalled()
+        expect(mockList).toHaveBeenCalledTimes(1)
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockUpsert).not.toHaveBeenCalled()
+        expect(mockToast).not.toHaveBeenCalled()
+
+        await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+        await waitFor(() => expect(mockUpsert).toHaveBeenCalledTimes(1))
+        expect(mockImportRead).toHaveBeenCalledTimes(1)
+        expect(mockToast).toHaveBeenCalledTimes(1)
+      } finally {
+        await act(async () => { selection.resolve({ canceled: true }); await selection.promise })
+        await screen.unmount()
+      }
+    })
+
+    it('ignores file contents that finish after blur/refocus, keeps the operation locked, then permits retry', async () => {
+      const body = deferred<string>()
+      mockPicker.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///owned-cache/slow.json', name: 'slow.json' }] })
+      mockImportRead.mockReturnValueOnce(body.promise)
+      useFreshImportedSkill()
+      const { screen, focus } = await importScreen()
+      try {
+        await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+        await waitFor(() => expect(mockImportRead).toHaveBeenCalledTimes(1))
+        const reads = mockList.mock.calls.length
+        await focus(false)
+        await focus(true)
+        expect(screen.getByLabelText('settings.chooseFile')).toBeDisabled()
+        await act(async () => { body.resolve('payload'); await body.promise })
+        await waitFor(() => expect(screen.getByLabelText('settings.chooseFile')).toBeEnabled())
+        expect(mockImport).not.toHaveBeenCalled()
+        expect(mockList).toHaveBeenCalledTimes(reads)
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockUpsert).not.toHaveBeenCalled()
+        expect(mockToast).not.toHaveBeenCalled()
+
+        await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+        await waitFor(() => expect(mockUpsert).toHaveBeenCalledTimes(1))
+        expect(mockImport).toHaveBeenCalledWith('payload')
+        expect(mockToast).toHaveBeenCalledTimes(1)
+      } finally {
+        await act(async () => { body.resolve('payload'); await body.promise })
+        await screen.unmount()
+      }
+    })
+
+    it('suppresses a file read failure from a blurred operation and allows retry', async () => {
+      const body = deferred<string>()
+      mockPicker.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///owned-cache/slow.json', name: 'slow.json' }] })
+      mockImportRead.mockReturnValueOnce(body.promise)
+      useFreshImportedSkill()
+      const { screen, focus } = await importScreen()
+      try {
+        await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+        await waitFor(() => expect(mockImportRead).toHaveBeenCalledTimes(1))
+        await focus(false)
+        await focus(true)
+        await act(async () => { body.reject(new Error('Read failed')); await body.promise.catch(() => undefined) })
+        await waitFor(() => expect(screen.getByLabelText('settings.chooseFile')).toBeEnabled())
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(mockImport).not.toHaveBeenCalled()
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(mockUpsert).not.toHaveBeenCalled()
+        expect(mockToast).not.toHaveBeenCalled()
+        expect(mockImportCleanup).toHaveBeenCalledWith('file:///owned-cache/slow.json', { assumeTemporaryCopy: true })
+
+        await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+        await waitFor(() => expect(mockUpsert).toHaveBeenCalledTimes(1))
+        expect(mockImportRead).toHaveBeenCalledTimes(2)
+        expect(mockToast).toHaveBeenCalledTimes(1)
+      } finally {
+        await act(async () => { body.resolve('payload'); await body.promise.catch(() => undefined) })
+        await screen.unmount()
+      }
+    })
+
+    it('reports and permits retry after a file import write fails following blur/refocus', async () => {
+      const write = deferred<unknown>()
+      mockPicker.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///owned-cache/write.json', name: 'write.json' }] })
+      mockUpsert.mockReturnValueOnce(write.promise)
+      useFreshImportedSkill()
+      const { screen, focus } = await importScreen()
+      try {
+        await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+        await waitFor(() => expect(mockUpsert).toHaveBeenCalledTimes(1))
+        await focus(false)
+        await focus(true)
+        expect(screen.getByLabelText('settings.chooseFile')).toBeDisabled()
+        await act(async () => { write.reject(new Error('Write failed')); await write.promise.catch(() => undefined) })
+        await waitFor(() => {
+          expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.saveFailed')
+          expect(screen.getByLabelText('settings.chooseFile')).toBeEnabled()
+        })
+        expect(mockToast).not.toHaveBeenCalled()
+        expect(mockImport).toHaveBeenCalledTimes(1)
+
+        await fireEvent.press(screen.getByLabelText('settings.chooseFile'))
+        await waitFor(() => expect(mockUpsert).toHaveBeenCalledTimes(2))
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(mockToast).toHaveBeenCalledTimes(1)
+      } finally {
+        await act(async () => { write.resolve(undefined); await write.promise.catch(() => undefined) })
+        await screen.unmount()
+      }
+    })
+  })
+
   it.each(['import', 'delete', 'state', 'template'] as const)('keeps an invoked %s write active and locked across blur until its real promise settles', async action => {
     const write = deferred<unknown>()
     const { screen, label, press, adapter, focus, writeSignal } = await confirmationScreen(action)
