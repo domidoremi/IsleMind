@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.121",
-  "sourceAndroidVersionCode": 246,
-  "includedThroughCommit": "793b9d38d895931ad5bfa9d3e39f3ba58eb3c604",
+  "sourceVersion": "1.1.122",
+  "sourceAndroidVersionCode": 247,
+  "includedThroughCommit": "bb6532ea477652a45dd5085c411d6162b5169c69",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.120",
-    "previousVersionCommit": "51d5ca5fbab2b3375e45d5c921391d60253960c6",
-    "previousIncludedThroughCommit": "21ac695fea94e8af6c31b125a0cab3eed10dcb53",
+    "previousVersion": "1.1.121",
+    "previousVersionCommit": "2a00f7867d1d70cf57075849982f089527313b6c",
+    "previousIncludedThroughCommit": "793b9d38d895931ad5bfa9d3e39f3ba58eb3c604",
     "verifiedLatestPushes": [
-      "a75d1dd8bde672226b768a25f582493f1bfd678c",
-      "793b9d38d895931ad5bfa9d3e39f3ba58eb3c604"
+      "bb6532ea477652a45dd5085c411d6162b5169c69"
     ],
-    "checkpointReason": "重置设置、清除数据和私密酒馆导出现在为等待中的确认单独处理焦点生命周期，页面失焦后迟到的确认结果不会执行命令，失效确认错误不再显示失败。已开始的维护命令及导出继续执行，保留原信号和串行锁至真实结算，真实命令错误仍正常反馈。系统设置156项回归及版本契约98项通过，覆盖新增16项焦点回归；排除用户原有未提交导航测试的TypeScript检查通过。真实浏览器、真机导航失焦和文件导出还没验证。修复及对应测试已推送到main；APK候选及lastPublication保持原有身份，不执行发包构建。"
+    "checkpointReason": "导入恢复与导入后mem0审阅现在为等待中的确认单独处理焦点生命周期，页面失焦后迟到的批准不会恢复数据或跳转到记忆页，过期确认拒绝不再显示失败或取消提示。已获准恢复继续使用原导入信号，保留等待恢复锁时的手动取消与获锁后的行为，真实恢复及有效确认错误仍正常反馈。系统设置172项回归及版本契约98项通过，覆盖新增16项焦点回归；排除用户原有未提交导航测试的TypeScript检查通过。真实浏览器、真机导航、实际恢复写入与文件操作还没验证。修复及对应测试已推送到main；APK候选及lastPublication保持原有身份，不执行发包构建。"
   },
   "lastPublication": {
     "date": "2026-12-07",
