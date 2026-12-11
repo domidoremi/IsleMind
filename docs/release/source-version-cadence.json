@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.116",
-  "sourceAndroidVersionCode": 241,
-  "includedThroughCommit": "93d584b2df7a8f732a434efa70f7967f094b9828",
+  "sourceVersion": "1.1.117",
+  "sourceAndroidVersionCode": 242,
+  "includedThroughCommit": "9924def56c7b9de00eb11c8f99b2026c117c6977",
   "lastUpdate": {
     "date": "2026-12-11",
-    "previousVersion": "1.1.115",
-    "previousVersionCommit": "0f0b255d1c1d0f80476ec7c89ca24464320a31f5",
-    "previousIncludedThroughCommit": "fd69930effbebc036f2e214733fb02ebb26333d6",
+    "previousVersion": "1.1.116",
+    "previousVersionCommit": "7a6989f189b6190a84d33b8ee74f83ef1dc62d99",
+    "previousIncludedThroughCommit": "93d584b2df7a8f732a434efa70f7967f094b9828",
     "verifiedLatestPushes": [
-      "93d584b2df7a8f732a434efa70f7967f094b9828"
+      "9924def56c7b9de00eb11c8f99b2026c117c6977"
     ],
-    "checkpointReason": "本地模型下载、删除和状态重置的待确认操作现在随设置页失焦取消，仅中止review阶段；旧确认晚到的普通错误不再显示失败。已开始的运行、持久化和读回不因失焦取消，操作锁仍持有至Promise结算。此次阻止过期同意修改本地模型的修复足以形成源码补丁版本。ContextPanel完整295项组件回归及排除用户正在修改文件的TypeScript检查通过；真实浏览器与原生设备焦点行为还没验证。修复提交已推送到main，Actions未新增运行；APK候选和lastPublication保持原有身份。"
+    "checkpointReason": "记忆单项替换、批量确认和批量拒绝的待确认操作现在随设置页失焦取消，仅中止review阶段；旧确认晚到的普通错误不再显示失败。已获准并开始的记忆写入与读回不因失焦取消，操作锁仍持有至Promise结算。此次阻止过期同意修改记忆的修复足以形成源码补丁版本。ContextPanel完整304项组件回归、9项焦点生命周期回归及排除用户正在修改文件的TypeScript检查通过；真实浏览器与原生设备焦点行为还没验证。修复提交已推送到main，Actions未新增运行；APK候选和lastPublication保持原有身份。"
   },
   "lastPublication": {
     "date": "2026-12-07",
