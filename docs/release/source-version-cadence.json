@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.113",
-  "sourceAndroidVersionCode": 238,
-  "includedThroughCommit": "35bd45e49c581e5da662f6280a6c9b9e3a4f7390",
+  "sourceVersion": "1.1.114",
+  "sourceAndroidVersionCode": 239,
+  "includedThroughCommit": "545daeb5b07419205299e3d31dd6d3aa19b9e081",
   "lastUpdate": {
     "date": "2026-12-11",
-    "previousVersion": "1.1.112",
-    "previousVersionCommit": "8b40a0d806112a5766b1a368ce5ef5ee3d75f793",
-    "previousIncludedThroughCommit": "ca22a2c9c0533debb70a004e98030ffda33d31a3",
+    "previousVersion": "1.1.113",
+    "previousVersionCommit": "f222dbf0e3e509d9e311b8877a171b7506ef6e55",
+    "previousIncludedThroughCommit": "35bd45e49c581e5da662f6280a6c9b9e3a4f7390",
     "verifiedLatestPushes": [
-      "35bd45e49c581e5da662f6280a6c9b9e3a4f7390"
+      "545daeb5b07419205299e3d31dd6d3aa19b9e081"
     ],
-    "checkpointReason": "场景配置捕获现在串行处理最新路由意图，旧捕获结果与错误不会覆盖新页面，忙碌期间的新请求保留到操作结算，替换未保存草稿前通过当前意图的确认，并同步预览目标。此次草稿一致性与会话配置正确性修复足以形成源码补丁版本。相关 4 套件共 64 项回归测试及排除用户正在修改文件的 TypeScript 检查已通过，含真实 Expo Router 参数复用的两项测试；真实浏览器与原生设备运行仍未验证。修复提交已推送到 main；APK 候选和 lastPublication 保持原有身份。"
+    "checkpointReason": "场景页失焦或卸载时取消等待中的删除确认，旧同意不能删除计划；重新聚焦后可重新确认，已进入持久化的删除仍正常结算。此次防止过期确认删除数据的修复足以形成源码补丁版本。相关 4 套件共 67 项回归测试及排除用户正在修改文件的 TypeScript 检查已通过，覆盖失焦、卸载、重新确认、持久化完成和原有真实 Expo Router 参数复用；真实浏览器与原生设备运行仍未验证。修复提交已推送到 main，Actions 未新增运行；APK 候选和 lastPublication 保持原有身份。"
   },
   "lastPublication": {
     "date": "2026-12-07",

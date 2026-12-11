@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.113` |
-| Source Android versionCode | `238` |
+| Current source version | `1.1.114` |
+| Source Android versionCode | `239` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -67,8 +67,9 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Fixed stale discard confirmations clearing settings drafts or navigating after the settings page lost focus.
 - Fixed pending export and delete confirmations remaining valid after the saved agent management page lost focus.
 - Fixed reused scene pages ignoring new capture requests or showing results from an earlier conversation. Capturing another conversation now asks before replacing an unsaved draft.
+- Fixed pending scene deletion confirmations remaining valid after the scene page lost focus.
 
-[Full source update notes](docs/release/v1.1.113.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.114.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -242,7 +243,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.113-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.114-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
