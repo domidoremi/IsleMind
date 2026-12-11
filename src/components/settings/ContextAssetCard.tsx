@@ -1,6 +1,7 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
+import { useFocusEffect } from 'expo-router'
 import { Text } from '@/components/ui/AppText'
 import { IslePressable, useIsleDialog } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
@@ -13,19 +14,34 @@ function useAssetConfirmation(action: () => Promise<void>, title: string, messag
   const { t } = useTranslation()
   const dialog = useIsleDialog()
   const lifetime = useSettingsLifetime()
+  const confirmation = useRef<AbortController | undefined>(undefined)
+  const focused = useRef(false)
   const lock = useRef(false)
   const [busy, setBusy] = useState(false)
+  useFocusEffect(useCallback(() => {
+    focused.current = true
+    return () => {
+      focused.current = false
+      confirmation.current?.abort()
+    }
+  }, []))
   async function confirm() {
     const signal = lifetime.current?.signal
-    if (!signal || signal.aborted || lock.current) return
+    if (!signal || signal.aborted || !focused.current || lock.current) return
+    const pending = new AbortController()
+    confirmation.current = pending
     lock.current = true
     setBusy(true)
     try {
-      const approved = await dialog.confirm({ title, message, confirmLabel, cancelLabel: t('common.cancel'), tone: 'danger', signal })
-      if (!signal.aborted && approved) await action()
+      const approved = await dialog.confirm({ title, message, confirmLabel, cancelLabel: t('common.cancel'), tone: 'danger', signal: pending.signal })
+      if (!signal.aborted && !pending.signal.aborted && approved) {
+        confirmation.current = undefined
+        await action()
+      }
     } catch {
-      if (!signal.aborted) dialog.toast({ title: t('settingsSubsystem.operationFailed'), tone: 'amber' })
+      if (!signal.aborted && !pending.signal.aborted) dialog.toast({ title: t('settingsSubsystem.operationFailed'), tone: 'amber' })
     } finally {
+      if (confirmation.current === pending) confirmation.current = undefined
       lock.current = false
       if (!signal.aborted) setBusy(false)
     }
