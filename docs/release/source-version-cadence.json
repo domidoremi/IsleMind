@@ -17,20 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.111",
-  "sourceAndroidVersionCode": 236,
-  "includedThroughCommit": "f3d8a375f18cab4e29aa62011d1bdcf8a3cda454",
+  "sourceVersion": "1.1.112",
+  "sourceAndroidVersionCode": 237,
+  "includedThroughCommit": "ca22a2c9c0533debb70a004e98030ffda33d31a3",
   "lastUpdate": {
     "date": "2026-12-11",
-    "previousVersion": "1.1.110",
-    "previousVersionCommit": "66b53ac47d5a124fb0ba0e91d24975a07362a4da",
-    "previousIncludedThroughCommit": "0e82aa8db1edc48b63b488c5f3a31151e2ca9954",
+    "previousVersion": "1.1.111",
+    "previousVersionCommit": "fd75f5e2ec915259e2c71cb6bc5e6ee6cfc44751",
+    "previousIncludedThroughCommit": "f3d8a375f18cab4e29aa62011d1bdcf8a3cda454",
     "verifiedLatestPushes": [
-      "545f185202e557d1aeb61b18fcf20079547c46b8",
-      "84b14bd23367da75ac68722c1613878c0942fb45",
-      "f3d8a375f18cab4e29aa62011d1bdcf8a3cda454"
+      "ca22a2c9c0533debb70a004e98030ffda33d31a3"
     ],
-    "checkpointReason": "Agent 启动页和内容举报页的离开确认现在按焦点与组件生命周期退役旧请求，避免失焦后过期确认清空草稿或执行旧导航。此次跨页面草稿一致性修复足以形成源码补丁版本。相关 AgentTasksScreen、ContentReportScreen、浏览器历史导航回归测试及 TypeScript 检查已通过；真实浏览器焦点事件、原生导航事件顺序和真机运行仍未验证。三个修复提交已推送到 main；APK 候选和 lastPublication 保持原有身份。"
+    "checkpointReason": "设置草稿的放弃修改确认和已保存 Agent 的导出、删除确认现在按焦点与组件生命周期退役旧请求，避免失焦后过期确认清空草稿、执行旧导航或继续未经当前确认的操作。此次草稿一致性与删除确认修复足以形成源码补丁版本。相关 19 套件共 703 项回归测试及排除用户正在修改文件的 TypeScript 检查已通过；真实浏览器焦点事件顺序、多页面联合浏览器遍历和真机运行仍未验证。修复提交已推送到 main；APK 候选和 lastPublication 保持原有身份。"
   },
   "lastPublication": {
     "date": "2026-12-07",
