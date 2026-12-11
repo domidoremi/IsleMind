@@ -92,6 +92,10 @@ type LocalModelOperation = {
   phase: 'review' | 'running' | 'persistence' | 'readback'
   savedSettings?: LocalModelSettingsRevision
 }
+type MemoryReviewOperation = {
+  controller: AbortController
+  phase: 'review' | 'running'
+}
 
 function localModelSelectionKey(settings: Settings): string {
   return JSON.stringify({
@@ -311,10 +315,13 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   observeLocalModelSettings(settings)
   useEffect(() => useSettingsStore.subscribe(state => observeLocalModelSettings(state.settings)), [])
   const modelOperationRef = useRef<LocalModelOperation | null>(null)
+  const memoryReviewOperationRef = useRef<MemoryReviewOperation | null>(null)
   useFocusEffect(useCallback(() => {
     const retire = () => {
-      const operation = modelOperationRef.current
-      if (operation?.phase === 'review') operation.controller.abort()
+      const modelOperation = modelOperationRef.current
+      if (modelOperation?.phase === 'review') modelOperation.controller.abort()
+      const memoryOperation = memoryReviewOperationRef.current
+      if (memoryOperation?.phase === 'review') memoryOperation.controller.abort()
     }
     retire()
     return retire
@@ -682,24 +689,54 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     return current && next ? t('contextPanel.memoryReplacementPreview', { current: current.content, next: next.content }) : undefined
   }
 
+  function beginMemoryReview(signal: AbortSignal) {
+    if (signal.aborted) return undefined
+    const controller = new AbortController()
+    const operation: MemoryReviewOperation = { controller, phase: 'review' }
+    const abort = () => controller.abort(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    memoryReviewOperationRef.current = operation
+    return {
+      operation,
+      signal: controller.signal,
+      dispose: () => {
+        signal.removeEventListener('abort', abort)
+        if (memoryReviewOperationRef.current === operation) memoryReviewOperationRef.current = null
+      },
+    }
+  }
+
   async function toggleMemory(memory: ContextMemoryRecord, signal: AbortSignal) {
     const status = memory.status === 'active' ? 'disabled' : 'active'
     const options = { ...knowledgeMemoryReviewMutationOptions(memory, memories), signal }
     const replacement = status === 'active' ? memoryReplacementMessage(options) : undefined
-    if (replacement) {
-      const confirmed = await dialog.confirm({
-        title: t('contextPanel.replaceMemoryTitle'),
-        message: replacement,
-        confirmLabel: t('contextPanel.replaceMemory'),
-        cancelLabel: t('common.cancel'),
-        tone: 'amber',
-        signal,
-      })
-      if (signal.aborted || !confirmed) return
+    const review = replacement ? beginMemoryReview(signal) : undefined
+    if (replacement && !review) return
+    try {
+      if (review) {
+        let confirmed: boolean
+        try {
+          confirmed = await dialog.confirm({
+            title: t('contextPanel.replaceMemoryTitle'),
+            message: replacement,
+            confirmLabel: t('contextPanel.replaceMemory'),
+            cancelLabel: t('common.cancel'),
+            tone: 'amber',
+            signal: review.signal,
+          })
+        } catch (error) {
+          if (signal.aborted || review.signal.aborted) return
+          throw error
+        }
+        if (signal.aborted || review.signal.aborted || !confirmed) return
+        review.operation.phase = 'running'
+      }
+      await knowledgeRepository.updateMemoryStatus(memory.id, status, options)
+      if (signal.aborted) return
+      await refreshAfterAssetWrite(signal)
+    } finally {
+      review?.dispose()
     }
-    await knowledgeRepository.updateMemoryStatus(memory.id, status, options)
-    if (signal.aborted) return
-    await refreshAfterAssetWrite(signal)
   }
 
   async function confirmPendingMemories(signal: AbortSignal, targetMemories: ContextMemoryRecord[] = pendingMemories, filtered = false) {
@@ -708,18 +745,27 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
       id: memory.id,
       options: { ...knowledgeMemoryReviewMutationOptions(memory, memories), signal },
     }))
-    const confirmed = await dialog.confirm({
-      title: t(filtered ? 'contextPanel.confirmFilteredPendingMemoriesTitle' : 'contextPanel.confirmPendingMemoriesTitle', { count: targetMemories.length }),
-      message: [t('contextPanel.confirmPendingMemoriesMessage'), ...targets.map(target => memoryReplacementMessage(target.options))]
-        .filter(Boolean).join('\n\n'),
-      confirmLabel: t(filtered ? 'contextPanel.confirmFilteredPendingMemories' : 'contextPanel.confirmPendingMemories', { count: targetMemories.length }),
-      cancelLabel: t('common.cancel'),
-      tone: 'mint',
-      signal,
-    })
-    if (signal.aborted || !confirmed) return
-    setConfirmingMemories(true)
+    const review = beginMemoryReview(signal)
+    if (!review) return
     try {
+      let confirmed: boolean
+      try {
+        confirmed = await dialog.confirm({
+          title: t(filtered ? 'contextPanel.confirmFilteredPendingMemoriesTitle' : 'contextPanel.confirmPendingMemoriesTitle', { count: targetMemories.length }),
+          message: [t('contextPanel.confirmPendingMemoriesMessage'), ...targets.map(target => memoryReplacementMessage(target.options))]
+            .filter(Boolean).join('\n\n'),
+          confirmLabel: t(filtered ? 'contextPanel.confirmFilteredPendingMemories' : 'contextPanel.confirmPendingMemories', { count: targetMemories.length }),
+          cancelLabel: t('common.cancel'),
+          tone: 'mint',
+          signal: review.signal,
+        })
+      } catch (error) {
+        if (signal.aborted || review.signal.aborted) return
+        throw error
+      }
+      if (signal.aborted || review.signal.aborted || !confirmed) return
+      review.operation.phase = 'running'
+      setConfirmingMemories(true)
       const results = await Promise.allSettled(targets.map(target => knowledgeRepository.updateMemoryStatus(target.id, 'active', target.options)))
       const failed = results.find(result => result.status === 'rejected')
       if (signal.aborted) return
@@ -731,6 +777,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         replaceKey: assetFeedbackKey,
       })
     } finally {
+      review.dispose()
       if (!signal.aborted) setConfirmingMemories(false)
     }
   }
@@ -738,17 +785,26 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   async function rejectPendingMemories(signal: AbortSignal, targetMemories: ContextMemoryRecord[] = filteredPendingMemories) {
     if (signal.aborted || !targetMemories.length || confirmingMemories) return
     const targets = targetMemories.map(snapshotKnowledgeMemory)
-    const confirmed = await dialog.confirm({
-      title: t('contextPanel.rejectFilteredPendingMemoriesTitle', { count: targetMemories.length }),
-      message: t('contextPanel.rejectFilteredPendingMemoriesMessage'),
-      confirmLabel: t('contextPanel.rejectFilteredPendingMemories', { count: targetMemories.length }),
-      cancelLabel: t('common.cancel'),
-      tone: 'danger',
-      signal,
-    })
-    if (signal.aborted || !confirmed) return
-    setConfirmingMemories(true)
+    const review = beginMemoryReview(signal)
+    if (!review) return
     try {
+      let confirmed: boolean
+      try {
+        confirmed = await dialog.confirm({
+          title: t('contextPanel.rejectFilteredPendingMemoriesTitle', { count: targetMemories.length }),
+          message: t('contextPanel.rejectFilteredPendingMemoriesMessage'),
+          confirmLabel: t('contextPanel.rejectFilteredPendingMemories', { count: targetMemories.length }),
+          cancelLabel: t('common.cancel'),
+          tone: 'danger',
+          signal: review.signal,
+        })
+      } catch (error) {
+        if (signal.aborted || review.signal.aborted) return
+        throw error
+      }
+      if (signal.aborted || review.signal.aborted || !confirmed) return
+      review.operation.phase = 'running'
+      setConfirmingMemories(true)
       await clearMemories(targets, signal)
       if (signal.aborted) return
       if (!await refreshAfterAssetWrite(signal)) return
@@ -758,6 +814,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         replaceKey: assetFeedbackKey,
       })
     } finally {
+      review.dispose()
       if (!signal.aborted) setConfirmingMemories(false)
     }
   }

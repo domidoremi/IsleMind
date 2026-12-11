@@ -2397,6 +2397,102 @@ const reviewedDocument = (): KnowledgeDocumentRecord => ({
   mimeType: 'text/plain', size: 16, chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1,
 })
 
+describe('memory review focus lifetime', () => {
+  async function memoryReviewScreen(kind: 'replace' | 'confirm' | 'reject') {
+    const reviewed = reviewedMemory()
+    const active = { ...reviewedMemory(), id: 'active', status: 'active', content: 'Use blue', value: 'Blue' }
+    mockMemories = kind === 'replace' ? [active, reviewed] : [reviewed]
+    const element = () => <SettingsEditBoundary><ContextPanel providers={[]} section="memory" /></SettingsEditBoundary>
+    const screen = await render(element())
+    await waitFor(() => expect(mockMemoryProps.memories).toEqual(mockMemories))
+    const press = () => kind === 'replace' ? mockMemoryProps.onToggleMemory(reviewed)
+      : kind === 'confirm' ? mockMemoryProps.onConfirmPendingMemories([reviewed], true)
+        : mockMemoryProps.onRejectPendingMemories([reviewed])
+    return {
+      screen, reviewed, press,
+      focus: async (focused: boolean) => { mockFocused = focused; await screen.rerender(element()) },
+      adapter: kind === 'reject' ? mockMemoryClear : mockMemoryUpdate,
+    }
+  }
+
+  describe.each(['replace', 'confirm', 'reject'] as const)('%s', kind => {
+    it.each(['approval', 'error'] as const)('retires stale %s after blur, retains the pending lock, and accepts fresh consent', async settlement => {
+      const confirmation = deferredModel<boolean>()
+      mockConfirm.mockReturnValueOnce(confirmation.promise)
+      const { screen, reviewed, press, focus, adapter } = await memoryReviewScreen(kind)
+      try {
+        await act(async () => { press() })
+        expect(mockConfirm).toHaveBeenCalledTimes(1)
+        const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+        await focus(false)
+        await focus(true)
+        const retiredBeforeSettlement = signal.aborted
+        expect(mockMemoryProps.confirmingMemories).toBe(true)
+        await act(async () => { press(); await mockMemoryProps.onDeleteMemory(reviewed) })
+        expect(mockConfirm).toHaveBeenCalledTimes(1)
+        expect(mockMemoryDelete).not.toHaveBeenCalled()
+        expect(adapter).not.toHaveBeenCalled()
+        expect(mockDocuments).toHaveBeenCalledTimes(1)
+
+        await act(async () => {
+          if (settlement === 'approval') confirmation.resolve(true)
+          else confirmation.reject(new Error('Owned memory confirmation rejected after blur'))
+          await confirmation.promise.catch(() => undefined)
+        })
+        expect(mockMemoryUpdate).not.toHaveBeenCalled()
+        expect(mockMemoryClear).not.toHaveBeenCalled()
+        expect(mockToast).not.toHaveBeenCalled()
+        expect(mockNotice).not.toHaveBeenCalled()
+        expect(mockDocuments).toHaveBeenCalledTimes(1)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(mockMemoryProps.confirmingMemories).toBe(false)
+        expect(retiredBeforeSettlement).toBe(true)
+
+        await act(async () => { press() })
+        await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1))
+        expect(mockConfirm).toHaveBeenCalledTimes(2)
+        expect(mockConfirm.mock.calls[1][0].signal).not.toBe(signal)
+        expect(mockConfirm.mock.calls[1][0].signal.aborted).toBe(false)
+        await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
+        expect(mockDocuments).toHaveBeenCalledTimes(2)
+      } finally {
+        await act(async () => { confirmation.resolve(false); await confirmation.promise.catch(() => undefined) })
+        await screen.unmount()
+      }
+    })
+
+    it('keeps an invoked write active and locked across blur until its real promise settles', async () => {
+      const write = deferredModel<void>()
+      const { screen, reviewed, press, focus, adapter } = await memoryReviewScreen(kind)
+      adapter.mockReturnValueOnce(write.promise)
+      try {
+        await act(async () => { press() })
+        expect(adapter).toHaveBeenCalledTimes(1)
+        const signal = (kind === 'reject' ? adapter.mock.calls[0][0].signal : adapter.mock.calls[0][2].signal) as AbortSignal
+        await focus(false)
+        await focus(true)
+        expect(signal.aborted).toBe(false)
+        expect(mockMemoryProps.confirmingMemories).toBe(true)
+        await act(async () => { press(); await mockMemoryProps.onDeleteMemory(reviewed) })
+        expect(mockConfirm).toHaveBeenCalledTimes(1)
+        expect(adapter).toHaveBeenCalledTimes(1)
+        expect(mockMemoryDelete).not.toHaveBeenCalled()
+        expect(mockDocuments).toHaveBeenCalledTimes(1)
+        expect(mockToast).not.toHaveBeenCalled()
+
+        await act(async () => { write.resolve(); await write.promise })
+        await waitFor(() => expect(mockMemoryProps.confirmingMemories).toBe(false))
+        expect(mockDocuments).toHaveBeenCalledTimes(2)
+        expect(adapter).toHaveBeenCalledTimes(1)
+        expect(signal.aborted).toBe(false)
+      } finally {
+        await act(async () => { write.resolve(); await write.promise })
+        await screen.unmount()
+      }
+    })
+  })
+})
+
 it.each(['confirm', 'reject'] as const)('ignores a late memory %s approval after the editor unmounts', async action => {
   mockMemories = [reviewedMemory()]
   let answer!: (value: boolean) => void
