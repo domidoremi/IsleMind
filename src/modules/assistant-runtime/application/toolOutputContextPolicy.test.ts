@@ -1,6 +1,5 @@
-import { estimateTextTokens, type ToolContentBlock } from '@/core'
+import { estimateTextTokens, formatToolBlocks, type ToolContentBlock } from '@/core'
 import { normalizeMcpToolContent } from '@/modules/integrations'
-import { formatToolBlocks } from '@/services/chatToolResultUtils'
 
 import { createContextArtifactPolicy, createInMemoryContextArtifactStore } from './contextArtifactPolicy'
 import { createToolOutputContextPolicy } from './toolOutputContextPolicy'

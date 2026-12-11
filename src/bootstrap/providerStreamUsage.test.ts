@@ -1,4 +1,4 @@
-import type { ProviderUsage } from '@/modules/providers/providerUsage'
+import type { ProviderUsage } from '@/modules/providers'
 import { loadProviderAdmissionStoreFixture, prepareStoreExecution } from './testing/providerAdmissionStoreFixture'
 
 type StreamEvent = Record<string, unknown> | '[DONE]'

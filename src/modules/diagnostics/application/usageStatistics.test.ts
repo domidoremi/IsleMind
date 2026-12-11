@@ -2,7 +2,7 @@ import type { UsagePricingEntry, UsageRecord, UsageRecordRepository, UsageTokenC
 import { calculateUsageCost, isBuiltInUsagePricingEndpoint, resolveUsagePricingEntry } from './usagePricing'
 import { createUsageStatisticsService, summarizeUsageRecords } from './usageStatistics'
 import { DEFAULT_USAGE_PRICING_ENTRIES } from './usagePricingCatalog'
-import { extractUsage } from '@/modules/providers/providerUsage'
+import { extractUsage } from '@/modules/providers'
 
 function usageRecord(overrides: Partial<UsageRecord>): UsageRecord {
   return {
