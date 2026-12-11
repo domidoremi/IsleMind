@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.122",
-  "sourceAndroidVersionCode": 247,
-  "includedThroughCommit": "bb6532ea477652a45dd5085c411d6162b5169c69",
+  "sourceVersion": "1.1.123",
+  "sourceAndroidVersionCode": 248,
+  "includedThroughCommit": "ac3fc247a28562fe1e127ae486dec140397ae92a",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.121",
-    "previousVersionCommit": "2a00f7867d1d70cf57075849982f089527313b6c",
-    "previousIncludedThroughCommit": "793b9d38d895931ad5bfa9d3e39f3ba58eb3c604",
+    "previousVersion": "1.1.122",
+    "previousVersionCommit": "e2fdda1d43fd3539ca7d983ad754de318f8214ee",
+    "previousIncludedThroughCommit": "bb6532ea477652a45dd5085c411d6162b5169c69",
     "verifiedLatestPushes": [
-      "bb6532ea477652a45dd5085c411d6162b5169c69"
+      "970a4cd8c22fa420b963ef3c44dd1cac08710b7b",
+      "ac3fc247a28562fe1e127ae486dec140397ae92a"
     ],
-    "checkpointReason": "导入恢复与导入后mem0审阅现在为等待中的确认单独处理焦点生命周期，页面失焦后迟到的批准不会恢复数据或跳转到记忆页，过期确认拒绝不再显示失败或取消提示。已获准恢复继续使用原导入信号，保留等待恢复锁时的手动取消与获锁后的行为，真实恢复及有效确认错误仍正常反馈。系统设置172项回归及版本契约98项通过，覆盖新增16项焦点回归；排除用户原有未提交导航测试的TypeScript检查通过。真实浏览器、真机导航、实际恢复写入与文件操作还没验证。修复及对应测试已推送到main；APK候选及lastPublication保持原有身份，不执行发包构建。"
+    "checkpointReason": "取消已失效的会话删除确认，避免离开设置页、会话列表失活或等待搜索时由迟到结果触发删除或错误提示。已获准的删除继续处理并反馈实际结果。两项修复及对应测试均已推送到main。会话删除、列表和主导航共91项回归通过，覆盖新增10项确认回归。排除用户原有未提交导航测试的TypeScript检查通过。实际持久化、真实浏览器及真机交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
