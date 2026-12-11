@@ -9,7 +9,7 @@ import { useIsleDialog } from '@/components/ui/isle'
 import type { AgentTaskPort } from './agentTaskPort'
 
 type LaunchDraft = { agentId: string; text: string; taskKind: 'chat' | 'research' | 'artifact'; background: boolean }
-type LaunchSession = { draft: LaunchDraft; command?: symbol; error?: string; startedRunId?: string }
+type LaunchSession = { draft: LaunchDraft; command?: symbol; error?: string; preserveRetryAgent?: boolean; startedRunId?: string }
 const emptyDraft = (): LaunchDraft => ({ agentId: '', text: '', taskKind: 'chat', background: false })
 
 /** Unsaved form state lives only in this retained screen, keyed by its source.
@@ -48,12 +48,13 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     const session = sessionFor(conversationId)
     if (session.command) return
     session.draft = { ...session.draft, ...patch }; session.error = undefined
+    if (!session.draft.text.trim()) session.preserveRetryAgent = false
     notify()
   }, [conversationId])
   const acceptAgents = useCallback((ids: readonly string[]) => {
     if (!conversationId) return
     const session = sessionFor(conversationId)
-    if (session.command || ids.includes(session.draft.agentId)) return
+    if (session.command || session.preserveRetryAgent || ids.includes(session.draft.agentId)) return
     session.draft = { ...session.draft, agentId: ids[0] ?? '' }; notify()
   }, [conversationId])
   const refresh = useCallback(() => {
@@ -85,7 +86,10 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
       if (!accepted || !isCurrent()) return
       if (stageApproval) stageApproval(isCurrent)
       else {
-        for (const session of sessions.current.values()) session.draft = { ...session.draft, text: '', background: false }
+        for (const session of sessions.current.values()) {
+          session.draft = { ...session.draft, text: '', background: false }
+          session.preserveRetryAgent = false
+        }
         notify()
       }
       action()
@@ -103,10 +107,12 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
       const run = await runtime.start(input)
       if (!mounted.current || sessions.current.get(conversationId) !== session || session.command !== token) return
       session.draft = { ...session.draft, text: '', background: false }
+      session.preserveRetryAgent = false
       session.startedRunId = run.id
       if (focused.current && currentSource.current === conversationId) { pendingNotice.current?.abort(); onOpenRun(run.id) }
     } catch (error) {
       if (mounted.current && sessions.current.get(conversationId) === session && session.command === token) {
+        session.preserveRetryAgent = true
         session.error = error instanceof Error ? sanitizeTraceDisplayText(error.message, 400) : ''
       }
     } finally {

@@ -1137,7 +1137,7 @@ it('allows an explicit launch retry after correcting the original draft without 
   await view.unmount()
 })
 
-it('requires an explicit replacement assistant when the pending launch fails after a catalog change', async () => {
+it.each(['catalog completes first', 'launch fails first'])('requires an explicit replacement assistant when %s', async order => {
   const fx = fixture(), open = jest.fn()
   const replacement = createAgentDefinition({ id: 'replacement', name: 'Replacement assistant', providerId: 'provider', modelId: 'model' })
   let rejectLaunch!: (error: Error) => void
@@ -1153,22 +1153,39 @@ it('requires an explicit replacement assistant when the pending launch fails aft
 
   mockFocused = false
   await view.rerender(element())
-  fx.mocks.definitions.list.mockResolvedValue([replacement])
+  let finishCatalog!: () => void
+  fx.mocks.definitions.list.mockImplementationOnce(() => new Promise(resolve => {
+    finishCatalog = () => resolve([replacement])
+  }))
   mockFocused = true
   await view.rerender(element())
-  await waitFor(() => {
-    expect(view.getByLabelText(/^agentTasks\.selectAgent/)).toBeDisabled()
-    expect(view.queryByLabelText(/agentTasks\.selectAgent.*Research/)).toBeNull()
-  })
+  expect(view.getByText('agentTasks.loading')).toBeTruthy()
   expect(fx.mocks.listRuns.mock.calls).toEqual([['chat', undefined], ['chat', undefined]])
 
-  await act(async () => rejectLaunch(new Error('Synthetic launch failed')))
+  const failLaunch = () => act(async () => rejectLaunch(new Error('Synthetic launch failed')))
+  if (order === 'launch fails first') {
+    await failLaunch()
+    expect(view.getByText('Synthetic launch failed')).toBeTruthy()
+  }
+  await act(async () => finishCatalog())
+  if (order === 'catalog completes first') {
+    expect(view.getByLabelText(/^agentTasks\.selectAgent/)).toBeDisabled()
+    await failLaunch()
+  }
   expect(view.getByText('Synthetic launch failed')).toBeTruthy()
   expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep this task draft')
+  expect(start()).toBeDisabled()
+  expect(view.queryByLabelText(/agentTasks\.selectAgent.*Research/)).toBeNull()
+
+  fx.mocks.definitions.list.mockResolvedValue([replacement])
+  await fireEvent.press(view.getByRole('button', { name: 'agentTasks.refresh' }))
+  await waitFor(() => expect(view.getByRole('button', { name: 'agentTasks.refresh' })).toBeEnabled())
+  expect(view.queryByText('Synthetic launch failed')).toBeNull()
+  expect(start()).toBeDisabled()
+
   await fireEvent.press(view.getByLabelText(/^agentTasks\.selectAgent/))
   expect(view.queryByLabelText('Research')).toBeNull()
   const replacementOption = view.getByLabelText('Replacement assistant')
-  expect(start()).toBeDisabled()
   await fireEvent.press(replacementOption)
   expect(view.getByLabelText(/agentTasks\.selectAgent.*Replacement assistant/)).toBeEnabled()
   expect(start()).toBeEnabled()
@@ -1176,6 +1193,10 @@ it('requires an explicit replacement assistant when the pending launch fails aft
   expect(fx.mocks.approve).not.toHaveBeenCalled()
   expect(fx.mocks.resume).not.toHaveBeenCalled()
   expect(open).not.toHaveBeenCalled()
+  await fireEvent.press(start())
+  await waitFor(() => expect(open).toHaveBeenCalledWith('run-1'))
+  expect(fx.mocks.start).toHaveBeenCalledTimes(2)
+  expect(fx.mocks.start).toHaveBeenLastCalledWith({ conversationId: 'chat', agentId: 'replacement', text: 'Keep this task draft', background: false, taskKind: 'chat' })
   await view.unmount()
 })
 
