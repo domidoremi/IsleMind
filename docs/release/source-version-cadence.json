@@ -17,18 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.119",
-  "sourceAndroidVersionCode": 244,
-  "includedThroughCommit": "19aeba142bf0a8cc95e663321ba9aebe0b1dca8d",
+  "sourceVersion": "1.1.120",
+  "sourceAndroidVersionCode": 245,
+  "includedThroughCommit": "21ac695fea94e8af6c31b125a0cab3eed10dcb53",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.118",
-    "previousVersionCommit": "b0d5c7e2c5db1098ccf5737edf75b347e9a48b55",
-    "previousIncludedThroughCommit": "389c84d14efd103e964e9a0a887233ba329218e9",
+    "previousVersion": "1.1.119",
+    "previousVersionCommit": "a3a8f35dcb64caedec9fe58abcd2ae34bf04f056",
+    "previousIncludedThroughCommit": "19aeba142bf0a8cc95e663321ba9aebe0b1dca8d",
     "verifiedLatestPushes": [
-      "19aeba142bf0a8cc95e663321ba9aebe0b1dca8d"
+      "56aaffc3a0000a5182c223389f1c8c033f71c935",
+      "3a7274f2cdd95f41fb9f9f3840e2d974bf29778a",
+      "21ac695fea94e8af6c31b125a0cab3eed10dcb53"
     ],
-    "checkpointReason": "技能设置中的剪贴板及文件导入准备操作现在绑定启动时的页面焦点：失焦后迟到的目录读取、剪贴板或文件数据不再继续确认或保存，原生文件选择得到的临时副本会清理。已开始的写入继续运行并在失败时显示错误，可重试。组件测试57项与排除用户原有未提交导航测试的TypeScript检查通过；真实浏览器与原生页面焦点行为还没验证。源码修复已推送到main；APK候选及lastPublication保持原有身份，不执行发包构建。"
+    "checkpointReason": "连接删除和运行日志清除现在为等待中的确认单独处理焦点生命周期，页面失焦后迟到的确认结果或错误不会继续删除或反馈。已开始的删除、日志清除和持久化继续执行，串行锁保留至真实结算。连接面板119项、相关消费者192项、系统设置140项、外观对比度73项及版本契约98项通过；排除用户原有未提交导航测试的TypeScript检查通过。真实浏览器与真机导航失焦还没验证。修复及对应测试已推送到main；APK候选及lastPublication保持原有身份，不执行发包构建。"
   },
   "lastPublication": {
     "date": "2026-12-07",
