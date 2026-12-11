@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.110",
-  "sourceAndroidVersionCode": 235,
-  "includedThroughCommit": "0e82aa8db1edc48b63b488c5f3a31151e2ca9954",
+  "sourceVersion": "1.1.111",
+  "sourceAndroidVersionCode": 236,
+  "includedThroughCommit": "f3d8a375f18cab4e29aa62011d1bdcf8a3cda454",
   "lastUpdate": {
-    "date": "2026-12-10",
-    "previousVersion": "1.1.109",
-    "previousVersionCommit": "bbd1f2e4be734d0a75910200828381c2dccd74c1",
-    "previousIncludedThroughCommit": "9e98491a831252bd6089358dc3e4017971cf11de",
+    "date": "2026-12-11",
+    "previousVersion": "1.1.110",
+    "previousVersionCommit": "66b53ac47d5a124fb0ba0e91d24975a07362a4da",
+    "previousIncludedThroughCommit": "0e82aa8db1edc48b63b488c5f3a31151e2ca9954",
     "verifiedLatestPushes": [
-      "5dce2b20145f6b57988f89477d54c15bef54a1c9",
-      "0e82aa8db1edc48b63b488c5f3a31151e2ca9954"
+      "545f185202e557d1aeb61b18fcf20079547c46b8",
+      "84b14bd23367da75ac68722c1613878c0942fb45",
+      "f3d8a375f18cab4e29aa62011d1bdcf8a3cda454"
     ],
-    "checkpointReason": "Document recovery now retains edits made after first save or save-copy acknowledgement before route adoption, including page-exit staging and recovery-write failure reporting and retry across adoption. Runtime diagnostics now keep identical errors from different conversations in separate repair tasks with the correct retry target. These data-retention and repair-target correctness fixes warrant a source patch. One hundred fifty-three targeted Jest tests across six suites passed, including eight new regressions. Before the fixes, four document regressions reproduced lost edits or missing page-exit staging and three diagnostics regressions reproduced cross-conversation merging. TypeScript passed with all original exclusions retained and the pre-existing user-modified test excluded. The main agent reviewed document recovery ownership and queue continuity; independent review confirmed the diagnostics defect and production path. Real-browser page exits, native document recovery and live-provider diagnostic navigation remain unverified. Both repairs were pushed to main; all 41 Actions run IDs remained unchanged. The APK candidate and lastPublication retain their existing identities."
+    "checkpointReason": "Agent 启动页和内容举报页的离开确认现在按焦点与组件生命周期退役旧请求，避免失焦后过期确认清空草稿或执行旧导航。此次跨页面草稿一致性修复足以形成源码补丁版本。相关 AgentTasksScreen、ContentReportScreen、浏览器历史导航回归测试及 TypeScript 检查已通过；真实浏览器焦点事件、原生导航事件顺序和真机运行仍未验证。三个修复提交已推送到 main；APK 候选和 lastPublication 保持原有身份。"
   },
   "lastPublication": {
     "date": "2026-12-07",
