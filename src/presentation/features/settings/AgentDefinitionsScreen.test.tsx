@@ -25,7 +25,11 @@ const mockConfirm = jest.fn().mockResolvedValue(true)
 const mockToast = jest.fn()
 const mockDispatch = jest.fn()
 const mockPreventRemove = jest.fn()
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }) }))
+let mockFocused = true
+jest.mock('expo-router', () => ({
+  useNavigation: () => ({ dispatch: mockDispatch }),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (...args: unknown[]) => mockPreventRemove(...args) }))
 const mockProvider: AIProvider = { id: 'provider', name: 'Provider', type: 'openai-compatible', apiKey: '', enabled: true, baseUrl: '', models: ['model'] }
 const mockState = { providers: [mockProvider], settings: { hapticsEnabled: false } }
@@ -53,7 +57,7 @@ function fixture() {
   }
   return { original, management }
 }
-beforeEach(() => { jest.clearAllMocks(); mockToast.mockReset(); mockConfirm.mockResolvedValue(true); mockState.providers = [mockProvider] })
+beforeEach(() => { jest.clearAllMocks(); mockFocused = true; mockToast.mockReset(); mockConfirm.mockReset().mockResolvedValue(true); mockState.providers = [mockProvider] })
 
 it('starts with a selectable discovered group model rather than an internal placeholder ID', async () => {
   mockState.providers = [{ ...mockProvider, models: [], credentialGroups: [
@@ -430,6 +434,31 @@ it.each([
   expect(options.signal.aborted).toBe(true)
   await act(async () => { resolve(true); await Promise.resolve() })
   expect(management[method]).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['agents.export', 'exportSaved'],
+  ['common.delete', 'remove'],
+] as const)('cancels %s consent on blur and accepts a fresh request after refocus', async (label, method) => {
+  const { management } = fixture()
+  let resolve!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolve = settle }))
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: label }))
+  const options = mockConfirm.mock.calls[0][0]
+  mockFocused = false
+  await view.rerender(<AgentDefinitionsScreen management={management} />)
+  mockFocused = true
+  await view.rerender(<AgentDefinitionsScreen management={management} />)
+  await act(async () => { resolve(true); await Promise.resolve() })
+  expect(options.signal.aborted).toBe(true)
+  expect(management[method]).not.toHaveBeenCalled()
+  mockConfirm.mockResolvedValueOnce(true)
+  await fireEvent.press(view.getByRole('button', { name: label }))
+  expect(management[method]).toHaveBeenCalledTimes(1)
+  await view.unmount()
 })
 
 it('keeps a dirty Agent draft when the route prompt fails and allows a fresh prompt', async () => {

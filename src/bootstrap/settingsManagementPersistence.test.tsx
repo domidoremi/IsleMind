@@ -28,6 +28,7 @@ const mockPreventRemove = jest.fn()
 const mockPush = jest.fn()
 jest.mock('expo-router', () => ({
   useNavigation: () => ({ dispatch: mockDispatch }),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
   router: { push: (...args: unknown[]) => mockPush(...args) },
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (...args: unknown[]) => mockPreventRemove(...args) }))

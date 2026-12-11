@@ -16,7 +16,10 @@ const mockToast = jest.fn()
 const mockConfirm = jest.fn()
 const mockNotice = jest.fn()
 const mockList = jest.fn(async (_options?: unknown) => mockServers)
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('@/bootstrap/mcpCatalog', () => ({ listMcpServers: (...args: unknown[]) => mockList(...args), refreshMcpManifest: (...args: unknown[]) => mockRefreshManifest(...args), upsertMcpServer: (...args: unknown[]) => mockUpsert(...args), removeMcpServer: (...args: unknown[]) => mockRemove(...args) }))
 jest.mock('@/modules/integrations', () => ({ listMcpRemotePresets: () => mockPresets, normalizeMcpServerUrl: ({ url }: { url: string }) => url, McpCatalogConflictError: require('@/modules/integrations/mcpCatalogPolicy').McpCatalogConflictError }))

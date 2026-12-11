@@ -118,7 +118,10 @@ jest.mock('@/services/contextSelfTest', () => ({ runContextSelfTest: (...args: u
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockTheme), canonicalThemeId: mockTheme, mode: mockMode, isDark: mockMode === 'dark' }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => mockMotion }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: mockLanguage } }) }))
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }) }))
+jest.mock('expo-router', () => ({
+  useNavigation: () => ({ dispatch: mockDispatch }),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('moti', () => ({ MotiView: ({ from, animate, transition, ...props }: any) => {

@@ -15,7 +15,10 @@ import { APPLICATION_DATA_STORAGE_KEYS } from './applicationDataRecords'
 import { listMcpServers, mcpClient } from './mcpCatalog'
 import { settingsStorePersistence } from './settingsStorePersistence'
 
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: jest.fn() }) }))
+jest.mock('expo-router', () => ({
+  useNavigation: () => ({ dispatch: jest.fn() }),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('react-native-safe-area-context', () => ({

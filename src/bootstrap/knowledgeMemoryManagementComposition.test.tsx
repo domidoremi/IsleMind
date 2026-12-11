@@ -46,12 +46,15 @@ jest.mock('@/platform/storage/expoSqliteDatabase', () => ({
   ...jest.requireActual('@/platform/storage/expoSqliteDatabase'),
   createExpoSqliteDatabaseProvider: () => ({ get: async () => mockDatabase }),
 }))
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockNavigationDispatch }) }))
+jest.mock('expo-router', () => ({
+  useNavigation: () => ({ dispatch: mockNavigationDispatch }),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({
   usePreventRemove: (...args: unknown[]) => mockPreventRemove(...args),
 }))
 jest.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: mockTranslate }),
+  useTranslation: () => ({ t: mockTranslate, i18n: { language: 'en' } }),
 }))
 jest.mock('@/i18n/service', () => ({
   ...jest.requireActual('@/i18n/service'), st: (key: string, values?: Record<string, unknown>) => mockTranslate(key, values),

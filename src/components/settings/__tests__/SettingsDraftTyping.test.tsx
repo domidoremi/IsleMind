@@ -12,7 +12,10 @@ const mockTranslate = (key: string) => key
 
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => mockDialog }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
-jest.mock('expo-router', () => ({ useNavigation: () => mockNavigation }))
+jest.mock('expo-router', () => ({
+  useNavigation: () => mockNavigation,
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({
   usePreventRemove: (blocked: boolean, callback: unknown) => mockGuard(blocked, callback),
 }))

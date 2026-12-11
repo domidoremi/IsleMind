@@ -7,13 +7,18 @@ import { SettingsEditBoundary, useSettingsDraft, useSettingsLeave } from './Sett
 const mockConfirm = jest.fn()
 const mockDispatch = jest.fn()
 const mockNavigate = jest.fn()
+let mockFocused = true
 let mockRemove: (event: { data: { action: unknown } }) => void
 const mockDialog = { confirm: mockConfirm }
 const mockNavigation = { dispatch: mockDispatch }
 const mockTranslate = (key: string) => key
 jest.mock('@/components/ui/isle', () => ({ useIsleDialog: () => mockDialog }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate }) }))
-jest.mock('expo-router', () => ({ useNavigation: () => mockNavigation, useRoute: () => ({ key: 'settings-editor' }) }))
+jest.mock('expo-router', () => ({
+  useNavigation: () => mockNavigation,
+  useRoute: () => ({ key: 'settings-editor' }),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
+}))
 jest.mock('@/presentation/app-shell/useBrowserLeaveGuard', () => jest.requireActual('@/presentation/app-shell/useBrowserLeaveGuard.web'))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 function Form({ busy = false }: { busy?: boolean }) {
@@ -26,7 +31,7 @@ function Form({ busy = false }: { busy?: boolean }) {
     <MockPressable testID="replace" onPress={() => void replaceDraft(mockNavigate)}><Text>Replace</Text></MockPressable>
     <MockPressable testID="leave" onPress={() => void leave(mockNavigate)}><Text>Leave</Text></MockPressable></>
 }
-beforeEach(() => { jest.clearAllMocks(); mockConfirm.mockResolvedValue(false) })
+beforeEach(() => { jest.clearAllMocks(); mockFocused = true; mockConfirm.mockReset().mockResolvedValue(false) })
 it('reading help does not submit, discard or serialize a draft', async () => {
   const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
   await fireEvent.changeText(screen.getByTestId('draft'), 'partial configuration')
@@ -70,6 +75,60 @@ it.each(['leave', 'replace'])('ignores a late %s approval after the editor unmou
   await act(async () => { resolve(true); await Promise.resolve() })
   expect(mockNavigate).not.toHaveBeenCalled()
   expect(options.signal?.aborted).toBe(true)
+})
+
+it.each(['leave', 'replace'])('cancels a pending %s confirmation when the retained editor loses focus', async action => {
+  let resolve!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolve = settle }))
+  const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByTestId('draft'), 'kept draft')
+  await fireEvent.press(screen.getByTestId(action))
+  const options = mockConfirm.mock.calls[0][0]
+  mockFocused = false
+  await screen.rerender(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  await act(async () => { resolve(true); await Promise.resolve() })
+  expect(options.signal.aborted).toBe(true)
+  expect(mockNavigate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('draft').props.value).toBe('kept draft')
+})
+
+it.each(['leave', 'replace'])('keeps a fresh %s confirmation single-flight when the old request settles after refocus', async action => {
+  let resolveOld!: (approved: boolean) => void
+  let resolveNew!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolveOld = settle }))
+  const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByTestId('draft'), 'kept draft')
+  await fireEvent.press(screen.getByTestId(action))
+  mockFocused = false
+  await screen.rerender(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  mockFocused = true
+  await screen.rerender(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolveNew = settle }))
+  await fireEvent.press(screen.getByTestId(action))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  await act(async () => { resolveOld(true); await Promise.resolve() })
+  await fireEvent.press(screen.getByTestId(action))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockNavigate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('draft').props.value).toBe('kept draft')
+  await act(async () => { resolveNew(true); await Promise.resolve() })
+  expect(mockNavigate).toHaveBeenCalledTimes(1)
+  expect(screen.getByTestId('draft').props.value).toBe('')
+})
+
+it('retires an unfinished background leave confirmation when the editor regains focus', async () => {
+  mockFocused = false
+  let resolve!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(settle => { resolve = settle }))
+  const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByTestId('draft'), 'kept draft')
+  await fireEvent.press(screen.getByTestId('leave'))
+  mockFocused = true
+  await screen.rerender(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  await act(async () => { resolve(true); await Promise.resolve() })
+  expect(mockConfirm.mock.calls[0][0].signal.aborted).toBe(true)
+  expect(mockNavigate).not.toHaveBeenCalled()
+  expect(screen.getByTestId('draft').props.value).toBe('kept draft')
 })
 
 it.each(['leave', 'replace'])('keeps %s confirmation single-flight and rechecks an in-progress save', async action => {
@@ -219,6 +278,24 @@ it('blocks a delayed replay if the editor changes after consent', async () => {
     await fireEvent.changeText(screen.getByTestId('draft'), 'edited after consent')
     expect(browser.replay('previous-entry').defaultPrevented).toBe(true)
     expect(screen.getByTestId('draft').props.value).toBe('edited after consent')
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+  } finally { await screen.unmount(); browser.restore() }
+})
+
+it.each([true, false])('invalidates staged browser consent when focus changes from %s', async initiallyFocused => {
+  mockFocused = initiallyFocused
+  const browser = browserFixture(true)
+  browser.navigation.traverseTo.mockImplementationOnce(() => ({ finished: new Promise<void>(() => {}) }))
+  const screen = await render(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+  try {
+    await fireEvent.changeText(screen.getByTestId('draft'), 'retained draft')
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => { browser.navigation.dispatchEvent(browser.traverse('previous-entry')) })
+    expect(browser.navigation.traverseTo).toHaveBeenCalledWith('previous-entry')
+    mockFocused = !initiallyFocused
+    await screen.rerender(<SettingsEditBoundary><Form /></SettingsEditBoundary>)
+    expect(browser.replay('previous-entry').defaultPrevented).toBe(true)
+    expect(screen.getByTestId('draft').props.value).toBe('retained draft')
     expect(mockConfirm).toHaveBeenCalledTimes(1)
   } finally { await screen.unmount(); browser.restore() }
 })

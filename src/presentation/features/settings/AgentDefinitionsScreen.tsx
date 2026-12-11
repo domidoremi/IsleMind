@@ -1,4 +1,5 @@
-import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -109,11 +110,17 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const draftRevision = useRef({ snapshot: draftSnapshot, dirty })
   if (draftRevision.current.snapshot !== draftSnapshot) draftRevision.current = { snapshot: draftSnapshot, dirty }
   const lifetime = useRef<AbortController | undefined>(undefined)
+  const confirmation = useRef<AbortController | undefined>(undefined)
   useEffect(() => {
     const controller = new AbortController()
     lifetime.current = controller
-    return () => controller.abort()
+    return () => { controller.abort(); confirmation.current?.abort() }
   }, [])
+  useFocusEffect(useCallback(() => {
+    const retire = () => confirmation.current?.abort()
+    retire()
+    return retire
+  }, []))
   useEffect(() => {
     let cancelled = false
     void readAgentPage(scope, afterId, () => cancelled)
@@ -153,6 +160,14 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     try { await work() }
     catch (error) { if (!lifetime.current?.signal.aborted) onFailure(error instanceof AgentDefinitionConflictError ? 'conflict' : failure) }
     finally { locked.current = false; if (!lifetime.current?.signal.aborted) setBusy(false) }
+  }
+  async function confirmOperation(options: Parameters<typeof dialog.confirm>[0]) {
+    const controller = new AbortController()
+    confirmation.current = controller
+    try {
+      const accepted = await dialog.confirm({ ...options, signal: controller.signal })
+      return accepted && !controller.signal.aborted && !lifetime.current?.signal.aborted
+    } finally { if (confirmation.current === controller) confirmation.current = undefined }
   }
   async function canReplaceDraft() {
     const signal = lifetime.current?.signal
@@ -307,13 +322,13 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
         }, 'readFailed') }} />}>
         <IsleButton compact label={t('agents.export')} disabled={busy} onPress={() => { void operation(async () => {
           const signal = lifetime.current?.signal
-          if (!await dialog.confirm({ title: t('agents.export'), message: t('agents.exportWarning'), signal }) || signal?.aborted) return
+          if (!await confirmOperation({ title: t('agents.export'), message: t('agents.exportWarning') })) return
           await management.exportSaved(item.id, signal)
           if (!lifetime.current?.signal.aborted) setFeedback('exported')
         }, 'exportFailed') }} />
         <IsleButton compact tone="danger" label={t('common.delete')} disabled={busy} onPress={() => { void operation(async () => {
           const signal = lifetime.current?.signal
-          if (!await dialog.confirm({ title: t('agents.deleteTitle'), message: t('agents.deleteMessage', { name: item.name }), tone: 'danger', signal }) || signal?.aborted) return
+          if (!await confirmOperation({ title: t('agents.deleteTitle'), message: t('agents.deleteMessage', { name: item.name }), tone: 'danger' })) return
           await management.remove(item.id, item.revision, signal)
           if (!lifetime.current?.signal.aborted) {
             setFeedback('deleted'); setRefresh((value) => value + 1)

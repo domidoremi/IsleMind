@@ -25,7 +25,10 @@ const mockPicker = jest.fn()
 const mockImportRead = jest.fn()
 const mockImportCleanup = jest.fn()
 const mockReferences = jest.fn()
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('expo-clipboard', () => ({ getStringAsync: () => mockClipboard(), setStringAsync: (raw: string) => mockClipboardWrite(raw) }))
 jest.mock('expo-file-system/legacy', () => ({

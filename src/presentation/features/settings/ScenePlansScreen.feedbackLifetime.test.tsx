@@ -14,6 +14,7 @@ import {
 const mockConfirm = jest.fn(async () => true)
 jest.mock('expo-router', () => ({
   router: { push: jest.fn(), dismissTo: jest.fn() },
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
   useNavigation: () => ({ dispatch: jest.fn() }),
   useNavigationContainerRef: () => ({ getRootState: () => undefined }),
 }))

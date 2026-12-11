@@ -40,7 +40,10 @@ const mockDocuments = jest.fn<Promise<{ id: string; title: string }[]>, []>()
 const mockExecute = jest.fn((..._args: unknown[]) => { throw new Error('Live execution is forbidden in this host fixture') })
 const mockNavigationDispatch = jest.fn()
 const mockPreventRemove = jest.fn()
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockNavigationDispatch }) }))
+jest.mock('expo-router', () => ({
+  useNavigation: () => ({ dispatch: mockNavigationDispatch }),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (...args: unknown[]) => mockPreventRemove(...args) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('react-native-safe-area-context', () => ({
@@ -1105,7 +1108,7 @@ it('cleans the selected Skill copy after duplicate confirmation unmount without 
   expect(skillWrites()).toHaveLength(0)
 })
 
-it('shares only the actual saved Skill envelope and cleans the exact owned export after a sharing failure', async () => {
+it('shares only the actual saved Skill envelope and retains the export handed to sharing after a failure', async () => {
   const before = records.get(skillKey)
   jest.mocked(Sharing.isAvailableAsync).mockResolvedValue(true)
   jest.mocked(Sharing.shareAsync).mockRejectedValue(new Error('synthetic-private-sharing-error'))
@@ -1118,8 +1121,7 @@ it('shares only the actual saved Skill envelope and cleans the exact owned expor
   expect(Sharing.shareAsync).toHaveBeenCalledWith(uri, {
     mimeType: 'application/json', dialogTitle: `${savedSkill.name}.isleskill`, UTI: 'public.json',
   })
-  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true })
-  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'common.share' })).toBeEnabled()
   expect(screen.queryByText(/synthetic-private/)).toBeNull()
   expect(records.get(skillKey)).toBe(before)
@@ -1127,7 +1129,7 @@ it('shares only the actual saved Skill envelope and cleans the exact owned expor
   await screen.unmount()
 })
 
-it.each(['clipboard', 'write', 'availability', 'share'] as const)('fences export after unmount during %s and cleans exactly the owned temporary output when one exists', async phase => {
+it.each(['clipboard', 'write', 'availability', 'share'] as const)('fences export after unmount during %s and cleans only output not handed to sharing', async phase => {
   const before = records.get(skillKey)
   const clipboardGate = deferred<boolean>()
   const writeGate = deferred<void>()
@@ -1155,8 +1157,15 @@ it.each(['clipboard', 'write', 'availability', 'share'] as const)('fences export
       expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
     } else {
       const [uri] = jest.mocked(FileSystem.writeAsStringAsync).mock.calls[0]
-      await waitFor(() => expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true }))
-      expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+      if (phase === 'share') {
+        expect(Sharing.shareAsync).toHaveBeenCalledWith(uri, {
+          mimeType: 'application/json', dialogTitle: `${savedSkill.name}.isleskill`, UTI: 'public.json',
+        })
+        expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
+      } else {
+        await waitFor(() => expect(FileSystem.deleteAsync).toHaveBeenCalledWith(uri, { idempotent: true }))
+        expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1)
+      }
     }
     expect(Sharing.shareAsync).toHaveBeenCalledTimes(phase === 'share' ? 1 : 0)
     if (phase === 'clipboard' || phase === 'write') expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()

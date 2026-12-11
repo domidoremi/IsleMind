@@ -6,8 +6,14 @@ import { SettingsEditBoundary } from './SettingsEditBoundary'
 
 const mockConfirm = jest.fn()
 let mockRemove: (event: { data: { action: unknown } }) => void
-let mockFocusRoute: () => void | (() => void)
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: jest.fn() }), useFocusEffect: (callback: typeof mockFocusRoute) => { mockFocusRoute = callback } }))
+const mockFocusRoutes = new Map<() => void | (() => void), void | (() => void)>()
+jest.mock('expo-router', () => ({
+  useNavigation: () => ({ dispatch: jest.fn() }),
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(() => {
+    mockFocusRoutes.set(callback, undefined)
+    return () => { mockFocusRoutes.get(callback)?.(); mockFocusRoutes.delete(callback) }
+  }, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors('light', 'minimal') }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
@@ -82,7 +88,7 @@ function pressWebRequest(element: Parameters<typeof fireEvent>[0], nativeEvent: 
 
 async function enterUsageRoute() {
   await act(async () => {
-    mockFocusRoute()
+    for (const [callback, cleanup] of mockFocusRoutes) { cleanup?.(); mockFocusRoutes.set(callback, callback()) }
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
   })
 }

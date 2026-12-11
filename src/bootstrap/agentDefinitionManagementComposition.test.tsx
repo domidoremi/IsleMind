@@ -18,7 +18,10 @@ import { loadSettingsReferenceCatalog } from './settingsReferenceCatalog'
 const mockDispatch = jest.fn()
 const mockPreventRemove = jest.fn()
 let mockReferenceRepository: AgentDefinitionRepository
-jest.mock('expo-router', () => ({ useNavigation: () => ({ dispatch: mockDispatch }) }))
+jest.mock('expo-router', () => ({
+  useNavigation: () => ({ dispatch: mockDispatch }),
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (...args: unknown[]) => mockPreventRemove(...args) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { name?: string }) => values?.name ? `${key}:${values.name}` : key }) }))
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => 'none' }))
