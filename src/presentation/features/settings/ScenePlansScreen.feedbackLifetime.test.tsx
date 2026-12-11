@@ -111,8 +111,15 @@ afterEach(async () => {
   Object.defineProperty(Platform, 'OS', { configurable: true, value: initialPlatform })
 })
 const conversations = { loadSummaryPage: async () => ({ summaries: [], hasMore: false }) }
-const screen = (props: Partial<Parameters<typeof ScenePlansScreen>[0]> = {}) =>
-  render(<SettingsEditBoundary><ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} {...props} /></SettingsEditBoundary>)
+const workspace = (props: Partial<Parameters<typeof ScenePlansScreen>[0]> = {}) =>
+  <SettingsEditBoundary><ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} {...props} /></SettingsEditBoundary>
+const screen = (props: Partial<Parameters<typeof ScenePlansScreen>[0]> = {}) => render(workspace(props))
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
+  return { promise, resolve, reject }
+}
 async function openDraft(view: Awaited<ReturnType<typeof render>>) {
   await fireEvent.press(view.getByTestId('scene-edit-original-scene'))
   await fireEvent.changeText(view.getByTestId('scene-name'), 'Unpublished research')
@@ -331,6 +338,126 @@ it('keeps a capture failure in the overview and exposes a working retry', async 
   expect(view.queryByTestId('scene-feedback')).toBeNull()
   expect(port.capture).toHaveBeenCalledTimes(2)
   expect(useSettingsStore.getState().settings.scenePlans).toEqual([original])
+})
+
+it('confirms a new capture before replacing a draft and adopts the accepted conversation as the preview target', async () => {
+  const view = await screen({ conversationId: 'source-a' })
+  await openDraft(view)
+  mockConfirm.mockResolvedValueOnce(false)
+  await view.rerender(workspace({ conversationId: 'source-b', captureOnOpen: true }))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(port.capture).not.toHaveBeenCalled()
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Unpublished research')
+  await act(() => useSettingsStore.setState(state => ({ settings: { ...state.settings, theme: 'dark' } })))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+
+  await view.rerender(workspace({ conversationId: 'source-c', captureOnOpen: true }))
+  await waitFor(() => expect(port.capture).toHaveBeenCalledWith('source-c'))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', '')
+  await fireEvent.press(view.getByText('common.cancel'))
+  await fireEvent.press(view.getByTestId('scene-saved-original-scene'))
+  await fireEvent.press(view.getByTestId('scene-preview'))
+  expect(port.preview).toHaveBeenCalledWith(original.id, { kind: 'conversation', conversationId: 'source-c' })
+})
+
+it.each(['success', 'failure'] as const)('ignores an obsolete capture %s and drains only the newest waiting intent', async result => {
+  const first = deferred<ScenePlan['configuration']>()
+  const latest = deferred<ScenePlan['configuration']>()
+  ;(port.capture as jest.Mock).mockImplementationOnce(() => first.promise).mockImplementationOnce(() => latest.promise)
+  const view = await screen({ conversationId: 'source-a', captureOnOpen: true })
+  await waitFor(() => expect(port.capture).toHaveBeenCalledTimes(1))
+  await view.rerender(workspace({ conversationId: 'source-b', captureOnOpen: true }))
+  await view.rerender(workspace({ conversationId: 'source-c', captureOnOpen: true }))
+  expect(port.capture).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    if (result === 'success') first.resolve({ systemPrompt: 'Obsolete A' })
+    else first.reject(Error('Obsolete failure'))
+    await first.promise.catch(() => undefined)
+  })
+  await waitFor(() => expect(port.capture).toHaveBeenCalledTimes(2))
+  expect(port.capture).toHaveBeenLastCalledWith('source-c')
+  expect(view.queryByTestId('scene-editor')).toBeNull()
+  expect(view.queryByTestId('scene-feedback')).toBeNull()
+  expect(mockConfirm).not.toHaveBeenCalled()
+  await act(async () => { latest.resolve({ systemPrompt: 'Latest C' }); await latest.promise })
+  expect(view.getByTestId('scene-system-prompt')).toHaveProp('value', 'Latest C')
+})
+
+it('retires a displayed capture error when its route is disabled', async () => {
+  const pending = deferred<ScenePlan['configuration']>()
+  ;(port.capture as jest.Mock).mockImplementationOnce(() => pending.promise)
+  const view = await screen({ conversationId: 'source-a', captureOnOpen: true })
+  await waitFor(() => expect(port.capture).toHaveBeenCalledTimes(1))
+  await act(() => pending.reject(Error('Obsolete failure')))
+  await waitFor(() => expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.captureFailed'))
+  await view.rerender(workspace({ conversationId: 'source-a' }))
+  expect(view.queryByTestId('scene-editor')).toBeNull()
+  expect(view.queryByTestId('scene-feedback')).toBeNull()
+})
+
+it('distinguishes a returned conversation from an older capture of that same conversation', async () => {
+  const first = deferred<ScenePlan['configuration']>()
+  const latest = deferred<ScenePlan['configuration']>()
+  ;(port.capture as jest.Mock).mockImplementationOnce(() => first.promise).mockImplementationOnce(() => latest.promise)
+  const view = await screen({ conversationId: 'source-a', captureOnOpen: true })
+  await waitFor(() => expect(port.capture).toHaveBeenCalledTimes(1))
+  await view.rerender(workspace({ conversationId: 'source-b', captureOnOpen: true }))
+  await view.rerender(workspace({ conversationId: 'source-a', captureOnOpen: true }))
+  await act(async () => { first.resolve({ systemPrompt: 'Old A' }); await first.promise })
+  await waitFor(() => expect(port.capture).toHaveBeenCalledTimes(2))
+  expect(port.capture).toHaveBeenLastCalledWith('source-a')
+  expect(view.queryByTestId('scene-editor')).toBeNull()
+  await act(async () => { latest.resolve({ systemPrompt: 'Current A' }); await latest.promise })
+  expect(view.getByTestId('scene-system-prompt')).toHaveProp('value', 'Current A')
+})
+
+it('does not discard a draft with consent for an older capture and reviews the newest capture afterwards', async () => {
+  const first = deferred<boolean>()
+  const latest = deferred<boolean>()
+  const view = await screen()
+  await openDraft(view)
+  mockConfirm.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => latest.promise)
+  await view.rerender(workspace({ conversationId: 'source-b', captureOnOpen: true }))
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+  await view.rerender(workspace({ conversationId: 'source-c', captureOnOpen: true }))
+  await act(async () => { first.resolve(true); await first.promise })
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(2))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Unpublished research')
+  expect(port.capture).not.toHaveBeenCalled()
+  await act(async () => { latest.resolve(true); await latest.promise })
+  await waitFor(() => expect(port.capture).toHaveBeenCalledTimes(1))
+  expect(port.capture).toHaveBeenCalledWith('source-c')
+})
+
+it.each(['save', 'delete'] as const)('retains a new capture while %s persistence holds the operation lock', async operation => {
+  const pending = deferred<void>()
+  const view = await screen()
+  await openDraft(view)
+  save.mockImplementationOnce(() => pending.promise)
+  await fireEvent.press(view.getByTestId(`scene-${operation}`))
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+  await view.rerender(workspace({ conversationId: 'source-b', captureOnOpen: true }))
+  expect(port.capture).not.toHaveBeenCalled()
+  await act(async () => { pending.resolve(); await pending.promise; await flushPersistedSettings() })
+  await waitFor(() => expect(port.capture).toHaveBeenCalledWith('source-b'))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', '')
+  expect(view.queryByTestId('scene-feedback')).toBeNull()
+})
+
+it.each(['disabled', 'unmounted'] as const)('ignores a capture that finishes after its route is %s', async state => {
+  const pending = deferred<ScenePlan['configuration']>()
+  ;(port.capture as jest.Mock).mockImplementationOnce(() => pending.promise)
+  const view = await screen({ conversationId: 'source-a', captureOnOpen: true })
+  await waitFor(() => expect(port.capture).toHaveBeenCalledTimes(1))
+  if (state === 'disabled') await view.rerender(workspace({ conversationId: 'source-a' }))
+  else await view.unmount()
+  await act(async () => { pending.resolve({ systemPrompt: 'Obsolete A' }); await pending.promise })
+  if (state === 'disabled') {
+    expect(view.queryByTestId('scene-editor')).toBeNull()
+    expect(view.queryByTestId('scene-feedback')).toBeNull()
+    await view.rerender(workspace({ conversationId: 'source-a', captureOnOpen: true }))
+    await waitFor(() => expect(port.capture).toHaveBeenCalledTimes(2))
+  }
 })
 
 it('keeps a missing referenced plan error visible without requiring an editor', async () => {

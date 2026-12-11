@@ -28,7 +28,7 @@ jest.mock('@/hooks/useThemeMotion', () => ({ useThemeMotion: () => ({ intensity:
 jest.mock('moti', () => ({ MotiView: jest.requireActual('react-native').View }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('@/components/settings/SettingsEditBoundary', () => ({
-  useSettingsDraft: () => undefined, useSettingsLeave: () => async (action: () => void) => action(),
+  useSettingsDraft: () => async (action: () => void) => action(), useSettingsLeave: () => async (action: () => void) => action(),
   useSettingsLifetime: () => {
     const React = jest.requireActual<typeof import('react')>('react')
     const lifetime = React.useRef<AbortController | undefined>(undefined)

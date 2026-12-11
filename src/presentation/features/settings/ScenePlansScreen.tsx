@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { StyleSheet, View, type GestureResponderEvent } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -59,9 +59,14 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const [catalogFailed, setCatalogFailed] = useState(false)
   const [catalogRefresh, setCatalogRefresh] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [feedback, setFeedback] = useState<{ key: string; error: boolean }>()
+  const captureIntent = useMemo(() => ({ conversationId: captureOnOpen ? conversationId : undefined, port }), [captureOnOpen, conversationId, port])
+  const [operationFeedback, setFeedback] = useState<{ key: string; error: boolean; captureIntent?: typeof captureIntent }>()
+  const feedback = operationFeedback && (!operationFeedback.captureIntent || operationFeedback.captureIntent === captureIntent) ? operationFeedback : undefined
   const inFlight = useRef(false)
-  const capturedRoute = useRef(false)
+  const latestCapture = useRef(captureIntent)
+  latestCapture.current = captureIntent
+  const attemptedCapture = useRef<typeof captureIntent | undefined>(undefined)
+  const [reviewingCapture, setReviewingCapture] = useState(false)
   const openedPlan = useRef<string | undefined>(undefined)
   const lifetime = useSettingsLifetime()
   const dialog = useIsleDialog()
@@ -72,7 +77,9 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const valid = form ? scenePlanFromForm(form, catalog) : undefined
   const stale = previewInvalid || !!preview && scenePlanVersion(plans.find(plan => plan.id === preview.plan.id)) !== scenePlanVersion(preview.plan)
   function clearDraft() { setForm(undefined); setBase(undefined); setFeedback(undefined) }
-  useSettingsDraft(dirty, busy, clearDraft, signature)
+  // A new route invalidates old consent before the draft guard can discard anything.
+  const draftSnapshot = useMemo(() => ({ signature, captureIntent }), [signature, captureIntent])
+  const replaceDraft = useSettingsDraft(dirty, busy, clearDraft, draftSnapshot)
 
   useEffect(() => {
     let active = true
@@ -90,37 +97,51 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     setForm(next); setBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
     setTask('edit'); setPreview(undefined); setApplied(undefined); setFeedback(undefined)
   }
-  async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string) {
+  async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string, intent?: typeof captureIntent) {
     const signal = lifetime.current?.signal
     if (inFlight.current || !signal || signal.aborted) return
     inFlight.current = true; setBusy(true); setFeedback(undefined)
     try { await work(signal) }
     catch (error) {
-      if (!signal.aborted) {
+      if (!signal.aborted && (!intent || latestCapture.current === intent)) {
         const code = error instanceof Error ? error.message : ''
         const key = code === SCENE_PLAN_CONFLICT ? 'scenes.templateConflict'
           : code === CONVERSATION_SCENE_PLAN_CONFLICT ? 'scenes.previewExpired'
             : code === CONVERSATION_SCENE_PLAN_BUSY ? 'scenes.busy'
               : code === CONVERSATION_SCENE_PLAN_MISSING ? 'scenes.missing' : fallback
-        setFeedback({ key, error: true })
+        setFeedback({ key, error: true, captureIntent: intent })
         if (code === CONVERSATION_SCENE_PLAN_CONFLICT) setPreviewInvalid(true)
       }
     } finally { inFlight.current = false; if (!signal.aborted) setBusy(false) }
   }
-  async function capture(signal: AbortSignal) {
-    if (!conversationId) return
-    const configuration = await port.capture(conversationId)
-    if (signal.aborted) return
+  async function capture(signal: AbortSignal, intent: typeof captureIntent) {
+    const sourceId = intent.conversationId
+    if (!sourceId) return
+    const configuration = await intent.port.capture(sourceId)
+    if (signal.aborted || latestCapture.current !== intent) return
     const source: ScenePlan = { schema: 'islemind.scene-plan.v1', id: `scene-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: '', revision: 1, configuration }
     const next = scenePlanToForm(source, threshold)
     setForm(next); setBase({ signature: JSON.stringify(next), plan: null }); setTask('edit')
+    setTarget({ kind: 'conversation', conversationId: sourceId })
+    setSelected(undefined); setPreview(undefined); setApplied(undefined); setPreviewInvalid(false)
+  }
+  async function requestCapture() {
+    const intent = captureIntent
+    if (!intent.conversationId || inFlight.current || reviewingCapture || latestCapture.current !== intent) return
+    attemptedCapture.current = intent
+    setReviewingCapture(true)
+    try {
+      await replaceDraft(() => {
+        setTask(undefined)
+        void operation(signal => capture(signal, intent), 'scenes.captureFailed', intent)
+      })
+    } finally { if (!lifetime.current?.signal.aborted) setReviewingCapture(false) }
   }
   useEffect(() => {
-    if (!captureOnOpen || !conversationId || capturedRoute.current) return
-    capturedRoute.current = true
-    void operation(capture, 'scenes.captureFailed')
-  }, [captureOnOpen, conversationId, port])
+    if (!captureIntent.conversationId || busy || inFlight.current || reviewingCapture || attemptedCapture.current === captureIntent) return
+    void requestCapture()
+  }, [captureIntent, busy, reviewingCapture])
   useEffect(() => {
     if (!planId || openedPlan.current === planId || form || task || inFlight.current || captureOnOpen) return
     openedPlan.current = planId
@@ -165,7 +186,7 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const overview = <View style={styles.root}>
     {notice}
     {captureOnOpen && conversationId && feedback?.error ? <IsleButton label={t('common.retry')} disabled={busy}
-      onPress={() => void operation(capture, 'scenes.captureFailed')} /> : null}
+      onPress={() => void requestCapture()} /> : null}
     <Text style={[typography.label, { color: colors.text }]}>{t('scenes.savedPlans', { count: plans.length })}</Text>
     {!plans.length ? <Text style={[typography.body, { color: colors.textSecondary }]}>{t('scenes.empty')}</Text> : null}
     <View style={styles.cards}>
