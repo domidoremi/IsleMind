@@ -8,7 +8,10 @@ const mockHydrate = jest.fn()
 const mockUpdate = jest.fn()
 const mockFlush = jest.fn()
 const mockExternal = jest.fn()
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View, AnimatePresence: require('react').Fragment }))

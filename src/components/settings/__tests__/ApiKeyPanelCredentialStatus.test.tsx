@@ -24,7 +24,10 @@ jest.mock('@/bootstrap/secureCredentialStorage', () => ({
     }
   },
 }))
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('expo-clipboard', () => ({ hasStringAsync: async () => false, getStringAsync: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => {

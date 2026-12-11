@@ -10,7 +10,10 @@ const mockToast = jest.fn()
 const mockUpdate = jest.fn()
 const mockFlushProviders = jest.fn<Promise<void>, []>(async () => undefined)
 jest.mock('expo-clipboard', () => ({ hasStringAsync: async () => false, getStringAsync: async () => '' }))
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View,

@@ -45,7 +45,10 @@ const mockProbe = jest.fn(() => { throw Error('Unexpected provider probe') })
 const mockActivation = jest.fn(() => { throw Error('Unexpected activation') })
 const mockCatalogRefresh = jest.fn()
 const mockAvailabilityChange = jest.fn(async (_ids: readonly string[], mutation: () => Promise<unknown>) => mutation())
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(effect, [effect]),
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({
   t: (key: string, args?: { count?: number }) => key === 'apiKeyPanel.modelCount' ? `${key}:${args?.count}` : key,
