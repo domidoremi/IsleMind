@@ -316,6 +316,27 @@ it('filters the current page and reaches older records without dispatching or lo
   await view.unmount()
 })
 
+it('finds and opens agent tasks with canonically equivalent search text', async () => {
+  const name = 'Cafe\u0301'
+  const fx = fixture({ status: 'succeeded' })
+  const savedRun = { ...fx.run, agentName: name }
+  fx.mocks.listRuns.mockResolvedValue([savedRun])
+  const open = jest.fn()
+  const view = await render(<AgentTasksScreen runtime={fx.runtime} onOpenRun={open} onManageAgents={() => {}} />)
+  await view.findByTestId('agent-task-run-1')
+  await fireEvent.press(view.getByTestId('agent-task-filter-completed'))
+  const search = view.getByTestId('agent-task-search')
+  for (const query of ['Cafe\u0301', 'Caf\u00e9']) {
+    await fireEvent.changeText(search, query)
+    expect(search).toHaveProp('value', query)
+    expect(view.queryByTestId('agent-task-run-1')).toBeOnTheScreen()
+    expect(view.getByText(name)).toBeOnTheScreen()
+  }
+  await fireEvent.press(view.getByTestId('agent-task-run-1'))
+  expect(open).toHaveBeenCalledWith('run-1')
+  await view.unmount()
+})
+
 it.each(['succeeds', 'fails'])('returns to the latest tasks before an abandoned older history read %s', async outcome => {
   const fx = fixture()
   const latest = Array.from({ length: 50 }, (_, index) => ({
