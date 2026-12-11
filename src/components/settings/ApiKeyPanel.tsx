@@ -1,6 +1,7 @@
 import { ProviderModelSelectionRow } from '@/components/providers/ProviderModelSelectionRow'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native'
 import { Text, TextInput } from '@/components/ui/AppText'
 import * as Clipboard from 'expo-clipboard'
@@ -368,6 +369,20 @@ export function ApiKeyPanel({
   const dirty = draftSnapshot !== baseline.current
   const saveLock = useRef<'saving' | 'clipboard' | 'probing' | null>(null)
   const lifetime = useSettingsLifetime()
+  const removalConfirmation = useRef<AbortController | null>(null)
+  const removalFocused = useRef(false)
+  useFocusEffect(useCallback(() => {
+    removalFocused.current = true
+    return () => {
+      removalFocused.current = false
+      const pending = removalConfirmation.current
+      if (!pending) return
+      removalConfirmation.current = null
+      pending.abort()
+      saveLock.current = null
+      if (!lifetime.current?.signal.aborted) setTask('idle')
+    }
+  }, []))
   const providerSession = useRef({ id: provider.id })
   // Returning to the same provider must not revive clipboard work from its previous visit.
   if (providerSession.current.id !== provider.id) providerSession.current = { id: provider.id }
@@ -995,8 +1010,11 @@ export function ApiKeyPanel({
 
   async function confirmRemoveProvider() {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || saveLock.current || isBusy || isActivationRunning) return
+    if (signal?.aborted || !removalFocused.current || saveLock.current || isBusy || isActivationRunning) return
     const expectedProvider = snapshotProviderConfiguration(provider)
+    const confirmation = new AbortController()
+    removalConfirmation.current = confirmation
+    let running = false
     saveLock.current = 'saving'
     setTask('saving')
     try {
@@ -1006,19 +1024,25 @@ export function ApiKeyPanel({
       confirmLabel: t('common.delete'),
       cancelLabel: t('common.cancel'),
       tone: 'danger',
-      signal,
+      signal: confirmation.signal,
     }).catch(() => false)
-    if (!confirmed || signal?.aborted) return
+    if (!confirmed || signal?.aborted || confirmation.signal.aborted || removalConfirmation.current !== confirmation) return
+    // Once admitted, the write owns the lock until persistence settles across focus changes.
+    removalConfirmation.current = null
+    running = true
     await removeProvider(provider.id, { expectedProvider, signal })
     await useSettingsStore.getState().flushProviderPersistence()
     await flushPersistedSettings()
     if (signal?.aborted) return
     dialog.toast({ title: t('apiKeyPanel.providerDeleted'), message: providerDisplayName, tone: 'mint' })
     } catch (error) {
-      if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
+      if (!signal?.aborted && !confirmation.signal.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger' })
     } finally {
-      saveLock.current = null
-      if (!signal?.aborted) setTask('idle')
+      if (running || removalConfirmation.current === confirmation) {
+        removalConfirmation.current = null
+        saveLock.current = null
+        if (!signal?.aborted) setTask('idle')
+      }
     }
   }
 

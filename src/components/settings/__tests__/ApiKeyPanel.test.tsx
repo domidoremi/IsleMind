@@ -20,11 +20,19 @@ const mockConfirm = jest.fn()
 const mockRemove = jest.fn()
 const mockClipboardHasText = jest.fn()
 const mockClipboardText = jest.fn()
+let mockSettingsScreenFocused = true
 jest.mock('expo-clipboard', () => ({
   hasStringAsync: () => mockClipboardHasText(),
   getStringAsync: () => mockClipboardText(),
 }))
-jest.mock('expo-router', () => ({ useNavigation: jest.fn() }))
+jest.mock('expo-router', () => ({
+  useNavigation: jest.fn(),
+  useFocusEffect: (effect: () => void | (() => void)) => {
+    const { useEffect } = require('react') as typeof import('react')
+    const focused = mockSettingsScreenFocused
+    useEffect(() => focused ? effect() : undefined, [effect, focused])
+  },
+}))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { name?: string; count?: number; index?: number; origin?: string }) => key === 'apiKeyPanel.providerSaved' ? `${key}:${values?.name}` : key === 'settingsSubsystem.modelCount' ? `${key}:${values?.count}` : key === 'providerSettings.credentialPosition' ? `${key}:${values?.index}` : values?.origin ? `${key}:${values.origin}` : key }) }))
 let mockWorkspaceHost: { querySelector: (selector: string) => object | null } | null = null
@@ -87,6 +95,7 @@ function BrowseSession({ providerId = 'fixture', open = true }: { providerId?: s
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockSettingsScreenFocused = true
   mockToast.mockReset()
   mockConfirm.mockReset().mockResolvedValue(false)
   mockRemove.mockReset().mockResolvedValue(undefined)
@@ -1008,19 +1017,110 @@ it('does not label a remembered model as default when its provider is not the de
   expect(screen.getByText('settings.default')).toBeTruthy()
 })
 
-it('does not delete from a late approval after the provider editor unmounts', async () => {
+it.each(['approve', 'reject'] as const)('ignores a delete review that settles with %s after the provider editor unmounts', async outcome => {
   let approve!: (value: boolean) => void
-  mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
+  let reject!: (error: Error) => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>((resolve, fail) => { approve = resolve; reject = fail }))
   const screen = await render(<Panel />)
   await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
   await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
   await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
   const options = mockConfirm.mock.calls.at(-1)![0]
   await screen.unmount()
-  await act(() => approve(true))
+  await act(() => { if (outcome === 'approve') approve(true); else reject(new Error('Retired review')) })
   expect(mockRemove).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
   expect(options.signal).toBeInstanceOf(AbortSignal)
   expect(options.signal.aborted).toBe(true)
+})
+
+it.each([
+  { outcome: 'approve', stage: 'review' }, { outcome: 'reject', stage: 'review' },
+  { outcome: 'approve', stage: 'removal' }, { outcome: 'reject', stage: 'removal' },
+])('retires a delete review on blur and keeps its late $outcome from settling a fresh $stage', async ({ outcome, stage }) => {
+  let approve!: (value: boolean) => void
+  let reject!: (error: Error) => void
+  let approveFresh!: (value: boolean) => void
+  let finishRemoval!: () => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>((resolve, fail) => { approve = resolve; reject = fail }))
+    .mockReturnValueOnce(new Promise<boolean>(resolve => { approveFresh = resolve }))
+  mockRemove.mockReturnValueOnce(new Promise<void>(resolve => { finishRemoval = resolve }))
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  const retired = mockConfirm.mock.calls[0][0]
+
+  mockSettingsScreenFocused = false
+  await screen.rerender(<Panel />)
+  expect(retired.signal.aborted).toBe(true)
+  mockSettingsScreenFocused = true
+  await screen.rerender(<Panel />)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  const current = mockConfirm.mock.calls[1][0]
+  expect(current.signal.aborted).toBe(false)
+  if (stage === 'removal') {
+    await act(() => approveFresh(true))
+    await waitFor(() => expect(mockRemove).toHaveBeenCalledTimes(1))
+  }
+
+  await act(() => { if (outcome === 'approve') approve(true); else reject(new Error('Retired review')) })
+  expect(mockRemove).toHaveBeenCalledTimes(stage === 'removal' ? 1 : 0)
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'common.delete' }).props.accessibilityState.disabled).toBe(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+
+  if (stage === 'review') await act(() => approveFresh(true))
+  await act(() => finishRemoval())
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerDeleted' })))
+  expect(mockRemove).toHaveBeenCalledTimes(1)
+  expect(mockFlushProviders).toHaveBeenCalledTimes(1)
+  expect(mockFlushSettings).toHaveBeenCalledTimes(1)
+})
+
+it.each(['resolve', 'reject'] as const)('keeps a running provider removal locked across blur until it settles with %s', async outcome => {
+  let finish!: () => void
+  let reject!: (error: Error) => void
+  let finishSettings!: () => void
+  mockConfirm.mockResolvedValueOnce(true)
+  mockRemove.mockReturnValueOnce(new Promise<void>((resolve, fail) => { finish = resolve; reject = fail }))
+  mockFlushSettings.mockReturnValueOnce(new Promise<void>(resolve => { finishSettings = resolve }))
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  await waitFor(() => expect(mockRemove).toHaveBeenCalledTimes(1))
+  const removalSignal = mockRemove.mock.calls[0][1].signal
+
+  mockSettingsScreenFocused = false
+  await screen.rerender(<Panel />)
+  expect(removalSignal.aborted).toBe(false)
+  mockSettingsScreenFocused = true
+  await screen.rerender(<Panel />)
+  expect(screen.getByRole('button', { name: 'common.delete' }).props.accessibilityState.disabled).toBe(true)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+
+  await act(() => { if (outcome === 'resolve') finish(); else reject(new Error('Removal failed')) })
+  if (outcome === 'resolve') {
+    await waitFor(() => expect(mockFlushSettings).toHaveBeenCalledTimes(1))
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'common.delete' }).props.accessibilityState.disabled).toBe(true)
+    await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    await act(() => finishSettings())
+  }
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({
+    title: outcome === 'resolve' ? 'apiKeyPanel.providerDeleted' : 'settingsWorkspace.saveFailed',
+  })))
+  expect(screen.getByRole('button', { name: 'common.delete' }).props.accessibilityState.disabled).toBe(false)
+  await fireEvent.press(screen.getByRole('button', { name: 'common.delete' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockRemove).toHaveBeenCalledTimes(1)
 })
 
 it('binds provider saves and confirmed removal to the shown snapshot and screen signal', async () => {
