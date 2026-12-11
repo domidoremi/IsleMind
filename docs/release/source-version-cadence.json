@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.117",
-  "sourceAndroidVersionCode": 242,
-  "includedThroughCommit": "9924def56c7b9de00eb11c8f99b2026c117c6977",
+  "sourceVersion": "1.1.118",
+  "sourceAndroidVersionCode": 243,
+  "includedThroughCommit": "389c84d14efd103e964e9a0a887233ba329218e9",
   "lastUpdate": {
-    "date": "2026-12-11",
-    "previousVersion": "1.1.116",
-    "previousVersionCommit": "7a6989f189b6190a84d33b8ee74f83ef1dc62d99",
-    "previousIncludedThroughCommit": "93d584b2df7a8f732a434efa70f7967f094b9828",
+    "date": "2026-12-12",
+    "previousVersion": "1.1.117",
+    "previousVersionCommit": "062037c9cfb47fb2e60419d43194079e82ed623c",
+    "previousIncludedThroughCommit": "9924def56c7b9de00eb11c8f99b2026c117c6977",
     "verifiedLatestPushes": [
-      "9924def56c7b9de00eb11c8f99b2026c117c6977"
+      "389c84d14efd103e964e9a0a887233ba329218e9"
     ],
-    "checkpointReason": "记忆单项替换、批量确认和批量拒绝的待确认操作现在随设置页失焦取消，仅中止review阶段；旧确认晚到的普通错误不再显示失败。已获准并开始的记忆写入与读回不因失焦取消，操作锁仍持有至Promise结算。此次阻止过期同意修改记忆的修复足以形成源码补丁版本。ContextPanel完整304项组件回归、9项焦点生命周期回归及排除用户正在修改文件的TypeScript检查通过；真实浏览器与原生设备焦点行为还没验证。修复提交已推送到main，Actions未新增运行；APK候选和lastPublication保持原有身份。"
+    "checkpointReason": "技能设置中的替换导入、删除、工作流启停和模板安装确认现在随页面失焦取消；仅中止review阶段，已开始的持久化和读回继续执行并保持操作锁。旧确认晚到及失焦后的错误不再触发过期写入或反馈。基线旧源码新增回归6项失败、4项通过；修复后新增10项与SkillSettingsContent完整49项组件测试通过，排除用户原有未提交导航测试后的TypeScript检查通过；真实浏览器与原生页面焦点行为还没验证。源码修复提交已推送；APK候选及lastPublication保持原有身份，不执行发包构建。"
   },
   "lastPublication": {
     "date": "2026-12-07",
