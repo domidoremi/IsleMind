@@ -1,5 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
-import { BackHandler, Platform, StyleSheet } from 'react-native'
+import { useImperativeHandle, useLayoutEffect, useState, type Ref } from 'react'
+import { BackHandler, Platform, StyleSheet, type View, type ViewProps } from 'react-native'
 import type { KnowledgeLocalSource, KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import { getColors } from '@/theme/colors'
 import { CANONICAL_THEME_IDS, type CanonicalThemeId } from '@/types/settingsContracts'
@@ -14,8 +15,10 @@ const mockTranslate = (key: string, values?: { time?: string }) => values?.time 
 let mockTitleTarget: { focus: (options?: unknown) => void } | undefined
 const mockBack = jest.fn()
 const mockReplace = jest.fn()
+const mockNavigation = { isFocused: () => mockFocused }
 jest.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]),
+  useNavigation: () => mockNavigation,
   router: { canGoBack: () => mockCanGoBack, back: () => mockBack(), replace: (route: string) => mockReplace(route) },
 }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: mockLanguage } }) }))
@@ -264,6 +267,61 @@ it.each(refreshFocusCases)('retains refresh focus from $initial to $result on $o
   expect(JSON.stringify(original)).toBe(before)
   expect(mockBack).not.toHaveBeenCalled()
   expect(mockReplace).not.toHaveBeenCalled()
+})
+
+it.each([
+  { outcome: 'updated', focus: 'details', expected: 'heading' },
+  { outcome: 'missing', focus: 'details', expected: 'heading' },
+  { outcome: 'unchanged', focus: 'details', expected: 'details' },
+  { outcome: 'updated', focus: 'outside', expected: 'outside' },
+  { outcome: 'updated', focus: 'moves outside on removal', expected: 'outside' },
+  { outcome: 'updated', focus: 'route blurs on removal', expected: 'body' },
+  { outcome: 'unmount', focus: 'details', expected: 'body' },
+] as const)('handles Web reader focus for $outcome with $focus', async ({ outcome, focus, expected }) => {
+  jest.replaceProperty(Platform, 'OS', 'web')
+  const body = {}, details = {}, outside = {}
+  const ownerDocument = { body, activeElement: body }
+  const heading = { isConnected: true, focus: jest.fn(() => { ownerDocument.activeElement = heading }) }
+  mockTitleTarget = heading
+  const native = require('react-native') as typeof import('react-native')
+  const OriginalView = native.View
+  function HeaderHost({ ref, ...props }: ViewProps & { ref?: Ref<View> }) {
+    const [node] = useState(() => ({ ownerDocument, isConnected: true, contains: (target: unknown) => target === details }))
+    useImperativeHandle(ref, () => node as unknown as View, [node])
+    useLayoutEffect(() => () => {
+      node.isConnected = false
+      if (!node.contains(ownerDocument.activeElement)) return
+      ownerDocument.activeElement = focus === 'moves outside on removal' ? outside : body
+      if (focus === 'route blurs on removal') mockFocused = false
+    }, [node])
+    return <OriginalView {...props} />
+  }
+  jest.spyOn(native, 'View', 'get').mockReturnValue(function FocusHost(props: ViewProps) {
+    return props.testID === 'knowledge-document-reader-header' ? <HeaderHost {...props} /> : <OriginalView {...props} />
+  } as unknown as typeof OriginalView)
+
+  const original = document()
+  const updated = { ...original, document: { ...original.document, updatedAt: 3 },
+    chunks: original.chunks.map(chunk => ({ ...chunk, content: 'Updated saved text a' })) }
+  const pending = deferred<KnowledgeLocalSource | undefined>()
+  const read: jest.MockedFunction<Read> = jest.fn().mockResolvedValueOnce(original).mockReturnValueOnce(pending.promise)
+  const screen = await render(<KnowledgeDocumentScreen documentId="a" readLocalSource={read} />)
+  await screen.findByText('Saved text a')
+  const list = screen.getByTestId('knowledge-document-reader')
+  await fireEvent.press(screen.getByLabelText('source.refreshSavedSource'))
+  expect(screen.getByTestId('knowledge-document-reader')).toBe(list)
+  expect(screen.getByLabelText('contextExperience.sourceDetails')).toBeVisible()
+  ownerDocument.activeElement = focus === 'outside' ? outside : details
+
+  if (outcome === 'unmount') await screen.unmount()
+  await act(() => pending.resolve(outcome === 'unchanged' ? original : outcome === 'missing' ? undefined : updated))
+
+  if (outcome === 'unchanged') expect(screen.getByTestId('knowledge-document-reader')).toBe(list)
+  if (outcome === 'updated' || outcome === 'missing') expect(screen.getByTestId('knowledge-document-reader')).not.toBe(list)
+  if (outcome === 'missing') expect(screen.getByText('contextExperience.documentMissing')).toBeVisible()
+  if (outcome === 'updated') expect(screen.getByText('Updated saved text a')).toBeVisible()
+  expect(ownerDocument.activeElement).toBe({ body, details, outside, heading }[expected])
+  expect(heading.focus.mock.calls).toEqual(expected === 'heading' ? [[{ preventScroll: true }]] : [])
 })
 
 it('rejects a mismatched reader result and makes no request for a missing route identity', async () => {

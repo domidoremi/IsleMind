@@ -2,7 +2,7 @@ import { AppLoadingIndicator } from '@/components/ui/AppLoadingIndicator'
 import { useCallback, useRef, useState } from 'react'
 import { BackHandler, Platform, View, type GestureResponderEvent } from 'react-native'
 import { FlatList } from '@/components/ui/AppScrollView'
-import { router, useFocusEffect } from 'expo-router'
+import { router, useFocusEffect, useNavigation } from 'expo-router'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { IsleButton, IsleChip, IslePressable } from '@/components/ui/isle'
@@ -24,6 +24,7 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
 }) {
   const { colors } = useAppTheme()
   const { t, i18n } = useTranslation()
+  const navigation = useNavigation()
   const typography = colors.design!.semantic.typography
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<ReadState>()
@@ -37,6 +38,21 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
   const { chrome, session } = useSourceReadingSession(documentId)
   const list = useRef<FlatList>(null)
   const titleRef = useRef<View>(null)
+  const headerRef = useRef<HTMLElement | null>(null)
+  const setHeaderRef = useCallback((view: View | null) => {
+    const previous = headerRef.current
+    headerRef.current = view as unknown as HTMLElement | null
+    if (view || !previous) return
+    const owner = previous.ownerDocument
+    if (!owner || !previous.contains(owner.activeElement)) return
+
+    // The keyed list removes its controls after React detaches the header ref.
+    queueMicrotask(() => {
+      if (previous.isConnected || owner.activeElement !== owner.body || !navigation.isFocused()) return
+      const title = titleRef.current as unknown as HTMLElement | null
+      if (title?.isConnected) title.focus({ preventScroll: true })
+    })
+  }, [navigation])
   const reader = useSourceReaderPosition(session, readingKey, status !== 'loading',
     offset => list.current?.scrollToOffset({ offset, animated: false }))
 
@@ -87,7 +103,8 @@ export default function KnowledgeDocumentScreen({ documentId, readLocalSource }:
           style={{ flex: 1, minHeight: 0, minWidth: 0 }} data={source?.chunks ?? []}
           initialNumToRender={3} windowSize={5} keyExtractor={chunk => chunk.id}
           contentContainerStyle={{ paddingBottom: 24, gap: 24 }}
-          ListHeaderComponent={<View style={{ gap: 16 }}>
+          ListHeaderComponent={<View ref={Platform.OS === 'web' ? setHeaderRef : undefined}
+            testID="knowledge-document-reader-header" style={{ gap: 16 }}>
             <Text selectable accessibilityRole="header" style={[typography.headline, { color: colors.text }]}>
               {document?.title ?? t('contextExperience.documentReader')}
             </Text>
