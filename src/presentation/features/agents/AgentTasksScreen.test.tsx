@@ -1498,6 +1498,30 @@ it('streams output without per-token metadata reads and ignores an older snapsho
   await view.unmount()
 })
 
+it('keeps a supplementary character intact when paging through task output', async () => {
+  const firstPage = 'a'.repeat(5_999)
+  const secondPage = '\u{1F30A}End'
+  const fx = fixture({ checkpoint: { outputText: firstPage + secondPage, streamEventCount: 1 } })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  try {
+    const output = within(await view.findByTestId('agent-run-output'))
+    const previousPage = () => output.queryByRole('button', { name: 'agentTasks.previousPage' })
+    const nextPage = () => output.queryByRole('button', { name: 'agentTasks.nextPage' })
+    expect(output.queryByText(firstPage)).not.toBeNull()
+    expect(previousPage()).toBeNull()
+
+    await fireEvent.press(output.getByRole('button', { name: 'agentTasks.nextPage' }))
+    expect(output.getByText(secondPage)).toBeTruthy()
+    expect(nextPage()).toBeNull()
+
+    await fireEvent.press(output.getByRole('button', { name: 'agentTasks.previousPage' }))
+    expect(output.queryByText(firstPage)).not.toBeNull()
+    expect(previousPage()).toBeNull()
+  } finally {
+    await view.unmount()
+  }
+})
+
 it('keeps loading the task after usage fails and lets a confirmed task continue while usage is unavailable', async () => {
   const fx = fixture()
   let finishRunRead!: (run: AssistantRun) => void
