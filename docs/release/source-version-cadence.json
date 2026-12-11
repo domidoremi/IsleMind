@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.125",
-  "sourceAndroidVersionCode": 250,
-  "includedThroughCommit": "40b5c86f1865b13d60d126ac8732334787a36cfd",
+  "sourceVersion": "1.1.126",
+  "sourceAndroidVersionCode": 251,
+  "includedThroughCommit": "55647280758a4ae604137549eadde3e9681febc6",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.124",
-    "previousVersionCommit": "1515cff63143bda6af9c7ab5aebc81b9acc3fbc8",
-    "previousIncludedThroughCommit": "acc561432fda59918c922582a4ddb7fd26e84071",
+    "previousVersion": "1.1.125",
+    "previousVersionCommit": "7b2ade1f2646ce579778212654b5f4b775233b0e",
+    "previousIncludedThroughCommit": "40b5c86f1865b13d60d126ac8732334787a36cfd",
     "verifiedLatestPushes": [
-      "a5eb1e0fc09b47bfef4be6a450d2f5ffaeb45438",
-      "40b5c86f1865b13d60d126ac8732334787a36cfd"
+      "11cfa23ced403a4c06d96b3905f384c4dde7f0ac",
+      "926add531710e28e0dbbd8da27b3168bc54ce944",
+      "55647280758a4ae604137549eadde3e9681febc6"
     ],
-    "checkpointReason": "从搜索结果重命名会话后，普通历史保留该条目和翻页位置。历史滚动结束后恢复查找当前对话按钮。两项修复均已推送到main。历史状态与界面109项、SQLite会话仓库与增量保存93项测试通过。排除用户原有未提交导航测试的TypeScript检查通过。原生真机滚动还没验证。"
+    "checkpointReason": "文档删除后目录立即移除旧条目，删除期间发起的刷新保留正确结果。Web 知识库阅读页刷新时恢复丢失的键盘焦点。任务输出翻页保留完整的补充平面字符。三项修复均已推送到 main。文档定向回归、44 项 SQLite 文档测试、39 项知识库界面与导航测试、116 项任务界面与导航测试和 TypeScript 检查通过。真实浏览器键盘和原生设备交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
