@@ -1174,6 +1174,178 @@ it('does not export private workspace contents after a late confirmation', async
   expect(mockExportData).not.toHaveBeenCalled()
 })
 
+describe('private export confirmation focus lifetime', () => {
+  const exported = { uri: 'file:///synthetic-private-backup.json' }
+
+  beforeEach(() => { mockExportData.mockReset().mockResolvedValue(exported) })
+  afterEach(() => { mockExportData.mockReset() })
+
+  async function privateExportScreen() {
+    const element = () => <mockFocusContext.Provider value={mockFocused}><SystemSettingsPanelContent panel="data" /></mockFocusContext.Provider>
+    const screen = await render(element())
+    await fireEvent.press(screen.getByTestId('settings-task-private-export'))
+    const button = () => screen.getAllByRole('button', { name: 'settings.exportTavernPrivateJson' }).at(-1)!
+    return {
+      screen,
+      button,
+      press: () => fireEvent.press(button()),
+      focus: async (focused: boolean) => { mockFocused = focused; await screen.rerender(element()) },
+    }
+  }
+
+  function expectNoDataFeedback(screen: Awaited<ReturnType<typeof render>>) {
+    expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+    expect(mockDialog.toast).not.toHaveBeenCalled()
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+  }
+
+  it('aborts a pending review on blur and keeps the command locked until its promise settles', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, button, press, focus } = await privateExportScreen()
+    try {
+      await press()
+      const signal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
+      await focus(false)
+      expect(signal.aborted).toBe(true)
+      expect(button()).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.importJson' })).toBeDisabled()
+      const props = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === 'settings.exportTavernPrivateJson')![0]
+      await act(() => { props.onPress?.({} as any) })
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+      expect(mockExportData).not.toHaveBeenCalled()
+      expectNoDataFeedback(screen)
+      await act(async () => { review.resolve(true); await review.promise })
+      expect(mockExportData).not.toHaveBeenCalled()
+      expect(button()).toBeEnabled()
+      expectNoDataFeedback(screen)
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('ignores stale approval after refocus and accepts fresh consent', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, button, press, focus } = await privateExportScreen()
+    try {
+      await press()
+      await focus(false)
+      await focus(true)
+      expect(button()).toBeDisabled()
+      await act(async () => { review.resolve(true); await review.promise })
+      expect(mockExportData).not.toHaveBeenCalled()
+      expectNoDataFeedback(screen)
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(mockExportData).toHaveBeenCalledTimes(1)
+      expect(mockExportData).toHaveBeenCalledWith(expect.objectContaining({
+        tavern: { includeHiddenMemory: true, includePendingWritebacks: true },
+        signal: expect.objectContaining({ aborted: false }),
+      }))
+      expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.exportDone', tone: 'mint' }))
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('suppresses an expired review rejection after refocus and accepts fresh consent', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, button, press, focus } = await privateExportScreen()
+    try {
+      await press()
+      await focus(false)
+      await focus(true)
+      await act(async () => { review.reject(new Error('Private export review rejected after blur')); await review.promise.catch(() => undefined) })
+      expect(mockExportData).not.toHaveBeenCalled()
+      expectNoDataFeedback(screen)
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(mockExportData).toHaveBeenCalledTimes(1)
+      expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.exportDone', tone: 'mint' }))
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('reports an active review rejection as a data operation failure and permits retry', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, button, press } = await privateExportScreen()
+    try {
+      await press()
+      const signal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
+      expect(signal.aborted).toBe(false)
+      await act(async () => { review.reject(new Error('Active private export review failed')); await review.promise.catch(() => undefined) })
+      expect(mockExportData).not.toHaveBeenCalled()
+      expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+      expect(mockDialog.notice).not.toHaveBeenCalled()
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(mockExportData).toHaveBeenCalledTimes(1)
+      expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+      expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.exportDone', tone: 'mint' }))
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it.each(['success', 'failure'] as const)('keeps an invoked export active and locked across blur until its real promise settles: %s', async outcome => {
+    const commit = deferred<typeof exported>()
+    mockExportData.mockReturnValueOnce(commit.promise)
+    const { screen, button, press, focus } = await privateExportScreen()
+    try {
+      await press()
+      expect(mockExportData).toHaveBeenCalledTimes(1)
+      const writeSignal = mockExportData.mock.calls[0][0].signal as AbortSignal
+      await focus(false)
+      expect(writeSignal.aborted).toBe(false)
+      expect(button()).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.importJson' })).toBeDisabled()
+      await focus(true)
+      expect(writeSignal.aborted).toBe(false)
+      expect(button()).toBeDisabled()
+      const props = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === 'settings.exportTavernPrivateJson')![0]
+      await act(() => { props.onPress?.({} as any) })
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+      expect(mockExportData).toHaveBeenCalledTimes(1)
+      expectNoDataFeedback(screen)
+      await act(async () => {
+        if (outcome === 'success') commit.resolve(exported)
+        else commit.reject(new Error('Invoked private export failed after blur'))
+        await commit.promise.catch(() => undefined)
+      })
+      expect(button()).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'settings.importJson' })).toBeEnabled()
+      if (outcome === 'success') {
+        expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.exportDone', tone: 'mint' }))
+        expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+      } else {
+        expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+        expect(mockDialog.notice).not.toHaveBeenCalled()
+        await press()
+        expect(mockExportData).toHaveBeenCalledTimes(2)
+        expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+        expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.exportDone', tone: 'mint' }))
+      }
+    } finally {
+      await act(async () => { commit.resolve(exported); await commit.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+})
+
 it('passes the reviewed restore plan and cancellation signal to the confirmation', async () => {
   const preview = { selection: { mode: 'selective' }, selectedCategories: ['documents'], counts: { documents: 2 }, conflicts: [], actions: [], missingDependencies: [], preserveSecureState: true }
   mockImportData.mockImplementationOnce(async options => {

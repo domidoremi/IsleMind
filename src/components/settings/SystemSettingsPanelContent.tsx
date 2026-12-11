@@ -367,10 +367,12 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const logOperation = useSettingsOperation(panel)
   const logClearConfirmation = useRef<AbortController | undefined>(undefined)
   const maintenanceConfirmation = useRef<AbortController | undefined>(undefined)
+  const privateExportConfirmation = useRef<AbortController | undefined>(undefined)
   useFocusEffect(useCallback(() => {
     const retire = () => {
       logClearConfirmation.current?.abort()
       maintenanceConfirmation.current?.abort()
+      privateExportConfirmation.current?.abort()
     }
     retire()
     return retire
@@ -564,16 +566,32 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   async function exportPrivateTavernJson(signal: AbortSignal) {
-    const confirmed = await dialog.confirm({
-      title: t('settings.exportTavernPrivateTitle'),
-      message: t('settings.exportTavernPrivateMessage'),
-      confirmLabel: t('settings.exportTavernPrivateConfirm'),
-      cancelLabel: t('common.cancel'),
-      tone: 'amber',
-      signal,
-    })
-    if (!confirmed || signal.aborted) return
-    await exportJson(signal, { tavern: { includeHiddenMemory: true, includePendingWritebacks: true } })
+    const confirmation = new AbortController()
+    const abort = () => confirmation.abort(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    privateExportConfirmation.current = confirmation
+    try {
+      let confirmed: boolean
+      try {
+        confirmed = await dialog.confirm({
+          title: t('settings.exportTavernPrivateTitle'),
+          message: t('settings.exportTavernPrivateMessage'),
+          confirmLabel: t('settings.exportTavernPrivateConfirm'),
+          cancelLabel: t('common.cancel'),
+          tone: 'amber',
+          signal: confirmation.signal,
+        })
+      } catch (error) {
+        if (signal.aborted || confirmation.signal.aborted) return
+        throw error
+      }
+      if (!confirmed || signal.aborted || confirmation.signal.aborted) return
+      if (privateExportConfirmation.current === confirmation) privateExportConfirmation.current = undefined
+      await exportJson(signal, { tavern: { includeHiddenMemory: true, includePendingWritebacks: true } })
+    } finally {
+      signal.removeEventListener('abort', abort)
+      if (privateExportConfirmation.current === confirmation) privateExportConfirmation.current = undefined
+    }
   }
 
   function togglePortableBackupCategory(category: PortableBackupCategory) {
