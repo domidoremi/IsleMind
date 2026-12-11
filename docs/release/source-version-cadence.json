@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.115",
-  "sourceAndroidVersionCode": 240,
-  "includedThroughCommit": "fd69930effbebc036f2e214733fb02ebb26333d6",
+  "sourceVersion": "1.1.116",
+  "sourceAndroidVersionCode": 241,
+  "includedThroughCommit": "93d584b2df7a8f732a434efa70f7967f094b9828",
   "lastUpdate": {
     "date": "2026-12-11",
-    "previousVersion": "1.1.114",
-    "previousVersionCommit": "91ca1b6942544c6188044bd7f2474d373ec5a944",
-    "previousIncludedThroughCommit": "545daeb5b07419205299e3d31dd6d3aa19b9e081",
+    "previousVersion": "1.1.115",
+    "previousVersionCommit": "0f0b255d1c1d0f80476ec7c89ca24464320a31f5",
+    "previousIncludedThroughCommit": "fd69930effbebc036f2e214733fb02ebb26333d6",
     "verifiedLatestPushes": [
-      "5cc9ebb03002262bc1a95acd639e38d17ec15681",
-      "fd69930effbebc036f2e214733fb02ebb26333d6"
+      "93d584b2df7a8f732a434efa70f7967f094b9828"
     ],
-    "checkpointReason": "MCP服务器删除以及知识与记忆的删除、清空确认现在随设置页失焦或卸载取消，旧同意不能执行删除，已开始的持久化仍持锁至结算。此次防止过期确认删除数据的修复足以形成源码补丁版本。资源组件6项直接回归、ContextPanel消费者15项回归通过；MCP完整24项执行中23项通过、1项既有用例默认超时，该项原样在默认超时下单独重跑通过。排除用户正在修改文件的TypeScript检查通过；真实浏览器与原生设备焦点行为仍未验证。两个修复提交已推送到main，Actions未新增运行；APK候选和lastPublication保持原有身份。"
+    "checkpointReason": "本地模型下载、删除和状态重置的待确认操作现在随设置页失焦取消，仅中止review阶段；旧确认晚到的普通错误不再显示失败。已开始的运行、持久化和读回不因失焦取消，操作锁仍持有至Promise结算。此次阻止过期同意修改本地模型的修复足以形成源码补丁版本。ContextPanel完整295项组件回归及排除用户正在修改文件的TypeScript检查通过；真实浏览器与原生设备焦点行为还没验证。修复提交已推送到main，Actions未新增运行；APK候选和lastPublication保持原有身份。"
   },
   "lastPublication": {
     "date": "2026-12-07",
