@@ -13,7 +13,7 @@ function currentLocalDay() {
 export function useDocumentCatalogController(repository: DocumentRepository) {
   const { i18n } = useTranslation()
   const state = useDocumentLibraryViewState(repository)
-  const { documents, query, sort, hasSnapshot, setDocuments, getScrollOffset, setScrollOffset } = state
+  const { documents, query, sort, hasSnapshot, refreshDocuments, getScrollOffset, setScrollOffset } = state
   const list = useRef<FlatList<DocumentCatalogRow>>(null)
   const restoreOffset = useRef<number | null>(getScrollOffset())
   const viewportHeight = useRef(0)
@@ -50,10 +50,10 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
     // A fast, unchanged refresh can batch loading and ready without a render.
     refreshCalendar()
     setStatus('loading')
-    void repository.list({ signal: controller.signal }).then(values => {
+    void refreshDocuments(controller.signal).then(() => {
       if (controller.signal.aborted) return
       setCalendarDay(currentLocalDay())
-      setDocuments(values); setStatus('ready')
+      setStatus('ready')
     }).catch(() => {
       if (controller.signal.aborted) return
       setCalendarDay(currentLocalDay())
@@ -64,7 +64,7 @@ export function useDocumentCatalogController(repository: DocumentRepository) {
       if (timer !== undefined) clearTimeout(timer)
       activity.remove()
     }
-  }, [repository, attempt, setDocuments]))
+  }, [attempt, refreshDocuments]))
 
   function resetScroll() {
     restoreOffset.current = null

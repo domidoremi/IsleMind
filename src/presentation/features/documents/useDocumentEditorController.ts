@@ -16,6 +16,7 @@ import { useChatStore } from '@/store/chatStore'
 import type { DocumentRevisionBase } from './DocumentRevisionPanel'
 import { documentEditorViewReducer, INITIAL_DOCUMENT_EDITOR_VIEW } from './documentEditorViewState'
 import { resolveDocumentDraftState } from './documentDraftState'
+import { removeDeletedDocumentFromCatalog } from './useDocumentLibraryViewState'
 
 type WebEditorInput = TextInput & Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'setSelectionRange' | 'scrollTop'>
 type BodySelection = { start: number; end: number; direction?: WebEditorInput['selectionDirection'] }
@@ -579,6 +580,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       failure(session, reason)
       return
     } finally { finish(session) }
+    removeDeletedDocumentFromCatalog(repository, saved.id)
     if (!isCurrent(session)) return
     update(session, { draft: null, saved: null, initialDraft: null, error: 'notFound', promotedId: undefined })
     const stack = navigation.getState()

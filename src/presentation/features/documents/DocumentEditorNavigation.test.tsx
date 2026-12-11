@@ -297,6 +297,43 @@ it.each(['direct link', 'library', 'chat'] as const)('returns a dirty editor ope
   }
 })
 
+it('removes a deleted document from the retained catalog even when refreshing fails', async () => {
+  const base = { schema: SAVED_DOCUMENT_SCHEMA, revision: 'stored-revision', createdAt: 1, updatedAt: 1 }
+  const deleted = { ...base, id: 'note-a', title: 'Project Alpha', body: 'Text A' }
+  const retained = { ...base, id: 'note-b', title: 'Project Beta', body: 'Text B' }
+  const list = jest.fn<ReturnType<DocumentRepository['list']>, Parameters<DocumentRepository['list']>>()
+    .mockResolvedValueOnce([deleted, retained]).mockRejectedValue(new Error('Unavailable catalog'))
+  const remove = jest.fn<ReturnType<DocumentRepository['remove']>, Parameters<DocumentRepository['remove']>>().mockResolvedValue(undefined)
+  const repository: DocumentRepository = {
+    get: async id => id === deleted.id ? deleted : undefined,
+    list, remove, loadSnapshot: async () => [], replaceSnapshot: async () => {}, clear: async () => {},
+    create: async () => { throw new Error('Unexpected create') },
+    save: async () => { throw new Error('Unexpected save') },
+  }
+  mockConfirm.mockImplementation(async ({ title }) => title === 'documents.deleteTitle')
+  function Editor() {
+    const editor = useDocumentEditorController(repository)
+    return <Pressable testID="delete-document" disabled={!editor.saved || editor.busy} onPress={() => void editor.remove()} />
+  }
+  const view = await renderRouter({
+    _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
+    'documents/index': () => <DocumentLibraryScreen repository={repository} />,
+    'documents/edit': Editor,
+  }, { initialUrl: '/documents' })
+
+  const row = await view.findByRole('button', { name: deleted.title })
+  await fireEvent.changeText(view.getByLabelText('documents.search'), 'project')
+  await fireEvent.press(row)
+  await waitFor(() => expect(view.getByTestId('delete-document')).toBeEnabled())
+  await fireEvent.press(view.getByTestId('delete-document'))
+
+  expect(await view.findByRole('alert')).toHaveTextContent('documents.refreshFailed')
+  expect(remove).toHaveBeenCalledWith(deleted.id, deleted.revision)
+  expect(view.queryByRole('button', { name: deleted.title })).toBeNull()
+  expect(view.getByRole('button', { name: retained.title })).toBeVisible()
+  expect(view.getByLabelText('documents.search')).toHaveProp('value', 'project')
+})
+
 it('returns to the retained document library after a confirmed dismissal from chat', async () => {
   let resolveDiscard!: (confirmed: boolean) => void
   mockConfirm.mockReturnValue(new Promise<boolean>(resolve => { resolveDiscard = resolve }))
