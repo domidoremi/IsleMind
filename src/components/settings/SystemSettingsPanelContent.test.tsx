@@ -759,6 +759,339 @@ it('cancels a confirmed Web restore only while the recovery lock is waiting', as
   }
 })
 
+describe('restore confirmation focus lifetime', () => {
+  const imported = { ok: true, kind: 'islemind', conversations: 1 } as const
+  const cancelled = { ok: false, kind: 'invalid', reason: 'operation_cancelled' } as const
+  const failed = { ok: false, kind: 'invalid', reason: 'persistence_failed' } as const
+  const preview: PortableDataRestorePreview = {
+    schema: 'islemind.portable-backup.v2', selection: { mode: 'selective', categories: ['documents'] },
+    selectedCategories: ['documents'], conflictMode: 'merge',
+    counts: { settings: 0, providers: 0, models: 0, conversations: 0, workspaces: 0, knowledge: 0, skills: 0, mcp: 0, usage: 0, documents: 1 },
+    conflicts: [], actions: [], missingDependencies: [], safeRollbackRequired: true, secretsIncluded: false, preserveSecureState: true,
+  }
+
+  beforeEach(() => { mockImportData.mockReset() })
+  afterEach(() => { mockImportData.mockReset() })
+
+  async function restoreScreen() {
+    const apply = jest.fn(async (_signal: AbortSignal) => imported)
+    mockImportData.mockImplementation(async options => {
+      options.onFileSelectionSettled?.()
+      let confirmed: boolean
+      try { confirmed = await options.confirmRestore(preview) }
+      catch { return failed }
+      if (!confirmed) return cancelled
+      options.onRestoreAdmitted?.()
+      return apply(options.signal)
+    })
+    const element = () => <mockFocusContext.Provider value={mockFocused}><SystemSettingsPanelContent panel="data" /></mockFocusContext.Provider>
+    const screen = await render(element())
+    return {
+      screen,
+      apply,
+      button: () => screen.getByRole('button', { name: 'settings.importJson' }),
+      press: () => fireEvent.press(screen.getByRole('button', { name: 'settings.importJson' })),
+      focus: async (focused: boolean) => { mockFocused = focused; await screen.rerender(element()) },
+    }
+  }
+
+  function expectNoRestoreFeedback(screen: Awaited<ReturnType<typeof render>>) {
+    expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+    expect(mockDialog.toast).not.toHaveBeenCalled()
+  }
+
+  it.each(['web', 'android'] as const)('retires a pending %s review on blur, keeps its lock and ignores late approval after refocus', async os => {
+    const platform = jest.replaceProperty(Platform, 'OS', os)
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, apply, button, press, focus } = await restoreScreen()
+    try {
+      await press()
+      const signal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
+      await focus(false)
+      const abortedOnBlur = signal.aborted
+      expect(button()).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeDisabled()
+      await focus(true)
+      expect(button()).toBeDisabled()
+      const props = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === 'settings.importJson')![0]
+      await act(() => { props.onPress?.({} as any) })
+      expect(mockImportData).toHaveBeenCalledTimes(1)
+      expect(apply).not.toHaveBeenCalled()
+      await act(async () => { review.resolve(true); await review.promise })
+      expect({ abortedOnBlur, applied: apply.mock.calls.length }).toEqual({ abortedOnBlur: true, applied: 0 })
+      expectNoRestoreFeedback(screen)
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(mockImportData).toHaveBeenCalledTimes(2)
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.importDone', tone: 'mint' }))
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+      platform.restore()
+    }
+  })
+
+  it.each(['web', 'android'] as const)('suppresses an expired %s review rejection after refocus and permits a fresh restore', async os => {
+    const platform = jest.replaceProperty(Platform, 'OS', os)
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, apply, button, press, focus } = await restoreScreen()
+    try {
+      await press()
+      await focus(false)
+      await focus(true)
+      await act(async () => { review.reject(new Error('Restore review rejected after blur')); await review.promise.catch(() => undefined) })
+      expect(apply).not.toHaveBeenCalled()
+      expectNoRestoreFeedback(screen)
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(mockImportData).toHaveBeenCalledTimes(2)
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.importDone', tone: 'mint' }))
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+      platform.restore()
+    }
+  })
+
+  it.each(['web', 'android'] as const)('preserves an active %s review failure result and permits retry', async os => {
+    const platform = jest.replaceProperty(Platform, 'OS', os)
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, apply, button, press } = await restoreScreen()
+    try {
+      await press()
+      expect((mockDialog.confirm.mock.calls[0][0].signal as AbortSignal).aborted).toBe(false)
+      await act(async () => { review.reject(new Error('Active restore review failed')); await review.promise.catch(() => undefined) })
+      expect(apply).not.toHaveBeenCalled()
+      expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.importSkipped', tone: 'amber' }))
+      expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+      expect(button()).toBeEnabled()
+      await press()
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(mockDialog.notice).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'settings.importDone', tone: 'mint' }))
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+      platform.restore()
+    }
+  })
+
+  it.each([
+    ['web', 'success'], ['web', 'failure'], ['android', 'success'], ['android', 'failure'],
+  ] as const)('keeps an admitted %s restore active and locked across blur until its real promise settles: %s', async (os, outcome) => {
+    const platform = jest.replaceProperty(Platform, 'OS', os)
+    const commit = deferred<typeof imported>()
+    const { screen, apply, button, press, focus } = await restoreScreen()
+    apply.mockReturnValueOnce(commit.promise)
+    try {
+      await press()
+      expect(apply).toHaveBeenCalledTimes(1)
+      const signal = apply.mock.calls[0][0]
+      expect(signal).toBe(mockImportData.mock.calls[0][0].signal)
+      await focus(false)
+      expect(signal.aborted).toBe(false)
+      expect(button()).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeDisabled()
+      await focus(true)
+      expect(signal.aborted).toBe(false)
+      expect(button()).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'settings.cancelRestoreWait' })).toBeNull()
+      const props = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === 'settings.importJson')![0]
+      await act(() => { props.onPress?.({} as any) })
+      expect(mockImportData).toHaveBeenCalledTimes(1)
+      expect(apply).toHaveBeenCalledTimes(1)
+      expectNoRestoreFeedback(screen)
+      await act(async () => {
+        if (outcome === 'success') commit.resolve(imported)
+        else commit.reject(new Error('Admitted restore failed after blur'))
+        await commit.promise.catch(() => undefined)
+      })
+      expect(button()).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeEnabled()
+      if (outcome === 'success') {
+        expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.importDone', tone: 'mint' }))
+        expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+      } else {
+        expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+        expect(mockDialog.notice).not.toHaveBeenCalled()
+        await press()
+        expect(apply).toHaveBeenCalledTimes(2)
+        expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+        expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.importDone', tone: 'mint' }))
+      }
+    } finally {
+      await act(async () => { commit.resolve(imported); await commit.promise.catch(() => undefined) })
+      await screen.unmount()
+      platform.restore()
+    }
+  })
+})
+
+describe('imported memory review focus lifetime', () => {
+  const imported = { ok: true, kind: 'mem0', memories: 2 } as const
+
+  beforeEach(() => {
+    mockImportData.mockReset().mockImplementation(async options => {
+      options.onFileSelectionSettled?.()
+      return imported
+    })
+  })
+  afterEach(() => { mockImportData.mockReset() })
+
+  async function importedMemoryScreen() {
+    const element = () => <mockFocusContext.Provider value={mockFocused}><SystemSettingsPanelContent panel="data" /></mockFocusContext.Provider>
+    const screen = await render(element())
+    return {
+      screen,
+      button: () => screen.getByRole('button', { name: 'settings.importJson' }),
+      press: () => fireEvent.press(screen.getByRole('button', { name: 'settings.importJson' })),
+      focus: async (focused: boolean) => { mockFocused = focused; await screen.rerender(element()) },
+    }
+  }
+
+  function expectNoMemoryReviewFeedback(screen: Awaited<ReturnType<typeof render>>) {
+    expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+    expect(mockDialog.toast).not.toHaveBeenCalled()
+  }
+
+  it('retires a pending review on blur and keeps the data command lock until its promise settles', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, button, press, focus } = await importedMemoryScreen()
+    try {
+      await press()
+      const reviewSignal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
+      const importSignal = mockImportData.mock.calls[0][0].signal as AbortSignal
+      await focus(false)
+      const abortedOnBlur = reviewSignal.aborted
+      expect(importSignal.aborted).toBe(false)
+      expect(button()).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeDisabled()
+      const props = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === 'settings.importJson')![0]
+      await act(() => { props.onPress?.({} as any) })
+      expect(mockImportData).toHaveBeenCalledTimes(1)
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+      expect(router.push).not.toHaveBeenCalled()
+      expectNoMemoryReviewFeedback(screen)
+      await act(async () => { review.resolve(false); await review.promise })
+      expect(abortedOnBlur).toBe(true)
+      expect(button()).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'settings.exportJson' })).toBeEnabled()
+      expectNoMemoryReviewFeedback(screen)
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('ignores stale approval after refocus and permits a fresh import review', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, button, press, focus } = await importedMemoryScreen()
+    try {
+      await press()
+      await focus(false)
+      await focus(true)
+      expect(button()).toBeDisabled()
+      await act(async () => { review.resolve(true); await review.promise })
+      expect(router.push).not.toHaveBeenCalled()
+      expectNoMemoryReviewFeedback(screen)
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockImportData).toHaveBeenCalledTimes(2)
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(router.push).toHaveBeenCalledTimes(1)
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/memory', params: { focus: 'review', returnTo: 'settings' } })
+      expectNoMemoryReviewFeedback(screen)
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('suppresses an expired review rejection after refocus and permits a fresh import review', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, button, press, focus } = await importedMemoryScreen()
+    try {
+      await press()
+      await focus(false)
+      await focus(true)
+      await act(async () => { review.reject(new Error('Imported memory review rejected after blur')); await review.promise.catch(() => undefined) })
+      expect(router.push).not.toHaveBeenCalled()
+      expectNoMemoryReviewFeedback(screen)
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockImportData).toHaveBeenCalledTimes(2)
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(router.push).toHaveBeenCalledTimes(1)
+      expectNoMemoryReviewFeedback(screen)
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('keeps the successful import prompt and navigates once when its active review is approved', async () => {
+    const { screen, button, press } = await importedMemoryScreen()
+    await press()
+    expect(mockImportData).toHaveBeenCalledTimes(1)
+    expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+    expect(mockDialog.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'settings.importDone', message: 'settings.importMem0DoneMessage',
+      confirmLabel: 'settings.reviewImportedMemories', cancelLabel: 'settings.reviewImportedMemoriesLater',
+      tone: 'mint', signal: expect.any(AbortSignal),
+    }))
+    expect(router.push).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/memory', params: { focus: 'review', returnTo: 'settings' } })
+    expect(button()).toBeEnabled()
+    expectNoMemoryReviewFeedback(screen)
+  })
+
+  it('keeps a successful import when its active review is deferred without extra feedback or navigation', async () => {
+    mockDialog.confirm.mockResolvedValueOnce(false)
+    const { screen, button, press } = await importedMemoryScreen()
+    await press()
+    expect(mockImportData).toHaveBeenCalledTimes(1)
+    expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+    expect(router.push).not.toHaveBeenCalled()
+    expect(button()).toBeEnabled()
+    expectNoMemoryReviewFeedback(screen)
+  })
+
+  it('preserves an active review failure and permits retry', async () => {
+    const review = deferred<boolean>()
+    mockDialog.confirm.mockReturnValueOnce(review.promise)
+    const { screen, button, press } = await importedMemoryScreen()
+    try {
+      await press()
+      expect((mockDialog.confirm.mock.calls[0][0].signal as AbortSignal).aborted).toBe(false)
+      await act(async () => { review.reject(new Error('Active imported memory review failed')); await review.promise.catch(() => undefined) })
+      expect(screen.getByTestId('portable-import-status')).toHaveTextContent('settingsSubsystem.operationFailed')
+      expect(router.push).not.toHaveBeenCalled()
+      expect(mockDialog.notice).not.toHaveBeenCalled()
+      expect(mockDialog.toast).not.toHaveBeenCalled()
+      expect(button()).toBeEnabled()
+      await press()
+      expect(mockImportData).toHaveBeenCalledTimes(2)
+      expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+      expect(router.push).toHaveBeenCalledTimes(1)
+      expectNoMemoryReviewFeedback(screen)
+    } finally {
+      await act(async () => { review.resolve(false); await review.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+})
+
 it.each([
   ['selection_cancelled', 'settings.importCancelledMessage'],
   ['operation_cancelled', 'settings.importCancelledMessage'],
