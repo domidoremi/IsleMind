@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.114",
-  "sourceAndroidVersionCode": 239,
-  "includedThroughCommit": "545daeb5b07419205299e3d31dd6d3aa19b9e081",
+  "sourceVersion": "1.1.115",
+  "sourceAndroidVersionCode": 240,
+  "includedThroughCommit": "fd69930effbebc036f2e214733fb02ebb26333d6",
   "lastUpdate": {
     "date": "2026-12-11",
-    "previousVersion": "1.1.113",
-    "previousVersionCommit": "f222dbf0e3e509d9e311b8877a171b7506ef6e55",
-    "previousIncludedThroughCommit": "35bd45e49c581e5da662f6280a6c9b9e3a4f7390",
+    "previousVersion": "1.1.114",
+    "previousVersionCommit": "91ca1b6942544c6188044bd7f2474d373ec5a944",
+    "previousIncludedThroughCommit": "545daeb5b07419205299e3d31dd6d3aa19b9e081",
     "verifiedLatestPushes": [
-      "545daeb5b07419205299e3d31dd6d3aa19b9e081"
+      "5cc9ebb03002262bc1a95acd639e38d17ec15681",
+      "fd69930effbebc036f2e214733fb02ebb26333d6"
     ],
-    "checkpointReason": "场景页失焦或卸载时取消等待中的删除确认，旧同意不能删除计划；重新聚焦后可重新确认，已进入持久化的删除仍正常结算。此次防止过期确认删除数据的修复足以形成源码补丁版本。相关 4 套件共 67 项回归测试及排除用户正在修改文件的 TypeScript 检查已通过，覆盖失焦、卸载、重新确认、持久化完成和原有真实 Expo Router 参数复用；真实浏览器与原生设备运行仍未验证。修复提交已推送到 main，Actions 未新增运行；APK 候选和 lastPublication 保持原有身份。"
+    "checkpointReason": "MCP服务器删除以及知识与记忆的删除、清空确认现在随设置页失焦或卸载取消，旧同意不能执行删除，已开始的持久化仍持锁至结算。此次防止过期确认删除数据的修复足以形成源码补丁版本。资源组件6项直接回归、ContextPanel消费者15项回归通过；MCP完整24项执行中23项通过、1项既有用例默认超时，该项原样在默认超时下单独重跑通过。排除用户正在修改文件的TypeScript检查通过；真实浏览器与原生设备焦点行为仍未验证。两个修复提交已推送到main，Actions未新增运行；APK候选和lastPublication保持原有身份。"
   },
   "lastPublication": {
     "date": "2026-12-07",
