@@ -1,6 +1,6 @@
 import { SettingsTaskWorkspace } from './SettingsTaskWorkspace'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
-import { useId, useRef } from 'react'
+import { useCallback, useId, useRef } from 'react'
 import { Keyboard, Platform } from 'react-native'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { SettingsHelpButton } from './SettingsHelp'
@@ -24,6 +24,7 @@ import * as FileSystem from 'expo-file-system/legacy'
 import * as Sharing from 'expo-sharing'
 import { MotiView } from 'moti'
 import { useTranslation } from 'react-i18next'
+import { useFocusEffect } from 'expo-router'
 import type { TFunction } from 'i18next'
 import { AppIcon } from '@/components/ui/AppIcon'
 import { ISLE_MIN_TOUCH_TARGET, IsleButton, IsleChip, IsleField, IsleListItem, IslePressable, useIsleDialog } from '@/components/ui/isle'
@@ -99,6 +100,11 @@ interface SkillSettingsContentProps {
   pluginManifestFocus?: PluginManifestSettingsFocus
 }
 
+type SkillReviewOperation = {
+  controller: AbortController
+  phase: 'review' | 'running'
+}
+
 export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: SkillSettingsContentProps = {}) {
   const { colors, canonicalThemeId } = useAppTheme()
   const motion = useMotionPreference(true)
@@ -155,9 +161,18 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const [saving, setSaving] = useState(false)
   const [operationError, setOperationError] = useState<string>()
   const saveLock = useRef(false)
+  const skillReviewOperationRef = useRef<SkillReviewOperation | null>(null)
   const pendingId = useRef<string | undefined>(undefined)
   const editingSnapshot = useRef<SkillDefinition | undefined>(undefined)
   const lifetime = useSettingsLifetime()
+  useFocusEffect(useCallback(() => {
+    const retire = () => {
+      const operation = skillReviewOperationRef.current
+      if (operation?.phase === 'review') operation.controller.abort()
+    }
+    retire()
+    return retire
+  }, []))
   const refreshVersion = useRef(0)
   const enabled = useSettingsStore(state => state.settings.skillsEnabled ?? true)
   const providers = useSettingsStore(state => state.providers)
@@ -300,6 +315,30 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     finally { saveLock.current = false; if (!lifetime.current?.signal.aborted) setSaving(false) }
   }
 
+  async function runSkillReview(signal: AbortSignal | undefined, confirm: (signal: AbortSignal) => Promise<boolean>, action: () => Promise<void>) {
+    if (!signal || signal.aborted) return
+    const controller = new AbortController()
+    const operation: SkillReviewOperation = { controller, phase: 'review' }
+    const abort = () => controller.abort(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    skillReviewOperationRef.current = operation
+    try {
+      let approved: boolean
+      try {
+        approved = await confirm(controller.signal)
+      } catch (error) {
+        if (signal.aborted || controller.signal.aborted) return
+        throw error
+      }
+      if (!approved || signal.aborted || controller.signal.aborted) return
+      operation.phase = 'running'
+      await action()
+    } finally {
+      signal.removeEventListener('abort', abort)
+      if (skillReviewOperationRef.current === operation) skillReviewOperationRef.current = null
+    }
+  }
+
   async function saveSkill() {
     if (saveLock.current || lifetime.current?.signal.aborted) return
     saveLock.current = true
@@ -434,24 +473,30 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     const existing = (await listSkills()).find(skill => skill.id === imported.id)
     if (signal?.aborted) return
     const expected = existing ? JSON.parse(JSON.stringify(existing)) as SkillDefinition : null
-    if (existing && !await dialog.confirm({
-      title: t('skills.replaceImportTitle'), message: t('skills.replaceImportMessage', { name: existing.name }),
-      confirmLabel: t('skills.replaceImport'), cancelLabel: t('common.cancel'), tone: 'danger', signal,
-    })) return
+    const persistImport = async () => {
+      await upsertSkill(imported, { expectedSkill: expected, signal })
+      if (signal?.aborted) return
+      await refresh()
+      if (signal?.aborted) return
+      const workflowReviewRequired = isWorkflowSkillReviewRequired(imported)
+      const pluginReviewSummary = workflowReviewRequired ? buildPluginManifestImportReviewSummary(imported, t) : ''
+      dialog.toast({
+        title: t(workflowReviewRequired ? 'skills.workflowImportedReviewRequired' : 'skills.imported'),
+        message: workflowReviewRequired
+          ? [t('skills.workflowImportedReviewRequiredMessage', { name: imported.name }), pluginReviewSummary].filter(Boolean).join('\n')
+          : result.message,
+        tone: workflowReviewRequired ? 'amber' : 'mint',
+      })
+    }
+    if (existing) {
+      await runSkillReview(signal, reviewSignal => dialog.confirm({
+        title: t('skills.replaceImportTitle'), message: t('skills.replaceImportMessage', { name: existing.name }),
+        confirmLabel: t('skills.replaceImport'), cancelLabel: t('common.cancel'), tone: 'danger', signal: reviewSignal,
+      }), persistImport)
+      return
+    }
     if (signal?.aborted) return
-    await upsertSkill(imported, { expectedSkill: expected, signal })
-    if (signal?.aborted) return
-    await refresh()
-    if (signal?.aborted) return
-    const workflowReviewRequired = isWorkflowSkillReviewRequired(result.skill)
-    const pluginReviewSummary = workflowReviewRequired ? buildPluginManifestImportReviewSummary(result.skill, t) : ''
-    dialog.toast({
-      title: t(workflowReviewRequired ? 'skills.workflowImportedReviewRequired' : 'skills.imported'),
-      message: workflowReviewRequired
-        ? [t('skills.workflowImportedReviewRequiredMessage', { name: result.skill.name }), pluginReviewSummary].filter(Boolean).join('\n')
-        : result.message,
-      tone: workflowReviewRequired ? 'amber' : 'mint',
-    })
+    await persistImport()
   }
 
   async function exportSkillFile(skill: SkillDefinition) {
@@ -497,21 +542,21 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   async function removeSkill(skill: SkillDefinition) {
     const signal = lifetime.current?.signal
     const expected = JSON.parse(JSON.stringify(skill)) as SkillDefinition
-    const confirmed = await dialog.confirm({
+    await runSkillReview(signal, reviewSignal => dialog.confirm({
       title: t('skills.deleteTitle'),
       message: skill.name,
       confirmLabel: t('common.delete'),
       cancelLabel: t('common.cancel'),
       tone: 'danger',
-      signal,
+      signal: reviewSignal,
+    }), async () => {
+      await deleteSkill(skill.id, { expectedSkill: expected, signal })
+      if (signal?.aborted) return
+      if (editingSkillId === skill.id) resetForm()
+      await refresh()
+      if (signal?.aborted) return
+      dialog.toast({ title: t('skills.deleted'), message: skill.name, tone: 'mint' })
     })
-    if (!confirmed || signal?.aborted) return
-    await deleteSkill(skill.id, { expectedSkill: expected, signal })
-    if (signal?.aborted) return
-    if (editingSkillId === skill.id) resetForm()
-    await refresh()
-    if (signal?.aborted) return
-    dialog.toast({ title: t('skills.deleted'), message: skill.name, tone: 'mint' })
   }
 
   async function updateWorkflowSkillState(skill: SkillDefinition) {
@@ -520,7 +565,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     const currentState = getWorkflowSkillState(skill)
     const nextState = currentState === 'enabled' ? 'disabled' : 'enabled'
     const reviewRequired = nextState === 'enabled' && isWorkflowSkillReviewRequired(skill)
-    const confirmed = await dialog.confirm({
+    await runSkillReview(signal, reviewSignal => dialog.confirm({
       title: t(reviewRequired ? 'capabilityExperience.workflowReviewTitle' : nextState === 'enabled' ? 'skills.enableAgentWorkflowTitle' : 'skills.disableAgentWorkflowTitle'),
       message: [t(reviewRequired ? 'capabilityExperience.workflowReviewMessage' : nextState === 'enabled' ? 'skills.enableAgentWorkflowMessage' : 'skills.disableAgentWorkflowMessage', { name: skill.name }),
         ...(reviewRequired ? extractWorkflowDefinitionsFromSkillSnapshot(skill).map(workflow => [
@@ -532,29 +577,29 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       confirmLabel: t(reviewRequired ? 'skills.reviewAndEnableWorkflow' : nextState === 'enabled' ? 'skills.enableWorkflow' : 'skills.disableWorkflow'),
       cancelLabel: t('common.cancel'),
       tone: nextState === 'enabled' ? 'mint' : 'amber',
-      signal,
+      signal: reviewSignal,
+    }), async () => {
+      const result = await saveApprovedWorkflowSkillState({
+        skill: expected,
+        state: nextState,
+        signal,
+        manifests: listStaticConversationToolManifests(),
+        approval: {
+          approved: true,
+          approvedBy: 'settings',
+          approvedAt: Date.now(),
+          visibleSummary: `${reviewRequired ? 'reviewed-and-enabled' : nextState}:${skill.name}`,
+        },
+      })
+      if (signal?.aborted) return
+      if (!result.ok) {
+        dialog.toast({ title: t('skills.agentWorkflowStateBlocked'), message: result.reason, tone: 'amber' })
+        return
+      }
+      await refresh()
+      if (signal?.aborted) return
+      dialog.toast({ title: t(nextState === 'enabled' ? 'skills.agentWorkflowEnabled' : 'skills.agentWorkflowDisabled'), message: skill.name, tone: 'mint' })
     })
-    if (!confirmed || signal?.aborted) return
-    const result = await saveApprovedWorkflowSkillState({
-      skill: expected,
-      state: nextState,
-      signal,
-      manifests: listStaticConversationToolManifests(),
-      approval: {
-        approved: true,
-        approvedBy: 'settings',
-        approvedAt: Date.now(),
-        visibleSummary: `${reviewRequired ? 'reviewed-and-enabled' : nextState}:${skill.name}`,
-      },
-    })
-    if (signal?.aborted) return
-    if (!result.ok) {
-      dialog.toast({ title: t('skills.agentWorkflowStateBlocked'), message: result.reason, tone: 'amber' })
-      return
-    }
-    await refresh()
-    if (signal?.aborted) return
-    dialog.toast({ title: t(nextState === 'enabled' ? 'skills.agentWorkflowEnabled' : 'skills.agentWorkflowDisabled'), message: skill.name, tone: 'mint' })
   }
 
   async function installWorkflowTemplate(workflowId: string) {
@@ -574,7 +619,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     }
     const preview = buildWorkflowSkillSavePreview(suggestion)
     const ragProfileSummary = buildWorkflowRagProfileSummary(preview.ragProfileRequirements, t)
-    const confirmed = await dialog.confirm({
+    await runSkillReview(signal, reviewSignal => dialog.confirm({
       title: t('skills.installWorkflowTemplateTitle'),
       message: [
         t('skills.installWorkflowTemplateMessage', {
@@ -587,30 +632,30 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
       confirmLabel: t('skills.installWorkflowTemplate'),
       cancelLabel: t('common.cancel'),
       tone: 'mint',
-      signal,
-    })
-    if (!confirmed || signal?.aborted) return
-    const result = await saveApprovedWorkflowSkillSuggestion({
-      suggestion,
-      signal,
-      approval: {
-        approved: true,
-        approvedBy: 'settings-template',
-        approvedAt: Date.now(),
-        visibleSummary: preview.approvalSummary,
-      },
-    })
-    if (signal?.aborted) return
-    if (!result.ok) {
-      dialog.toast({ title: t('skills.workflowTemplateUnavailable'), message: result.reason, tone: 'amber' })
-      return
-    }
-    await refresh()
-    if (signal?.aborted) return
-    dialog.toast({
-      title: t(result.status === 'already_saved' ? 'skills.workflowTemplateAlreadyInstalled' : 'skills.workflowTemplateInstalled'),
-      message: workflow.name,
-      tone: 'mint',
+      signal: reviewSignal,
+    }), async () => {
+      const result = await saveApprovedWorkflowSkillSuggestion({
+        suggestion,
+        signal,
+        approval: {
+          approved: true,
+          approvedBy: 'settings-template',
+          approvedAt: Date.now(),
+          visibleSummary: preview.approvalSummary,
+        },
+      })
+      if (signal?.aborted) return
+      if (!result.ok) {
+        dialog.toast({ title: t('skills.workflowTemplateUnavailable'), message: result.reason, tone: 'amber' })
+        return
+      }
+      await refresh()
+      if (signal?.aborted) return
+      dialog.toast({
+        title: t(result.status === 'already_saved' ? 'skills.workflowTemplateAlreadyInstalled' : 'skills.workflowTemplateInstalled'),
+        message: workflow.name,
+        tone: 'mint',
+      })
     })
   }
 

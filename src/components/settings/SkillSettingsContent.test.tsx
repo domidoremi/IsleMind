@@ -1,4 +1,4 @@
-import { act, fireEvent, render } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { Platform } from 'react-native'
 import { SkillSettingsContent } from './SkillSettingsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
@@ -9,6 +9,8 @@ import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from 
 let mockSkills: any[] = []
 let mockEnabled = true
 let mockProviders: AIProvider[] = []
+let mockFocused = true
+let mockWorkflowTemplates: any[] = []
 const mockList = jest.fn()
 const mockUpsert = jest.fn()
 const mockConfirm = jest.fn()
@@ -27,7 +29,11 @@ const mockImportCleanup = jest.fn()
 const mockReferences = jest.fn()
 jest.mock('expo-router', () => ({
   useNavigation: jest.fn(),
-  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+  useFocusEffect: (callback: () => void | (() => void)) => {
+    const React = require('react')
+    const focused = mockFocused
+    React.useEffect(() => focused ? callback() : undefined, [callback, focused])
+  },
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
 jest.mock('expo-clipboard', () => ({ getStringAsync: () => mockClipboard(), setStringAsync: (raw: string) => mockClipboardWrite(raw) }))
@@ -49,10 +55,25 @@ jest.mock('@/presentation/features/conversations/conversationSkillCommand', () =
   exportSkill: () => 'portable skill',
   createBaseSkill: (skill: any) => ({ ...skill, id: skill.id ?? 'new', updatedAt: 2 }), importSkill: (raw: string) => mockImport(raw),
 }))
-jest.mock('@/bootstrap/androidWorkflowCatalog', () => ({ androidWorkflowCatalog: { list: () => [] } }))
+jest.mock('@/bootstrap/androidWorkflowCatalog', () => ({ androidWorkflowCatalog: { list: () => mockWorkflowTemplates } }))
 jest.mock('@/bootstrap/conversationToolCatalog', () => ({ listStaticConversationToolManifests: () => [] }))
 jest.mock('@/bootstrap/settingsReferenceCatalog', () => ({ loadCapabilityReferenceCatalog: () => mockReferences() }))
-jest.mock('@/bootstrap/workflowSkills', () => ({ isWorkflowSkill: () => false, isWorkflowSkillReviewRequired: () => false, mergeWorkflowSkillEditTags: (_: unknown, tags: unknown) => tags ?? [], buildWorkflowSkillReviewRequiredEdit: (_: unknown, skill: unknown) => skill }))
+const mockWorkflowStateSave = jest.fn()
+const mockWorkflowSuggestionSave = jest.fn()
+jest.mock('@/bootstrap/workflowSkills', () => ({
+  isWorkflowSkill: (skill: any) => skill.workflow === true,
+  isWorkflowSkillReviewRequired: () => false,
+  getWorkflowSkillState: (skill: any) => skill.workflowState ?? 'disabled',
+  extractWorkflowIdFromSkill: (skill: any) => skill.workflowId,
+  extractWorkflowDefinitionsFromSkillSnapshot: () => [],
+  mergeWorkflowSkillEditTags: (_: unknown, tags: unknown) => tags ?? [],
+  buildWorkflowSkillReviewRequiredEdit: (_: unknown, skill: unknown) => skill,
+  createWorkflowSkillSuggestion: (input: any) => ({ ok: true, skill: { workflow: true, workflowId: input.workflow.id, workflowState: 'disabled', id: `${input.workflow.id}-skill`, name: input.workflow.name, systemPrompt: 'Workflow prompt', tags: [], layer: 'advanced', priority: 20, updatedAt: 1 }, approvalSummary: 'Workflow approval' }),
+  buildWorkflowSkillSavePreview: () => ({ requiredTools: [], acceptanceChecks: [], ragProfileRequirements: [], approvalSummary: 'Workflow approval' }),
+  collectWorkflowRagProfileRequirements: () => [],
+  saveApprovedWorkflowSkillState: (...args: unknown[]) => mockWorkflowStateSave(...args),
+  saveApprovedWorkflowSkillSuggestion: (...args: unknown[]) => mockWorkflowSuggestionSave(...args),
+}))
 jest.mock('@/bootstrap/pluginManifest', () => ({}))
 jest.mock('@/bootstrap/toolchainControlPlane', () => ({ buildPersistedToolchainCatalogSnapshot: async () => ({ androidControlPlane: { registeredToolCards: [] } }), createPortableSkillToolchainManifest: (skill: any) => ({ id: skill.id }) }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ providers: mockProviders, settings: { skillsEnabled: mockEnabled }, updateSettings: jest.fn() }) }))
@@ -97,6 +118,8 @@ beforeEach(() => {
   mockToast.mockReset()
   mockEnabled = true
   mockProviders = []
+  mockFocused = true
+  mockWorkflowTemplates = []
   mockList.mockReset().mockImplementation(async () => mockSkills)
   mockConfirm.mockResolvedValue(true)
   mockDelete.mockResolvedValue(undefined)
@@ -109,6 +132,8 @@ beforeEach(() => {
   mockImportRead.mockResolvedValue('payload')
   mockImportCleanup.mockResolvedValue(undefined)
   mockReferences.mockReset().mockResolvedValue({ tools: [], knowledge: [] })
+  mockWorkflowStateSave.mockReset().mockResolvedValue({ ok: true })
+  mockWorkflowSuggestionSave.mockReset().mockResolvedValue({ ok: true, status: 'saved' })
   mockSkills = [{ id: 'existing', name: 'Saved skill', systemPrompt: 'Existing prompt', tags: [], layer: 'base', priority: 0, updatedAt: 1 }]
   mockUpsert.mockImplementation(async skill => { mockSkills = [...mockSkills.filter(item => item.id !== skill.id), skill]; return skill })
 })
@@ -281,6 +306,131 @@ it('requires an explicit cancelable confirmation before an import replaces a sav
   expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ tone: 'danger' }))
   expect(mockUpsert).not.toHaveBeenCalled()
   expect(mockSkills[0].systemPrompt).toBe('Existing prompt')
+})
+
+describe('skill confirmation focus lifetime', () => {
+  type Action = 'import' | 'delete' | 'state' | 'template'
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason: Error) => void
+    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+    return { promise, resolve, reject }
+  }
+
+  async function confirmationScreen(action: Action) {
+    if (action === 'import') {
+      mockClipboard.mockResolvedValue('payload')
+      mockImport.mockReturnValue({ ok: true, skill: { ...mockSkills[0], systemPrompt: 'Reviewed import' } })
+    }
+    if (action === 'state') mockSkills = [{ ...mockSkills[0], workflow: true, workflowState: 'disabled' }]
+    if (action === 'template') mockWorkflowTemplates = [{ id: 'fixture-workflow', name: 'Fixture workflow', description: 'Reviewed workflow', acceptanceChecks: [], permissionCeiling: 'read-only', steps: [] }]
+    const element = () => <SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>
+    const screen = await render(element())
+    const task = action === 'delete' ? 'saved' : action === 'state' ? 'workflows' : action === 'template' ? 'templates' : 'import'
+    await fireEvent.press(screen.getByTestId(`settings-task-${task}`))
+    if (action === 'delete') await fireEvent.press(screen.getByLabelText('capabilityExperience.moreActions'))
+    const label = action === 'import' ? 'skills.importClipboard' : action === 'delete' ? 'common.delete' : action === 'state' ? 'skills.enableWorkflow' : 'skills.installWorkflowTemplate'
+    const press = () => fireEvent.press(screen.getByLabelText(label))
+    const adapter = action === 'import' ? mockUpsert : action === 'delete' ? mockDelete : action === 'state' ? mockWorkflowStateSave : mockWorkflowSuggestionSave
+    return {
+      screen, label, press, adapter,
+      focus: async (focused: boolean) => { mockFocused = focused; await screen.rerender(element()) },
+      writeSignal: () => (action === 'state' || action === 'template' ? adapter.mock.calls[0][0].signal : adapter.mock.calls[0][1].signal) as AbortSignal,
+    }
+  }
+
+  it.each(['import', 'delete', 'state', 'template'] as const)('retires an old %s approval on blur without releasing its pending lock', async action => {
+    const confirmation = deferred<boolean>()
+    mockConfirm.mockReturnValueOnce(confirmation.promise)
+    const { screen, label, press, adapter, focus } = await confirmationScreen(action)
+    try {
+      await act(async () => { press() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+      const reads = mockList.mock.calls.length
+      await focus(false)
+      await focus(true)
+      const retiredBeforeSettlement = signal.aborted
+      expect(screen.getByLabelText(label)).toBeDisabled()
+      await act(async () => { press() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(adapter).not.toHaveBeenCalled()
+      expect(mockList).toHaveBeenCalledTimes(reads)
+
+      await act(async () => { confirmation.resolve(true); await confirmation.promise })
+      expect(adapter).not.toHaveBeenCalled()
+      expect(mockList).toHaveBeenCalledTimes(reads)
+      expect(mockToast).not.toHaveBeenCalled()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByLabelText(label)).toBeEnabled()
+      expect(retiredBeforeSettlement).toBe(true)
+
+      await act(async () => { press() })
+      await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1))
+      expect(mockConfirm).toHaveBeenCalledTimes(2)
+      expect(mockConfirm.mock.calls[1][0].signal).not.toBe(signal)
+      expect(mockConfirm.mock.calls[1][0].signal.aborted).toBe(false)
+      expect(screen.getByLabelText(label)).toBeEnabled()
+    } finally {
+      await act(async () => { confirmation.resolve(false); await confirmation.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it.each(['import', 'delete'] as const)('does not show an expired %s confirmation error after refocus and accepts fresh consent', async action => {
+    const confirmation = deferred<boolean>()
+    mockConfirm.mockReturnValueOnce(confirmation.promise)
+    const { screen, label, press, adapter, focus } = await confirmationScreen(action)
+    try {
+      await act(async () => { press() })
+      const reads = mockList.mock.calls.length
+      await focus(false)
+      await focus(true)
+      await act(async () => { confirmation.reject(new Error('Owned confirmation rejected after blur')); await confirmation.promise.catch(() => undefined) })
+      expect(adapter).not.toHaveBeenCalled()
+      expect(mockList).toHaveBeenCalledTimes(reads)
+      expect(mockToast).not.toHaveBeenCalled()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByLabelText(label)).toBeEnabled()
+      await act(async () => { press() })
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(mockConfirm).toHaveBeenCalledTimes(2)
+    } finally {
+      await act(async () => { confirmation.resolve(false); await confirmation.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it.each(['import', 'delete', 'state', 'template'] as const)('keeps an invoked %s write active and locked across blur until its real promise settles', async action => {
+    const write = deferred<unknown>()
+    const { screen, label, press, adapter, focus, writeSignal } = await confirmationScreen(action)
+    adapter.mockReturnValueOnce(write.promise)
+    try {
+      await act(async () => { press() })
+      expect(adapter).toHaveBeenCalledTimes(1)
+      const signal = writeSignal()
+      const reads = mockList.mock.calls.length
+      await focus(false)
+      await focus(true)
+      expect(signal.aborted).toBe(false)
+      expect(screen.getByLabelText(label)).toBeDisabled()
+      await act(async () => { press() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(mockList).toHaveBeenCalledTimes(reads)
+      expect(mockToast).not.toHaveBeenCalled()
+
+      await act(async () => { write.resolve({ ok: true, status: 'saved' }); await write.promise })
+      await waitFor(() => expect(screen.getByLabelText(label)).toBeEnabled())
+      expect(signal.aborted).toBe(false)
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(mockList).toHaveBeenCalledTimes(reads + 1)
+      expect(mockToast).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(async () => { write.resolve({ ok: true, status: 'saved' }); await write.promise })
+      await screen.unmount()
+    }
+  })
 })
 
 it('passes the captured saved skill to the canonical mutation boundary and keeps a conflict retryable', async () => {
