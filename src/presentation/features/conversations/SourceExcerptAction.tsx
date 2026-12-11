@@ -16,6 +16,12 @@ import { appendToConversationComposerDraft } from './conversationComposerDraftCo
 type SourceExcerptInput = Omit<Parameters<typeof formatConversationSourceExcerpt>[0], 'selectedText'>
 
 export function SourceExcerptAction({ source }: { source: SourceExcerptInput }) {
+  const key = JSON.stringify([source.conversationId, source.messageId, source.citationId,
+    source.scope, source.documentId, source.chunkId, source.updatedAt, source.availableText])
+  return <SourceExcerptPicker key={key} source={source} />
+}
+
+function SourceExcerptPicker({ source }: { source: SourceExcerptInput }) {
   const { t } = useTranslation()
   const { colors } = useAppTheme()
   const typography = colors.design!.semantic.typography
@@ -27,14 +33,10 @@ export function SourceExcerptAction({ source }: { source: SourceExcerptInput }) 
   const [choosing, setChoosing] = useState(true)
   const [page, setPage] = useState(0)
   const [status, setStatus] = useState<'idle' | 'busy' | 'added' | 'failed'>('idle')
-  const identity = JSON.stringify([source.conversationId, source.messageId, source.citationId, source.chunkId, source.updatedAt, source.availableText])
-  const current = useRef(identity)
-  current.current = identity
   const alive = useRef(true)
   const pending = useRef(false)
   const editorScroll = useRef<ScrollView>(null)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  useEffect(() => { setOpen(false); setSelectedText(''); setPage(0); setStatus('idle') }, [identity])
   const pieces = useMemo(() => {
     const parts: string[] = []
     for (const paragraph of source.availableText.split(/\n\s*\n/)) {
@@ -48,14 +50,13 @@ export function SourceExcerptAction({ source }: { source: SourceExcerptInput }) 
   }, [source.availableText])
   const valid = !!selectedText.trim() && selectedText.length <= 4000 && source.availableText.includes(selectedText)
   async function add() {
-    if (!valid || pending.current) return
-    const target = identity
+    if (!valid || pending.current || !alive.current) return
     pending.current = true
     setStatus('busy')
     try {
       await appendToConversationComposerDraft(source.conversationId, formatConversationSourceExcerpt({ ...source, selectedText }))
-      if (alive.current && current.current === target) { setStatus('added'); setOpen(false) }
-    } catch { if (alive.current && current.current === target) setStatus('failed') }
+      if (alive.current) { setStatus('added'); setOpen(false) }
+    } catch { if (alive.current) setStatus('failed') }
     finally { pending.current = false }
   }
   if (!pieces.length) return null

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { BackHandler, Dimensions, Linking, Platform, Text } from 'react-native'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import * as Clipboard from 'expo-clipboard'
+import { createConversationComposerDraftPersistence } from '@/modules/conversations'
 import type { KnowledgeLocalSource, KnowledgeLocalSourceReader } from '@/modules/knowledge'
 import type { MessageCitation } from '@/types/contextContracts'
 import { createProviderCitationSupportBinder, type ProcessTrace } from '@/core'
@@ -10,7 +11,7 @@ import { st } from '@/i18n/service'
 import { writeClipboardText } from '@/presentation/app-shell/clipboardRuntime'
 import { CanonicalSourceReader, type CanonicalSourceReaderProps } from './CanonicalSourceReader'
 import SourceDetailScreen from './SourceDetailScreen'
-import { registerConversationDraftAppender } from './conversationComposerDraftCommand'
+import { bindConversationComposerDraftPersistence, registerConversationDraftAppender, releaseConversationComposerDraftPersistence } from './conversationComposerDraftCommand'
 
 let mockSourceFocused = true
 const mockSourceExcerptPress: { current?: () => void } = {}
@@ -367,6 +368,45 @@ describe('SourceDetailScreen identity and URL boundaries', () => {
     expect(read).toHaveBeenCalledTimes(1)
     await act(() => ThemeDetailFrame.mock.lastCall[0].onBack())
     expect(router.replace).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'conversation-a', messageId: 'message-a' } })
+  })
+
+  it('keeps a reopened excerpt selection when a write from the previous visit finishes', async () => {
+    const first = { id: 'citation-a', type: 'web', title: 'First web source', excerpt: 'First captured passage' } satisfies MessageCitation
+    const next = { ...first, id: 'citation-b', title: 'Second web source', excerpt: 'Second captured passage' }
+    citations = [first, next]
+    const params = { conversationId: 'conversation-a', messageId: 'message-a', citationId: first.id }
+    useLocalSearchParams.mockReturnValue(params)
+    const readLocalSource = async () => undefined
+    const pending = deferred<void>()
+    const write = jest.fn(() => pending.promise)
+    const persistence = createConversationComposerDraftPersistence({ storage: { read: async () => null, write, remove: async () => {} } })
+    bindConversationComposerDraftPersistence(persistence)
+    try {
+      const view = await render(<SourceDetailScreen readLocalSource={readLocalSource} />)
+      const choosePassage = async () => {
+        await fireEvent.press(view.getByRole('button', { name: 'source.excerpt.choose' }))
+        await fireEvent.press(view.getByTestId('source-excerpt-passage-0'))
+      }
+      await choosePassage()
+      await fireEvent.press(view.getByTestId('source-excerpt-add'))
+      expect(write).toHaveBeenCalledTimes(1)
+
+      useLocalSearchParams.mockReturnValue({ ...params, citationId: next.id })
+      await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+      expect(view.queryByTestId('source-excerpt-sheet')).toBeNull()
+      useLocalSearchParams.mockReturnValue(params)
+      await view.rerender(<SourceDetailScreen readLocalSource={readLocalSource} />)
+      await choosePassage()
+      await fireEvent.changeText(view.getByTestId('source-excerpt-selection'), 'captured passage')
+
+      await act(async () => pending.resolve())
+      expect(view.getByTestId('source-excerpt-selection').props.value).toBe('captured passage')
+      expect(view.getByTestId('source-excerpt-add')).toBeEnabled()
+      expect(view.queryByText('source.excerpt.added')).toBeNull()
+    } finally {
+      await act(async () => pending.resolve())
+      releaseConversationComposerDraftPersistence(persistence)
+    }
   })
 
   it('never uses excerpt URL parameters to read a document outside the captured citation', async () => {
