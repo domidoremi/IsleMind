@@ -4,7 +4,8 @@ import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
 import { SettingsHelpButton } from './SettingsHelp'
 import { SavedSettingsField, useSettingsFieldSession } from './SettingsFieldSession'
 import { ToolDeclarationSettings } from './ToolDeclarationSettings'
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { Platform, StyleSheet, View } from 'react-native'
 import { Text } from '@/components/ui/AppText'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
@@ -310,6 +311,14 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   observeLocalModelSettings(settings)
   useEffect(() => useSettingsStore.subscribe(state => observeLocalModelSettings(state.settings)), [])
   const modelOperationRef = useRef<LocalModelOperation | null>(null)
+  useFocusEffect(useCallback(() => {
+    const retire = () => {
+      const operation = modelOperationRef.current
+      if (operation?.phase === 'review') operation.controller.abort()
+    }
+    retire()
+    return retire
+  }, []))
   const [modelBusyId, setModelBusyId] = useState<string | null>(null)
   const [modelDownloadCanCancel, setModelDownloadCanCancel] = useState(false)
   const [cancellingModelDownload, setCancellingModelDownload] = useState(false)
@@ -1359,7 +1368,7 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
         if (kind === 'download') dialog.notice(success)
         else dialog.toast(success)
       } catch (error) {
-        if (signal.aborted) return
+        if (signal.aborted || (operation.phase === 'review' && controller.signal.aborted)) return
         if (error instanceof Error && error.name === 'AbortError') {
           controller.abort()
           return

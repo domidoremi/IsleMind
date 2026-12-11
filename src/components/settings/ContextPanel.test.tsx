@@ -33,6 +33,7 @@ let mockMotion: 'none' | 'reduced' = 'none'
 let mockTheme = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
 let mockLanguage = 'en'
+let mockFocused = true
 const mockTranslate = (key: string, values?: { time?: string }) => values?.time ? `${key}: ${values.time}` : key
 let mockAnimations: { from?: unknown; transition?: { duration: number } }[] = []
 const mockUpdate = jest.fn(publishModelSettings)
@@ -120,7 +121,11 @@ jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => moc
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: mockLanguage } }) }))
 jest.mock('expo-router', () => ({
   useNavigation: () => ({ dispatch: mockDispatch }),
-  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
+  useFocusEffect: (callback: () => void | (() => void)) => {
+    const React = jest.requireActual<typeof import('react')>('react')
+    const focused = mockFocused
+    React.useEffect(() => focused ? callback() : undefined, [callback, focused])
+  },
 }))
 jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_: boolean, callback: typeof mockRemove) => { mockRemove = callback } }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
@@ -213,6 +218,7 @@ beforeEach(() => {
   mockTheme = 'minimal'
   mockMode = 'light'
   mockLanguage = 'en'
+  mockFocused = true
   mockAnimations = []
   mockSettings = { localModelDownloadMirrorBaseUrl: 'https://saved.invalid' }
   mockSettingsListeners.clear()
@@ -3277,6 +3283,177 @@ function modelRecoveryOwner(raw = invalidModelIndex) {
     },
   }
 }
+
+describe('local model focus lifetime', () => {
+  async function focus(screen: Awaited<ReturnType<typeof render>>, focused: boolean) {
+    mockFocused = focused
+    await screen.rerender(<IsleThemeProvider><Page /></IsleThemeProvider>)
+  }
+
+  function observeReset(fixture: ReturnType<typeof modelRecoveryOwner>) {
+    const reset = jest.fn<void, Parameters<LocalModelStateRecoveryReview['reset']>>()
+    mockReviewModelState.mockImplementation(async signal => {
+      const review = await (fixture.repository as LocalModelStateRecoveryRepository).reviewInvalidState({ signal })
+      return review && { reset: options => { reset(options); return review.reset(options) } }
+    })
+    return reset
+  }
+
+  it.each([
+    ['download', 'approval'], ['delete', 'approval'],
+    ['download', 'failure'], ['delete', 'failure'],
+  ] as const)('retires pending %s %s on blur and requires fresh approval after refocus', async (kind, settlement) => {
+    const confirmation = deferredModel<boolean>()
+    mockConfirm.mockReturnValueOnce(confirmation.promise)
+    const { screen, action } = await localModelScreen(kind)
+    const settingsBefore = JSON.stringify(mockSettings)
+    try {
+      await act(async () => { action() })
+      const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+      await focus(screen, false)
+      await focus(screen, true)
+      expect(signal.aborted).toBe(true)
+      expect(screen.getByLabelText(localModelAction(kind))).toBeDisabled()
+      await act(async () => { action(); mockDiagnosticsProps.onRunSelfTest() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(mockSelfTest).not.toHaveBeenCalled()
+
+      await act(async () => {
+        if (settlement === 'approval') confirmation.resolve(true)
+        else confirmation.reject(Error('Late confirmation failure'))
+        await confirmation.promise.catch(() => undefined)
+      })
+      expect(mockModelDownload).not.toHaveBeenCalled()
+      expect(mockModelDelete).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockFlush).not.toHaveBeenCalled()
+      expect(JSON.stringify(mockSettings)).toBe(settingsBefore)
+      expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+      expect(mockNotice).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByLabelText(localModelAction(kind))).not.toBeDisabled()
+
+      await act(async () => { mockModelPresses[localModelAction(kind)]() })
+      expect(mockConfirm).toHaveBeenCalledTimes(2)
+      expect(mockConfirm.mock.calls[1][0].signal).not.toBe(signal)
+      expect((kind === 'download' ? mockModelDownload : mockModelDelete)).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(kind === 'download' ? mockNotice : mockToast).toHaveBeenCalledWith(expect.objectContaining({
+        title: kind === 'download' ? 'contextPanel.localModel.downloaded' : 'contextPanel.localModel.deleted', tone: 'mint',
+      })))
+    } finally {
+      await act(async () => { confirmation.resolve(false); await confirmation.promise.catch(() => undefined) })
+      await screen.unmount()
+    }
+  })
+
+  it('retires pending state-reset consent on blur and requires fresh approval after refocus', async () => {
+    const fixture = modelRecoveryOwner()
+    const reset = observeReset(fixture)
+    const confirmation = deferredModel<boolean>()
+    mockConfirm.mockReturnValueOnce(confirmation.promise)
+    const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
+    await waitFor(() => expect(screen.getByRole('button', { name: modelRecoveryLabel })).toBeTruthy())
+    const action = mockModelPresses[modelRecoveryLabel]
+    try {
+      await act(async () => { action() })
+      const signal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+      await focus(screen, false)
+      await focus(screen, true)
+      expect(signal.aborted).toBe(true)
+      expect(screen.getByRole('button', { name: modelRecoveryLabel })).toBeDisabled()
+      await act(async () => { action(); mockDiagnosticsProps.onRunSelfTest() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(mockReviewModelState).toHaveBeenCalledTimes(1)
+      expect(mockSelfTest).not.toHaveBeenCalled()
+
+      await act(async () => { confirmation.resolve(true); await confirmation.promise })
+      expect(reset).not.toHaveBeenCalled()
+      expect(fixture.adapter.removeItem).not.toHaveBeenCalled()
+      fixture.assertPreserved()
+      expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+      expect(mockNotice).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'mint' }))
+      expect(screen.getByRole('button', { name: modelRecoveryLabel })).not.toBeDisabled()
+
+      await act(async () => { mockModelPresses[modelRecoveryLabel]() })
+      await waitFor(() => expect(screen.getByText(fixture.model.name)).toBeTruthy())
+      expect(mockConfirm).toHaveBeenCalledTimes(2)
+      expect(mockConfirm.mock.calls[1][0].signal).not.toBe(signal)
+      expect(reset).toHaveBeenCalledTimes(1)
+      expect(fixture.adapter.removeItem).toHaveBeenCalledTimes(1)
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.localModel.stateResetDone', tone: 'mint' }))
+      fixture.assertPreserved()
+    } finally {
+      await act(async () => { confirmation.resolve(false); await confirmation.promise })
+      await screen.unmount()
+    }
+  })
+
+  it.each(['download', 'delete'] as const)('keeps an invoked %s active and locked across blur until its real promise settles', async kind => {
+    const effect = deferredModel<void>()
+    const adapter = kind === 'download' ? mockModelDownload : mockModelDelete
+    adapter.mockReturnValueOnce(effect.promise)
+    const { screen, action } = await localModelScreen(kind)
+    try {
+      await act(async () => { action() })
+      expect(adapter).toHaveBeenCalledTimes(1)
+      const signal = (kind === 'download' ? adapter.mock.calls[0][1].signal : adapter.mock.calls[0][1]) as AbortSignal
+      await focus(screen, false)
+      await focus(screen, true)
+      expect(signal.aborted).toBe(false)
+      expect(screen.getByLabelText(localModelAction(kind))).toBeDisabled()
+      await act(async () => { action(); mockDiagnosticsProps.onRunSelfTest() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(mockSelfTest).not.toHaveBeenCalled()
+      expect(mockFlush).not.toHaveBeenCalled()
+
+      await act(async () => { effect.resolve(); await effect.promise })
+      await waitFor(() => expect(screen.getByLabelText(localModelAction(kind))).not.toBeDisabled())
+      expect(mockFlush).toHaveBeenCalledTimes(1)
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(signal.aborted).toBe(false)
+    } finally {
+      await act(async () => { effect.resolve(); await effect.promise })
+      await screen.unmount()
+    }
+  })
+
+  it('keeps an invoked state-reset active and locked across blur until its real promise settles', async () => {
+    const fixture = modelRecoveryOwner()
+    const reset = observeReset(fixture)
+    const removal = deferredModel<void>()
+    fixture.adapter.removeItem.mockImplementationOnce(async key => { await removal.promise; fixture.records.delete(key) })
+    const screen = await render(<IsleThemeProvider><Page /></IsleThemeProvider>)
+    await waitFor(() => expect(screen.getByRole('button', { name: modelRecoveryLabel })).toBeTruthy())
+    const action = mockModelPresses[modelRecoveryLabel]
+    try {
+      await act(async () => { action() })
+      await waitFor(() => expect(fixture.adapter.removeItem).toHaveBeenCalledTimes(1))
+      expect(reset).toHaveBeenCalledTimes(1)
+      const signal = reset.mock.calls[0][0]!.signal!
+      await focus(screen, false)
+      await focus(screen, true)
+      expect(signal.aborted).toBe(false)
+      expect(screen.getByRole('button', { name: modelRecoveryLabel })).toBeDisabled()
+      await act(async () => { action(); mockDiagnosticsProps.onRunSelfTest() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(mockReviewModelState).toHaveBeenCalledTimes(1)
+      expect(fixture.adapter.removeItem).toHaveBeenCalledTimes(1)
+      expect(mockSelfTest).not.toHaveBeenCalled()
+
+      await act(async () => { removal.resolve(); await removal.promise })
+      await waitFor(() => expect(screen.getByText(fixture.model.name)).toBeTruthy())
+      expect(reset).toHaveBeenCalledTimes(1)
+      expect(fixture.adapter.removeItem).toHaveBeenCalledTimes(1)
+      expect(signal.aborted).toBe(false)
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'contextPanel.localModel.stateResetDone', tone: 'mint' }))
+      fixture.assertPreserved()
+    } finally {
+      await act(async () => { removal.resolve(); await removal.promise })
+      await screen.unmount()
+    }
+  })
+})
 
 it.each(modelDirectoryThemeCases)('model-index recovery keeps nonempty knowledge and memory catalogs visible for $family in $mode without discarding bad metadata', async ({ family, mode }) => {
   mockTheme = family
