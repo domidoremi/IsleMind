@@ -5,6 +5,7 @@ import { getModelConfig, mergeModelConfig, sortModelConfigs } from '@/types/mode
 import { parseProviderCredentialSelection, selectProviderCredential, updateProviderCredentialHealth, type ProviderCredentialSource } from './providerCredentials'
 import { credentialCanUseProviderModel, isProviderModelManuallyConfigured, primaryCredentialModelCatalog } from './providerModelCatalog'
 import { ProviderOperationFailure } from './providerOperationResult'
+import { isDeepSeekProvider } from './providerIdentityPolicy'
 
 export interface ProviderCredentialGroupMessages {
   defaultToken: string
@@ -414,9 +415,7 @@ function resolveCredentialModelAlias(provider: Pick<AIProvider, 'modelAliases'>,
 function clearHistoricalInjectedGroupModels(group: ProviderCredentialGroup, provider: AIProvider): string[] {
   const models = uniqueModelIds(group.availableModels ?? [])
   if (group.lastModelSyncStatus === 'ok' || group.modelCatalogKnown === true) return models
-  if (provider.presetId === 'deepseek' || provider.detectedPresetId === 'deepseek' || provider.baseUrl?.toLowerCase().includes('api.deepseek.com')) {
-    return models
-  }
+  if (isDeepSeekProvider(provider)) return models
   const historical = new Set(['deepseek-v4-pro', 'deepseek-v4-flash'])
   const historicalSet = ['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-chat', 'deepseek-reasoner']
   if (models.length === historicalSet.length && historicalSet.every((model) => models.some((item) => item.toLowerCase() === model))) return []

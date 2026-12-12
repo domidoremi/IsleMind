@@ -1,6 +1,7 @@
 import type { AIProvider, ModelAlias } from '@/types/providerContracts'
 import { isProviderModelEnabled, isProviderModelSelected } from './providerModelSelection'
 import { getProviderRemoteModelSources } from './providerModelCatalog'
+import { isDeepSeekProvider } from './providerIdentityPolicy'
 
 type ProviderModelAccessProvider = Pick<AIProvider, 'id' | 'type' | 'presetId' | 'detectedPresetId' | 'baseUrl' | 'enabledModels' | 'modelAliases'>
 type ProviderModelAliasAccessProvider = ProviderModelAccessProvider & Pick<AIProvider, 'modelAliases' | 'enabledModels'>
@@ -310,12 +311,6 @@ function isHistoricalDeepSeekDefaultSet(models: readonly string[]): boolean {
     if (!normalized.has(model)) return false
   }
   return true
-}
-
-function isDeepSeekProvider(provider: ProviderModelAccessProvider): boolean {
-  if (provider.presetId === 'deepseek' || provider.detectedPresetId === 'deepseek') return true
-  const baseUrl = (provider.baseUrl ?? '').toLowerCase()
-  return baseUrl.includes('api.deepseek.com')
 }
 
 function getHost(value: string): string {

@@ -1,7 +1,7 @@
 import type { AIProvider, ProviderCredentialGroup } from '@/types/providerContracts'
 import { getPolicyAllowedProviderModels, getPolicyPreferredProviderModel, providerHasPolicyModel } from '@/bootstrap/providerModelAccess'
 import { getProviderAvailableModels, getProviderPreferredModel, getProviderSelectableModels } from '@/utils/providerModels'
-import { chooseCredentialForModel, runCredentialGroupModelSync } from './providerCredentialGroups'
+import { chooseCredentialForModel, normalizeProviderCredentialGroups, runCredentialGroupModelSync } from './providerCredentialGroups'
 import { createProviderFallbackCandidateBuilder } from './providerFallbackCandidates'
 import { providerForRuntimeFallback } from './providerRuntimeFallback'
 import { createProviderMetadataPersistence } from './providerMetadataPersistence'
@@ -131,6 +131,34 @@ it('keeps genuine remote catalog IDs after a later failed refresh and normalizat
   expect(getPolicyAllowedProviderModels(failed)).toEqual(['deepseek-v4-pro'])
   expect(getProviderAvailableModels(failed)).toEqual(['deepseek-v4-pro'])
   expect(chooseCredentialForModel(failed, 'deepseek-v4-pro').credentialGroupId).toBe('owner')
+})
+
+it.each([
+  'https://api.deepseek.com.attacker.example/v1',
+  'https://relay.example/api.deepseek.com/v1',
+])('does not treat a custom relay URL as DeepSeek when its host only contains the official hostname text: %s', baseUrl => {
+  const p = provider({ baseUrl, models: ['deepseek-v4-pro'], lastModelSyncStatus: undefined,
+    lastTestStatus: undefined, credentialGroups: [key('owner', ['deepseek-v4-pro'], {
+      lastModelSyncStatus: undefined, modelCatalogKnown: false,
+    })] })
+
+  expect(getPolicyAllowedProviderModels(p)).toEqual([])
+  expect(getProviderAvailableModels(p)).toEqual([])
+  expect(getProviderSelectableModels(p)).toEqual([])
+  expect(getPolicyPreferredProviderModel(p)).toBeUndefined()
+  expect(getProviderPreferredModel(p)).toBeUndefined()
+  expect(providerHasPolicyModel(p, 'deepseek-v4-pro')).toBe(false)
+  expect(normalizeProviderCredentialGroups(p).credentialGroups?.[0]?.availableModels).toEqual([])
+})
+
+it('keeps historical DeepSeek catalog IDs for the exact official API hostname', () => {
+  const p = provider({ baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-v4-pro'],
+    lastModelSyncStatus: undefined, lastTestStatus: undefined,
+    credentialGroups: [key('owner', ['deepseek-v4-pro'], { lastModelSyncStatus: undefined, modelCatalogKnown: false })] })
+
+  expect(getPolicyAllowedProviderModels(p)).toEqual(['deepseek-v4-pro'])
+  expect(getProviderAvailableModels(p)).toEqual(['deepseek-v4-pro'])
+  expect(normalizeProviderCredentialGroups(p).credentialGroups?.[0]?.availableModels).toEqual(['deepseek-v4-pro'])
 })
 
 it.each(['manual', 'alias'] as const)('allows an explicitly configured unlisted %s and respects empty selection', kind => {

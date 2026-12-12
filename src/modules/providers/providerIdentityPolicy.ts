@@ -16,6 +16,15 @@ export function isMiniMaxProvider(provider: ProviderIdentityDescriptor): boolean
   return /minimax|mini[-_ ]?max|minimaxi|海螺/i.test(providerIdentityText(provider))
 }
 
+export function isDeepSeekProvider(provider: ProviderIdentityDescriptor): boolean {
+  if (hasPreset(provider, 'deepseek')) return true
+  try {
+    return new URL(provider.baseUrl ?? '').hostname.toLowerCase() === 'api.deepseek.com'
+  } catch {
+    return false
+  }
+}
+
 export function isDashScopeProvider(provider: ProviderIdentityDescriptor): boolean {
   if (hasPreset(provider, 'dashscope')) return true
   if (hasPreset(provider, 'siliconflow') || hasPreset(provider, 'modelscope')) return false

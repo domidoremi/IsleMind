@@ -2,6 +2,7 @@ import { createProviderModelConfigResolver, getModelConfig } from '@/types/model
 import type { AIModel, AIProvider, ModelAlias, ProviderCredentialGroup } from '@/types/providerContracts'
 import { normalizeModelId } from '@/utils/modelReasoning'
 import { createProviderModelSelectionCheck, getProviderRemoteModelSources, isProviderModelSelected } from '@/modules/providers'
+import { isDeepSeekProvider } from '@/modules/providers/providerIdentityPolicy'
 export type ModelQuickGroup =
   | 'all'
   | 'gpt'
@@ -310,7 +311,7 @@ export function isProviderConversationReady(provider: AIProvider): boolean {
 export function clearHistoricalInjectedModelList(models: string[], provider?: AIProvider): string[] {
   const normalized = uniqueModels(models.map((item) => item.trim()).filter(Boolean))
   if (!normalized.length) return []
-  if (isDeepSeekProvider(provider)) return normalized
+  if (provider && isDeepSeekProvider(provider)) return normalized
   if (HISTORICAL_DEEPSEEK_MODEL_SETS.some((set) => sameModelSet(normalized, set))) return []
   return normalized.filter((model) => !HISTORICAL_DEEPSEEK_MODEL_IDS.has(model.toLowerCase()))
 }
@@ -319,16 +320,6 @@ function sameModelSet(left: string[], right: string[]): boolean {
   if (left.length !== right.length) return false
   const normalized = new Set(left.map((item) => item.trim().toLowerCase()).filter(Boolean))
   return right.every((item) => normalized.has(item))
-}
-
-function isDeepSeekProvider(provider?: AIProvider): boolean {
-  if (!provider) return false
-  if (provider.presetId === 'deepseek' || provider.detectedPresetId === 'deepseek') return true
-  try {
-    return new URL(provider.baseUrl ?? '').hostname.toLowerCase() === 'api.deepseek.com'
-  } catch {
-    return false
-  }
 }
 
 function inferModelFamilyFromText(text: string, includeProviderIdentity: boolean): Exclude<ModelQuickGroup, 'all'> | null {
