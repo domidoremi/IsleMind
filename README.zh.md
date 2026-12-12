@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.130` |
-| 源码 Android 版本码 | `255` |
+| 当前源码版本 | `1.1.131` |
+| 源码 Android 版本码 | `256` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -96,8 +96,10 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 - 文档预览到达长度上限时，表情符号等补充平面的 Unicode 字符会保持完整。
 - Markdown 消息导出在开始分享前取消时，会清理已写入的缓存文件。
 - 防止并发创建助手运行时，同一运行 ID 在异步准入检查中被重复放行。
+- 从相册或相机选择图片时，附件文件内容与 MIME 类型保持一致。
+- 并行知识检索取消或失败后，会等待已启动的查询结束，再释放本地执行许可。
 
-[完整源码更新说明](docs/release/v1.1.130.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.131.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 

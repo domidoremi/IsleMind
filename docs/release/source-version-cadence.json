@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.130",
-  "sourceAndroidVersionCode": 255,
-  "includedThroughCommit": "e5965a0fac891e70c0e9b243c32dffd8a4a592a2",
+  "sourceVersion": "1.1.131",
+  "sourceAndroidVersionCode": 256,
+  "includedThroughCommit": "b393c25ece5d21a69bc9d0aa2c324b06107f49da",
   "lastUpdate": {
-    "date": "2026-12-12",
-    "previousVersion": "1.1.129",
-    "previousVersionCommit": "abd7c5fa191c53830bfa93c917d44f6f34828353",
-    "previousIncludedThroughCommit": "bfe2adb5af5142a276ef5d1efc04be0657cb3321",
+    "date": "2026-12-13",
+    "previousVersion": "1.1.130",
+    "previousVersionCommit": "a754c6a43c1b64c2538e2b373cb50037125ef92a",
+    "previousIncludedThroughCommit": "e5965a0fac891e70c0e9b243c32dffd8a4a592a2",
     "verifiedLatestPushes": [
-      "11604bfb5294d27bb4a0f054fe4d0d11545e9909",
-      "e5965a0fac891e70c0e9b243c32dffd8a4a592a2"
+      "b2da89c6016bda385354e04f704875c316632097",
+      "b393c25ece5d21a69bc9d0aa2c324b06107f49da"
     ],
-    "checkpointReason": "源码版本 1.1.129 之后新增并推送两项修复：Markdown 导出在分享开始前取消时清理已写入的缓存；防止 execute 与 executeActivity 的异步准入检查并发放行相同助手运行 ID。两项目标 Jest 共 84 项、TypeScript 全仓类型检查通过。Android 真机分享流程还没验证。"
+    "checkpointReason": "源码版本 1.1.130 之后新增并推送两项可靠性修复：图库或相机选择图片时保持字节与 MIME 类型一致；并行知识查询取消或失败后，等待所有已启动查询结束再释放本地执行许可。相关附件回归 118 项、RAG 与资源管理器回归 30 项，TypeScript 全仓类型检查通过。Expo Android 文件导出和设备 SQLite 时序还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
