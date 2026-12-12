@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.137` |
-| 源码 Android 版本码 | `262` |
+| 当前源码版本 | `1.1.138` |
+| 源码 Android 版本码 | `263` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -104,9 +104,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 - 旧的流清理注册结束时，不会再移除同键的新任务。
 - 后台任务替换时即使旧任务同步重入注册，新租约仍会被登记并可正常取消。
 - 无障碍超时查询快速完成或失败时，会清理未使用的兜底计时器。
-- 仅当主机名与 DeepSeek 官方 API 域名完全一致时，才保留历史 DeepSeek 模型 ID。
+- 含有相似 DeepSeek 域名文本的中转地址不再被当作官方服务商，也不会因此显示历史模型 ID。
 
-[完整源码更新说明](docs/release/v1.1.137.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.138.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 

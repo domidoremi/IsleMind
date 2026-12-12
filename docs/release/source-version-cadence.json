@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.137",
-  "sourceAndroidVersionCode": 262,
-  "includedThroughCommit": "5b9bf03eebd54b9bc662d2ac90ce82a9ed8413c6",
+  "sourceVersion": "1.1.138",
+  "sourceAndroidVersionCode": 263,
+  "includedThroughCommit": "aba22f3ce5cb1d46cc8dc7d7c276d75e254e44fa",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.136",
-    "previousVersionCommit": "5d055377f39880c108ec1692e1d9595c1b9e9a98",
-    "previousIncludedThroughCommit": "4305e1438d5cc3f46f859d12b4f90aa369568f51",
+    "previousVersion": "1.1.137",
+    "previousVersionCommit": "a407b3be6e1b3c348568f712b7ed76b1f3dbbded",
+    "previousIncludedThroughCommit": "5b9bf03eebd54b9bc662d2ac90ce82a9ed8413c6",
     "verifiedLatestPushes": [
-      "5b9bf03eebd54b9bc662d2ac90ce82a9ed8413c6"
+      "aba22f3ce5cb1d46cc8dc7d7c276d75e254e44fa"
     ],
-    "checkpointReason": "源码版本 1.1.136 之后修复了自定义供应商 URL 中 DeepSeek 域名子串误匹配的问题。聚焦回归测试和 TypeScript 全仓类型检查通过；未执行 Android 设备验证。"
+    "checkpointReason": "源码版本 1.1.137 之后统一了模型列表、凭据组和模型访问策略中的 DeepSeek 主机名判断，避免自定义中转 URL 的域名子串误匹配。27 项聚焦回归测试及 TypeScript 全仓类型检查通过；Android 设备验证未执行。"
   },
   "lastPublication": {
     "date": "2026-12-07",
