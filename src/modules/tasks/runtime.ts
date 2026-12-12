@@ -228,6 +228,12 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
             if (active.cancellationRequested) await finishCancelled(active, dependencies)
             else await finishFailed(active, dependencies, 'executor_failed', 'Task evidence could not be recorded; inspect local effects before retrying.')
           } catch { /* A fully unavailable journal remains fenced until recovery. */ }
+          try {
+            const current = await dependencies.persistence.get(taskId)
+            if (current?.status === 'cancelled') {
+              return err('cancelled', 'The task was cancelled.', { retryable: true, details: { taskId: current.id } })
+            }
+          } catch { /* Preserve the persistence failure when the durable state is unavailable. */ }
           return err('persistence_failed', 'Task evidence could not be recorded. Inspect the operation before retrying.', { retryable: false })
         }
         if (active.cancellationRequested) {

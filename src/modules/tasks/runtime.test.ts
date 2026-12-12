@@ -113,6 +113,21 @@ test('reserves admission across the initial read and delivers cancellation befor
   expect(execute).not.toHaveBeenCalled()
 })
 
+test('reports a cancellation that wins while execute is waiting on its initial read', async () => {
+  const f = await fixture()
+  const disk = deferred()
+  f.hooks.read = () => disk.promise
+  const execute = jest.fn(async () => ({}))
+  const cancellation = f.runtime.cancel(f.id)
+  const execution = f.runtime.execute(f.id, { execute })
+  disk.resolve()
+
+  expect(await cancellation).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+  expect(await execution).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  expect(f.records.get(f.id)?.status).toBe('cancelled')
+  expect(execute).not.toHaveBeenCalled()
+})
+
 test('a success already admitted for persistence wins a late cancellation without contradictory terminal events', async () => {
   const f = await fixture()
   const writing = deferred(); const disk = deferred()
