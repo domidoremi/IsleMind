@@ -120,6 +120,33 @@ describe('Harness lifecycle (real SQLite)', () => {
     } finally { fx.native.close() }
   })
 
+  it('keeps the cancellation request timestamp in global and conversation run summaries', async () => {
+    const fx = fixture()
+    const id = asAssistantRunId('stopping-run')
+    const run: AssistantRun = { id, kind: 'chat', engineVersion: 'islemind.harness.v1',
+      conversationId: request.conversationId, providerId: request.providerId, model: request.model,
+      contextSnapshotId: context.id, status: 'running', createdAt: 0, journalSequence: 1 }
+    const scope = { conversationId: run.conversationId }
+    try {
+      await fx.persistence.save(run)
+      expect((await fx.persistence.listRuns!())[0]).not.toHaveProperty('cancellationRequestedAt')
+
+      const stopping = { ...run, cancellationRequestedAt: 0, journalSequence: 2 }
+      await fx.persistence.save(stopping)
+      for (const query of [{}, scope]) {
+        expect(await fx.persistence.listRuns!(query)).toMatchObject([{ id, status: 'running', cancellationRequestedAt: 0 }])
+      }
+
+      await fx.persistence.save({ ...stopping, status: 'cancelled', completedAt: 1, journalSequence: 3 })
+      for (const query of [{}, scope]) {
+        expect(await fx.persistence.listRuns!(query)).toMatchObject([{ id, status: 'cancelled', cancellationRequestedAt: 0 }])
+      }
+
+      fx.native.query('UPDATE assistant_runs SET cancellationRequestedAt = -1 WHERE id = ?').run(id)
+      await expect(fx.persistence.listRuns!(scope)).rejects.toThrow('An assistant run timestamp is invalid.')
+    } finally { fx.native.close() }
+  })
+
   it('seeks global and scoped run pages across equal and older timestamps without sorting the table', async () => {
     const plans: string[][] = []
     const fx = fixture((sql, values) => {

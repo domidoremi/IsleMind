@@ -12,7 +12,7 @@ import type { AgentTaskPort } from './agentTaskPort'
 import type { AssistantRun, PendingModelOperation } from '@/modules/assistant-runtime'
 import { runBudgetTotals, type RunBudgetSnapshot } from '@/modules/assistant-runtime'
 import { sanitizeTraceDisplayText } from '@/core'
-import { agentConfirmationExpiry, agentConfirmationPreview, agentRecoveryMode, agentRunTone } from './agentRunPresentation'
+import { agentConfirmationExpiry, agentConfirmationPreview, agentRecoveryMode, agentRunStatusLabelKey, agentRunTone } from './agentRunPresentation'
 import { AgentNotice } from './AgentNotice'
 import { AgentOperationActivities } from './AgentOperationActivities'
 import { AgentTaskEffects } from './AgentTaskEffects'
@@ -197,8 +197,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
     {feedbackTarget === 'run' ? feedbackNotice : null}
     {run ? <>
       <AgentNotice testID="agent-run-status" tone={legacy ? 'default' : agentRunTone(run)}
-        pending={run.status === 'running' && !run.cancellationRequestedAt}
-        label={legacy ? t('agentTasks.legacy') : run.cancellationRequestedAt && !terminal ? t('agentTasks.cancelling') : t(`agentTasks.status.${run.status}`)}
+        pending={run.status === 'running' && run.cancellationRequestedAt === undefined}
+        label={t(agentRunStatusLabelKey(run))}
         title={run.agentDefinition?.name ?? t(run.taskKind ? `agentTasks.kind.${run.taskKind}` : 'taskExperience.conversationRun')}>
         {/* Only resumable runs may invite the user to continue after a restart. */}
         {run.lifecycleCheckpoint?.waitingReason && !(recovery !== 'resumable' && run.lifecycleCheckpoint.waitingReason === 'process_restart')

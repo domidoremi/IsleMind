@@ -499,8 +499,8 @@ export function createSqliteAssistantRunPersistence(
         predicates.push('(createdAt, id) < (?, ?)')
         parameters.push(before.createdAt, before.id)
       }
-      const rows = await (await database()).getAll<Pick<AssistantRunRow, 'id' | 'conversationId' | 'status' | 'createdAt' | 'providerId' | 'model' | 'schema'> & { ownershipJson: string; agentName: string | null }>(
-        `SELECT id, conversationId, status, createdAt, providerId, model, schema,
+      const rows = await (await database()).getAll<Pick<AssistantRunRow, 'id' | 'conversationId' | 'status' | 'createdAt' | 'cancellationRequestedAt' | 'providerId' | 'model' | 'schema'> & { ownershipJson: string; agentName: string | null }>(
+        `SELECT id, conversationId, status, createdAt, cancellationRequestedAt, providerId, model, schema,
           json_extract(harnessStateJson, '$.agentDefinition.name') AS agentName,
           json_object('rootRunId', json_extract(harnessStateJson, '$.rootRunId'),
             'parentRunId', json_extract(harnessStateJson, '$.parentRunId'), 'taskKind', json_extract(harnessStateJson, '$.taskKind')) AS ownershipJson FROM assistant_runs
@@ -513,6 +513,7 @@ export function createSqliteAssistantRunPersistence(
           || !isNonEmptyString(row.model) || !isRunStatus(row.status) || !isNonNegativeInteger(row.createdAt)) {
           throw new AssistantRunPersistenceDataError('Invalid run history record')
         }
+        const cancellationRequestedAt = parseOptionalTimestamp(row.cancellationRequestedAt)
         const ownership = JSON.parse(row.ownershipJson) as Record<string, unknown>
         if (row.agentName !== null && (typeof row.agentName !== 'string' || !row.agentName.trim() || row.agentName.length > 120)) {
           throw new AssistantRunPersistenceDataError('Invalid recorded agent name')
@@ -520,6 +521,7 @@ export function createSqliteAssistantRunPersistence(
         for (const key of Object.keys(ownership)) if (ownership[key] === null) delete ownership[key]
         return { ...decodeHarnessState(JSON.stringify(ownership)), id: asAssistantRunId(row.id), conversationId: row.conversationId, status: row.status,
           createdAt: row.createdAt, providerId: row.providerId, model: row.model,
+          ...(cancellationRequestedAt === undefined ? {} : { cancellationRequestedAt }),
           ...(row.agentName === null ? {} : { agentName: row.agentName }),
           ...(row.schema === HARNESS_RUN_SCHEMA || row.schema === HARNESS_STREAM_RUN_SCHEMA ? { engineVersion: HARNESS_ENGINE_VERSION } : {}) }
       })

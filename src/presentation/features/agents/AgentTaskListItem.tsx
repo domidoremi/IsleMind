@@ -5,13 +5,13 @@ import { AppIcon } from '@/components/ui/AppIcon'
 import { IslePressable } from '@/components/ui/isle'
 import { useAppTheme } from '@/hooks/useAppTheme'
 import type { AssistantRunSummary } from '@/modules/assistant-runtime'
-import { agentStateTone } from './agentRunPresentation'
+import { agentRunStatusLabelKey, agentStateTone } from './agentRunPresentation'
 
 export function AgentTaskListItem({ run, onOpen }: { run: AssistantRunSummary; onOpen(): void }) {
   const { t, i18n } = useTranslation()
   const { colors } = useAppTheme()
   const type = run.taskKind ? t(`agentTasks.kind.${run.taskKind}`) : t('taskExperience.conversationRun')
-  const status = run.engineVersion ? t(`agentTasks.status.${run.status}`) : t('agentTasks.legacy')
+  const status = t(agentRunStatusLabelKey(run))
   const title = run.agentName ?? type
   const date = new Date(run.createdAt).toLocaleDateString(i18n?.resolvedLanguage ?? i18n?.language)
   const tone = agentStateTone(run.status)

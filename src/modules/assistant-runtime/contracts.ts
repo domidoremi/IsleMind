@@ -474,7 +474,7 @@ export interface AssistantRunRepository {
   save(run: AssistantRun): Promise<void>
 }
 
-export type AssistantRunSummary = Pick<AssistantRun, 'id' | 'conversationId' | 'status' | 'engineVersion' | 'createdAt' | 'providerId' | 'model' | 'rootRunId' | 'parentRunId' | 'taskKind'> & {
+export type AssistantRunSummary = Pick<AssistantRun, 'id' | 'conversationId' | 'status' | 'engineVersion' | 'createdAt' | 'cancellationRequestedAt' | 'providerId' | 'model' | 'rootRunId' | 'parentRunId' | 'taskKind'> & {
   /** Name captured by this run, never the current editable definition. */
   readonly agentName?: string
 }

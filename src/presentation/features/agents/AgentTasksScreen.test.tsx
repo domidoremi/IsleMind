@@ -337,6 +337,42 @@ it('finds and opens agent tasks with canonically equivalent search text', async 
   await view.unmount()
 })
 
+it('shows the same cancellation progress in task history and run details', async () => {
+  const fx = fixture({ status: 'running', createdAt: 0, lifecycleCheckpoint: undefined })
+  const run = { ...fx.run, agentName: 'Research' }
+  fx.mocks.listRuns.mockResolvedValue([run])
+  const view = await render(<>
+    <AgentTasksScreen runtime={fx.runtime} onOpenRun={() => {}} onManageAgents={() => {}} />
+    <AgentRunScreen runtime={fx.runtime} runId={run.id} onFreshRun={() => {}} onOpenRun={() => {}} />
+  </>)
+  try {
+    await view.findByTestId('agent-task-run-1')
+    await view.findByTestId('agent-run-status')
+    const date = new Date(run.createdAt).toLocaleDateString()
+    const expectStatus = (label: string, busy: boolean) => {
+      const row = view.getByRole('button', { name: `Research · ${label} · ${date}` })
+      const details = view.getByTestId('agent-run-status')
+      expect(within(row).getByText(label)).toBeOnTheScreen()
+      expect(within(details).getByText(label)).toBeOnTheScreen()
+      expect(details).toHaveProp('accessibilityState', { busy })
+    }
+    await fireEvent.press(view.getByTestId('agent-task-filter-active'))
+    expectStatus('agentTasks.status.running', true)
+
+    const stopping = { ...run, cancellationRequestedAt: 0, journalSequence: 3 }
+    fx.mocks.listRuns.mockResolvedValue([stopping])
+    await act(async () => fx.emit(stopping, { type: 'run.cancellation-requested' }))
+    expectStatus('agentTasks.cancelling', false)
+
+    const stopped = { ...stopping, status: 'cancelled' as const, completedAt: 1, journalSequence: 4 }
+    fx.mocks.listRuns.mockResolvedValue([stopped])
+    await act(async () => fx.emit(stopped, { type: 'run.cancelled' }))
+    expect(view.queryByTestId('agent-task-run-1')).toBeNull()
+    await fireEvent.press(view.getByTestId('agent-task-filter-cancelled'))
+    expectStatus('agentTasks.status.cancelled', false)
+  } finally { await view.unmount() }
+})
+
 it.each(['succeeds', 'fails'])('returns to the latest tasks before an abandoned older history read %s', async outcome => {
   const fx = fixture()
   const latest = Array.from({ length: 50 }, (_, index) => ({

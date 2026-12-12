@@ -27,6 +27,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+/** A durable stop request is visible until a terminal status replaces it. */
+export function agentRunStatusLabelKey(run: Pick<AssistantRun, 'status' | 'engineVersion' | 'cancellationRequestedAt'>) {
+  const terminal = run.status === 'succeeded' || run.status === 'failed' || run.status === 'cancelled'
+  return !run.engineVersion ? 'agentTasks.legacy'
+    : run.cancellationRequestedAt !== undefined && !terminal ? 'agentTasks.cancelling' : `agentTasks.status.${run.status}`
+}
+
 /** Rejections recorded before any executor dispatch; the operation did not run. */
 const NOT_EXECUTED_CODES = new Set(['confirmation_expired', 'authorization_denied', 'confirmation_state_invalid',
   'catalog_revision_mismatch', 'confirmation_already_consumed', 'step_limit_reached', 'arguments_invalid',
