@@ -121,14 +121,18 @@ describe('saved document ownership and persistence (host SQLite)', () => {
     } finally { f.close() }
   })
 
-  it.each(['list', 'get'] as const)('does not query saved documents when %s is cancelled during database open', async (operation) => {
+  it.each(['list', 'get', 'loadSnapshot'] as const)('does not query saved documents when %s is cancelled during database open', async (operation) => {
     const f = fixture()
     try {
       const saved = await f.repository().create({ title: 'Saved document', body: 'Body' })
       const controller = new AbortController()
       let open!: (db: SqliteDatabase) => void
       const repo = f.repository({ get: () => new Promise(resolve => { open = resolve }) })
-      const pending = operation === 'list' ? repo.list({ signal: controller.signal }) : repo.get(saved.id, { signal: controller.signal })
+      const pending = operation === 'list'
+        ? repo.list({ signal: controller.signal })
+        : operation === 'get'
+          ? repo.get(saved.id, { signal: controller.signal })
+          : repo.loadSnapshot({ signal: controller.signal })
       controller.abort()
 
       let documentQueries = 0

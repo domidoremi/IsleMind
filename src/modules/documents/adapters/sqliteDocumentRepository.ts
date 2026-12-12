@@ -182,6 +182,7 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
     async loadSnapshot(options = {}) {
       cancelled(options.signal)
       const db = await database()
+      cancelled(options.signal)
       const documents = await readSnapshot(db)
       cancelled(options.signal)
       return documents
