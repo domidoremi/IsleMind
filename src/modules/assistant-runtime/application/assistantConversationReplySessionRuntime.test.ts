@@ -40,6 +40,48 @@ describe('assistant conversation reply session identity', () => {
     expect(setActiveStream).not.toHaveBeenCalled()
   })
 
+  it('does not register activity or a stream when the restore guard changes while append is pending', async () => {
+    const failure = new Error('conversation_restore_write_blocked')
+    let canStart = true
+    let finishAppend!: () => void
+    const pendingAppend = new Promise<void>(resolve => { finishAppend = resolve })
+    let markAppendStarted!: () => void
+    const appendStarted = new Promise<void>(resolve => { markAppendStarted = resolve })
+    const startConversationTaskActivity = jest.fn()
+    const setStreaming = jest.fn()
+    const createRequestController = jest.fn(() => new AbortController())
+    const setActiveStream = jest.fn()
+    const runtime = createAssistantConversationReplySessionRuntime({
+      captureStartGuard: () => () => {
+        if (!canStart) throw failure
+      },
+      stopConversationMessage: jest.fn(),
+      getConversation: jest.fn(() => ({ providerId: 'p', model: 'm' })),
+      now: () => 42,
+      generateId: () => 'placeholder',
+      deferPersistenceUntilAdmission: true,
+      appendMessage: () => {
+        markAppendStarted()
+        return pendingAppend
+      },
+      startConversationTaskActivity,
+      setStreaming,
+      createRequestController,
+      setActiveStream,
+    })
+
+    const starting = runtime.start({ conversationId: 'conversation' })
+    await appendStarted
+    canStart = false
+    finishAppend()
+
+    await expect(starting).rejects.toBe(failure)
+    expect(startConversationTaskActivity).not.toHaveBeenCalled()
+    expect(setStreaming).not.toHaveBeenCalled()
+    expect(createRequestController).not.toHaveBeenCalled()
+    expect(setActiveStream).not.toHaveBeenCalled()
+  })
+
   it('projects an append persistence failure and propagates the original error', async () => {
     const failure = new Error('placeholder write failed')
     const getConversation = jest.fn(() => ({ providerId: 'p', model: 'm' }))

@@ -154,6 +154,11 @@ export function createAssistantConversationReplySessionRuntime<
       throw error
     }
 
+    // Stop may have settled before a portable restore acquired its write
+    // barrier. Do not admit provider work if that barrier changed while the
+    // placeholder append was pending.
+    assertCanStart?.()
+
     // History can remove the conversation or its placeholder while the append settles.
     const conversation = dependencies.getConversation(input.conversationId, message.id)
     if (!conversation) {
