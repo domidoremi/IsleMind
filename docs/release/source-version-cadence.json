@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.140",
-  "sourceAndroidVersionCode": 265,
-  "includedThroughCommit": "171414c93b5ca0cfef976dc7f633d96c6e154759",
+  "sourceVersion": "1.1.141",
+  "sourceAndroidVersionCode": 266,
+  "includedThroughCommit": "2dd43f9eae67d740485667e8a7ece843c7675f23",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.139",
-    "previousVersionCommit": "bb16c0853810c5bbcfc0c8f7b83fc48e38fae4a0",
-    "previousIncludedThroughCommit": "17e1df946dff5903e7cf0d9abefe95af816e7511",
+    "previousVersion": "1.1.140",
+    "previousVersionCommit": "45110bc055781c86f19397f68dc292d2eff0d526",
+    "previousIncludedThroughCommit": "171414c93b5ca0cfef976dc7f633d96c6e154759",
     "verifiedLatestPushes": [
-      "171414c93b5ca0cfef976dc7f633d96c6e154759"
+      "2dd43f9eae67d740485667e8a7ece843c7675f23"
     ],
-    "checkpointReason": "便携备份导入现在会在预览或恢复前拒绝空白服务商 ID，避免无效标识进入恢复流程。相关回归测试 131 项与 TypeScript 全仓类型检查通过。"
+    "checkpointReason": "便携备份导入会在预览或恢复前拒绝空白或重复服务商 ID，避免无效或歧义标识进入恢复流程。相关便携数据回归测试 133 项与 TypeScript 全仓类型检查通过。"
   },
   "lastPublication": {
     "date": "2026-12-07",
