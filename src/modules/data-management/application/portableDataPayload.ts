@@ -925,7 +925,7 @@ function isMessageProtocol(value: unknown): value is NonNullable<Conversation['m
 
 function isProviderLike(value: unknown): value is AIProvider {
   if (!isRecord(value)) return false
-  return typeof value.id === 'string' &&
+  return typeof value.id === 'string' && value.id.trim().length > 0 &&
     typeof value.name === 'string' &&
     (value.presetId === undefined || isProviderPresetId(value.presetId)) &&
     (value.detectedPresetId === undefined || isProviderPresetId(value.detectedPresetId)) &&

@@ -69,6 +69,19 @@ it.each(['', '   '])('rejects a conversation with a blank ID before preview or r
   expect(target.importedPlans).toEqual([])
 })
 
+it.each(['', '   '])('rejects a provider with a blank ID before preview or restore (%p)', async id => {
+  const payload = await runtime().payloadRuntime.exportPayload()
+  const incoming = { ...payload, providers: [provider({ id })] }
+  const target = runtime()
+  const confirmRestore = jest.fn(async () => true)
+
+  expect(await target.payloadRuntime.importJson(JSON.stringify(incoming), { confirmRestore })).toEqual({
+    ok: false, kind: 'invalid', reason: 'invalid_structure',
+  })
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(target.importedPlans).toEqual([])
+})
+
 it('preserves valid conversation date boundaries and supplies missing legacy metadata on restore', async () => {
   const payload = await runtime().payloadRuntime.exportPayload()
   const conversation = { id: 'synthetic-time', title: 'Retained notes', providerId: null, model: null,
