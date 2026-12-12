@@ -18,7 +18,7 @@ export interface AssistantConversationDetachedWorkRegistration {
 export interface AssistantConversationDetachedWorkRegistry {
   /**
    * Registers (or replaces) one detached job. Replacing the same conversation
-   * and work ID aborts the previous job before exposing the new lease.
+   * and work ID aborts the previous job before returning the new lease.
    */
   acquire(
     input: AssistantConversationDetachedWorkRegistration,
@@ -50,10 +50,6 @@ export function createAssistantConversationDetachedWorkRegistry(): AssistantConv
     const conversationWork = active.get(input.conversationId)
       ?? new Map<string, DetachedWorkEntry>()
     const previous = conversationWork.get(input.workId)
-    if (previous) {
-      previous.controller.abort()
-    }
-
     const entry: DetachedWorkEntry = {
       controller: new AbortController(),
       conversationId: input.conversationId,
@@ -61,6 +57,9 @@ export function createAssistantConversationDetachedWorkRegistry(): AssistantConv
     }
     conversationWork.set(input.workId, entry)
     active.set(input.conversationId, conversationWork)
+    // Abort dispatches listeners synchronously. Publish the new owner first so
+    // a listener that re-enters acquire() cannot leave an untracked live lease.
+    previous?.controller.abort()
 
     let released = false
     const release = (): void => {
