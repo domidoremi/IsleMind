@@ -337,9 +337,10 @@ function bindMessageActivity(activity: ConversationTaskActivityRecord): void {
 }
 
 function unbindMessageActivity(activity: ConversationTaskActivityRecord): void {
-  activityIdByMessageKey.delete(
-    messageKey(activity.conversationId, activity.messageId),
-  )
+  const key = messageKey(activity.conversationId, activity.messageId)
+  if (activityIdByMessageKey.get(key) === activity.id) {
+    activityIdByMessageKey.delete(key)
+  }
   cancellationBindings.delete(activity.id)
 }
 
