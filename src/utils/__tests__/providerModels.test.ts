@@ -54,6 +54,18 @@ describe('provider remote model evidence', () => {
     expect(clearHistoricalInjectedGroupModels(unsyncedGroup, unsyncedProvider)).toEqual(['gpt-5.2'])
     expect(normalizeProviderCredentialGroups(unsyncedProvider).credentialGroups?.[0]?.availableModels).toEqual(['gpt-5.2'])
   })
+
+  it.each([
+    'https://api.deepseek.com/v1',
+    'https://api.deepseek.com.attacker.example/v1',
+    'https://relay.example/api.deepseek.com/v1',
+  ])('only preserves historical DeepSeek ids for the exact official host in %s', baseUrl => {
+    const unsyncedProvider = provider({ baseUrl, models: REMOTE_MODELS })
+
+    expect(clearHistoricalInjectedProviderModels(unsyncedProvider)).toEqual(
+      baseUrl === 'https://api.deepseek.com/v1' ? REMOTE_MODELS : ['gpt-5.2'],
+    )
+  })
 })
 
 it('lists a selected catalog and aliases without repeatedly scanning the saved selection or configuration', () => {

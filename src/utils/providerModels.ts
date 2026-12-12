@@ -324,8 +324,11 @@ function sameModelSet(left: string[], right: string[]): boolean {
 function isDeepSeekProvider(provider?: AIProvider): boolean {
   if (!provider) return false
   if (provider.presetId === 'deepseek' || provider.detectedPresetId === 'deepseek') return true
-  const baseUrl = (provider.baseUrl ?? '').toLowerCase()
-  return baseUrl.includes('api.deepseek.com')
+  try {
+    return new URL(provider.baseUrl ?? '').hostname.toLowerCase() === 'api.deepseek.com'
+  } catch {
+    return false
+  }
 }
 
 function inferModelFamilyFromText(text: string, includeProviderIdentity: boolean): Exclude<ModelQuickGroup, 'all'> | null {
