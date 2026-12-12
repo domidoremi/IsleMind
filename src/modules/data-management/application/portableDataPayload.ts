@@ -327,7 +327,7 @@ export function createPortableDataPayloadRuntime(
       if (has('conversations') && !hasUniqueConversationAndMessageIds(payload.conversations)) {
         return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
       }
-      if ((has('providers') || has('models')) && !hasUniqueProviderIds(payload.providers)) {
+      if ((has('providers') || has('models')) && !hasUniqueRecordIds(payload.providers)) {
         return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
       }
       let importedUsage: UsagePortableSnapshot | undefined
@@ -382,6 +382,12 @@ export function createPortableDataPayloadRuntime(
               .map(normalizeMcpServer)
               .filter((server): server is McpServerConfig => Boolean(server))
           : []
+        if (has('skills') && !hasUniqueRecordIds(importedSkills)) {
+          return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
+        }
+        if (has('mcp') && !hasUniqueRecordIds(importedMcpServers)) {
+          return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
+        }
         const importedTavernEntries = Object.entries(importedTavernSnapshots ?? {})
           .map(([scopeId, snapshot]) => ({ scopeId, snapshot }))
         const importedActiveScopeLinks = has('workspaces') ? payload.tavernActiveScopes ?? {} : {}
@@ -877,9 +883,9 @@ function hasUniqueConversationAndMessageIds(conversations: readonly Conversation
   return true
 }
 
-function hasUniqueProviderIds(providers: readonly AIProvider[]): boolean {
+function hasUniqueRecordIds(records: readonly { readonly id: string }[]): boolean {
   const ids = new Set<string>()
-  for (const { id } of providers) {
+  for (const { id } of records) {
     if (ids.has(id)) return false
     ids.add(id)
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals'
 import { createHash } from 'node:crypto'
-import type { PortableDataImportFailureReason, PortableDataRestorePreview } from '../contracts'
+import type { PortableDataExportPayload, PortableDataImportFailureReason, PortableDataRestorePreview } from '../contracts'
 import type { UsagePortableSnapshotRepository } from '@/modules/diagnostics'
 import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
 import { resolveSearchProvider } from '@/modules/integrations'
@@ -18,6 +18,8 @@ import {
   upsertTavernRelationshipMemory,
 } from '@/modules/workspaces'
 import type { AIProvider } from '@/types/providerContracts'
+import type { McpServerConfig } from '@/types/mcpContracts'
+import type { SkillDefinition } from '@/types/skillContracts'
 import { getModelConfig } from '@/types/modelCatalog'
 import type { Settings } from '@/types/settingsContracts'
 import { getProviderSelectableModels } from '@/utils/providerModels'
@@ -82,22 +84,54 @@ it.each(['', '   '])('rejects a provider with a blank ID before preview or resto
   expect(target.importedPlans).toEqual([])
 })
 
-it.each(['full', 'selective'] as const)('rejects duplicate provider IDs before reviewing a %s backup file', async mode => {
-  const source = runtime()
-  const exported = await source.payloadRuntime.exportPayload()
-  exported.providers = [provider({ id: 'duplicate-provider', name: 'First connection' }),
-    provider({ id: 'duplicate-provider', name: 'Second connection' })]
-  const backup = createPortableBackupEnvelope(exported,
-    mode === 'selective' ? { mode, categories: ['providers'] } : { mode }, 3)
-  const target = runtime()
-  const confirmRestore = jest.fn(async () => true)
+const duplicateIdentityCases = [
+  {
+    label: 'provider', category: 'providers' as const,
+    duplicate(payload: PortableDataExportPayload) {
+      payload.providers = [provider({ id: 'duplicate-provider', name: 'First connection' }),
+        provider({ id: 'duplicate-provider', name: 'Second connection' })]
+    },
+  },
+  {
+    label: 'skill', category: 'skills' as const,
+    duplicate(payload: PortableDataExportPayload) {
+      const skill = (name: string): SkillDefinition => ({
+        schema: 'islemind.skill.v1', id: 'duplicate-skill', name, layer: 'base', tags: [], priority: 0,
+        systemPrompt: '', createdAt: 1, updatedAt: 1,
+      })
+      payload.skills = [skill('First skill'), skill('Second skill')]
+    },
+  },
+  {
+    label: 'MCP server', category: 'mcp' as const,
+    duplicate(payload: PortableDataExportPayload) {
+      const server = (name: string): McpServerConfig => ({
+        id: 'duplicate-mcp-server', name, url: 'https://example.com', transport: 'sse', enabled: false,
+        status: 'disconnected', manifestTtlMs: 1, tools: [], resources: [], prompts: [], approvedToolNames: [],
+        createdAt: 1, updatedAt: 1,
+      })
+      payload.mcpServers = [server('First server'), server('Second server')]
+    },
+  },
+] as const
 
-  expect(await target.payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })).toEqual({
-    ok: false, kind: 'invalid', reason: 'invalid_structure',
-  })
-  expect(confirmRestore).not.toHaveBeenCalled()
-  expect(target.importedPlans).toEqual([])
-})
+it.each(duplicateIdentityCases.flatMap(testCase => (['full', 'selective'] as const).map(mode => ({ ...testCase, mode }))))(
+  'rejects duplicate $label IDs before reviewing a $mode backup file', async ({ category, duplicate, mode }) => {
+    const source = runtime()
+    const exported = await source.payloadRuntime.exportPayload()
+    duplicate(exported)
+    const backup = createPortableBackupEnvelope(exported,
+      mode === 'selective' ? { mode, categories: [category] } : { mode }, 3)
+    const target = runtime()
+    const confirmRestore = jest.fn(async () => true)
+
+    expect(await target.payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })).toEqual({
+      ok: false, kind: 'invalid', reason: 'invalid_structure',
+    })
+    expect(confirmRestore).not.toHaveBeenCalled()
+    expect(target.importedPlans).toEqual([])
+  },
+)
 
 it('preserves valid conversation date boundaries and supplies missing legacy metadata on restore', async () => {
   const payload = await runtime().payloadRuntime.exportPayload()
