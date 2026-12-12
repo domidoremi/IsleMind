@@ -194,3 +194,44 @@ test('receipt insertion failure rolls back the file mutation and permits exactly
   expect(await f.createPort().editTextAtomic(input, { signal: f.signal })).toEqual({ ...applied, status: 'replayed' })
   expect(receiptCount()).toBe(1)
 })
+
+test('cancellation during conflict readback is observed after digest verification', async () => {
+  const f = fixture()
+  const relativePath = 'workspace/cancel-conflict.txt'
+  await f.seed(relativePath, 'old value')
+  const before = await f.files.readText(relativePath, { signal: f.signal, maxBytes: 100 })
+  f.native.exec(`CREATE TEMP TRIGGER ignore_workspace_edit
+    BEFORE UPDATE ON integrations_builtin_workspace_files
+    BEGIN SELECT RAISE(IGNORE); END`)
+
+  let persistedTextDigestCalls = 0
+  let beginReadback!: () => void
+  const readbackStarted = new Promise<void>(resolve => { beginReadback = resolve })
+  let releaseReadback!: () => void
+  const readbackGate = new Promise<void>(resolve => { releaseReadback = resolve })
+  const digestText = async (text: string) => {
+    if (text === 'old value' && ++persistedTextDigestCalls === 2) {
+      beginReadback()
+      await readbackGate
+    }
+    return require('node:crypto').createHash('sha256').update(text).digest('hex') as string
+  }
+  const port = createSqliteBuiltInWorkspaceFilePort({
+    databaseProvider: f.provider,
+    workspaceScopeId: 'agent-workspace',
+    digestText,
+  })
+  const controller = new AbortController()
+  const pending = port.editTextAtomic({
+    relativePath,
+    text: 'new value',
+    mimeType: 'text/plain',
+    expectedRevision: before.revision,
+    idempotencyKey: 'cancel-conflict-readback',
+  }, { signal: controller.signal })
+
+  await readbackStarted
+  controller.abort()
+  releaseReadback()
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+})

@@ -275,7 +275,7 @@ export function createSqliteBuiltInWorkspaceFilePort(
       if (write.changes === 0) {
         const actualRow = await selectFile(transaction, workspaceScopeId, prepared.relativePath)
         const actual = actualRow
-          ? await decodeFileRow(actualRow, workspaceScopeId, limits, options.digestText)
+          ? await decodeFileRow(actualRow, workspaceScopeId, limits, options.digestText, operation.signal)
           : undefined
         return conflictResult(prepared, actual?.revision)
       }
