@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.132",
-  "sourceAndroidVersionCode": 257,
-  "includedThroughCommit": "16cc7246cde707e740951af3c4404832fc7d9572",
+  "sourceVersion": "1.1.133",
+  "sourceAndroidVersionCode": 258,
+  "includedThroughCommit": "b0c8f002df239517b451d1bdd1629de980cf6dc5",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.131",
-    "previousVersionCommit": "9084c9b80a6c618129510d836cb03e827799f127",
-    "previousIncludedThroughCommit": "b393c25ece5d21a69bc9d0aa2c324b06107f49da",
+    "previousVersion": "1.1.132",
+    "previousVersionCommit": "0999f1a2b1a80736bfa92508fae5a167b40414c1",
+    "previousIncludedThroughCommit": "16cc7246cde707e740951af3c4404832fc7d9572",
     "verifiedLatestPushes": [
-      "16cc7246cde707e740951af3c4404832fc7d9572"
+      "b0c8f002df239517b451d1bdd1629de980cf6dc5"
     ],
-    "checkpointReason": "源码版本 1.1.131 之后新增并推送任务取消竞态修复：任务在启动读取期间被取消后，执行结果正确报告为 cancelled。任务运行时单测 21 项和 TypeScript 全仓类型检查通过；Android 设备验证还没验证。"
+    "checkpointReason": "源码版本 1.1.132 之后新增并推送任务活动映射竞态修复：旧任务结束时只移除仍指向自身的消息映射。活动映射回归、任务取消回归和 TypeScript 全仓类型检查通过；Android 设备验证还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
