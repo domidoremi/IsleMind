@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.135",
-  "sourceAndroidVersionCode": 260,
-  "includedThroughCommit": "036c0b9c59c7464cd3e64d568f140658ecbab0c0",
+  "sourceVersion": "1.1.136",
+  "sourceAndroidVersionCode": 261,
+  "includedThroughCommit": "4305e1438d5cc3f46f859d12b4f90aa369568f51",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.134",
-    "previousVersionCommit": "700c5a61e02cf1033a0b174a4036470b879adcd6",
-    "previousIncludedThroughCommit": "5b9a3e7ffb9f5a9c79cfa5e3ebccdbf651154cb7",
+    "previousVersion": "1.1.135",
+    "previousVersionCommit": "243863810fe2f36ef853db81fb87f0c4882a82a6",
+    "previousIncludedThroughCommit": "036c0b9c59c7464cd3e64d568f140658ecbab0c0",
     "verifiedLatestPushes": [
-      "5e9c02cb425645e8e4b4ad0af003557e0b91dd06",
-      "036c0b9c59c7464cd3e64d568f140658ecbab0c0"
+      "4305e1438d5cc3f46f859d12b4f90aa369568f51"
     ],
-    "checkpointReason": "源码版本 1.1.134 之后新增并推送两项生命周期修复：旧流清理注册的延迟释放不再删除同键替代任务；旧 detached-work lease 的 abort 监听器同步重入注册时，新租约仍保留在注册表中。流清理检查、detached-work 回归和 TypeScript 全仓类型检查通过；Android 设备流程还没验证。"
+    "checkpointReason": "源码版本 1.1.135 之后修复了无障碍反馈超时查询的短时计时器泄漏：推荐时长查询快速完成或失败时，会清理兜底计时器。回归测试、TypeScript 全仓类型检查和源码版本兼容性检查通过；Android 设备运行流程未涉及。"
   },
   "lastPublication": {
     "date": "2026-12-07",
