@@ -5,6 +5,7 @@ import Markdown, { type RenderFunction } from 'react-native-markdown-display'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { documentTextPreview } from './documentTextPreview'
 
 const heading: RenderFunction = (node, children, _parents, styles) => <View key={node.key} accessible accessibilityRole="header"
   aria-level={Platform.OS === 'web' ? Number(node.type.slice(-1)) : undefined}
@@ -56,7 +57,7 @@ export const DocumentMarkdownPreview = memo(function DocumentMarkdownPreview({ b
       blockquote: { backgroundColor: colors.ui.semantic.surface.muted, borderColor: colors.ui.icon.accentForeground },
       hr: { backgroundColor: colors.ui.section.divider },
     }}>
-      {body.slice(0, 100_000)}
+      {documentTextPreview(body, 100_000)}
     </Markdown>
     {body.length > 100_000 ? <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{t('documents.previewLimit')}</Text> : null}
     <Text selectable style={[typography.caption, { color: colors.textSecondary }]}>{t('documents.previewNotice')}</Text>

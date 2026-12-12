@@ -8,6 +8,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { DOCUMENT_REVISION_INPUT_LIMIT, DOCUMENT_REVISION_INSTRUCTION_LIMIT, DocumentRevisionError, sameDocumentRevisionTarget, type DocumentDraft, type DocumentRevisionPort, type DocumentRevisionSource, type DocumentRevisionTarget, type SavedDocument } from '@/modules/documents'
 import { documentDateLabel } from './documentDatePresentation'
+import { documentTextPreview } from './documentTextPreview'
 
 export interface DocumentRevisionBase { draft: DocumentDraft; saved: SavedDocument | null }
 
@@ -174,7 +175,7 @@ export function DocumentRevisionPanel({ draft, saved, port, disabled, onAccept, 
           {source ? <>
             <Text selectable style={{ color: colors.textSecondary }}>{selected.includes(citation.id) ? `[S${selected.indexOf(citation.id) + 1}] ` : ''}{t('documents.revision.currentSource', { title: source.title, time: documentDateLabel(source.updatedAt, i18n.language) })}</Text>
             {source.updatedAt > (draft.origin?.messageTimestamp ?? 0) ? <Text style={{ color: colors.textSecondary }}>{t('source.updatedAfterResponse')}</Text> : null}
-            <Text selectable testID={`document-revision-source-${citation.id}`} style={{ color: colors.text }}>{source.text.slice(0, DOCUMENT_REVISION_INPUT_LIMIT)}</Text>
+            <Text selectable testID={`document-revision-source-${citation.id}`} style={{ color: colors.text }}>{documentTextPreview(source.text, DOCUMENT_REVISION_INPUT_LIMIT)}</Text>
             {oversized ? <Text style={{ color: colors.textSecondary }}>{t('documents.revision.inputTooLong')}</Text> :
               <IsleButton label={t(selected.includes(citation.id) ? 'documents.revision.removeSource' : 'documents.revision.addSource')}
                 accessibilityLabel={t(selected.includes(citation.id) ? 'documents.revision.excludeSource' : 'documents.revision.includeSource', { title: source.title })}

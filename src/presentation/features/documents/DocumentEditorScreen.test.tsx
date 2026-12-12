@@ -1631,6 +1631,30 @@ it('reads only on demand and sends a source only after an explicit include selec
   expect(f.save).not.toHaveBeenCalled()
 })
 
+it.each(['🙂', '𠮷'])('keeps %s complete at the revision source preview boundary', async character => {
+  const f = fixture()
+  const prefix = 'x'.repeat(23_999)
+  const original = prefix + character + ' end'
+  f.source.text = original
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  try {
+    await openRevision(view)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.readSource' }))
+    expect(view.getByTestId('document-revision-source-cite').props.children === prefix).toBe(true)
+    expect(view.getByText('documents.revision.inputTooLong')).toBeTruthy()
+    expect(view.queryByRole('button', { name: 'documents.revision.includeSource' })).toBeNull()
+    expect(f.source.text === original).toBe(true)
+
+    f.source.text = 'x'.repeat(23_998) + character
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.refreshSource' }))
+    expect(view.getByTestId('document-revision-source-cite').props.children === f.source.text).toBe(true)
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.includeSource' }))
+    await fireEvent.press(view.getByRole('button', { name: 'documents.revision.generate' }))
+    expect(jest.mocked(f.port.propose).mock.calls[0][0].sources).toEqual([f.source])
+    expect(f.save).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it('ordinary acceptance saves only the body, so reviewed text and its labels are unavailable after reopening', async () => {
   const f = fixture()
   const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)

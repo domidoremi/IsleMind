@@ -128,3 +128,19 @@ it.each([100_000, 100_001])('preserves the existing %i-character preview boundar
   expect(screen.getByText(resources.documents.previewNotice)).toBeTruthy()
   await screen.unmount()
 })
+
+it.each(['🙂', '𠮷'])('keeps %s complete at the document preview boundary', async character => {
+  const resources = require('@/i18n/resources/en.json')
+  const fitting = 'x'.repeat(99_998) + character
+  const screen = await render(<DocumentMarkdownPreview body={fitting} />)
+  try {
+    expect(screen.queryAllByText(fitting)).toHaveLength(1)
+    expect(screen.queryByText(resources.documents.previewLimit)).toBeNull()
+
+    const prefix = 'x'.repeat(99_999)
+    await screen.rerender(<DocumentMarkdownPreview body={prefix + character + ' end'} />)
+    expect(screen.queryAllByText(prefix)).toHaveLength(1)
+    expect(screen.getByText(resources.documents.previewLimit)).toBeTruthy()
+    expect(screen.getByText(resources.documents.previewNotice)).toBeTruthy()
+  } finally { await screen.unmount() }
+})
