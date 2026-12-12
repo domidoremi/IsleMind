@@ -443,6 +443,40 @@ it('rejects late source consent after the export owner has departed', async () =
   expect(JSON.stringify(conversation)).toBe(original)
 })
 
+it('cleans an export file when its owner departs while the write succeeds', async () => {
+  const files = new Map<string, string>()
+  let finishWrite!: () => void
+  let enterWrite!: () => void
+  const reachedWrite = new Promise<void>(resolve => { enterWrite = resolve })
+  const pendingWrite = new Promise<void>(resolve => { finishWrite = resolve })
+  jest.mocked(FileSystem.writeAsStringAsync).mockImplementation(async (uri, text) => {
+    enterWrite()
+    await pendingWrite
+    files.set(uri, text)
+  })
+  jest.mocked(FileSystem.deleteAsync).mockImplementation(async uri => {
+    for (const path of files.keys()) if (path.startsWith(uri)) files.delete(path)
+  })
+  const controller = new AbortController()
+  const exporting = exportSelectedMessagesMarkdown({
+    conversation, selectedMessages: [{ ...message, citations: undefined }], dialog, t, signal: controller.signal,
+  })
+
+  try {
+    await reachedWrite
+    controller.abort()
+    finishWrite()
+
+    expect(await exporting).toBe(false)
+    expect(Sharing.shareAsync).not.toHaveBeenCalled()
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith(exportDirectory, { idempotent: true })
+    expect(files.size).toBe(0)
+  } finally {
+    finishWrite()
+    await exporting
+  }
+})
+
 it('exports identical public Markdown to clipboard and file with consent, without changing the conversation', async () => {
   const selectionConversation = { ...conversation, messages: selectedMessages }
   const before = JSON.stringify(selectionConversation)

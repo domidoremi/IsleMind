@@ -129,6 +129,7 @@ export async function exportSelectedMessagesMarkdown({
 
   let ownedDirectory: string | undefined
   let fileWritten = false
+  let sharingStarted = false
   try {
     const directory = `${exportDirectory}message-export-${randomUUID()}/`
     await FileSystem.makeDirectoryAsync(directory)
@@ -138,6 +139,7 @@ export async function exportSelectedMessagesMarkdown({
     await FileSystem.writeAsStringAsync(uri, text, { encoding: FileSystem.EncodingType.UTF8 })
     fileWritten = true
     if (signal?.aborted) return false
+    sharingStarted = true
     await Sharing.shareAsync(uri, {
       mimeType: 'text/markdown',
       dialogTitle: exportFileName,
@@ -153,7 +155,7 @@ export async function exportSelectedMessagesMarkdown({
     return true
   } finally {
     // Closing the share sheet does not establish that its receiver finished reading.
-    if (ownedDirectory && !fileWritten) await FileSystem.deleteAsync(ownedDirectory, { idempotent: true }).catch(() => undefined)
+    if (ownedDirectory && (!fileWritten || !sharingStarted)) await FileSystem.deleteAsync(ownedDirectory, { idempotent: true }).catch(() => undefined)
   }
 }
 
