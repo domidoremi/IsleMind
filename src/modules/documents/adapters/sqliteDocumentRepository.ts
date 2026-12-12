@@ -192,6 +192,7 @@ export function createSqliteDocumentRepository({ databaseProvider, createId, now
       const allowed = expected.map((snapshot) => JSON.stringify(parseSavedDocuments(snapshot)))
       cancelled(options.signal)
       const db = await database()
+      cancelled(options.signal)
       await db.transaction(async (tx) => {
         cancelled(options.signal)
         const current = JSON.stringify(await readSnapshot(tx))

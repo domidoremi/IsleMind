@@ -121,7 +121,7 @@ describe('saved document ownership and persistence (host SQLite)', () => {
     } finally { f.close() }
   })
 
-  it.each(['list', 'get', 'loadSnapshot'] as const)('does not query saved documents when %s is cancelled during database open', async (operation) => {
+  it.each(['list', 'get', 'loadSnapshot', 'replaceSnapshot'] as const)('does not access saved documents when %s is cancelled during database open', async (operation) => {
     const f = fixture()
     try {
       const saved = await f.repository().create({ title: 'Saved document', body: 'Body' })
@@ -132,11 +132,18 @@ describe('saved document ownership and persistence (host SQLite)', () => {
         ? repo.list({ signal: controller.signal })
         : operation === 'get'
           ? repo.get(saved.id, { signal: controller.signal })
-          : repo.loadSnapshot({ signal: controller.signal })
+          : operation === 'loadSnapshot'
+            ? repo.loadSnapshot({ signal: controller.signal })
+            : repo.replaceSnapshot([], [[saved]], { signal: controller.signal })
       controller.abort()
 
       let documentQueries = 0
+      let transactions = 0
       open({ ...f.db,
+        transaction: work => {
+          transactions += 1
+          return f.db.transaction(work)
+        },
         getFirst: (sql, parameters) => {
           if (sql.includes('FROM saved_documents')) documentQueries += 1
           return f.db.getFirst(sql, parameters)
@@ -148,6 +155,7 @@ describe('saved document ownership and persistence (host SQLite)', () => {
       })
       await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
       expect(documentQueries).toBe(0)
+      expect(transactions).toBe(0)
     } finally { f.close() }
   })
 
