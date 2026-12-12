@@ -1,8 +1,16 @@
 import type { Conversation } from '@/types/chatContracts'
+import type { Settings } from '@/types/settingsContracts'
 import type { ProcessTrace } from '@/core'
-import type { ConversationHistoryPage, ConversationStorePersistencePort } from '@/modules/conversations'
+import {
+  createConversationChatWorkflowReplyStarter,
+  type ConversationChatWorkflowReplyStartDependencies,
+  type ConversationHistoryPage,
+  type ConversationStorePersistencePort,
+} from '@/modules/conversations'
+import { DEFAULT_WORKFLOW_RUN_LIMITS } from '@/modules/tasks'
 import { sendConversationMessage } from '@/presentation/features/conversations/conversationMessageCommand'
 import { dispatchConversationMessageRuntime } from '@/presentation/features/conversations/conversationMessageRuntimeBinding'
+import { createConversationReplyDispatchController } from '@/presentation/features/conversations/conversationReplyDispatchController'
 import {
   bindConversationStorePersistence,
   loadConversationRecord,
@@ -664,6 +672,91 @@ it.each([
     expect(database.get(conversation.id)?.messages.filter(message => message.id === draftSubmissionId))
       .toEqual([expect.objectContaining({ role: 'user', content })])
   }
+})
+
+it.each(['structured', 'ordinary'] as const)('uses edited history for a %s reply queued behind a held user save', async mode => {
+  const chat = useChatStore.getState
+  const conversation: Conversation = { ...chat().getCurrent()!, messages: [
+    { id: 'old-user', role: 'user', content: 'Earlier request', timestamp: 1, status: 'done' },
+    { id: 'old-answer', role: 'assistant', content: 'Earlier answer', timestamp: 2, status: 'done' },
+  ] }
+  database.set(conversation.id, conversation)
+  useChatStore.setState({ conversations: [conversation] })
+  const writeStarted = deferred<void>()
+  const releaseWrite = deferred<void>()
+  jest.mocked(persistence.saveRecord).mockImplementationOnce(async value => {
+    writeStarted.resolve()
+    await releaseWrite.promise
+    database.set(value.id, value)
+  })
+
+  const decisionMessageIds: string[][] = []
+  const ordinaryMessageIds: string[][] = []
+  const reportError = jest.fn((message: string) => chat().setError(message))
+  const startAssistantReply = jest.fn(async (conversationId: string) => {
+    ordinaryMessageIds.push(chat().conversations.find(value => value.id === conversationId)!.messages.map(message => message.id))
+  })
+  const startChatWorkflowRun = jest.fn<
+    ReturnType<ConversationChatWorkflowReplyStartDependencies['startChatWorkflowRun']>,
+    Parameters<ConversationChatWorkflowReplyStartDependencies['startChatWorkflowRun']>
+  >().mockReturnValue({
+    runId: 'workflow-run', completion: Promise.resolve({ ok: true, value: { status: 'succeeded' } }),
+  } as unknown as ReturnType<ConversationChatWorkflowReplyStartDependencies['startChatWorkflowRun']>)
+  const dependencies: ConversationChatWorkflowReplyStartDependencies = {
+    clock: { now: () => 3 }, createMessageId: () => 'new-answer', createAbortController: () => new AbortController(),
+    stopConversation: jest.fn(), addMessage: (id, message) => { void chat().addMessage(id, message) },
+    getConversation: id => chat().conversations.find(value => value.id === id),
+    getMessage: (id, messageId) => chat().conversations.find(value => value.id === id)?.messages.find(message => message.id === messageId),
+    updateMessage: (id, messageId, updates) => chat().updateMessage(id, messageId, updates),
+    removeMessage: (id, messageId) => chat().removeMessage(id, messageId),
+    startConversationTaskActivity: jest.fn(), bindConversationTaskCancellation: () => () => undefined,
+    finishConversationTaskActivity: jest.fn(), getActiveStream: () => undefined,
+    setActiveStream: jest.fn(), clearActiveStream: jest.fn(), commitStreamingText: jest.fn(),
+    commitStreamingTraces: jest.fn(), clearStreaming: jest.fn(), readSettings: () => ({} as Settings),
+    resolveRunLimits: () => DEFAULT_WORKFLOW_RUN_LIMITS, retrieveContext: jest.fn(),
+    createChatWorkflowRuntime: () => ({ workflowCheckpoints: {} }) as ReturnType<ConversationChatWorkflowReplyStartDependencies['createChatWorkflowRuntime']>,
+    startChatWorkflowRun, resolveChatWorkflowReply: jest.fn(), startOrdinaryReply: startAssistantReply,
+    classifyChatError: () => 'unknown', toUserFacingError: value => value, sendFailedFallback: () => 'reply-start-failed',
+    reportError, buildEstimatedUsage: jest.fn(), estimateTextTokens: () => 1,
+  }
+  const dispatch = createConversationReplyDispatchController({
+    normalizeContent: content => content.trim(), readSettings: dependencies.readSettings,
+    resolveDecisionContext: async value => {
+      decisionMessageIds.push(value.messages.map(message => message.id))
+      return {}
+    },
+    resolveWorkflowRunLimits: dependencies.resolveRunLimits,
+    startWorkflowReply: createConversationChatWorkflowReplyStarter(dependencies),
+    startAssistantReply, reportError, sendFailedFallback: dependencies.sendFailedFallback,
+  })
+  jest.mocked(dispatchConversationMessageRuntime).mockImplementationOnce(input => dispatch.dispatch(input))
+
+  const sending = sendConversationMessage({ conversation, content: 'Current request', draftSubmissionId: 'new-user',
+    ...(mode === 'structured' ? { requestedOutput: 'work-artifact' as const } : {}) })
+  await writeStarted.promise
+  const removed = chat().removeMessages(conversation.id, new Set(['old-user']))
+  releaseWrite.resolve()
+  await expect(sending).resolves.toBeUndefined()
+  await settled()
+  const stored = await loadConversationRecord(conversation.id)
+  const latestIds = ['old-answer', 'new-user']
+
+  expect(removed).toBe(1)
+  expect(stored?.messages.filter(message => message.id !== 'new-answer').map(message => message.id)).toEqual(latestIds)
+  expect(chat().getCurrent()?.messages.filter(message => message.id !== 'new-answer').map(message => message.id)).toEqual(latestIds)
+  expect({
+    decisionMessageIds,
+    workflowStarts: startChatWorkflowRun.mock.calls.map(([input]) => ({
+      conversationMessageIds: input.conversationMessageIds, requestMessageId: input.requestMessageId,
+    })),
+    ordinaryMessageIds,
+    errors: reportError.mock.calls.map(([message]) => message),
+  }).toEqual({
+    decisionMessageIds: mode === 'structured' ? [latestIds] : [],
+    workflowStarts: mode === 'structured' ? [{ conversationMessageIds: latestIds, requestMessageId: 'new-user' }] : [],
+    ordinaryMessageIds: mode === 'ordinary' ? [latestIds] : [],
+    errors: [],
+  })
 })
 
 it('does not resurrect a deleted record when a rename and message save arrive during deletion', async () => {

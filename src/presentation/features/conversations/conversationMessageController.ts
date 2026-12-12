@@ -101,7 +101,7 @@ export function createConversationMessageController(
       if (!current?.messages.includes(userMessage)) throw new Error('conversation_user_projection_missing')
 
       await dependencies.dispatchLegacyMessage({
-        conversation: committed,
+        conversation: current,
         content,
         attachments,
         ...(input.workflowId !== undefined ? { workflowId: input.workflowId } : {}),
