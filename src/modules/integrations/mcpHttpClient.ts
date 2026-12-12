@@ -258,7 +258,7 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
         return response
       } catch (error) {
         throwIfAborted(input.signal)
-        if (server.transport === 'streamable-http') {
+        if (server.transport === 'streamable-http' && shouldInvalidateMcpNegotiation(error)) {
           session = undefined
           initialization = undefined
           sessionGeneration += 1
@@ -465,6 +465,13 @@ function createMcpHttpRequestError(
   error.protocolErrorDetail = JSON.stringify(parsed.payload?.error ?? parsed.payload ?? {})
   error.recognizedPayload = parsed.recognizedPayload
   return error
+}
+
+function shouldInvalidateMcpNegotiation(error: unknown): boolean {
+  if (!isMcpHttpRequestError(error)) return true
+  if (!error.recognizedPayload || !error.rpcError) return true
+  const detail = `${error.message} ${error.protocolErrorDetail}`
+  return /(?:no valid|invalid|expired|unknown|missing)\s+(?:mcp[- ]?)?session(?:\s+id)?|session(?:\s+id)?\s+(?:is\s+)?(?:required|invalid|expired|unknown|not found|missing)|server\s+(?:is\s+)?not\s+initialized/i.test(detail)
 }
 
 function shouldFallbackToLegacy(error: unknown): boolean {

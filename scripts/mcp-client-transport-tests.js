@@ -234,6 +234,8 @@ async function run() {
   const sessionsByServerId = new Map()
   const parallelListResolvers = new Map()
   let expiredLegacyToolCallCount = 0
+  let jsonRpcExpiredLegacyToolCallCount = 0
+  let applicationJsonRpcErrorCount = 0
   let cancelEstablishedSessionList = false
   global.fetch = async (url, init) => {
     const body = JSON.parse(init.body)
@@ -259,6 +261,12 @@ async function run() {
     if (body.method === 'server/discover') {
       assert.equal(sessionId, undefined, 'latest discovery is stateless')
       if (serverId === 'context7') {
+        return jsonResponse(undefined, {
+          status: 400,
+          error: { code: -32000, message: 'Bad Request: No valid session ID provided' },
+        })
+      }
+      if (serverId === 'legacy-rpc-expired') {
         return jsonResponse(undefined, {
           status: 400,
           error: { code: -32000, message: 'Bad Request: No valid session ID provided' },
@@ -414,6 +422,12 @@ async function run() {
     if (body.method === 'prompts/list') return jsonResponse({ prompts: [{ name: 'status_prompt' }] })
     if (body.method === 'resources/read') return jsonResponse({ contents: [] })
     if (body.method === 'tools/call') {
+      if (serverId === 'rpc-error' && applicationJsonRpcErrorCount++ === 0) {
+        return jsonResponse(undefined, { error: { code: -32602, message: 'Invalid params' } })
+      }
+      if (serverId === 'legacy-rpc-expired' && jsonRpcExpiredLegacyToolCallCount++ === 0) {
+        return jsonResponse(undefined, { error: { code: -32000, message: 'No valid session ID provided' } })
+      }
       if (serverId === 'legacy-expired' && expiredLegacyToolCallCount++ === 0) {
         return jsonResponse(undefined, { status: 404, rawText: '' })
       }
@@ -831,6 +845,39 @@ async function run() {
       requests.some((request) => request.serverId === 'unsafe' && request.method === 'tools/call'),
       false,
       'unsafe legacy session identifiers never reach tool dispatch',
+    )
+
+    const rpcErrorServer = streamableServer('rpc-error')
+    const rpcErrorClient = createMcpHttpClient(rpcErrorServer, { requestId: () => 'application-error-request' })
+    await rpcErrorClient.initialize()
+    await assert.rejects(
+      rpcErrorClient.request('tools/call', { name: 'inspect', arguments: {} }),
+      /Invalid params/,
+      'an application JSON-RPC error is surfaced to the caller',
+    )
+    assert.equal(rpcErrorClient.getNegotiatedProtocolVersion(), '2026-07-28',
+      'an application JSON-RPC error preserves the valid protocol negotiation')
+    await rpcErrorClient.request('tools/call', { name: 'inspect', arguments: {} })
+    assert.deepEqual(
+      requests.filter((request) => request.serverId === 'rpc-error').map((request) => request.method),
+      ['server/discover', 'tools/call', 'tools/call'],
+      'the next call reuses negotiation after an application JSON-RPC error',
+    )
+
+    const jsonRpcExpiredServer = streamableServer('legacy-rpc-expired')
+    const jsonRpcExpiredClient = createMcpHttpClient(jsonRpcExpiredServer, { requestId: () => 'expired-session-request' })
+    await jsonRpcExpiredClient.initialize()
+    await assert.rejects(
+      jsonRpcExpiredClient.request('tools/call', { name: 'inspect', arguments: {} }),
+      /No valid session ID provided/,
+      'a JSON-RPC session rejection is surfaced to the caller',
+    )
+    await jsonRpcExpiredClient.request('tools/call', { name: 'inspect', arguments: {} })
+    assert.deepEqual(
+      requests.filter((request) => request.serverId === 'legacy-rpc-expired').map((request) => request.method),
+      ['server/discover', 'initialize', 'notifications/initialized', 'tools/call',
+        'server/discover', 'initialize', 'notifications/initialized', 'tools/call'],
+      'an explicit legacy session rejection renegotiates before the next call',
     )
 
     const legacyExpiredServer = streamableServer('legacy-expired')
