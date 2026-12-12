@@ -200,7 +200,7 @@ export function useKeyboardViewportInset() {
     })
   }, [cancelMeasurement])
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return
     active.current = true
     const show = (event: Pick<KeyboardEvent, 'endCoordinates'>) => {
@@ -219,8 +219,9 @@ export function useKeyboardViewportInset() {
       keyboardTop.current = null
       cancelMeasurement()
       for (const subscription of subscriptions) subscription.remove()
+      setViewport({ bottomInset: 0, visibleHeight: null })
     }
-  }, [cancelMeasurement, measureViewport])
+  }, [cancelMeasurement, measureViewport]))
 
   return { frameRef, ...viewport, onFrameLayout: measureViewport }
 }

@@ -6,6 +6,7 @@ const listeners = new Map<string, (event: KeyboardEvent) => void>()
 const frames = new Map<number, FrameRequestCallback>()
 const removals: jest.Mock[] = []
 let frameId = 0
+let mockFocused = true
 const event: KeyboardEvent = { duration: 0, easing: 'keyboard', endCoordinates: { screenX: 0, screenY: 550, width: 390, height: 300 } }
 async function flush() { await act(() => { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback(0)) }) }
 async function emit(name: string, value = event) { await act(() => { listeners.get(name)?.(value) }); await flush() }
@@ -16,8 +17,12 @@ async function fixture(top = 110, height = 740) {
   await flush()
   return { hook, measure, geometry: (nextTop: number, nextHeight: number) => { top = nextTop; height = nextHeight } }
 }
+jest.mock('expo-router', () => ({
+  useFocusEffect: (effect: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]),
+}))
 beforeEach(() => {
   listeners.clear(); frames.clear(); removals.length = 0; frameId = 0
+  mockFocused = true
   jest.replaceProperty(Platform, 'OS', 'android')
   jest.spyOn(Keyboard, 'metrics').mockReturnValue(undefined)
   jest.spyOn(Keyboard, 'addListener').mockImplementation((name, callback) => {
@@ -70,6 +75,52 @@ it('ignores invalid keyboard coordinates instead of changing the current inset',
   await emit('keyboardDidShow', { ...event, endCoordinates: { ...event.endCoordinates, screenY: NaN } })
   await emit('keyboardDidShow', { ...event, endCoordinates: { ...event.endCoordinates, height: 0 } })
   expect(f.hook.result.current.bottomInset).toBe(300)
+})
+it('removes keyboard listeners while the route is blurred and resamples the keyboard on refocus', async () => {
+  const f = await fixture()
+  await emit('keyboardDidShow')
+  const staleShow = listeners.get('keyboardDidShow')
+  expect(f.hook.result.current.bottomInset).toBe(300)
+
+  mockFocused = false
+  await f.hook.rerender(undefined)
+  expect(listeners.size).toBe(0)
+  expect(removals.every(remove => remove.mock.calls.length === 1)).toBe(true)
+  expect(f.hook.result.current.bottomInset).toBe(0)
+  expect(f.hook.result.current.visibleHeight).toBeNull()
+
+  await act(() => staleShow?.({
+    ...event,
+    endCoordinates: { ...event.endCoordinates, screenY: 450, height: 400 },
+  }))
+  expect(frames.size).toBe(0)
+  expect(f.hook.result.current.bottomInset).toBe(0)
+
+  jest.mocked(Keyboard.metrics).mockReturnValue({ ...event.endCoordinates, screenY: 450, height: 400 })
+  mockFocused = true
+  await f.hook.rerender(undefined)
+  await flush()
+  expect(listeners.size).toBe(2)
+  expect(f.hook.result.current.bottomInset).toBe(400)
+  await f.hook.unmount()
+  expect(listeners.size).toBe(0)
+  expect(removals.every(remove => remove.mock.calls.length === 1)).toBe(true)
+})
+it('restores the full viewport when a blurred route resumes after the keyboard closes', async () => {
+  const f = await fixture()
+  await emit('keyboardDidShow')
+  expect(f.hook.result.current.bottomInset).toBe(300)
+
+  mockFocused = false
+  await f.hook.rerender(undefined)
+  expect(f.hook.result.current.bottomInset).toBe(0)
+  expect(f.hook.result.current.visibleHeight).toBeNull()
+
+  mockFocused = true
+  await f.hook.rerender(undefined)
+  await flush()
+  expect(f.hook.result.current.bottomInset).toBe(0)
+  expect(f.hook.result.current.visibleHeight).toBe(740)
 })
 it.each(['replace', 'unmount'] as const)('retires an in-flight measurement after frame %s', async change => {
   const f = await fixture(); let finish: ((x: number, y: number, width: number, height: number) => void) | undefined
