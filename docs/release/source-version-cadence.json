@@ -17,22 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.127",
-  "sourceAndroidVersionCode": 252,
-  "includedThroughCommit": "cdeaf4b4ca714b8750532910381c1aac8ca61b43",
+  "sourceVersion": "1.1.128",
+  "sourceAndroidVersionCode": 253,
+  "includedThroughCommit": "fe0a716b5fdcf6de2ef4c953d35ab57132af07bb",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.126",
-    "previousVersionCommit": "b73c1458a44431b964fe5e2925278abfd221afdf",
-    "previousIncludedThroughCommit": "55647280758a4ae604137549eadde3e9681febc6",
+    "previousVersion": "1.1.127",
+    "previousVersionCommit": "e803562fdebc6b7b865ddfe76e62d3180c99cd42",
+    "previousIncludedThroughCommit": "cdeaf4b4ca714b8750532910381c1aac8ca61b43",
     "verifiedLatestPushes": [
-      "e5f9888f1bd820ad33fbe13852af67ce5b43cdde",
-      "dd7e124ea2c8cdf408067b3d1f622302d0b8604e",
-      "3f3e3b35c09e5c80415e0c81885db851afe2748c",
-      "59d6349ba5593bc4e16cc8b4141fac284e80aa70",
-      "cdeaf4b4ca714b8750532910381c1aac8ca61b43"
+      "56a98c1915ae1d50d118f3b7dc5c3e0d7d8c0958",
+      "fe0a716b5fdcf6de2ef4c953d35ab57132af07bb"
     ],
-    "checkpointReason": "等候来源摘录写入时，切换来源仍可添加摘录，返回原来源后保留本次选择。任务历史搜索匹配等价的 Unicode 写法。两项修复均已推送到 main。109 项来源详情测试、43 项来源导航、摘录与草稿命令测试、117 项任务界面与导航测试和 TypeScript 检查通过。真实浏览器和原生设备上的交互还没验证。"
+    "checkpointReason": "文档重新加载未能清除恢复记录时，保留草稿及再次加载、另存副本操作，避免恢复流程卡住。任务历史和详情统一显示已请求停止的进度，并保持终态优先。两项修复均已推送到 main。143 项文档编辑与导航测试、115 项任务界面测试、55 项真实内存 SQLite 生命周期测试和全仓 TypeScript 检查通过。真实浏览器、原生设备及生产服务上的交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
