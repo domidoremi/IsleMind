@@ -894,7 +894,7 @@ function isConversationLike(value: unknown): value is Conversation {
   if (value.toolDeclarationModeOverride !== undefined && value.toolDeclarationModeOverride !== 'full' && value.toolDeclarationModeOverride !== 'auto') return false
   if (value.scenePlanSource !== undefined && !normalizeConversationScenePlanSource(value.scenePlanSource)) return false
   if (value.resourceScopeOverride !== undefined && !normalizeConversationResourceScope(value.resourceScopeOverride)) return false
-  return typeof value.id === 'string' &&
+  return typeof value.id === 'string' && value.id.trim().length > 0 &&
     typeof value.title === 'string' &&
     (value.createdAt == null || isConversationTimestamp(value.createdAt)) &&
     (value.updatedAt == null || isConversationTimestamp(value.updatedAt)) &&
