@@ -709,13 +709,19 @@ async function retrieveRagCandidates(plan: RagQueryPlan, options: AgenticRagOpti
   const retrievalOptions = options.signal || retrievalMode === 'advanced'
     ? { mode: retrievalMode, onEmbeddingResolved, ...(options.signal ? { signal: options.signal } : {}) }
     : { mode: retrievalMode, onEmbeddingResolved }
-  const batches = await Promise.all(variants.map(async (variant) => {
+  const pendingBatches = variants.map(async (variant) => {
     throwIfAgenticRagCancelled(options.signal)
     const hits = await options.retrieveKnowledge(variant, perQueryLimit, retrievalOptions)
     throwIfAgenticRagCancelled(options.signal)
     const origin: RagRetrievalOrigin = variant === plan.hydePrompt ? 'hyde' : variant === plan.query ? 'knowledge' : 'query-rewrite'
     return hits.map((source, index) => toCandidate(source, origin, variant, index))
-  }))
+  })
+  const batches = await Promise.all(pendingBatches).catch(async (error: unknown) => {
+    // Keep the caller's local permit until every started read settles, even
+    // when one query fails or observes cancellation before its siblings.
+    await Promise.allSettled(pendingBatches)
+    throw error
+  })
   throwIfAgenticRagCancelled(options.signal)
   const advancedHits = shouldRetrieveAgentic(plan) && options.retrieveAgentic
     ? await options.retrieveAgentic(plan.query, plan, Math.max(4, Math.ceil(plan.retrievalBudget / 3)), retrievalOptions)
