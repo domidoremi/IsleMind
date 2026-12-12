@@ -17,18 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.138",
-  "sourceAndroidVersionCode": 263,
-  "includedThroughCommit": "aba22f3ce5cb1d46cc8dc7d7c276d75e254e44fa",
+  "sourceVersion": "1.1.139",
+  "sourceAndroidVersionCode": 264,
+  "includedThroughCommit": "17e1df946dff5903e7cf0d9abefe95af816e7511",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.137",
-    "previousVersionCommit": "a407b3be6e1b3c348568f712b7ed76b1f3dbbded",
-    "previousIncludedThroughCommit": "5b9bf03eebd54b9bc662d2ac90ce82a9ed8413c6",
+    "previousVersion": "1.1.138",
+    "previousVersionCommit": "1565d932f4cf9eba1bf58e5c095e264beb995a67",
+    "previousIncludedThroughCommit": "aba22f3ce5cb1d46cc8dc7d7c276d75e254e44fa",
     "verifiedLatestPushes": [
-      "aba22f3ce5cb1d46cc8dc7d7c276d75e254e44fa"
+      "691b1017c9e097a310af0132759097cd55f5be39",
+      "2b9c7ff3033e3d573740b35438ef6772a1bae434",
+      "17e1df946dff5903e7cf0d9abefe95af816e7511"
     ],
-    "checkpointReason": "源码版本 1.1.137 之后统一了模型列表、凭据组和模型访问策略中的 DeepSeek 主机名判断，避免自定义中转 URL 的域名子串误匹配。27 项聚焦回归测试及 TypeScript 全仓类型检查通过；Android 设备验证未执行。"
+    "checkpointReason": "便携备份导入现在会在预览或恢复前拒绝空白会话 ID，避免无效标识进入恢复流程。相关回归测试 129 项与 TypeScript 全仓类型检查通过；Android 设备验证未执行。"
   },
   "lastPublication": {
     "date": "2026-12-07",
