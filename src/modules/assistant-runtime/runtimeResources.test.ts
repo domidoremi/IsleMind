@@ -32,6 +32,61 @@ function fixture(gateway: ProviderGateway, maxTextBytes = 8 * 1024 * 1024, maxOu
   return { resources, persistence, governance, runtime }
 }
 
+describe('Harness run ID admission', () => {
+  it('rejects a cross-entry duplicate before persistence lookup and keeps cancellation attached to the admitted run', async () => {
+    const lookupStarted = deferred(); const finishLookup = deferred(); const providerStarted = deferred()
+    const fx = fixture({ describe: () => undefined, async *stream(_request, { signal }) {
+      providerStarted.resolve()
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', () => resolve(), { once: true })
+      })
+    } })
+    const get = fx.persistence.get
+    fx.persistence.get = async (runId) => {
+      lookupStarted.resolve()
+      await finishLookup.promise
+      return get(runId)
+    }
+
+    const execution = fx.runtime.execute({ runId: id, request, context })
+    await lookupStarted.promise
+    const duplicate = await fx.runtime.executeActivity({ runId: id, kind: 'chat', conversationId: request.conversationId,
+      providerId: request.providerId, model: request.model, request, context,
+      executor: { async execute() { throw new Error('Duplicate activity must not execute') } } })
+    expect(duplicate).toMatchObject({ ok: false, error: { code: 'run_already_exists' } })
+
+    finishLookup.resolve()
+    await providerStarted.promise
+    const cancellation = await fx.runtime.cancel(id)
+    expect(cancellation.ok && cancellation.value.status).toBe('cancelled')
+    expect(await execution).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+    expect((await fx.persistence.get(id))?.status).toBe('cancelled')
+    expect((await fx.persistence.list(id)).map((entry) => entry.type)).toEqual([
+      'run.created', 'run.started', 'run.checkpointed', 'run.cancellation-requested', 'run.cancelled',
+    ])
+  })
+
+  it('releases the reserved ID when persistence lookup fails so the same ID can be retried', async () => {
+    const fx = fixture({ describe: () => undefined, async *stream() {} })
+    const get = fx.persistence.get
+    let failLookup = true
+    fx.persistence.get = async (runId) => {
+      if (failLookup) {
+        failLookup = false
+        throw new Error('Temporary persistence failure')
+      }
+      return get(runId)
+    }
+
+    expect(await fx.runtime.execute({ runId: id, request, context })).toMatchObject({
+      ok: false, error: { code: 'persistence_failed' },
+    })
+    expect((await fx.runtime.execute({ runId: id, request, context })).ok).toBe(true)
+    expect((await fx.persistence.get(id))?.status).toBe('succeeded')
+  })
+})
+
 describe('Harness managed text lifecycle', () => {
   it('refuses an oversized raw provider delta before output truncation or checkpoint retention', async () => {
     const fx = fixture({ describe: () => undefined, async *stream() {

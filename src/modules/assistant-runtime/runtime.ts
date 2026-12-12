@@ -104,6 +104,10 @@ interface ActiveRun {
 
 export function createAssistantRuntime(dependencies: AssistantRuntimeDependencies): AssistantRuntime {
   const activeRuns = new Map<AssistantRunId, ActiveRun>()
+  // Reserve an ID synchronously while a new invocation performs its async
+  // admission checks. Without this fence, two callers can both observe an
+  // empty persistence store before either one reaches activeRuns.
+  const startingRuns = new Set<AssistantRunId>()
   const resumingRuns = new Set<AssistantRunId>()
   const externalSignals = new Map<AssistantRunId, { signal: AbortSignal; detach: () => void }>()
   const pendingExternalCancellations = new Set<AssistantRunId>()
@@ -183,7 +187,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       const runId = input.runId ?? createAssistantRunId(dependencies.ids)
       const relation = childAdmissions.get(runId)
       childAdmissions.delete(runId)
-      if (activeRuns.has(runId)) {
+      if (!reserveStartingRun(runId)) {
         return err('run_already_exists', 'An assistant run with this ID already exists.', {
           retryable: false,
           details: { runId },
@@ -191,12 +195,14 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       }
       try {
         if (await dependencies.persistence.get(runId)) {
+          startingRuns.delete(runId)
           return err('run_already_exists', 'An assistant run with this ID already exists.', {
             retryable: false,
             details: { runId },
           })
         }
       } catch {
+        startingRuns.delete(runId)
         return err('persistence_failed', 'The assistant run could not be loaded.', { retryable: true })
       }
 
@@ -230,6 +236,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           : undefined
       } catch {
         text.close()
+        startingRuns.delete(runId)
         return err('provider_failed', 'The provider-neutral request could not be frozen.', {
           retryable: true,
           details: { runId },
@@ -264,6 +271,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           ...(input.responseMessageId ? { responseMessageId: input.responseMessageId } : {}),
         }, {}, request, contextReceipt)
         activeRuns.set(runId, active)
+        startingRuns.delete(runId)
         attachExternalCancellation(active, input.cancellationSignal)
         if (active.cancellationRequested || active.controller.signal.aborted) {
           const cancelled = await finishCancelled(active)
@@ -318,7 +326,8 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         active.releaseExecution?.()
         active.text.close()
         releaseExternalCancellation(active)
-        activeRuns.delete(runId)
+        if (activeRuns.get(runId) === active) activeRuns.delete(runId)
+        if (startingRuns.has(runId)) startingRuns.delete(runId)
       }
     },
 
@@ -338,7 +347,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           details: { runId },
         })
       }
-      if (activeRuns.has(runId)) {
+      if (!reserveStartingRun(runId)) {
         return err('run_already_exists', 'An assistant run with this ID already exists.', {
           retryable: false,
           details: { runId },
@@ -346,12 +355,14 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       }
       try {
         if (await dependencies.persistence.get(runId)) {
+          startingRuns.delete(runId)
           return err('run_already_exists', 'An assistant run with this ID already exists.', {
             retryable: false,
             details: { runId },
           })
         }
       } catch {
+        startingRuns.delete(runId)
         return err('persistence_failed', 'The assistant run could not be loaded.', { retryable: true })
       }
 
@@ -375,6 +386,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         }
       } catch {
         text.close()
+        startingRuns.delete(runId)
         return err('activity_failed', 'The Chat activity request could not be frozen.', {
           retryable: false,
           details: { runId },
@@ -406,6 +418,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           ...(input.responseMessageId ? { responseMessageId: input.responseMessageId } : {}),
         }, {}, capturedRequest, contextReceipt)
         activeRuns.set(runId, active)
+        startingRuns.delete(runId)
         attachExternalCancellation(active, input.cancellationSignal)
         if (active.cancellationRequested || active.controller.signal.aborted) {
           const cancelled = await finishCancelled(active)
@@ -688,7 +701,8 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         active.releaseExecution?.()
         active.text.close()
         releaseExternalCancellation(active)
-        activeRuns.delete(runId)
+        if (activeRuns.get(runId) === active) activeRuns.delete(runId)
+        if (startingRuns.has(runId)) startingRuns.delete(runId)
       }
     },
 
@@ -1832,6 +1846,12 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
   function releaseControl(runId: AssistantRunId): void {
     resumingRuns.delete(runId)
     if (pendingExternalCancellations.delete(runId)) cancelFromExternalSignal(runId)
+  }
+
+  function reserveStartingRun(runId: AssistantRunId): boolean {
+    if (activeRuns.has(runId) || startingRuns.has(runId) || resumingRuns.has(runId)) return false
+    startingRuns.add(runId)
+    return true
   }
 
   function cancelFromExternalSignal(runId: AssistantRunId): void {
