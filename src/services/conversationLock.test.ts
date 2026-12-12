@@ -27,6 +27,17 @@ describe('conversation lock', () => {
     expect(() => assertConversationUnlocked('conversation-1')).not.toThrow()
   })
 
+  it('uses the same normalized identity when acquiring and checking a lock', () => {
+    const release = lockConversation(' conversation-3 ')
+
+    expect(isConversationLocked('conversation-3')).toBe(true)
+    expect(isConversationLocked(' conversation-3 ')).toBe(true)
+    expect(() => assertConversationUnlocked(' conversation-3 ')).toThrow('conversation_locked_during_context_compression')
+
+    release()
+    expect(isConversationLocked('conversation-3')).toBe(false)
+  })
+
   it('notifies subscribers when lock state changes', () => {
     const listener = jest.fn()
     const unsubscribe = subscribeConversationLocks(listener)

@@ -5,7 +5,7 @@ let revision = 0
 export const CONVERSATION_LOCK_REASON = 'conversation_locked_during_context_compression'
 
 export function lockConversation(conversationId: string): () => void {
-  const id = conversationId.trim()
+  const id = normalizeConversationId(conversationId)
   if (!id) return () => undefined
   lockedConversationCounts.set(id, (lockedConversationCounts.get(id) ?? 0) + 1)
   notify()
@@ -21,7 +21,8 @@ export function lockConversation(conversationId: string): () => void {
 }
 
 export function isConversationLocked(conversationId: string): boolean {
-  return (lockedConversationCounts.get(conversationId) ?? 0) > 0
+  const id = normalizeConversationId(conversationId)
+  return !!id && (lockedConversationCounts.get(id) ?? 0) > 0
 }
 
 export function assertConversationUnlocked(conversationId: string): void {
@@ -45,4 +46,8 @@ export function resetConversationLocksForTests(): void {
 function notify(): void {
   revision += 1
   listeners.forEach((listener) => listener())
+}
+
+function normalizeConversationId(conversationId: string): string {
+  return conversationId.trim()
 }
