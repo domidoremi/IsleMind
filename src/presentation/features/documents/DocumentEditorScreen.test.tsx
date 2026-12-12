@@ -1999,6 +1999,33 @@ it('retains the unsaved status and recovery choices while a conflicted document 
   expect(f.save).toHaveBeenCalledTimes(1)
 })
 
+it('keeps the draft and recovery choices when reload cannot clear the recovery record', async () => {
+  const f = fixture(), recovery = enableRecovery(f)
+  const view = await render(<DocumentEditorScreen repository={f.repository} revision={f.port} />)
+  const body = view.getByTestId('document-body')
+  const edit = 'Retained unsaved version'
+  await fireEvent.changeText(body, edit)
+  f.replace()
+  f.save.mockRejectedValueOnce(new DocumentConflictError())
+  await fireEvent.press(view.getByTestId('document-save-action'))
+  expect(view.getByRole('alert')).toHaveTextContent('documents.conflict')
+
+  recovery.write.mockRejectedValueOnce(new Error('Synthetic recovery clear failure'))
+  await fireEvent.press(view.getByRole('button', { name: 'documents.reload' }))
+  expect(recovery.write).toHaveBeenLastCalledWith(expect.any(DocumentRecoveryCursor), null)
+  expect(view.getByRole('alert')).toHaveTextContent('documents.reloadFailed')
+  expect(body).toHaveProp('value', edit)
+  expect((await recovery.read()).content?.draft.body).toBe(edit)
+  expect(view.getByRole('button', { name: 'documents.saveCopy' })).toBeEnabled()
+
+  await fireEvent.press(view.getByRole('button', { name: 'documents.reload' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(body).toHaveProp('value', 'Newer durable body')
+  expect((await recovery.read()).content).toBeNull()
+  expect(view.queryByRole('alert')).toBeNull()
+  await view.unmount()
+})
+
 it('keeps the recovery controls present until saving a copy completes', async () => {
   const f = fixture()
   const pendingCopy = deferred<SavedDocument>()

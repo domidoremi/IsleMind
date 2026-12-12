@@ -31,7 +31,7 @@ type EditorContent = {
   saved: SavedDocument | null
   initialDraft: DocumentDraft | null
   loading: boolean
-  error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'conflict' | null
+  error: 'invalidLink' | 'loadFailed' | 'notFound' | 'sourceUnavailable' | 'saveFailed' | 'reloadFailed' | 'conflict' | null
   recoveryError: RecoveryError | null
   operation: EditorOperation | null
   promotedId?: string
@@ -560,8 +560,7 @@ export function useDocumentEditorController(repository: DocumentRepository) {
       update(session, { saved: latest, draft: latest, error: null, recoveryError: null })
     } catch (reason) {
       if (reason instanceof DocumentRecoveryConflictError) update(session, { recoveryError: 'recoveryConflict' })
-      else if (clearingRecovery) update(session, { recoveryError: 'recoverySaveFailed' })
-      else update(session, { error: 'loadFailed' })
+      else update(session, { error: clearingRecovery ? 'reloadFailed' : 'loadFailed' })
     }
     finally { finish(session) }
   }

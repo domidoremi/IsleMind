@@ -959,6 +959,7 @@
     "conflict": "This document changed or was deleted elsewhere. Your edit has not overwritten it. Reload the saved version or save your edit as a new copy.",
     "saveCopy": "Save a copy",
     "reload": "Reload saved version",
+    "reloadFailed": "Could not reload the saved version. Your edits are still here. Try reloading again or save a copy.",
     "discardTitle": "Discard unsaved edits?",
     "discardMessage": "Changes since the last successful save will be lost.",
     "discardNewMessage": "This new draft has not been saved. Discarding it removes the draft and its recovery record.",
