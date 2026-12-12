@@ -1637,6 +1637,27 @@ describe('dedicated conversation search pages through host SQLite', () => {
       expect(await repository.loadSearchPage()).toEqual({ conversations: [record], unreadable: 0, hasMore: false })
     } finally { native.close() }
   })
+
+  it.each(['loadPage', 'loadHistoryPage'] as const)('%s rejects pre-cancelled reads before requesting SQLite', async method => {
+    const { native, provider, repository, queries } = referenceDatabase()
+    const getDatabase = provider.get.bind(provider)
+    let databaseRequests = 0
+    provider.get = async () => {
+      databaseRequests++
+      return getDatabase()
+    }
+    const controller = new AbortController()
+    controller.abort()
+
+    try {
+      const read = method === 'loadPage'
+        ? repository.loadPage({ signal: controller.signal })
+        : repository.loadHistoryPage({ signal: controller.signal })
+      await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+      expect(databaseRequests).toBe(0)
+      expect(queries).toEqual([])
+    } finally { native.close() }
+  })
 })
 
 describe('conversation summaries through host SQLite', () => {

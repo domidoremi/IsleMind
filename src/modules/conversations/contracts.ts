@@ -60,6 +60,7 @@ export interface ConversationRecoveredWorkspaceWritebackTraceWriter {
 export interface ConversationPageInput {
   cursor?: string
   limit?: number
+  signal?: AbortSignal
 }
 
 export interface ConversationPage {
@@ -97,7 +98,6 @@ export interface ProviderConversationRecencyReader {
 export interface ConversationSearchPageInput extends ConversationPageInput {
   /** Pass the previous search page's opaque cursor unchanged. */
   cursor?: string
-  signal?: AbortSignal
 }
 
 export interface ConversationSearchPage extends ConversationPage {
@@ -122,7 +122,6 @@ export type ConversationSummary = Pick<Conversation, 'id' | 'title' | 'updatedAt
 export interface ConversationSummaryPageInput extends ConversationPageInput {
   query?: string
   untitledTitle?: string
-  signal?: AbortSignal
 }
 
 export interface ConversationSummaryPage {

@@ -515,15 +515,18 @@ export function createSqliteConversationRepository(
       })
     },
     async loadPage(input = {}) {
+      throwIfConversationReadAborted(input.signal)
       const { unreadable: _unreadable, ...page } = await readConversationPage(await database(), input, false)
       return page
     },
-    async loadHistoryPage({ cursor: pageCursor, limit: pageLimit } = {}) {
+    async loadHistoryPage({ cursor: pageCursor, limit: pageLimit, signal } = {}) {
+      throwIfConversationReadAborted(signal)
       const limit = normalizeConversationPageLimit(pageLimit)
       const cursor = decodeConversationPageCursor(pageCursor)
       const projections = await readOrderedConversationRows<ConversationHistoryProjection>(
         await database(), SELECT_HISTORY_CANDIDATES, 'id', cursor, limit + 1, historyProjectionSql,
       )
+      throwIfConversationReadAborted(signal)
       const hasMore = projections.length > limit
       const rows = projections.slice(0, limit).map(toConversationHistoryRow)
       const last = rows.at(-1)
