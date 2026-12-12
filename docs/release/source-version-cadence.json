@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.142",
-  "sourceAndroidVersionCode": 267,
-  "includedThroughCommit": "dd58169fe594d2e3dfc3c231a9536922eb6590da",
+  "sourceVersion": "1.1.143",
+  "sourceAndroidVersionCode": 268,
+  "includedThroughCommit": "cbe200c4f5f6615ad44283026b6a2334898ca62c",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.141",
-    "previousVersionCommit": "a9bb949dec6dfd2e17e2891288c511a2f0e6c809",
-    "previousIncludedThroughCommit": "2dd43f9eae67d740485667e8a7ece843c7675f23",
+    "previousVersion": "1.1.142",
+    "previousVersionCommit": "378db8c4fa13ec3956cf8ed43a57e3650dc8ad2d",
+    "previousIncludedThroughCommit": "dd58169fe594d2e3dfc3c231a9536922eb6590da",
     "verifiedLatestPushes": [
-      "dd58169fe594d2e3dfc3c231a9536922eb6590da"
+      "fe3f8bde158807cdbace75734309003d29a32bd9",
+      "cbe200c4f5f6615ad44283026b6a2334898ca62c"
     ],
-    "checkpointReason": "便携备份导入会在预览或恢复前拒绝空白或重复的服务商、技能和 MCP 服务 ID，避免无效或歧义标识进入恢复流程。便携数据回归测试 137 项与 TypeScript 全仓类型检查通过。"
+    "checkpointReason": "会话列表与历史分页会在取消后停止继续读取 SQLite；预先取消时不会请求数据库。集成文件端口的冲突回读继续传播取消信号。会话与增量保存回归测试 95 项、TypeScript 全仓检查通过。"
   },
   "lastPublication": {
     "date": "2026-12-07",
