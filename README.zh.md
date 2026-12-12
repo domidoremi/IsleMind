@@ -55,8 +55,8 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 
 | 项目 | 值 |
 |---|---|
-| 当前源码版本 | `1.1.133` |
-| 源码 Android 版本码 | `258` |
+| 当前源码版本 | `1.1.134` |
+| 源码 Android 版本码 | `259` |
 | APK 候选版本 | `1.1.2` |
 | APK 候选 Android 版本码 | `127` |
 | APK 候选渠道 | 预览版 |
@@ -100,8 +100,9 @@ IsleMind 将模型服务商、对话、知识与记忆、Agent 任务以及工�
 - 并行知识检索取消或失败后，会等待已启动的查询结束，再释放本地执行许可。
 - 任务在启动读取期间被成功取消后，会正确报告取消结果。
 - 旧任务结束时，不会再删除同一消息当前任务的活动映射。
+- 便携式恢复在助手占位消息等待写入期间开始时，回复不会继续启动。
 
-[完整源码更新说明](docs/release/v1.1.133.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[完整源码更新说明](docs/release/v1.1.134.md) · [最新 GitHub 发布页（1.1.46）](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK 变体
 
