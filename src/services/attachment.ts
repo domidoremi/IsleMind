@@ -44,7 +44,8 @@ export async function pickImage(signal?: AbortSignal): Promise<Attachment | null
   throwIfAborted(signal)
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images'],
-    quality: 0.85,
+    // Preserve the source format; smartCompressImage owns transcoding and its MIME metadata.
+    quality: 1,
     base64: false,
   })
 
@@ -56,7 +57,7 @@ export async function pickImage(signal?: AbortSignal): Promise<Attachment | null
 export async function takePhoto(signal?: AbortSignal): Promise<Attachment | null> {
   throwIfAborted(signal)
   const result = await ImagePicker.launchCameraAsync({
-    quality: 0.85,
+    quality: 1,
     base64: false,
   })
 

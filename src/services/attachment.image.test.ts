@@ -131,6 +131,32 @@ it('preserves the source format and name when compression is skipped', async () 
   expect(manipulate).not.toHaveBeenCalled()
 })
 
+it.each([
+  { source: 'library', picker: libraryPicker, pick: pickImage },
+  { source: 'camera', picker: cameraPicker, pick: takePhoto },
+])('keeps the $source picker bytes consistent with the source MIME before compression', async ({ picker, pick }) => {
+  originalSize = MiB
+  const webpBase64 = 'UklGRgQAAABXRUJQ'
+  const result = selectImage('photo.webp', 'image/webp')
+  picker.mockImplementationOnce(async options => {
+    // Expo Android re-encodes WebP as JPEG below maximum quality, but returns the source MIME.
+    const exportedBase64 = options?.quality === 1 ? webpBase64 : jpegBase64
+    jest.mocked(FileSystem.readAsStringAsync).mockResolvedValueOnce(exportedBase64)
+    return result
+  })
+
+  const attachment = await pick()
+
+  expect(attachment).toMatchObject({ name: 'photo.webp', mimeType: 'image/webp', base64: webpBase64, size: 12 })
+  expect(manipulate).not.toHaveBeenCalled()
+  if (!attachment) throw new Error('Expected a selected image')
+  const dataUrl = `data:image/webp;base64,${webpBase64}`
+  expect(buildOpenAIChatAttachmentPart(attachment)).toMatchObject({ image_url: { url: dataUrl } })
+  expect(buildOpenAIResponsesAttachmentPart(attachment)).toMatchObject({ image_url: dataUrl })
+  expect(buildAnthropicAttachmentPart(attachment)).toMatchObject({ source: { media_type: 'image/webp', data: webpBase64 } })
+  expect(buildGoogleAttachmentPart(attachment)).toMatchObject({ inline_data: { mime_type: 'image/webp', data: webpBase64 } })
+})
+
 it.each(['dimension lookup', 'transcoding'])('preserves the source format and name when %s fails', async stage => {
   const failure = new Error('Native image processing failed')
   const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
