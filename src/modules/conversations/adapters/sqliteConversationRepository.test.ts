@@ -1658,6 +1658,25 @@ describe('dedicated conversation search pages through host SQLite', () => {
       expect(queries).toEqual([])
     } finally { native.close() }
   })
+
+  it('does not query history after cancellation while the database provider is opening', async () => {
+    const { native, provider, repository, queries } = referenceDatabase()
+    const getDatabase = provider.get.bind(provider)
+    await repository.loadHistoryPage()
+    queries.length = 0
+
+    let open!: (database: SqliteDatabase) => void
+    provider.get = () => new Promise(resolve => { open = resolve })
+    const controller = new AbortController()
+    const pending = repository.loadHistoryPage({ signal: controller.signal })
+    controller.abort()
+
+    try {
+      open(await getDatabase())
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      expect(queries).toEqual([])
+    } finally { native.close() }
+  })
 })
 
 describe('conversation summaries through host SQLite', () => {

@@ -523,8 +523,10 @@ export function createSqliteConversationRepository(
       throwIfConversationReadAborted(signal)
       const limit = normalizeConversationPageLimit(pageLimit)
       const cursor = decodeConversationPageCursor(pageCursor)
+      const value = await database()
+      throwIfConversationReadAborted(signal)
       const projections = await readOrderedConversationRows<ConversationHistoryProjection>(
-        await database(), SELECT_HISTORY_CANDIDATES, 'id', cursor, limit + 1, historyProjectionSql,
+        value, SELECT_HISTORY_CANDIDATES, 'id', cursor, limit + 1, historyProjectionSql,
       )
       throwIfConversationReadAborted(signal)
       const hasMore = projections.length > limit
