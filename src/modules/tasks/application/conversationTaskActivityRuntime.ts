@@ -452,7 +452,7 @@ function addStaleActivityReason(
 }
 
 function messageKey(conversationId: string, messageId: string): string {
-  return `${conversationId}:${messageId}`
+  return JSON.stringify([conversationId, messageId])
 }
 
 function createConversationTaskActivityId(now: number): string {
