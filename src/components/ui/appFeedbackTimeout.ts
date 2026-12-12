@@ -13,16 +13,21 @@ export async function resolveAppFeedbackTimeout(
   accessibilityInfo?: AppFeedbackTimeoutAccessibilityInfo | null,
   lookupLimitMs = RECOMMENDED_TIMEOUT_LOOKUP_LIMIT_MS,
 ): Promise<number> {
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined
   try {
     const resolveRecommendedTimeout = accessibilityInfo?.getRecommendedTimeoutMillis
     if (typeof resolveRecommendedTimeout !== 'function') return durationMs
 
     const recommendedTimeout = await Promise.race([
       Promise.resolve(resolveRecommendedTimeout.call(accessibilityInfo, durationMs)),
-      new Promise<number>((resolve) => setTimeout(() => resolve(durationMs), lookupLimitMs)),
+      new Promise<number>((resolve) => {
+        fallbackTimer = setTimeout(() => resolve(durationMs), lookupLimitMs)
+      }),
     ])
     return isValidRecommendedTimeout(recommendedTimeout) ? recommendedTimeout : durationMs
   } catch {
     return durationMs
+  } finally {
+    if (fallbackTimer !== undefined) clearTimeout(fallbackTimer)
   }
 }

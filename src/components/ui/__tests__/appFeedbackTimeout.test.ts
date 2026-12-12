@@ -23,6 +23,18 @@ describe('resolveAppFeedbackTimeout', () => {
     })).resolves.toBe(3000)
   })
 
+  it('clears its lookup fallback timer when the platform responds promptly', async () => {
+    jest.useFakeTimers()
+    try {
+      await expect(resolveAppFeedbackTimeout(2400, {
+        getRecommendedTimeoutMillis: async (durationMs) => durationMs + 600,
+      })).resolves.toBe(3000)
+      expect(jest.getTimerCount()).toBe(0)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('falls back when the platform method throws synchronously', async () => {
     await expect(resolveAppFeedbackTimeout(2800, {
       getRecommendedTimeoutMillis() {
