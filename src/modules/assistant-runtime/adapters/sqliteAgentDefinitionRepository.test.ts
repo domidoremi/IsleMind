@@ -46,6 +46,22 @@ test('transactional portable compare-and-replace is repeatable and refuses concu
   } finally { native.close() }
 })
 
+test('cancelled snapshot replacement does not initialize the database', async () => {
+  const { native, provider } = fixture()
+  const getDatabase = provider.get
+  let databaseLookups = 0
+  provider.get = async () => { databaseLookups++; return getDatabase() }
+  try {
+    const store = createSqliteAgentDefinitionRepository(provider)
+    const cancelled = new AbortController()
+    cancelled.abort()
+
+    await expect(store.replaceSnapshot([], [], cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(databaseLookups).toBe(0)
+    expect(native.query("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toEqual([])
+  } finally { native.close() }
+})
+
 test('fails the current operation but allows a fresh attempt after transient initialization failure', async () => {
   const { native, provider } = fixture()
   try {

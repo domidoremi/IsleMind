@@ -40,10 +40,13 @@ export function createSqliteAgentDefinitionRepository(provider: SqliteDatabasePr
       )).map(decode))
     },
     async replaceSnapshot(input, expected, signal) {
+      assertAgentDefinitionOperationActive(signal)
       const replacement = parseAgentDefinitions(input)
       const allowed = expected.map((snapshot) => JSON.stringify(parseAgentDefinitions(snapshot)))
       const serialized = JSON.stringify(replacement)
-      await (await database()).transaction(async (tx) => {
+      const db = await database()
+      assertAgentDefinitionOperationActive(signal)
+      await db.transaction(async (tx) => {
         if (signal?.aborted) throw signal.reason ?? new Error('Import cancelled')
         const current = JSON.stringify(parseAgentDefinitions((await tx.getAll<DefinitionRow>(
           'SELECT id, revision, definitionJson FROM assistant_agent_definitions ORDER BY id LIMIT 257',
