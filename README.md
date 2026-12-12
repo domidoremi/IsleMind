@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.136` |
-| Source Android versionCode | `261` |
+| Current source version | `1.1.137` |
+| Source Android versionCode | `262` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -100,8 +100,9 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Releasing an older stream-cleanup registration no longer removes its same-key replacement.
 - Reentrant background-work registration remains tracked and cancellable when an older lease is aborted.
 - Completed or failed accessibility-timeout lookups now clear their unused fallback timer.
+- Historical DeepSeek model IDs are preserved only for the exact official API hostname.
 
-[Full source update notes](docs/release/v1.1.136.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.137.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -275,7 +276,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.136-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.137-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 

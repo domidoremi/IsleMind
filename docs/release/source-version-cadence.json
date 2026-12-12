@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.136",
-  "sourceAndroidVersionCode": 261,
-  "includedThroughCommit": "4305e1438d5cc3f46f859d12b4f90aa369568f51",
+  "sourceVersion": "1.1.137",
+  "sourceAndroidVersionCode": 262,
+  "includedThroughCommit": "5b9bf03eebd54b9bc662d2ac90ce82a9ed8413c6",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.135",
-    "previousVersionCommit": "243863810fe2f36ef853db81fb87f0c4882a82a6",
-    "previousIncludedThroughCommit": "036c0b9c59c7464cd3e64d568f140658ecbab0c0",
+    "previousVersion": "1.1.136",
+    "previousVersionCommit": "5d055377f39880c108ec1692e1d9595c1b9e9a98",
+    "previousIncludedThroughCommit": "4305e1438d5cc3f46f859d12b4f90aa369568f51",
     "verifiedLatestPushes": [
-      "4305e1438d5cc3f46f859d12b4f90aa369568f51"
+      "5b9bf03eebd54b9bc662d2ac90ce82a9ed8413c6"
     ],
-    "checkpointReason": "源码版本 1.1.135 之后修复了无障碍反馈超时查询的短时计时器泄漏：推荐时长查询快速完成或失败时，会清理兜底计时器。回归测试、TypeScript 全仓类型检查和源码版本兼容性检查通过；Android 设备运行流程未涉及。"
+    "checkpointReason": "源码版本 1.1.136 之后修复了自定义供应商 URL 中 DeepSeek 域名子串误匹配的问题。聚焦回归测试和 TypeScript 全仓类型检查通过；未执行 Android 设备验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
