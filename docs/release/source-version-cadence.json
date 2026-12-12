@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.134",
-  "sourceAndroidVersionCode": 259,
-  "includedThroughCommit": "5b9a3e7ffb9f5a9c79cfa5e3ebccdbf651154cb7",
+  "sourceVersion": "1.1.135",
+  "sourceAndroidVersionCode": 260,
+  "includedThroughCommit": "036c0b9c59c7464cd3e64d568f140658ecbab0c0",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.133",
-    "previousVersionCommit": "530ab77d6b317230f56db14fc7c2bad9f0d3b52e",
-    "previousIncludedThroughCommit": "b0c8f002df239517b451d1bdd1629de980cf6dc5",
+    "previousVersion": "1.1.134",
+    "previousVersionCommit": "700c5a61e02cf1033a0b174a4036470b879adcd6",
+    "previousIncludedThroughCommit": "5b9a3e7ffb9f5a9c79cfa5e3ebccdbf651154cb7",
     "verifiedLatestPushes": [
-      "5b9a3e7ffb9f5a9c79cfa5e3ebccdbf651154cb7"
+      "5e9c02cb425645e8e4b4ad0af003557e0b91dd06",
+      "036c0b9c59c7464cd3e64d568f140658ecbab0c0"
     ],
-    "checkpointReason": "源码版本 1.1.133 之后新增并推送回复启动竞态修复：异步追加助手占位消息期间若便携式恢复改变写入屏障，则不再注册任务活动或流。回复会话回归 6 项和 TypeScript 全仓类型检查通过；Android 设备流程还没验证。"
+    "checkpointReason": "源码版本 1.1.134 之后新增并推送两项生命周期修复：旧流清理注册的延迟释放不再删除同键替代任务；旧 detached-work lease 的 abort 监听器同步重入注册时，新租约仍保留在注册表中。流清理检查、detached-work 回归和 TypeScript 全仓类型检查通过；Android 设备流程还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
