@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.128` |
-| Source Android versionCode | `253` |
+| Current source version | `1.1.129` |
+| Source Android versionCode | `254` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -88,8 +88,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Task history search finds the same task when accented letters use equivalent Unicode forms.
 - If reloading a document temporarily fails to clear its recovery record, your draft stays available and you can reload again or save a copy.
 - Task history shows a requested stop as “Stopping” until it finishes, matching the task details.
+- Fixed structured replies failing to start when older history changed while a new message was being saved.
+- Emoji and other supplementary Unicode characters stay intact at document preview limits.
 
-[Full source update notes](docs/release/v1.1.128.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.129.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -263,7 +265,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.128-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.129-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 

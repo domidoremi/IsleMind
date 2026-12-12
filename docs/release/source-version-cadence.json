@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.128",
-  "sourceAndroidVersionCode": 253,
-  "includedThroughCommit": "fe0a716b5fdcf6de2ef4c953d35ab57132af07bb",
+  "sourceVersion": "1.1.129",
+  "sourceAndroidVersionCode": 254,
+  "includedThroughCommit": "bfe2adb5af5142a276ef5d1efc04be0657cb3321",
   "lastUpdate": {
     "date": "2026-12-12",
-    "previousVersion": "1.1.127",
-    "previousVersionCommit": "e803562fdebc6b7b865ddfe76e62d3180c99cd42",
-    "previousIncludedThroughCommit": "cdeaf4b4ca714b8750532910381c1aac8ca61b43",
+    "previousVersion": "1.1.128",
+    "previousVersionCommit": "f10ba403acb8869ecef328a9c88d6ad5cea9c3dd",
+    "previousIncludedThroughCommit": "fe0a716b5fdcf6de2ef4c953d35ab57132af07bb",
     "verifiedLatestPushes": [
-      "56a98c1915ae1d50d118f3b7dc5c3e0d7d8c0958",
-      "fe0a716b5fdcf6de2ef4c953d35ab57132af07bb"
+      "b3328d623afd94c90dd7db56ae2226282eaf8c75",
+      "bfe2adb5af5142a276ef5d1efc04be0657cb3321"
     ],
-    "checkpointReason": "文档重新加载未能清除恢复记录时，保留草稿及再次加载、另存副本操作，避免恢复流程卡住。任务历史和详情统一显示已请求停止的进度，并保持终态优先。两项修复均已推送到 main。143 项文档编辑与导航测试、115 项任务界面测试、55 项真实内存 SQLite 生命周期测试和全仓 TypeScript 检查通过。真实浏览器、原生设备及生产服务上的交互还没验证。"
+    "checkpointReason": "源码版本 1.1.128 之后的代码修复累计后更新为 1.1.129：文档和修订来源预览在长度上限处保留完整 Unicode 字符；结构化回复在新消息保存期间旧历史被编辑后改用当前会话，避免旧快照导致回复无法启动。前者覆盖 258 项文档界面回归，后者覆盖真实 store 与持久化队列串联的 structured/ordinary 回归；相关 124 项 Jest、消息命令检查及静态类型检查通过。两项修复都已推送到 main。真实浏览器、设备与 provider 执行还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
