@@ -138,6 +138,27 @@ function run() {
     cleanupPartialArtifact: () => mediaGenerationPartialArtifactsCleaned.push('future-media-generation-request'),
   })
 
+  const releaseOlderTask = registerStreamCleanupTask({
+    id: 'replaced-cleanup-task',
+    conversationId: 'agent-conv',
+    messageId: 'agent-msg',
+    scope: 'provider-stream',
+    abortControllerLinked: true,
+    cancel: () => undefined,
+  })
+  const replacementTask = {
+    id: 'replaced-cleanup-task',
+    conversationId: 'agent-conv',
+    messageId: 'agent-msg',
+    scope: 'provider-stream',
+    abortControllerLinked: true,
+    cancel: () => undefined,
+  }
+  const releaseReplacementTask = registerStreamCleanupTask(replacementTask)
+  releaseOlderTask()
+  assert.ok(listStreamCleanupTasks().includes(replacementTask), 'late cleanup from a replaced task preserves its current replacement')
+  releaseReplacementTask()
+
   assert.equal(useChatStreamingStore.getState().activeStreams.size, 2, 'test starts with two independent mode streams')
   assert.equal(useChatStreamingStore.getState().persistTimers.size, 2, 'streaming snapshots have pending timers')
   assert.equal(listStreamCleanupTasks(MEDIA_GENERATION_STREAM_CLEANUP_SCOPE).length, 1, 'future generated media cleanup task is registered under the media-generation scope')
@@ -196,10 +217,13 @@ function run() {
 
   const chatStoreSource = fs.readFileSync(path.join(root, 'src/store/chatStore.ts'), 'utf8')
   const importDataSource = chatStoreSource.match(/\n  importData:\s*\(conversations:\s*Conversation\[\]\)\s*=>\s*\{[\s\S]*?\n  \},/)?.[0] ?? ''
-  const cancelImportWork = importDataSource.indexOf('cancelAllConversationAssistantDetachedWork()')
-  const abortImportStreams = importDataSource.indexOf('abortAllStreams()')
+  const stopConversationWorkSource = chatStoreSource.match(/function stopConversationWork\(\): void \{[\s\S]*?\n\}/)?.[0] ?? ''
+  const stopConversationWorkCall = importDataSource.indexOf('stopConversationWork()')
+  const cancelImportWork = stopConversationWorkSource.indexOf('cancelAllConversationAssistantDetachedWork()')
+  const abortImportStreams = stopConversationWorkSource.indexOf('abortAllStreams()')
   const replaceProjection = importDataSource.indexOf('set(')
-  assert.ok(cancelImportWork >= 0 && cancelImportWork < abortImportStreams && abortImportStreams < replaceProjection,
+  assert.ok(stopConversationWorkCall >= 0 && stopConversationWorkCall < replaceProjection
+    && cancelImportWork >= 0 && cancelImportWork < abortImportStreams,
     'data import cancels detached assistant work and stale streams before replacing conversations')
   const streamingStoreSource = fs.readFileSync(path.join(root, 'src/store/chatStreamingStore.ts'), 'utf8')
   assert.ok(streamingStoreSource.includes('areStreamingTraceMetadataEquivalent'), 'streaming trace equality avoids JSON stringify on every trace update')

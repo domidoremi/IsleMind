@@ -44,7 +44,7 @@ export function registerStreamCleanupTask(handle: StreamCleanupTaskHandle): () =
   const key = streamCleanupTaskKey(handle)
   cleanupTasks.set(key, handle)
   return () => {
-    cleanupTasks.delete(key)
+    if (cleanupTasks.get(key) === handle) cleanupTasks.delete(key)
   }
 }
 
