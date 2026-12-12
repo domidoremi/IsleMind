@@ -82,6 +82,23 @@ it.each(['', '   '])('rejects a provider with a blank ID before preview or resto
   expect(target.importedPlans).toEqual([])
 })
 
+it.each(['full', 'selective'] as const)('rejects duplicate provider IDs before reviewing a %s backup file', async mode => {
+  const source = runtime()
+  const exported = await source.payloadRuntime.exportPayload()
+  exported.providers = [provider({ id: 'duplicate-provider', name: 'First connection' }),
+    provider({ id: 'duplicate-provider', name: 'Second connection' })]
+  const backup = createPortableBackupEnvelope(exported,
+    mode === 'selective' ? { mode, categories: ['providers'] } : { mode }, 3)
+  const target = runtime()
+  const confirmRestore = jest.fn(async () => true)
+
+  expect(await target.payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })).toEqual({
+    ok: false, kind: 'invalid', reason: 'invalid_structure',
+  })
+  expect(confirmRestore).not.toHaveBeenCalled()
+  expect(target.importedPlans).toEqual([])
+})
+
 it('preserves valid conversation date boundaries and supplies missing legacy metadata on restore', async () => {
   const payload = await runtime().payloadRuntime.exportPayload()
   const conversation = { id: 'synthetic-time', title: 'Retained notes', providerId: null, model: null,

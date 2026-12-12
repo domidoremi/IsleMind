@@ -327,6 +327,9 @@ export function createPortableDataPayloadRuntime(
       if (has('conversations') && !hasUniqueConversationAndMessageIds(payload.conversations)) {
         return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
       }
+      if ((has('providers') || has('models')) && !hasUniqueProviderIds(payload.providers)) {
+        return { ok: false, kind: 'invalid', reason: 'invalid_structure' }
+      }
       let importedUsage: UsagePortableSnapshot | undefined
       let importedDocuments: SavedDocument[] | undefined
       let importedAgents: AgentDefinition[] | undefined
@@ -870,6 +873,15 @@ function hasUniqueConversationAndMessageIds(conversations: readonly Conversation
       if (messageIds.has(message.id)) return false
       messageIds.add(message.id)
     }
+  }
+  return true
+}
+
+function hasUniqueProviderIds(providers: readonly AIProvider[]): boolean {
+  const ids = new Set<string>()
+  for (const { id } of providers) {
+    if (ids.has(id)) return false
+    ids.add(id)
   }
   return true
 }
