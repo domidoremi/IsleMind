@@ -433,7 +433,10 @@ it('does not release cancelled partial-import readback before the actual importe
   controller.abort()
   finishIndex()
   for (let step = 0; step < 15; step++) await Promise.resolve()
-  expect(update).toHaveBeenCalledWith('knowledge-document-owned', 'error', expect.any(String))
+  expect(update).toHaveBeenCalledWith('knowledge-document-owned', 'error', expect.any(String), {
+    expectedDocument: documents[0],
+    expectedChunks: [expect.objectContaining({ documentId: documents[0].id, content: 'Owned text' })],
+  })
   expect(settled).toBe(false)
   finishStatus()
   await rejection

@@ -3,6 +3,7 @@ import {
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
   KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH,
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
+  KnowledgeRepositoryConflictError,
   type KnowledgeChunkRecord,
   type KnowledgeDocumentImportPort,
   type KnowledgeDocumentImporterDependencies,
@@ -30,8 +31,8 @@ export function createKnowledgeDocumentImporter(
   }
 
   return {
-    async import(input, options) {
-      throwIfAborted(options.signal)
+    async import(input, { signal }) {
+      throwIfAborted(signal)
       const now = clock.now()
       const documentId = ids.next('knowledge-document')
       const drafts = splitText(input.text, targetChunkLength)
@@ -71,25 +72,28 @@ export function createKnowledgeDocumentImporter(
         updatedAt: now,
       }
 
-      await dependencies.repository.saveDocument(document, chunks, { signal: options.signal })
+      await dependencies.repository.saveDocument(document, chunks, { signal })
       if (dependencies.index) {
+        const source = { expectedDocument: document, expectedChunks: chunks }
         try {
-          await dependencies.index.synchronize({ ...document, status: 'ready' }, chunks, options)
-          throwIfAborted(options.signal)
-          await dependencies.repository.updateDocumentStatus(documentId, 'ready', undefined, { signal: options.signal })
+          throwIfAborted(signal)
+          await dependencies.index.synchronize({ ...document, status: 'ready' }, chunks, { signal })
+          throwIfAborted(signal)
+          await dependencies.repository.updateDocumentStatus(documentId, 'ready', undefined, { ...source, signal })
         } catch (error) {
-          const message = indexFailureMessage(error)
-          await dependencies.repository.updateDocumentStatus(documentId, 'error', message).catch(() => undefined)
+          if (error instanceof KnowledgeRepositoryConflictError) throw error
+          // Cancellation still needs a recoverable status, but only for this import's source.
+          await dependencies.repository.updateDocumentStatus(documentId, 'error', indexFailureMessage(error), source).catch(() => undefined)
           throw error
         }
       }
 
       return {
         documentId,
-        title: input.title,
+        title: document.title,
         chunkCount: chunks.length,
         ...(sourceUri === undefined ? {} : { sourceUri }),
-        ...(input.rawPath === undefined ? {} : { rawPath: input.rawPath }),
+        ...(document.rawPath === undefined ? {} : { rawPath: document.rawPath }),
         contentHash: document.contentHash,
       }
     },

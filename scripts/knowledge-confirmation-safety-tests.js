@@ -79,11 +79,11 @@ const conflict = { name: 'KnowledgeRepositoryConflictError' }
 const cases = []
 function check(name, work) { cases.push({ name, work }) }
 
-function importDocument(repository, synchronize) {
+function importDocument(repository, synchronize, options = { signal: new AbortController().signal }) {
   return createKnowledgeDocumentImporter({
     repository, index: { synchronize }, clock: { now: () => 100 },
     ids: { next: prefix => `${prefix}-import` },
-  }).import({ title: 'Notes', mimeType: 'text/plain', size: 5, text: 'Notes' }, { signal: new AbortController().signal })
+  }).import({ title: 'Notes', mimeType: 'text/plain', size: 5, text: 'Notes' }, options)
 }
 
 check('a previously stored long index error remains readable and can be cleared on recovery', async ({ repository, native }) => {
@@ -113,6 +113,64 @@ for (const length of [2_048, 2_049]) {
     assert.deepEqual(await repository.listDocuments(), [failed])
   })
 }
+
+check('an import can finish after its index updates derived metadata', async ({ repository, native }) => {
+  const result = await importDocument(repository, async document => {
+    native.query('UPDATE knowledge_chunks SET embeddingProvider = ?, summaryNodeId = ? WHERE documentId = ?')
+      .run('onnx', 'summary', document.id)
+  })
+  assert.equal((await repository.listDocuments())[0].status, 'ready')
+  assert.equal((await repository.listChunks(result.documentId))[0].summaryNodeId, 'summary')
+})
+
+check('an import does not report success after the indexed document was removed', async ({ repository }) => {
+  await assert.rejects(importDocument(repository, document => repository.deleteDocument(document.id)), conflict)
+  assert.deepEqual(await repository.listDocuments(), [])
+})
+
+check('cancellation as the document commits skips indexing and leaves a recoverable record', async ({ repository }) => {
+  const controller = new AbortController()
+  const options = { signal: controller.signal }
+  let started = false
+  const pending = importDocument({
+    ...repository,
+    async saveDocument(...args) {
+      await repository.saveDocument(...args)
+      controller.abort()
+      options.signal = new AbortController().signal
+    },
+  }, async () => { started = true }, options)
+  await assert.rejects(pending, { name: 'KnowledgeDocumentImportCancelledError' })
+  assert.equal(started, false)
+  assert.equal((await repository.listDocuments())[0].status, 'error')
+})
+
+for (const outcome of ['success', 'failure']) {
+  check(`late index ${outcome} leaves replacement chunks and their pending status alone`, async ({ repository }) => {
+    const failure = new Error('Old index failed')
+    const pending = importDocument(repository, async (_document, chunks) => {
+      const [stored] = await repository.listDocuments()
+      await repository.saveDocument(stored, [{ ...chunks[0], content: 'Updated notes' }])
+      if (outcome === 'failure') throw failure
+    })
+    await assert.rejects(pending, outcome === 'failure' ? error => error === failure : conflict)
+    const [retained] = await repository.listDocuments()
+    assert.equal(retained.status, 'extracting')
+    assert.equal(retained.error, undefined)
+    assert.equal((await repository.listChunks(retained.id))[0].content, 'Updated notes')
+  })
+}
+
+check('a failure from an earlier index attempt cannot undo a completed recovery', async ({ repository }) => {
+  const failure = new Error('Old index failed')
+  await assert.rejects(importDocument(repository, async document => {
+    await repository.updateDocumentStatus(document.id, 'ready')
+    throw failure
+  }), error => error === failure)
+  const [retained] = await repository.listDocuments()
+  assert.equal(retained.status, 'ready')
+  assert.equal(retained.error, undefined)
+})
 
 check('status recovery acknowledges the indexed source and clears its old failure without replacing chunks', async ({ repository, native }) => {
   const reviewed = document('recover', { status: 'error', error: 'Indexing interrupted' })
