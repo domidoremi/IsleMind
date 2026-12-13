@@ -317,6 +317,27 @@ function assertObservabilitySinkExportContract(fixture, privacyInputs) {
   })
   assert.ok(limited.diagnostic.attributeLimitAppliedCount > 0, 'sink export reports when attribute budget is applied')
   assert.ok(limited.spans.every((span) => Object.keys(span.attributes).length <= 8), 'sink export enforces a caller-provided attribute budget')
+
+  const expandedAttributes = Object.fromEntries(
+    Array.from({ length: 56 }, (_, index) => [`custom.attr_${index}`, `val-${index}`]),
+  )
+  const expandedSpan = {
+    ...fixture.spans[0],
+    attributes: {
+      ...fixture.spans[0].attributes,
+      ...expandedAttributes,
+    },
+  }
+  const validExpanded = buildObservabilitySinkExportBatch([expandedSpan], {
+    target: 'opentelemetry',
+    traceId: 'trace-attribute-budget-64',
+    now: () => 2000000000000,
+    attributeLimit: 64,
+    ...privacyInputs,
+  })
+  assert.ok(Object.keys(validExpanded.spans[0].attributes).length > 48, 'expanded attribute budget retains more than 48 attributes up to policy max 64')
+  assert.ok(Object.keys(validExpanded.spans[0].attributes).length <= 64, 'expanded attribute budget stays within 64')
+  assert.deepEqual(validExpanded.diagnostic.failureCodes, [], 'expanded attribute budget up to 64 does not falsely fail attribute-budget-exceeded')
 }
 
 function assertObservabilitySinkAdapterPayloadContract(batch, target, privacyInputs) {

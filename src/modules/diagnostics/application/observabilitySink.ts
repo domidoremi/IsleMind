@@ -316,7 +316,10 @@ export function buildObservabilitySinkExportBatch(
   }
   return {
     ...batch,
-    diagnostic: evaluateObservabilitySinkExportBatch(batch, options),
+    diagnostic: evaluateObservabilitySinkExportBatch(batch, {
+      ...options,
+      attributeLimit,
+    }),
   }
 }
 
@@ -454,8 +457,12 @@ export function evaluateObservabilitySinkPolicy(input: ObservabilitySinkPolicyIn
 
 export function evaluateObservabilitySinkExportBatch(
   batch: Omit<ObservabilitySinkExportBatch, 'diagnostic'>,
-  options: Pick<ObservabilitySinkExportOptions, 'rawPrompt' | 'rawContext' | 'rawToolArguments' | 'secret'> = {},
+  options: Pick<ObservabilitySinkExportOptions, 'attributeLimit' | 'rawPrompt' | 'rawContext' | 'rawToolArguments' | 'secret'> = {},
 ): ObservabilitySinkExportDiagnostic {
+  const attributeBudget = Math.min(
+    normalizePositiveInteger(options.attributeLimit, OBSERVABILITY_SINK_ATTRIBUTE_LIMIT),
+    OBSERVABILITY_SINK_MAX_ATTRIBUTE_LIMIT,
+  )
   const serialized = JSON.stringify(batch.spans)
   const privacy = {
     redactionApplied: serialized.includes('[redacted]') || serialized.includes('redacted:'),
@@ -470,7 +477,7 @@ export function evaluateObservabilitySinkExportBatch(
     if (!spanItem.spanId) failureCodes.push('missing-span-id')
     if (!spanItem.sourceEventIds.length) failureCodes.push('missing-source-event-id')
     if (!spanItem.statusCode) failureCodes.push('missing-status-code')
-    if (Object.keys(spanItem.attributes).length > OBSERVABILITY_SINK_ATTRIBUTE_LIMIT) failureCodes.push('attribute-budget-exceeded')
+    if (Object.keys(spanItem.attributes).length > attributeBudget) failureCodes.push('attribute-budget-exceeded')
   }
   if (privacy.rawPromptLeaked) failureCodes.push('raw-prompt-leaked')
   if (privacy.rawContextLeaked) failureCodes.push('raw-context-leaked')
