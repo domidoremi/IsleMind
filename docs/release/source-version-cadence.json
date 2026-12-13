@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.146",
-  "sourceAndroidVersionCode": 271,
-  "includedThroughCommit": "414d528381c5efedfa583a5180ec9f47ad5b4d68",
+  "sourceVersion": "1.1.147",
+  "sourceAndroidVersionCode": 272,
+  "includedThroughCommit": "173edcbf47f6984c09ad8bbc714ecd03959e26b3",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.145",
-    "previousVersionCommit": "167437802ea01ca0f672af9bab0f5854f51e161b",
-    "previousIncludedThroughCommit": "47d5957e7e3e639d03bbf4f298720ecbcf9e7f4a",
+    "previousVersion": "1.1.146",
+    "previousVersionCommit": "c87190e022f866d1b1cfa8d1da42238973fb60cf",
+    "previousIncludedThroughCommit": "414d528381c5efedfa583a5180ec9f47ad5b4d68",
     "verifiedLatestPushes": [
-      "b04563034a0341ce5f9df325c119be9372e195e7",
-      "7b0d8e62b02bffc23358c887a50f4b3f055238fd",
-      "414d528381c5efedfa583a5180ec9f47ad5b4d68"
+      "2af814b26df11302f2fb108d7a1a9ee42676311d",
+      "173edcbf47f6984c09ad8bbc714ecd03959e26b3"
     ],
-    "checkpointReason": "ColBERT 与 Agentic 共享索引初始化隔离调用方取消，上下文自测中的并行高级检索在任一索引失败后取消同级后续处理，改善并发检索与自测可靠性，形成补丁源码版本。ColBERT 9 项、Agentic 14 项和并行检索 4 项新增回归及相邻检索用例通过，TypeScript 全仓检查通过。真实 SQLite 3.53.2 的并发初始化隔离、就绪缓存复用、ColBERT 排名与引用、GraphRAG 和 RAPTOR 引用、命中记录、删除与清空及完整性检查通过。已开始的 SQLite 读取仍可能完成；真实模型质量、跨语言召回质量与真机性能还没验证。"
+    "checkpointReason": "知识检索适配器和查询向量绑定在模块加载后检查取消，避免已取消查询继续分发索引驱动、调用 Provider 入口或写入迟到的不支持日志，改善核心检索取消行为，形成补丁源码版本。检索适配器与相邻用例 30 项、仓储绑定与查询向量用例 55 项定向测试通过，TypeScript 全仓检查通过。原实现分别有 4 项和 2 项新增回归失败，修复后通过。真实 Provider 调用和真机取消行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
