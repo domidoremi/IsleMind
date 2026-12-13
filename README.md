@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.143` |
-| Source Android versionCode | `268` |
+| Current source version | `1.1.144` |
+| Source Android versionCode | `269` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,6 +61,12 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Mem0 imports now distinguish completed saves, cancellation during writing, and storage failures correctly.
+- Leaving the desktop connection screen or changing its connection no longer lets older operations overwrite the page or interfere with new operations.
+- Failed Downloads exports on Android 9 and earlier clean up incomplete files and preserve existing backups with the same name.
+- Backups that select documents but omit the document snapshot are rejected before preview or restore.
+- MCP calls preserve valid sessions after argument errors and renegotiate invalid sessions on the next call; concurrent calls and cancelled initialization keep their negotiation state separate.
+- Concurrent Tavern workspace copies preserve each copy without overwriting one another.
 - Fixed recovery losing edits made immediately after first saving a document or saving a copy, before the editor adopts the saved document's ID.
 - Fixed runtime diagnostics combining errors from different conversations into one repair task and opening the wrong conversation for retry.
 - Fixed stale leave confirmations clearing drafts or navigating after an agent launch or content report screen lost focus.
@@ -107,7 +113,7 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Portable backup imports reject duplicate skill or MCP server IDs before preview or restore.
 - Cancelled conversation page requests stop before initiating SQLite reads.
 
-[Full source update notes](docs/release/v1.1.143.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.144.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -281,7 +287,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.143-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.144-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
