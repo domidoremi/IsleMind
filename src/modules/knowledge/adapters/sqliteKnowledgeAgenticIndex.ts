@@ -598,7 +598,8 @@ function normalizeRaptorRow(
   const embedding = parsePersistedEmbedding(value.embeddingJson, value.summary)
   const vectorScore = knowledgeCosineSimilarity(queryEmbedding, embedding)
   const lexical = tokenOverlapScore(query, `${value.title} ${value.summary}`)
-  const score = 0.56 * vectorScore + 0.44 * lexical + Math.min(0.06, level * 0.02)
+  const relevance = 0.56 * vectorScore + 0.44 * lexical
+  const score = relevance > 0 ? relevance + Math.min(0.06, level * 0.02) : 0
   return {
     id,
     ...(chunkIds[0] == null ? {} : { chunkId: chunkIds[0] }),
@@ -632,12 +633,14 @@ async function searchGraph(
     signal,
   )
   const queryTokens = new Set(tokenizeKnowledgeText(query))
+  const lowerQuery = query.toLowerCase()
   const matched = new Map<string, GraphMatch>()
   for (const row of entityRows) {
     const value = normalizeGraphEntityRow(row)
     const entityTokens = tokenizeKnowledgeText(value.name)
     const overlap = entityTokens.filter((token) => queryTokens.has(token)).length
-    const substring = query.toLowerCase().includes(value.name.toLowerCase()) ? 1 : 0
+    const substring = lowerQuery.includes(value.name.toLowerCase()) ? 1 : 0
+    if (!overlap && !substring) continue
     const score = Math.min(1, 0.62 * (overlap / Math.max(1, entityTokens.length)) + 0.28 * substring + 0.1 * value.score)
     if (score <= 0.05) continue
     for (const chunkId of value.chunkIds) addGraphMatch(matched, chunkId, { documentId: value.documentId, score, entities: [value.name] })
@@ -655,7 +658,6 @@ async function searchGraph(
     [MAX_PERSISTED_ROWS],
     signal,
   )
-  const lowerQuery = query.toLowerCase()
   for (const row of relationRows) {
     const value = normalizeGraphRelationRow(row)
     const relationText = [value.sourceName, value.relation, value.targetName].filter(Boolean).join(' ')
@@ -664,6 +666,7 @@ async function searchGraph(
     const substring = [value.sourceName, value.targetName, value.relation]
       .filter((part): part is string => Boolean(part))
       .some((part) => lowerQuery.includes(part.toLowerCase())) ? 1 : 0
+    if (!overlap && !substring) continue
     const score = Math.min(1, 0.54 * overlap + 0.26 * substring + 0.2 * value.score)
     if (score <= 0.04) continue
     const label = `${value.sourceName || 'entity'}-${value.relation}-${value.targetName || 'entity'}`

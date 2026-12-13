@@ -157,6 +157,40 @@ check('graph indexing still derives missing entities and relations for legacy ro
   assert.equal(result.graphRelationCount, 1)
 })
 
+for (const [name, metadata, match] of [
+  ['entity quality', { entities: ['Alpha Station'], relations: [], qualityScore: 1 }, 'alpha'],
+  ['relation frequency', { entities: ['Alpha', 'Beta'], relations: ['Alpha->Beta:orbits'], qualityScore: 0 }, 'orbits'],
+  ['entity quality without tokenizer support', { entities: ['Остров'], relations: [], qualityScore: 1 }, 'ОСТРОВ'],
+]) {
+  check(`graph search cannot record a hit based on ${name} alone`, async ({ repository, provider }) => {
+    const graph = createSqliteKnowledgeAgenticIndex(provider, { repository })
+    const record = { ...chunk('graph'), content: 'Alpha Station orbits Beta. Остров.', ...metadata }
+    await repository.saveDocument(document('graph'), [record])
+    await graph.synchronize([record])
+    const search = query => graph.search({ query, limit: 4, techniques: ['graphrag'] })
+    const misses = await search('Telescope')
+    const [untouched] = await repository.listChunks('graph')
+    assert.deepEqual({ hits: misses.map(hit => hit.id), lastHitAt: untouched.lastHitAt }, { hits: [], lastHitAt: undefined })
+    assert.deepEqual((await search(match)).map(hit => hit.chunkId), [record.id])
+    assert.equal((await repository.listChunks('graph'))[0].lastHitAt, 100)
+  })
+}
+
+check('a higher RAPTOR level cannot qualify a summary with no lexical or vector match', async ({ repository, provider }) => {
+  const index = createSqliteKnowledgeAgenticIndex(provider, { repository })
+  const chunks = Array.from({ length: 5 }, (_, ordinal) => ({
+    ...chunk('raptor'), id: `raptor-source-${ordinal}`, ordinal, title: 'Harbor', content: 'Alpha Beta',
+  }))
+  await repository.saveDocument(document('raptor', { title: 'Harbor', chunkCount: chunks.length }), chunks)
+  assert.equal((await index.synchronize(chunks)).raptorNodeCount, 3)
+  const search = query => index.search({ query, limit: 4, techniques: ['raptor'] })
+  assert.deepEqual((await search('Telescope')).map(hit => hit.id), [])
+  const matches = await search('Alpha')
+  assert.equal(matches.length, 3)
+  assert.equal(matches[0].id, 'raptor-raptor-root')
+  assert.ok((await repository.listChunks('raptor')).every(saved => saved.lastHitAt === undefined))
+})
+
 check('a previously stored long index error remains readable and can be cleared on recovery', async ({ repository, native }) => {
   const original = document('previous')
   await repository.saveDocument(original, [chunk(original.id)])
