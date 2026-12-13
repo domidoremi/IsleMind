@@ -61,7 +61,7 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
-- Assistant runs remain visible to recovery while they are being admitted, and stop, pause, or redirect requests retry instead of racing the startup write.
+- Recovery no longer pauses an assistant run while it starts. If a stop, pause, or redirect request conflicts with startup, you can retry it later.
 - Cancelling a knowledge search now prevents search and embedding work that is still waiting to load from starting.
 - Cancelling one advanced knowledge search no longer makes other concurrent searches fail or causes completed index initialization to repeat.
 - Failed advanced retrieval in the context self-test stops the remaining parallel index tasks.
