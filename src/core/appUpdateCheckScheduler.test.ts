@@ -39,6 +39,24 @@ it.each(['foreground', 'online', 'enabled'] as const)('defers checks while %s is
   scheduler.dispose()
 })
 
+it.each(['manual check', 'longer interval'])('defers a queued check when a %s moves the deadline before dispatch', async change => {
+  policy.lastCheckedAt = Date.now() - policy.intervalMs
+  const check = jest.fn(async () => ({ success: true }))
+  const scheduler = createAppUpdateCheckScheduler({ readPolicy: () => policy, check })
+  try {
+    scheduler.refresh()
+    if (change === 'manual check') policy.lastCheckedAt = Date.now()
+    else policy.intervalMs = 3_600_000
+    scheduler.refresh()
+
+    await tick(1_800_000 - 1)
+    expect(check).not.toHaveBeenCalled()
+    expect(jest.getTimerCount()).toBe(1)
+    await tick(1)
+    expect(check).toHaveBeenCalledTimes(1)
+  } finally { scheduler.dispose() }
+})
+
 it('keeps failures out of the success baseline and honors bounded server retry timing', async () => {
   const check = jest.fn().mockResolvedValueOnce({ success: false, retryAfterMs: 120_000 })
     .mockResolvedValue({ success: true })

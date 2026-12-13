@@ -17,7 +17,7 @@ export function createAppUpdateCheckScheduler(input: {
   const now = input.now ?? Date.now
   const elapsedNow = input.elapsedNow ?? (() => globalThis.performance.now())
   let timer: ReturnType<typeof setTimeout> | undefined
-  let active: AbortController | undefined
+  let active: { controller: AbortController; dispatched: boolean } | undefined
   let disposed = false
   let channel: AppUpdateCheckPolicy['channel'] | undefined
   let failures = 0
@@ -34,7 +34,7 @@ export function createAppUpdateCheckScheduler(input: {
       channel = policy.channel
       failures = 0; retryAt = 0; completedAt = undefined
       observedLastCheckedAt = undefined; persistedCompletedAt = undefined
-      active?.abort()
+      active?.controller.abort()
     }
     const time = now()
     const elapsed = elapsedNow()
@@ -45,21 +45,31 @@ export function createAppUpdateCheckScheduler(input: {
         ? elapsed - (time - observedLastCheckedAt!) : undefined
     }
     if (!policy.enabled || policy.foreground !== true || policy.online !== true) {
-      active?.abort()
+      active?.controller.abort()
       return
     }
-    if (active) return
+    if (active?.dispatched) return
     const interval = [30, 60, 360, 1440].map((minutes) => minutes * 60_000).includes(policy.intervalMs)
       ? policy.intervalMs : 86_400_000
     const delay = Math.max(0, retryAt - elapsed, persistedCompletedAt === undefined ? 0 : persistedCompletedAt + interval - elapsed,
       completedAt === undefined ? 0 : completedAt + interval - elapsed)
+    if (active) {
+      // A manual check or interval change can move the deadline before the dispatch microtask runs.
+      if (delay > 0) active.controller.abort()
+      return
+    }
     if (delay > 0) { timer = setTimeout(refresh, delay); return }
     const controller = new AbortController()
-    active = controller
+    const request = { controller, dispatched: false }
+    active = request
     const requestChannel = policy.channel
     const failedCheck = { success: false, retryAfterMs: undefined }
     void Promise.resolve()
-      .then(() => controller.signal.aborted ? failedCheck : input.check(requestChannel, controller.signal))
+      .then(() => {
+        if (controller.signal.aborted) return failedCheck
+        request.dispatched = true
+        return input.check(requestChannel, controller.signal)
+      })
       .catch(() => failedCheck)
       .then((result) => {
         if (controller.signal.aborted) return
@@ -77,7 +87,7 @@ export function createAppUpdateCheckScheduler(input: {
     dispose() {
       disposed = true
       clear()
-      active?.abort()
+      active?.controller.abort()
     },
   }
 }
