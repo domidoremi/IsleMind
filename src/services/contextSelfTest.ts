@@ -16,7 +16,9 @@ import {
 import { listRagEmbeddingJobs } from '@/bootstrap/knowledgeRagEvaluation'
 import { SEARCH_DIAGNOSTIC_QUERY, resolveSearchProvider } from '@/modules/integrations'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
-import { LOCAL_USER_MEMORY_SCOPE_ID, snapshotKnowledgeMemory, type KnowledgeDocumentImportIdentity } from '@/modules/knowledge'
+import {
+  buildExactKnowledgeScope, LOCAL_USER_MEMORY_SCOPE_ID, snapshotKnowledgeMemory, type KnowledgeDocumentImportIdentity,
+} from '@/modules/knowledge'
 import { snapshotProviderConfiguration } from '@/modules/providers'
 export interface ContextSelfTestStep {
   name: string
@@ -119,9 +121,13 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
     detail: importResult.message,
   })
 
+  const documentId = importResult.ok ? importedDocument?.id : undefined
+  const knowledgeSources = documentId ? [documentId] : []
+  const knowledgeScope = buildExactKnowledgeScope(knowledgeSources)
+  const knowledgeQuery = `${canary} aurora-lantern`
   const knowledgeHits = filterSelfTestHits(
-    await searchKnowledgeFts(`${canary} aurora-lantern`, 3, { signal: input.signal }),
-    canary,
+    await searchKnowledgeFts(knowledgeQuery, 3, { signal: input.signal, knowledgeScope }),
+    canary, documentId,
   )
   pushStep(buildHitStep({
     name: input.t('contextPanel.selfTest.knowledgeFts'),
@@ -132,7 +138,8 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
   }))
 
   const hybridKnowledgeHits = filterSelfTestHits(await searchKnowledgeWithFallback({
-    query: `${canary} aurora-lantern`,
+    query: knowledgeQuery,
+    knowledgeScope,
     limit: 3,
     ragMode: 'hybrid',
     embeddingMode: input.settings.embeddingMode ?? 'hybrid',
@@ -140,7 +147,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
     localEmbeddingModelSource: input.settings.localEmbeddingModelSource,
     ...(input.primaryProvider ? { provider: input.primaryProvider } : {}),
     signal: input.signal,
-  }), canary)
+  }), canary, documentId)
   pushStep(buildHitStep({
     name: input.t('contextPanel.selfTest.knowledgeHybrid'),
     hits: hybridKnowledgeHits,
@@ -150,11 +157,12 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
   }))
 
   const agenticKnowledgeHits = filterSelfTestHits(await searchAgenticKnowledgeWithScope({
-    query: `${canary} aurora-lantern`,
+    query: knowledgeQuery,
+    knowledgeScope,
     limit: 3,
     techniques: ['raptor', 'graphrag', 'colbert'],
     signal: input.signal,
-  }), canary)
+  }), canary, documentId)
   pushStep(buildHitStep({
     name: input.t('contextPanel.selfTest.knowledgeAgentic'),
     hits: agenticKnowledgeHits,
@@ -225,6 +233,8 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
   const conversation: Conversation = {
     id: conversationId,
     title: 'Context self-test',
+    knowledgeSources,
+    resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', knowledge: 'selected' },
     providerId: input.primaryProvider?.id ?? 'self-test',
     model: primaryModel ?? 'self-test-model',
     providerModelMode: 'manual',
@@ -258,7 +268,8 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
       { settings: input.settings, provider: input.primaryProvider },
     )
     const memoryCount = context.sources.filter((source) => source.type === 'memory' && source.content.includes(canary)).length
-    const knowledgeCount = context.sources.filter((source) => source.type === 'knowledge' && source.content.includes(canary)).length
+    const knowledgeCount = context.sources.filter((source) => source.type === 'knowledge' && documentId
+      && source.documentId === documentId && source.content.includes(canary)).length
     const expectedContextFound = (!memoryContextEnabled || memoryCount > 0)
       && (!knowledgeContextEnabled || knowledgeCount > 0)
     pushStep({
@@ -416,8 +427,11 @@ async function cleanupContextSelfTestArtifacts(input: {
   return { removed, failed: errors.length, errors }
 }
 
-function filterSelfTestHits(hits: RetrievalSource[], marker: string): RetrievalSource[] {
-  return hits.filter((hit) => hit.content.includes(marker) || hit.title?.includes(marker) || hit.excerpt?.includes(marker))
+function filterSelfTestHits(hits: RetrievalSource[], marker: string, documentId: string | undefined): RetrievalSource[] {
+  if (!documentId) return []
+  return hits.filter((hit) => hit.documentId === documentId && (
+    hit.content.includes(marker) || hit.title?.includes(marker) || hit.excerpt?.includes(marker)
+  ))
 }
 
 function buildHitStep(input: {

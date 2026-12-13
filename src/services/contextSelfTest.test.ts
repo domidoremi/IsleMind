@@ -39,6 +39,7 @@ jest.mock('@/modules/integrations', () => ({
 }))
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeMutationGuard'),
+  ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
   LOCAL_USER_MEMORY_SCOPE_ID: 'local-user',
 }))
 
@@ -174,6 +175,40 @@ it('passes one detached operation configuration through import, extraction, conv
     settings: reviewed, configuration: { provider: 'tavily', apiKey: 'synthetic-reviewed-key' },
   })
   expect(options.getTavilyApiKey).toHaveBeenCalledTimes(1)
+})
+
+it.each(['owned-document', 'other'] as const)('only counts knowledge hits from this import when the index returns %s', async documentId => {
+  const options = input()
+  options.settings.knowledgeEnabled = true
+  const hit = () => ({ type: 'knowledge', documentId, content: mockDocuments[0].title })
+  for (const port of [mockFts, mockHybrid, mockAgentic]) port.mockImplementationOnce(async () => [hit()])
+  mockContext.mockImplementationOnce(async () => ({ sources: [hit()] }))
+  const result = await runContextSelfTest(options)
+  const scope = { ids: new Set(['owned-document']), terms: [] }
+  expect(mockFts.mock.calls[0][2].knowledgeScope).toEqual(scope)
+  expect(mockHybrid.mock.calls[0][0].knowledgeScope).toEqual(scope)
+  expect(mockAgentic.mock.calls[0][0].knowledgeScope).toEqual(scope)
+  expect(mockContext.mock.calls[0][0]).toMatchObject({
+    knowledgeSources: ['owned-document'], resourceScopeOverride: { knowledge: 'selected' },
+  })
+  for (const name of ['knowledgeFts', 'knowledgeHybrid', 'knowledgeAgentic', 'chatContext']) {
+    expect(result.steps.find(step => step.name === `contextPanel.selfTest.${name}`)?.status)
+      .toBe(documentId === 'owned-document' ? 'ok' : 'fail')
+  }
+})
+
+it('uses an empty document selection when the import cannot provide a document', async () => {
+  const options = input()
+  options.settings.knowledgeEnabled = true
+  mockImport.mockResolvedValueOnce({ ok: false, message: 'No document' })
+  await runContextSelfTest(options)
+  const scope = { ids: new Set(), terms: [] }
+  expect(mockFts.mock.calls[0][2].knowledgeScope).toEqual(scope)
+  expect(mockHybrid.mock.calls[0][0].knowledgeScope).toEqual(scope)
+  expect(mockAgentic.mock.calls[0][0].knowledgeScope).toEqual(scope)
+  expect(mockContext.mock.calls[0][0]).toMatchObject({
+    knowledgeSources: [], resourceScopeOverride: { knowledge: 'selected' },
+  })
 })
 
 it('guards cleanup document and memory snapshots rather than deleting a replacement record', async () => {
