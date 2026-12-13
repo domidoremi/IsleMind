@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.153",
-  "sourceAndroidVersionCode": 278,
-  "includedThroughCommit": "1c140fecd7d55fb75da96206f11130b201eb4d05",
+  "sourceVersion": "1.1.154",
+  "sourceAndroidVersionCode": 279,
+  "includedThroughCommit": "45bded4bac33f30b2432a7070a5f7407fe084fd8",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.152",
-    "previousVersionCommit": "66d5c0a384537ce113f0722b4501c7b3a4789e74",
-    "previousIncludedThroughCommit": "a33613e690029b21009efb6957b2c726f42514d3",
+    "previousVersion": "1.1.153",
+    "previousVersionCommit": "7ce6b0cceb0254bc05a9551fefa62f89d6648cc0",
+    "previousIncludedThroughCommit": "1c140fecd7d55fb75da96206f11130b201eb4d05",
     "verifiedLatestPushes": [
-      "a43c9484b97affe5926b4fbc3c5aab94a550b39a",
-      "1c140fecd7d55fb75da96206f11130b201eb4d05"
+      "cb615a5b7c25f7c7d803ec691be0e3da61358386",
+      "45bded4bac33f30b2432a7070a5f7407fe084fd8"
     ],
-    "checkpointReason": "助手运行时在内存压力或后台切换暂停期间为在途工具结算分配停止态文本配额，保留原始暂停原因并同步更新执行宿主快照，避免已完成工具落入需要人工对账的不可恢复状态。待确认模型操作在会话绑定与预检全部通过后再注册活动运行并挂载外部取消信号，防止预检失败覆盖原有取消监听或将待确认运行误标为失败。助手资源与执行宿主及模型操作测试 104 项、SQLite 305 项、预算与工作流兼容检查及全仓类型检查通过。Android 真机内存压力回调与前后台切换还没验证。"
+    "checkpointReason": "批量服务商激活在任务池结算后校验中止信号，在卸载取消或意外异常时清理节流进度定时器、立即冲刷延迟持久化写入并将运行中任务收敛为失败态。可观测性导出批次评估对齐策略允许的 64 项属性预算上限，消除自定义高属性预算下的误报失败。服务商激活与通知契约 9 项单测、可观测性兼容检查、架构依赖门禁及全仓类型检查通过。Android 真机通知栏进度展示还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
