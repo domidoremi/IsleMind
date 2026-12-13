@@ -41,4 +41,15 @@ describe('Android execution deadline mirror', () => {
     for (let i = 0; i < 130; i++) expect(() => fx.mirror.schedule(() => undefined, 100)).toThrow('bridge')
     fx.dispose()
   })
+
+  it('finishes disposing every pending callback when native cancellation throws', () => {
+    const fx = setup()
+    fx.mirror.schedule(() => undefined, 100)
+    fx.mirror.schedule(() => undefined, 100)
+    fx.native.cancelExecutionTimer.mockImplementation(() => { throw new Error('bridge teardown') })
+
+    expect(() => fx.dispose()).not.toThrow()
+    expect(fx.native.cancelExecutionTimer).toHaveBeenCalledTimes(2)
+    expect(fx.remove).toHaveBeenCalledTimes(1)
+  })
 })

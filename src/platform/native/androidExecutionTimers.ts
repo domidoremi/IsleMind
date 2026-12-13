@@ -47,7 +47,9 @@ export function createAndroidExecutionTimerMirror(input: {
       if (disposed) return
       disposed = true
       unsubscribe()
-      for (const id of pending.keys()) input.native.cancelExecutionTimer(id)
+      for (const id of pending.keys()) {
+        try { input.native.cancelExecutionTimer(id) } catch { /* Bridge teardown must not strand JS callbacks. */ }
+      }
       pending.clear()
     },
   }
