@@ -180,11 +180,10 @@ export function createSqliteKnowledgeAgenticIndex(
 
   async function database(signal?: AbortSignal): Promise<SqliteDatabase> {
     throwIfAborted(signal)
-    const pending = initialized ??= (async () => {
-      await dependencies.repository.listDocuments({ signal })
-      throwIfAborted(signal)
+    const pending: Promise<SqliteDatabase> = initialized ??= (async () => {
+      // Shared initialization must survive cancellation of an individual caller.
+      await dependencies.repository.listDocuments()
       const value = await databaseProvider.get()
-      throwIfAborted(signal)
       await applySqliteMigrations(value, [{
         scope: MIGRATION_SCOPE,
         version: MIGRATION_VERSION,
@@ -242,13 +241,15 @@ export function createSqliteKnowledgeAgenticIndex(
         },
       }])
       return value
-    })()
+    })().catch((error: unknown) => {
+      if (initialized === pending) initialized = undefined
+      throw error
+    })
     try {
-      const value = await pending
+      const value = await (signal ? raceWithAbort(pending, signal) : pending)
       throwIfAborted(signal)
       return value
     } catch (error) {
-      if (initialized === pending) initialized = undefined
       throwCancellationIfAborted(signal)
       throw error
     }
@@ -1016,6 +1017,22 @@ async function getAll(
 
 function throwCancellationIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new KnowledgeAgenticIndexCancelledError()
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener('abort', onAbort)
+    const onAbort = () => {
+      cleanup()
+      reject(new KnowledgeAgenticIndexCancelledError())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => { cleanup(); resolve(value) },
+      (error) => { cleanup(); reject(error) },
+    )
+    if (signal.aborted) onAbort()
+  })
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
