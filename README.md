@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.144` |
-| Source Android versionCode | `269` |
+| Current source version | `1.1.145` |
+| Source Android versionCode | `270` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,6 +61,10 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Cancelling one hybrid knowledge search no longer makes other concurrent searches fail or causes completed index initialization to repeat.
+- Failed hybrid knowledge searches and MCP discovery stop their remaining parallel requests.
+- Leaving the saved Agent management page releases its busy state, and older operations no longer overwrite the page after returning.
+- Leaving the scene page releases pending previews and conversation captures; returning allows a new attempt while preserving unsaved drafts and writes already in progress.
 - Mem0 imports now distinguish completed saves, cancellation during writing, and storage failures correctly.
 - Leaving the desktop connection screen or changing its connection no longer lets older operations overwrite the page or interfere with new operations.
 - Failed Downloads exports on Android 9 and earlier clean up incomplete files and preserve existing backups with the same name.
@@ -113,7 +117,7 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Portable backup imports reject duplicate skill or MCP server IDs before preview or restore.
 - Cancelled conversation page requests stop before initiating SQLite reads.
 
-[Full source update notes](docs/release/v1.1.144.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.145.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -287,7 +291,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.144-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.145-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 

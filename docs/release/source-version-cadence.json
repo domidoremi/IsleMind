@@ -17,20 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.144",
-  "sourceAndroidVersionCode": 269,
-  "includedThroughCommit": "89fb1ef43de76a1302fa12d5394ffeae8492becc",
+  "sourceVersion": "1.1.145",
+  "sourceAndroidVersionCode": 270,
+  "includedThroughCommit": "47d5957e7e3e639d03bbf4f298720ecbcf9e7f4a",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.143",
-    "previousVersionCommit": "80ecfb2af9931cf275de4e5e3b71ab4491f8b05c",
-    "previousIncludedThroughCommit": "cbe200c4f5f6615ad44283026b6a2334898ca62c",
+    "previousVersion": "1.1.144",
+    "previousVersionCommit": "5a415ff23571887273fec265add79accfd314105",
+    "previousIncludedThroughCommit": "89fb1ef43de76a1302fa12d5394ffeae8492becc",
     "verifiedLatestPushes": [
-      "cd03e342764020b08f6647ec96514f034f4a93f0",
-      "b2a34a71ab879e0241ebe0f25b05d6279b550c16",
-      "89fb1ef43de76a1302fa12d5394ffeae8492becc"
+      "1619d5e830869d9adb086e98505d56ea40ceb8ce",
+      "f647eed7202d12364f35d6ab3fd4f4d91e59fbad",
+      "3fdc2a0500745b705392b669a534345c604a824b",
+      "904f2b25952ed6681c24a604814e26f7a24c3640",
+      "47d5957e7e3e639d03bbf4f298720ecbcf9e7f4a"
     ],
-    "checkpointReason": "Mem0 导入结果、桌面连接操作生命周期、旧版 Android 导出与 MCP 等主流程可靠性修复，其改动范围与用户影响足以形成补丁源码版本。portableImportSelection 与 portableDataPayload 回归测试 243 项、DesktopAgentScreen 与 DesktopSessionView 回归测试 134 项、TypeScript 全仓检查通过。Android Downloads publisher 的 13 个 ContentResolver stubbed 用例通过；真机时序还没验证。"
+    "checkpointReason": "MCP 发现与混合检索失败后取消其余并行分支、共享混合索引初始化隔离调用方取消、Agent 管理页与场景页异步操作生命周期修复，改善主要检索和编辑流程可靠性，形成补丁源码版本。Agent 相关 60 项、混合索引及查询向量与检索用例 32 项、场景组件 89 项及上游场景契约 61 项回归通过，TypeScript 全仓检查通过。真实 SQLite 3.53.2 的 158 次引用身份检查及 701/4097 分块分页排名核对通过；离线确定性向量评估的跨语言挑战仍未命中，真实模型质量、真机性能与原生 Stack 外部深链集成还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
