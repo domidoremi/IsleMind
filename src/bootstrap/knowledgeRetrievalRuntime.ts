@@ -96,42 +96,53 @@ async function loadIndexedKnowledgeSearchDriver(): Promise<AppIndexedKnowledgeSe
     },
     async searchAgenticIndexes(query, options) {
       const techniques = new Set(options.techniques ?? options.plan?.enabledTechniques ?? [])
-      const [colbert, agentic] = await Promise.all([
-        techniques.has('colbert')
-          ? knowledgeColbertIndex.search({ query, limit: options.limit, signal: options.signal })
-          : Promise.resolve([]),
-        knowledgeAgenticIndex.search({
-          query,
-          limit: options.limit,
-          techniques: [...techniques].filter((technique): technique is 'raptor' | 'graphrag' => technique === 'raptor' || technique === 'graphrag'),
-          signal: options.signal,
-          onEmbeddingResolved: options.onEmbeddingResolved,
-        }),
-      ])
-      return rerankKnowledgeSources(query, [
-        ...colbert.map((hit) => ({ ...hit, sourceUri: hit.sourceUri ?? hit.rawPath })),
-        ...agentic.map((hit): RetrievalSource => ({
-          id: hit.id,
-          type: 'knowledge',
-          title: hit.title,
-          content: hit.content,
-          excerpt: hit.excerpt,
-          documentId: hit.documentId,
-          ...(hit.chunkId === undefined ? {} : { chunkId: hit.chunkId }),
-          ...(hit.chunkIndex === undefined ? {} : { chunkIndex: hit.chunkIndex }),
-          ...(hit.semanticBoundary === undefined ? {} : { semanticBoundary: hit.semanticBoundary }),
-          ...(hit.headingPath === undefined ? {} : { headingPath: [...hit.headingPath] }),
-          ...(hit.qualityScore === undefined ? {} : { qualityScore: hit.qualityScore }),
-          ...(hit.createdAt === undefined ? {} : { createdAt: hit.createdAt }),
-          score: hit.score,
-          ...(hit.similarityScore === undefined ? {} : { similarityScore: hit.similarityScore }),
-          ...(hit.vectorScore === undefined ? {} : { vectorScore: hit.vectorScore }),
-          retrievalMode: hit.retrievalMode,
-          ...(hit.retrievalStage === undefined ? {} : { retrievalStage: hit.retrievalStage }),
-          sourceReason: hit.sourceReason,
-          sourceUri: hit.sourceUri ?? hit.rawPath,
-        })),
-      ], options.limit)
+      const controller = new AbortController()
+      const cancel = () => controller.abort(options.signal?.reason)
+      options.signal?.addEventListener('abort', cancel, { once: true })
+      if (options.signal?.aborted) cancel()
+      try {
+        const [colbert, agentic] = await Promise.all([
+          techniques.has('colbert')
+            ? knowledgeColbertIndex.search({ query, limit: options.limit, signal: controller.signal })
+            : Promise.resolve([]),
+          knowledgeAgenticIndex.search({
+            query,
+            limit: options.limit,
+            techniques: [...techniques].filter((technique): technique is 'raptor' | 'graphrag' => technique === 'raptor' || technique === 'graphrag'),
+            signal: controller.signal,
+            onEmbeddingResolved: options.onEmbeddingResolved,
+          }),
+        ])
+        return rerankKnowledgeSources(query, [
+          ...colbert.map((hit) => ({ ...hit, sourceUri: hit.sourceUri ?? hit.rawPath })),
+          ...agentic.map((hit): RetrievalSource => ({
+            id: hit.id,
+            type: 'knowledge',
+            title: hit.title,
+            content: hit.content,
+            excerpt: hit.excerpt,
+            documentId: hit.documentId,
+            ...(hit.chunkId === undefined ? {} : { chunkId: hit.chunkId }),
+            ...(hit.chunkIndex === undefined ? {} : { chunkIndex: hit.chunkIndex }),
+            ...(hit.semanticBoundary === undefined ? {} : { semanticBoundary: hit.semanticBoundary }),
+            ...(hit.headingPath === undefined ? {} : { headingPath: [...hit.headingPath] }),
+            ...(hit.qualityScore === undefined ? {} : { qualityScore: hit.qualityScore }),
+            ...(hit.createdAt === undefined ? {} : { createdAt: hit.createdAt }),
+            score: hit.score,
+            ...(hit.similarityScore === undefined ? {} : { similarityScore: hit.similarityScore }),
+            ...(hit.vectorScore === undefined ? {} : { vectorScore: hit.vectorScore }),
+            retrievalMode: hit.retrievalMode,
+            ...(hit.retrievalStage === undefined ? {} : { retrievalStage: hit.retrievalStage }),
+            sourceReason: hit.sourceReason,
+            sourceUri: hit.sourceUri ?? hit.rawPath,
+          })),
+        ], options.limit)
+      } catch (error) {
+        controller.abort(error)
+        throw error
+      } finally {
+        options.signal?.removeEventListener('abort', cancel)
+      }
     },
   })
   return indexedKnowledgeSearchDriver
