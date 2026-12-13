@@ -18,6 +18,7 @@ import type {
   TaskExecutionResult,
   TaskJournalEntry,
   TaskJournalEventType,
+  TaskPersistence,
   TaskPolicyDecision,
   TaskRuntime,
   TaskRuntimeDependencies,
@@ -37,14 +38,27 @@ interface ActiveTask {
   detachExternalCancellation?: () => void
 }
 
-export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRuntime {
-  const activeTasks = new Map<TaskId, ActiveTask>()
+// Tool invocations and startup recovery use separate runtimes over one store.
+// Keep the executor's own clock and journal observer when another caller cancels it.
+class TaskActivity {
+  readonly activeTasks = new Map<TaskId, { active: ActiveTask; dependencies: TaskRuntimeDependencies }>()
   // Reserve before the first asynchronous read. A second invocation must not
   // replace the active cancellation controller while admission is in flight.
-  const startingTasks = new Map<TaskId, Promise<void>>()
+  readonly startingTasks = new Map<TaskId, Promise<void>>()
   // A queued task has no active controller yet. Share its cancellation from
   // the first read through the terminal write, including persistence errors.
-  const pendingCancellations = new Map<TaskId, ReturnType<TaskRuntime['cancel']>>()
+  readonly pendingCancellations = new Map<TaskId, ReturnType<TaskRuntime['cancel']>>()
+}
+
+const activityByStore = new WeakMap<TaskPersistence, TaskActivity>()
+
+export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRuntime {
+  let activity = activityByStore.get(dependencies.persistence)
+  if (!activity) {
+    activity = new TaskActivity()
+    activityByStore.set(dependencies.persistence, activity)
+  }
+  const { activeTasks, startingTasks, pendingCancellations } = activity
 
   return {
     async create(input) {
@@ -153,7 +167,7 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
         }
 
         active = createPassiveTask(task)
-        activeTasks.set(taskId, active)
+        activeTasks.set(taskId, { active, dependencies })
       } finally { releaseStart() }
       try {
         await record(active, dependencies, 'task.started', {}, {
@@ -167,7 +181,7 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
         }
 
         let execution: TaskExecutionResult
-        const effects = createEffectRecorder(active, dependencies, () => activeTasks.get(taskId) === active)
+        const effects = createEffectRecorder(active, dependencies, () => activeTasks.get(taskId)?.active === active)
         try {
           try {
             execution = await executor.execute(active.task, { signal: active.controller.signal, effects: effects.recorder })
@@ -264,8 +278,8 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       }
       const starting = startingTasks.get(taskId)
       if (starting) await starting
-      const active = activeTasks.get(taskId)
-      if (active) return cancelTask(active, dependencies)
+      const owner = activeTasks.get(taskId)
+      if (owner) return cancelTask(owner.active, owner.dependencies)
 
       const pending = pendingCancellations.get(taskId)
       if (pending) return pending

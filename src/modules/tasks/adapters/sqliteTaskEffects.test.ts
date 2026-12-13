@@ -284,6 +284,35 @@ test('process loss between intent and receipt yields uncertain evidence, no auto
   } finally { f.dispose() }
 })
 
+test('a second runtime skips live SQLite tasks during recovery and can cancel their executor', async () => {
+  const f = fixture()
+  try {
+    const task = await create(f)
+    const started = Promise.withResolvers<AbortSignal>()
+    const release = Promise.withResolvers<void>()
+    const execution = f.runtime().execute(task.id, { async execute(_, { signal }) {
+      started.resolve(signal)
+      await release.promise
+      return {}
+    } })
+    const signal = await started.promise
+    const other = f.runtime()
+    const recovered = await other.recoverInterruptedTasks()
+    const cancelled = await other.cancel(task.id)
+    release.resolve()
+    const result = await execution
+
+    expect(recovered).toEqual({ ok: true, value: [] })
+    expect(cancelled).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+    expect(signal.aborted).toBe(true)
+    expect(result).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+    f.reopen()
+    expect((await f.store.list(task.id)).map(entry => entry.type)).toEqual([
+      'task.created', 'task.started', 'task.cancellation-requested', 'task.cancelled',
+    ])
+  } finally { f.dispose() }
+})
+
 test('late native receipt commits after cancellation and survives reopen without changing terminal state', async () => {
   const f = fixture()
   try {

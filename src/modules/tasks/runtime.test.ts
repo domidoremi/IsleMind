@@ -27,11 +27,12 @@ async function fixture(outcome: 'allowed' | 'requires-confirmation' = 'allowed')
     },
   }
   let now = 1
-  const runtime = createTaskRuntime({ persistence, ids: { next: () => 'task' }, clock: { now: () => ++now },
+  const createRuntime = () => createTaskRuntime({ persistence, ids: { next: () => 'task' }, clock: { now: () => ++now },
     policyEvaluator: { async evaluate() { return { outcome, reasonCode: 'test' } } } })
+  const runtime = createRuntime()
   const id = asTaskId('task')
   expect((await runtime.create({ taskId: id, toolId: 'read_file', idempotencyKey: 'read-1' })).ok).toBe(true)
-  return { runtime, id, records, journal, hooks }
+  return { runtime, createRuntime, id, records, journal, hooks }
 }
 
 test('cancel durably terminalizes a live task without freeing an uncooperative executor slot', async () => {
@@ -166,6 +167,43 @@ test('pending cancellation takes precedence over confirmation and expiration of 
   expect(await confirmation).toMatchObject({ ok: false, error: { code: 'cancelled' } })
   expect(await expiration).toMatchObject({ ok: false, error: { code: 'cancelled' } })
   expect(f.journal.map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested', 'task.cancelled'])
+})
+
+test('runtimes sharing a store wait for queued cancellation while an unrelated store can dispatch the same ID', async () => {
+  const f = await fixture()
+  const other = f.createRuntime()
+  const paused = deferred(); const disk = deferred()
+  f.hooks.read = () => { paused.resolve(); return disk.promise }
+  const cancellation = f.runtime.cancel(f.id)
+  await paused.promise
+  f.hooks.read = undefined
+  const execute = jest.fn(async () => ({}))
+  const execution = other.execute(f.id, { execute })
+  const repeated = other.cancel(f.id)
+  const independent = await fixture()
+  const separateExecution = independent.runtime.execute(independent.id, { async execute() { return {} } })
+  disk.resolve()
+
+  expect(await cancellation).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+  expect(await repeated).toEqual(await cancellation)
+  expect(await execution).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  expect(execute).not.toHaveBeenCalled()
+  expect(f.journal.map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested', 'task.cancelled'])
+  expect(await separateExecution).toMatchObject({ ok: true, value: { status: 'succeeded' } })
+})
+
+test('another runtime can stop a task during admission before the executor starts', async () => {
+  const f = await fixture()
+  const disk = deferred()
+  f.hooks.read = () => disk.promise
+  const execute = jest.fn(async () => ({}))
+  const execution = f.runtime.execute(f.id, { execute })
+  const cancellation = f.createRuntime().cancel(f.id)
+  disk.resolve()
+
+  expect(await cancellation).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+  expect(await execution).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  expect(execute).not.toHaveBeenCalled()
 })
 
 test('a failed queued cancellation blocks concurrent dispatch and releases its slot for a retry', async () => {
