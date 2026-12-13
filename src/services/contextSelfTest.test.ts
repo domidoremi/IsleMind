@@ -237,6 +237,33 @@ it('preserves both an operation failure and cleanup failure without treating cle
   })
 })
 
+it.each(['documents', 'memories'] as const)('cleans accessible artifacts when listing %s fails during cleanup', async kind => {
+  mockJobs.mockImplementationOnce(async () => {
+    const list = kind === 'documents' ? mockListDocuments : mockListMemories
+    list.mockRejectedValueOnce(new Error('Mock list unavailable'))
+    return []
+  })
+  const result = await runContextSelfTest(input())
+  expect(result.steps.find(step => step.name === 'contextPanel.selfTest.cleanup')?.status).toBe('fail')
+  expect(mockDeleteDocument.mock.calls.map(([id]) => id)).toEqual(kind === 'documents' ? [] : ['owned-document'])
+  expect(mockDeleteMemory.mock.calls.map(([id]) => id)).toEqual(kind === 'memories' ? [] : ['owned-memory'])
+})
+
+it('retains both cleanup read errors alongside the original failure', async () => {
+  const failure = new Error('Mock jobs unavailable')
+  const documents = new Error('Mock documents unavailable'), memories = new Error('Mock memories unavailable')
+  mockJobs.mockImplementationOnce(async () => {
+    mockListDocuments.mockRejectedValueOnce(documents)
+    mockListMemories.mockRejectedValueOnce(memories)
+    throw failure
+  })
+  await expect(runContextSelfTest(input())).rejects.toMatchObject({
+    name: 'ContextSelfTestCleanupError', originalError: failure, cleanupFailures: [documents, memories],
+  })
+  expect(mockDeleteDocument).not.toHaveBeenCalled()
+  expect(mockDeleteMemory).not.toHaveBeenCalled()
+})
+
 it('cleans a partly persisted import failure and preserves the original failure', async () => {
   const failure = new Error('Mock index unavailable')
   mockImport.mockImplementationOnce(async (title: string) => { mockDocuments = [document(title)]; throw failure })

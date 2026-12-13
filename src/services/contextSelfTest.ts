@@ -366,17 +366,18 @@ async function cleanupContextSelfTestArtifacts(input: {
 }): Promise<{ removed: number; failed: number; errors: unknown[] }> {
   const cleanupSignal = new AbortController().signal
   let removed = 0
-  let failed = 0
   const errors: unknown[] = []
   try {
-    const [documents, memories] = await Promise.all([
+    const [documents, memories] = await Promise.allSettled([
       knowledgeRepository.listDocuments({ signal: cleanupSignal }),
       knowledgeRepository.listMemories({ signal: cleanupSignal }),
     ])
-    const ownedDocuments = documents
+    if (documents.status === 'rejected') errors.push(documents.reason)
+    if (memories.status === 'rejected') errors.push(memories.reason)
+    const ownedDocuments = (documents.status === 'fulfilled' ? documents.value : [])
       .filter((document) => !input.existingDocumentIds.has(document.id) && document.title === input.knowledgeTitle)
       .map(document => ({ ...document }))
-    const ownedMemories = memories
+    const ownedMemories = (memories.status === 'fulfilled' ? memories.value : [])
       .filter((memory) => !input.existingMemoryIds.has(memory.id) && (
         (memory.sourceKind === 'manual' && memory.content === input.memoryContent &&
           (!input.manualMemoryId || memory.id === input.manualMemoryId))
@@ -391,7 +392,6 @@ async function cleanupContextSelfTestArtifacts(input: {
         await deleteKnowledgeDocumentRecords(document.id, { signal: cleanupSignal, expectedDocument: document })
         removed += 1
       } catch (error) {
-        failed += 1
         errors.push(error)
       }
     }
@@ -400,15 +400,13 @@ async function cleanupContextSelfTestArtifacts(input: {
         await knowledgeRepository.deleteMemory(memory.id, { signal: cleanupSignal, expectedMemory: memory })
         removed += 1
       } catch (error) {
-        failed += 1
         errors.push(error)
       }
     }
   } catch (error) {
-    failed += 1
     errors.push(error)
   }
-  return { removed, failed, errors }
+  return { removed, failed: errors.length, errors }
 }
 
 function filterSelfTestHits(hits: RetrievalSource[], marker: string): RetrievalSource[] {
