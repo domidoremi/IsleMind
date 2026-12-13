@@ -17,19 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.147",
-  "sourceAndroidVersionCode": 272,
-  "includedThroughCommit": "173edcbf47f6984c09ad8bbc714ecd03959e26b3",
+  "sourceVersion": "1.1.148",
+  "sourceAndroidVersionCode": 273,
+  "includedThroughCommit": "f05f40bb2331ddaa35ddef8f30157637b36c3afe",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.146",
-    "previousVersionCommit": "c87190e022f866d1b1cfa8d1da42238973fb60cf",
-    "previousIncludedThroughCommit": "414d528381c5efedfa583a5180ec9f47ad5b4d68",
+    "previousVersion": "1.1.147",
+    "previousVersionCommit": "6ac06a95b0defbc4f46d359a17c165935d7e7918",
+    "previousIncludedThroughCommit": "173edcbf47f6984c09ad8bbc714ecd03959e26b3",
     "verifiedLatestPushes": [
-      "2af814b26df11302f2fb108d7a1a9ee42676311d",
-      "173edcbf47f6984c09ad8bbc714ecd03959e26b3"
+      "f05f40bb2331ddaa35ddef8f30157637b36c3afe"
     ],
-    "checkpointReason": "知识检索适配器和查询向量绑定在模块加载后检查取消，避免已取消查询继续分发索引驱动、调用 Provider 入口或写入迟到的不支持日志，改善核心检索取消行为，形成补丁源码版本。检索适配器与相邻用例 30 项、仓储绑定与查询向量用例 55 项定向测试通过，TypeScript 全仓检查通过。原实现分别有 4 项和 2 项新增回归失败，修复后通过。真实 Provider 调用和真机取消行为还没验证。"
+    "checkpointReason": "运行时在 run.created 已持久化但尚未登记 activeRuns 的启动窗口内，将运行视为活跃，避免普通恢复或治理恢复误暂停；取消、暂停和转向请求在同一窗口返回可重试的冲突结果，避免与启动写入竞争，形成补丁源码版本。runtimeResources 定向回归 24 项、workflow-run 测试通过，TypeScript 全仓检查通过。真实多进程恢复、Provider 执行和真机生命周期还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
