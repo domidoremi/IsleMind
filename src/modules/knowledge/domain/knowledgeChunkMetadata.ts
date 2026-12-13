@@ -1,21 +1,24 @@
-import type { KnowledgeChunkRecord } from '../contracts'
+import { KNOWLEDGE_CHUNK_METADATA_ITEM_MAX_LENGTH, type KnowledgeChunkRecord } from '../contracts'
+import { truncateKnowledgeText } from './knowledgeText'
 
 export type KnowledgeChunkMetadata = Pick<
   KnowledgeChunkRecord,
   'semanticBoundary' | 'headingPath' | 'entities' | 'relations' | 'qualityScore' | 'rerankSignals'
 >
 
-/** Restores the metadata historically synthesized for portable snapshot chunks. */
+/** Derive the same metadata on import and when restoring legacy chunks. */
 export function buildKnowledgeChunkMetadata(content: string, title: string): KnowledgeChunkMetadata {
   const headingPath = inferHeadingPath(content, title)
-  const entities = extractEntities(content)
+  const candidates = extractEntities(content)
+  const entities = candidates.filter(entity => entity.length <= KNOWLEDGE_CHUNK_METADATA_ITEM_MAX_LENGTH)
   const semanticBoundary = inferSemanticBoundary(content)
   const qualityScore = estimateQuality(content)
   return {
     semanticBoundary,
     headingPath,
     entities,
-    relations: buildEntityRelations(entities),
+    // Removing an oversized entity must not create a link across it.
+    relations: buildEntityRelations(candidates),
     qualityScore,
     rerankSignals: {
       length: Math.min(1, content.length / 1200),
@@ -34,6 +37,7 @@ function inferHeadingPath(content: string, title: string): string[] {
     .map((line) => line.replace(/^#{1,6}\s+/, '').trim())
     .slice(0, 4)
   return [title, ...headings].filter(Boolean)
+    .map(heading => truncateKnowledgeText(heading, KNOWLEDGE_CHUNK_METADATA_ITEM_MAX_LENGTH))
 }
 
 function inferSemanticBoundary(content: string): string {
@@ -56,7 +60,8 @@ function extractEntities(content: string): string[] {
 function buildEntityRelations(entities: readonly string[]): string[] {
   const relations: string[] = []
   for (let index = 0; index < Math.min(entities.length - 1, 8); index += 1) {
-    relations.push(`${entities[index]}->${entities[index + 1]}`)
+    const relation = `${entities[index]}->${entities[index + 1]}`
+    if (relation.length <= KNOWLEDGE_CHUNK_METADATA_ITEM_MAX_LENGTH) relations.push(relation)
   }
   return relations
 }

@@ -18,6 +18,7 @@ import {
   KnowledgeRepositoryConflictError,
   KnowledgeSnapshotConflictError,
   LOCAL_USER_MEMORY_SCOPE_ID,
+  KNOWLEDGE_CHUNK_METADATA_ITEM_MAX_LENGTH,
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
   KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH,
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
@@ -2113,7 +2114,7 @@ function parseOptionalStringArray(value: string | null | undefined, label: strin
   }
   return parsed.map((item) => {
     if (typeof item !== 'string') throw new KnowledgeRepositoryDataError(`The ${label} is invalid.`)
-    return normalizeRequiredText(item, label, 512)
+    return normalizeRequiredText(item, label, KNOWLEDGE_CHUNK_METADATA_ITEM_MAX_LENGTH)
   })
 }
 

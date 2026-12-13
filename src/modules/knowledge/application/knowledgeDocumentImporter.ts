@@ -9,6 +9,8 @@ import {
   type KnowledgeDocumentImporterDependencies,
   type KnowledgeDocumentRecord,
 } from '../contracts'
+import { buildKnowledgeChunkMetadata } from '../domain/knowledgeChunkMetadata'
+import { truncateKnowledgeText } from '../domain/knowledgeText'
 import { KnowledgeDocumentImportCancelledError, KnowledgeDocumentImportDataError } from './knowledgeDocumentImport'
 
 const DEFAULT_TARGET_CHUNK_LENGTH = 1_200
@@ -41,7 +43,7 @@ export function createKnowledgeDocumentImporter(
         ?? normalizeKnowledgeSourceLabel(input.rawPath)
         ?? normalizeKnowledgeSourceLabel(input.title)
       const chunks = drafts.map((draft, ordinal): KnowledgeChunkRecord => {
-        const metadata = buildChunkMetadata(draft.content, input.title)
+        const metadata = buildKnowledgeChunkMetadata(draft.content, input.title)
         return {
           schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA,
           id: ids.next('knowledge-chunk'),
@@ -103,8 +105,7 @@ export function createKnowledgeDocumentImporter(
 function indexFailureMessage(error: unknown): string {
   const message = error instanceof Error && error.message.trim()
   if (!message) return 'Knowledge index synchronization failed.'
-  if (message.length <= KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH) return message
-  return `${message.slice(0, KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, '')}…`
+  return truncateKnowledgeText(message, KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH)
 }
 
 interface ChunkDraft {
@@ -170,62 +171,6 @@ function segmentSentences(text: string): string[] {
     } catch {}
   }
   return text.match(/[^。！？!?;；\n]+[。！？!?;；]*|[。！？!?;；]+|\n+/g) ?? [text]
-}
-
-function buildChunkMetadata(content: string, title: string): Pick<
-  KnowledgeChunkRecord,
-  'semanticBoundary' | 'headingPath' | 'entities' | 'relations' | 'qualityScore' | 'rerankSignals'
-> {
-  const headingPath = [title, ...content.split('\n')
-    .map((line) => line.trim())
-    .filter((line) => /^#{1,6}\s+/.test(line))
-    .map((line) => line.replace(/^#{1,6}\s+/, '').trim())
-    .slice(0, 4)].filter(Boolean)
-  const entities = extractEntities(content)
-  const semanticBoundary = inferSemanticBoundary(content)
-  const qualityScore = estimateQuality(content)
-  return {
-    semanticBoundary,
-    headingPath,
-    entities,
-    relations: entities.slice(0, 9).flatMap((entity, index, values) =>
-      index + 1 < values.length ? [`${entity}->${values[index + 1]}`] : []),
-    qualityScore,
-    rerankSignals: {
-      length: Math.min(1, content.length / 1_200),
-      structure: semanticBoundary === 'heading' || semanticBoundary === 'list' ? 1 : 0,
-      entityDensity: Math.min(1, entities.length / 8),
-      quality: qualityScore,
-    },
-  }
-}
-
-function inferSemanticBoundary(content: string): string {
-  const firstLine = content.split('\n').map((line) => line.trim()).find(Boolean)
-  if (!firstLine) return 'body'
-  if (/^#{1,6}\s+/.test(firstLine)) return 'heading'
-  if (/^[-*]\s+|\d+[.)]\s+/.test(firstLine)) return 'list'
-  return 'sentence'
-}
-
-function extractEntities(content: string): string[] {
-  const entities = new Set<string>()
-  for (const match of content.match(/\b[A-Z][A-Za-z0-9_-]{2,}\b/g) ?? []) entities.add(match)
-  for (const match of content.match(/[\u3400-\u9fff]{2,10}/g) ?? []) {
-    if (!/^(这个|那个|我们|你们|他们|以及|或者|但是|因为|所以)$/.test(match)) entities.add(match)
-  }
-  return Array.from(entities).slice(0, 16)
-}
-
-function estimateQuality(content: string): number {
-  const trimmed = content.trim()
-  if (!trimmed) return 0
-  const lengthScore = trimmed.length < 120
-    ? trimmed.length / 120
-    : trimmed.length <= 1_600 ? 1 : Math.max(0.4, 1 - (trimmed.length - 1_600) / 3_200)
-  const structure = /(^|\n)#{1,6}\s|\n[-*]\s|\n\d+[.)]/.test(trimmed) ? 0.1 : 0
-  const sentenceCount = (trimmed.match(/[。！？.!?]/g) ?? []).length
-  return Number(Math.min(1, 0.78 * lengthScore + structure + Math.min(0.12, sentenceCount / 24)).toFixed(3))
 }
 
 function normalizeKnowledgeSourceLabel(value: string | undefined): string | undefined {

@@ -5,6 +5,7 @@ const {
   createSqliteKnowledgeRepository,
 } = require('../src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts')
 const { createKnowledgeDocumentImporter } = require('../src/modules/knowledge/application/knowledgeDocumentImporter.ts')
+const { createPortableKnowledgeSnapshotService } = require('../src/modules/knowledge/application/portableKnowledgeSnapshot.ts')
 const {
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
@@ -85,6 +86,53 @@ function importDocument(repository, synchronize, options = { signal: new AbortCo
     ids: { next: prefix => `${prefix}-import` },
   }).import({ title: 'Notes', mimeType: 'text/plain', size: 5, text: 'Notes' }, options)
 }
+
+function restoreChunk(repository, record) {
+  return createPortableKnowledgeSnapshotService({
+    repository, replaceSnapshot: repository.replaceSnapshot,
+    clock: { now: () => 100 }, fallbackChunkTitle: () => 'Notes',
+  }).importSnapshot({ memories: [], documents: [document(record.documentId)], chunks: [record] })
+}
+
+const exactHeading = '甲'.repeat(510) + '🟦'
+const left = 'A'.repeat(256)
+const right = 'B'.repeat(254)
+for (const [name, content, expected] of [
+  ['headings', `## ${exactHeading}\n## ${exactHeading}尾`, { headingPath: ['Notes', exactHeading, '甲'.repeat(510) + '…'] }],
+  ['entities', `Alpha ${'X'.repeat(513)} Beta Gamma ${'Y'.repeat(512)}`, {
+    entities: ['Alpha', 'Beta', 'Gamma', 'Y'.repeat(512)], relations: ['Beta->Gamma'],
+  }],
+  ['relations', `${left} ${right} ${'C'.repeat(257)} Delta`, {
+    entities: [left, right, 'C'.repeat(257), 'Delta'], relations: [`${left}->${right}`, `${'C'.repeat(257)}->Delta`],
+  }],
+]) {
+  check(`import preserves text and bounds derived ${name}`, async ({ repository }) => {
+    const result = await createKnowledgeDocumentImporter({ repository, index: { synchronize: async () => {} } })
+      .import({ title: 'Notes', mimeType: 'text/plain', size: content.length, text: content }, { signal: new AbortController().signal })
+    assert.equal((await repository.listDocuments())[0].status, 'ready')
+    const [saved] = await repository.listChunks(result.documentId)
+    assert.equal(saved.content, content)
+    for (const [field, value] of Object.entries(expected)) assert.deepEqual(saved[field], value)
+  })
+
+  check(`legacy restore preserves text and bounds missing ${name}`, async ({ repository }) => {
+    await restoreChunk(repository, { ...chunk('legacy'), title: 'Notes', content })
+    const [restored] = await repository.listChunks('legacy')
+    assert.equal(restored.content, content)
+    for (const [field, value] of Object.entries(expected)) assert.deepEqual(restored[field], value)
+  })
+}
+
+check('restore still rejects explicit oversized metadata before replacing existing documents', async ({ repository }) => {
+  const original = document('original')
+  await repository.saveDocument(original, [chunk(original.id)])
+  for (const field of ['headingPath', 'entities', 'relations']) {
+    await assert.rejects(restoreChunk(repository, { ...chunk('legacy'), [field]: ['x'.repeat(513)] }), {
+      name: 'KnowledgeRepositoryDataError',
+    })
+  }
+  assert.deepEqual(await repository.listDocuments(), [original])
+})
 
 check('a previously stored long index error remains readable and can be cleared on recovery', async ({ repository, native }) => {
   const original = document('previous')
