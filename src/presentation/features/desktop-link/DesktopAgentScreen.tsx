@@ -35,7 +35,7 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
   const [created, setCreated] = useState<{ sessionId: string; pairing: string; unknown: boolean }>()
   const actionInFlight = useRef(false); const opening = useRef(false)
   const createLease = useRef<{ key: string; index: number; expires: number } | undefined>(undefined)
-  const alive = useRef(true); const poll = useRef<PollCycle | null>(null)
+  const poll = useRef<PollCycle | null>(null)
   const refresh = useCallback(async () => {
     const cycle = poll.current
     if (!cycle || cycle.port !== port || cycle.reading) return
@@ -64,22 +64,25 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
     } catch { if (poll.current === cycle) setError(true) } finally { cycle.reading = false }
   }, [port])
   useEffect(() => {
-    alive.current = true
-    poll.current = { port, reading: false, checkingStatus: false, statusIndex: 0 }
-    let disposed = false
+    const cycle: PollCycle = { port, reading: false, checkingStatus: false, statusIndex: 0 }
+    poll.current = cycle
+    actionInFlight.current = false; opening.current = false; createLease.current = undefined
+    setAvailable(undefined); setState(undefined); setSelected(''); setSas(''); setBusy(false); setError(false); setNextSessions('')
+    setOptionsOpen(false); setNewSessionOpen(false); setCatalogIndex(''); setCreating(undefined); setCreated(undefined)
     let timer: ReturnType<typeof setInterval> | undefined
     void port.available().then(value => {
-      if (disposed) return
+      if (poll.current !== cycle) return
       setAvailable(value)
       if (value) {
         void refresh()
-        timer = setInterval(() => { if (alive.current) void refresh() }, 750)
+        timer = setInterval(() => { if (poll.current === cycle) void refresh() }, 750)
       }
-    }).catch(() => { if (!disposed) { setAvailable(false); setError(true) } })
-    return () => { disposed = true; alive.current = false; poll.current = null; if (timer) clearInterval(timer) }
+    }).catch(() => { if (poll.current === cycle) { setAvailable(false); setError(true) } })
+    return () => { poll.current = null; if (timer) clearInterval(timer) }
   }, [port, refresh])
   useEffect(() => {
-    if (!creating || !state?.connected || busy || opening.current) return
+    const cycle = poll.current
+    if (!cycle || cycle.port !== port || cycle.latest !== state || !creating || !state?.connected || busy || opening.current) return
     if (pairingKey(state) !== creating.pairing) { setCreating(undefined); return }
     const receipt = state.receipts.find(r => r.commandId === creating.commandId)
     if (!receipt || receipt.status < 5) return
@@ -91,18 +94,25 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
     opening.current = true
     setBusy(true)
     void port.execute({ type: 'session', sessionId }).then(async result => {
+      if (poll.current !== cycle) return
       const message = (result as BridgeMessage)?.message
       if (!message || !('sessionSnapshot' in message) || message.sessionSnapshot.sessionId !== sessionId) throw new Error('Session unavailable')
       const next = await port.state()
+      if (poll.current !== cycle) return
       if (!next.connected || pairingKey(next) !== creating.pairing || !next.sessions.some(s => s.sessionId === sessionId)) throw new Error('Session unavailable')
-      if (alive.current) { setState(next); setSelected(sessionId); setCreated(undefined); setError(false) }
-    }).catch(() => { if (alive.current) setError(true) }).finally(() => { opening.current = false; if (alive.current) setBusy(false) })
+      cycle.latest = next
+      setState(next); setSelected(sessionId); setCreated(undefined); setError(false)
+    }).catch(() => { if (poll.current === cycle) setError(true) }).finally(() => {
+      if (poll.current === cycle) { opening.current = false; setBusy(false) }
+    })
   }, [busy, creating, selected, state, port])
   const run = async (action: DesktopAction) => {
-    if (actionInFlight.current || opening.current) return
+    const cycle = poll.current
+    if (!cycle || cycle.port !== port || actionInFlight.current || opening.current) return
     actionInFlight.current = true; setBusy(true); setError(false)
     try {
       const result = await port.execute(action) as BridgeMessage
+      if (poll.current !== cycle) return
       if (result?.message && 'error' in result.message) throw new Error('Operation unavailable')
       if (result?.message && 'sessionsPage' in result.message) setNextSessions(result.message.sessionsPage.nextPageCursor)
       if (action.type === 'session') {
@@ -121,48 +131,51 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
       if (action.type === 'connect' || action.type === 'confirmPairing' || action.type === 'recoverPairing') {
         setSas(''); setSelected(''); setOptionsOpen(false); setNewSessionOpen(false); setNextSessions(''); createLease.current = undefined
         const page = await port.execute({ type: 'sessions', cursor: '' }) as BridgeMessage
+        if (poll.current !== cycle) return
         if (!page.message || !('sessionsPage' in page.message)) throw new Error('Sessions unavailable')
         setNextSessions(page.message.sessionsPage.nextPageCursor)
       }
       await refresh()
-    } catch { setError(true); await refresh() } finally { actionInFlight.current = false; setBusy(false) }
+    } catch { if (poll.current === cycle) { setError(true); await refresh() } }
+    finally { if (poll.current === cycle) { actionInFlight.current = false; setBusy(false) } }
   }
   const createSession = async (choice: string) => {
-    if (!alive.current || actionInFlight.current || opening.current || creationPending || !state) return
+    const cycle = poll.current
+    if (!cycle || cycle.port !== port || cycle.latest !== state || actionInFlight.current || opening.current || creationPending || !state) return
     const index = Number(choice); const targetKey = createTargetKey(state, index)
     if (!choice || !targetKey) return
     actionInFlight.current = true; setBusy(true); setError(false)
     let beforeSubmit: DesktopNativeView | undefined
     try {
       const current = await port.state()
-      if (!alive.current) return
+      if (poll.current !== cycle) return
       if (createTargetKey(current, index) !== targetKey) throw new Error('Project changed')
       const cached = createLease.current
       if (!cached || cached.key !== targetKey || cached.index !== index || cached.expires <= Date.now()) {
         const response = await port.execute({ type: 'acquireCreate', catalogIndex: index }) as BridgeMessage
-        if (!alive.current) return
+        if (poll.current !== cycle) return
         const lease = response?.message && 'leaseResponse' in response.message ? response.message.leaseResponse.result : null
         if (!lease || !('granted' in lease) || !(lease.granted.remainingTtlMs > 0)) throw new Error('Control unavailable')
         createLease.current = { key: targetKey, index, expires: Date.now() + lease.granted.remainingTtlMs - 250 }
       }
       beforeSubmit = await port.state()
-      if (!alive.current) return
+      if (poll.current !== cycle) return
       if (createTargetKey(beforeSubmit, index) !== targetKey) throw new Error('Project changed')
       const response = await port.execute({ type: 'create', catalogIndex: index }) as BridgeMessage
-      if (!alive.current) return
+      if (poll.current !== cycle) return
       const result = response?.message && 'submitResponse' in response.message ? response.message.submitResponse.result : null
       if (!result || !('durableReceipt' in result)) throw new Error('Creation not confirmed')
       const receipt = result.durableReceipt
       if (receipt.operation !== 1 || !receipt.commandId || ![1, 2, 3, 4, 5, 9].includes(receipt.status)) throw new Error('Creation not completed')
       setCreating({ commandId: receipt.commandId, pairing: pairingKey(beforeSubmit) }); setNewSessionOpen(false)
     } catch {
-      if (!alive.current) return
+      if (poll.current !== cycle) return
       setError(true)
       // A transport failure may follow submission. Track the original command instead of submitting again.
       if (beforeSubmit) {
         try {
           const next = await port.state()
-          if (!alive.current) return
+          if (poll.current !== cycle) return
           const previous = new Set([...beforeSubmit.pendingCommands, ...beforeSubmit.receipts.map(r => r.commandId)])
           const candidates = new Set([...next.receipts.filter(r => r.operation === 1).map(r => r.commandId), ...next.pendingCommands].filter(id => !previous.has(id)))
           if (candidates.size === 1 && pairingKey(next) === pairingKey(beforeSubmit)) {
@@ -172,19 +185,25 @@ export function DesktopAgentScreen({ port }: { port: DesktopLinkPort }) {
         } catch { /* The native outbox retains any submitted command. */ }
       }
     } finally {
-      if (alive.current) await refresh()
-      actionInFlight.current = false
-      if (alive.current) setBusy(false)
+      if (poll.current === cycle) {
+        await refresh()
+        if (poll.current === cycle) { actionInFlight.current = false; setBusy(false) }
+      }
     }
   }
   const scan = async () => {
-    if (actionInFlight.current || opening.current || (sas && sas === state?.sas)) return
+    const cycle = poll.current
+    if (!cycle || cycle.port !== port || actionInFlight.current || opening.current || (sas && sas === state?.sas)) return
     actionInFlight.current = true; setBusy(true); setError(false); setSas('')
-    try { setSas(await port.scanPairing()); await refresh() } catch { setError(true) }
-    finally { actionInFlight.current = false; setBusy(false) }
+    try {
+      const code = await port.scanPairing()
+      if (poll.current !== cycle) return
+      setSas(code); await refresh()
+    } catch { if (poll.current === cycle) setError(true) }
+    finally { if (poll.current === cycle) { actionInFlight.current = false; setBusy(false) } }
   }
   const session = state?.sessions.find(s => s.sessionId === selected)
-  if (session && state) return <DesktopSessionView key={session.sessionId} session={session} state={state} port={port} refresh={refresh} back={() => setSelected('')} />
+  if (session && state && poll.current?.port === port) return <DesktopSessionView key={session.sessionId} session={session} state={state} port={port} refresh={refresh} back={() => setSelected('')} />
   const body = [colors.design?.semantic.typography.body, { color: colors.textSecondary }]
   const hasPendingPairing = Boolean(sas && sas === state?.sas)
   const catalog = state?.bootstrap?.agentCatalog

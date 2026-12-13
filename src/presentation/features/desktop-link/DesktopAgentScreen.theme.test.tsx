@@ -6,6 +6,7 @@ import { DesktopAgentScreen } from './DesktopAgentScreen'
 
 let mockFamily: CanonicalThemeId = 'minimal'
 let mockMode: 'light' | 'dark' = 'light'
+const mockSessionRenders: Array<{ sessionId: string; port: DesktopLinkPort }> = []
 
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({ colors: require('@/theme/colors').getColors(mockMode, mockFamily) }) }))
@@ -13,8 +14,9 @@ jest.mock('@/presentation/layout/useWorkspaceLayout', () => ({ useWorkspaceLayou
 jest.mock('@/components/ui/AppScrollView', () => ({ FlatList: require('react-native').FlatList }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null, appIconStroke: {} }))
 jest.mock('@/presentation/layout/WorkspaceSurface', () => ({ WorkspaceSurface: require('react-native').View }))
-jest.mock('./DesktopSessionView', () => ({ DesktopSessionView: ({ session }: { session: { sessionId: string } }) => {
+jest.mock('./DesktopSessionView', () => ({ DesktopSessionView: ({ session, port }: { session: { sessionId: string }; port: DesktopLinkPort }) => {
   const { Text } = require('react-native')
+  mockSessionRenders.push({ sessionId: session.sessionId, port })
   return <Text>{`session:${session.sessionId}`}</Text>
 } }))
 jest.mock('@/components/ui/isle', () => {
@@ -89,6 +91,83 @@ it('connects from the focused offline page, then opens a listed session', async 
   await fireEvent.press(connect)
   await fireEvent.press(await screen.findByRole('button', { name: 'Fix the calendar' }))
   await screen.findByText('session:one')
+  await screen.unmount()
+})
+
+it('does not request sessions when a connection finishes after leaving', async () => {
+  let finishConnect!: () => void
+  const connecting = new Promise<void>(resolve => { finishConnect = resolve })
+  const execute = jest.fn(async (action: DesktopAction) => {
+    if (action.type === 'connect') { await connecting; return {} }
+    return { message: { sessionsPage: { sessions: [], nextPageCursor: '' } } }
+  })
+  const native = port(true, { devices: [{ deviceId: 'computer-a', endpoint: 'tcp://computer' }] })
+  const screen = await render(<DesktopAgentScreen port={{ ...native, execute }} />)
+  await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.connectComputer' }))
+  expect(execute.mock.calls.map(([action]) => action)).toEqual([{ type: 'connect', deviceId: 'computer-a' }])
+
+  await screen.unmount()
+  await act(async () => { finishConnect() })
+
+  expect(execute.mock.calls.map(([action]) => action)).toEqual([{ type: 'connect', deviceId: 'computer-a' }])
+})
+
+it('never renders an old session with a replacement port', async () => {
+  mockSessionRenders.length = 0
+  const session = { sessionId: 'old-session', state: 2 } as DesktopNativeView['sessions'][number]
+  const native = {
+    ...port(true, { ...connectedView(), sessions: [session] }),
+    execute: jest.fn(async () => ({ message: { sessionSnapshot: session } })),
+  }
+  const screen = await render(<DesktopAgentScreen port={native} />)
+  await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.untitledSession' }))
+  expect(screen.getByText('session:old-session')).toBeTruthy()
+  expect(mockSessionRenders).toContainEqual({ sessionId: 'old-session', port: native })
+
+  const replacement = port(true, connectedView())
+  await screen.rerender(<DesktopAgentScreen port={replacement} />)
+
+  expect(mockSessionRenders.some(render => render.sessionId === 'old-session' && render.port === replacement)).toBe(false)
+  expect(screen.queryByText('session:old-session')).toBeNull()
+  expect(screen.getByRole('button', { name: 'desktopAgent.newSession' })).not.toBeDisabled()
+  await screen.unmount()
+})
+
+it.each(['resolved', 'rejected'] as const)('retires a %s scan when the port changes and permits a new scan', async outcome => {
+  let finishScan!: (code: string) => void
+  let failScan!: (error: Error) => void
+  const scanning = new Promise<string>((resolve, reject) => { finishScan = resolve; failScan = reject })
+  const oldRead = jest.fn(port(true).state)
+  const oldPort = { ...port(true), state: oldRead, scanPairing: jest.fn(() => scanning) }
+  const replacement = port(true)
+  let finishReplacement!: () => void
+  const replacementScan = new Promise<void>(resolve => { finishReplacement = resolve })
+  const scanPairing = jest.fn(async () => { await replacementScan; return replacement.scanPairing() })
+  const screen = await render(<DesktopAgentScreen port={oldPort} />)
+  await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.pair' }))
+  expect(oldPort.scanPairing).toHaveBeenCalledTimes(1)
+
+  await screen.rerender(<DesktopAgentScreen port={{ ...replacement, scanPairing }} />)
+  const pair = screen.getByRole('button', { name: 'desktopAgent.pair' })
+  expect(pair).not.toBeDisabled()
+  await fireEvent.press(pair)
+  expect(pair).toBeDisabled()
+
+  await act(async () => {
+    if (outcome === 'resolved') finishScan('87654321')
+    else failScan(new Error('The previous scanner failed'))
+  })
+
+  expect(oldRead).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText('desktopAgent.error')).toBeNull()
+  expect(screen.queryByText('87654321')).toBeNull()
+  expect(pair).toBeDisabled()
+  await fireEvent.press(pair)
+  expect(scanPairing).toHaveBeenCalledTimes(1)
+
+  await act(async () => { finishReplacement() })
+  await screen.findByText('12345678')
+  expect(screen.getByRole('button', { name: 'desktopAgent.confirmPair' })).not.toBeDisabled()
   await screen.unmount()
 })
 
@@ -193,8 +272,9 @@ it.each([true, false])('creates once and keeps an entry point if opening it init
   await screen.unmount()
 })
 
-it.each(['initial snapshot', 'control lease', 'final snapshot'] as const)(
-  'does not submit a creation after leaving while the %s is pending', async phase => {
+it.each((['leaving', 'changing ports'] as const).flatMap(boundary =>
+  (['initial snapshot', 'control lease', 'final snapshot'] as const).map(phase => ({ boundary, phase }))))(
+  'does not submit a creation after $boundary while the $phase is pending', async ({ boundary, phase }) => {
     jest.useFakeTimers()
     let resume!: () => void
     const delayed = new Promise<void>(resolve => { resume = resolve })
@@ -221,12 +301,67 @@ it.each(['initial snapshot', 'control lease', 'final snapshot'] as const)(
       expect(execute.mock.calls.map(([action]) => action)).toEqual(expectedActions)
       expect(state).toHaveBeenCalledTimes(expectedReads)
 
-      await screen.unmount()
+      if (boundary === 'leaving') await screen.unmount()
+      else {
+        await screen.rerender(<DesktopAgentScreen port={port(true, connectedView())} />)
+        expect(screen.getByRole('button', { name: 'desktopAgent.newSession' })).not.toBeDisabled()
+      }
       await act(async () => { resume() })
 
       expect(execute.mock.calls.map(([action]) => action)).toEqual(expectedActions)
       expect(state).toHaveBeenCalledTimes(expectedReads)
+      if (boundary === 'changing ports') await screen.unmount()
     } finally { resume(); jest.useRealTimers() }
+  },
+)
+
+it.each((['leaving', 'changing ports'] as const).flatMap(boundary =>
+  (['session response', 'session snapshot'] as const).map(phase => ({ boundary, phase }))))(
+  'retires automatic opening after $boundary while the $phase is pending', async ({ boundary, phase }) => {
+    let resume!: () => void
+    const delayed = new Promise<void>(resolve => { resume = resolve })
+    let view = connectedView()
+    let opening = false
+    const state = jest.fn(async () => {
+      if (opening && phase === 'session snapshot') await delayed
+      return view
+    })
+    const execute = jest.fn(async (action: DesktopAction) => {
+      if (action.type === 'acquireCreate') return { message: { leaseResponse: { result: { granted: { remainingTtlMs: 15000 } } } } }
+      if (action.type === 'create') {
+        const receipt = { commandId: 'create-one', operation: 1, status: 5, sessionId: 'old-session' }
+        view = { ...view, receipts: [receipt] as unknown as DesktopNativeView['receipts'] }
+        return { message: { submitResponse: { result: { durableReceipt: receipt } } } }
+      }
+      if (action.type === 'session') {
+        opening = true
+        if (phase === 'session response') await delayed
+        const session = { sessionId: action.sessionId } as DesktopNativeView['sessions'][number]
+        view = { ...view, sessions: [session] }
+        return { message: { sessionSnapshot: session } }
+      }
+      return {}
+    })
+    const screen = await render(<DesktopAgentScreen port={{ ...port(true), state, execute }} />)
+    await fireEvent.press(await screen.findByRole('button', { name: 'desktopAgent.newSession' }))
+    expect(opening).toBe(true)
+    const readsBeforeLeaving = state.mock.calls.length
+    expect(readsBeforeLeaving).toBe(phase === 'session response' ? 4 : 5)
+
+    if (boundary === 'leaving') await screen.unmount()
+    else await screen.rerender(<DesktopAgentScreen port={port(true, connectedView())} />)
+    await act(async () => { resume() })
+
+    expect(state).toHaveBeenCalledTimes(readsBeforeLeaving)
+    expect(execute.mock.calls.map(([action]) => action)).toEqual([
+      { type: 'acquireCreate', catalogIndex: 0 }, { type: 'create', catalogIndex: 0 }, { type: 'session', sessionId: 'old-session' },
+    ])
+    if (boundary === 'changing ports') {
+      expect(screen.getByRole('button', { name: 'desktopAgent.newSession' })).not.toBeDisabled()
+      expect(screen.queryByText('session:old-session')).toBeNull()
+      expect(screen.queryByText('desktopAgent.error')).toBeNull()
+      await screen.unmount()
+    }
   },
 )
 
