@@ -10,20 +10,27 @@ import {
 import {
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
+  KNOWLEDGE_LOCAL_HASH_MODEL_ID,
   KnowledgeRepositoryConflictError,
   KnowledgeSnapshotConflictError,
   type KnowledgeChunkRecord,
   type KnowledgeDocumentMutationOptions,
   type KnowledgeDocumentRecord,
+  type KnowledgeQueryEmbeddingUseCase,
+  type KnowledgeQueryEmbeddingUseCaseDependencies,
   type KnowledgeRepositorySnapshot,
 } from '@/modules/knowledge'
+import type { AIProvider } from '@/types/providerContracts'
 
 jest.mock('@/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => ({ get: jest.fn() }) }))
 jest.mock('@/modules/providers', () => ({
   ...jest.requireActual('@/modules/providers/providerConfigurationMutation'),
   getProviderCompatibilityEvidenceForProvider: () => ({ id: 'test' }),
   providerCompatibilityCapabilityCanBeSentForProvider: () => true,
+  resolveProviderCompatibilityCapabilityStatus: () => 'unsupported',
 }))
+jest.mock('./providerRuntime', () => ({ __esModule: true, then: jest.fn(), embedProviderText: jest.fn() }))
+jest.mock('@/services/runtimeHealthLog', () => ({ __esModule: true, then: jest.fn(), logContextOperation: jest.fn() }))
 jest.mock('@/modules/knowledge', () => {
   const repository = {
     listDocuments: jest.fn(), listChunks: jest.fn(), loadSnapshot: jest.fn(), updateDocumentStatus: jest.fn(),
@@ -34,9 +41,9 @@ jest.mock('@/modules/knowledge', () => {
   const agentic = { deleteDocument: jest.fn(), clear: jest.fn(), synchronize: jest.fn() }
   return {
     ...jest.requireActual('@/modules/knowledge'),
-    createKnowledgeQueryEmbeddingUseCase: () => ({}),
+    createKnowledgeQueryEmbeddingUseCase: jest.fn(jest.requireActual('@/modules/knowledge').createKnowledgeQueryEmbeddingUseCase),
     createSqliteKnowledgeRepository: () => repository,
-    createSqliteKnowledgeHybridIndex: () => hybrid,
+    createSqliteKnowledgeHybridIndex: jest.fn(() => hybrid),
     createSqliteKnowledgeColbertIndex: () => colbert,
     createSqliteKnowledgeAgenticIndex: () => agentic,
     testRepository: repository, testHybrid: hybrid, testColbert: colbert, testAgentic: agentic,
@@ -45,7 +52,10 @@ jest.mock('@/modules/knowledge', () => {
 
 const {
   testRepository: repository, testHybrid: hybrid, testColbert: colbert, testAgentic: agentic,
+  createKnowledgeQueryEmbeddingUseCase: queryEmbeddingFactory, createSqliteKnowledgeHybridIndex: hybridIndexFactory,
 } = jest.requireMock('@/modules/knowledge')
+const queryEmbedding: KnowledgeQueryEmbeddingUseCase<AIProvider> = hybridIndexFactory.mock.calls[0][1].queryEmbedding
+const queryEmbeddingDependencies: KnowledgeQueryEmbeddingUseCaseDependencies<AIProvider> = queryEmbeddingFactory.mock.calls[0][0]
 const reviewed: KnowledgeDocumentRecord = {
   schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: 'reviewed', title: 'Reviewed document',
   mimeType: 'text/plain', size: 16, chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1,
@@ -66,6 +76,96 @@ beforeEach(() => {
     colbert.deleteDocument, colbert.clear, colbert.synchronize,
     agentic.deleteDocument, agentic.clear, agentic.synchronize,
   ]) method.mockResolvedValue(undefined)
+})
+
+describe('query embedding module loading', () => {
+  const provider: AIProvider = {
+    id: 'embedding-fixture', type: 'openai', name: 'Embedding fixture', apiKey: 'fixture',
+    models: ['test-embedding'], enabled: true,
+  }
+  const providerRuntime = jest.requireMock('./providerRuntime')
+  const runtimeHealthLog = jest.requireMock('@/services/runtimeHealthLog')
+
+  function delayModule(providerSupportsEmbeddings: boolean) {
+    const module = providerSupportsEmbeddings ? providerRuntime : runtimeHealthLog
+    const exports = providerSupportsEmbeddings
+      ? { embedProviderText: providerRuntime.embedProviderText }
+      : { logContextOperation: runtimeHealthLog.logContextOperation }
+    let imported!: () => void, release!: () => void
+    const requested = new Promise<void>(resolve => { imported = resolve })
+    const ready = new Promise<void>(resolve => { release = resolve })
+    // Babel's dynamic import assimilates the mocked module as a thenable.
+    module.then.mockImplementationOnce((resolve: (value: typeof exports) => void) => {
+      imported()
+      void ready.then(() => resolve(exports))
+    })
+    return { requested, release }
+  }
+
+  beforeEach(() => {
+    providerRuntime.embedProviderText.mockResolvedValue({ embedding: [0.25, 0.75], model: 'test-embedding' })
+    runtimeHealthLog.logContextOperation.mockResolvedValue(undefined)
+  })
+  afterEach(() => jest.restoreAllMocks())
+
+  it.each([true, false])('does not dispatch after cancellation during module loading (provider support: %s)', async providerSupportsEmbeddings => {
+    const loading = delayModule(providerSupportsEmbeddings)
+    const adapter = jest.spyOn(queryEmbeddingDependencies, providerSupportsEmbeddings ? 'embedWithProvider' : 'notifyProviderUnsupported')
+    const controller = new AbortController()
+    const onResolved = jest.fn()
+    const pending = queryEmbedding.resolve({
+      query: 'fixture query', embeddingMode: 'provider', availableSources: ['provider'],
+      provider, providerConfigured: true, providerSupportsEmbeddings, signal: controller.signal, onResolved,
+    })
+    await loading.requested
+    const admitted = Promise.resolve(adapter.mock.results[0].value)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'KnowledgeQueryEmbeddingCancelledError' })
+    expect(providerRuntime.embedProviderText).not.toHaveBeenCalled()
+    expect(runtimeHealthLog.logContextOperation).not.toHaveBeenCalled()
+
+    loading.release()
+    await Promise.allSettled([admitted])
+
+    expect(providerRuntime.embedProviderText).not.toHaveBeenCalled()
+    expect(runtimeHealthLog.logContextOperation).not.toHaveBeenCalled()
+    expect(onResolved).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('dispatches after module loading for an active query (provider support: %s)', async providerSupportsEmbeddings => {
+    const loading = delayModule(providerSupportsEmbeddings)
+    const signal = new AbortController().signal
+    const onResolved = jest.fn()
+    const pending = queryEmbedding.resolve({
+      query: 'fixture query', embeddingMode: 'provider', availableSources: ['provider'],
+      provider, providerConfigured: true, providerSupportsEmbeddings, signal, onResolved,
+    })
+    await loading.requested
+    expect(providerRuntime.embedProviderText).not.toHaveBeenCalled()
+    expect(runtimeHealthLog.logContextOperation).not.toHaveBeenCalled()
+    loading.release()
+    const result = await pending
+
+    if (providerSupportsEmbeddings) {
+      expect(providerRuntime.embedProviderText).toHaveBeenCalledTimes(1)
+      expect(providerRuntime.embedProviderText).toHaveBeenCalledWith(provider, 'fixture query', { signal })
+      expect(runtimeHealthLog.logContextOperation).not.toHaveBeenCalled()
+      expect(result).toEqual({ embedding: [0.25, 0.75], model: expect.stringMatching(/^provider-space-v1:/), source: 'provider' })
+      expect(onResolved).toHaveBeenCalledWith({ source: 'provider' })
+    } else {
+      expect(providerRuntime.embedProviderText).not.toHaveBeenCalled()
+      expect(runtimeHealthLog.logContextOperation).toHaveBeenCalledTimes(1)
+      expect(runtimeHealthLog.logContextOperation).toHaveBeenCalledWith({
+        phase: 'knowledge_embedding', status: 'skipped', detail: 'provider_embedding_unsupported_by_contract',
+        reason: 'test:embeddings_unsupported', sourceType: 'text', providerId: provider.id,
+      })
+      expect(result.source).toBe('local')
+      expect(result.model).toBe(KNOWLEDGE_LOCAL_HASH_MODEL_ID)
+      expect(result.embedding.length).toBeGreaterThan(0)
+      expect(onResolved).toHaveBeenCalledWith({ source: 'local-hash', reason: 'provider_embedding_unavailable' })
+    }
+    expect(onResolved).toHaveBeenCalledTimes(1)
+  })
 })
 
 it('leaves derived indexes untouched when a guarded snapshot replacement is rejected', async () => {

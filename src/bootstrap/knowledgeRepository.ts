@@ -63,6 +63,7 @@ const knowledgeQueryEmbedding = createKnowledgeQueryEmbeddingUseCase<AIProvider>
   },
   async embedWithProvider(input) {
     const { embedProviderText } = await import('./providerRuntime')
+    throwIfAborted(input.signal)
     const result = await embedProviderText(input.provider, input.query, { signal: input.signal })
     return { ...result, model: providerVectorSpace(input.provider, result.model) }
   },
@@ -70,6 +71,7 @@ const knowledgeQueryEmbedding = createKnowledgeQueryEmbeddingUseCase<AIProvider>
     const evidence = getProviderCompatibilityEvidenceForProvider(input.provider)
     const status = resolveProviderCompatibilityCapabilityStatus(evidence.id, 'embeddings')
     const { logContextOperation } = await import('@/services/runtimeHealthLog')
+    throwIfAborted(input.signal)
     await logContextOperation({
       phase: 'knowledge_embedding',
       status: 'skipped',
