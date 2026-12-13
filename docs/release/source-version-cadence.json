@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.149",
-  "sourceAndroidVersionCode": 274,
-  "includedThroughCommit": "fee1376df2ec58274d07211bb15b9da44b647f1a",
+  "sourceVersion": "1.1.150",
+  "sourceAndroidVersionCode": 275,
+  "includedThroughCommit": "fedfe87893d7133946c46c0aa7a5f826a4ed04fe",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.148",
-    "previousVersionCommit": "29e03015c221c44893f162734780975221d6a5e1",
-    "previousIncludedThroughCommit": "f05f40bb2331ddaa35ddef8f30157637b36c3afe",
+    "previousVersion": "1.1.149",
+    "previousVersionCommit": "945a36cc6c271f66e4983c9fa9e5cce5ee2bc131",
+    "previousIncludedThroughCommit": "fee1376df2ec58274d07211bb15b9da44b647f1a",
     "verifiedLatestPushes": [
-      "50b2b48e2c2ec1ee1ed45da651be53499375118d",
-      "fee1376df2ec58274d07211bb15b9da44b647f1a"
+      "6f44e6ea61fc72bee001f0f3eda9c5a2b85509e1",
+      "fedfe87893d7133946c46c0aa7a5f826a4ed04fe"
     ],
-    "checkpointReason": "同一任务运行时内，排队或待确认任务取消期间的重复请求共享持久化结果，后续执行、确认、过期和恢复不会抢先推进任务。手动检查更新或延长检查间隔后，尚未发出的自动检查按新期限调度。两项修复涉及任务执行和更新检查的可靠性，形成补丁源码版本。任务运行时 25 项、SQLite 12 项、更新调度器 34 项、定时检查 Hook、设置页、任务集成测试和全仓类型检查通过。跨运行时、跨进程并发和真机行为还没验证。"
+    "checkpointReason": "启动流程被卸载或重试替代后，工作流检查点或工作区回执恢复返回时不再发起下一阶段。自动更新弹窗确认安装后，若安装请求因忙碌未被接受，应用会提示稍后重试。两项修复改善启动恢复可靠性和安装确认反馈，形成补丁源码版本。启动流程 34 项、自动更新相关 42 项测试和全仓类型检查通过。真实 SQLite 并发、跨实例恢复、真机生命周期、网络切换与 APK 安装还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
