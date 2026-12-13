@@ -405,7 +405,7 @@ it.each([false, true])('honors cancellation that begins during temporary-copy cl
   }
 })
 
-it('captures the original cleanup identity before a write that persists but fails to acknowledge', async () => {
+it.each([false, true])('captures the original cleanup identity before a write that persists but fails to acknowledge (self-test: %s)', async selfTest => {
   const { createKnowledgeDocumentImporter } = jest.requireActual('@/modules/knowledge/application/knowledgeDocumentImporter')
   const factory = jest.requireMock('@/modules/knowledge').createKnowledgeDocumentImporter
   const failure = new Error('Mock write acknowledgement unavailable')
@@ -417,12 +417,14 @@ it('captures the original cleanup identity before a write that persists but fail
   factory.mockImplementationOnce((dependencies: object) => createKnowledgeDocumentImporter({
     ...dependencies, repository: { saveDocument },
   }))
-  const options: KnowledgeDocumentImportOptions = { signal: new AbortController().signal, onDocumentPrepared: prepared }
+  const options: KnowledgeDocumentImportOptions = { signal: new AbortController().signal, selfTest, onDocumentPrepared: prepared }
   const pending = importKnowledgePlainText('Owned title', 'Owned text', undefined, options)
   options.onDocumentPrepared = changed
+  options.selfTest = !selfTest
   await expect(pending).rejects.toBe(failure)
   expect(saveDocument).toHaveBeenCalledTimes(1)
   expect(prepared).toHaveBeenCalledTimes(1)
+  expect(prepared.mock.calls[0][0].id).toMatch(selfTest ? /^knowledge-self-test-/ : /^knowledge-document-/)
   expect(changed).not.toHaveBeenCalled()
 })
 

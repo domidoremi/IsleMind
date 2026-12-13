@@ -453,6 +453,7 @@ export interface KnowledgeDocumentImportIdentity {
 export interface KnowledgeDocumentImporterDependencies {
   repository: KnowledgeDocumentRepository
   index?: KnowledgeDocumentIndexPort
+  selfTest?: boolean
   /** Capture ownership before a write can commit and then report cancellation. */
   onDocumentPrepared?: (identity: KnowledgeDocumentImportIdentity) => void
   clock?: Clock

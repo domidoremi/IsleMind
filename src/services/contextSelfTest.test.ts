@@ -171,7 +171,7 @@ it('passes one detached operation configuration through import, extraction, conv
   await pending
   const reviewed = expect.objectContaining({ memoryEnabled: true, knowledgeEnabled: true,
     searchProvider: 'tavily', localEmbeddingModelId: 'reviewed-local' })
-  expect(mockImport.mock.calls[0][3]).toMatchObject({ settings: reviewed, waitForProviderUpgrades: true })
+  expect(mockImport.mock.calls[0][3]).toMatchObject({ settings: reviewed, waitForProviderUpgrades: true, selfTest: true })
   expect(mockExtract.mock.calls[0][5]).toMatchObject({ settings: reviewed })
   expect(mockContext.mock.calls[0][3]).toMatchObject({ settings: reviewed, provider: null })
   expect(mockWeb.mock.calls[0][2]).toMatchObject({

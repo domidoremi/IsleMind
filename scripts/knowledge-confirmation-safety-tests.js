@@ -3,7 +3,9 @@ const assert = require('node:assert/strict')
 const { Database } = require('bun:sqlite')
 const { createSqliteKnowledgeAgenticIndex } = require('../src/modules/knowledge/adapters/sqliteKnowledgeAgenticIndex.ts')
 const { createSqliteKnowledgeColbertIndex } = require('../src/modules/knowledge/adapters/sqliteKnowledgeColbertIndex.ts')
+const { createSqliteKnowledgeHybridIndex } = require('../src/modules/knowledge/adapters/sqliteKnowledgeHybridIndex.ts')
 const { buildExactKnowledgeScope, buildKnowledgeScope } = require('../src/modules/knowledge/domain/knowledgeScope.ts')
+const { createLocalKnowledgeEmbedding } = require('../src/modules/knowledge/domain/localVectorIndex.ts')
 const {
   createSqliteKnowledgeRepository,
 } = require('../src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts')
@@ -209,6 +211,44 @@ for (const technique of ['graphrag', 'raptor', 'colbert']) {
     assert.ok((await repository.listChunks('other')).every(saved => saved.lastHitAt === undefined))
     assert.equal((await repository.listChunks('selected'))[0].lastHitAt, technique === 'graphrag' ? 100 : undefined)
     assert.deepEqual(await search(), ['other'])
+  })
+}
+
+for (const technique of ['fts', 'hybrid', 'graphrag', 'raptor', 'colbert']) {
+  check(`${technique} keeps self-test documents out of ordinary retrieval`, async ({ repository, provider, native }) => {
+    const selected = 'knowledge-self-test-1', other = 'knowledge-self-test-2'
+    const title = 'Self test notes', query = 'Aurora Lantern'
+    const chunks = [selected, other, 'ordinary'].map(id => ({
+      ...chunk(id), title, content: query, entities: [query], relations: [],
+    }))
+    for (const record of chunks) await repository.saveDocument(document(record.documentId, { title }), [record])
+
+    let search = input => repository.searchFts(input)
+    if (technique === 'hybrid') {
+      const hybrid = createSqliteKnowledgeHybridIndex(provider, {
+        repository,
+        queryEmbedding: { resolve: async ({ query }) => ({ source: 'local-hash', embedding: createLocalKnowledgeEmbedding(query) }) },
+      })
+      await hybrid.synchronizeEmbeddings(chunks, { embeddingMode: 'local' })
+      search = input => hybrid.searchHybrid({ ...input, embeddingMode: 'local' })
+    } else if (technique !== 'fts') {
+      const index = technique === 'colbert'
+        ? createSqliteKnowledgeColbertIndex(provider, { repository })
+        : createSqliteKnowledgeAgenticIndex(provider, { repository })
+      await index.synchronize(chunks)
+      search = input => index.search({ ...input, ...(technique === 'colbert' ? {} : { techniques: [technique] }) })
+    }
+    const ids = async knowledgeScope => [...new Set((await search({ query, limit: 10, knowledgeScope })).map(hit => hit.documentId))]
+    const ordinary = await ids()
+    if (technique === 'hybrid') {
+      const cached = native.query('SELECT resultJson FROM rag_query_cache WHERE query = ?').get(query)
+      assert.deepEqual(JSON.parse(cached.resultJson).map(hit => hit.documentId), ['ordinary'])
+    }
+    assert.deepEqual(ordinary, ['ordinary'])
+    assert.deepEqual(await ids(buildKnowledgeScope([title])), ['ordinary'])
+    assert.deepEqual(await ids(buildExactKnowledgeScope([selected])), [selected])
+    assert.deepEqual(await ids(), ['ordinary'])
+    assert.equal((await repository.listChunks(other))[0].lastHitAt, undefined)
   })
 }
 

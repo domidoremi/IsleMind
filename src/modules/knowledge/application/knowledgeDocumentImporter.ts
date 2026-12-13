@@ -10,6 +10,7 @@ import {
   type KnowledgeDocumentRecord,
 } from '../contracts'
 import { buildKnowledgeChunkMetadata } from '../domain/knowledgeChunkMetadata'
+import { KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX } from '../domain/knowledgeScope'
 import { truncateKnowledgeText } from '../domain/knowledgeText'
 import { KnowledgeDocumentImportCancelledError, KnowledgeDocumentImportDataError } from './knowledgeDocumentImport'
 
@@ -36,7 +37,7 @@ export function createKnowledgeDocumentImporter(
     async import(input, { signal }) {
       throwIfAborted(signal)
       const now = clock.now()
-      const documentId = ids.next('knowledge-document')
+      const documentId = ids.next(dependencies.selfTest ? KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX : 'knowledge-document')
       const drafts = splitText(input.text, targetChunkLength)
       if (!drafts.length) throw new KnowledgeDocumentImportDataError('The document contains no indexable text.')
       const sourceUri = normalizeKnowledgeSourceLabel(input.sourceUri)

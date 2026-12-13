@@ -162,7 +162,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
     knowledgeTitle,
     knowledgeText,
     input.primaryProvider ?? undefined,
-    { ...importOptions, onDocumentPrepared: identity => { importedDocument = identity } },
+    { ...importOptions, selfTest: true, onDocumentPrepared: identity => { importedDocument = identity } },
   )
   pushStep({
     name: input.t('contextPanel.selfTest.knowledgeWrite'),

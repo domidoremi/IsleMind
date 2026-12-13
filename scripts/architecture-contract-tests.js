@@ -6574,8 +6574,8 @@ async function testSqliteKnowledgeRepository(knowledgeModule) {
   const ftsSearch = fixture.calls.find((call) => call.kind === 'getAll' && call.source.includes('FROM knowledge_fts'))
   assert.deepEqual(
     ftsSearch.parameters,
-    ['"local" OR "first" OR "knowledge"', 20],
-    'the target FTS port keeps the legacy candidate expansion and escaped-token search semantics',
+    ['"local" OR "first" OR "knowledge"', 'knowledge-self-test-%', 20],
+    'FTS excludes temporary self-test documents while preserving escaped tokens and candidate expansion',
   )
 
   const plainSearchFixture = createKnowledgeSqliteFixture({
@@ -6600,9 +6600,11 @@ async function testSqliteKnowledgeRepository(knowledgeModule) {
     plainSearchFixture.calls.some((call) => call.kind === 'exec' && call.source.includes('CREATE TABLE IF NOT EXISTS knowledge_fts')),
     'web SQLite installs persistent plain search tables when FTS5 is unavailable',
   )
-  assert.ok(
-    plainSearchFixture.calls.some((call) => call.kind === 'getAll' && call.source.includes('LOWER(knowledge_fts.content) LIKE ?')),
-    'web SQLite uses bounded LIKE search instead of executing unsupported MATCH or bm25 functions',
+  const plainSearch = plainSearchFixture.calls.find((call) => call.kind === 'getAll' && call.source.includes('LOWER(knowledge_fts.content) LIKE ?'))
+  assert.deepEqual(
+    plainSearch?.parameters,
+    ['%local%', '%local%', '%first%', '%first%', 'knowledge-self-test-%', 20],
+    'web SQLite applies the same document restriction and candidate limit to LIKE search',
   )
   await repository.markFtsHits([ftsHits[0], ftsHits[0]])
   const ftsHitUpdates = fixture.calls.filter(

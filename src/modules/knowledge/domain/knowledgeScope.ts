@@ -1,3 +1,6 @@
+/** Reserved for temporary imports that must remain searchable by exact ID only. */
+export const KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX = 'knowledge-self-test'
+
 export interface KnowledgeScope {
   readonly ids: ReadonlySet<string>
   readonly terms: readonly string[]
@@ -33,7 +36,7 @@ export function resolveKnowledgeScopeReferences(
   const missing: string[] = []
   for (const value of values) {
     const exact = catalog.filter(item => item.id === value)
-    const matches = exact.length ? exact : catalog.filter(item => item.title === value)
+    const matches = exact.length ? exact : catalog.filter(item => item.title === value && !isSelfTestDocument(normalizeScopeValue(item.id)))
     if (matches.length === 1) ids.add(matches[0].id)
     else missing.push(value)
   }
@@ -45,13 +48,18 @@ export function filterKnowledgeSources<Source extends KnowledgeScopedSource>(
   sources: readonly Source[],
   scope?: KnowledgeScope,
 ): Source[] {
-  if (!scope) return [...sources]
   return sources.filter((source) => {
     const documentId = normalizeScopeValue(source.documentId)
+    if (isSelfTestDocument(documentId)) return scope?.terms.length === 0 && scope.ids.has(documentId)
+    if (!scope) return true
     if (documentId && scope.ids.has(documentId)) return true
     const title = normalizeScopeValue(source.title)
     return scope.terms.some((term) => title.includes(term))
   })
+}
+
+function isSelfTestDocument(normalizedId: string): boolean {
+  return normalizedId.startsWith(`${KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX}-`)
 }
 
 function normalizeScopeValue(value?: string): string {

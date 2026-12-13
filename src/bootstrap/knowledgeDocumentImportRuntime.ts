@@ -41,6 +41,7 @@ export interface KnowledgeDocumentImportOptions {
   signal: AbortSignal
   settings?: Settings
   waitForProviderUpgrades?: boolean
+  selfTest?: boolean
   onDocumentPrepared?: (identity: KnowledgeDocumentImportIdentity) => void
 }
 
@@ -270,6 +271,7 @@ function captureKnowledgeImportOptions(options: KnowledgeDocumentImportOptions):
     signal: options.signal,
     settings: snapshotProviderConfiguration(options.settings ?? useSettingsStore.getState().settings),
     waitForProviderUpgrades: options.waitForProviderUpgrades === true,
+    selfTest: options.selfTest === true,
     onDocumentPrepared: options.onDocumentPrepared,
   }
 }
@@ -292,6 +294,7 @@ async function importKnowledgeDocumentThroughTarget(
   const { settings } = options
   const port = createKnowledgeDocumentImporter({
     repository: knowledgeRepository,
+    selfTest: options.selfTest,
     onDocumentPrepared: options.onDocumentPrepared,
     index: createKnowledgeDocumentIndex({
       provider,

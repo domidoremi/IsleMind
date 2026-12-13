@@ -221,15 +221,14 @@ export function createSqliteKnowledgeColbertIndex(
     const limit = normalizeLimit(input.limit)
     const tokens = uniqueTokens(query, MAX_QUERY_TOKENS)
     if (!tokens.length) return []
-    const { knowledgeScope } = input
-    const scope = sqliteKnowledgeScope(knowledgeScope)
+    const scope = sqliteKnowledgeScope(input.knowledgeScope)
     const value = await database(input.signal)
     const placeholders = tokens.map(() => '?').join(',')
     const candidateRows = await getAll(
       value,
       `SELECT chunkId, COUNT(DISTINCT token) AS matched
        FROM colbert_embeddings
-       ${knowledgeScope ? 'JOIN knowledge_chunks AS c ON c.id = colbert_embeddings.chunkId' : ''}
+       JOIN knowledge_chunks AS c ON c.id = colbert_embeddings.chunkId
        WHERE token IN (${placeholders}) AND ${scope.sql}
        GROUP BY chunkId
        ORDER BY matched DESC
