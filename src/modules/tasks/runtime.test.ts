@@ -9,7 +9,7 @@ function deferred<T = void>() {
   return { promise, resolve }
 }
 
-async function fixture() {
+async function fixture(outcome: 'allowed' | 'requires-confirmation' = 'allowed') {
   const records = new Map<string, Task>()
   const journal: TaskJournalEntry[] = []
   const hooks: { read?: () => Promise<void>; write?: (entry: TaskJournalEntry) => Promise<void> } = {}
@@ -28,7 +28,7 @@ async function fixture() {
   }
   let now = 1
   const runtime = createTaskRuntime({ persistence, ids: { next: () => 'task' }, clock: { now: () => ++now },
-    policyEvaluator: { async evaluate() { return { outcome: 'allowed', reasonCode: 'test' } } } })
+    policyEvaluator: { async evaluate() { return { outcome, reasonCode: 'test' } } } })
   const id = asTaskId('task')
   expect((await runtime.create({ taskId: id, toolId: 'read_file', idempotencyKey: 'read-1' })).ok).toBe(true)
   return { runtime, id, records, journal, hooks }
@@ -126,6 +126,59 @@ test('reports a cancellation that wins while execute is waiting on its initial r
   expect(await execution).toMatchObject({ ok: false, error: { code: 'cancelled' } })
   expect(f.records.get(f.id)?.status).toBe('cancelled')
   expect(execute).not.toHaveBeenCalled()
+})
+
+test.each(['read', 'write'] as const)('a pending queued cancellation prevents dispatch during its %s', async phase => {
+  const f = await fixture()
+  const paused = deferred(); const disk = deferred()
+  if (phase === 'read') f.hooks.read = () => { paused.resolve(); return disk.promise }
+  else f.hooks.write = async entry => {
+    if (entry.type === 'task.cancellation-requested') { paused.resolve(); await disk.promise }
+  }
+  const first = f.runtime.cancel(f.id)
+  await paused.promise
+  f.hooks.read = undefined
+  const execute = jest.fn(async () => ({}))
+  const execution = f.runtime.execute(f.id, { execute })
+  const second = f.runtime.cancel(f.id)
+  expect(await f.runtime.recoverInterruptedTasks({ staleQueuedBefore: 100 })).toEqual({ ok: true, value: [] })
+  disk.resolve()
+
+  expect(await first).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+  expect(await second).toEqual(await first)
+  expect(await execution).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  expect(execute).not.toHaveBeenCalled()
+  expect(f.journal.map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested', 'task.cancelled'])
+})
+
+test('pending cancellation takes precedence over confirmation and expiration of the same task', async () => {
+  const f = await fixture('requires-confirmation')
+  const paused = deferred(); const disk = deferred()
+  f.hooks.read = () => { paused.resolve(); return disk.promise }
+  const cancellation = f.runtime.cancel(f.id)
+  await paused.promise
+  f.hooks.read = undefined
+  const confirmation = f.runtime.confirm(f.id, { confirmationId: 'user-approval' })
+  const expiration = f.runtime.expire(f.id)
+  disk.resolve()
+
+  expect(await cancellation).toMatchObject({ ok: true, value: { status: 'cancelled' } })
+  expect(await confirmation).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  expect(await expiration).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  expect(f.journal.map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested', 'task.cancelled'])
+})
+
+test('a failed queued cancellation blocks concurrent dispatch and releases its slot for a retry', async () => {
+  const f = await fixture()
+  const execute = jest.fn(async () => ({}))
+  f.hooks.write = async entry => { if (entry.type === 'task.cancellation-requested') throw new Error('disk full') }
+  const cancellation = f.runtime.cancel(f.id)
+  const execution = f.runtime.execute(f.id, { execute })
+  expect(await cancellation).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+  expect(await execution).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+  expect(execute).not.toHaveBeenCalled()
+  f.hooks.write = undefined
+  expect(await f.runtime.cancel(f.id)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
 })
 
 test('a success already admitted for persistence wins a late cancellation without contradictory terminal events', async () => {

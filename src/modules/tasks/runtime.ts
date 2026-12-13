@@ -42,6 +42,9 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
   // Reserve before the first asynchronous read. A second invocation must not
   // replace the active cancellation controller while admission is in flight.
   const startingTasks = new Map<TaskId, Promise<void>>()
+  // A queued task has no active controller yet. Share its cancellation from
+  // the first read through the terminal write, including persistence errors.
+  const pendingCancellations = new Map<TaskId, ReturnType<TaskRuntime['cancel']>>()
 
   return {
     async create(input) {
@@ -86,6 +89,8 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       if (!isValidTaskId(taskId) || !isValidConfirmation(input)) {
         return err('invalid_request', 'The task confirmation is invalid.', { retryable: false })
       }
+      const cancellation = pendingCancellations.get(taskId)
+      if (cancellation) return cancelledTransition(cancellation)
       let task: Task | undefined
       try {
         task = await dependencies.persistence.get(taskId)
@@ -118,6 +123,8 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       if (activeTasks.has(taskId) || startingTasks.has(taskId)) {
         return err('task_already_active', 'The task is already active.', { retryable: false })
       }
+      const cancellation = pendingCancellations.get(taskId)
+      if (cancellation) return cancelledTransition(cancellation)
       let ready!: () => void
       startingTasks.set(taskId, new Promise<void>(resolve => { ready = resolve }))
       let released = false
@@ -258,31 +265,15 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       const starting = startingTasks.get(taskId)
       if (starting) await starting
       const active = activeTasks.get(taskId)
-      if (active) {
-        try {
-          return ok(await requestCancellation(active, dependencies, 'caller_requested'))
-        } catch {
-          return err('persistence_failed', 'The task cancellation could not be recorded.', { retryable: true })
-        }
-      }
+      if (active) return cancelTask(active, dependencies)
 
-      let task: Task | undefined
-      try {
-        task = await dependencies.persistence.get(taskId)
-      } catch {
-        return err('persistence_failed', 'The task could not be loaded.', { retryable: true })
-      }
-      if (!task) return err('task_not_found', 'The task does not exist.', { retryable: false })
-      if (task.status !== 'queued' && task.status !== 'awaiting-confirmation') {
-        return err('task_not_active', 'The task cannot be cancelled in its current state.', { retryable: false })
-      }
-      try {
-        const pending = createPassiveTask(task)
-        await requestCancellation(pending, dependencies, 'caller_requested')
-        return ok(await finishCancelled(pending, dependencies))
-      } catch {
-        return err('persistence_failed', 'The task cancellation could not be recorded.', { retryable: true })
-      }
+      const pending = pendingCancellations.get(taskId)
+      if (pending) return pending
+      const cancellation = Promise.resolve()
+        .then(() => cancelPendingTask(taskId, dependencies))
+        .finally(() => pendingCancellations.delete(taskId))
+      pendingCancellations.set(taskId, cancellation)
+      return cancellation
     },
 
     async expire(taskId, reason) {
@@ -292,6 +283,8 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       if (activeTasks.has(taskId) || startingTasks.has(taskId)) {
         return err('task_not_active', 'An active task cannot be expired directly.', { retryable: false })
       }
+      const cancellation = pendingCancellations.get(taskId)
+      if (cancellation) return cancelledTransition(cancellation)
       let task: Task | undefined
       try {
         task = await dependencies.persistence.get(taskId)
@@ -333,7 +326,7 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       }
       const recovered: Task[] = []
       for (const task of tasks) {
-        if (activeTasks.has(task.id) || startingTasks.has(task.id)) continue
+        if (activeTasks.has(task.id) || startingTasks.has(task.id) || pendingCancellations.has(task.id)) continue
         try {
           // An acknowledged cancellation must survive death between its journal
           // commit and the executor's eventual terminal callback, including the
@@ -384,6 +377,34 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       }
       return ok(recovered)
     },
+  }
+}
+
+async function cancelledTransition(cancellation: ReturnType<TaskRuntime['cancel']>): ReturnType<TaskRuntime['cancel']> {
+  const result = await cancellation
+  if (!result.ok) return result
+  return err('cancelled', 'The task was cancelled.', { retryable: true, details: { taskId: result.value.id } })
+}
+
+async function cancelPendingTask(taskId: TaskId, dependencies: TaskRuntimeDependencies): ReturnType<TaskRuntime['cancel']> {
+  let task: Task | undefined
+  try {
+    task = await dependencies.persistence.get(taskId)
+  } catch {
+    return err('persistence_failed', 'The task could not be loaded.', { retryable: true })
+  }
+  if (!task) return err('task_not_found', 'The task does not exist.', { retryable: false })
+  if (task.status !== 'queued' && task.status !== 'awaiting-confirmation') {
+    return err('task_not_active', 'The task cannot be cancelled in its current state.', { retryable: false })
+  }
+  return cancelTask(createPassiveTask(task), dependencies)
+}
+
+async function cancelTask(active: ActiveTask, dependencies: TaskRuntimeDependencies): ReturnType<TaskRuntime['cancel']> {
+  try {
+    return ok(await requestCancellation(active, dependencies, 'caller_requested'))
+  } catch {
+    return err('persistence_failed', 'The task cancellation could not be recorded.', { retryable: true })
   }
 }
 
