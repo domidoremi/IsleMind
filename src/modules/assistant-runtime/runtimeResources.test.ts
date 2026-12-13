@@ -405,6 +405,40 @@ describe('Harness managed text lifecycle', () => {
     expect(fx.resources.retainedTextBytes).toBe(0)
   })
 
+  it('settles a completed in-flight tool receipt during critical memory pressure without re-entering provider execution', async () => {
+    const entered = deferred(); const finish = deferred()
+    let attempts = 0
+    const fx = fixture({ describe: () => undefined, async *stream() {
+      attempts++
+      yield { type: 'tool-call', toolCallId: 'call', toolName: 'work', arguments: { text: 'input' } }
+    } })
+    const session: AssistantModelOperationSession = {
+      prepareRequest: (value) => value, validatePending: () => true,
+      async resume() { throw new Error('unexpected resume') },
+      async evaluateTurn() {
+        entered.resolve(); await finish.promise
+        return { kind: 'continue', request: { ...request, messages: [...request.messages,
+          { id: 'tool-receipt', role: 'user', text: 'settled'.repeat(800) }] }, receipt: { status: 'succeeded', output: 'settled'.repeat(400) } }
+      },
+    }
+    const execution = fx.runtime.execute({ runId: id, request, context, modelOperationSession: session })
+    await entered.promise
+    fx.resources.setPressure(true)
+    expect((await fx.runtime.pause(id, 'memory_pressure')).ok).toBe(true)
+    finish.resolve()
+    const result = await execution
+    expect(result.ok && result.value.status).toBe('paused')
+    expect(attempts).toBe(1)
+    const saved = await fx.persistence.get(id)
+    expect(saved?.lifecycleCheckpoint).toMatchObject({
+      phase: 'ready',
+      effectCertainty: 'settled',
+      recovery: 'resumable',
+      waitingReason: 'memory_pressure',
+    })
+    expect(fx.resources.retainedTextBytes).toBe(0)
+  })
+
   it('accounts for coalesced activity callbacks until their shared checkpoint receipt settles', async () => {
     const fx = fixture({ describe: () => undefined, async *stream() { throw new Error('unexpected provider') } })
     const result = await fx.runtime.executeActivity({ runId: id, kind: 'chat', conversationId: request.conversationId,

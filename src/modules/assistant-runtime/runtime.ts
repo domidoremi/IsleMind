@@ -115,9 +115,11 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
   // Private one-shot admissions: public start/execute cannot invent a parent identity.
   const childAdmissions = new Map<AssistantRunId, { rootRunId: AssistantRunId; parentRunId: AssistantRunId }>()
   const maxOutputChars = normalizeMaxOutputChars(dependencies.options?.maxOutputChars)
-  const createText = (stopping = false) => new ManagedRunText(stopping
-    ? dependencies.governance?.reserveStopText ?? dependencies.governance?.reserveText
-    : dependencies.governance?.reserveText)
+  const stopTextAllocator = dependencies.governance?.reserveStopText ?? dependencies.governance?.reserveText
+  const createText = (stopping = false) => new ManagedRunText(
+    stopping ? stopTextAllocator : dependencies.governance?.reserveText,
+    stopTextAllocator,
+  )
 
   const runtime: AssistantRuntime = {
     subscribe(listener) { subscribers.add(listener); return () => { subscribers.delete(listener) } },
@@ -1587,17 +1589,21 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
   }
 
   async function recordCompletedOperation(active: ActiveRun,
-    outcome: Extract<AssistantModelOperationTurnOutcome, { kind: 'continue' }>, nextStep: number): Promise<void> {
+    outcome: Extract<AssistantModelOperationTurnOutcome, { kind: 'continue' }>, nextStep: number,
+    settlingPause = false): Promise<void> {
     // Receipt and continuation request are one transaction. A crash before this
     // boundary remains uncertain; a crash after it never re-executes the tool.
     await record(active, 'model-operation.selected', { outcome: outcome.kind, receipt: outcome.receipt }, (run) => ({
       checkpoint: { outputText: active.outputText, streamEventCount: active.streamEventCount },
       lifecycleCheckpoint: captureCheckpoint(active.text, { request: outcome.request, stepIndex: nextStep,
         ...(outcome.operationBatch ? { operationBatch: outcome.operationBatch } : {}),
+        ...(run.status === 'paused' && run.lifecycleCheckpoint?.waitingReason
+          ? { waitingReason: run.lifecycleCheckpoint.waitingReason }
+          : {}),
         outputText: active.outputText, streamEventCount: active.streamEventCount,
         phase: 'ready', effectCertainty: 'settled', recovery: 'resumable', requiresOperationSession: !!active.operationSession,
-        steering: run.lifecycleCheckpoint?.steering ?? [] }),
-    }))
+        steering: run.lifecycleCheckpoint?.steering ?? [] }, settlingPause),
+    }), undefined, undefined, settlingPause)
     active.operationDispatched = false
   }
 
@@ -1610,9 +1616,9 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     if (outcome.kind === 'continue' && activeRuns.get(active.run.id) === active && active.operationDispatched
       && !active.cancellationRequested && active.run.status === 'paused'
       && checkpoint?.phase === 'operation' && checkpoint.stepIndex === stepIndex) {
-      active.text.retainJson('outcome', outcome)
+      active.text.retainJson('outcome', outcome, true)
       active.outputText = checkpoint.outputText
-      await recordCompletedOperation(active, outcome, stepIndex + 1)
+      await recordCompletedOperation(active, outcome, stepIndex + 1, true)
     } else if (outcome.kind === 'cancelled') {
       await recordStoppedOperation(active, outcome, stepIndex)
     }
@@ -1714,8 +1720,9 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
   ): Promise<AssistantRun> {
     // Control entries use the run slot's emergency margin: pressure must not
     // prevent an already-admitted invocation from durably stopping.
-    const stopping = type === 'run.paused' || type === 'run.cancelled' || type === 'run.cancellation-requested' || type === 'run.failed'
-    const release = stopping ? () => undefined : active.text.temporary(data)
+    const controlStop = type === 'run.paused' || type === 'run.cancelled' || type === 'run.cancellation-requested' || type === 'run.failed'
+    const stopping = controlStop || receiptAfterStop
+    const release = controlStop ? () => undefined : active.text.temporary(data, stopping)
     return enqueue(active, async () => {
       beforeWrite?.()
       // An aborted transport/tool may complete late. Terminal state is monotonic.
@@ -1746,7 +1753,10 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         active.run = next
         const routeChanged = previous.providerId !== next.providerId || previous.model !== next.model
         if (isTerminal(next)) releaseExternalCancellation(active)
-        if (type !== 'stream.event' && type.startsWith('run.')) await dependencies.governance?.lifecycle(next)
+        if ((type !== 'stream.event' && type.startsWith('run.'))
+          || (type === 'model-operation.selected' && next.status === 'paused')) {
+          await dependencies.governance?.lifecycle(next)
+        }
         await projectPersistedRun(active, next, entry, routeChanged)
         for (const listener of subscribers) {
           try { void Promise.resolve(listener({ run: next, journalEntry: entry, ...(routeChanged ? { routeChanged: true } : {}) })).catch(() => undefined) } catch { /* Projection only. */ }
@@ -1903,30 +1913,33 @@ class ManagedRunText {
   private outputCharacters = 2
   private holders = 1
 
-  constructor(private readonly reserve?: (bytes: number) => () => void) {}
+  constructor(
+    private readonly reserve?: (bytes: number) => () => void,
+    private readonly reserveStop: ((bytes: number) => () => void) | undefined = reserve,
+  ) {}
 
   assertAdmission(): void { this.reserve?.(0)() }
 
-  retainJson(slot: string, value: unknown): void {
-    if (!this.reserve) return
-    this.retain(slot, this.characters(value) * 6)
+  retainJson(slot: string, value: unknown, stopping = false): void {
+    if (!(stopping ? this.reserveStop : this.reserve)) return
+    this.retain(slot, this.characters(value) * 6, 0, stopping)
   }
 
-  retainOutput(value: string, appended?: string): void {
-    if (!this.reserve) return
+  retainOutput(value: string, appended?: string, stopping = false): void {
+    if (!(stopping ? this.reserveStop : this.reserve)) return
     if (value === this.output) return
     const characters = appended === undefined
       ? measureJsonCharacters(value)
       : this.outputCharacters + measureJsonCharacters(appended) - 2
     // Active output, checkpoint/result and their serialization can coexist.
-    this.retain('output', characters * 8)
+    this.retain('output', characters * 8, 0, stopping)
     this.output = value
     this.outputCharacters = characters
   }
 
   retainRun(run: AssistantRun, output: string, stopping = false): void {
-    if (!this.reserve) return
-    this.retainOutput(output)
+    if (!(stopping ? this.reserveStop : this.reserve)) return
+    this.retainOutput(output, undefined, stopping)
     let characters = 2
     for (const [key, value] of Object.entries(run)) {
       characters += key.length + 4
@@ -1936,22 +1949,23 @@ class ManagedRunText {
         ? measureJsonCharacters(value ? { ...value, outputText: '' } : value)
         : this.characters(value, true)
     }
-    this.retain('run', characters * 6, stopping ? 0 : 8192)
+    this.retain('run', characters * 6, stopping ? 0 : 8192, stopping)
   }
 
-  temporary(value: unknown): () => void {
-    return this.reserve?.(this.characters(value) * 6) ?? (() => undefined)
+  temporary(value: unknown, stopping = false): () => void {
+    const allocator = stopping ? this.reserveStop : this.reserve
+    return allocator?.(this.characters(value) * 6) ?? (() => undefined)
   }
 
   hold(): () => void {
-    if (!this.reserve) return () => undefined
+    if (!this.reserve && !this.reserveStop) return () => undefined
     this.holders++
     let released = false
     return () => { if (!released) { released = true; this.close() } }
   }
 
   close(): void {
-    if (!this.reserve) return
+    if (!this.reserve && !this.reserveStop) return
     if (--this.holders !== 0) return
     for (const release of this.releases.splice(0)) release()
     this.slots.clear()
@@ -1965,11 +1979,12 @@ class ManagedRunText {
     return count
   }
 
-  private retain(slot: string, bytes: number, margin = 0): void {
+  private retain(slot: string, bytes: number, margin = 0, stopping = false): void {
     const previous = this.slots.get(slot) ?? 0
     if (bytes + margin <= previous) return
     const next = Math.ceil((bytes + margin) / 4096) * 4096
-    const release = this.reserve?.(next - previous)
+    const allocator = stopping ? this.reserveStop : this.reserve
+    const release = allocator?.(next - previous)
     if (release) this.releases.push(release)
     this.slots.set(slot, next)
   }
@@ -1980,8 +1995,8 @@ function captureRequest(text: ManagedRunText, request: StartAssistantRunInput['r
   return freezeChatRequest(request)
 }
 
-function captureCheckpoint(text: ManagedRunText, input: Parameters<typeof createHarnessCheckpoint>[0]) {
-  text.retainJson('checkpoint', input)
+function captureCheckpoint(text: ManagedRunText, input: Parameters<typeof createHarnessCheckpoint>[0], stopping = false) {
+  text.retainJson('checkpoint', input, stopping)
   return createHarnessCheckpoint(input)
 }
 

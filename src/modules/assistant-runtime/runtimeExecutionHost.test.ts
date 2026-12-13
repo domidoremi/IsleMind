@@ -31,7 +31,14 @@ function fixture(providerGateway: ProviderGateway) {
   const release = jest.fn(async (_lease: AndroidAgentExecutionLease, _reason?: string) => ({ ok: true, reason: 'released' as const }))
   const port = { isAvailable: () => true, acquire, renew, release,
     subscribeControl: () => () => undefined, subscribeMemoryPressure: () => () => undefined } as unknown as AndroidAgentExecutionPort
-  const host = createAssistantExecutionHost({ port, resources, pause: (id) => runtime.pause(id) })
+  const host = createAssistantExecutionHost({
+    port,
+    resources,
+    pause: (id, reason) => runtime.pause(
+      id,
+      reason === 'memory_pressure' ? 'memory_pressure' : reason === 'background_disabled' ? 'application_background' : 'background_lease',
+    ),
+  })
   const governance: AssistantRunGovernance = {
     reserveText: resources.reserveText,
     executionStarted: host.executionStarted,
@@ -320,9 +327,64 @@ test('confirmation resumption owns a fresh scope and pause releases it before an
   expect((await fx.persistence.get(rootId))!.journalSequence).toBe(pausedSequence + 1)
   expect((await fx.persistence.get(rootId))!.lifecycleCheckpoint?.effectCertainty).toBe('settled')
   expect((await fx.persistence.get(rootId))!.status).toBe('paused')
+  expect((await fx.persistence.get(rootId))!.lifecycleCheckpoint?.waitingReason).toBe('caller_requested')
   expect(fx.acquire).toHaveBeenCalledTimes(2)
   expect(fx.release).toHaveBeenCalledTimes(2)
   await jest.advanceTimersByTimeAsync(5_000)
   expect(fx.renew).not.toHaveBeenCalled()
+  fx.host.stop()
+})
+
+test('paused in-flight tool settlement preserves the host pause reason and syncs the settled snapshot', async () => {
+  const entered = deferred(); const finish = deferred()
+  let turns = 0
+  const fx = fixture({ describe: () => undefined, async *stream() {
+    if (++turns === 2) yield { type: 'text-delta', text: 'resumed after tool' }
+  } })
+  const hostSnapshots: Array<{ phase?: string; waitingReason?: string; recovery?: string }> = []
+  const originalPersisted = fx.host.persisted
+  fx.host.persisted = async (snapshot) => {
+    hostSnapshots.push({
+      phase: snapshot.phase,
+      waitingReason: snapshot.waitingReason,
+      recovery: snapshot.recovery,
+    })
+    return originalPersisted(snapshot)
+  }
+  const session: AssistantModelOperationSession = {
+    prepareRequest: (value) => value, validatePending: () => true,
+    async resume() { throw new Error('unexpected resume') },
+    async evaluateTurn() {
+      if (turns === 2) return { kind: 'no-operation' }
+      entered.resolve(); await finish.promise
+      return { kind: 'continue', request, receipt: { settled: true } }
+    },
+  }
+  const execution = fx.runtime.execute({ runId: rootId, request, context, modelOperationSession: session })
+  await entered.promise
+  fx.host.setVisible(false)
+  await jest.advanceTimersByTimeAsync(0)
+  expect((await fx.persistence.get(rootId))?.lifecycleCheckpoint).toMatchObject({
+    phase: 'operation',
+    waitingReason: 'application_background',
+    recovery: 'reconciliation-required',
+  })
+  finish.resolve()
+  const paused = await execution
+  expect(paused.ok && paused.value.lifecycleCheckpoint).toMatchObject({
+    phase: 'ready',
+    effectCertainty: 'settled',
+    waitingReason: 'application_background',
+    recovery: 'resumable',
+  })
+  expect(hostSnapshots.at(-1)).toEqual({
+    phase: 'ready',
+    waitingReason: 'application_background',
+    recovery: 'resumable',
+  })
+  fx.host.setVisible(true)
+  fx.host.prepareUserResume(rootId)
+  const resumed = await fx.runtime.resume({ runId: rootId, modelOperationSession: session })
+  expect(resumed.ok && resumed.value.status).toBe('running')
   fx.host.stop()
 })
