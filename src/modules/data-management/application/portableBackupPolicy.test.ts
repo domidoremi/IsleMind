@@ -135,6 +135,15 @@ describe('portable backup policy', () => {
     )).toThrow('requires a usage snapshot')
   })
 
+  it('rejects a selective document envelope without a snapshot during migration', () => {
+    const malformedEnvelope = {
+      ...createPortableBackupEnvelope(payload(), { mode: 'full' }, 10),
+      selection: { mode: 'selective', categories: ['documents'] },
+    }
+
+    expect(migratePortableBackup(malformedEnvelope)).toBeUndefined()
+  })
+
   it('migrates a legacy v1 payload and reports dependency/conflict actions', () => {
     const legacy = payload()
     const envelope = migratePortableBackup(legacy)

@@ -317,8 +317,12 @@ function isEnvelope(value: unknown): value is PortableBackupEnvelope {
     isPortablePayload(candidate.payload) &&
     !(
       candidate.selection.mode === 'selective' &&
-      candidate.selection.categories?.includes('usage') &&
-      candidate.payload.usage === undefined
+      (
+        candidate.selection.categories?.includes('usage') &&
+        candidate.payload.usage === undefined
+      || candidate.selection.categories?.includes('documents') &&
+        candidate.payload.savedDocuments === undefined
+      )
     )
 }
 
