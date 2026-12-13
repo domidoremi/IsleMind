@@ -17,18 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.148",
-  "sourceAndroidVersionCode": 273,
-  "includedThroughCommit": "f05f40bb2331ddaa35ddef8f30157637b36c3afe",
+  "sourceVersion": "1.1.149",
+  "sourceAndroidVersionCode": 274,
+  "includedThroughCommit": "fee1376df2ec58274d07211bb15b9da44b647f1a",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.147",
-    "previousVersionCommit": "6ac06a95b0defbc4f46d359a17c165935d7e7918",
-    "previousIncludedThroughCommit": "173edcbf47f6984c09ad8bbc714ecd03959e26b3",
+    "previousVersion": "1.1.148",
+    "previousVersionCommit": "29e03015c221c44893f162734780975221d6a5e1",
+    "previousIncludedThroughCommit": "f05f40bb2331ddaa35ddef8f30157637b36c3afe",
     "verifiedLatestPushes": [
-      "f05f40bb2331ddaa35ddef8f30157637b36c3afe"
+      "50b2b48e2c2ec1ee1ed45da651be53499375118d",
+      "fee1376df2ec58274d07211bb15b9da44b647f1a"
     ],
-    "checkpointReason": "运行时在 run.created 已持久化但尚未登记 activeRuns 的启动窗口内，将运行视为活跃，避免普通恢复或治理恢复误暂停；取消、暂停和转向请求在同一窗口返回可重试的冲突结果，避免与启动写入竞争，形成补丁源码版本。runtimeResources 定向回归 24 项、workflow-run 测试通过，TypeScript 全仓检查通过。真实多进程恢复、Provider 执行和真机生命周期还没验证。"
+    "checkpointReason": "同一任务运行时内，排队或待确认任务取消期间的重复请求共享持久化结果，后续执行、确认、过期和恢复不会抢先推进任务。手动检查更新或延长检查间隔后，尚未发出的自动检查按新期限调度。两项修复涉及任务执行和更新检查的可靠性，形成补丁源码版本。任务运行时 25 项、SQLite 12 项、更新调度器 34 项、定时检查 Hook、设置页、任务集成测试和全仓类型检查通过。跨运行时、跨进程并发和真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
