@@ -33,7 +33,7 @@ import {
   type TavernWorkspaceRestoreSource,
   type TavernWorkspaceRestoreSourceOptions,
 } from '@/modules/workspaces'
-import type { PortableKnowledgeSnapshot } from '@/modules/knowledge'
+import { KnowledgeRepositoryCancelledError, type PortableKnowledgeSnapshot } from '@/modules/knowledge'
 import { matchesSavedDocumentRevisions, parseSavedDocuments, type SavedDocument, type DocumentRepository } from '@/modules/documents'
 import { assertCapturedTextAttachments, parseDocumentTextSnapshot, hasValidConversationAnswerVersions, normalizeConversationContextPolicy, normalizeConversationResourceScope, normalizeConversationScenePlanSource, normalizeMessageUsageExecution, normalizeResponseLifecycle } from '@/modules/conversations'
 import { parseProviderCredentialSelection, parseProviderModelParameterConfiguration } from '@/modules/providers'
@@ -605,7 +605,6 @@ export function createPortableDataPayloadRuntime(
     try {
       throwIfPortableImportCancelled(options.signal)
       await dependencies.knowledge.importMemoriesForReview(memories, options)
-      throwIfPortableImportCancelled(options.signal)
       return { ok: true, kind: 'mem0', memories: memories.length }
     } catch (error) {
       await dependencies.reportFailure({
@@ -845,7 +844,8 @@ function throwIfPortableImportCancelled(signal?: AbortSignal): void {
 
 function isPortableImportCancellation(error: unknown, signal?: AbortSignal): boolean {
   if (!signal?.aborted) return false
-  return error === signal.reason || (error instanceof Error && error.name === 'AbortError')
+  return error === signal.reason || error instanceof KnowledgeRepositoryCancelledError ||
+    (error instanceof Error && error.name === 'AbortError')
 }
 
 function isMem0ImportPayload(

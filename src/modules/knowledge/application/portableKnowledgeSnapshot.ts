@@ -124,7 +124,7 @@ export function createPortableKnowledgeSnapshotService(
         .filter((memory): memory is KnowledgeMemoryWrite => memory !== undefined)
       throwIfAborted(options.signal)
       await dependencies.repository.importMemories(records, { signal: options.signal })
-      throwIfAborted(options.signal)
+      // The repository has committed; later cancellation cannot undo this import.
     },
   }
 }

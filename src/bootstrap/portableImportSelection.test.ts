@@ -652,7 +652,7 @@ function openKnowledgeDateFixture() {
     now: clock.now, reportFailure,
   })
   const selection = { mode: 'selective' as const, categories: ['knowledge' as const] }
-  return { repository, payload, selection, clock, reportFailure, close() {
+  return { repository, payload, selection, clock, reportFailure, executor: fixture.executor, close() {
     mockSqliteKnowledge = undefined
     mockPortableKnowledge = undefined
     fixture.close()
@@ -693,6 +693,60 @@ const importedMemoryDateCases: { kind: 'Mem0' | 'knowledge backup'; value: numbe
   { kind: 'knowledge backup', value: 0, expected: 0 },
   { kind: 'knowledge backup', value: 8_640_000_000_000_000, expected: 8_640_000_000_000_000 },
 ]
+
+it('preserves a committed Mem0 import when cancellation arrives before its result', async () => {
+  const { repository, payload, reportFailure, close } = openKnowledgeDateFixture()
+  const controller = new AbortController()
+  const originalImport = repository.importMemories
+  const importMemories = jest.spyOn(repository, 'importMemories').mockImplementation(async (memories, options) => {
+    const imported = await originalImport(memories, options)
+    controller.abort()
+    return imported
+  })
+  try {
+    const result = await payload.importJson(JSON.stringify({ memories: [{ id: 'committed-memory', memory: 'Committed imported memory' }] }),
+      { signal: controller.signal })
+
+    expect(controller.signal.aborted).toBe(true)
+    expect(result).toEqual({ ok: true, kind: 'mem0', memories: 1 })
+    expect(await repository.listMemories()).toEqual([expect.objectContaining({
+      id: 'committed-memory', content: 'Committed imported memory', status: 'pending',
+    })])
+    expect(reportFailure).not.toHaveBeenCalled()
+  } finally {
+    importMemories.mockRestore()
+    close()
+  }
+})
+
+it.each(['cancellation', 'storage failure'] as const)('rolls back a Mem0 import stopped by %s during its SQLite write', async stop => {
+  const { repository, payload, executor, close } = openKnowledgeDateFixture()
+  const controller = new AbortController()
+  const originalRun = executor.run
+  const retained = await repository.saveMemory({ id: 'retained-memory', content: 'Retained local memory',
+    status: 'active', sourceKind: 'manual', createdAt: 10, updatedAt: 10 })
+  const write = jest.spyOn(executor, 'run').mockImplementationOnce(async (source, parameters) => {
+    const result = await originalRun(source, parameters)
+    controller.abort()
+    if (stop === 'storage failure') throw new Error('Memory write failed')
+    return result
+  })
+  try {
+    const result = await payload.importJson(JSON.stringify({ memories: [
+      { id: 'cancelled-memory', memory: 'Cancelled imported memory' },
+      { id: 'unwritten-memory', memory: 'Unwritten imported memory' },
+    ] }), { signal: controller.signal })
+
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(controller.signal.aborted).toBe(true)
+    expect(result).toEqual({ ok: false, kind: 'invalid',
+      reason: stop === 'cancellation' ? 'operation_cancelled' : 'persistence_failed' })
+    expect(await repository.listMemories()).toEqual([retained])
+  } finally {
+    write.mockRestore()
+    close()
+  }
+})
 
 it.each(importedMemoryDateCases)('round-trips $kind date $value through SQLite import and backup export', async ({ kind, value, expected, isoFallback }) => {
   const { repository, payload, selection, clock, reportFailure, close } = openKnowledgeDateFixture()
