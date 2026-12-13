@@ -2,7 +2,7 @@ import { describe, expect, it } from '@jest/globals'
 import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, type ChatRequest, type StreamEvent } from '@/core'
 import type { ProviderGateway } from '@/modules/providers'
 import { createExecutionResources, ExecutionResourceError } from '@/modules/tasks'
-import type { AssistantModelOperationSession, AssistantRunGovernance } from './contracts'
+import type { AssistantModelOperationSession, AssistantRunGovernance, AssistantRunProjection } from './contracts'
 import { createAssistantRuntime } from './runtime'
 import { createInMemoryRunStore } from './testing/inMemoryRunStore'
 
@@ -66,6 +66,73 @@ describe('Harness run ID admission', () => {
       'run.created', 'run.started', 'run.checkpointed', 'run.cancellation-requested', 'run.cancelled',
     ])
   })
+
+  it.each(['execute', 'executeActivity'] as const)(
+    'keeps a persisted run created by %s active during ordinary and governance recovery', async entryPoint => {
+      const created = deferred()
+      const continueStarting = deferred()
+      const fx = fixture({ describe: () => undefined, async *stream() {} })
+      const governanceRecoveryStates: boolean[] = []
+      fx.governance.recoverInterrupted = async isActiveRoot => {
+        governanceRecoveryStates.push(isActiveRoot(id))
+      }
+      const onPersisted: AssistantRunProjection = async ({ journalEntry }) => {
+        if (journalEntry.type !== 'run.created') return
+        created.resolve()
+        await continueStarting.promise
+      }
+
+      const execution = entryPoint === 'execute'
+        ? fx.runtime.execute({ runId: id, request, context, onPersisted })
+        : fx.runtime.executeActivity({ runId: id, kind: 'chat', conversationId: request.conversationId,
+          providerId: request.providerId, model: request.model, request, context, onPersisted,
+          executor: { async execute() { return { outputText: 'activity result' } } } })
+
+      await created.promise
+      const recovery = await fx.runtime.recoverInterruptedRuns()
+      expect(governanceRecoveryStates).toEqual([true])
+      expect(recovery).toMatchObject({ ok: true, value: [] })
+      expect(await fx.persistence.get(id)).toMatchObject({ status: 'queued' })
+
+      continueStarting.resolve()
+      expect(await execution).toMatchObject({ ok: true, value: { status: 'succeeded' } })
+      expect((await fx.persistence.list(id)).map(entry => entry.type)).toEqual([
+        'run.created', 'run.started', ...(entryPoint === 'execute' ? ['run.checkpointed'] : []), 'run.succeeded',
+      ])
+    },
+  )
+
+  it.each(['execute', 'executeActivity'] as const)(
+    'defers %s control until its persisted creation is published as active', async entryPoint => {
+      for (const action of ['cancel', 'pause', 'steer'] as const) {
+        const created = deferred()
+        const continueStarting = deferred()
+        const fx = fixture({ describe: () => undefined, async *stream() {} })
+        const onPersisted: AssistantRunProjection = async ({ journalEntry }) => {
+          if (journalEntry.type !== 'run.created') return
+          created.resolve()
+          await continueStarting.promise
+        }
+        const execution = entryPoint === 'execute'
+          ? fx.runtime.execute({ runId: id, request, context, onPersisted })
+          : fx.runtime.executeActivity({ runId: id, kind: 'chat', conversationId: request.conversationId,
+            providerId: request.providerId, model: request.model, request, context, onPersisted,
+            executor: { async execute() { return { outputText: 'activity result' } } } })
+
+        await created.promise
+        const control = action === 'cancel'
+          ? await fx.runtime.cancel(id)
+          : action === 'pause'
+            ? await fx.runtime.pause(id)
+            : await fx.runtime.steer(id, 'Change direction after startup.')
+        expect(control).toMatchObject({ ok: false, error: { code: 'run_already_exists', retryable: true } })
+        expect(await fx.persistence.get(id)).toMatchObject({ status: 'queued' })
+
+        continueStarting.resolve()
+        expect(await execution).toMatchObject({ ok: true, value: { status: 'succeeded' } })
+      }
+    },
+  )
 
   it('releases the reserved ID when persistence lookup fails so the same ID can be retried', async () => {
     const fx = fixture({ describe: () => undefined, async *stream() {} })

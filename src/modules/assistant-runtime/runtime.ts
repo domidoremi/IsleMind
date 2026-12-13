@@ -908,6 +908,12 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         for (const id of resumingRuns) {
           if (id === rootRunId || childAdmissions.get(id)?.rootRunId === rootRunId) return true
         }
+        // A new invocation is durably visible after `run.created` but before
+        // it is published to activeRuns. Treat that admission window as live
+        // for both ordinary recovery and governance-owned accounting cleanup.
+        for (const id of startingRuns) {
+          if (id === rootRunId || childAdmissions.get(id)?.rootRunId === rootRunId) return true
+        }
         return false
       }
       let recoverableRuns: readonly AssistantRun[]
@@ -1187,6 +1193,12 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     let acquired = false
     try {
       if (!active) {
+        if (startingRuns.has(runId)) {
+          return err('run_already_exists', 'The run is still being started.', {
+            retryable: true,
+            details: { runId },
+          })
+        }
         if (resumingRuns.has(runId)) return err('run_already_exists', 'The run is changing state.', { retryable: true })
         resumingRuns.add(runId)
         acquired = true
