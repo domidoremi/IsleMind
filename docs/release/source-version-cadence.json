@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.159",
-  "sourceAndroidVersionCode": 284,
-  "includedThroughCommit": "9f033f577bad1a5f4c861f1baede1ca24e87ded6",
+  "sourceVersion": "1.1.160",
+  "sourceAndroidVersionCode": 285,
+  "includedThroughCommit": "3b158d876d37a5451569842985be66179b9d1a04",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.158",
-    "previousVersionCommit": "a971f07556a1131705a2bbf7df7df31c9407853d",
-    "previousIncludedThroughCommit": "ccecd2916fab5c4131abe8041883130b6e069e51",
+    "previousVersion": "1.1.159",
+    "previousVersionCommit": "6b471446ef65d38ce9b4c1c2ddcbddcf35c52f59",
+    "previousIncludedThroughCommit": "9f033f577bad1a5f4c861f1baede1ca24e87ded6",
     "verifiedLatestPushes": [
-      "f8bf63548f28010b9dde58e008416e0251f691fa",
-      "9f033f577bad1a5f4c861f1baede1ca24e87ded6"
+      "9d001baf267de0715da78414cfce9145cf6ee37a",
+      "3b158d876d37a5451569842985be66179b9d1a04"
     ],
-    "checkpointReason": "自检的直接检索和聊天检索仅选择临时文档。图谱、摘要和 ColBERT 在截取候选前限定范围，避免写回其他文档的命中时间或遗漏所选内容。检索、自检和聊天 Jest 109 项、内存 SQLite 60 项、架构契约和全仓类型检查通过。Android 真机自检还没验证。"
+    "checkpointReason": "自检在临时会话内写入、去重和检索记忆，保留普通记忆的命中时间。清理按来源消息识别模型改写后的候选，保留其他会话和已确认的记忆。自检、记忆和检索 Jest 87 项、内存 SQLite 61 项、架构契约和全仓类型检查通过。Android 真机自检还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
