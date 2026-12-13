@@ -1,4 +1,5 @@
 import { runContextSelfTest } from './contextSelfTest'
+import { BuiltInCapabilityPolicyError, SEARCH_DIAGNOSTIC_QUERY } from '@/modules/integrations'
 import type { Settings } from '@/types/settingsContracts'
 import type { KnowledgeDocumentImportOptions } from '@/bootstrap/knowledgeDocumentImportRuntime'
 import {
@@ -31,12 +32,11 @@ jest.mock('@/bootstrap/knowledgeRetrievalRuntime', () => ({
 }))
 jest.mock('@/bootstrap/knowledgeMemoryExtraction', () => ({ extractConversationMemories: (...args: unknown[]) => mockExtract(...args) }))
 jest.mock('@/bootstrap/knowledgeContextRuntime', () => ({ retrieveConversationKnowledgeContext: (...args: unknown[]) => mockContext(...args) }))
-jest.mock('@/bootstrap/webSearchProviderRuntime', () => ({ searchWeb: (...args: unknown[]) => mockWeb(...args) }))
+jest.mock('@/bootstrap/webSearchProviderRuntime', () => ({
+  searchExternalWeb: (...args: unknown[]) => mockWeb(...args),
+}))
 jest.mock('@/bootstrap/knowledgeRagEvaluation', () => ({ listRagEmbeddingJobs: (...args: unknown[]) => mockJobs(...args) }))
 jest.mock('@/bootstrap/providerModelAccess', () => ({ getPolicyPreferredProviderModel: () => 'mock-model' }))
-jest.mock('@/modules/integrations', () => ({
-  SEARCH_DIAGNOSTIC_QUERY: 'fixture query', resolveSearchProvider: (settings: Settings) => settings.searchProvider ?? 'off',
-}))
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeMutationGuard'),
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
@@ -45,7 +45,7 @@ jest.mock('@/modules/knowledge', () => ({
 function input(controller = new AbortController()) {
   return {
     settings: { embeddingMode: 'local', memoryEnabled: false, knowledgeEnabled: false, searchProvider: 'off' } as Settings,
-    primaryProvider: null, getTavilyApiKey: jest.fn(async () => null),
+    primaryProvider: null, getTavilyApiKey: jest.fn(async (): Promise<string | null> => null),
     t: (key: string) => key, onStep: jest.fn(), signal: controller.signal,
   }
 }
@@ -75,7 +75,8 @@ beforeEach(() => {
   mockSaveMemory.mockImplementation(async (value: KnowledgeMemoryWrite) => {
     const record = memory(value); mockMemories = [record]; return record
   })
-  for (const method of [mockFts, mockHybrid, mockAgentic, mockExtract, mockSearchMemory, mockJobs, mockWeb]) method.mockResolvedValue([])
+  for (const method of [mockFts, mockHybrid, mockAgentic, mockExtract, mockSearchMemory, mockJobs]) method.mockResolvedValue([])
+  mockWeb.mockResolvedValue({ ok: false, code: 'no_results', sources: [], message: 'search.noResults' })
   mockContext.mockResolvedValue({ sources: [] })
   mockDeleteDocument.mockImplementation(async () => { mockDocuments = [] })
   mockDeleteMemory.mockImplementation(async (id: string) => { mockMemories = mockMemories.filter(item => item.id !== id) })
@@ -101,6 +102,7 @@ it.each(['import', 'fts', 'hybrid', 'agentic', 'memory-search', 'extract', 'cont
   async stage => {
     const controller = new AbortController(), options = input(controller)
     options.settings.memoryEnabled = stage === 'extract' || stage === 'context'
+    if (stage === 'credentials') options.settings = { ...options.settings, webSearchEnabled: true, searchProvider: 'tavily' }
     const ports: jest.Mock[] = [mockImport, mockFts, mockHybrid, mockAgentic, mockSearchMemory, mockExtract, mockContext, options.getTavilyApiKey, mockJobs]
     const selected = ports[['import', 'fts', 'hybrid', 'agentic', 'memory-search', 'extract', 'context', 'credentials', 'jobs'].indexOf(stage)]
     selected.mockImplementationOnce(async (...args: any[]) => {
@@ -154,7 +156,7 @@ it('passes one detached operation configuration through import, extraction, conv
   const options = input()
   options.settings = { ...options.settings, memoryEnabled: true, knowledgeEnabled: true, webSearchEnabled: true,
     searchProvider: 'tavily', localEmbeddingModelId: 'reviewed-local', proxyBaseUrl: 'https://reviewed.invalid' }
-  options.getTavilyApiKey.mockResolvedValue('synthetic-reviewed-key' as never)
+  options.getTavilyApiKey.mockResolvedValue('synthetic-reviewed-key')
   let finish!: () => void
   mockImport.mockImplementationOnce((title, _text, _provider, options) => new Promise(resolve => {
     finish = () => { mockDocuments = [preparedDocument(title, options)]; resolve({ ok: true, message: 'Mock import' }) }
@@ -174,6 +176,73 @@ it('passes one detached operation configuration through import, extraction, conv
     settings: reviewed, configuration: { provider: 'tavily', apiKey: 'synthetic-reviewed-key' },
   })
   expect(options.getTavilyApiKey).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  [false, 'tavily', 'webSearchOff'],
+  [true, 'native', 'nativeSearchSkip'],
+] as const)('skips credentials and requests for enabled=%s and provider=%s', async (webSearchEnabled, searchProvider, detail) => {
+  const options = input()
+  options.settings = { ...options.settings, webSearchEnabled, searchProvider }
+  const result = await runContextSelfTest(options)
+  expect(options.getTavilyApiKey).not.toHaveBeenCalled()
+  expect(mockWeb).not.toHaveBeenCalled()
+  expect(result.steps).toContainEqual({ name: 'settings.webSearch', status: 'warn', detail: `contextPanel.selfTest.${detail}` })
+})
+
+it('can search with the selected service even when the Tavily store is unavailable', async () => {
+  const options = input()
+  options.settings = { ...options.settings, webSearchEnabled: true, searchProvider: 'islemind' }
+  options.getTavilyApiKey.mockRejectedValueOnce(new Error('Unavailable'))
+  mockWeb.mockResolvedValueOnce({ ok: true, sources: [{ title: 'First result' }] })
+  const result = await runContextSelfTest(options)
+  expect(options.getTavilyApiKey).not.toHaveBeenCalled()
+  expect(mockWeb).toHaveBeenCalledWith(SEARCH_DIAGNOSTIC_QUERY, 3, { signal: options.signal, settings: options.settings })
+  expect(result.steps).toContainEqual({ name: 'contextPanel.selfTest.webAdapter', status: 'ok', detail: 'contextPanel.selfTest.webHitFirst' })
+})
+
+it.each([
+  ['google', 'search.failure.configuration_required'],
+  ['bing', 'search.bingEndpointRequired'],
+] as const)('reports missing %s configuration separately from successful empty searches', async (searchProvider, message) => {
+  const options = input()
+  options.settings = { ...options.settings, webSearchEnabled: true, searchProvider }
+  mockWeb.mockResolvedValueOnce({ ok: false, code: 'missing_credentials', sources: [], message })
+  const result = await runContextSelfTest(options)
+  expect(result.steps).toContainEqual({ name: 'contextPanel.selfTest.webAdapter', status: 'warn', detail: message })
+  expect(options.getTavilyApiKey).not.toHaveBeenCalled()
+})
+
+it('reports a successful empty search as a miss', async () => {
+  const options = input()
+  options.settings = { ...options.settings, webSearchEnabled: true, searchProvider: 'custom' }
+  const result = await runContextSelfTest(options)
+  expect(result.steps).toContainEqual({ name: 'contextPanel.selfTest.webAdapter', status: 'fail', detail: 'contextPanel.selfTest.webNoResults' })
+})
+
+it('retains a localized search failure without attributing it to Tavily or skipping later diagnostics', async () => {
+  const options = input()
+  options.settings = { ...options.settings, webSearchEnabled: true, searchProvider: 'custom' }
+  mockWeb.mockRejectedValueOnce(new BuiltInCapabilityPolicyError('timed_out', 'search.failure.timed_out'))
+  const result = await runContextSelfTest(options)
+  expect(result.steps).toContainEqual({ name: 'contextPanel.selfTest.webAdapter', status: 'fail', detail: 'search.failure.timed_out' })
+  expect(mockJobs).toHaveBeenCalledTimes(1)
+  expect(mockDocuments).toEqual([])
+  expect(mockMemories).toEqual([])
+})
+
+it.each(['missing', 'unavailable'] as const)('does not dispatch a search when the Tavily key is %s', async state => {
+  const options = input()
+  options.settings = { ...options.settings, webSearchEnabled: true, searchProvider: 'tavily' }
+  if (state === 'missing') options.getTavilyApiKey.mockResolvedValueOnce('   ')
+  else options.getTavilyApiKey.mockRejectedValueOnce(new Error('Internal storage detail'))
+  const result = await runContextSelfTest(options)
+  expect(result.steps).toContainEqual({
+    name: 'contextPanel.selfTest.tavilySearch', status: state === 'missing' ? 'warn' : 'fail',
+    detail: state === 'missing' ? 'contextPanel.selfTest.tavilyMissingKey' : 'contextPanel.selfTest.webFailed',
+  })
+  expect(mockWeb).not.toHaveBeenCalled()
+  expect(mockJobs).toHaveBeenCalledTimes(1)
 })
 
 it.each(['owned-document', 'other'] as const)('only counts knowledge hits from this import when the index returns %s', async documentId => {
@@ -394,9 +463,10 @@ it('retains existing records and unrelated new documents throughout scoped self-
 
 it('does not proceed to job diagnostics when a web adapter returns after cancellation', async () => {
   const controller = new AbortController(), options = input(controller)
+  options.settings.webSearchEnabled = true
   options.settings.searchProvider = 'tavily'
-  options.getTavilyApiKey.mockResolvedValue('fixture-only' as never)
-  mockWeb.mockImplementationOnce(async () => { controller.abort(); return [] })
+  options.getTavilyApiKey.mockResolvedValue('fixture-only')
+  mockWeb.mockImplementationOnce(async () => { controller.abort(); return { ok: false, code: 'no_results', sources: [] } })
   await expect(runContextSelfTest(options)).rejects.toMatchObject({ name: 'AbortError' })
   expect(mockJobs).not.toHaveBeenCalled()
   expect(mockDocuments).toEqual([])

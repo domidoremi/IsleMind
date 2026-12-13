@@ -4202,6 +4202,7 @@
       "webAdapter": "Web search adapter",
       "webHitFirst": "{{count}} web results, first: {{first}}",
       "webNoResults": "The request succeeded but returned no web results.",
+      "webFailed": "The web search self-test could not finish. Check your search settings and try again.",
       "tavilyFailed": "Tavily request failed.",
       "embeddingFallback": "Embedding fallback state",
       "embeddingJobs": "{{total}} recent jobs, {{running}} running, {{failed}} failed.",

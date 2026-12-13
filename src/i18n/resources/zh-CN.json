@@ -4184,6 +4184,7 @@
       "webAdapter": "联网搜索适配器",
       "webHitFirst": "返回 {{count}} 条网页，首条：{{first}}",
       "webNoResults": "请求成功但未返回网页结果。",
+      "webFailed": "无法完成联网搜索自检。请检查搜索设置后重试。",
       "tavilyFailed": "Tavily 请求失败。",
       "embeddingFallback": "Embedding 降级状态",
       "embeddingJobs": "最近任务 {{total}} 个，运行中 {{running}}，失败 {{failed}}。",

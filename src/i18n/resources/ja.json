@@ -4167,6 +4167,7 @@
       "webAdapter": "Web 検索アダプター",
       "webHitFirst": "{{count}} 件の Web 結果、先頭: {{first}}",
       "webNoResults": "リクエストは成功しましたが、Web 結果はありません。",
+      "webFailed": "Web 検索のセルフテストを完了できませんでした。検索設定を確認してから、もう一度お試しください。",
       "tavilyFailed": "Tavily リクエストに失敗しました。",
       "embeddingFallback": "Embedding フォールバック状態",
       "embeddingJobs": "直近ジョブ {{total}} 件、実行中 {{running}}、失敗 {{failed}}。",

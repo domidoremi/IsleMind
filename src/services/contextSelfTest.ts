@@ -6,7 +6,7 @@ import type { Settings } from '@/types/settingsContracts'
 import { retrieveConversationKnowledgeContext } from '@/bootstrap/knowledgeContextRuntime'
 import { extractConversationMemories } from '@/bootstrap/knowledgeMemoryExtraction'
 import { importKnowledgePlainText } from '@/bootstrap/knowledgeDocumentImportRuntime'
-import { searchWeb } from '@/bootstrap/webSearchProviderRuntime'
+import { searchExternalWeb, type WebSearchRuntimeOptions } from '@/bootstrap/webSearchProviderRuntime'
 import { deleteKnowledgeDocumentRecords, knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import {
   searchAgenticKnowledgeWithScope,
@@ -14,7 +14,7 @@ import {
   searchKnowledgeWithFallback,
 } from '@/bootstrap/knowledgeRetrievalRuntime'
 import { listRagEmbeddingJobs } from '@/bootstrap/knowledgeRagEvaluation'
-import { SEARCH_DIAGNOSTIC_QUERY, resolveSearchProvider } from '@/modules/integrations'
+import { BuiltInCapabilityPolicyError, SEARCH_DIAGNOSTIC_QUERY, resolveSearchProvider } from '@/modules/integrations'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import {
   buildExactKnowledgeScope, snapshotKnowledgeMemory, type KnowledgeDocumentImportIdentity, type KnowledgeMemoryScope,
@@ -69,6 +69,53 @@ async function searchSelfTestMemories(
     query, limit, statuses, signal, scopes: [scope],
   })
   return hits.map((hit) => ({ ...hit, excerpt: hit.content }))
+}
+
+async function testWebSearch(input: RunContextSelfTestInput): Promise<ContextSelfTestStep> {
+  const { settings, signal, t } = input
+  const provider = resolveSearchProvider(settings)
+  if (provider === 'off' || provider === 'native') {
+    return {
+      name: t('settings.webSearch'), status: 'warn',
+      detail: t(provider === 'native' ? 'contextPanel.selfTest.nativeSearchSkip' : 'contextPanel.selfTest.webSearchOff'),
+    }
+  }
+
+  const name = t('contextPanel.selfTest.webAdapter')
+  const options: WebSearchRuntimeOptions = { settings, signal }
+  try {
+    if (provider === 'tavily') {
+      const apiKey = await input.getTavilyApiKey()
+      throwIfSelfTestCancelled(signal)
+      if (!apiKey?.trim()) {
+        return { name: t('contextPanel.selfTest.tavilySearch'), status: 'warn', detail: t('contextPanel.selfTest.tavilyMissingKey') }
+      }
+      options.configuration = { provider, apiKey }
+    }
+    const result = await searchExternalWeb(SEARCH_DIAGNOSTIC_QUERY, 3, options)
+    throwIfSelfTestCancelled(signal)
+    if (!result.ok) {
+      return {
+        name, status: result.code === 'missing_credentials' ? 'warn' : 'fail',
+        detail: result.code === 'no_results' ? t('contextPanel.selfTest.webNoResults') : result.message,
+      }
+    }
+    const first = result.sources[0]
+    return {
+      name, status: 'ok',
+      detail: t('contextPanel.selfTest.webHitFirst', { count: result.sources.length, first: first?.title ?? first?.url ?? t('source.webSource') }),
+    }
+  } catch (error) {
+    throwIfSelfTestCancelled(signal)
+    if (error instanceof Error && error.name === 'AbortError') throw error
+    const tavily = provider === 'tavily'
+    return {
+      name: tavily ? t('contextPanel.selfTest.tavilySearch') : name, status: 'fail',
+      detail: error instanceof BuiltInCapabilityPolicyError
+        ? tavily ? describeUserFacingError(error, t, { headlineKey: 'contextPanel.selfTest.tavilyFailed' }) : error.message
+        : t('contextPanel.selfTest.webFailed'),
+    }
+  }
 }
 
 export async function runContextSelfTest(input: RunContextSelfTestInput): Promise<RunContextSelfTestResult> {
@@ -281,45 +328,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
     })
   }
 
-  const tavilyKey = await input.getTavilyApiKey()
-  throwIfSelfTestCancelled(input.signal)
-  const searchProvider = resolveSearchProvider(input.settings)
-  if (searchProvider === 'off' || searchProvider === 'native') {
-    pushStep({
-      name: input.t('settings.webSearch'),
-      status: 'warn',
-      detail: searchProvider === 'native' ? input.t('contextPanel.selfTest.nativeSearchSkip') : input.t('contextPanel.selfTest.webSearchOff'),
-    })
-  } else if (searchProvider === 'tavily' && !tavilyKey?.trim()) {
-    pushStep({
-      name: input.t('contextPanel.selfTest.tavilySearch'),
-      status: 'warn',
-      detail: input.t('contextPanel.selfTest.tavilyMissingKey'),
-    })
-  } else {
-    try {
-      const webHits = await searchWeb(SEARCH_DIAGNOSTIC_QUERY, 3, {
-        signal: input.signal,
-        settings: input.settings,
-        ...(searchProvider === 'tavily' ? { configuration: { provider: 'tavily' as const, apiKey: tavilyKey } } : {}),
-      })
-      pushStep({
-        name: input.t('contextPanel.selfTest.webAdapter'),
-        status: webHits.length ? 'ok' : 'fail',
-        detail: webHits.length
-          ? input.t('contextPanel.selfTest.webHitFirst', { count: webHits.length, first: webHits[0]?.title ?? webHits[0]?.url ?? input.t('source.webSource') })
-          : input.t('contextPanel.selfTest.webNoResults'),
-      })
-    } catch (error) {
-      throwIfSelfTestCancelled(input.signal)
-      if (error instanceof Error && error.name === 'AbortError') throw error
-      pushStep({
-        name: input.t('contextPanel.selfTest.tavilySearch'),
-        status: 'fail',
-        detail: describeUserFacingError(error, input.t, { headlineKey: 'contextPanel.selfTest.tavilyFailed' }),
-      })
-    }
-  }
+  pushStep(await testWebSearch(input))
 
   const jobs = await listRagEmbeddingJobs(20)
   pushStep({
