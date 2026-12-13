@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.161",
-  "sourceAndroidVersionCode": 286,
-  "includedThroughCommit": "f750ca7386c35edec437e1dfe0fa522a5ab91a1d",
+  "sourceVersion": "1.1.162",
+  "sourceAndroidVersionCode": 287,
+  "includedThroughCommit": "1896621efc9416840daee791854fbfad209b593b",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.160",
-    "previousVersionCommit": "0f196560eca6d7f49208a7fce7bce7b83d6e9d1c",
-    "previousIncludedThroughCommit": "3b158d876d37a5451569842985be66179b9d1a04",
+    "previousVersion": "1.1.161",
+    "previousVersionCommit": "885f5aa7222c4e5d90dab625623e14805b24a4be",
+    "previousIncludedThroughCommit": "f750ca7386c35edec437e1dfe0fa522a5ab91a1d",
     "verifiedLatestPushes": [
-      "0dd08cd4cd87285e1b8c2311cb23288c428ddcbf",
-      "f750ca7386c35edec437e1dfe0fa522a5ab91a1d"
+      "cc98e172c0adf350cfb447bceeb775a22767f5a6",
+      "1896621efc9416840daee791854fbfad209b593b"
     ],
-    "checkpointReason": "自检查询不再挤占最近的检索评估记录。联网自检按所选服务读取配置，区分缺少配置、搜索无结果和请求失败。检索评估与自检 Jest 67 项、自检与搜索适配器及设置面板 Jest 369 项、架构契约和全仓类型检查通过。Android 真机与真实搜索服务还没验证。"
+    "checkpointReason": "上下文自检提示近期嵌入任务失败，并将取消信号传到任务读取。普通检索与查询缓存排除新建的自检临时文档。导入与检索 Jest 162 项、内存 SQLite 66 项、全仓类型和架构契约检查通过。Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
