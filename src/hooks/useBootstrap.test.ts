@@ -22,6 +22,7 @@ const mockLoadChats = jest.fn().mockResolvedValue(undefined)
 const mockLoadSettings = jest.fn().mockResolvedValue(undefined)
 const mockSetError = jest.fn()
 const mockRunRecovery = jest.fn()
+const mockCheckpointRecovery = jest.fn()
 const mockWorkspaceReceiptRecovery = jest.fn()
 const mockTaskRecovery = jest.fn()
 const mockAutomaticCheck = jest.fn()
@@ -53,7 +54,7 @@ jest.mock('@/bootstrap/conversationAssistantDetachedWorkRegistry', () => ({ canc
 jest.mock('@/presentation/features/conversations/plainChatCommand', () => ({ recoverChatRuns: (...args: unknown[]) => mockRunRecovery(...args) }))
 jest.mock('@/bootstrap/conversationRuntime', () => ({ createConversationRuntime: jest.fn() }))
 jest.mock('@/bootstrap/taskRuntime', () => ({ recoverInterruptedTasks: (...args: unknown[]) => mockTaskRecovery(...args) }))
-jest.mock('@/bootstrap/workflowCheckpointRecovery', () => ({ recoverWorkflowCheckpoints: jest.fn().mockResolvedValue({ completion: 'completed', failedCount: 0 }) }))
+jest.mock('@/bootstrap/workflowCheckpointRecovery', () => ({ recoverWorkflowCheckpoints: (...args: unknown[]) => mockCheckpointRecovery(...args) }))
 jest.mock('@/bootstrap/conversationWorkspaceWritebackRecoveryRuntime', () => ({ recoverConversationWorkspaceWritebackReceipts: (...args: unknown[]) => mockWorkspaceReceiptRecovery(...args) }))
 jest.mock('@/services/apkInstallCache', () => ({ clearStagedApkDownloads: jest.fn() }))
 jest.mock('@/platform/native/androidApkUpdates', () => ({
@@ -76,6 +77,7 @@ beforeEach(() => {
   mockLoadChats.mockReset().mockResolvedValue(undefined)
   mockLoadSettings.mockReset().mockResolvedValue(undefined)
   mockRunRecovery.mockResolvedValue([])
+  mockCheckpointRecovery.mockReset().mockResolvedValue({ completion: 'completed', failedCount: 0 })
   mockWorkspaceReceiptRecovery.mockReset().mockResolvedValue({ status: 'completed', ambiguousReceiptCount: 0, failedReceiptCount: 0 })
   mockTaskRecovery.mockResolvedValue({ ok: true, value: [] })
   mockAutomaticCheck.mockReset().mockResolvedValue({ status: 'unavailable', message: 'current' })
@@ -139,6 +141,39 @@ it('does not run automatic update effects from defaults after a tolerated option
   expect(claimWebStorageOwnership).not.toHaveBeenCalled()
   expect(mockAutomaticCheck).not.toHaveBeenCalled()
   expect(result.current.availableApkUpdate).toBeNull()
+})
+
+describe.each([
+  { stage: 'workflow', recover: mockCheckpointRecovery, next: mockWorkspaceReceiptRecovery,
+    completed: { completion: 'completed', failedCount: 0 }, cancelled: { completion: 'cancelled' } },
+  { stage: 'workspace', recover: mockWorkspaceReceiptRecovery, next: mockTaskRecovery,
+    completed: { status: 'completed', ambiguousReceiptCount: 0, failedReceiptCount: 0 }, cancelled: { status: 'cancelled' } },
+])('$stage recovery', ({ recover, next, completed, cancelled }) => {
+  it.each(['unmount', 'retry'] as const)('does not start the next recovery after bootstrap %s', async retirement => {
+    const pending = deferred<typeof completed>()
+    recover.mockReturnValueOnce(pending.promise)
+    const hook = await renderHook(() => useBootstrap())
+    await waitFor(() => expect(recover).toHaveBeenCalledTimes(1))
+    const { signal } = mockCheckpointRecovery.mock.calls[0][1]
+    expect(next).not.toHaveBeenCalled()
+    if (retirement === 'unmount') await hook.unmount()
+    else {
+      await act(async () => hook.result.current.retry())
+      await waitFor(() => expect(hook.result.current.ready).toBe(true))
+    }
+    expect(signal.aborted).toBe(true)
+    await act(async () => pending.resolve(completed))
+    expect(next).toHaveBeenCalledTimes(retirement === 'retry' ? 1 : 0)
+    if (retirement === 'retry') await hook.unmount()
+  })
+
+  it('blocks startup when the current recovery reports cancellation', async () => {
+    recover.mockResolvedValueOnce(cancelled)
+    const hook = await renderHook(() => useBootstrap())
+    await waitFor(() => expect(hook.result.current.status).toBe('blocked'))
+    expect(next).not.toHaveBeenCalled()
+    await hook.unmount()
+  })
 })
 
 it('checks workspace receipts before admitting Chat work even when no run changed', async () => {

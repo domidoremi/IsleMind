@@ -117,11 +117,13 @@ export function useBootstrap() {
           recoveredRuns.map((run) => run.id),
           { signal: recoveryController.signal },
         )
+        if (!mounted || recoveryController.signal.aborted) return
         if (workflowCheckpointRecovery.completion === 'cancelled') throw new Error('Startup checkpoint recovery was cancelled.')
         if (workflowCheckpointRecovery.failedCount > 0) deferredErrors += 1
         const workspaceReceiptRecovery = await recoverConversationWorkspaceWritebackReceipts(
           { signal: recoveryController.signal },
         )
+        if (!mounted || recoveryController.signal.aborted) return
         if (workspaceReceiptRecovery.status === 'cancelled') throw new Error('Startup workspace recovery was cancelled.')
         if (
           workspaceReceiptRecovery.ambiguousReceiptCount > 0
