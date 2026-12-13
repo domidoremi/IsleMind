@@ -139,6 +139,7 @@ export function createKnowledgeRetrievalUseCase<
           reason: 'fallback_attempt',
           error,
         })
+        throwIfAborted(input.signal)
         try {
           const fallback = await dependencies.searchFts(input.query, scopedLimit, { signal: input.signal, knowledgeScope: input.knowledgeScope })
           throwIfAborted(input.signal)
@@ -147,6 +148,7 @@ export function createKnowledgeRetrievalUseCase<
             detail: 'fts_fallback_applied',
             reason: input.ragMode === 'hybrid' ? 'hybrid_search_failed' : 'primary_search_failed',
           })
+          throwIfAborted(input.signal)
           return filterKnowledgeSources(fallback, input.knowledgeScope).slice(0, input.limit)
         } catch (fallbackError) {
           throwIfAborted(input.signal)
@@ -156,6 +158,7 @@ export function createKnowledgeRetrievalUseCase<
             reason: 'empty_result_fallback',
             error: fallbackError,
           })
+          throwIfAborted(input.signal)
           return []
         }
       }
@@ -182,6 +185,7 @@ export function createKnowledgeRetrievalUseCase<
           reason: 'empty_result_fallback',
           error,
         })
+        throwIfAborted(input.signal)
         return []
       }
     },

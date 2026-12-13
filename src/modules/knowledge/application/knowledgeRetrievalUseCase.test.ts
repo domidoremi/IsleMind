@@ -1,6 +1,26 @@
-import { createKnowledgeRetrievalUseCase } from './knowledgeRetrievalUseCase'
+import {
+  createKnowledgeRetrievalUseCase,
+  type KnowledgeRetrievalDiagnosticEvent,
+} from './knowledgeRetrievalUseCase'
 import { runAgenticRag } from './ragOrchestration'
 import type { Settings } from '@/types/settingsContracts'
+
+function createBlockedDiagnostic(detail: KnowledgeRetrievalDiagnosticEvent['detail']) {
+  let announceStarted!: () => void
+  let release!: () => void
+  const started = new Promise<void>((resolve) => { announceStarted = resolve })
+  const blocked = new Promise<void>((resolve) => { release = resolve })
+
+  return {
+    started,
+    release() { release() },
+    async report(event: KnowledgeRetrievalDiagnosticEvent) {
+      if (event.detail !== detail) return
+      announceStarted()
+      await blocked
+    },
+  }
+}
 
 describe('knowledge retrieval diagnostics', () => {
   it('keeps the FTS fallback available when diagnostic reporting fails', async () => {
@@ -44,6 +64,115 @@ describe('knowledge retrieval diagnostics', () => {
     })
 
     await expect(retrieval.searchAgentic({ query: 'missing', limit: 4 })).resolves.toEqual([])
+  })
+
+  it('does not start FTS fallback when cancellation arrives during primary failure reporting', async () => {
+    const controller = new AbortController()
+    const diagnostic = createBlockedDiagnostic('hybrid_search_failed')
+    let fallbackCalls = 0
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title: string }>({
+      async searchFts() {
+        fallbackCalls += 1
+        return [{ id: 'fallback', title: 'Fallback source' }]
+      },
+      indexedSearch: {
+        async searchHybrid() { throw new Error('hybrid index unavailable') },
+        async searchAgentic() { return [] },
+      },
+      report: diagnostic.report,
+    })
+
+    const search = retrieval.searchWithFallback({
+      query: 'fallback source',
+      limit: 1,
+      ragMode: 'hybrid',
+      embeddingMode: 'local',
+      signal: controller.signal,
+    })
+    await diagnostic.started
+    controller.abort()
+    diagnostic.release()
+
+    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fallbackCalls).toBe(0)
+  })
+
+  it('rejects cancellation during successful FTS fallback reporting', async () => {
+    const controller = new AbortController()
+    const diagnostic = createBlockedDiagnostic('fts_fallback_applied')
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title: string }>({
+      async searchFts() {
+        return [{ id: 'fallback', title: 'Fallback source' }]
+      },
+      indexedSearch: {
+        async searchHybrid() { throw new Error('hybrid index unavailable') },
+        async searchAgentic() { return [] },
+      },
+      report: diagnostic.report,
+    })
+
+    const search = retrieval.searchWithFallback({
+      query: 'fallback source',
+      limit: 1,
+      ragMode: 'hybrid',
+      embeddingMode: 'local',
+      signal: controller.signal,
+    })
+    await diagnostic.started
+    controller.abort()
+    diagnostic.release()
+
+    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('rejects cancellation during failed FTS fallback reporting', async () => {
+    const controller = new AbortController()
+    const diagnostic = createBlockedDiagnostic('fts_fallback_failed')
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title: string }>({
+      async searchFts() { throw new Error('FTS index unavailable') },
+      indexedSearch: {
+        async searchHybrid() { throw new Error('hybrid index unavailable') },
+        async searchAgentic() { return [] },
+      },
+      report: diagnostic.report,
+    })
+
+    const search = retrieval.searchWithFallback({
+      query: 'missing source',
+      limit: 1,
+      ragMode: 'hybrid',
+      embeddingMode: 'local',
+      signal: controller.signal,
+    })
+    await diagnostic.started
+    controller.abort()
+    diagnostic.release()
+
+    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('rejects cancellation during agentic failure reporting', async () => {
+    const controller = new AbortController()
+    const diagnostic = createBlockedDiagnostic('agentic_search_failed')
+    const retrieval = createKnowledgeRetrievalUseCase<{ id: string; title?: string }>({
+      async searchFts() { return [] },
+      indexedSearch: {
+        async searchHybrid() { return [] },
+        async searchAgentic() { throw new Error('agentic index unavailable') },
+      },
+      report: diagnostic.report,
+    })
+
+    const search = retrieval.searchAgentic({
+      query: 'missing source',
+      limit: 1,
+      signal: controller.signal,
+    })
+    await diagnostic.started
+    controller.abort()
+    diagnostic.release()
+
+    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
   })
 
   it('keeps fast Chat retrieval on FTS without invoking advanced indexes', async () => {
