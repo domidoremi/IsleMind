@@ -301,14 +301,13 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
 
   async function database(signal?: AbortSignal): Promise<SqliteDatabase> {
     throwIfAborted(signal)
-    const pending = initialized ??= (async () => {
+    const pending: Promise<SqliteDatabase> = initialized ??= (async () => {
       // The canonical repository owns knowledge_documents/knowledge_chunks.
       // Touching it first makes migration order explicit without duplicating
-      // its schema in this secondary-index adapter.
-      await dependencies.repository.listDocuments({ signal })
-      throwIfAborted(signal)
+      // its schema in this secondary-index adapter. Shared initialization must
+      // survive cancellation of any individual caller waiting for it.
+      await dependencies.repository.listDocuments()
       const value = await databaseProvider.get()
-      throwIfAborted(signal)
       await applySqliteMigrations(value, [
         {
           scope: MIGRATION_SCOPE,
@@ -405,13 +404,15 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         },
       ])
       return value
-    })()
+    })().catch((error: unknown) => {
+      if (initialized === pending) initialized = undefined
+      throw error
+    })
     try {
-      const value = await pending
+      const value = await (signal ? raceWithAbort(pending, signal) : pending)
       throwIfAborted(signal)
       return value
     } catch (error) {
-      if (initialized === pending) initialized = undefined
       throwCancellationIfAborted(signal)
       throw error
     }

@@ -1,4 +1,5 @@
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
+import { applySqliteMigrations } from '@/platform/storage'
 import type {
   KnowledgeChunkHitReference,
   KnowledgeFtsSearchHit,
@@ -69,11 +70,12 @@ function fixture() {
     embedWithProvider,
     async notifyProviderUnsupported() {},
   })
-  const index = createSqliteKnowledgeHybridIndex({ get: async () => database }, {
+  const getDatabase = jest.fn(async () => database)
+  const index = createSqliteKnowledgeHybridIndex({ get: getDatabase }, {
     repository, queryEmbedding, cacheTtlMs: 0,
     resolveProviderEmbeddingState: () => ({ configured: true, supportsEmbeddings: true }),
   })
-  return { controller, input, readInventory, readRows, run, repository, embedWithProvider, index }
+  return { controller, input, readInventory, readRows, run, repository, embedWithProvider, getDatabase, index }
 }
 
 it.each(['inventory', 'embedding', 'page'] as const)(
@@ -211,8 +213,10 @@ it('forwards caller cancellation and its reason to both branches and releases it
     const branchSignal = f.repository.searchFts.mock.calls[0][0].signal
     expect(branchSignal?.reason).toBe(reason)
     expect(branchSignal?.aborted).toBe(true)
-    expect(add).toHaveBeenCalledTimes(1)
-    expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0][1])
+    expect(add).toHaveBeenCalledTimes(2)
+    for (const [, listener] of add.mock.calls) {
+      expect(remove).toHaveBeenCalledWith('abort', listener)
+    }
     gate.resolve()
     fts.resolve([])
     await flushWork()
@@ -293,4 +297,124 @@ it('isolates a failed query from a concurrent query sharing the caller signal an
     healthyGate.resolve()
     await Promise.allSettled([failed, healthy])
   }
+})
+
+it('keeps shared initialization available when its first caller cancels', async () => {
+  const f = fixture()
+  const started = deferred<void>()
+  const gate = deferred<void>()
+  const healthyCaller = new AbortController()
+  f.repository.listDocuments.mockImplementationOnce(async () => {
+    started.resolve()
+    await gate.promise
+    return []
+  })
+  f.readRows.mockResolvedValue([{ ...chunk, embeddingJson: '[1,0]' }])
+  const cancelled = f.index.searchHybrid(f.input)
+  const healthy = f.index.searchHybrid({ ...f.input, signal: healthyCaller.signal })
+  const results = Promise.allSettled([cancelled, healthy])
+  try {
+    await started.promise
+    f.controller.abort(new Error('First caller cancelled during initialization'))
+    await expect(cancelled).rejects.toBeInstanceOf(KnowledgeHybridIndexCancelledError)
+    expect(f.repository.searchFts).not.toHaveBeenCalled()
+    expect(f.getDatabase).not.toHaveBeenCalled()
+    gate.resolve()
+    await expect(healthy).resolves.toEqual([expect.objectContaining({ id: chunk.id, vectorScore: 1 })])
+    expect(f.repository.listDocuments).toHaveBeenCalledTimes(1)
+    expect(healthyCaller.signal.aborted).toBe(false)
+    expect(f.repository.searchFts).toHaveBeenCalledTimes(1)
+  } finally {
+    gate.resolve()
+    await results
+  }
+})
+
+it('retains completed initialization when a caller cancels while acquiring it', async () => {
+  const f = fixture()
+  const cancelledCaller = new AbortController()
+  f.readRows.mockResolvedValue([{ ...chunk, embeddingJson: '[1,0]' }])
+  await f.index.searchHybrid(f.input)
+
+  const cancelled = f.index.searchHybrid({ ...f.input, signal: cancelledCaller.signal })
+  cancelledCaller.abort(new Error('Caller cancelled while acquiring the ready database'))
+  await expect(cancelled).rejects.toBeInstanceOf(KnowledgeHybridIndexCancelledError)
+  await expect(f.index.searchHybrid(f.input)).resolves.toEqual([expect.objectContaining({ id: chunk.id, vectorScore: 1 })])
+  expect(f.repository.listDocuments).toHaveBeenCalledTimes(1)
+  expect(f.repository.searchFts).toHaveBeenCalledTimes(2)
+})
+
+it.each(['repository', 'provider', 'migrations'] as const)(
+  'consumes a late shared %s failure after all callers cancel and retries initialization',
+  async stage => {
+    const f = fixture()
+    const started = deferred<void>()
+    const gate = deferred<void>()
+    const otherCaller = new AbortController()
+    const failure = new Error(`Shared ${stage} initialization failed`)
+    const failInitialization = async () => {
+      started.resolve()
+      await gate.promise
+      throw failure
+    }
+    if (stage === 'repository') {
+      f.repository.listDocuments.mockImplementationOnce(failInitialization)
+    } else if (stage === 'provider') {
+      f.getDatabase.mockImplementationOnce(failInitialization)
+    } else {
+      jest.mocked(applySqliteMigrations).mockImplementationOnce(failInitialization)
+    }
+    f.readRows.mockResolvedValue([{ ...chunk, embeddingJson: '[1,0]' }])
+    const first = f.index.searchHybrid(f.input)
+    const other = f.index.searchHybrid({ ...f.input, signal: otherCaller.signal })
+    const results = Promise.allSettled([first, other])
+    try {
+      await started.promise
+      f.controller.abort(new Error('First caller stopped'))
+      otherCaller.abort(new Error('Other caller stopped'))
+      await expect(first).rejects.toBeInstanceOf(KnowledgeHybridIndexCancelledError)
+      await expect(other).rejects.toBeInstanceOf(KnowledgeHybridIndexCancelledError)
+      expect(f.repository.searchFts).not.toHaveBeenCalled()
+
+      gate.resolve()
+      await flushWork()
+      expect(f.repository.searchFts).not.toHaveBeenCalled()
+      expect(f.embedWithProvider).not.toHaveBeenCalled()
+      expect(f.readRows).not.toHaveBeenCalled()
+      expect(f.run).not.toHaveBeenCalled()
+
+      await expect(f.index.searchHybrid({ ...f.input, signal: new AbortController().signal }))
+        .resolves.toEqual([expect.objectContaining({ id: chunk.id, vectorScore: 1 })])
+      expect(f.repository.listDocuments).toHaveBeenCalledTimes(2)
+      expect(f.getDatabase).toHaveBeenCalledTimes(stage === 'repository' ? 1 : 2)
+    } finally {
+      gate.resolve()
+      await results
+      jest.mocked(applySqliteMigrations).mockReset().mockResolvedValue(undefined)
+    }
+  },
+)
+
+it('preserves a shared initialization failure for active callers and permits a signal-free retry', async () => {
+  const f = fixture()
+  const gate = deferred<void>()
+  const otherCaller = new AbortController()
+  const failure = new Error('Canonical repository initialization failed')
+  f.repository.listDocuments.mockImplementationOnce(async () => { await gate.promise; throw failure })
+  const first = f.index.searchHybrid(f.input)
+  const other = f.index.searchHybrid({ ...f.input, signal: otherCaller.signal })
+  const results = Promise.allSettled([first, other])
+  gate.resolve()
+  await expect(first).rejects.toBe(failure)
+  await expect(other).rejects.toBe(failure)
+  await results
+  expect(f.controller.signal.aborted).toBe(false)
+  expect(otherCaller.signal.aborted).toBe(false)
+  expect(f.repository.searchFts).not.toHaveBeenCalled()
+
+  await expect(f.index.clearCache()).resolves.toBeUndefined()
+  await expect(f.index.clearCache()).resolves.toBeUndefined()
+  expect(f.repository.listDocuments).toHaveBeenCalledTimes(2)
+  expect(f.getDatabase).toHaveBeenCalledTimes(1)
+  expect(f.run).toHaveBeenCalledTimes(2)
 })
