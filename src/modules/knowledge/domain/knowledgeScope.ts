@@ -36,7 +36,7 @@ export function resolveKnowledgeScopeReferences(
   const missing: string[] = []
   for (const value of values) {
     const exact = catalog.filter(item => item.id === value)
-    const matches = exact.length ? exact : catalog.filter(item => item.title === value && !isSelfTestDocument(normalizeScopeValue(item.id)))
+    const matches = exact.length ? exact : catalog.filter(item => item.title === value && !isSelfTestDocument(item.id))
     if (matches.length === 1) ids.add(matches[0].id)
     else missing.push(value)
   }
@@ -58,8 +58,8 @@ export function filterKnowledgeSources<Source extends KnowledgeScopedSource>(
   })
 }
 
-function isSelfTestDocument(normalizedId: string): boolean {
-  return normalizedId.startsWith(`${KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX}-`)
+export function isSelfTestDocument(id: string): boolean {
+  return normalizeScopeValue(id).startsWith(`${KNOWLEDGE_SELF_TEST_DOCUMENT_PREFIX}-`)
 }
 
 function normalizeScopeValue(value?: string): string {

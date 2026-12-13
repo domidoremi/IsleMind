@@ -41,6 +41,7 @@ jest.mock('@/bootstrap/providerModelAccess', () => ({ getPolicyPreferredProvider
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeMutationGuard'),
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
+  ...jest.requireActual('@/modules/knowledge/domain/knowledgeSelfTest'),
   KnowledgeHybridIndexCancelledError: jest.requireActual('@/modules/knowledge/adapters/sqliteKnowledgeHybridIndex').KnowledgeHybridIndexCancelledError,
 }))
 
@@ -516,13 +517,15 @@ it('keeps unrelated copies of a manual memory when saving fails after persistenc
   mockSaveMemory.mockImplementationOnce(async (value: KnowledgeMemoryWrite) => {
     const owned = memory(value)
     mockMemories = [owned,
+      { ...owned, id: 'reviewed', lastConfirmedAt: 0 },
+      { ...owned, id: 'linked', sourceMessageIds: ['other'] },
       { ...owned, id: 'user', scope: { kind: 'user', id: 'local-user' } },
       { ...owned, id: 'other-chat', conversationId: 'another' },
       { ...owned, id: 'other-scope', scope: { kind: 'conversation', id: 'another' } }]
     throw failure
   })
   await expect(runContextSelfTest(input())).rejects.toBe(failure)
-  expect(mockMemories.map(item => item.id)).toEqual(['user', 'other-chat', 'other-scope'])
+  expect(mockMemories.map(item => item.id)).toEqual(['reviewed', 'linked', 'user', 'other-chat', 'other-scope'])
 })
 
 it('removes only pending extractions from the self-test message even when other records share the marker', async () => {

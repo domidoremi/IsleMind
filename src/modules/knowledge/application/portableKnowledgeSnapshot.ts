@@ -21,6 +21,8 @@ import {
   type KnowledgeRepositorySnapshot,
 } from '../contracts'
 import { buildKnowledgeChunkMetadata } from '../domain/knowledgeChunkMetadata'
+import { isSelfTestDocument } from '../domain/knowledgeScope'
+import { isTemporarySelfTestMemory } from '../domain/knowledgeSelfTest'
 
 const MAX_PORTABLE_DATE_TIMESTAMP = 8_640_000_000_000_000
 
@@ -88,9 +90,9 @@ export function createPortableKnowledgeSnapshotService(
       const { memories, documents, chunks } = await dependencies.repository.loadSnapshot(options)
       throwIfAborted(options.signal)
       return {
-        memories: memories.map(toMemoryItem),
-        documents: documents.map(toKnowledgeDocument),
-        chunks: chunks.map(toKnowledgeChunk)
+        memories: memories.filter(memory => !isTemporarySelfTestMemory(memory)).map(toMemoryItem),
+        documents: documents.filter(document => !isSelfTestDocument(document.id)).map(toKnowledgeDocument),
+        chunks: chunks.filter(chunk => !isSelfTestDocument(chunk.documentId)).map(toKnowledgeChunk)
           .sort((left, right) => right.createdAt - left.createdAt || left.ordinal - right.ordinal),
       }
     },

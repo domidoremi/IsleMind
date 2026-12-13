@@ -659,6 +659,48 @@ function openKnowledgeDateFixture() {
   } }
 }
 
+it('excludes temporary self-test documents and their chunks from backup without changing the local snapshot', async () => {
+  const { repository, payload, selection, close } = openKnowledgeDateFixture()
+  const title = 'Self test islemind_canary_abc_1'
+  try {
+    for (const id of ['knowledge-self-test-abc-1-xyz', 'knowledge-document-abc-1-xyz']) {
+      await repository.saveDocument({ schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id, title, mimeType: 'text/plain',
+        size: 80, chunkCount: 1, status: 'ready', createdAt: 10, updatedAt: 10 }, [
+        { schema: KNOWLEDGE_CHUNK_RECORD_SCHEMA, id: `chunk-${id}`, documentId: id, title, content: title, ordinal: 0, createdAt: 10 },
+      ])
+    }
+    const before = await repository.loadSnapshot()
+    const { context } = await payload.exportPayload({ selection })
+    expect(context?.documents.map(item => item.id)).toEqual(['knowledge-document-abc-1-xyz'])
+    expect(context?.chunks.map(item => item.documentId)).toEqual(['knowledge-document-abc-1-xyz'])
+    expect(await repository.loadSnapshot()).toEqual(before)
+  } finally { close() }
+})
+
+it('excludes only temporary self-test memories from both knowledge and Mem0 backups', async () => {
+  const { repository, payload, selection, close } = openKnowledgeDateFixture()
+  const conversationId = 'self-test-islemind_canary_abc_1'
+  const manual: KnowledgeMemoryWrite = { conversationId, scope: { kind: 'conversation', id: conversationId },
+    content: 'User preference: islemind_canary_abc_1 preferred answer = mint-echo', status: 'active', sourceKind: 'manual' }
+  const extracted: KnowledgeMemoryWrite = { ...manual, content: 'Paraphrased candidate', status: 'pending',
+    sourceKind: 'model', sourceMessageIds: ['self-test-user-islemind_canary_abc_1'] }
+  try {
+    await repository.saveMemory({ ...manual, id: 'temporary' })
+    await repository.saveMemory({ ...extracted, id: 'paraphrased' })
+    await repository.saveMemory({ ...extracted, id: 'automatic', sourceKind: 'deterministic' })
+    await repository.saveMemory({ ...manual, id: 'copy', scope: { kind: 'user', id: 'local-user' } })
+    await repository.saveMemory({ ...manual, id: 'reviewed', lastConfirmedAt: 20 })
+    await repository.saveMemory({ ...extracted, id: 'confirmed', status: 'active', lastConfirmedAt: 20 })
+    await repository.saveMemory({ ...extracted, id: 'other', sourceMessageIds: ['another-message'] })
+    const before = await repository.loadSnapshot()
+    const { context, mem0 } = await payload.exportPayload({ selection })
+    const retained = ['confirmed', 'copy', 'other', 'reviewed']
+    expect(context?.memories.map(item => item.id).sort()).toEqual(retained)
+    expect(mem0?.memories.map(item => item.id).sort()).toEqual(retained)
+    expect(await repository.loadSnapshot()).toEqual(before)
+  } finally { close() }
+})
+
 it.each([0, 8_640_000_000_000_000, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER])(
   'reads retained local source date %s through reopened SQLite without rewriting it', async updatedAt => {
     const fixture = openSqliteImportFixture()

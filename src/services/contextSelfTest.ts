@@ -17,7 +17,8 @@ import { loadRagEmbeddingJobSummary } from '@/bootstrap/knowledgeRagEvaluation'
 import { BuiltInCapabilityPolicyError, SEARCH_DIAGNOSTIC_QUERY, resolveSearchProvider } from '@/modules/integrations'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import {
-  buildExactKnowledgeScope, snapshotKnowledgeMemory, type KnowledgeDocumentImportIdentity, type KnowledgeMemoryScope,
+  buildExactKnowledgeScope, isTemporarySelfTestMemory, selfTestMemoryIdentity, snapshotKnowledgeMemory,
+  type KnowledgeDocumentImportIdentity, type KnowledgeMemoryScope,
 } from '@/modules/knowledge'
 import { snapshotProviderConfiguration } from '@/modules/providers'
 export interface ContextSelfTestStep {
@@ -126,11 +127,9 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
   const identity = `${Date.now().toString(36)}_${++selfTestSequence}`
   const canary = `islemind_canary_${identity}`
   const autoMemoryCanary = `autotest_${identity}`
-  const conversationId = `self-test-${canary}`
-  const autoMemoryMessageId = `self-test-user-${canary}`
+  const { conversationId, autoMemoryMessageId, memoryContent } = selfTestMemoryIdentity(canary)
   const memoryScope: KnowledgeMemoryScope = { kind: 'conversation', id: conversationId }
   const knowledgeTitle = `Self test ${canary}`
-  const memoryContent = `User preference: ${canary} preferred answer = mint-echo`
   let importedDocument: KnowledgeDocumentImportIdentity | undefined
   let manualMemoryId: string | undefined
   let operationFailed = false
@@ -342,11 +341,9 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
     throw error
   } finally {
     const cleanup = await cleanupContextSelfTestArtifacts({
-      autoMemoryMessageId,
       conversationId,
       knowledgeTitle,
       importedDocument,
-      memoryContent,
       manualMemoryId,
       existingDocumentIds,
       existingMemoryIds,
@@ -375,11 +372,9 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
 }
 
 async function cleanupContextSelfTestArtifacts(input: {
-  autoMemoryMessageId: string
   conversationId: string
   knowledgeTitle: string
   importedDocument?: KnowledgeDocumentImportIdentity
-  memoryContent: string
   manualMemoryId?: string
   existingDocumentIds: ReadonlySet<string>
   existingMemoryIds: ReadonlySet<string>
@@ -401,17 +396,9 @@ async function cleanupContextSelfTestArtifacts(input: {
         && document.title === input.knowledgeTitle && !input.existingDocumentIds.has(document.id))
       .map(document => ({ ...document }))
     const ownedMemories = (memories.status === 'fulfilled' ? memories.value : [])
-      .filter((memory) => {
-        if (input.existingMemoryIds.has(memory.id) || memory.conversationId !== input.conversationId
-          || memory.scope.kind !== 'conversation' || memory.scope.id !== input.conversationId) return false
-        if (memory.sourceKind === 'manual') {
-          return memory.status === 'active' && memory.content === input.memoryContent
-            && (input.manualMemoryId === undefined || memory.id === input.manualMemoryId)
-        }
-        // A model can paraphrase the diagnostic text. Only this single message supplied the extraction.
-        return memory.status === 'pending' && (memory.sourceKind === 'deterministic' || memory.sourceKind === 'model')
-          && memory.sourceMessageIds.length === 1 && memory.sourceMessageIds[0] === input.autoMemoryMessageId
-      })
+      .filter(memory => !input.existingMemoryIds.has(memory.id) && memory.conversationId === input.conversationId
+        && isTemporarySelfTestMemory(memory)
+        && (memory.sourceKind !== 'manual' || input.manualMemoryId === undefined || memory.id === input.manualMemoryId))
       .map(snapshotKnowledgeMemory)
 
     for (const document of ownedDocuments) {
