@@ -27,11 +27,13 @@ import {
 } from './tavernWorkspaceRepository'
 
 const DEFAULT_TAVERN_SCOPE_ID = 'default'
+const MAX_TAVERN_SCOPE_DUPLICATE_ATTEMPTS = 8
 
 type TavernWorkspaceApplicationPersistence = Pick<
   TavernWorkspacePersistence<TavernSnapshot>,
   | 'loadOrEmpty'
   | 'upsertScope'
+  | 'createScope'
   | 'clearScope'
   | 'clearAll'
   | 'listScopes'
@@ -252,22 +254,37 @@ export function createTavernWorkspaceApplication(
       : await loadTavernSnapshot(sourceScopeId)
     const requestedTargetScopeId = normalizeOptionalTavernScopeId(targetScopeId)
     const existingScopeIds = new Set(await listTavernScopeIds())
-    const resolvedTargetScopeId = requestedTargetScopeId &&
+    const preferredTargetScopeId = requestedTargetScopeId !== undefined &&
       requestedTargetScopeId !== resolvedSourceScopeId &&
       !existingScopeIds.has(requestedTargetScopeId)
       ? requestedTargetScopeId
       : await generateUniqueTavernDuplicateScopeId(resolvedSourceScopeId, operationTime)
     const includePendingWritebacks = Boolean(options.includePendingWritebacks)
-    const snapshot = await saveTavernSnapshot({
+    const duplicateSnapshot = normalizeTavernSnapshot({
       ...sourceSnapshot,
       pendingWritebacks: includePendingWritebacks ? sourceSnapshot.pendingWritebacks : [],
       updatedAt: operationTime,
-    }, resolvedTargetScopeId)
-    return {
-      scopeId: resolvedTargetScopeId,
-      snapshot,
-      duplicateAudit: buildTavernScopeDuplicateAudit(sourceSnapshot, includePendingWritebacks),
+    }, operationTime)
+    let candidateTargetScopeId = preferredTargetScopeId
+    for (let attempt = 0; attempt < MAX_TAVERN_SCOPE_DUPLICATE_ATTEMPTS; attempt += 1) {
+      const created = await dependencies.persistence.createScope({
+        scopeId: candidateTargetScopeId,
+        snapshot: duplicateSnapshot,
+        updatedAt: operationTime,
+      })
+      if (created.ok) {
+        return {
+          scopeId: candidateTargetScopeId,
+          snapshot: created.value.snapshot,
+          duplicateAudit: buildTavernScopeDuplicateAudit(sourceSnapshot, includePendingWritebacks),
+        }
+      }
+      if (created.error.code !== 'duplicate') {
+        unwrapTavernWorkspaceResult(created)
+      }
+      candidateTargetScopeId = await generateUniqueTavernDuplicateScopeId(resolvedSourceScopeId, operationTime)
     }
+    throw new TavernWorkspacePersistenceError('duplicate', 'A unique Tavern workspace duplicate scope could not be created.')
   }
 
   async function exportTavernSnapshots(

@@ -38,6 +38,10 @@ export interface TavernWorkspaceUpsertInput<Snapshot> {
   updatedAt?: number
 }
 
+export interface TavernWorkspaceCreateInput<Snapshot> extends TavernWorkspaceUpsertInput<Snapshot> {
+  scopeId: string
+}
+
 export type TavernWorkspaceScopeReducer<Snapshot> = (snapshot: Snapshot) => Snapshot
 
 export interface TavernWorkspaceImportInput<Snapshot> {
@@ -53,6 +57,10 @@ export interface TavernWorkspacePersistence<Snapshot> {
   ): Promise<TavernWorkspaceRepositoryResult<TavernWorkspaceLoadedScope<Snapshot>>>
   upsertScope(
     input: TavernWorkspaceUpsertInput<Snapshot>,
+    options?: TavernWorkspaceRepositoryOptions,
+  ): Promise<TavernWorkspaceRepositoryResult<TavernWorkspaceScopeRecord<Snapshot>>>
+  createScope(
+    input: TavernWorkspaceCreateInput<Snapshot>,
     options?: TavernWorkspaceRepositoryOptions,
   ): Promise<TavernWorkspaceRepositoryResult<TavernWorkspaceScopeRecord<Snapshot>>>
   /** The reducer must be pure because CAS recovery may invoke it again. */
@@ -221,6 +229,23 @@ export function createTavernWorkspacePersistence<Snapshot>(
         signal: options.signal,
         updatedAt: input.updatedAt,
       })
+    },
+
+    async createScope(input, options = {}) {
+      if (options.signal?.aborted) return cancelled()
+      const scopeId = normalizeTavernWorkspaceScopeId(input.scopeId)
+      if (!scopeId) return failure('invalid_scope', 'The requested Tavern workspace scope is invalid.')
+      const snapshot = safeClone(input.snapshot)
+      if (!snapshot.ok) return snapshot
+      const updatedAt = input.updatedAt ?? now()
+      if (!isTimestamp(updatedAt)) {
+        return failure('validation_failed', 'The Tavern workspace update timestamp is invalid.')
+      }
+      return repositoryCall(options.signal, () => dependencies.repository.createScope({
+        scopeId,
+        snapshot: snapshot.value,
+        updatedAt,
+      }, options), true)
     },
 
     updateScope,

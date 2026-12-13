@@ -64,7 +64,7 @@ async function seedWorkspaceExport() {
   storage.set.mockClear()
   storage.remove.mockClear()
 
-  return { application, empty, visible, privateMemory, pending, storage, stored }
+  return { application, empty, visible, privateMemory, pending, storage, stored, repository, persistence }
 }
 
 describe('Tavern workspace batch export', () => {
@@ -114,5 +114,41 @@ describe('Tavern workspace batch export', () => {
     stored.set(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY, JSON.stringify(envelope))
 
     await expect(application.exportTavernSnapshots()).rejects.toMatchObject({ code: 'corrupt_record' })
+  })
+})
+
+describe('Tavern workspace duplication', () => {
+  it('creates distinct copies when concurrent requests choose the same target scope', async () => {
+    const { persistence, visible, privateMemory, repository } = await seedWorkspaceExport()
+    let initialListCalls = 0
+    let releaseInitialLists!: () => void
+    const initialListsReleased = new Promise<void>((resolve) => { releaseInitialLists = resolve })
+    const concurrentApplication = createTavernWorkspaceApplication({
+      now,
+      persistence: {
+        ...persistence,
+        async listScopes(options) {
+          const result = await persistence.listScopes(options)
+          initialListCalls += 1
+          if (initialListCalls <= 2) {
+            if (initialListCalls === 2) releaseInitialLists()
+            await initialListsReleased
+          }
+          return result
+        },
+      },
+    })
+
+    const [visibleCopy, privateCopy] = await Promise.all([
+      concurrentApplication.duplicateTavernScope('z-visible', 'shared-target'),
+      concurrentApplication.duplicateTavernScope('a-private', 'shared-target'),
+    ])
+
+    expect(visibleCopy.scopeId).not.toBe(privateCopy.scopeId)
+    expect([visibleCopy.scopeId, privateCopy.scopeId]).toContain('shared-target')
+    expect(visibleCopy.snapshot.characters).toEqual(visible.characters)
+    expect(privateCopy.snapshot.relationshipMemories).toEqual(privateMemory.relationshipMemories)
+    expect(await repository.getScope(visibleCopy.scopeId)).toMatchObject({ ok: true, value: { snapshot: visible } })
+    expect(await repository.getScope(privateCopy.scopeId)).toMatchObject({ ok: true, value: { snapshot: privateMemory } })
   })
 })
