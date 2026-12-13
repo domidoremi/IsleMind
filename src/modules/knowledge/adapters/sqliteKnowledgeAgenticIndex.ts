@@ -22,6 +22,8 @@ import {
 } from '../domain/localVectorIndex'
 import { mergeAgenticKnowledgeCandidates } from '../domain/retrievalCandidateFusion'
 import { rerankKnowledgeSources } from '../domain/retrievalReranking'
+import type { KnowledgeScope } from '../domain/knowledgeScope'
+import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
 
 const MIGRATION_SCOPE = 'knowledge-agentic-index'
 const MIGRATION_VERSION = 1
@@ -92,6 +94,7 @@ export type KnowledgeAgenticJobStatusValue = 'running' | 'done' | 'error' | 'can
 export interface SqliteKnowledgeAgenticSearchInput extends KnowledgeRepositoryOperationOptions {
   query: string
   limit: number
+  knowledgeScope?: KnowledgeScope
   techniques: readonly KnowledgeAgenticTechnique[]
   onEmbeddingResolved?: (notice: { source: 'onnx' | 'provider' | 'local-hash'; reason?: string }) => void
 }
@@ -322,13 +325,14 @@ export function createSqliteKnowledgeAgenticIndex(
     const limit = normalizeLimit(input.limit)
     const techniques = normalizeTechniques(input.techniques)
     if (!query || !techniques.length) return []
+    const scope = sqliteKnowledgeScope(input.knowledgeScope, 'document')
     const value = await database(input.signal)
     const batches: AgenticCandidate[][] = []
     for (const technique of techniques) {
       throwIfAborted(input.signal)
       batches.push(technique === 'raptor'
-        ? await searchRaptor(value, query, limit, input.signal, input.onEmbeddingResolved)
-        : await searchGraph(value, query, limit, input.signal))
+        ? await searchRaptor(value, query, limit, scope, input.signal, input.onEmbeddingResolved)
+        : await searchGraph(value, query, limit, scope, input.signal))
     }
     const results = rerankKnowledgeSources(query, mergeAgenticKnowledgeCandidates(batches), limit)
     // RAPTOR summaries do not identify a source chunk version; only GraphRAG
@@ -560,6 +564,7 @@ async function searchRaptor(
   database: SqliteExecutor,
   query: string,
   limit: number,
+  scope: ReturnType<typeof sqliteKnowledgeScope>,
   signal?: AbortSignal,
   onEmbeddingResolved?: (notice: { source: 'onnx' | 'provider' | 'local-hash'; reason?: string }) => void,
 ): Promise<KnowledgeAgenticSearchHit[]> {
@@ -569,9 +574,10 @@ async function searchRaptor(
             node.embeddingJson, node.level, document.sourceUri, document.rawPath
      FROM raptor_nodes AS node
      LEFT JOIN knowledge_documents AS document ON document.id = node.documentId
+     WHERE ${scope.sql}
      ORDER BY node.updatedAt DESC
      LIMIT ?`,
-    [MAX_PERSISTED_ROWS],
+    [...scope.parameters, MAX_PERSISTED_ROWS],
     signal,
   )
   const queryEmbedding = createLocalKnowledgeEmbedding(query)
@@ -622,15 +628,18 @@ async function searchGraph(
   database: SqliteExecutor,
   query: string,
   limit: number,
+  scope: ReturnType<typeof sqliteKnowledgeScope>,
   signal?: AbortSignal,
 ): Promise<AgenticCandidate[]> {
   const entityRows = await getAll(
     database,
-    `SELECT documentId, name, score, chunkIdsJson
-     FROM graph_entities
-     ORDER BY updatedAt DESC
+    `SELECT entity.documentId, entity.name, entity.score, entity.chunkIdsJson
+     FROM graph_entities AS entity
+     LEFT JOIN knowledge_documents AS document ON document.id = entity.documentId
+     WHERE ${scope.sql}
+     ORDER BY entity.updatedAt DESC
      LIMIT ?`,
-    [MAX_PERSISTED_ROWS],
+    [...scope.parameters, MAX_PERSISTED_ROWS],
     signal,
   )
   const queryTokens = new Set(tokenizeKnowledgeText(query))
@@ -654,9 +663,11 @@ async function searchGraph(
      FROM graph_relations AS relation
      LEFT JOIN graph_entities AS source ON source.id = relation.sourceEntityId
      LEFT JOIN graph_entities AS target ON target.id = relation.targetEntityId
+     LEFT JOIN knowledge_documents AS document ON document.id = relation.documentId
+     WHERE ${scope.sql}
      ORDER BY relation.updatedAt DESC
      LIMIT ?`,
-    [MAX_PERSISTED_ROWS],
+    [...scope.parameters, MAX_PERSISTED_ROWS],
     signal,
   )
   for (const row of relationRows) {
@@ -691,8 +702,8 @@ async function searchGraph(
             document.sourceUri, document.rawPath
      FROM knowledge_chunks AS chunk
      LEFT JOIN knowledge_documents AS document ON document.id = chunk.documentId
-     WHERE chunk.id IN (${placeholders})`,
-    chunkIds,
+     WHERE chunk.id IN (${placeholders}) AND ${scope.sql}`,
+    [...chunkIds, ...scope.parameters],
     signal,
   )
   return chunkRows

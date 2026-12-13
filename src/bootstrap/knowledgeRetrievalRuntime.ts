@@ -101,15 +101,14 @@ async function loadIndexedKnowledgeSearchDriver(): Promise<AppIndexedKnowledgeSe
       options.signal?.addEventListener('abort', cancel, { once: true })
       if (options.signal?.aborted) cancel()
       try {
+        const search = { query, limit: options.limit, signal: controller.signal, knowledgeScope: options.knowledgeScope }
         const [colbert, agentic] = await Promise.all([
           techniques.has('colbert')
-            ? knowledgeColbertIndex.search({ query, limit: options.limit, signal: controller.signal })
+            ? knowledgeColbertIndex.search(search)
             : Promise.resolve([]),
           knowledgeAgenticIndex.search({
-            query,
-            limit: options.limit,
+            ...search,
             techniques: [...techniques].filter((technique): technique is 'raptor' | 'graphrag' => technique === 'raptor' || technique === 'graphrag'),
-            signal: controller.signal,
             onEmbeddingResolved: options.onEmbeddingResolved,
           }),
         ])

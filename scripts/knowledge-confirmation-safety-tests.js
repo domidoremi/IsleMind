@@ -2,6 +2,8 @@
 const assert = require('node:assert/strict')
 const { Database } = require('bun:sqlite')
 const { createSqliteKnowledgeAgenticIndex } = require('../src/modules/knowledge/adapters/sqliteKnowledgeAgenticIndex.ts')
+const { createSqliteKnowledgeColbertIndex } = require('../src/modules/knowledge/adapters/sqliteKnowledgeColbertIndex.ts')
+const { buildExactKnowledgeScope, buildKnowledgeScope } = require('../src/modules/knowledge/domain/knowledgeScope.ts')
 const {
   createSqliteKnowledgeRepository,
 } = require('../src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts')
@@ -173,6 +175,37 @@ for (const [name, metadata, match] of [
     assert.deepEqual({ hits: misses.map(hit => hit.id), lastHitAt: untouched.lastHitAt }, { hits: [], lastHitAt: undefined })
     assert.deepEqual((await search(match)).map(hit => hit.chunkId), [record.id])
     assert.equal((await repository.listChunks('graph'))[0].lastHitAt, 100)
+  })
+}
+
+for (const technique of ['graphrag', 'raptor', 'colbert']) {
+  check(`${technique} scopes candidates before limiting results and recording hits`, async ({ repository, provider }) => {
+    const index = technique === 'colbert'
+      ? createSqliteKnowledgeColbertIndex(provider, { repository })
+      : createSqliteKnowledgeAgenticIndex(provider, { repository })
+    const selected = { ...chunk('selected'), content: 'Aurora Station', entities: ['Aurora Station'], relations: [] }
+    // Fill ColBERT's initial candidate window with stronger matches from another document.
+    const others = Array.from({ length: technique === 'colbert' ? 24 : 1 }, (_, ordinal) => ({
+      ...chunk('other'), id: `other-${ordinal}`, ordinal, title: 'Unselected',
+      content: 'Aurora Lantern', entities: ['Aurora Lantern'], relations: [],
+    }))
+    await repository.saveDocument(document('selected'), [selected])
+    await repository.saveDocument(document('other', { title: 'Unselected', chunkCount: others.length }), others)
+    await index.synchronize([selected, ...others])
+    const search = async knowledgeScope => {
+      const hits = await index.search({
+        query: 'Aurora Lantern', limit: 1, knowledgeScope,
+        ...(technique === 'colbert' ? {} : { techniques: [technique] }),
+      })
+      return hits.map(hit => hit.documentId)
+    }
+
+    assert.deepEqual(await search(buildExactKnowledgeScope(['selected'])), ['selected'])
+    assert.deepEqual(await search(buildKnowledgeScope(['Reviewed document'])), ['selected'])
+    assert.deepEqual(await search(buildExactKnowledgeScope([])), [])
+    assert.ok((await repository.listChunks('other')).every(saved => saved.lastHitAt === undefined))
+    assert.equal((await repository.listChunks('selected'))[0].lastHitAt, technique === 'graphrag' ? 100 : undefined)
+    assert.deepEqual(await search(), ['other'])
   })
 }
 

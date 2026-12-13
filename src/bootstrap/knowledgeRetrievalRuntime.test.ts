@@ -1,4 +1,5 @@
 import { searchAgenticKnowledgeWithScope } from './knowledgeRetrievalRuntime'
+import { buildExactKnowledgeScope } from '@/modules/knowledge/domain/knowledgeScope'
 import type {
   KnowledgeColbertSearchHit,
   KnowledgeColbertSearchInput,
@@ -47,6 +48,21 @@ beforeEach(() => {
   mockAgenticSearch.mockResolvedValue([])
 })
 afterEach(() => jest.restoreAllMocks())
+
+it('passes the exact selection to both indexes before ranking and still filters returned results', async () => {
+  const knowledgeScope = buildExactKnowledgeScope(['selected'])
+  mockAgenticSearch.mockResolvedValueOnce([{
+    id: 'unrelated', type: 'knowledge', documentId: 'other', title: 'Selected notes',
+    content: 'selected notes', excerpt: 'selected notes', score: 0.8, retrievalMode: 'vector', sourceReason: 'raptor-summary',
+  }])
+  const results = await searchAgenticKnowledgeWithScope({
+    query: 'selected notes', limit: 3, techniques: ['raptor', 'graphrag', 'colbert'], knowledgeScope,
+  })
+  expect(mockColbertSearch).toHaveBeenCalledWith(expect.objectContaining({ knowledgeScope }))
+  expect(mockAgenticSearch).toHaveBeenCalledWith(expect.objectContaining({ knowledgeScope }))
+  expect(results).toEqual([])
+  expect(mockLog).not.toHaveBeenCalled()
+})
 
 it('cancels blocked Agentic work after ColBERT fails without aborting the caller or replacing the diagnostic', async () => {
   const caller = new AbortController(), blockedRead = deferred<void>()

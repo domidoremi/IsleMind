@@ -19,6 +19,7 @@ export interface IndexedKnowledgeHybridOptions<Provider = unknown> {
 export interface IndexedKnowledgeAgenticOptions<Plan = unknown, Technique = unknown> {
   limit: number
   signal?: AbortSignal
+  knowledgeScope?: KnowledgeAgenticSearchRequest<Plan, Technique>['knowledgeScope']
   plan?: Plan
   techniques?: Technique[]
   onEmbeddingResolved?: KnowledgeAgenticSearchRequest<Plan, Technique>['onEmbeddingResolved']
@@ -96,6 +97,7 @@ export function createIndexedKnowledgeSearchAdapter<
           throwIfAborted(input.signal)
           return driver.searchAgenticIndexes(input.query, {
             limit: input.limit,
+            ...(input.knowledgeScope === undefined ? {} : { knowledgeScope: input.knowledgeScope }),
             ...(input.signal === undefined ? {} : { signal: input.signal }),
             ...(input.plan === undefined ? {} : { plan: input.plan }),
             ...(input.techniques === undefined ? {} : { techniques: [...input.techniques] }),

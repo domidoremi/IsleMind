@@ -13,6 +13,8 @@ import type {
   KnowledgeRepositoryOperationOptions,
 } from '../contracts'
 import { createLocalKnowledgeEmbedding, tokenizeKnowledgeText } from '../domain/localVectorIndex'
+import type { KnowledgeScope } from '../domain/knowledgeScope'
+import { sqliteKnowledgeScope } from './sqliteKnowledgeScope'
 
 const MIGRATION_SCOPE = 'knowledge-colbert-index'
 const MIGRATION_VERSION = 1
@@ -42,6 +44,7 @@ const searchHitRowSchema = v.object({
 export interface KnowledgeColbertSearchInput extends KnowledgeRepositoryOperationOptions {
   query: string
   limit: number
+  knowledgeScope?: KnowledgeScope
 }
 
 export interface KnowledgeColbertSearchHit {
@@ -218,17 +221,20 @@ export function createSqliteKnowledgeColbertIndex(
     const limit = normalizeLimit(input.limit)
     const tokens = uniqueTokens(query, MAX_QUERY_TOKENS)
     if (!tokens.length) return []
+    const { knowledgeScope } = input
+    const scope = sqliteKnowledgeScope(knowledgeScope)
     const value = await database(input.signal)
     const placeholders = tokens.map(() => '?').join(',')
     const candidateRows = await getAll(
       value,
       `SELECT chunkId, COUNT(DISTINCT token) AS matched
        FROM colbert_embeddings
-       WHERE token IN (${placeholders})
+       ${knowledgeScope ? 'JOIN knowledge_chunks AS c ON c.id = colbert_embeddings.chunkId' : ''}
+       WHERE token IN (${placeholders}) AND ${scope.sql}
        GROUP BY chunkId
        ORDER BY matched DESC
        LIMIT ?`,
-      [...tokens, Math.max(limit * 6, 24)],
+      [...tokens, ...scope.parameters, Math.max(limit * 6, 24)],
       input.signal,
     )
     const matches = candidateRows.map(normalizeMatchedChunkRow)
@@ -242,8 +248,8 @@ export function createSqliteKnowledgeColbertIndex(
               d.sourceUri, d.rawPath
        FROM knowledge_chunks AS c
        LEFT JOIN knowledge_documents AS d ON d.id = c.documentId
-       WHERE c.id IN (${chunkPlaceholders})`,
-      chunkIds,
+       WHERE c.id IN (${chunkPlaceholders}) AND ${scope.sql}`,
+      [...chunkIds, ...scope.parameters],
       input.signal,
     )
     const matchedByChunkId = new Map(matches.map((row) => [row.chunkId, row.matched] as const))

@@ -49,6 +49,7 @@ export interface KnowledgeAgenticSearchInput<Plan = unknown, Technique = unknown
 export interface KnowledgeAgenticSearchRequest<Plan = unknown, Technique = unknown> {
   query: string
   limit: number
+  knowledgeScope?: KnowledgeScope
   plan?: Plan
   techniques?: readonly Technique[]
   signal?: AbortSignal
@@ -170,6 +171,7 @@ export function createKnowledgeRetrievalUseCase<
         const sources = await dependencies.indexedSearch.searchAgentic({
           query: input.query,
           limit: input.limit,
+          ...(input.knowledgeScope === undefined ? {} : { knowledgeScope: input.knowledgeScope }),
           ...(input.plan === undefined ? {} : { plan: input.plan }),
           ...(input.techniques ? { techniques: input.techniques } : {}),
           ...(input.signal === undefined ? {} : { signal: input.signal }),
