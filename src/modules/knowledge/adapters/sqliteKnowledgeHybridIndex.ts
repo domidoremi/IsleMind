@@ -788,6 +788,10 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     },
 
     async searchHybrid(input) {
+      const controller = new AbortController()
+      const abortFromCaller = () => controller.abort(input.signal?.reason)
+      input.signal?.addEventListener('abort', abortFromCaller, { once: true })
+      if (input.signal?.aborted) abortFromCaller()
       try {
         throwIfAborted(input.signal)
         const query = normalizeQuery(input.query)
@@ -807,10 +811,24 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
           }
         }
 
-        const [ftsRows, vectorRows] = await Promise.all([
-          dependencies.repository.searchFts({ query, limit, signal: input.signal, knowledgeScope: input.knowledgeScope }),
-          searchVector(input, query, limit),
-        ])
+        // Initialization is shared by queries; a failed branch must only cancel
+        // its own reads, not the initialization another query is awaiting.
+        const value = await database(input.signal)
+        const pending = [
+          raceWithAbort(Promise.resolve().then(() => {
+            throwIfAborted(controller.signal)
+            return dependencies.repository.searchFts({ query, limit, signal: controller.signal, knowledgeScope: input.knowledgeScope })
+          }), controller.signal),
+          raceWithAbort(searchVector({ ...input, signal: controller.signal }, query, limit, value), controller.signal),
+        ] as const
+        const [ftsRows, vectorRows] = await Promise.all(pending).catch(async (error: unknown) => {
+          controller.abort(error)
+          // Settle the cancellable branches without waiting for native reads
+          // that cannot be interrupted once dispatched. Their continuations
+          // check the same signal before further embedding, scans, or writes.
+          await Promise.allSettled(pending)
+          throw error
+        })
         throwIfAborted(input.signal)
         // FTS and vector pages can see different revisions of the same ID.
         // A surviving candidate must only carry evidence for its own revision.
@@ -821,7 +839,7 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
         ).map(({ chunkId, ...candidate }) => ({ ...candidate, id: chunkId }))
         // Pages are not one long transaction: discard sources changed/deleted
         // while scanning before they become fresh context or cached evidence.
-        const current = await filterCurrentSources(await database(input.signal), fused, input.signal)
+        const current = await filterCurrentSources(value, fused, input.signal)
         const results = rerankKnowledgeSources(query, current, limit).map(normalizeHybridHit)
         await dependencies.repository.markFtsHits(results.map(toHitReference), { signal: input.signal })
         throwIfAborted(input.signal)
@@ -832,6 +850,8 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
       } catch (error) {
         throwCancellationIfAborted(input.signal)
         throw error
+      } finally {
+        input.signal?.removeEventListener('abort', abortFromCaller)
       }
     },
 
@@ -873,8 +893,9 @@ export function createSqliteKnowledgeHybridIndex<Provider = unknown>(
     input: KnowledgeHybridSearchRequest<Provider>,
     query: string,
     limit: number,
+    value: SqliteDatabase,
   ): Promise<HybridCandidate[]> {
-    const value = await database(input.signal)
+    throwIfAborted(input.signal)
     const scope = sqliteKnowledgeScope(input.knowledgeScope)
     // Discover query-vector sources across the whole selected corpus without
     // transferring its vectors to JS. Capture a key boundary before model work
@@ -1297,11 +1318,18 @@ function normalizeEmbeddingJobRow(raw: Record<string, unknown>): KnowledgeProvid
 }
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new KnowledgeHybridIndexCancelledError())
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new KnowledgeHybridIndexCancelledError())
+    const cleanup = () => signal.removeEventListener('abort', onAbort)
+    const onAbort = () => {
+      cleanup()
+      reject(new KnowledgeHybridIndexCancelledError())
+    }
     signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+    promise.then(
+      (value) => { cleanup(); resolve(value) },
+      (error) => { cleanup(); reject(error) },
+    )
+    if (signal.aborted) onAbort()
   })
 }
 
