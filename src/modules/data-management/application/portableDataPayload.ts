@@ -500,10 +500,8 @@ export function createPortableDataPayloadRuntime(
               const chats = reviewedConversations
               const livePreview = createPreview({ ...current, workspaceIds: workspaceSource?.scopeIds })
               const liveConflicts = new Set(livePreview.conflicts.map(restoreConflictKey))
-              // A missing model owner, conversation, or workspace changes the reviewed action.
-              if ([...liveConflicts].some(key => !conflicts.has(key)) ||
-                [...conflicts].some(key => !liveConflicts.has(key) &&
-                  (key.startsWith('models:') || key.startsWith('conversations:') || key.startsWith('workspaces:'))) ||
+              // A removed conflict can turn a reviewed skip or replacement into a creation.
+              if (liveConflicts.size !== conflicts.size || [...liveConflicts].some(key => !conflicts.has(key)) ||
                 current.conversations?.some(conversation => chats?.has(conversation.id) &&
                   chats.get(conversation.id) !== JSON.stringify(conversation)) ||
                 (reviewedWorkspaceSnapshots && workspaceSource &&

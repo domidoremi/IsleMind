@@ -298,6 +298,26 @@ it('keeps a matched connection and its key bindings while adding a new disconnec
   ]))
 })
 
+it.each([false, true])('does not recreate a skipped connection deleted during review (another conflict added: %s)', async added => {
+  const incoming = provider()
+  const other = provider({ id: 'other' })
+  const live = [provider()]
+  const target = runtime([], [], null, live)
+  const { json } = await runtime([], [], null, [incoming, other]).payloadRuntime.exportJson({
+    selection: { mode: 'selective', categories: ['providers'] },
+  })
+  const confirmRestore = jest.fn(async (_preview: PortableDataRestorePreview) => {
+    live.pop()
+    if (added) live.push(other)
+    return true
+  })
+
+  const result = await target.payloadRuntime.importJson(json, { confirmRestore })
+  expect(confirmRestore.mock.calls[0][0].actions).toContainEqual({ category: 'providers', id: incoming.id, action: 'skip' })
+  expect(result).toMatchObject({ ok: false, reason: 'preview_changed' })
+  expect(target.importedPlans).toEqual([])
+})
+
 it.each([true, false])('reviews model configuration by connection when restoring connections: %s', async restoreConnections => {
   const incoming = provider({ models: ['older-catalog'], manualModels: ['manual'], enabledModels: [] })
   const unmatched = provider({ id: 'unmatched', models: ['manual'], manualModels: ['manual'] })
