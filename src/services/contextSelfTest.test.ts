@@ -78,7 +78,7 @@ beforeEach(() => {
   for (const method of [mockFts, mockHybrid, mockAgentic, mockExtract, mockSearchMemory, mockJobs, mockWeb]) method.mockResolvedValue([])
   mockContext.mockResolvedValue({ sources: [] })
   mockDeleteDocument.mockImplementation(async () => { mockDocuments = [] })
-  mockDeleteMemory.mockImplementation(async () => { mockMemories = [] })
+  mockDeleteMemory.mockImplementation(async (id: string) => { mockMemories = mockMemories.filter(item => item.id !== id) })
 })
 
 it('rejects a pre-cancelled self-test before admitting any port', async () => {
@@ -418,15 +418,58 @@ it('retains the original cancellation signal when a caller replaces input during
   expect(mockDocuments).toEqual([])
 })
 
-it('removes owned extracted memory only when conversation, source and diagnostic marker agree', async () => {
+it('keeps unrelated copies of a manual memory when saving fails after persistence', async () => {
+  const failure = new Error('Mock acknowledgement failure')
+  mockSaveMemory.mockImplementationOnce(async (value: KnowledgeMemoryWrite) => {
+    const owned = memory(value)
+    mockMemories = [owned,
+      { ...owned, id: 'user', scope: { kind: 'user', id: 'local-user' } },
+      { ...owned, id: 'other-chat', conversationId: 'another' },
+      { ...owned, id: 'other-scope', scope: { kind: 'conversation', id: 'another' } }]
+    throw failure
+  })
+  await expect(runContextSelfTest(input())).rejects.toBe(failure)
+  expect(mockMemories.map(item => item.id)).toEqual(['user', 'other-chat', 'other-scope'])
+})
+
+it('removes only pending extractions from the self-test message even when other records share the marker', async () => {
   const options = input()
   options.settings.memoryEnabled = true
+  mockMemories = [memory({ id: 'existing', content: 'Earlier fact', status: 'pending', sourceKind: 'model' })]
   mockExtract.mockImplementationOnce(async (conversationId, [message]) => {
     const candidate = memory({ id: 'extracted', content: message.content, status: 'pending', sourceKind: 'deterministic',
       scope: { kind: 'conversation', id: conversationId }, conversationId, sourceMessageIds: [message.id] })
-    mockMemories.push(candidate, { ...candidate, id: 'different-conversation', conversationId: 'user-chat' })
+    mockMemories.push(candidate,
+      { ...candidate, id: 'existing' },
+      { ...candidate, id: 'different-conversation', conversationId: 'user-chat' },
+      { ...candidate, id: 'different-scope', scope: { kind: 'user', id: 'local-user' } },
+      { ...candidate, id: 'different-message', sourceMessageIds: ['other'] },
+      { ...candidate, id: 'merged', sourceMessageIds: [message.id, 'other'] },
+      { ...candidate, id: 'confirmed', status: 'active', lastConfirmedAt: 2 })
     return []
   })
   await runContextSelfTest(options)
   expect(mockDeleteMemory.mock.calls.map(args => args[0])).toEqual(['owned-memory', 'extracted'])
+})
+
+it.each(['success', 'cancelled', 'failed'] as const)('cleans a model paraphrase without the marker after extraction is %s', async outcome => {
+  const controller = new AbortController(), options = input(controller)
+  options.settings.memoryEnabled = true
+  const failure = new Error('Mock partial extraction')
+  mockExtract.mockImplementationOnce(async (conversationId, [message]) => {
+    const candidate = memory({ id: 'paraphrase', content: 'The user likes quiet rivers.', status: 'pending', sourceKind: 'model',
+      scope: { kind: 'conversation', id: conversationId }, conversationId, sourceMessageIds: [message.id] })
+    mockMemories.push(candidate)
+    if (outcome === 'failed') throw failure
+    if (outcome === 'cancelled') controller.abort()
+    return [candidate.content]
+  })
+  const pending = runContextSelfTest(options)
+  if (outcome === 'failed') await expect(pending).rejects.toBe(failure)
+  else if (outcome === 'cancelled') await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  else {
+    const result = await pending
+    expect(result.steps.find(step => step.name === 'contextPanel.selfTest.autoMemory')?.status).toBe('fail')
+  }
+  expect(mockMemories).toEqual([])
 })

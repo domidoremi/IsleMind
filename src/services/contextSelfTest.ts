@@ -80,6 +80,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
   const canary = `islemind_canary_${identity}`
   const autoMemoryCanary = `autotest_${identity}`
   const conversationId = `self-test-${canary}`
+  const autoMemoryMessageId = `self-test-user-${canary}`
   const memoryScope: KnowledgeMemoryScope = { kind: 'conversation', id: conversationId }
   const knowledgeTitle = `Self test ${canary}`
   const memoryContent = `User preference: ${canary} preferred answer = mint-echo`
@@ -200,7 +201,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
       conversationId,
       [
         {
-          id: `self-test-user-${canary}`,
+          id: autoMemoryMessageId,
           role: 'user',
           content: `My ${autoMemoryCanary} is velvet-river. Remember this fact for related questions.`,
           timestamp: Date.now(),
@@ -336,8 +337,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
     throw error
   } finally {
     const cleanup = await cleanupContextSelfTestArtifacts({
-      canary,
-      autoMemoryCanary,
+      autoMemoryMessageId,
       conversationId,
       knowledgeTitle,
       importedDocument,
@@ -370,8 +370,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
 }
 
 async function cleanupContextSelfTestArtifacts(input: {
-  canary: string
-  autoMemoryCanary: string
+  autoMemoryMessageId: string
   conversationId: string
   knowledgeTitle: string
   importedDocument?: KnowledgeDocumentImportIdentity
@@ -397,13 +396,17 @@ async function cleanupContextSelfTestArtifacts(input: {
         && document.title === input.knowledgeTitle && !input.existingDocumentIds.has(document.id))
       .map(document => ({ ...document }))
     const ownedMemories = (memories.status === 'fulfilled' ? memories.value : [])
-      .filter((memory) => !input.existingMemoryIds.has(memory.id) && (
-        (memory.sourceKind === 'manual' && memory.content === input.memoryContent &&
-          (!input.manualMemoryId || memory.id === input.manualMemoryId))
-        || (memory.conversationId === input.conversationId &&
-          (memory.sourceKind === 'deterministic' || memory.sourceKind === 'model') &&
-          (memory.content.includes(input.canary) || memory.content.includes(input.autoMemoryCanary)))
-      ))
+      .filter((memory) => {
+        if (input.existingMemoryIds.has(memory.id) || memory.conversationId !== input.conversationId
+          || memory.scope.kind !== 'conversation' || memory.scope.id !== input.conversationId) return false
+        if (memory.sourceKind === 'manual') {
+          return memory.status === 'active' && memory.content === input.memoryContent
+            && (input.manualMemoryId === undefined || memory.id === input.manualMemoryId)
+        }
+        // A model can paraphrase the diagnostic text. Only this single message supplied the extraction.
+        return memory.status === 'pending' && (memory.sourceKind === 'deterministic' || memory.sourceKind === 'model')
+          && memory.sourceMessageIds.length === 1 && memory.sourceMessageIds[0] === input.autoMemoryMessageId
+      })
       .map(snapshotKnowledgeMemory)
 
     for (const document of ownedDocuments) {
