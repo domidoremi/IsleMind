@@ -208,15 +208,27 @@ export interface PortableDataPayloadRuntime {
   ): Promise<PortableDataImportResult>
 }
 
+function snapshotExportOptions({ signal, selection, tavern }: PortableDataExportOptions) {
+  throwIfAborted(signal)
+  return {
+    signal,
+    selection: selection && normalizePortableBackupSelection(selection),
+    tavern: tavern && { ...tavern },
+  }
+}
+
 export function createPortableDataPayloadRuntime(
   dependencies: PortableDataPayloadRuntimeDependencies,
 ): PortableDataPayloadRuntime {
   async function exportPayload(
     options: PortableDataExportOptions = {},
   ): Promise<PortableDataExportPayload> {
+    return readPayload(snapshotExportOptions(options))
+  }
+
+  async function readPayload(options: ReturnType<typeof snapshotExportOptions>): Promise<PortableDataExportPayload> {
     const { signal } = options
-    throwIfAborted(signal)
-    const selection = normalizePortableBackupSelection(options.selection)
+    const selection = options.selection ?? normalizePortableBackupSelection()
     const has = (category: PortableBackupCategory) => selection.categories.includes(category)
     const includeSettings = has('settings')
     const includeWorkspaces = has('workspaces')
@@ -290,15 +302,15 @@ export function createPortableDataPayloadRuntime(
       ...(agentDefinitions ? { agentDefinitions: parseAgentDefinitions(agentDefinitions) } : {}),
       exportedAt,
     }
-    return selectPortableDataPayload(payload, options.selection)
+    return selectPortableDataPayload(payload, selection)
   }
 
   async function exportJson(
-    options: PortableDataExportOptions = {},
+    input: PortableDataExportOptions = {},
   ): Promise<PortableDataSerializedExport> {
-    const { signal } = options
-    const payload = await exportPayload(options)
-    throwIfAborted(signal)
+    const options = snapshotExportOptions(input)
+    const payload = await readPayload(options)
+    throwIfAborted(options.signal)
     const serialized = options.selection
       ? createPortableBackupEnvelope(payload, options.selection, payload.exportedAt)
       : payload

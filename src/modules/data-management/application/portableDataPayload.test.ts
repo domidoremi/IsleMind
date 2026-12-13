@@ -1,6 +1,12 @@
 import { describe, expect, it, jest } from '@jest/globals'
 import { createHash } from 'node:crypto'
-import type { PortableDataExportPayload, PortableDataImportFailureReason, PortableDataRestorePreview } from '../contracts'
+import type {
+  PortableBackupCategory,
+  PortableBackupSelection,
+  PortableDataExportPayload,
+  PortableDataImportFailureReason,
+  PortableDataRestorePreview,
+} from '../contracts'
 import type { UsagePortableSnapshotRepository } from '@/modules/diagnostics'
 import { SAVED_DOCUMENT_SCHEMA, type SavedDocument } from '@/modules/documents'
 import { resolveSearchProvider } from '@/modules/integrations'
@@ -609,7 +615,7 @@ function keyValueWorkspaceFixture(now: () => number) {
   return { repository, workspaces, storage }
 }
 
-it.each([false, true])('exports workspaces from one repository snapshot (include pending: %s)', async includePending => {
+it.each([undefined, false, true])('exports workspaces from one repository snapshot (include pending: %s)', async pendingOption => {
   const { dependencies } = runtime()
   const { now } = dependencies
   const empty = createEmptyTavernSnapshot(now())
@@ -649,10 +655,14 @@ it.each([false, true])('exports workspaces from one repository snapshot (include
   })
 
   const selection = { mode: 'selective', categories: ['workspaces'] } as const
-  const result = await application.exportToJsonFileDetailed({
-    selection,
-    tavern: includePending ? { includePendingWritebacks: true } : undefined,
-  })
+  const includePending = pendingOption ?? false
+  const tavern = pendingOption === undefined ? undefined : { includeHiddenMemory: false, includePendingWritebacks: includePending }
+  const exporting = application.exportToJsonFileDetailed({ selection, tavern })
+  if (tavern) {
+    tavern.includeHiddenMemory = true
+    tavern.includePendingWritebacks = !includePending
+  }
+  const result = await exporting
 
   expect(storage.get).toHaveBeenCalledTimes(1)
   expect(exportJsonFile).toHaveBeenCalledTimes(1)
@@ -1073,6 +1083,29 @@ function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assi
     importedPlans,
   }
 }
+
+describe('portable export selection', () => {
+  it('keeps the selected categories when the caller reuses its array during a read', async () => {
+    const { payloadRuntime } = runtime([], [], null, [provider({ models: ['selected-model'] })])
+    const categories: PortableBackupCategory[] = ['models']
+    const exporting = payloadRuntime.exportPayload({ selection: { mode: 'selective', categories } })
+    categories[0] = 'providers'
+
+    const result = await exporting
+    expect(result.providers[0].models).toEqual(['selected-model'])
+  })
+
+  it('does not label a knowledge-only backup as full when the caller changes mode mid-export', async () => {
+    const { payloadRuntime } = runtime()
+    const selection: PortableBackupSelection = { mode: 'selective', categories: ['knowledge'] }
+    const exporting = payloadRuntime.exportJson({ selection })
+    selection.mode = 'full'
+
+    const backup = JSON.parse((await exporting).json)
+    expect(backup.selection).toEqual({ mode: 'selective', categories: ['knowledge'] })
+    expect(backup.payload.mem0.memories).toEqual([])
+  })
+})
 
 describe('portable export cancellation', () => {
   it('does not start reading a pre-cancelled backup', async () => {
