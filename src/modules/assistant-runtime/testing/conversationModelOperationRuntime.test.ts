@@ -654,6 +654,15 @@ test.each(['failed', 'cancelled', 'awaiting-confirmation', 'running'] as const)(
   if (result.kind !== 'no-operation') expect(result.receipt.status).not.toBe('succeeded')
 })
 
+test.each(['permission_required', 'execution_failed'] as const)('an awaiting task with %s only asks for confirmation when permitted', async errorCode => {
+  const f = await fixture('read-only')
+  const observation = { ok: false, errorCode, output: 'Tool task result', metadata: { taskId: 'task', taskStatus: 'awaiting-confirmation' } }
+  f.executeExternal.mockResolvedValue({ observation })
+  const result = await f.session.evaluateTurn(f.turn())
+  if (errorCode === 'permission_required') expect(result.kind).toBe('awaiting-confirmation')
+  else expect(result).toMatchObject({ kind: 'continue', receipt: { status: 'failed', output: observation.output } })
+})
+
 test('agent catalogs only narrow and an empty parent knowledge scope cannot be widened', async () => {
   const f = await fixture('read-only')
   const agent = createAgentDefinition({ id: 'agent', name: 'Read', providerId: 'provider', modelId: 'gpt-4o' })

@@ -60,6 +60,24 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
   }
   const { activeTasks, startingTasks, pendingCancellations } = activity
 
+  async function cancel(taskId: TaskId): ReturnType<TaskRuntime['cancel']> {
+    if (!isValidTaskId(taskId)) {
+      return err('invalid_request', 'The task ID is invalid.', { retryable: false })
+    }
+    const starting = startingTasks.get(taskId)
+    if (starting) await starting
+    const owner = activeTasks.get(taskId)
+    if (owner) return cancelTask(owner.active, owner.dependencies)
+
+    const pending = pendingCancellations.get(taskId)
+    if (pending) return pending
+    const cancellation = Promise.resolve()
+      .then(() => cancelPendingTask(taskId, dependencies))
+      .finally(() => pendingCancellations.delete(taskId))
+    pendingCancellations.set(taskId, cancellation)
+    return cancellation
+  }
+
   return {
     async create(input) {
       const normalizedInput = normalizeCreateInput(input)
@@ -115,6 +133,9 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       if (task.status !== 'awaiting-confirmation') {
         return err('confirmation_not_required', 'The task is not awaiting confirmation.', { retryable: false })
       }
+      if (task.cancellationRequestedAt !== undefined) {
+        return cancelledTransition(cancel(taskId))
+      }
 
       const active = createPassiveTask(task)
       try {
@@ -163,7 +184,7 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
         }
         if (task.cancellationRequestedAt !== undefined || input.cancellationSignal?.aborted) {
           releaseStart()
-          return this.cancel(taskId)
+          return cancel(taskId)
         }
 
         active = createPassiveTask(task)
@@ -272,23 +293,7 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       }
     },
 
-    async cancel(taskId) {
-      if (!isValidTaskId(taskId)) {
-        return err('invalid_request', 'The task ID is invalid.', { retryable: false })
-      }
-      const starting = startingTasks.get(taskId)
-      if (starting) await starting
-      const owner = activeTasks.get(taskId)
-      if (owner) return cancelTask(owner.active, owner.dependencies)
-
-      const pending = pendingCancellations.get(taskId)
-      if (pending) return pending
-      const cancellation = Promise.resolve()
-        .then(() => cancelPendingTask(taskId, dependencies))
-        .finally(() => pendingCancellations.delete(taskId))
-      pendingCancellations.set(taskId, cancellation)
-      return cancellation
-    },
+    cancel,
 
     async expire(taskId, reason) {
       if (!isValidTaskId(taskId)) {
@@ -308,6 +313,9 @@ export function createTaskRuntime(dependencies: TaskRuntimeDependencies): TaskRu
       if (!task) return err('task_not_found', 'The task does not exist.', { retryable: false })
       if (task.status !== 'queued' && task.status !== 'awaiting-confirmation') {
         return err('task_not_active', 'The task cannot be expired in its current state.', { retryable: false })
+      }
+      if (task.cancellationRequestedAt !== undefined) {
+        return cancelledTransition(cancel(taskId))
       }
       try {
         const expired = await record(createPassiveTask(task), dependencies, 'task.expired', {

@@ -169,6 +169,25 @@ test('pending cancellation takes precedence over confirmation and expiration of 
   expect(f.journal.map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested', 'task.cancelled'])
 })
 
+test.each([
+  { method: 'confirm', policy: 'requires-confirmation' },
+  { method: 'expire', policy: 'requires-confirmation' },
+  { method: 'expire', policy: 'allowed' },
+] as const)('$method retries an incomplete durable cancellation for a $policy task', async ({ method, policy }) => {
+  const f = await fixture(policy)
+  f.hooks.write = async entry => { if (entry.type === 'task.cancelled') throw new Error('disk full') }
+  expect(await f.runtime.cancel(f.id)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+  const { confirm, expire } = f.createRuntime()
+  const transition = () => method === 'confirm' ? confirm(f.id, { confirmationId: 'user-approval' }) : expire(f.id)
+  expect(await transition()).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+  expect(f.journal.map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested'])
+
+  f.hooks.write = undefined
+  expect(await transition()).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  expect(f.records.get(f.id)?.status).toBe('cancelled')
+  expect(f.journal.map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested', 'task.cancelled'])
+})
+
 test('runtimes sharing a store wait for queued cancellation while an unrelated store can dispatch the same ID', async () => {
   const f = await fixture()
   const other = f.createRuntime()

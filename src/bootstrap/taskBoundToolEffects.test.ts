@@ -1,4 +1,4 @@
-import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, type ChatRequest } from '@/core'
+import { asAssistantRunId, asContextSnapshotId, asTaskId, CHAT_REQUEST_SCHEMA, type ChatRequest } from '@/core'
 import { createModelOperationAuthorizationPolicy, createTaskRuntime, type Task, type TaskJournalEntry, type TaskPersistence } from '@/modules/tasks'
 import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, WORK_ARTIFACT_TOOL_MANIFEST, type ConversationToolCatalogManifest, type ExternalToolExecutionResult } from '@/modules/integrations'
 import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
@@ -101,6 +101,41 @@ test.each(['confirmation', 'policy', 'step-limit', 'during-admission'] as const)
     expect(executeAndroidTool).toHaveBeenCalledTimes(1)
   },
 )
+
+test.each(['review', 'confirm', 'stale lookup', 'write failure'] as const)('resumes a pending cancellation during tool %s', async scenario => {
+  const store = createStore(); let now = 1
+  const id = asTaskId('cancel-at-confirmation')
+  const clock = { now: () => ++now }; const ids = { next: () => id }
+  const executeAndroidTool = jest.fn(async () => result())
+  const unavailable = async () => { throw new Error('unexpected transport') }
+  const runtime = createTaskBoundToolRuntime({
+    createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator, clock, ids }),
+    listToolManifests: async () => [tool], executeAndroidTool,
+    executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+  })
+  const input = { stepId: 'pending', request: { toolId: tool.id, arguments: {} }, options: { userConfirmed: false } }
+  const pending = await runtime.executeExternal(input)
+  expect(pending.observation.metadata?.taskStatus).toBe('awaiting-confirmation')
+  const previous = await store.get(id)
+  const write = store.appendAndSave.bind(store)
+  store.appendAndSave = async (entry, task) => {
+    if (entry.type === 'task.cancelled') throw new Error('disk full')
+    await write(entry, task)
+  }
+  const tasks = createTaskRuntime({ persistence: store, clock, ids, policyEvaluator: { evaluate: unavailable } })
+  expect(await tasks.cancel(id)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+  if (scenario === 'write failure') {
+    const { observation } = await runtime.executeExternal(input)
+    expect(observation).toMatchObject({ ok: false, status: 'error', errorCode: 'execution_failed', metadata: { taskStatus: 'awaiting-confirmation' } })
+    expect((await store.list(id)).map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested'])
+  }
+  store.appendAndSave = write
+  if (scenario === 'stale lookup') store.findByIdempotencyKey = async () => previous
+  const { observation } = await runtime.executeExternal({ ...input, options: { userConfirmed: scenario !== 'review' } })
+  expect(observation).toMatchObject({ ok: false, status: 'skipped', errorCode: 'cancelled', metadata: { taskStatus: 'cancelled' } })
+  expect(executeAndroidTool).not.toHaveBeenCalled()
+  expect((await store.list(id)).map(entry => entry.type)).toEqual(['task.created', 'task.cancellation-requested', 'task.cancelled'])
+})
 
 test.each(['abort', 'durable request', 'write failure', 'rag', 'work-artifact'] as const)(
   'reports the persisted outcome of cancellation during tool admission: %s', async scenario => {

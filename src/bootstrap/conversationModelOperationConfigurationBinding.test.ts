@@ -6,8 +6,10 @@ import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { Settings } from '@/types/settingsContracts'
 import { createConversationModelOperationCatalog } from './modelOperationCatalogRuntime'
 import { listConversationToolManifests } from './conversationToolCatalog'
+import { createTaskRuntime } from '@/bootstrap/taskRuntime'
 
 jest.mock('./conversationToolCatalog', () => ({ listConversationToolManifests: jest.fn() }))
+jest.mock('@/bootstrap/taskRuntime', () => ({ createTaskRuntime: jest.fn() }))
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void
@@ -168,3 +170,36 @@ it('deeply detaches catalog schemas and metadata as data rather than shallow-fre
   manifest.metadata.executor.id = 'later'
   expect(result.catalog.manifests[0].metadata).toEqual({ executor: { id: 'original' } })
 })
+
+it.each(['unstarted-cancelled', 'started-cancelled', 'incomplete-cancellation'] as const)(
+  'closes a declined durable confirmation only when its task never executed (%s)', async scenario => {
+    const f = fixture()
+    f.input.settings.mcpEnabled = true
+    const manifest = { ...f.manifest, id: 'builtin:fixture:read', serverId: 'fixture' }
+    jest.mocked(listConversationToolManifests).mockResolvedValueOnce([manifest as never]).mockResolvedValueOnce([manifest as never])
+    f.createCatalog.mockImplementation(settings => createConversationModelOperationCatalog(settings as Settings) as never)
+    f.executeExternal.mockResolvedValueOnce({
+      observation: { ok: false, status: 'skipped', output: 'Confirm first', errorCode: 'permission_required',
+        metadata: { taskId: 'task-1', taskStatus: 'awaiting-confirmation' } },
+    } as never)
+    const initial = await admitted(f)
+    f.ragBarrier.resolve()
+    const waiting = await initial.evaluateTurn(turn(f, initial))
+    if (waiting.kind !== 'awaiting-confirmation') throw new Error('Expected pending confirmation')
+    const input = f.executeExternal.mock.calls[0][0] as { modelOperationAuthorization: { attestation: { idempotencyKey: string } } }
+    const expire = jest.fn(async () => ({ ok: false as const, error: { code: 'cancelled', message: 'The task was cancelled.' } }))
+    jest.mocked(createTaskRuntime).mockReturnValueOnce({
+      async getTask() {
+        return { id: 'task-1', runId: f.run.id, toolId: manifest.id, idempotencyKey: input.modelOperationAuthorization.attestation.idempotencyKey,
+          status: scenario === 'incomplete-cancellation' ? 'awaiting-confirmation' : 'cancelled',
+          ...(scenario === 'started-cancelled' ? { startedAt: 10 } : {}) }
+      },
+      expire,
+    } as never)
+    const defaultSession = (await createConversationModelOperationSession(f.input))!
+    const resumed = await defaultSession.resume({ run: f.run, pending: waiting.pending, approved: false, signal: f.controller.signal })
+    if (resumed.kind !== 'continue') throw new Error('Expected declined receipt')
+    expect(resumed.receipt.status).toBe(scenario === 'started-cancelled' ? 'failed' : 'rejected')
+    expect(expire).toHaveBeenCalledTimes(scenario === 'incomplete-cancellation' ? 1 : 0)
+  },
+)

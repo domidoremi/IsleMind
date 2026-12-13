@@ -456,7 +456,7 @@ export async function createConversationModelOperationSession(
       if (taskStatus === 'cancelled' || observation.errorCode === 'cancelled') {
         return { status: 'cancelled', output }
       }
-      if (taskStatus === 'awaiting-confirmation' && taskId) {
+      if (taskStatus === 'awaiting-confirmation' && (observation.ok || observation.errorCode === 'permission_required') && taskId) {
         return {
           status: 'pending_confirmation',
           output: output || 'The operation requires visible user confirmation.',
@@ -944,12 +944,12 @@ async function expireDeclinedModelOperationTask(
     return { ok: false, message: 'The declined operation no longer matches its durable task.' }
   }
   // Restart recovery may already have closed the unexecuted confirmation.
-  if (task.status === 'expired') return { ok: true }
+  if (task.status === 'expired' || (task.status === 'cancelled' && task.startedAt === undefined)) return { ok: true }
   if (task.status !== 'awaiting-confirmation') {
     return { ok: false, message: 'The declined operation no longer matches its durable task.' }
   }
   const expired = await runtime.expire(taskId, 'model_operation_confirmation_declined')
-  return expired.ok
+  return expired.ok || expired.error.code === 'cancelled'
     ? { ok: true }
     : { ok: false, message: 'The declined operation task could not be closed safely.' }
 }

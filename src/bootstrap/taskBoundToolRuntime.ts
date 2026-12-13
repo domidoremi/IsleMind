@@ -280,7 +280,9 @@ export function createTaskBoundToolRuntime(
           return `Local effect evidence is unavailable. Inspect the Tasks ledger before retrying.\n\n${message}`
         }
       }
-      if (input.options.signal?.aborted && (task.status === 'queued' || task.status === 'awaiting-confirmation' || task.status === 'running')) {
+      const pending = task.status === 'queued' || task.status === 'awaiting-confirmation'
+      if ((pending && task.cancellationRequestedAt !== undefined) ||
+        (input.options.signal?.aborted && (pending || task.status === 'running'))) {
         const cancelled = await runtime.cancel(task.id)
         if (!cancelled.ok) {
           const authoritativeTask = await runtime.getTask(task.id)
@@ -315,7 +317,9 @@ export function createTaskBoundToolRuntime(
           confirmationId: `agent-confirm-${hashText(input.stepId)}`,
         })
         if (!confirmed.ok) {
-          return toolTaskFailureOutcome(tool, mapTaskRuntimeFailure(confirmed.error.code), confirmed.error.message, task)
+          // Confirmation may have joined a cancellation after the idempotency lookup.
+          const current = confirmed.error.code === 'cancelled' ? { ...task, status: 'cancelled' } : task
+          return toolTaskFailureOutcome(tool, mapTaskRuntimeFailure(confirmed.error.code), confirmed.error.message, current)
         }
         task = confirmed.value
       }
