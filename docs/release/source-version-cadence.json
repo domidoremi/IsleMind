@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.151",
-  "sourceAndroidVersionCode": 276,
-  "includedThroughCommit": "3841f715f5099212e27e2dd82ad61ff7219a4531",
+  "sourceVersion": "1.1.152",
+  "sourceAndroidVersionCode": 277,
+  "includedThroughCommit": "a33613e690029b21009efb6957b2c726f42514d3",
   "lastUpdate": {
-    "date": "2026-12-13",
-    "previousVersion": "1.1.150",
-    "previousVersionCommit": "919d72ae78f540deded279afbf8fb91483f2c11e",
-    "previousIncludedThroughCommit": "fedfe87893d7133946c46c0aa7a5f826a4ed04fe",
+    "date": "2026-12-14",
+    "previousVersion": "1.1.151",
+    "previousVersionCommit": "43676af93446f4268704fbc5e6c991f6b06bf164",
+    "previousIncludedThroughCommit": "3841f715f5099212e27e2dd82ad61ff7219a4531",
     "verifiedLatestPushes": [
-      "53af0b1837401444d4d09c8c0d98670cf9af170c",
-      "3841f715f5099212e27e2dd82ad61ff7219a4531"
+      "a9dd169c1b7c659a867ea08609145d11db372e6e",
+      "a33613e690029b21009efb6957b2c726f42514d3"
     ],
-    "checkpointReason": "同一 JavaScript 环境中共享存储对象的任务运行时协调执行和取消，恢复流程跳过活动任务，避免把运行中的任务写成中断。外部工具、知识检索和工作产物工具在执行前取消时正确报告取消状态。两项修复影响任务状态的持久化与取消反馈，形成补丁源码版本。任务运行时 27 项、SQLite 13 项、工具任务 28 项、任务集成检查和全仓类型检查通过。不同存储对象访问同一数据库、跨进程并发和真机行为还没验证。"
+    "checkpointReason": "工作产物工具仅在持久化执行真正成功时返回审计摘要，任务取消或完成提交失败时如实报告持久化状态。取消请求已落盘但最终取消状态写入失败的任务，在后续查看、确认或过期时会继续完成取消，对话操作层不再把待确认任务的存储错误重新显示为确认提示。两项修复直接保证任务状态与用户确认反馈的一致性，形成补丁源码版本。任务运行时 30 项、工具任务 34 项、对话操作与配置绑定 78 项、SQLite 13 项、离线任务集成检查及全仓类型检查通过。跨进程 SQLite 并发与真机恢复行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
