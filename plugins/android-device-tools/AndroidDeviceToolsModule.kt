@@ -140,11 +140,23 @@ class AndroidDeviceToolsModule(
         if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
           throw IllegalStateException("Unable to create the Downloads directory.")
         }
-        reactContext.contentResolver.openInputStream(source).use { input ->
-          FileOutputStream(publicFile).use { output ->
-            if (input == null) throw IllegalStateException("Unable to open portable export source file.")
-            input.copyTo(output)
+        if (!publicFile.createNewFile()) {
+          throw IllegalStateException("An export with this name already exists in Downloads.")
+        }
+        try {
+          reactContext.contentResolver.openInputStream(source).use { input ->
+            FileOutputStream(publicFile).use { output ->
+              if (input == null) throw IllegalStateException("Unable to open portable export source file.")
+              input.copyTo(output)
+            }
           }
+        } catch (error: Exception) {
+          try {
+            if (!publicFile.delete()) throw IllegalStateException("Unable to remove the incomplete portable export file.")
+          } catch (cleanupError: Exception) {
+            error.addSuppressed(cleanupError)
+          }
+          throw error
         }
         Uri.fromFile(publicFile).also {
           reactContext.sendBroadcast(Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, it))

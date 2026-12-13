@@ -57,6 +57,8 @@ private class FixtureResolver {
   val bytes = ByteArrayOutputStream()
   val uri = Uri.parse("content://downloads/73")
   val copyError = IOException("copy failed")
+  val readError = IOException("read failed")
+  val inputCloseError = IOException("input close failed")
   val finalizeError = IOException("finalize failed")
   val cleanupError = IOException("cleanup failed")
   var allocated = false
@@ -68,6 +70,8 @@ private class FixtureResolver {
   var outputMissing = false
   var insertMissing = false
   var failCopy = false
+  var failRead = false
+  var failInputClose = false
   var failFinalize = false
   var failCleanup = false
   var finalizedRows = 1
@@ -79,7 +83,16 @@ private class FixtureResolver {
     return uri
   }
   fun openInputStream(sourceUri: Uri): InputStream? = if (inputMissing) null else object : ByteArrayInputStream(source) {
-    override fun close() { inputClosed = true; super.close() }
+    var readCount = 0
+    override fun read(data: ByteArray, offset: Int, length: Int): Int {
+      if (failRead && readCount++ > 0) throw readError
+      return super.read(data, offset, if (failRead) minOf(2, length) else length)
+    }
+    override fun close() {
+      inputClosed = true
+      super.close()
+      if (failInputClose) throw inputCloseError
+    }
   }
   fun openOutputStream(target: Uri, mode: String): OutputStream? {
     check(target === uri && mode == "w")
@@ -178,6 +191,53 @@ fun main() {
       check(file.readBytes().contentEquals(context.contentResolver.source))
       check(context.broadcasts.single().uri.toString() == result.resolved)
       check(context.contentResolver.inputClosed && !context.contentResolver.allocated)
+    } finally {
+      Build.VERSION.SDK_INT = 29
+      check(temporary.parentFile.canonicalFile == File(System.getProperty("java.io.tmpdir")).canonicalFile)
+      check(temporary.name.startsWith("islemind-downloads-legacy-"))
+      check(temporary.deleteRecursively())
+    }
+  }
+  for (failure in listOf("input", "read", "close")) {
+    test("legacy $failure removes its incomplete public file") {
+      val temporary = Files.createTempDirectory("islemind-downloads-legacy-").toFile()
+      try {
+        Environment.directory = temporary
+        Build.VERSION.SDK_INT = 28
+        val context = FixtureContext()
+        val resolver = context.contentResolver.apply {
+          inputMissing = failure == "input"
+          failRead = failure == "read"
+          failInputClose = failure == "close"
+        }
+        val result = publish(context)
+        check(result.resolved == null && result.code == "android_device_publish_failed")
+        check(!File(temporary, "islemind-export-test.json").exists())
+        check(context.broadcasts.isEmpty() && !resolver.allocated)
+        if (!resolver.inputMissing) check(resolver.inputClosed)
+        if (failure == "read") check(result.rejected === resolver.readError)
+        if (failure == "close") check(result.rejected === resolver.inputCloseError)
+      } finally {
+        Build.VERSION.SDK_INT = 29
+        check(temporary.parentFile.canonicalFile == File(System.getProperty("java.io.tmpdir")).canonicalFile)
+        check(temporary.name.startsWith("islemind-downloads-legacy-"))
+        check(temporary.deleteRecursively())
+      }
+    }
+  }
+  test("legacy publication preserves an existing export with the same name") {
+    val temporary = Files.createTempDirectory("islemind-downloads-legacy-").toFile()
+    try {
+      Environment.directory = temporary
+      Build.VERSION.SDK_INT = 28
+      val file = File(temporary, "islemind-export-test.json")
+      val existing = "{\"previous\":true}".toByteArray()
+      file.writeBytes(existing)
+      val context = FixtureContext()
+      val result = publish(context)
+      check(result.resolved == null && result.code == "android_device_publish_failed")
+      check(file.readBytes().contentEquals(existing))
+      check(context.broadcasts.isEmpty())
     } finally {
       Build.VERSION.SDK_INT = 29
       check(temporary.parentFile.canonicalFile == File(System.getProperty("java.io.tmpdir")).canonicalFile)
