@@ -206,7 +206,10 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
     void promise.then(
       (initialized) => {
         if (initialization === pending) initialization = undefined
-        if (sessionGeneration === generation) session = initialized
+        // A cancelled owner must not establish a session after its caller has
+        // stopped waiting. A non-cancelled waiter can still adopt the result
+        // in ensureSession when it shares this in-flight initialization.
+        if (!signal?.aborted && sessionGeneration === generation) session = initialized
       },
       () => {
         if (initialization === pending) initialization = undefined
@@ -215,10 +218,10 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
     return pending
   }
 
-  const ensureSession = async (input: { signal?: AbortSignal } = {}): Promise<string | undefined> => {
+  const ensureSession = async (input: { signal?: AbortSignal } = {}): Promise<McpHttpNegotiation | undefined> => {
     throwIfAborted(input.signal)
     if (server.transport !== 'streamable-http') return undefined
-    if (session?.url === server.url) return session.version
+    if (session?.url === server.url) return session
 
     while (!session || session.url !== server.url) {
       const pending = initialization ?? startInitialization(input.signal)
@@ -227,7 +230,7 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
         throwIfAborted(input.signal)
         if (sessionGeneration !== pending.generation) continue
         if (!session) session = initialized
-        return initialized.version
+        return session
       } catch (error) {
         throwIfAborted(input.signal)
         if (pending.signal?.aborted && pending.signal !== input.signal) {
@@ -238,20 +241,22 @@ export function createMcpHttpClient(server: McpHttpServer, options: McpHttpClien
       }
     }
 
-    return session.version
+    return session
   }
 
   return {
-    initialize: ensureSession,
+    async initialize(input = {}) {
+      return (await ensureSession(input))?.version
+    },
     async request(method, params, input = {}) {
       throwIfAborted(input.signal)
-      await ensureSession(input)
+      const negotiatedSession = await ensureSession(input)
       throwIfAborted(input.signal)
       try {
         const response = await post(method, params, {
           signal: input.signal,
-          sessionId: session?.mode === 'legacy' ? session.id : undefined,
-          protocol: server.transport === 'sse' ? 'sse' : session?.mode ?? 'latest',
+          sessionId: negotiatedSession?.mode === 'legacy' ? negotiatedSession.id : undefined,
+          protocol: server.transport === 'sse' ? 'sse' : negotiatedSession?.mode ?? 'latest',
           headers: input.headers,
         })
         throwIfAborted(input.signal)
