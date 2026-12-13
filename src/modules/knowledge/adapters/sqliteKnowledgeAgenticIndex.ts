@@ -432,7 +432,8 @@ async function writeGraphIndex(
 
   for (const chunk of chunks) {
     throwIfAborted(signal)
-    const entities = chunk.entities?.length ? [...chunk.entities] : extractEntities(chunk.content)
+    // An empty result is intentional. Only legacy chunks may lack this metadata.
+    const entities = chunk.entities ?? extractEntities(chunk.content)
     for (const entity of entities.slice(0, 24)) {
       const key = normalizeGraphEntity(entity)
       if (!key) continue
@@ -441,7 +442,7 @@ async function writeGraphIndex(
       entityChunks.set(key, ids)
       entityScores.set(key, (entityScores.get(key) ?? 0) + normalizeQualityScore(chunk.qualityScore))
     }
-    const relations = chunk.relations?.length ? chunk.relations : buildRelations(entities)
+    const relations = chunk.relations ?? buildRelations(entities)
     for (const relation of relations.slice(0, 16)) {
       const parsed = parseRelation(relation)
       if (!parsed) continue

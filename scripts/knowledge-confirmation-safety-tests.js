@@ -1,6 +1,7 @@
 // Run with Bun against owned in-memory SQLite only. No device or provider access.
 const assert = require('node:assert/strict')
 const { Database } = require('bun:sqlite')
+const { createSqliteKnowledgeAgenticIndex } = require('../src/modules/knowledge/adapters/sqliteKnowledgeAgenticIndex.ts')
 const {
   createSqliteKnowledgeRepository,
 } = require('../src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts')
@@ -132,6 +133,28 @@ check('restore still rejects explicit oversized metadata before replacing existi
     })
   }
   assert.deepEqual(await repository.listDocuments(), [original])
+})
+
+for (const [name, content, expectedEntities] of [
+  ['a filtered identifier', 'X'.repeat(513), []],
+  ['a gap between entities', `Alpha ${'X'.repeat(513)} Beta`, ['Alpha', 'Beta']],
+]) {
+  check(`graph indexing respects empty metadata after import of ${name}`, async ({ repository, provider, native }) => {
+    const graph = createSqliteKnowledgeAgenticIndex(provider, { repository })
+    await createKnowledgeDocumentImporter({
+      repository, index: { synchronize: async (_document, chunks, options) => { await graph.synchronize(chunks, options) } },
+    }).import({ title: 'Notes', mimeType: 'text/plain', size: content.length, text: content }, { signal: new AbortController().signal })
+    assert.deepEqual(native.query('SELECT name FROM graph_entities ORDER BY name').all().map(row => row.name), expectedEntities)
+    assert.equal(native.query('SELECT count(*) AS count FROM graph_relations').get().count, 0)
+  })
+}
+
+check('graph indexing still derives missing entities and relations for legacy rows', async ({ repository, provider }) => {
+  const graph = createSqliteKnowledgeAgenticIndex(provider, { repository })
+  await repository.saveDocument(document('legacy'), [{ ...chunk('legacy'), content: 'Alpha Beta' }])
+  const result = await graph.synchronize(await repository.listChunks('legacy'))
+  assert.equal(result.graphEntityCount, 2)
+  assert.equal(result.graphRelationCount, 1)
 })
 
 check('a previously stored long index error remains readable and can be cleared on recovery', async ({ repository, native }) => {
