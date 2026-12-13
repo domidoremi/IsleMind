@@ -44,7 +44,8 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
   const [activationBusy, setActivationBusy] = useState(false)
   const mountedRef = useRef(true)
   const activationAbortController = useRef<AbortController | null>(null)
-  const activationNotificationClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const activationDismissTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const deferredPersistenceFlushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activationNotificationOwner = useRef<string | null>(null)
 
   useEffect(() => {
@@ -60,14 +61,22 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
         if (owner) void clearAndroidStatusNotification({ owner })
       }
       activationNotificationOwner.current = null
-      if (activationNotificationClearTimer.current) clearTimeout(activationNotificationClearTimer.current)
+      clearActivationDismissTimer()
+      flushScheduledDeferredPersistence()
     }
   }, [])
 
-  function clearActivationNotificationTimer() {
-    if (!activationNotificationClearTimer.current) return
-    clearTimeout(activationNotificationClearTimer.current)
-    activationNotificationClearTimer.current = null
+  function clearActivationDismissTimer() {
+    if (!activationDismissTimer.current) return
+    clearTimeout(activationDismissTimer.current)
+    activationDismissTimer.current = null
+  }
+
+  function flushScheduledDeferredPersistence() {
+    if (!deferredPersistenceFlushTimer.current) return
+    clearTimeout(deferredPersistenceFlushTimer.current)
+    deferredPersistenceFlushTimer.current = null
+    void Promise.resolve(useSettingsStore.getState().flushProviderPersistence()).catch(() => undefined)
   }
 
   async function activateProviders(ids: string[], mode: ProviderActivationMode): Promise<void> {
@@ -85,15 +94,48 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
     const notificationOwner = createProviderNotificationOwner()
     activationNotificationOwner.current = notificationOwner
     setActivationBusy(true)
-    clearActivationNotificationTimer()
+    clearActivationDismissTimer()
+    flushScheduledDeferredPersistence()
+    let pendingProgressUpdate: ActivationNotificationJob | null = null
+    let progressPublishTimer: ReturnType<typeof setTimeout> | null = null
+    let hasDeferredPersistenceWrites = false
+    const pendingDeferredWrites = new Set<Promise<unknown>>()
+    let jobStarted = false
+    let activeJobId: string | null = null
+    let completedNormally = false
+    const clearProgressPublishTimer = () => {
+      if (!progressPublishTimer) return
+      clearTimeout(progressPublishTimer)
+      progressPublishTimer = null
+      pendingProgressUpdate = null
+    }
+    const trackDeferredWrite = <T>(write: Promise<T>): Promise<T> => {
+      if (mode !== 'single') {
+        hasDeferredPersistenceWrites = true
+        pendingDeferredWrites.add(write)
+        void write.then(
+          () => { pendingDeferredWrites.delete(write) },
+          () => { pendingDeferredWrites.delete(write) },
+        )
+      }
+      return write
+    }
+    const flushDeferredWritesNow = () => {
+      if (!hasDeferredPersistenceWrites) return
+      if (pendingDeferredWrites.size === 0) {
+        void Promise.resolve(flushProviderPersistence()).catch(() => undefined)
+        return
+      }
+      void Promise.allSettled([...pendingDeferredWrites])
+        .then(() => flushProviderPersistence())
+        .catch(() => undefined)
+    }
     try {
       let activationItems = createActivationItems(chosen, t('providerSettings.activationQueued'))
       const readyConfigurations = new Map<string, () => void>()
       const progressThrottleMs = chosen.length > 1 ? 240 : 0
       const hydrateProviderForActivation = (providerId: string) => hydrateProviderKey(providerId, { signal: abortController.signal })
       let lastProgressPublishedAt = 0
-      let pendingProgressUpdate: ActivationNotificationJob | null = null
-      let progressPublishTimer: ReturnType<typeof setTimeout> | null = null
       const flushActivationProgress = () => {
         if (progressPublishTimer) {
           clearTimeout(progressPublishTimer)
@@ -164,6 +206,8 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
         items: compactActivationItemsForUi(activationItems),
       } satisfies Omit<ActivationJobState, 'id' | 'updatedAt'>
       startActivationJob(initialActivationJob)
+      jobStarted = true
+      activeJobId = useActivationJobStore.getState().job?.id ?? null
       await publishProviderActivationStatusNotification(
         initialActivationJob,
         t,
@@ -180,13 +224,13 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
         }, currentStage, providerDisplayName)
         const result = await syncAndTestProvider(provider, {
           readProviderConfiguration: providerId => useSettingsStore.getState().providers.find(item => item.id === providerId),
-          updateProvider: (providerId, updates, options) => updateProvider(providerId, updates, {
+          updateProvider: (providerId, updates, options) => trackDeferredWrite(updateProvider(providerId, updates, {
             ...options, persist: mode === 'single' ? 'immediate' : 'deferred',
-          }),
+          })),
           hydrateProviderKey: hydrateProviderForActivation,
-          updateProviderCredentialGroupHealth: (providerId, groupId, ok, options) => updateProviderCredentialGroupHealth(providerId, groupId, ok, {
+          updateProviderCredentialGroupHealth: (providerId, groupId, ok, options) => trackDeferredWrite(updateProviderCredentialGroupHealth(providerId, groupId, ok, {
             ...options, persist: mode === 'single' ? 'immediate' : 'deferred',
-          }),
+          })),
           onReadyConfiguration: assertCurrent => { readyConfigurations.set(provider.id, assertCurrent) },
           onStage: (event) => {
             const stageMessage = !provider.name || providerDisplayName === provider.name
@@ -259,6 +303,7 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
         publishActivationItems(activationItems, t('providerSettings.activationStartedMessage', { count: chosen.length, concurrency: activationConcurrency }))
       }
       const results = await runProviderActivationPool(chosen, activationConcurrency, runProviderActivation, activationPolicy.afterProviderDelayMs, abortController.signal)
+      throwIfActivationAborted(abortController.signal)
       activationItems = finalizeActivationItemsFromResults(activationItems, results)
       flushActivationProgress()
 
@@ -320,15 +365,39 @@ export function useProviderActivationJob(input: UseProviderActivationJobInput = 
         useSettingsStore.getState().settings.systemStatusNotificationsEnabled === true,
         notificationOwner,
       )
-      if (mode !== 'single') {
-        setTimeout(() => {
-          void flushProviderPersistence()
-        }, 1200)
+      completedNormally = true
+      if (hasDeferredPersistenceWrites) {
+        if (mountedRef.current) {
+          deferredPersistenceFlushTimer.current = setTimeout(() => {
+            deferredPersistenceFlushTimer.current = null
+            flushDeferredWritesNow()
+          }, 1200)
+        } else {
+          flushDeferredWritesNow()
+        }
       }
-      scheduleActivationJobDismiss(summary.tone, clearActivationJob)
+      if (mountedRef.current) {
+        activationDismissTimer.current = scheduleActivationJobDismiss(summary.tone, clearActivationJob)
+      }
     } catch (error) {
-      if (!isAbortError(error)) throw error
+      clearProgressPublishTimer()
+      if (!isAbortError(error)) {
+        if (jobStarted && !abortController.signal.aborted) {
+          const currentJob = useActivationJobStore.getState().job
+          if (!currentJob || ((activeJobId === null || currentJob.id === activeJobId) && currentJob.status === 'running')) {
+            finishActivationJob({
+              status: 'failed',
+              stage: composeUserFacingError(t('providerSettings.activationFailed'), extractUserFacingErrorDetail(error)),
+            })
+          }
+        }
+        throw error
+      }
     } finally {
+      clearProgressPublishTimer()
+      if (!completedNormally) {
+        flushDeferredWritesNow()
+      }
       void clearAndroidStatusNotification({ owner: notificationOwner })
       if (activationNotificationOwner.current === notificationOwner) activationNotificationOwner.current = null
       if (activationAbortController.current === abortController) activationAbortController.current = null
@@ -491,10 +560,13 @@ function activationDoneTitle(mode: ProviderActivationMode, total: number, t: Ret
   return t('providerSettings.activationBatchDone')
 }
 
-function scheduleActivationJobDismiss(tone: 'mint' | 'amber' | 'danger', clearActivationJob: () => void) {
-  if (tone !== 'mint') return
+function scheduleActivationJobDismiss(
+  tone: 'mint' | 'amber' | 'danger',
+  clearActivationJob: () => void,
+): ReturnType<typeof setTimeout> | null {
+  if (tone !== 'mint') return null
   const jobId = useActivationJobStore.getState().job?.id
-  setTimeout(() => {
+  return setTimeout(() => {
     const current = useActivationJobStore.getState().job
     if (current && current.id === jobId && current.status !== 'running') clearActivationJob()
   }, 5000)
