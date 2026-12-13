@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.156",
-  "sourceAndroidVersionCode": 281,
-  "includedThroughCommit": "2dad416b2711fa52c182049551d467c9d1f5db4f",
+  "sourceVersion": "1.1.157",
+  "sourceAndroidVersionCode": 282,
+  "includedThroughCommit": "da8dc503bdd26fcdc32f481dc12262d7c74810a6",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.155",
-    "previousVersionCommit": "4503443d044760268b043c42d2a01a9f6c5e7570",
-    "previousIncludedThroughCommit": "696c1047e95b8b63adfce8e92257603be91d0c5c",
+    "previousVersion": "1.1.156",
+    "previousVersionCommit": "150f469b5ddb4f5e5997e4b9143cd11578033241",
+    "previousIncludedThroughCommit": "2dad416b2711fa52c182049551d467c9d1f5db4f",
     "verifiedLatestPushes": [
-      "fdc13711751f34cc264ab14fecb3daf155e870d4",
-      "2dad416b2711fa52c182049551d467c9d1f5db4f"
+      "231570a0ebf230124995c67435617c36f628f624",
+      "da8dc503bdd26fcdc32f481dc12262d7c74810a6"
     ],
-    "checkpointReason": "知识库文档导入和旧备份恢复共用分块元数据生成逻辑，按存储上限处理长标题、实体和关系，避免正文无法入库。图索引保留已计算的空结果，避免误连被过滤标识符前后的实体。内存 SQLite 52 项、导入与恢复 Jest 221 项、图索引与检索 Jest 18 项、架构契约及全仓类型检查通过。Android 真机导入、恢复和检索还没验证。"
+    "checkpointReason": "图谱和分层摘要检索先判断与查询的相关性，避免误报和误写原文命中时间。跨段摘要只引用所属文档，单段摘要保留准确段落。内存 SQLite 57 项、检索和来源阅读器 Jest 143 项（含主机单项复测）、架构契约和全仓类型检查通过。Android 真机检索和引用跳转还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",

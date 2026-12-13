@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.156` |
-| Source Android versionCode | `281` |
+| Current source version | `1.1.157` |
+| Source Android versionCode | `282` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,6 +61,8 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Knowledge base searches no longer return unrelated passages or summaries solely because an entity ranks highly, a relation appears often, or a summary covers more of the document.
+- New citations for summaries that span multiple passages open the full document. Single-passage summaries still link directly to the original passage.
 - Long Markdown headings and identifiers no longer prevent knowledge base imports or restores from older backups. The original text stays intact.
 - The knowledge graph no longer treats parts of a filtered identifier as entities or links the terms on either side of it.
 - Long indexing errors no longer block the knowledge base from loading documents or creating backups. Affected documents now show that indexing failed instead of staying in extraction.
@@ -137,7 +139,7 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Portable backup imports reject duplicate skill or MCP server IDs before preview or restore.
 - Cancelled conversation page requests stop before initiating SQLite reads.
 
-[Full source update notes](docs/release/v1.1.156.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.157.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -311,7 +313,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.156-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.157-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
