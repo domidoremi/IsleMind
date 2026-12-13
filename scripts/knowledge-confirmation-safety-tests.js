@@ -176,19 +176,38 @@ for (const [name, metadata, match] of [
   })
 }
 
-check('a higher RAPTOR level cannot qualify a summary with no lexical or vector match', async ({ repository, provider }) => {
+async function indexRaptorDocument({ repository, provider }) {
   const index = createSqliteKnowledgeAgenticIndex(provider, { repository })
   const chunks = Array.from({ length: 5 }, (_, ordinal) => ({
-    ...chunk('raptor'), id: `raptor-source-${ordinal}`, ordinal, title: 'Harbor', content: 'Alpha Beta',
+    ...chunk('raptor'), id: `raptor-source-${ordinal}`, ordinal, title: 'Harbor',
+    content: ordinal === 1 || ordinal === 4 ? 'Alpha Beta' : 'Alpha',
   }))
   await repository.saveDocument(document('raptor', { title: 'Harbor', chunkCount: chunks.length }), chunks)
   assert.equal((await index.synchronize(chunks)).raptorNodeCount, 3)
-  const search = query => index.search({ query, limit: 4, techniques: ['raptor'] })
+  return query => index.search({ query, limit: 4, techniques: ['raptor'] })
+}
+
+check('a higher RAPTOR level cannot qualify a summary with no lexical or vector match', async context => {
+  const search = await indexRaptorDocument(context)
   assert.deepEqual((await search('Telescope')).map(hit => hit.id), [])
   const matches = await search('Alpha')
   assert.equal(matches.length, 3)
   assert.equal(matches[0].id, 'raptor-raptor-root')
-  assert.ok((await repository.listChunks('raptor')).every(saved => saved.lastHitAt === undefined))
+  assert.ok((await context.repository.listChunks('raptor')).every(saved => saved.lastHitAt === undefined))
+})
+
+check('RAPTOR cites a specific passage only for a summary of one original chunk', async context => {
+  const search = await indexRaptorDocument(context)
+  const matches = await search('Beta')
+  assert.deepEqual(Object.fromEntries(matches.map(hit => [hit.id, hit.chunkId])), {
+    'raptor-raptor-root': undefined,
+    'raptor-raptor-l1-0': undefined,
+    'raptor-raptor-l1-1': 'raptor-source-4',
+  })
+  for (const hit of matches) {
+    const source = await context.repository.readLocalSource({ type: hit.type, documentId: hit.documentId })
+    assert.ok(source.chunks.some(chunk => (!hit.chunkId || chunk.id === hit.chunkId) && chunk.content.includes('Beta')))
+  }
 })
 
 check('a previously stored long index error remains readable and can be cleared on recovery', async ({ repository, native }) => {

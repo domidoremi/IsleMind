@@ -602,7 +602,8 @@ function normalizeRaptorRow(
   const score = relevance > 0 ? relevance + Math.min(0.06, level * 0.02) : 0
   return {
     id,
-    ...(chunkIds[0] == null ? {} : { chunkId: chunkIds[0] }),
+    // Higher levels point to summaries, and a group has no single cited passage.
+    ...(level === 1 && chunkIds.length === 1 ? { chunkId: chunkIds[0] } : {}),
     documentId,
     type: 'knowledge',
     title: `${value.title} · RAPTOR`,
