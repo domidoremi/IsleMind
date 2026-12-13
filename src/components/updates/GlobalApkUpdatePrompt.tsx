@@ -84,8 +84,12 @@ export function GlobalApkUpdatePrompt({ update }: { update: ApkUpdateResult | nu
           releaseClaim = claim
           void latest.current.prompt(target, baseline, {
             signal: request.signal, automatic: true, onApproved: () => { approved = true },
-          }).then((consented) => {
-            if (consented && mounted.current) return latest.current.startInstall(consented)
+          }).then(async (consented) => {
+            if (!consented || !mounted.current) return
+            const accepted = await latest.current.startInstall(consented)
+            if (!accepted && mounted.current) {
+              latest.current.dialog.notice({ title: latest.current.t('updates.installInProgress'), tone: 'amber' })
+            }
           }).catch(() => {
             if (!request.signal.aborted && mounted.current) {
               latest.current.dialog.toast({ title: latest.current.t('settings.apkUpdateFailed'), tone: 'danger' })

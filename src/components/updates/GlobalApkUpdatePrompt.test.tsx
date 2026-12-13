@@ -11,6 +11,7 @@ const mockStartInstall = jest.fn()
 const mockDialogListeners = new Set<() => void>()
 let mockDialogPending = false
 const mockDialog = {
+  notice: jest.fn(),
   toast: jest.fn(),
   hasPendingDialogs: () => mockDialogPending,
   subscribeDialogs: (listener: () => void) => { mockDialogListeners.add(listener); return () => { mockDialogListeners.delete(listener) } },
@@ -44,6 +45,7 @@ function reminderPatch(patch: Partial<typeof initial.settings>) {
 beforeEach(() => {
   jest.useFakeTimers()
   jest.clearAllMocks()
+  mockStartInstall.mockResolvedValue(true)
   clearAutomaticApkUpdatePromptSession()
   mockDialogPending = false
   mockDialogListeners.clear()
@@ -155,8 +157,42 @@ it('keeps explicit consent for A even if reminders are disabled or B arrives in 
   })
   expect(mockStartInstall).toHaveBeenCalledTimes(1)
   expect(mockStartInstall).toHaveBeenCalledWith(selected)
+  expect(mockDialog.notice).not.toHaveBeenCalled()
   expect(selected.apkUrl).toBe(target.apkUrl)
   expect(options.signal.aborted).toBe(false)
+})
+
+it('reports a busy delivery session once when an approved install cannot start', async () => {
+  mockStartInstall.mockResolvedValueOnce(false)
+  await render(<GlobalApkUpdatePrompt update={update()} />)
+  await tick()
+  const [selected, , options] = mockPrompt.mock.calls[0]
+  await act(async () => {
+    options.onApproved(selected)
+    resolvePrompt(selected)
+  })
+  await tick(60_000)
+  expect(mockStartInstall).toHaveBeenCalledTimes(1)
+  expect(mockDialog.notice).toHaveBeenCalledTimes(1)
+  expect(mockDialog.notice).toHaveBeenCalledWith({ title: 'updates.installInProgress', tone: 'amber' })
+  expect(mockDialog.toast).not.toHaveBeenCalled()
+})
+
+it('does not report a late install refusal after the application root unmounts', async () => {
+  let finish!: (accepted: boolean) => void
+  mockStartInstall.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+  const screen = await render(<GlobalApkUpdatePrompt update={update()} />)
+  await tick()
+  const [selected, , options] = mockPrompt.mock.calls[0]
+  await act(async () => {
+    options.onApproved(selected)
+    resolvePrompt(selected)
+  })
+  expect(mockStartInstall).toHaveBeenCalledTimes(1)
+  await screen.unmount()
+  await act(async () => finish(false))
+  expect(mockDialog.notice).not.toHaveBeenCalled()
+  expect(mockDialog.toast).not.toHaveBeenCalled()
 })
 
 it('replaces an unapproved A with a newly discovered B without installing either automatically', async () => {
