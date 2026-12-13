@@ -743,35 +743,13 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         return err('run_not_active', 'The approval is stale or belongs to another continuation.', { retryable: false })
       }
 
-      const active: ActiveRun = {
-        controller: new AbortController(),
-        now: dependencies.clock.now,
-        run: saved,
-        text: createText(),
-        agentResolver: input.agentResolver,
-        outputText: saved.checkpoint?.outputText ?? '',
-        streamEventCount: saved.checkpoint?.streamEventCount ?? 0,
-        cancellationRequested: false,
-        ...(input.onPersisted ? { onPersisted: input.onPersisted } : {}),
-        writeTail: Promise.resolve(),
-      }
-      activeRuns.set(saved.id, active)
+      let active: ActiveRun | undefined
+      let text: ManagedRunText | undefined
       try {
-        active.releaseExecution = startExecution(active)
-        attachExternalCancellation(active, input.cancellationSignal)
-        active.text.retainRun(active.run, active.outputText)
         const session = await bindAgentSession(saved.agentDefinition, input.session)
         if (!session) return err('run_not_active', 'The operation session is unavailable.', { retryable: false })
         if (saved.lifecycleCheckpoint?.operationBatch && !session.supportsOperationBatches) {
           return err('run_not_active', 'Approval requires a batch-aware operation session.', { retryable: false })
-        }
-        active.operationSession = session
-        if (active.cancellationRequested || active.controller.signal.aborted) {
-          const cancelled = await finishCancelled(active)
-          return err('cancelled', 'The assistant run was cancelled.', {
-            retryable: true,
-            details: { runId: cancelled.id },
-          })
         }
         const pending = saved.pendingModelOperation
         if (pending.runId !== saved.id || !session.validatePending({ run: saved, pending })) {
@@ -786,7 +764,38 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         if (input.approved && !expired && providerGateway.rejectsBoundRequestCapabilities?.(pending.continuationRequest)) {
           return err('provider_failed', 'The saved continuation requires a capability this provider does not support.', { retryable: false })
         }
-        await record(active, 'run.confirmation-resolved', {
+        text = createText()
+        const outputText = saved.checkpoint?.outputText ?? ''
+        text.retainRun(saved, outputText)
+        const candidate: ActiveRun = {
+          controller: new AbortController(),
+          now: dependencies.clock.now,
+          run: saved,
+          text,
+          agentResolver: input.agentResolver,
+          operationSession: session,
+          outputText,
+          streamEventCount: saved.checkpoint?.streamEventCount ?? 0,
+          cancellationRequested: false,
+          ...(input.onPersisted ? { onPersisted: input.onPersisted } : {}),
+          writeTail: Promise.resolve(),
+        }
+        candidate.releaseExecution = startExecution(candidate)
+        const admitted = candidate
+        active = admitted
+        activeRuns.set(saved.id, admitted)
+        attachExternalCancellation(admitted, input.cancellationSignal)
+        if (pendingExternalCancellations.delete(saved.id)) {
+          await requestCancellation(admitted, 'external_signal')
+        }
+        if (admitted.cancellationRequested || admitted.controller.signal.aborted) {
+          const cancelled = await finishCancelled(admitted)
+          return err('cancelled', 'The assistant run was cancelled.', {
+            retryable: true,
+            details: { runId: cancelled.id },
+          })
+        }
+        await record(admitted, 'run.confirmation-resolved', {
           approved: input.approved && !expired,
           ...(expired ? { expired: true } : {}),
           callId: pending.callId,
@@ -794,23 +803,23 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         }, {
           status: 'running',
           pendingModelOperation: undefined,
-          lifecycleCheckpoint: captureCheckpoint(active.text, { request: pending.continuationRequest,
+          lifecycleCheckpoint: captureCheckpoint(admitted.text, { request: pending.continuationRequest,
             ...(saved.lifecycleCheckpoint?.operationBatch ? { operationBatch: saved.lifecycleCheckpoint.operationBatch } : {}),
-            stepIndex: pending.stepIndex, outputText: active.outputText, streamEventCount: active.streamEventCount,
+            stepIndex: pending.stepIndex, outputText: admitted.outputText, streamEventCount: admitted.streamEventCount,
             phase: 'operation', effectCertainty: 'uncertain', recovery: 'reconciliation-required',
             requiresOperationSession: true, steering: saved.lifecycleCheckpoint?.steering ?? [] }),
         })
-        if (active.cancellationRequested) return cancelledResult(active)
-        if (active.pauseRequested) return await pausedResult(active)
-        active.text.assertAdmission()
-        active.operationDispatched = true
+        if (admitted.cancellationRequested) return cancelledResult(admitted)
+        if (admitted.pauseRequested) return await pausedResult(admitted)
+        admitted.text.assertAdmission()
+        admitted.operationDispatched = true
         const resumed = await session.resume({
-          run: active.run,
+          run: admitted.run,
           pending,
           approved: input.approved,
           ...(expired ? { authorizationExpired: true } : {}),
-          signal: active.controller.signal,
-          onOperationStarted: (operation) => recordOperationStarted(active, operation),
+          signal: admitted.controller.signal,
+          onOperationStarted: (operation) => recordOperationStarted(admitted, operation),
         })
         if (active.cancellationRequested) {
           await recordStoppedOperation(active, resumed, pending.stepIndex)
@@ -855,6 +864,13 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           providerGateway,
         )
       } catch (error) {
+        if (!active) {
+          if (dependencies.governance?.admissionPauseReason?.(error)) return ok(saved)
+          return err('provider_failed', 'The model operation continuation failed.', {
+            retryable: true,
+            details: { runId: saved.id },
+          })
+        }
         if (active.pauseRequested && !(error instanceof PersistenceFailure)) return await pausedResult(active)
         const admissionPause = await pauseForAdmission(active, error)
         if (admissionPause) return admissionPause
@@ -882,9 +898,9 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           return err('persistence_failed', 'The failed assistant run could not be recorded.', { retryable: true })
         }
       } finally {
-        active.releaseExecution?.()
-        active.text.close()
-        releaseExternalCancellation(active)
+        active?.releaseExecution?.()
+        ;(active?.text ?? text)?.close()
+        if (active) releaseExternalCancellation(active)
         activeRuns.delete(saved.id)
         releaseControl(input.runId)
       }

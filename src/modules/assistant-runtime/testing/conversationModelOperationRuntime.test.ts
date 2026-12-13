@@ -202,6 +202,83 @@ test.each(['unsupported', 'supported', 'declined', 'expired'] as const)(
   },
 )
 
+test('rejected or throwing confirmation preflight preserves awaiting-confirmation state and prior cancellation signal', async () => {
+  const f = await fixture('read-write')
+  const persistence = createInMemoryRunStore()
+  const runId = asAssistantRunId('preflight-signal-preservation')
+  const agent = createAgentDefinition({ id: 'agent', name: 'Write', providerId: 'provider', modelId: 'gpt-4o' })
+  agent.modelBinding = resolveAgentModelBinding(f.provider, 'gpt-4o')
+  agent.allowedToolIds = ['first']
+  let turns = 0
+  const gateway = {
+    describe: () => undefined,
+    async *stream(request: ChatRequest) {
+      if (++turns === 1) yield { type: 'tool-call' as const, toolCallId: 'call-1', toolName: request.toolDefinitions![0].name, arguments: { target: 'doc' } }
+      else yield { type: 'text-delta' as const, text: 'Done.' }
+    },
+  }
+  const runtime = createAssistantRuntime({ persistence, clock: { now: Date.now }, ids: { next: () => runId }, providerGateway: gateway })
+  const originalAbort = new AbortController()
+  const initial = await runtime.execute({
+    runId,
+    request: f.request,
+    agentDefinition: agent,
+    modelOperationSession: f.session,
+    cancellationSignal: originalAbort.signal,
+    context: { schema: 'islemind.context-snapshot.v1', id: asContextSnapshotId('context'), createdAt: 1,
+      conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] },
+  })
+  expect(initial).toMatchObject({ ok: true, value: { status: 'awaiting-confirmation' } })
+  const saved = (await persistence.get(runId))!
+  const pending = saved.pendingModelOperation!
+
+  // 1. Throwing bindAgentSession (missing Agent session) must not mark the waiting run failed or attach the failed caller's signal.
+  const failedCallerAbort = new AbortController()
+  await expect(runtime.resumeModelOperation({
+    runId,
+    session: undefined as unknown as typeof f.session,
+    approved: true,
+    cancellationSignal: failedCallerAbort.signal,
+    continuationToken: pending.continuationToken,
+    continuationDigest: pending.continuationDigest,
+  })).resolves.toMatchObject({ ok: false, error: { code: 'provider_failed' } })
+  failedCallerAbort.abort()
+  await Promise.resolve(); await Promise.resolve()
+  expect(await persistence.get(runId)).toEqual(saved)
+
+  // 2. Rejected validatePending must not replace the original waiting cancellation signal with the failed attempt's signal.
+  const invalidSessionAbort = new AbortController()
+  const invalidSession = {
+    ...f.session,
+    validatePending: () => false,
+    forAgent: async () => ({ ...f.session, validatePending: () => false }),
+  }
+  await expect(runtime.resumeModelOperation({
+    runId,
+    session: invalidSession,
+    approved: true,
+    cancellationSignal: invalidSessionAbort.signal,
+    continuationToken: pending.continuationToken,
+    continuationDigest: pending.continuationDigest,
+  })).resolves.toMatchObject({ ok: false, error: { code: 'run_not_active' } })
+  invalidSessionAbort.abort()
+  await Promise.resolve(); await Promise.resolve()
+  expect(await persistence.get(runId)).toEqual(saved)
+
+  // 3. Aborting the original waiting signal still cancels the awaiting-confirmation run.
+  const cancelledPersisted = new Promise<void>((resolve) => {
+    const unsub = runtime.subscribe(({ run, journalEntry }) => {
+      if (run.id === runId && journalEntry.type === 'run.cancelled') {
+        unsub()
+        resolve()
+      }
+    })
+  })
+  originalAbort.abort()
+  await cancelledPersisted
+  expect((await persistence.get(runId))?.status).toBe('cancelled')
+})
+
 test('batch dispatch advances exactly once per checkpoint and replays the original native group once', async () => {
   const f = await fixture('read-only')
   const turn = batchTurn(f)
