@@ -11,6 +11,7 @@ import {
 import { ragEvaluationRepository } from './ragEvaluationRepository'
 import {
   evaluateRagGoldSet,
+  KnowledgeHybridIndexCancelledError,
   summarizeRagEvaluationRun,
   type KnowledgeProviderEmbeddingJobRecord,
   type RagEvaluationRun,
@@ -59,12 +60,26 @@ export async function loadRagDebugSnapshot(): Promise<RagDebugSnapshot> {
   return { evaluations, indexingJobs }
 }
 
-export async function listRagEmbeddingJobs(limit = 20): Promise<KnowledgeProviderEmbeddingJobRecord[]> {
-  return [...await knowledgeHybridIndex.listEmbeddingJobs(limit)]
+export async function listRagEmbeddingJobs(
+  limit = 20,
+  { signal }: KnowledgeRepositoryOperationOptions = {},
+): Promise<KnowledgeProviderEmbeddingJobRecord[]> {
+  throwIfRagDiagnosticCancelled(signal)
+  try {
+    const jobs = await knowledgeHybridIndex.listEmbeddingJobs(limit, { signal })
+    throwIfRagDiagnosticCancelled(signal)
+    return [...jobs]
+  } catch (error) {
+    if (error instanceof KnowledgeHybridIndexCancelledError) throwIfRagDiagnosticCancelled(signal)
+    throw error
+  }
 }
 
-export async function loadRagEmbeddingJobSummary(limit = 50): Promise<RagEmbeddingJobSummary> {
-  const jobs = await listRagEmbeddingJobs(limit)
+export async function loadRagEmbeddingJobSummary(
+  limit = 50,
+  operation: KnowledgeRepositoryOperationOptions = {},
+): Promise<RagEmbeddingJobSummary> {
+  const jobs = await listRagEmbeddingJobs(limit, operation)
   return {
     total: jobs.length,
     running: jobs.filter((job) => job.status === 'running').length,

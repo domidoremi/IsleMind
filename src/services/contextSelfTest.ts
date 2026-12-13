@@ -13,7 +13,7 @@ import {
   searchKnowledgeFts,
   searchKnowledgeWithFallback,
 } from '@/bootstrap/knowledgeRetrievalRuntime'
-import { listRagEmbeddingJobs } from '@/bootstrap/knowledgeRagEvaluation'
+import { loadRagEmbeddingJobSummary } from '@/bootstrap/knowledgeRagEvaluation'
 import { BuiltInCapabilityPolicyError, SEARCH_DIAGNOSTIC_QUERY, resolveSearchProvider } from '@/modules/integrations'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import {
@@ -330,15 +330,11 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
 
   pushStep(await testWebSearch(input))
 
-  const jobs = await listRagEmbeddingJobs(20)
+  const { total, running, error: failed } = await loadRagEmbeddingJobSummary(20, { signal: input.signal })
   pushStep({
     name: input.t('contextPanel.selfTest.embeddingFallback'),
-    status: jobs.some((job) => job.status === 'running') ? 'warn' : 'ok',
-    detail: input.t('contextPanel.selfTest.embeddingJobs', {
-      total: jobs.length,
-      running: jobs.filter((job) => job.status === 'running').length,
-      failed: jobs.filter((job) => job.status === 'error').length,
-    }),
+    status: running || failed ? 'warn' : 'ok',
+    detail: input.t('contextPanel.selfTest.embeddingJobs', { total, running, failed }),
   })
   } catch (error) {
     operationFailed = true

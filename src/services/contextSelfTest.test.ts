@@ -17,6 +17,7 @@ let mockDocuments: KnowledgeDocumentRecord[] = [], mockMemories: KnowledgeMemory
 jest.mock('@/bootstrap/knowledgeDocumentImportRuntime', () => ({ importKnowledgePlainText: (...args: unknown[]) => mockImport(...args) }))
 jest.mock('@/bootstrap/knowledgeRepository', () => ({
   deleteKnowledgeDocumentRecords: (...args: unknown[]) => mockDeleteDocument(...args),
+  knowledgeHybridIndex: { listEmbeddingJobs: (...args: unknown[]) => mockJobs(...args) },
   knowledgeRepository: {
     listDocuments: (...args: unknown[]) => mockListDocuments(...args),
     listMemories: (...args: unknown[]) => mockListMemories(...args),
@@ -35,11 +36,12 @@ jest.mock('@/bootstrap/knowledgeContextRuntime', () => ({ retrieveConversationKn
 jest.mock('@/bootstrap/webSearchProviderRuntime', () => ({
   searchExternalWeb: (...args: unknown[]) => mockWeb(...args),
 }))
-jest.mock('@/bootstrap/knowledgeRagEvaluation', () => ({ listRagEmbeddingJobs: (...args: unknown[]) => mockJobs(...args) }))
+jest.mock('@/bootstrap/ragEvaluationRepository', () => ({ ragEvaluationRepository: {} }))
 jest.mock('@/bootstrap/providerModelAccess', () => ({ getPolicyPreferredProviderModel: () => 'mock-model' }))
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeMutationGuard'),
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
+  KnowledgeHybridIndexCancelledError: jest.requireActual('@/modules/knowledge/adapters/sqliteKnowledgeHybridIndex').KnowledgeHybridIndexCancelledError,
 }))
 
 function input(controller = new AbortController()) {
@@ -243,6 +245,26 @@ it.each(['missing', 'unavailable'] as const)('does not dispatch a search when th
   })
   expect(mockWeb).not.toHaveBeenCalled()
   expect(mockJobs).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { statuses: ['error'], status: 'warn', running: 0, failed: 1 },
+  { statuses: ['running'], status: 'warn', running: 1, failed: 0 },
+  { statuses: ['done', 'running', 'error', 'error'], status: 'warn', running: 1, failed: 2 },
+  { statuses: ['done', 'cancelled'], status: 'ok', running: 0, failed: 0 },
+  { statuses: [], status: 'ok', running: 0, failed: 0 },
+])('reports $status for recent embedding jobs $statuses', async ({ statuses, status, running, failed }) => {
+  const t = jest.fn((key: string) => key)
+  mockJobs.mockResolvedValueOnce(statuses.map(job => ({ status: job })))
+  const result = await runContextSelfTest({ ...input(), t })
+  expect(result.steps.find(step => step.name === 'contextPanel.selfTest.embeddingFallback')?.status).toBe(status)
+  expect(t).toHaveBeenCalledWith('contextPanel.selfTest.embeddingJobs', { total: statuses.length, running, failed })
+})
+
+it('passes the self-test signal to the recent embedding job read', async () => {
+  const options = input()
+  await runContextSelfTest(options)
+  expect(mockJobs).toHaveBeenCalledWith(20, { signal: options.signal })
 })
 
 it.each(['owned-document', 'other'] as const)('only counts knowledge hits from this import when the index returns %s', async documentId => {

@@ -397,6 +397,21 @@ it('loads nonempty real memory and knowledge catalogs, SQL diagnostics and pause
   expect(writes('FROM indexing_jobs').length).toBeGreaterThan(0)
 })
 
+it('skips a cancelled embedding summary and reports cancellation during a SQLite read as AbortError', async () => {
+  const stopped = new AbortController()
+  stopped.abort()
+  await expect(loadRagEmbeddingJobSummary(20, { signal: stopped.signal })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(writes('FROM embedding_jobs')).toHaveLength(0)
+
+  const controller = new AbortController()
+  host.hooks.afterSql = async source => { if (source.includes('FROM embedding_jobs')) controller.abort() }
+  const options = { signal: controller.signal }
+  const pending = loadRagEmbeddingJobSummary(20, options)
+  options.signal = new AbortController().signal
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(writes('FROM embedding_jobs')).toHaveLength(1)
+})
+
 it('confirms, disables and restores a nonempty memory through the actual page and reloads its SQLite status without enabling memory', async () => {
   const saved = await seed()
   let screen = await managementScreen()
