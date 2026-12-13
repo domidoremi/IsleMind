@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.157",
-  "sourceAndroidVersionCode": 282,
-  "includedThroughCommit": "da8dc503bdd26fcdc32f481dc12262d7c74810a6",
+  "sourceVersion": "1.1.158",
+  "sourceAndroidVersionCode": 283,
+  "includedThroughCommit": "ccecd2916fab5c4131abe8041883130b6e069e51",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.156",
-    "previousVersionCommit": "150f469b5ddb4f5e5997e4b9143cd11578033241",
-    "previousIncludedThroughCommit": "2dad416b2711fa52c182049551d467c9d1f5db4f",
+    "previousVersion": "1.1.157",
+    "previousVersionCommit": "f3369b7b643b19336c98880a621ae47f6ec35d98",
+    "previousIncludedThroughCommit": "da8dc503bdd26fcdc32f481dc12262d7c74810a6",
     "verifiedLatestPushes": [
-      "231570a0ebf230124995c67435617c36f628f624",
-      "da8dc503bdd26fcdc32f481dc12262d7c74810a6"
+      "588b1979b227618234bd172909362d05b8498665",
+      "ccecd2916fab5c4131abe8041883130b6e069e51"
     ],
-    "checkpointReason": "图谱和分层摘要检索先判断与查询的相关性，避免误报和误写原文命中时间。跨段摘要只引用所属文档，单段摘要保留准确段落。内存 SQLite 57 项、检索和来源阅读器 Jest 143 项（含主机单项复测）、架构契约和全仓类型检查通过。Android 真机检索和引用跳转还没验证。"
+    "checkpointReason": "自检清理按导入身份保护同名文档及替换记录，文档和记忆列表读取失败时分别处理。自检和导入 Jest 100 项、内存 SQLite 57 项、架构契约和全仓类型检查通过。Android 真机自检还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
