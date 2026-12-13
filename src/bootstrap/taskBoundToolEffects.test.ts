@@ -1,6 +1,7 @@
 import { asAssistantRunId, asContextSnapshotId, CHAT_REQUEST_SCHEMA, type ChatRequest } from '@/core'
 import { createModelOperationAuthorizationPolicy, createTaskRuntime, type Task, type TaskJournalEntry, type TaskPersistence } from '@/modules/tasks'
-import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, type ConversationToolCatalogManifest, type ExternalToolExecutionResult } from '@/modules/integrations'
+import { createModelOperationCatalogSnapshot, formatTaggedModelOperationPrompt, WORK_ARTIFACT_TOOL_MANIFEST, type ConversationToolCatalogManifest, type ExternalToolExecutionResult } from '@/modules/integrations'
+import { KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST } from '@/modules/knowledge'
 import { createAgentDefinition, createAssistantRuntime, MODEL_OPERATION_CONFIRMATION_TTL_MS, type AssistantRun } from '@/modules/assistant-runtime'
 import { NativeModules, Platform } from 'react-native'
 import { createInMemoryRunStore } from '../modules/assistant-runtime/testing/inMemoryRunStore'
@@ -97,6 +98,39 @@ test.each(['confirmation', 'policy', 'step-limit', 'during-admission'] as const)
     beforeTaskExecution.mockImplementation(async () => undefined)
     expect((await runtime.executeExternal({ ...input, options: { userConfirmed: true } })).observation.ok).toBe(true)
     expect(executeAndroidTool).toHaveBeenCalledTimes(1)
+  },
+)
+
+test.each(['abort', 'durable request', 'write failure', 'rag', 'work-artifact'] as const)(
+  'reports the persisted outcome of cancellation during tool admission: %s', async scenario => {
+    const store = createStore(); let now = 1
+    const controller = new AbortController()
+    const manifest = scenario === 'rag' ? KNOWLEDGE_RAG_CONTEXT_PACK_MANIFEST
+      : scenario === 'work-artifact' ? WORK_ARTIFACT_TOOL_MANIFEST : tool
+    const executeAndroidTool = jest.fn(async () => result())
+    const unavailable = async () => { throw new Error('unexpected transport') }
+    const runtime = createTaskBoundToolRuntime({
+      createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator,
+        clock: { now: () => ++now }, ids: { next: () => 'cancel-at-admission' } }),
+      async beforeTaskExecution(_input, task) {
+        if (scenario === 'durable request') return store.save({ ...task, cancellationRequestedAt: ++now })
+        if (scenario === 'write failure') store.appendAndSave = async () => { throw new Error('disk full') }
+        controller.abort()
+      },
+      listToolManifests: async () => [manifest], executeAndroidTool,
+      executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+    })
+    const input: ExecuteTaskBoundToolInput = { stepId: 'cancel-at-admission',
+      request: { toolId: manifest.id, arguments: scenario === 'rag' ? { query: 'context' } : scenario === 'work-artifact' ? { content: 'draft' } : {} },
+      options: { userConfirmed: true, signal: controller.signal, ragRuntime: { buildContextPack: unavailable } } }
+    const observation = manifest === tool ? (await runtime.executeExternal(input)).observation : await runtime.execute(input)
+    expect(executeAndroidTool).not.toHaveBeenCalled()
+    if (scenario === 'write failure') {
+      expect(observation).toMatchObject({ ok: false, status: 'error', errorCode: 'execution_failed', metadata: { taskStatus: 'queued' } })
+    } else {
+      expect(observation).toMatchObject({ ok: false, status: 'skipped', errorCode: 'cancelled',
+        metadata: { taskId: 'cancel-at-admission', taskStatus: 'cancelled' } })
+    }
   },
 )
 

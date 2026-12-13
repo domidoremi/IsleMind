@@ -399,7 +399,13 @@ export function createTaskBoundToolRuntime(
           }
           return executor.execute(activeTask, options)
         },
-      }, executionInput)
+      }, executionInput).then((executed) => {
+        // Before dispatch, execute can acknowledge cancellation with the cancelled task itself.
+        if (executed.ok && executed.value.status === 'cancelled') {
+          return toolTaskFailureOutcome(tool, 'cancelled', 'Agent workflow execution was cancelled.', executed.value)
+        }
+        return executed
+      })
 
       if (ragAdapter) {
         let ragSnapshot: KnowledgeRagReplaySnapshot | undefined
@@ -431,6 +437,7 @@ export function createTaskBoundToolRuntime(
         }, {
           ...(input.options.signal ? { cancellationSignal: input.options.signal } : {}),
         })
+        if ('kind' in executed) return executed
         if (executed.ok && ragSnapshot) {
           const ragResult = createRagVisibleResult(tool, ragSnapshot, executed.value.completedAt)
           return internalOutcome(withTaskMetadata(
@@ -471,6 +478,7 @@ export function createTaskBoundToolRuntime(
         }, {
           ...(input.options.signal ? { cancellationSignal: input.options.signal } : {}),
         })
+        if ('kind' in executed) return executed
         const persisted = executed.ok ? executed.value : await runtime.getTask(task.id)
         if (workArtifactResult) {
           return internalOutcome(withTaskMetadata(
@@ -528,6 +536,7 @@ export function createTaskBoundToolRuntime(
         ...(input.options.signal ? { cancellationSignal: input.options.signal } : {}),
       })
 
+      if ('kind' in executed) return executed
       if (executionResult) {
         const persisted = executed.ok ? executed.value : await runtime.getTask(task.id)
         let effectSummary: string | undefined
