@@ -1074,6 +1074,69 @@ function runtime(documents: SavedDocument[] = [], agents: import('@/modules/assi
   }
 }
 
+describe('portable export cancellation', () => {
+  it('does not start reading a pre-cancelled backup', async () => {
+    const { dependencies, payloadRuntime } = runtime()
+    const read = jest.spyOn(dependencies.knowledge, 'exportSnapshot')
+    const controller = new AbortController()
+    const reason = new Error('Cancelled before export')
+    controller.abort(reason)
+
+    await expect(payloadRuntime.exportPayload({ signal: controller.signal })).rejects.toBe(reason)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original signal for all snapshot reads and skips workspaces after cancellation', async () => {
+    const { dependencies, payloadRuntime } = runtime()
+    const knowledge = jest.spyOn(dependencies.knowledge, 'exportSnapshot')
+    const documents = jest.spyOn(dependencies.documents, 'loadSnapshot')
+    const usage = jest.spyOn(dependencies.usage, 'load')
+    const workspaces = jest.spyOn(dependencies.workspaces, 'exportWorkspaceState')
+    const controller = new AbortController()
+    const options = { signal: controller.signal }
+    const reason = new Error('Cancelled while reading snapshots')
+    const result = payloadRuntime.exportJson(options)
+    options.signal = new AbortController().signal
+    controller.abort(reason)
+
+    await expect(result).rejects.toBe(reason)
+    for (const read of [knowledge, documents, usage]) expect(read).toHaveBeenCalledWith({ signal: controller.signal })
+    expect(workspaces).not.toHaveBeenCalled()
+  })
+
+  it('stops assembling a backup when cancellation arrives during workspace export', async () => {
+    const { dependencies, payloadRuntime } = runtime()
+    const controller = new AbortController()
+    const reason = new Error('Cancelled during workspace export')
+    const now = jest.spyOn(dependencies, 'now')
+    dependencies.workspaces.exportWorkspaceState = async () => {
+      controller.abort(reason)
+      return { entries: [], activeScopeLinks: {} }
+    }
+
+    await expect(payloadRuntime.exportPayload({ signal: controller.signal })).rejects.toBe(reason)
+    expect(now).not.toHaveBeenCalled()
+  })
+
+  it('checks the original signal before handing the prepared backup to the file transfer', async () => {
+    const { payloadRuntime } = runtime()
+    const controller = new AbortController()
+    const reason = new Error('Cancelled before file transfer')
+    const options = { signal: controller.signal }
+    const exportJsonFile = jest.fn(async () => ({ uri: 'unused' }))
+    const application = createPortableDataApplication({
+      payload: { ...payloadRuntime, clearAllData: async () => undefined, exportJson: async () => ({ json: '{}' }) },
+      transfer: { exportJsonFile, selectJsonFile: async () => ({ ok: false, reason: 'selection_cancelled' }) },
+    })
+    const result = application.exportToJsonFileDetailed(options)
+    options.signal = new AbortController().signal
+    controller.abort(reason)
+
+    await expect(result).rejects.toBe(reason)
+    expect(exportJsonFile).not.toHaveBeenCalled()
+  })
+})
+
 describe('portable backup JSON decoding', () => {
   it.each([
     { format: 'payload', selection: undefined },

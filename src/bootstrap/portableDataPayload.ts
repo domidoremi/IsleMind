@@ -31,7 +31,7 @@ export const portableDataPayloadRuntime = createPortableDataPayloadRuntime({
   },
   conversations: conversationPersistence,
   knowledge: {
-    exportSnapshot: () => portableKnowledgeSnapshot.exportSnapshot(),
+    exportSnapshot: options => portableKnowledgeSnapshot.exportSnapshot(options),
     importMemoriesForReview: (memories, options = {}) =>
       portableKnowledgeSnapshot.importMemoriesForReview(memories, {
         signal: options.signal,

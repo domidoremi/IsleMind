@@ -17,6 +17,7 @@ const mockClearSettingsRecord = jest.fn()
 const mockRecovery = jest.fn()
 const mockSelectFile = jest.fn()
 const mockExportFile = jest.fn()
+const mockExportKnowledge = jest.fn()
 const mockDeleteRecord = jest.fn()
 const mockWriteRecord = jest.fn()
 const mockReadRecord = jest.fn()
@@ -71,7 +72,7 @@ jest.mock('./applicationDataRecords', () => ({
 jest.mock('./conversationPersistence', () => ({ conversationPersistence: { loadAll: async () => [] } }))
 jest.mock('./knowledgePortableSnapshot', () => ({ portableKnowledgeSnapshot: {
   importSnapshot: jest.fn(),
-  exportSnapshot: async () => ({ memories: [], documents: [], chunks: [] }),
+  exportSnapshot: (...args: unknown[]) => mockExportKnowledge(...args),
 } }))
 jest.mock('./usageStatisticsRuntime', () => ({
   usagePortableSnapshotRepository: { load: async () => undefined },
@@ -123,6 +124,7 @@ beforeEach(() => {
   mockRecovery.mockResolvedValue({ status: 'committed', cancellationObserved: false })
   mockSelectFile.mockResolvedValue({ ok: true, json: JSON.stringify(emptyBackup) })
   mockExportFile.mockResolvedValue({ uri: 'file:///portable-backup.json' })
+  mockExportKnowledge.mockResolvedValue({ memories: [], documents: [], chunks: [] })
   jest.mocked(AsyncStorage.getItem).mockResolvedValue(null)
 })
 
@@ -137,6 +139,22 @@ it.each([
 
   await expect(portableDataApplication.exportToJsonFileDetailed({ selection })).rejects.toBeInstanceOf(LanguagePreferenceReadError)
   expect(AsyncStorage.getItem).toHaveBeenCalledWith(languageSourceKey)
+  expect(mockExportFile).not.toHaveBeenCalled()
+})
+
+it('forwards the backup signal to knowledge and skips file transfer if the snapshot is cancelled', async () => {
+  const controller = new AbortController()
+  const reason = new Error('Cancelled during knowledge export')
+  const snapshot = deferred<NonNullable<PortableDataExportPayload['context']>>()
+  mockExportKnowledge.mockReturnValueOnce(snapshot.promise)
+  const result = portableDataApplication.exportToJsonFileDetailed({
+    selection: { mode: 'selective', categories: ['knowledge'] }, signal: controller.signal,
+  })
+  controller.abort(reason)
+  snapshot.resolve({ memories: [], documents: [], chunks: [] })
+
+  await expect(result).rejects.toBe(reason)
+  expect(mockExportKnowledge).toHaveBeenCalledWith({ signal: controller.signal })
   expect(mockExportFile).not.toHaveBeenCalled()
 })
 

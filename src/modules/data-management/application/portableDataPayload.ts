@@ -1,5 +1,6 @@
 import { getProviderRemoteModelSources, parseProviderEnabledModels } from '@/modules/providers'
 import { parseAgentDefinitions, type AgentDefinition } from '@/modules/assistant-runtime'
+import { throwIfAborted } from '@/core/abortSignal'
 import { normalizeModelRoutingPlan, isModelRoutingPlanTarget } from '@/core/modelRoutingPlan'
 import {
   PROVIDER_PLATFORM_DEFAULT_TEMPERATURE,
@@ -116,7 +117,7 @@ export interface PortableDataConversationSourcePort {
 }
 
 export interface PortableDataKnowledgePort {
-  exportSnapshot(): Promise<PortableKnowledgeSnapshot>
+  exportSnapshot(options?: Pick<PortableDataExportOptions, 'signal'>): Promise<PortableKnowledgeSnapshot>
   importMemoriesForReview(
     memories: ReturnType<typeof importMem0Memories>,
     options?: PortableDataImportOptions,
@@ -213,6 +214,8 @@ export function createPortableDataPayloadRuntime(
   async function exportPayload(
     options: PortableDataExportOptions = {},
   ): Promise<PortableDataExportPayload> {
+    const { signal } = options
+    throwIfAborted(signal)
     const selection = normalizePortableBackupSelection(options.selection)
     const has = (category: PortableBackupCategory) => selection.categories.includes(category)
     const includeSettings = has('settings')
@@ -235,14 +238,16 @@ export function createPortableDataPayloadRuntime(
       has('skills') ? dependencies.records.loadSkills() : [],
       has('mcp') ? dependencies.records.loadMcpServers() : [],
       includeSettings ? dependencies.records.loadLanguagePreferenceSource({ strict: true }) : undefined,
-      has('knowledge') ? dependencies.knowledge.exportSnapshot() : undefined,
-      has('usage') ? dependencies.usage.load({ signal: options.signal }) : undefined,
-      has('documents') ? dependencies.documents.loadSnapshot() : undefined,
+      has('knowledge') ? dependencies.knowledge.exportSnapshot({ signal }) : undefined,
+      has('usage') ? dependencies.usage.load({ signal }) : undefined,
+      has('documents') ? dependencies.documents.loadSnapshot({ signal }) : undefined,
       includeSettings ? dependencies.records.loadAgentDefinitions?.() : undefined,
     ])
+    throwIfAborted(signal)
     const { entries: workspaceEntries, activeScopeLinks: activeScopes } = includeWorkspaces
       ? await dependencies.workspaces.exportWorkspaceState(conversations.map((conversation) => conversation.id), options.tavern)
       : { entries: [], activeScopeLinks: {} }
+    throwIfAborted(signal)
     const exportedAt = dependencies.now()
     const normalizedConversations = has('conversations') ? conversations.map(normalizeConversation) : []
     const tavernSnapshots = workspaceEntries.length
@@ -291,7 +296,9 @@ export function createPortableDataPayloadRuntime(
   async function exportJson(
     options: PortableDataExportOptions = {},
   ): Promise<PortableDataSerializedExport> {
+    const { signal } = options
     const payload = await exportPayload(options)
+    throwIfAborted(signal)
     const serialized = options.selection
       ? createPortableBackupEnvelope(payload, options.selection, payload.exportedAt)
       : payload

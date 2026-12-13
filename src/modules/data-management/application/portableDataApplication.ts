@@ -16,10 +16,11 @@ export function createPortableDataApplication(
     async exportToJsonFileDetailed(
       options: PortableDataExportOptions = {},
     ) {
-      throwIfAborted(options.signal)
+      const { signal } = options
+      throwIfAborted(signal)
       const payload = await dependencies.payload.exportJson(options)
-      throwIfAborted(options.signal)
-      const file = await dependencies.transfer.exportJsonFile(payload.json, { signal: options.signal })
+      throwIfAborted(signal)
+      const file = await dependencies.transfer.exportJsonFile(payload.json, { signal })
       return {
         ...file,
         ...(payload.tavernSnapshotAudits
