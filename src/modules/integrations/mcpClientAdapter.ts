@@ -166,11 +166,25 @@ export function createMcpClientAdapter(): McpClientAdapter {
       const shouldList = (capability: 'tools' | 'resources' | 'prompts') => (
         negotiation.capabilities === undefined || capability in negotiation.capabilities
       )
-      const lists = await Promise.all([
-        shouldList('tools') ? list(server, 'tools/list', options.signal) : { items: [] },
-        shouldList('resources') ? list(server, 'resources/list', options.signal) : { items: [] },
-        shouldList('prompts') ? list(server, 'prompts/list', options.signal) : { items: [] },
-      ])
+      const controller = new AbortController()
+      const abortFromCaller = () => controller.abort(options.signal?.reason)
+      options.signal?.addEventListener('abort', abortFromCaller, { once: true })
+      if (options.signal?.aborted) abortFromCaller()
+      const pendingLists = [
+        shouldList('tools') ? list(server, 'tools/list', controller.signal) : { items: [] },
+        shouldList('resources') ? list(server, 'resources/list', controller.signal) : { items: [] },
+        shouldList('prompts') ? list(server, 'prompts/list', controller.signal) : { items: [] },
+      ]
+      let lists: Awaited<ReturnType<typeof list>>[]
+      try {
+        lists = await Promise.all(pendingLists)
+      } catch (error) {
+        controller.abort(error)
+        await Promise.allSettled(pendingLists)
+        throw error
+      } finally {
+        options.signal?.removeEventListener('abort', abortFromCaller)
+      }
       const [tools, resources, prompts] = lists.map(result => result.items)
       const freshnessHints = lists.flatMap(result => 'ttlMs' in result && result.ttlMs !== undefined ? [result.ttlMs] : [])
       throwIfAborted(options.signal)

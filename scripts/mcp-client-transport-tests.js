@@ -230,6 +230,7 @@ async function testMcpResponseBoundaries() {
 async function run() {
   await testMcpResponseBoundaries()
   await testPagedDiscoveryAndBrokenStream()
+  await testDiscoveryFailureCleanup()
   const requests = []
   const sessionsByServerId = new Map()
   const parallelListResolvers = new Map()
@@ -486,9 +487,9 @@ async function run() {
     assert.equal(catalogMethods[0], 'server/discover', 'manifest discovery attempts the latest stateless protocol first')
     assert.equal(catalogMethods.includes('initialize'), false, 'latest success never performs the legacy handshake')
     assert.equal(
-      requests.filter((request) => request.serverId === 'catalog').every((request) => request.signal === catalogDiscoveryController.signal),
-      true,
-      'manifest discovery forwards the exact caller signal through latest negotiation and every list request',
+      requests.find((request) => request.serverId === 'catalog' && request.method === 'server/discover')?.signal,
+      catalogDiscoveryController.signal,
+      'manifest discovery forwards the caller signal through latest negotiation',
     )
 
     const latestRequests = requests.filter((request) => request.serverId === 'catalog')
@@ -543,11 +544,13 @@ async function run() {
     for (const resolve of parallelListResolvers.values()) resolve()
     const parallelResult = await parallelDiscovery
     assert.equal(parallelResult.protocolVersion, '2026-07-28', 'target discovery exposes latest negotiated protocol')
-    assert.equal(
-      requests.filter((request) => request.serverId === 'parallel').every((request) => request.signal === parallelController.signal),
-      true,
-      'target MCP discovery preserves exact signal identity across the handshake and parallel list requests',
-    )
+    const parallelRequests = requests.filter((request) => request.serverId === 'parallel')
+    assert.equal(parallelRequests[0].signal, parallelController.signal, 'MCP negotiation retains the caller signal')
+    const parallelListRequests = parallelRequests.filter((request) => request.method.endsWith('/list'))
+    assert.ok(parallelListRequests.every((request) => request.signal === parallelListRequests[0].signal),
+      'parallel manifest lists share one cancellation scope')
+    parallelController.abort()
+    assert.equal(parallelListRequests[0].signal.aborted, false, 'completed discovery releases the caller cancellation listener')
 
     const context7Discovery = await targetClient.discover(streamableServer('context7'))
     assert.equal(context7Discovery.protocolVersion, '2025-03-26', 'Context7-style rejection exposes legacy negotiation')
@@ -969,6 +972,85 @@ async function run() {
     console.log('MCP client transport tests passed')
   } finally {
     global.fetch = originalFetch
+  }
+}
+
+async function testDiscoveryFailureCleanup() {
+  const previousFetch = global.fetch
+  const requests = []
+  const batches = new Map()
+  const cleanedUp = []
+  let holdLists = true
+  global.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    const respond = (result) => jsonRpcResponse(result, { id: body.id })
+    requests.push(body.method)
+    if (body.method === 'server/discover') {
+      return respond({ supportedVersions: ['2026-07-28'], capabilities: { tools: {}, resources: {}, prompts: {} } })
+    }
+    const key = body.method.split('/')[0]
+    if (!holdLists) return respond({ [key]: [] })
+    let batch = batches.get(init.signal)
+    if (!batch) {
+      batch = new Map()
+      batches.set(init.signal, batch)
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => setImmediate(() => {
+        cleanedUp.push(init.signal)
+        // A late successful first page must not start a second page after failure.
+        if (key === 'prompts') resolve(respond({ prompts: [], nextCursor: 'late-page' }))
+        else reject(init.signal.reason)
+      })
+      init.signal.addEventListener('abort', onAbort, { once: true })
+      batch.set(body.method, (result) => {
+        init.signal.removeEventListener('abort', onAbort)
+        resolve(respond(result))
+      })
+    })
+  }
+  try {
+    const adapter = createMcpClientAdapter()
+    const server = streamableServer('discovery-failure-cleanup')
+    const caller = new AbortController()
+    const failed = adapter.discover(server, { signal: caller.signal }).then(
+      () => assert.fail('invalid tools list must reject discovery'),
+      (error) => error,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+    const [[failedSignal, failedBatch]] = [...batches]
+    assert.equal(failedBatch.size, 3, 'all declared lists are pending before one fails')
+
+    const concurrentCaller = new AbortController()
+    const concurrent = adapter.discover(server, { signal: concurrentCaller.signal })
+    await new Promise(resolve => setImmediate(resolve))
+    const [concurrentSignal, concurrentBatch] = [...batches][1]
+    failedBatch.get('tools/list')({ tools: null })
+    const failure = await failed
+    assert.match(failure.message, /tools\/list returned an invalid list/)
+    assert.equal(failedSignal.aborted, true, 'one invalid list aborts the remaining discovery requests')
+    assert.equal(failedSignal.reason, failure, 'sibling cancellation preserves the original discovery failure')
+    assert.equal(cleanedUp.filter(signal => signal === failedSignal).length, 2,
+      'discovery waits for both sibling requests to finish cancellation cleanup')
+    assert.equal(caller.signal.aborted, false, 'discovery failure does not abort its caller')
+    assert.equal(concurrentSignal.aborted, false, 'failure does not cancel another discovery sharing the client')
+    for (const [method, resolve] of concurrentBatch) resolve({ [method.split('/')[0]]: [] })
+    assert.deepEqual((await concurrent).tools, [], 'the concurrent discovery still succeeds')
+    assert.equal(requests.filter(method => method === 'server/discover').length, 1,
+      'a failed discovery retains negotiation used by other callers')
+    assert.equal(requests.filter(method => method === 'prompts/list').length, 2,
+      'a late first page cannot continue pagination after a sibling failure')
+
+    adapter.invalidate(server)
+    const afterInvalidation = requests.length
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(requests.length, afterInvalidation, 'failed discovery cannot recreate the invalidated client')
+    holdLists = false
+    assert.deepEqual((await adapter.discover(server)).resources, [], 'discovery recovers after failure and invalidation')
+    assert.equal(requests.filter(method => method === 'server/discover').length, 2,
+      'only the next live discovery establishes a new negotiation')
+  } finally {
+    global.fetch = previousFetch
   }
 }
 

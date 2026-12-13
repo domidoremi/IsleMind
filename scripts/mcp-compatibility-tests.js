@@ -1488,9 +1488,6 @@ async function run() {
   assert.equal(failedRefreshLogs[0]?.error, discoveryFailure, 'ordinary MCP discovery failure logs the original error object')
 
   assert.match(mcpClientAdapterSource, /initialize\(\{ signal \}\)/, 'MCP discovery forwards cancellation to session initialization')
-  assert.match(mcpClientAdapterSource, /list\(server, 'tools\/list', options\.signal\)/, 'MCP discovery forwards cancellation to tool listing')
-  assert.match(mcpClientAdapterSource, /list\(server, 'resources\/list', options\.signal\)/, 'MCP discovery forwards cancellation to resource listing')
-  assert.match(mcpClientAdapterSource, /list\(server, 'prompts\/list', options\.signal\)/, 'MCP discovery forwards cancellation to prompt listing')
   assert.doesNotMatch(mcpCatalogPolicySource, /@\/services\//, 'target MCP catalog policy does not depend on legacy services')
   assert.doesNotMatch(mcpClientAdapterSource, /@\/services\//, 'target MCP client adapter does not depend on legacy services')
   assert.equal(fs.existsSync(path.join(root, 'src/services/toolchain/mcpCatalogAdapter.ts')), false, 'legacy MCP catalog adapter stays deleted after target ownership migration')
