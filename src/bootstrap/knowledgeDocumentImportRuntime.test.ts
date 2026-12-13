@@ -3,7 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy'
 import { MAX_IMPORT_TEXT_FILE_BYTES } from '@/platform/native/boundedImportFile'
 import { pickBrowserFile } from '@/platform/native/browserFilePicker'
 import { ProviderConfigurationConflictError, ProviderContextCapacityError, reportProviderExecutionTarget, type ProviderRuntimeChatRequest } from '@/modules/providers'
-import { importKnowledgeFile, importKnowledgePlainText } from './knowledgeDocumentImportRuntime'
+import { importKnowledgeFile, importKnowledgePlainText, type KnowledgeDocumentImportOptions } from './knowledgeDocumentImportRuntime'
 import type { Settings } from '@/types/settingsContracts'
 import type { AIProvider } from '@/types/providerContracts'
 
@@ -20,7 +20,7 @@ jest.mock('expo-file-system/legacy', () => ({
 }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('@/modules/knowledge', () => ({
-  createKnowledgeDocumentImporter: () => ({ import: (...args: unknown[]) => mockImport(...args) }),
+  createKnowledgeDocumentImporter: jest.fn(() => ({ import: (...args: unknown[]) => mockImport(...args) })),
   ...jest.requireActual('@/modules/knowledge/application/knowledgeDocumentImport'),
 }))
 jest.mock('@/bootstrap/providerRuntime', () => ({ generateProviderText: jest.fn() }))
@@ -403,6 +403,27 @@ it.each([false, true])('honors cancellation that begins during temporary-copy cl
     finishUpgrade()
     await outcome
   }
+})
+
+it('captures the original cleanup identity before a write that persists but fails to acknowledge', async () => {
+  const { createKnowledgeDocumentImporter } = jest.requireActual('@/modules/knowledge/application/knowledgeDocumentImporter')
+  const factory = jest.requireMock('@/modules/knowledge').createKnowledgeDocumentImporter
+  const failure = new Error('Mock write acknowledgement unavailable')
+  const prepared = jest.fn(), changed = jest.fn()
+  const saveDocument = jest.fn(async ({ id, contentHash, createdAt }) => {
+    expect(prepared).toHaveBeenCalledWith({ id, contentHash, createdAt })
+    throw failure
+  })
+  factory.mockImplementationOnce((dependencies: object) => createKnowledgeDocumentImporter({
+    ...dependencies, repository: { saveDocument },
+  }))
+  const options: KnowledgeDocumentImportOptions = { signal: new AbortController().signal, onDocumentPrepared: prepared }
+  const pending = importKnowledgePlainText('Owned title', 'Owned text', undefined, options)
+  options.onDocumentPrepared = changed
+  await expect(pending).rejects.toBe(failure)
+  expect(saveDocument).toHaveBeenCalledTimes(1)
+  expect(prepared).toHaveBeenCalledTimes(1)
+  expect(changed).not.toHaveBeenCalled()
 })
 
 it('does not release cancelled partial-import readback before the actual importer records its recoverable status', async () => {

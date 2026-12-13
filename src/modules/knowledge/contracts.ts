@@ -444,9 +444,17 @@ export interface KnowledgeDocumentIndexPort {
   ): Promise<void>
 }
 
+export interface KnowledgeDocumentImportIdentity {
+  id: string
+  contentHash: string
+  createdAt: number
+}
+
 export interface KnowledgeDocumentImporterDependencies {
   repository: KnowledgeDocumentRepository
   index?: KnowledgeDocumentIndexPort
+  /** Capture ownership before a write can commit and then report cancellation. */
+  onDocumentPrepared?: (identity: KnowledgeDocumentImportIdentity) => void
   clock?: Clock
   ids?: IdGenerator
   targetChunkLength?: number

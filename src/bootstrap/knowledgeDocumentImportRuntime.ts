@@ -6,6 +6,7 @@ import {
   createKnowledgeDocumentImporter,
   createKnowledgeDocumentImportUseCase,
   KnowledgeDocumentImportCancelledError,
+  type KnowledgeDocumentImportIdentity,
 } from '@/modules/knowledge'
 import { generateProviderText } from '@/bootstrap/providerRuntime'
 import { createKnowledgeDocumentIndex, knowledgeRepository } from '@/bootstrap/knowledgeRepository'
@@ -40,6 +41,7 @@ export interface KnowledgeDocumentImportOptions {
   signal: AbortSignal
   settings?: Settings
   waitForProviderUpgrades?: boolean
+  onDocumentPrepared?: (identity: KnowledgeDocumentImportIdentity) => void
 }
 
 export interface KnowledgeDocumentImportResult {
@@ -268,6 +270,7 @@ function captureKnowledgeImportOptions(options: KnowledgeDocumentImportOptions):
     signal: options.signal,
     settings: snapshotProviderConfiguration(options.settings ?? useSettingsStore.getState().settings),
     waitForProviderUpgrades: options.waitForProviderUpgrades === true,
+    onDocumentPrepared: options.onDocumentPrepared,
   }
 }
 
@@ -289,6 +292,7 @@ async function importKnowledgeDocumentThroughTarget(
   const { settings } = options
   const port = createKnowledgeDocumentImporter({
     repository: knowledgeRepository,
+    onDocumentPrepared: options.onDocumentPrepared,
     index: createKnowledgeDocumentIndex({
       provider,
       embeddingMode: settings?.embeddingMode ?? 'hybrid',

@@ -1,5 +1,6 @@
 import { runContextSelfTest } from './contextSelfTest'
 import type { Settings } from '@/types/settingsContracts'
+import type { KnowledgeDocumentImportOptions } from '@/bootstrap/knowledgeDocumentImportRuntime'
 import {
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, KNOWLEDGE_MEMORY_RECORD_SCHEMA,
   KnowledgeRepositoryConflictError, type KnowledgeDocumentRecord, type KnowledgeMemoryRecord,
@@ -52,6 +53,11 @@ function document(title: string): KnowledgeDocumentRecord {
   return { schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, id: 'owned-document', title, mimeType: 'text/plain',
     size: 16, chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1 }
 }
+function preparedDocument(title: string, options: KnowledgeDocumentImportOptions) {
+  const record = { ...document(title), contentHash: 'owned-hash' }
+  options.onDocumentPrepared?.({ id: record.id, contentHash: record.contentHash, createdAt: record.createdAt })
+  return record
+}
 function memory(content: string): KnowledgeMemoryRecord {
   return { schema: KNOWLEDGE_MEMORY_RECORD_SCHEMA, id: 'owned-memory', content, status: 'active',
     sourceKind: 'manual', scope: { kind: 'user', id: 'local-user' }, sensitivity: 'normal',
@@ -62,7 +68,10 @@ beforeEach(() => {
   mockDocuments = []; mockMemories = []
   mockListDocuments.mockImplementation(async () => mockDocuments)
   mockListMemories.mockImplementation(async () => mockMemories)
-  mockImport.mockImplementation(async (title: string) => { mockDocuments = [document(title)]; return { ok: true, message: 'Mock import' } })
+  mockImport.mockImplementation(async (title, _text, _provider, options) => {
+    mockDocuments = [preparedDocument(title, options)]
+    return { ok: true, message: 'Mock import' }
+  })
   mockSaveMemory.mockImplementation(async (value: { content: string }) => {
     const record = memory(value.content); mockMemories = [record]; return record
   })
@@ -95,7 +104,7 @@ it.each(['import', 'fts', 'hybrid', 'agentic', 'memory-search', 'extract', 'cont
     const ports: jest.Mock[] = [mockImport, mockFts, mockHybrid, mockAgentic, mockSearchMemory, mockExtract, mockContext, options.getTavilyApiKey, mockJobs]
     const selected = ports[['import', 'fts', 'hybrid', 'agentic', 'memory-search', 'extract', 'context', 'credentials', 'jobs'].indexOf(stage)]
     selected.mockImplementationOnce(async (...args: any[]) => {
-      if (stage === 'import') mockDocuments = [document(args[0])]
+      if (stage === 'import') mockDocuments = [preparedDocument(args[0], args[3])]
       controller.abort()
       if (stage === 'import') return { ok: true, message: 'Persisted before cancel' }
       if (stage === 'context') return { sources: [] }
@@ -126,8 +135,8 @@ it('cleans a manual memory acknowledged after cancellation without admitting ret
 it('captures settings and cancellation options before delayed import settlement', async () => {
   const options = input()
   let finish!: () => void
-  mockImport.mockImplementationOnce((title: string) => new Promise(resolve => {
-    finish = () => { mockDocuments = [document(title)]; resolve({ ok: true, message: 'Mock import' }) }
+  mockImport.mockImplementationOnce((title, _text, _provider, options) => new Promise(resolve => {
+    finish = () => { mockDocuments = [preparedDocument(title, options)]; resolve({ ok: true, message: 'Mock import' }) }
   }))
   const pending = runContextSelfTest(options)
   await Promise.resolve(); await Promise.resolve()
@@ -147,8 +156,8 @@ it('passes one detached operation configuration through import, extraction, conv
     searchProvider: 'tavily', localEmbeddingModelId: 'reviewed-local', proxyBaseUrl: 'https://reviewed.invalid' }
   options.getTavilyApiKey.mockResolvedValue('synthetic-reviewed-key' as never)
   let finish!: () => void
-  mockImport.mockImplementationOnce((title: string) => new Promise(resolve => {
-    finish = () => { mockDocuments = [document(title)]; resolve({ ok: true, message: 'Mock import' }) }
+  mockImport.mockImplementationOnce((title, _text, _provider, options) => new Promise(resolve => {
+    finish = () => { mockDocuments = [preparedDocument(title, options)]; resolve({ ok: true, message: 'Mock import' }) }
   }))
   const pending = runContextSelfTest(options)
   await Promise.resolve(); await Promise.resolve()
@@ -266,18 +275,57 @@ it('retains both cleanup read errors alongside the original failure', async () =
 
 it('cleans a partly persisted import failure and preserves the original failure', async () => {
   const failure = new Error('Mock index unavailable')
-  mockImport.mockImplementationOnce(async (title: string) => { mockDocuments = [document(title)]; throw failure })
+  mockImport.mockImplementationOnce(async (title, _text, _provider, options) => {
+    mockDocuments = [preparedDocument(title, options)]
+    throw failure
+  })
   await expect(runContextSelfTest(input())).rejects.toBe(failure)
   expect(mockDocuments).toEqual([])
   expect(mockFts).not.toHaveBeenCalled()
+})
+
+it.each(['success', 'index failure'] as const)('retains a same-title document from another import after %s', async outcome => {
+  const failure = new Error('Mock index unavailable')
+  mockImport.mockImplementationOnce(async (title, _text, _provider, options) => {
+    const owned = preparedDocument(title, options)
+    mockDocuments = [owned, { ...owned, id: 'unrelated' }]
+    if (outcome === 'index failure') throw failure
+    return { ok: true, message: 'Mock import' }
+  })
+  mockDeleteDocument.mockImplementation(async (id: string) => { mockDocuments = mockDocuments.filter(item => item.id !== id) })
+  const pending = runContextSelfTest(input())
+  if (outcome === 'index failure') await expect(pending).rejects.toBe(failure)
+  else await pending
+  expect(mockDeleteDocument.mock.calls.map(([id]) => id)).toEqual(['owned-document'])
+  expect(mockDocuments.map(item => item.id)).toEqual(['unrelated'])
+})
+
+it.each([{ contentHash: 'replacement' }, { createdAt: 2 }])('keeps a same-title replacement already present at cleanup with %j', async changes => {
+  mockJobs.mockImplementationOnce(async () => {
+    mockDocuments = [{ ...mockDocuments[0], ...changes }]
+    return []
+  })
+  await runContextSelfTest(input())
+  expect(mockDeleteDocument).not.toHaveBeenCalled()
+  expect(mockDocuments[0]).toMatchObject(changes)
+})
+
+it('leaves a same-title document alone when import failed before preparing a write', async () => {
+  const failure = new Error('Mock repository unavailable')
+  mockImport.mockImplementationOnce(async (title: string) => {
+    mockDocuments = [document(title)]
+    throw failure
+  })
+  await expect(runContextSelfTest(input())).rejects.toBe(failure)
+  expect(mockDeleteDocument).not.toHaveBeenCalled()
 })
 
 it('retains existing records and unrelated new documents throughout scoped self-test cleanup', async () => {
   const retained = document('User library')
   retained.id = 'existing'
   mockDocuments = [retained]
-  mockImport.mockImplementationOnce(async (title: string) => {
-    mockDocuments = [retained, document(title), { ...retained, id: 'unseen', title: 'Unseen import' }]
+  mockImport.mockImplementationOnce(async (title, _text, _provider, options) => {
+    mockDocuments = [retained, preparedDocument(title, options), { ...retained, id: 'unseen', title: 'Unseen import' }]
     return { ok: true, message: 'Mock import' }
   })
   mockDeleteDocument.mockImplementation(async (id: string) => { mockDocuments = mockDocuments.filter(item => item.id !== id) })
@@ -300,8 +348,8 @@ it('does not proceed to job diagnostics when a web adapter returns after cancell
 it('retains the original cancellation signal when a caller replaces input during pending import', async () => {
   const controller = new AbortController(), options = input(controller)
   let finish!: () => void
-  mockImport.mockImplementationOnce((title: string) => new Promise(resolve => {
-    finish = () => { mockDocuments = [document(title)]; resolve({ ok: true, message: 'Mock import' }) }
+  mockImport.mockImplementationOnce((title, _text, _provider, options) => new Promise(resolve => {
+    finish = () => { mockDocuments = [preparedDocument(title, options)]; resolve({ ok: true, message: 'Mock import' }) }
   }))
   const pending = runContextSelfTest(options)
   await Promise.resolve(); await Promise.resolve()

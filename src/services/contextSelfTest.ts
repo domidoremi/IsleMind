@@ -16,7 +16,7 @@ import {
 import { listRagEmbeddingJobs } from '@/bootstrap/knowledgeRagEvaluation'
 import { SEARCH_DIAGNOSTIC_QUERY, resolveSearchProvider } from '@/modules/integrations'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
-import { LOCAL_USER_MEMORY_SCOPE_ID, snapshotKnowledgeMemory } from '@/modules/knowledge'
+import { LOCAL_USER_MEMORY_SCOPE_ID, snapshotKnowledgeMemory, type KnowledgeDocumentImportIdentity } from '@/modules/knowledge'
 import { snapshotProviderConfiguration } from '@/modules/providers'
 export interface ContextSelfTestStep {
   name: string
@@ -80,6 +80,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
   const conversationId = `self-test-${canary}`
   const knowledgeTitle = `Self test ${canary}`
   const memoryContent = `User preference: ${canary} preferred answer = mint-echo`
+  let importedDocument: KnowledgeDocumentImportIdentity | undefined
   let manualMemoryId: string | undefined
   let operationFailed = false
   let operationError: unknown
@@ -105,11 +106,12 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
     `The RAG answer for ${canary} is aurora-lantern.`,
     'This text is intentionally local-only and should be retrievable by SQLite FTS or hybrid retrieval.',
   ].join(' ')
+  const importOptions = { signal: input.signal ?? new AbortController().signal, settings: input.settings, waitForProviderUpgrades: true }
   const importResult = await importKnowledgePlainText(
     knowledgeTitle,
     knowledgeText,
     input.primaryProvider ?? undefined,
-    { signal: input.signal ?? new AbortController().signal, settings: input.settings, waitForProviderUpgrades: true },
+    { ...importOptions, onDocumentPrepared: identity => { importedDocument = identity } },
   )
   pushStep({
     name: input.t('contextPanel.selfTest.knowledgeWrite'),
@@ -326,6 +328,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
       autoMemoryCanary,
       conversationId,
       knowledgeTitle,
+      importedDocument,
       memoryContent,
       manualMemoryId,
       existingDocumentIds,
@@ -359,6 +362,7 @@ async function cleanupContextSelfTestArtifacts(input: {
   autoMemoryCanary: string
   conversationId: string
   knowledgeTitle: string
+  importedDocument?: KnowledgeDocumentImportIdentity
   memoryContent: string
   manualMemoryId?: string
   existingDocumentIds: ReadonlySet<string>
@@ -375,7 +379,10 @@ async function cleanupContextSelfTestArtifacts(input: {
     if (documents.status === 'rejected') errors.push(documents.reason)
     if (memories.status === 'rejected') errors.push(memories.reason)
     const ownedDocuments = (documents.status === 'fulfilled' ? documents.value : [])
-      .filter((document) => !input.existingDocumentIds.has(document.id) && document.title === input.knowledgeTitle)
+      .filter((document) => document.id === input.importedDocument?.id
+        && document.contentHash === input.importedDocument.contentHash
+        && document.createdAt === input.importedDocument.createdAt
+        && document.title === input.knowledgeTitle && !input.existingDocumentIds.has(document.id))
       .map(document => ({ ...document }))
     const ownedMemories = (memories.status === 'fulfilled' ? memories.value : [])
       .filter((memory) => !input.existingMemoryIds.has(memory.id) && (

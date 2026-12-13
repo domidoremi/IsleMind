@@ -59,6 +59,7 @@ export function createKnowledgeDocumentImporter(
           createdAt: now,
         }
       })
+      const contentHash = hashText(input.text)
       const document: KnowledgeDocumentRecord = {
         schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
         id: documentId,
@@ -69,11 +70,12 @@ export function createKnowledgeDocumentImporter(
         status: dependencies.index ? 'extracting' : 'ready',
         ...(sourceUri === undefined ? {} : { sourceUri }),
         ...(input.rawPath === undefined ? {} : { rawPath: input.rawPath }),
-        contentHash: hashText(input.text),
+        contentHash,
         createdAt: now,
         updatedAt: now,
       }
 
+      dependencies.onDocumentPrepared?.({ id: documentId, contentHash, createdAt: now })
       await dependencies.repository.saveDocument(document, chunks, { signal })
       if (dependencies.index) {
         const source = { expectedDocument: document, expectedChunks: chunks }
