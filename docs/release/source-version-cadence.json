@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.162",
-  "sourceAndroidVersionCode": 287,
-  "includedThroughCommit": "1896621efc9416840daee791854fbfad209b593b",
+  "sourceVersion": "1.1.163",
+  "sourceAndroidVersionCode": 288,
+  "includedThroughCommit": "23f225561e15d2747f50c0e1fd077423d5a07f0c",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.161",
-    "previousVersionCommit": "885f5aa7222c4e5d90dab625623e14805b24a4be",
-    "previousIncludedThroughCommit": "f750ca7386c35edec437e1dfe0fa522a5ab91a1d",
+    "previousVersion": "1.1.162",
+    "previousVersionCommit": "072c100410f4185116135b33da1a8b3886a23505",
+    "previousIncludedThroughCommit": "1896621efc9416840daee791854fbfad209b593b",
     "verifiedLatestPushes": [
-      "cc98e172c0adf350cfb447bceeb775a22767f5a6",
-      "1896621efc9416840daee791854fbfad209b593b"
+      "130be1281375869ef9a3ce4c99919083f6493c4d",
+      "23f225561e15d2747f50c0e1fd077423d5a07f0c"
     ],
-    "checkpointReason": "上下文自检提示近期嵌入任务失败，并将取消信号传到任务读取。普通检索与查询缓存排除新建的自检临时文档。导入与检索 Jest 162 项、内存 SQLite 66 项、全仓类型和架构契约检查通过。Android 真机还没验证。"
+    "checkpointReason": "便携备份排除自检临时文档、分块和记忆，取消导出时停止后续准备及文件交接。自检与备份 Jest 167 项、导出与原生传输 Jest 190 项、设置页定向 14 项、知识库和文档 SQLite 112 项、全仓类型和架构契约检查通过。Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
