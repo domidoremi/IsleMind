@@ -66,18 +66,22 @@ export function createIndexedKnowledgeSearchAdapter<
   return {
     async searchHybrid(input) {
       const driver = await loadDriver(dependencies, input.signal)
+      throwIfAborted(input.signal)
       const results = await raceWithAbort(
-        Promise.resolve().then(() => driver.searchHybrid(input.query, {
-          limit: input.limit,
-          mode: 'hybrid',
-          embeddingMode: input.embeddingMode,
-          ...(input.knowledgeScope === undefined ? {} : { knowledgeScope: input.knowledgeScope }),
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
-          ...(input.localEmbeddingModelId === undefined ? {} : { localEmbeddingModelId: input.localEmbeddingModelId }),
-          ...(input.localEmbeddingModelSource === undefined ? {} : { localEmbeddingModelSource: input.localEmbeddingModelSource }),
-          ...(input.provider === undefined ? {} : { provider: input.provider }),
-          ...(input.onEmbeddingResolved === undefined ? {} : { onEmbeddingResolved: input.onEmbeddingResolved }),
-        })),
+        Promise.resolve().then(() => {
+          throwIfAborted(input.signal)
+          return driver.searchHybrid(input.query, {
+            limit: input.limit,
+            mode: 'hybrid',
+            embeddingMode: input.embeddingMode,
+            ...(input.knowledgeScope === undefined ? {} : { knowledgeScope: input.knowledgeScope }),
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
+            ...(input.localEmbeddingModelId === undefined ? {} : { localEmbeddingModelId: input.localEmbeddingModelId }),
+            ...(input.localEmbeddingModelSource === undefined ? {} : { localEmbeddingModelSource: input.localEmbeddingModelSource }),
+            ...(input.provider === undefined ? {} : { provider: input.provider }),
+            ...(input.onEmbeddingResolved === undefined ? {} : { onEmbeddingResolved: input.onEmbeddingResolved }),
+          })
+        }),
         input.signal,
       )
       throwIfAborted(input.signal)
@@ -86,14 +90,18 @@ export function createIndexedKnowledgeSearchAdapter<
 
     async searchAgentic(input) {
       const driver = await loadDriver(dependencies, input.signal)
+      throwIfAborted(input.signal)
       const results = await raceWithAbort(
-        Promise.resolve().then(() => driver.searchAgenticIndexes(input.query, {
-          limit: input.limit,
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
-          ...(input.plan === undefined ? {} : { plan: input.plan }),
-          ...(input.techniques === undefined ? {} : { techniques: [...input.techniques] }),
-          ...(input.onEmbeddingResolved === undefined ? {} : { onEmbeddingResolved: input.onEmbeddingResolved }),
-        })),
+        Promise.resolve().then(() => {
+          throwIfAborted(input.signal)
+          return driver.searchAgenticIndexes(input.query, {
+            limit: input.limit,
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
+            ...(input.plan === undefined ? {} : { plan: input.plan }),
+            ...(input.techniques === undefined ? {} : { techniques: [...input.techniques] }),
+            ...(input.onEmbeddingResolved === undefined ? {} : { onEmbeddingResolved: input.onEmbeddingResolved }),
+          })
+        }),
         input.signal,
       )
       throwIfAborted(input.signal)
@@ -108,14 +116,16 @@ async function loadDriver<Source, Provider, Plan, Technique>(
 ): Promise<IndexedKnowledgeSearchDriver<Source, Provider, Plan, Technique>> {
   throwIfAborted(signal)
   return raceWithAbort(
-    Promise.resolve().then(() => dependencies.loadDriver()),
+    Promise.resolve().then(() => {
+      throwIfAborted(signal)
+      return dependencies.loadDriver()
+    }),
     signal,
   )
 }
 
 function raceWithAbort<Value>(operation: Promise<Value>, signal: AbortSignal | undefined): Promise<Value> {
   if (!signal) return operation
-  if (signal.aborted) return Promise.reject(createCancellationError())
   return new Promise<Value>((resolve, reject) => {
     const abort = () => {
       cleanup()
@@ -133,6 +143,7 @@ function raceWithAbort<Value>(operation: Promise<Value>, signal: AbortSignal | u
         reject(error)
       },
     )
+    if (signal.aborted) abort()
   })
 }
 
