@@ -4,6 +4,7 @@ const { Database } = require('bun:sqlite')
 const {
   createSqliteKnowledgeRepository,
 } = require('../src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts')
+const { createKnowledgeDocumentImporter } = require('../src/modules/knowledge/application/knowledgeDocumentImporter.ts')
 const {
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
@@ -77,6 +78,41 @@ const chunk = id => ({
 const conflict = { name: 'KnowledgeRepositoryConflictError' }
 const cases = []
 function check(name, work) { cases.push({ name, work }) }
+
+function importDocument(repository, synchronize) {
+  return createKnowledgeDocumentImporter({
+    repository, index: { synchronize }, clock: { now: () => 100 },
+    ids: { next: prefix => `${prefix}-import` },
+  }).import({ title: 'Notes', mimeType: 'text/plain', size: 5, text: 'Notes' }, { signal: new AbortController().signal })
+}
+
+check('a previously stored long index error remains readable and can be cleared on recovery', async ({ repository, native }) => {
+  const original = document('previous')
+  await repository.saveDocument(original, [chunk(original.id)])
+  const message = 'x'.repeat(1_201)
+  native.query('UPDATE knowledge_documents SET status = ?, error = ? WHERE id = ?').run('error', message, original.id)
+  const [failed] = await repository.listDocuments()
+  assert.deepEqual(failed, { ...original, status: 'error', error: message })
+  await repository.updateDocumentStatus(original.id, 'ready', undefined, { expectedDocument: failed })
+  assert.deepEqual(await repository.listDocuments(), [original])
+})
+
+for (const length of [2_048, 2_049]) {
+  check(`an index failure of length ${length} leaves the import recoverable in lists and snapshots`, async ({ repository }) => {
+    const failure = new Error('x'.repeat(2_046) + '🟦' + (length === 2_049 ? '!' : ''))
+    await assert.rejects(importDocument(repository, async () => { throw failure }), error => error === failure)
+    const [failed] = await repository.listDocuments()
+    assert.equal(failed.status, 'error')
+    assert.equal(failed.error, length === 2_048 ? failure.message : 'x'.repeat(2_046) + '…')
+    const snapshot = await repository.loadSnapshot()
+    assert.deepEqual(snapshot.documents, [failed])
+    assert.equal(snapshot.chunks[0].content, 'Notes')
+    await assert.rejects(repository.updateDocumentStatus(failed.id, 'error', 'x'.repeat(2_049)), {
+      name: 'KnowledgeRepositoryDataError',
+    })
+    assert.deepEqual(await repository.listDocuments(), [failed])
+  })
+}
 
 check('status recovery acknowledges the indexed source and clears its old failure without replacing chunks', async ({ repository, native }) => {
   const reviewed = document('recover', { status: 'error', error: 'Indexing interrupted' })

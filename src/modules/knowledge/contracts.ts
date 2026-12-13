@@ -110,6 +110,7 @@ export interface MemoryCandidateRepository {
 
 export const KNOWLEDGE_MEMORY_RECORD_SCHEMA = 'islemind.knowledge-memory-record.v1'
 export const KNOWLEDGE_DOCUMENT_RECORD_SCHEMA = 'islemind.knowledge-document-record.v1'
+export const KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH = 2_048
 export const KNOWLEDGE_CHUNK_RECORD_SCHEMA = 'islemind.knowledge-chunk-record.v1'
 
 export type KnowledgeMemoryStatus = 'pending' | 'active' | 'superseded' | 'disabled'

@@ -19,6 +19,7 @@ import {
   KnowledgeSnapshotConflictError,
   LOCAL_USER_MEMORY_SCOPE_ID,
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
+  KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH,
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
   KNOWLEDGE_MEMORY_RECORD_SCHEMA,
   type KnowledgeChunkHitReference,
@@ -567,7 +568,7 @@ export function createSqliteKnowledgeRepository(
     operation = snapshotKnowledgeMutationOptions(operation)
     const documentId = normalizeIdentifier(id, 'document id')
     const normalizedStatus = normalizeDocumentStatus(status)
-    const normalizedError = optionalText(error, 'document error', MAX_DOCUMENT_SOURCE_LENGTH)
+    const normalizedError = optionalText(error, 'document error', KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH)
     const value = await database(operation.signal)
     await value.transaction(async transaction => {
       if (operation.expectedDocument !== undefined) {
@@ -1897,6 +1898,7 @@ function normalizeDocumentRow(value: unknown): KnowledgeDocumentRecord {
   const parsed = v.safeParse(documentRowSchema, value)
   if (!parsed.success) throw new KnowledgeRepositoryDataError('A persisted knowledge document is invalid.')
   const row = parsed.output
+  const error = optionalText(row.error, 'document error', KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH)
   return {
     schema: KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
     id: normalizeIdentifier(row.id, 'document id'),
@@ -1905,7 +1907,7 @@ function normalizeDocumentRow(value: unknown): KnowledgeDocumentRecord {
     size: assertNonNegativeInteger(row.size, 'document size'),
     chunkCount: assertNonNegativeInteger(row.chunkCount, 'document chunk count'),
     status: normalizeDocumentStatus(row.status),
-    ...(optionalText(row.error, 'document error', 1_200) === undefined ? {} : { error: optionalText(row.error, 'document error', 1_200) }),
+    ...(error === undefined ? {} : { error }),
     ...(optionalText(row.sourceUri, 'document source URI', MAX_DOCUMENT_SOURCE_LENGTH) === undefined ? {} : { sourceUri: optionalText(row.sourceUri, 'document source URI', MAX_DOCUMENT_SOURCE_LENGTH) }),
     ...(optionalText(row.rawPath, 'document raw path', MAX_DOCUMENT_SOURCE_LENGTH) === undefined ? {} : { rawPath: optionalText(row.rawPath, 'document raw path', MAX_DOCUMENT_SOURCE_LENGTH) }),
     ...(optionalText(row.contentHash, 'document content hash', 512) === undefined ? {} : { contentHash: optionalText(row.contentHash, 'document content hash', 512) }),

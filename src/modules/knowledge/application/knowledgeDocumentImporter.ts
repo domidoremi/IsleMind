@@ -1,6 +1,7 @@
 import { systemClock, type IdGenerator } from '@/core'
 import {
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
+  KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH,
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
   type KnowledgeChunkRecord,
   type KnowledgeDocumentImportPort,
@@ -77,7 +78,7 @@ export function createKnowledgeDocumentImporter(
           throwIfAborted(options.signal)
           await dependencies.repository.updateDocumentStatus(documentId, 'ready', undefined, { signal: options.signal })
         } catch (error) {
-          const message = error instanceof Error ? error.message : 'Knowledge index synchronization failed.'
+          const message = indexFailureMessage(error)
           await dependencies.repository.updateDocumentStatus(documentId, 'error', message).catch(() => undefined)
           throw error
         }
@@ -93,6 +94,13 @@ export function createKnowledgeDocumentImporter(
       }
     },
   }
+}
+
+function indexFailureMessage(error: unknown): string {
+  const message = error instanceof Error && error.message.trim()
+  if (!message) return 'Knowledge index synchronization failed.'
+  if (message.length <= KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH) return message
+  return `${message.slice(0, KNOWLEDGE_DOCUMENT_ERROR_MAX_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, '')}…`
 }
 
 interface ChunkDraft {
