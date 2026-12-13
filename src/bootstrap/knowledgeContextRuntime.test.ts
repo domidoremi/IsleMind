@@ -9,6 +9,7 @@ import type { Settings } from '@/types/settingsContracts'
 
 const mockListDocuments = jest.fn(), mockListMemories = jest.fn(), mockSearchMemories = jest.fn()
 const mockSearchKnowledge = jest.fn(), mockRag = jest.fn(), mockHydrate = jest.fn(), mockRunLocal = jest.fn()
+const mockLogEvaluation = jest.fn()
 let mockSettings: Settings, mockProviders: AIProvider[]
 jest.mock('@/bootstrap/knowledgeRepository', () => ({
   knowledgeRepository: {
@@ -20,7 +21,9 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
 jest.mock('@/bootstrap/knowledgeRetrievalRuntime', () => ({
   searchKnowledgeWithFallback: (...args: unknown[]) => mockSearchKnowledge(...args),
 }))
-jest.mock('@/bootstrap/ragEvaluationRepository', () => ({ ragEvaluationRepository: { log: async () => undefined } }))
+jest.mock('@/bootstrap/ragEvaluationRepository', () => ({
+  ragEvaluationRepository: { log: (...args: unknown[]) => mockLogEvaluation(...args) },
+}))
 jest.mock('@/services/runtimeHealthLog', () => ({ logContextOperation: async () => undefined }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
 jest.mock('@/types/modelCatalog', () => ({ getModelConfig: () => ({ contextWindow: 4096, maxOutputTokens: 1024 }) }))
@@ -70,6 +73,7 @@ beforeEach(() => {
   mockListMemories.mockResolvedValue([])
   mockSearchMemories.mockResolvedValue([])
   mockSearchKnowledge.mockResolvedValue([])
+  mockLogEvaluation.mockResolvedValue(undefined)
   mockHydrate.mockResolvedValue(provider())
   mockRunLocal.mockImplementation(async (_signal, work) => work())
   mockRag.mockImplementation(async input => {
@@ -98,6 +102,22 @@ it('captures default settings and conversation provenance before a queued local 
   expect(mockSearchMemories.mock.calls[0][0].scopes).toEqual([
     { kind: 'user', id: 'local-user' }, { kind: 'conversation', id: 'reviewed-chat' },
   ])
+  expect(mockLogEvaluation).toHaveBeenCalledTimes(1)
+  expect(mockLogEvaluation).toHaveBeenCalledWith(expect.objectContaining({ query: 'Reviewed question\nReviewed title' }))
+})
+
+it('returns the retrieved sources without logging when evaluation history was disabled before queueing', async () => {
+  const gate = deferred<void>()
+  mockRunLocal.mockImplementationOnce(async (_signal, work) => { await gate.promise; return work() })
+  const source = { id: 'temporary', type: 'knowledge', content: 'Temporary document' }
+  mockRag.mockResolvedValueOnce({ sources: [source], contextPrompt: 'Retrieved context', quality: {} })
+  const options = { recordRagEvaluation: false }
+  const pending = retrieveConversationKnowledgeContext(conversation(), message(), undefined, options)
+  options.recordRagEvaluation = true
+  gate.resolve()
+  await expect(pending).resolves.toMatchObject({ sources: [source], prompt: 'Retrieved context' })
+  expect(mockRag).toHaveBeenCalledTimes(1)
+  expect(mockLogEvaluation).not.toHaveBeenCalled()
 })
 
 it('keeps conversation-only memory retrieval scoped while waiting for a local job', async () => {

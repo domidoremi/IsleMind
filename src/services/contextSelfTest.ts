@@ -267,7 +267,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
       conversation,
       message,
       input.signal ?? new AbortController().signal,
-      { settings: input.settings, provider: input.primaryProvider, conversationMemoryOnly: true },
+      { settings: input.settings, provider: input.primaryProvider, conversationMemoryOnly: true, recordRagEvaluation: false },
     )
     const memoryCount = context.sources.filter((source) => source.type === 'memory' && source.content.includes(canary)).length
     const knowledgeCount = context.sources.filter((source) => source.type === 'knowledge' && documentId

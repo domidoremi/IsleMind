@@ -65,6 +65,7 @@ export interface ConversationKnowledgeContextOptions {
   settings?: Settings
   provider?: AIProvider | null
   conversationMemoryOnly?: boolean
+  recordRagEvaluation?: boolean
 }
 
 function captureConversationKnowledgeContext(
@@ -77,6 +78,7 @@ function captureConversationKnowledgeContext(
   if (!options.conversationMemoryOnly) memoryScopes.unshift({ kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID })
   return {
     memoryScopes,
+    recordRagEvaluation: options.recordRagEvaluation !== false,
     conversation: snapshotProviderConfiguration(conversation),
     draftMessage: snapshotProviderConfiguration(draftMessage),
     settings: snapshotProviderConfiguration(resolveConversationSceneSettings(options.settings ?? state.settings, conversation)),
@@ -220,15 +222,17 @@ async function retrieveCapturedConversationKnowledgeContext(
 
     // Telemetry must never affect retrieval and is started only after the
     // cancellable work has completed successfully.
-    void logRagEvaluationBestEffort({
-      query,
-      plan: rag.plan,
-      quality: rag.quality,
-      sourceCount: rag.sources.length,
-      latencyMs: rag.quality.latencyMs,
-      flareTriggered: rag.quality.flareTriggered,
-      fallbackReasons: rag.quality.fallbackReasons,
-    }, signal)
+    if (captured.recordRagEvaluation) {
+      void logRagEvaluationBestEffort({
+        query,
+        plan: rag.plan,
+        quality: rag.quality,
+        sourceCount: rag.sources.length,
+        latencyMs: rag.quality.latencyMs,
+        flareTriggered: rag.quality.flareTriggered,
+        fallbackReasons: rag.quality.fallbackReasons,
+      }, signal)
+    }
 
     const sources = rag.sources.slice(0, MAX_CONTEXT_ITEMS)
     return {

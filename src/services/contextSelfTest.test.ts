@@ -190,6 +190,7 @@ it.each(['owned-document', 'other'] as const)('only counts knowledge hits from t
   expect(mockContext.mock.calls[0][0]).toMatchObject({
     knowledgeSources: ['owned-document'], resourceScopeOverride: { knowledge: 'selected' },
   })
+  expect(mockContext.mock.calls[0][3].recordRagEvaluation).toBe(false)
   for (const name of ['knowledgeFts', 'knowledgeHybrid', 'knowledgeAgentic', 'chatContext']) {
     expect(result.steps.find(step => step.name === `contextPanel.selfTest.${name}`)?.status)
       .toBe(documentId === 'owned-document' ? 'ok' : 'fail')
