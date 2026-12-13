@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.150",
-  "sourceAndroidVersionCode": 275,
-  "includedThroughCommit": "fedfe87893d7133946c46c0aa7a5f826a4ed04fe",
+  "sourceVersion": "1.1.151",
+  "sourceAndroidVersionCode": 276,
+  "includedThroughCommit": "3841f715f5099212e27e2dd82ad61ff7219a4531",
   "lastUpdate": {
     "date": "2026-12-13",
-    "previousVersion": "1.1.149",
-    "previousVersionCommit": "945a36cc6c271f66e4983c9fa9e5cce5ee2bc131",
-    "previousIncludedThroughCommit": "fee1376df2ec58274d07211bb15b9da44b647f1a",
+    "previousVersion": "1.1.150",
+    "previousVersionCommit": "919d72ae78f540deded279afbf8fb91483f2c11e",
+    "previousIncludedThroughCommit": "fedfe87893d7133946c46c0aa7a5f826a4ed04fe",
     "verifiedLatestPushes": [
-      "6f44e6ea61fc72bee001f0f3eda9c5a2b85509e1",
-      "fedfe87893d7133946c46c0aa7a5f826a4ed04fe"
+      "53af0b1837401444d4d09c8c0d98670cf9af170c",
+      "3841f715f5099212e27e2dd82ad61ff7219a4531"
     ],
-    "checkpointReason": "启动流程被卸载或重试替代后，工作流检查点或工作区回执恢复返回时不再发起下一阶段。自动更新弹窗确认安装后，若安装请求因忙碌未被接受，应用会提示稍后重试。两项修复改善启动恢复可靠性和安装确认反馈，形成补丁源码版本。启动流程 34 项、自动更新相关 42 项测试和全仓类型检查通过。真实 SQLite 并发、跨实例恢复、真机生命周期、网络切换与 APK 安装还没验证。"
+    "checkpointReason": "同一 JavaScript 环境中共享存储对象的任务运行时协调执行和取消，恢复流程跳过活动任务，避免把运行中的任务写成中断。外部工具、知识检索和工作产物工具在执行前取消时正确报告取消状态。两项修复影响任务状态的持久化与取消反馈，形成补丁源码版本。任务运行时 27 项、SQLite 13 项、工具任务 28 项、任务集成检查和全仓类型检查通过。不同存储对象访问同一数据库、跨进程并发和真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
