@@ -9,11 +9,12 @@ import { executeAndroidDeviceTool, listAndroidDeviceToolManifests } from '@/serv
 import { createConversationModelOperationSession, type ConversationModelOperationRuntimeInput, type ConversationModelOperationSessionDependencies } from './conversationModelOperationRuntime'
 import { resolveAgentModelBinding } from './agentModelBinding'
 import { createTaskBoundToolRuntime, type ExecuteTaskBoundToolInput } from './taskBoundToolRuntime'
+import { buildWorkArtifactWorkflowOutput } from './workArtifactWorkflow'
 
 jest.mock('@/bootstrap/taskRuntime', () => ({ createTaskRuntime: () => { throw new Error('unbound task runtime') } }))
 jest.mock('@/bootstrap/executionResources', () => ({ executionResources: {}, assertExecutionResourcesAvailable: () => {} }))
 jest.mock('./assistantExecutionHostRuntime', () => ({ assistantExecutionHost: {} }))
-jest.mock('@/bootstrap/workArtifactWorkflow', () => ({ buildWorkArtifactWorkflowOutput: () => { throw new Error('unexpected artifact') } }))
+jest.mock('@/bootstrap/workArtifactWorkflow', () => ({ buildWorkArtifactWorkflowOutput: jest.fn(() => { throw new Error('unexpected artifact') }) }))
 jest.mock('@/platform/native/runtimeLog', () => ({ appendRuntimeLog: jest.fn(async () => undefined) }))
 jest.mock('@/i18n/service', () => ({ st: (_key: string, _args: unknown, fallback: string) => fallback }))
 
@@ -133,6 +134,37 @@ test.each(['abort', 'durable request', 'write failure', 'rag', 'work-artifact'] 
     }
   },
 )
+
+test.each(['cancelled', 'commit-failed'] as const)('a %s task cannot publish a completed work-artifact audit', async scenario => {
+  const store = createStore(); let now = 1
+  const controller = new AbortController()
+  const workflow = jest.requireActual<typeof import('./workArtifactWorkflow')>('./workArtifactWorkflow')
+  jest.mocked(buildWorkArtifactWorkflowOutput).mockImplementationOnce((...args) => {
+    const output = workflow.buildWorkArtifactWorkflowOutput(...args)
+    if (scenario === 'cancelled') queueMicrotask(() => controller.abort())
+    return output
+  })
+  const write = store.appendAndSave.bind(store)
+  store.appendAndSave = async (entry, task) => {
+    if (scenario === 'commit-failed' && entry.type === 'task.succeeded') throw new Error('disk full')
+    await write(entry, task)
+  }
+  const unavailable = async () => { throw new Error('unexpected transport') }
+  const runtime = createTaskBoundToolRuntime({
+    createTaskRuntime: policyEvaluator => createTaskRuntime({ persistence: store, policyEvaluator,
+      clock: { now: () => ++now }, ids: { next: () => 'audit-task' } }),
+    listToolManifests: async () => [WORK_ARTIFACT_TOOL_MANIFEST], executeAndroidTool: unavailable,
+    executeBuiltinTool: unavailable, executeMcpTool: unavailable, executeAppActionTool: unavailable,
+  })
+  const observation = await runtime.execute({ stepId: 'audit',
+    request: { toolId: WORK_ARTIFACT_TOOL_MANIFEST.id, arguments: { content: 'Summary\n- Draft ready' } },
+    options: { userConfirmed: true, signal: controller.signal } })
+  const cancelled = scenario === 'cancelled'
+  expect(observation).toMatchObject({ ok: false, status: cancelled ? 'skipped' : 'error',
+    errorCode: cancelled ? 'cancelled' : 'execution_failed', metadata: { taskId: 'audit-task', taskStatus: cancelled ? 'cancelled' : 'failed' } })
+  expect(observation?.diagnostic.metadata).not.toHaveProperty('workArtifactOutput')
+  expect(observation?.output).not.toContain('Work-artifact structural audit')
+})
 
 test('permission revoked while task.started is being persisted prevents adapter dispatch', async () => {
   const store = createStore(); let now = 1

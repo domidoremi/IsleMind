@@ -479,18 +479,17 @@ export function createTaskBoundToolRuntime(
           ...(input.options.signal ? { cancellationSignal: input.options.signal } : {}),
         })
         if ('kind' in executed) return executed
-        const persisted = executed.ok ? executed.value : await runtime.getTask(task.id)
-        if (workArtifactResult) {
+        if (executed.ok && workArtifactResult) {
           return internalOutcome(withTaskMetadata(
             attachPermissionAuditMetadata(toAgentStepObservation(workArtifactResult), tool, permission, input.options, limits),
-            persisted ?? task,
+            executed.value,
           ))
         }
         return toolTaskFailureOutcome(
           tool,
           executed.ok ? 'execution_failed' : mapTaskRuntimeFailure(executed.error.code),
           executed.ok ? 'The work-artifact task completed without a result.' : executed.error.message,
-          executed.ok ? executed.value : persisted ?? task,
+          executed.ok ? executed.value : (await runtime.getTask(task.id)) ?? task,
         )
       }
       if (!isTaskBoundExternalToolSource(tool.source)) {
