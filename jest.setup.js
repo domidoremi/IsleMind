@@ -37,11 +37,11 @@ jest.mock('expo-sqlite', () => ({
   })),
 }))
 
-// Reanimated 4 delegates its Jest runtime primitives to Worklets.
+// Reanimated 4's main entry resolves to ESM; use its CommonJS Jest entry here.
 jest.mock('react-native-worklets', () =>
   require('react-native-worklets/src/mock')
 )
-require('react-native-reanimated').setUpTests()
+require('react-native-reanimated/mock').setUpTests()
 
 // Screens rendered without the root layout still share the clipboard adapter.
 jest.mock('./src/presentation/app-shell/clipboardRuntime', () => {
