@@ -1,11 +1,12 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import { createAgentDefinition } from '@/modules/assistant-runtime'
-import { AgentDefinitionConflictError } from '@/modules/assistant-runtime'
+import { AgentDefinitionConflictError, type AgentDefinitionManagement } from '@/modules/assistant-runtime'
 import { AgentDefinitionsScreen as AgentDefinitionsContent } from './AgentDefinitionsScreen'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
 import type { ComponentProps } from 'react'
 import { Pressable } from 'react-native'
 import { useNavigationLeave } from '@/presentation/app-shell/AppNavigationContext'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
 
 const mockOpenDestination = jest.fn()
@@ -50,7 +51,8 @@ function fixture() {
   const original = createAgentDefinition({ id: 'agent', name: 'Research', providerId: 'provider', modelId: 'model' })
   const management = {
     list: jest.fn().mockResolvedValue([original]), get: jest.fn().mockResolvedValue(original),
-    save: jest.fn().mockImplementation(async (definition, revision) => ({ ...definition, revision: revision ? revision + 1 : 1 })),
+    save: jest.fn<ReturnType<AgentDefinitionManagement['save']>, Parameters<AgentDefinitionManagement['save']>>()
+      .mockImplementation(async (definition, revision) => ({ ...definition, revision: revision ? revision + 1 : 1 })),
     remove: jest.fn().mockResolvedValue(undefined), clear: jest.fn(), newDraft: jest.fn((input) => createAgentDefinition({ ...input, id: 'new-agent' })),
     importDraft: jest.fn().mockResolvedValue({ ...original, id: 'imported-agent', allowedToolIds: ['search'] }),
     exportSaved: jest.fn().mockResolvedValue(undefined),
@@ -248,6 +250,157 @@ it('imports a preview without saving and disables declared tools for text-only m
   expect(view.getByRole('button', { name: 'settingsReferences.manual agents.fields.allowedToolIds' })).toBeDisabled()
   await waitFor(() => expect(view.getByText('search · agents.unresolved')).toBeTruthy())
   expect(management.save).not.toHaveBeenCalled()
+  await view.unmount()
+})
+
+it.each([
+  { outcome: 'resolved', retirement: 'blur' },
+  { outcome: 'rejected', retirement: 'blur' },
+  { outcome: 'resolved', retirement: 'management replacement' },
+  { outcome: 'rejected', retirement: 'management replacement' },
+] as const)('ignores a $outcome import after $retirement while a fresh import owns the page', async ({ outcome, retirement }) => {
+  const { original, management } = fixture()
+  const currentManagement = retirement === 'management replacement' ? fixture().management : management
+  let resolveOld!: (value: typeof original) => void
+  let rejectOld!: (error: Error) => void
+  const oldImport = new Promise<typeof original>((resolve, reject) => { resolveOld = resolve; rejectOld = reject })
+  let resolveCurrent!: (value: typeof original) => void
+  const currentImport = new Promise<typeof original>(resolve => { resolveCurrent = resolve })
+  management.importDraft.mockReturnValueOnce(oldImport)
+  currentManagement.importDraft.mockReturnValueOnce(currentImport)
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByRole('button', { name: 'agents.import' }))
+  const oldSignal = management.importDraft.mock.calls[0][0] as AbortSignal
+
+  if (retirement === 'blur') {
+    mockFocused = false
+    await view.rerender(<AgentDefinitionsScreen management={management} />)
+    expect(oldSignal.aborted).toBe(true)
+    expect(view.getByRole('button', { name: 'agents.import' })).toBeEnabled()
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    mockFocused = true
+  }
+  await view.rerender(<AgentDefinitionsScreen management={currentManagement} />)
+  expect(oldSignal.aborted).toBe(true)
+  expect(view.getByRole('button', { name: 'agents.import' })).toBeEnabled()
+  await fireEvent.press(view.getByRole('button', { name: 'agents.import' }))
+  const currentSignal = currentManagement.importDraft.mock.calls.at(-1)![0] as AbortSignal
+  expect(currentSignal).not.toBe(oldSignal)
+  expect(currentSignal.aborted).toBe(false)
+
+  await act(async () => {
+    if (outcome === 'resolved') resolveOld({ ...original, id: 'retired-import', name: 'Retired preview' })
+    else rejectOld(new Error('Retired file read failed'))
+    await oldImport.catch(() => undefined)
+  })
+  expect(view.queryByLabelText('agents.fields.name')).toBeNull()
+  expect(view.queryByText('agents.importPreview')).toBeNull()
+  expect(view.queryByText('agents.importFailed')).toBeNull()
+  expect(view.getByRole('button', { name: 'agents.import' })).toBeDisabled()
+  await fireEvent.press(view.getByTestId('global-destination'))
+  expect(mockOpenDestination).not.toHaveBeenCalled()
+
+  await act(async () => {
+    resolveCurrent({ ...original, id: 'current-import', name: 'Fresh preview' })
+    await currentImport
+  })
+  expect(view.getByLabelText('agents.fields.name').props.value).toBe('Fresh preview')
+  expect(view.getByText('agents.importPreview')).toBeTruthy()
+  expect(currentManagement.importDraft).toHaveBeenCalledTimes(retirement === 'blur' ? 2 : 1)
+  expect(currentManagement.save).not.toHaveBeenCalled()
+  await view.unmount()
+  expect(currentSignal.aborted).toBe(true)
+})
+
+it('ignores a retired edit read while a newly focused import is pending', async () => {
+  const { original, management } = fixture()
+  let resolveRead!: (value: typeof original) => void
+  const pendingRead = new Promise<typeof original>(resolve => { resolveRead = resolve })
+  management.get.mockReturnValueOnce(pendingRead)
+  let resolveImport!: (value: typeof original) => void
+  const pendingImport = new Promise<typeof original>(resolve => { resolveImport = resolve })
+  management.importDraft.mockReturnValueOnce(pendingImport)
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+  mockFocused = false
+  await view.rerender(<AgentDefinitionsScreen management={management} />)
+  mockFocused = true
+  await view.rerender(<AgentDefinitionsScreen management={management} />)
+  await fireEvent.press(view.getByRole('button', { name: 'agents.import' }))
+  await act(async () => { resolveRead(original); await pendingRead })
+  expect(view.queryByLabelText('agents.fields.name')).toBeNull()
+  expect(view.getByRole('button', { name: 'agents.import' })).toBeDisabled()
+  await act(async () => { resolveImport({ ...original, name: 'Fresh preview' }); await pendingImport })
+  expect(view.getByLabelText('agents.fields.name').props.value).toBe('Fresh preview')
+  await view.unmount()
+})
+
+it('preserves the draft after a save commits off screen and rereads the saved list on refocus', async () => {
+  const { original, management } = fixture()
+  let stored = original
+  management.list.mockImplementation(async () => [stored])
+  let finishSave!: () => void
+  const pendingSave = new Promise<void>(resolve => { finishSave = resolve })
+  management.save.mockImplementationOnce(async definition => {
+    await pendingSave
+    stored = { ...definition, revision: 2 }
+    return stored
+  })
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByRole('button', { name: 'agents.editNamed:Research' }))
+  await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Saved while away')
+  await fireEvent.press(view.getByRole('button', { name: 'common.save' }))
+  const saveSignal = management.save.mock.calls[0][2] as AbortSignal
+  mockFocused = false
+  await view.rerender(<AgentDefinitionsScreen management={management} />)
+  expect(saveSignal.aborted).toBe(true)
+  expect(view.getByRole('button', { name: 'common.save' })).toBeEnabled()
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+  mockConfirm.mockResolvedValueOnce(false)
+  await fireEvent.press(view.getByTestId('global-destination'))
+  expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.discardTitle' }))
+  expect(mockOpenDestination).not.toHaveBeenCalled()
+  await act(async () => { finishSave(); await pendingSave })
+  expect(view.getByLabelText('agents.fields.name').props.value).toBe('Saved while away')
+  expect(view.queryByText('agents.saved')).toBeNull()
+  expect(mockToast).not.toHaveBeenCalled()
+
+  mockFocused = true
+  await view.rerender(<AgentDefinitionsScreen management={management} />)
+  expect(view.getByRole('button', { name: 'common.save' })).toBeEnabled()
+  await fireEvent.press(view.getByRole('button', { name: 'common.cancel' }))
+  expect(await view.findByText('Saved while away')).toBeTruthy()
+  expect(management.list).toHaveBeenCalledTimes(2)
+  await view.unmount()
+})
+
+it('keeps a refocused reference catalog and draft when an older reference read fails', async () => {
+  const { management } = fixture()
+  let rejectOld!: (error: Error) => void
+  const oldReferences = new Promise((_resolve, reject) => { rejectOld = reject })
+  const loadReferences = jest.fn().mockReturnValueOnce(oldReferences).mockResolvedValue({
+    tools: [], knowledge: [{ value: 'current-doc', label: 'Current notes' }], skills: [], agents: [],
+  })
+  const view = await render(<AgentDefinitionsScreen management={management} loadReferences={loadReferences} />)
+  await fireEvent.press(view.getByRole('button', { name: 'agents.create' }))
+  await fireEvent.changeText(view.getByLabelText('agents.fields.name'), 'Keep this draft')
+  await fireEvent.press(view.getByRole('button', { name: 'settingsWorkspace.advanced' }))
+  expect(loadReferences).toHaveBeenCalledTimes(1)
+  mockFocused = false
+  await view.rerender(<AgentDefinitionsScreen management={management} loadReferences={loadReferences} />)
+  mockFocused = true
+  await view.rerender(<AgentDefinitionsScreen management={management} loadReferences={loadReferences} />)
+  await waitFor(() => expect(loadReferences).toHaveBeenCalledTimes(2))
+  await act(async () => { rejectOld(new Error('Retired catalog read failed')); await oldReferences.catch(() => undefined) })
+  expect(view.queryByText('settingsSubsystem.loadFailed')).toBeNull()
+  expect(view.getByLabelText('agents.fields.name').props.value).toBe('Keep this draft')
+  const chooseNotes = view.getAllByRole('button', { name: 'settingsReferences.choose' })[1]
+  expect(chooseNotes).toBeEnabled()
+  await fireEvent.press(chooseNotes)
+  expect(view.getByLabelText('Current notes')).toBeTruthy()
   await view.unmount()
 })
 
@@ -458,6 +611,77 @@ it.each([
   mockConfirm.mockResolvedValueOnce(true)
   await fireEvent.press(view.getByRole('button', { name: label }))
   expect(management[method]).toHaveBeenCalledTimes(1)
+  await view.unmount()
+})
+
+it.each([
+  { label: 'agents.export', method: 'exportSaved', retirement: 'blur' },
+  { label: 'common.delete', method: 'remove', retirement: 'blur' },
+  { label: 'agents.export', method: 'exportSaved', retirement: 'management replacement' },
+  { label: 'common.delete', method: 'remove', retirement: 'management replacement' },
+] as const)('keeps fresh $label consent pending when old consent resolves after $retirement', async ({ label, method, retirement }) => {
+  const { management } = fixture()
+  const currentManagement = retirement === 'management replacement' ? fixture().management : management
+  let resolveOld!: (approved: boolean) => void
+  let resolveCurrent!: (approved: boolean) => void
+  const oldConsent = new Promise<boolean>(resolve => { resolveOld = resolve })
+  const currentConsent = new Promise<boolean>(resolve => { resolveCurrent = resolve })
+  mockConfirm.mockReturnValueOnce(oldConsent).mockReturnValueOnce(currentConsent)
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: label }))
+  const oldSignal = mockConfirm.mock.calls[0][0].signal as AbortSignal
+  if (retirement === 'blur') {
+    mockFocused = false
+    await view.rerender(<AgentDefinitionsScreen management={management} />)
+    mockFocused = true
+  }
+  await view.rerender(<AgentDefinitionsScreen management={currentManagement} />)
+  expect(oldSignal.aborted).toBe(true)
+  if (retirement === 'management replacement') {
+    await view.findByText('Research')
+    await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  }
+  await fireEvent.press(view.getByRole('button', { name: label }))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  const currentSignal = mockConfirm.mock.calls[1][0].signal as AbortSignal
+  expect(currentSignal).not.toBe(oldSignal)
+  await act(async () => { resolveOld(true); await oldConsent })
+  expect(management[method]).not.toHaveBeenCalled()
+  expect(currentManagement[method]).not.toHaveBeenCalled()
+  expect(view.getByRole('button', { name: label })).toBeDisabled()
+  expect(currentSignal.aborted).toBe(false)
+  await act(async () => { resolveCurrent(true); await currentConsent })
+  expect(currentManagement[method]).toHaveBeenCalledTimes(1)
+  expect(currentManagement[method].mock.calls[0].at(-1)).toBe(currentSignal)
+  await view.unmount()
+})
+
+it.each(['resolved', 'rejected'] as const)('ignores a %s export after its confirmed operation loses focus', async outcome => {
+  const { management } = fixture()
+  let resolveExport!: () => void
+  let rejectExport!: (error: Error) => void
+  const pendingExport = new Promise<void>((resolve, reject) => { resolveExport = resolve; rejectExport = reject })
+  management.exportSaved.mockReturnValueOnce(pendingExport)
+  const view = await render(<AgentDefinitionsScreen management={management} />)
+  await view.findByText('Research')
+  await fireEvent.press(view.getByLabelText('capabilityExperience.moreActions'))
+  await fireEvent.press(view.getByRole('button', { name: 'agents.export' }))
+  const exportSignal = management.exportSaved.mock.calls[0][1] as AbortSignal
+  mockFocused = false
+  await view.rerender(<AgentDefinitionsScreen management={management} />)
+  expect(exportSignal.aborted).toBe(true)
+  mockFocused = true
+  await view.rerender(<AgentDefinitionsScreen management={management} />)
+  await act(async () => {
+    if (outcome === 'resolved') resolveExport()
+    else rejectExport(new Error('Retired export failed'))
+    await pendingExport.catch(() => undefined)
+  })
+  expect(view.queryByText('agents.exported')).toBeNull()
+  expect(view.queryByText('agents.exportFailed')).toBeNull()
+  expect(view.getByRole('button', { name: 'agents.import' })).toBeEnabled()
   await view.unmount()
 })
 

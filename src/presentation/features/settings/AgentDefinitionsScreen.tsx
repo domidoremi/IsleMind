@@ -38,6 +38,12 @@ type AgentPageCursor = {
   previous?: AgentPageCursor
 }
 
+type AgentFocusCycle = {
+  management: AgentDefinitionManagement
+  signal: AbortSignal
+  locked: boolean
+}
+
 async function readAgentPage(
   { management, matches }: AgentPageScope,
   afterId: string,
@@ -104,43 +110,44 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
   const [referenceState, setReferenceState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [referenceRefresh, setReferenceRefresh] = useState(0)
   const referencesLoading = Boolean(loadReferences && advancedOpen && referenceState === 'loading')
-  const locked = useRef(false)
-  const confirming = useRef(false)
+  const [focusCycle, setFocusCycle] = useState<AgentFocusCycle>()
   const draftSnapshot = JSON.stringify([form, expectedRevision, dirty])
   const draftRevision = useRef({ snapshot: draftSnapshot, dirty })
   if (draftRevision.current.snapshot !== draftSnapshot) draftRevision.current = { snapshot: draftSnapshot, dirty }
-  const lifetime = useRef<AbortController | undefined>(undefined)
-  const confirmation = useRef<AbortController | undefined>(undefined)
+  const mounted = useRef(false)
   useEffect(() => {
-    const controller = new AbortController()
-    lifetime.current = controller
-    return () => { controller.abort(); confirmation.current?.abort() }
+    mounted.current = true
+    return () => { mounted.current = false }
   }, [])
   useFocusEffect(useCallback(() => {
-    const retire = () => confirmation.current?.abort()
-    retire()
-    return retire
-  }, []))
+    const controller = new AbortController()
+    setFocusCycle({ management, signal: controller.signal, locked: false })
+    setBusy(false)
+    return () => { controller.abort(); if (mounted.current) setBusy(false) }
+  }, [management]))
   useEffect(() => {
+    if (!focusCycle || focusCycle.management !== scope.management || focusCycle.signal.aborted) return
     let cancelled = false
-    void readAgentPage(scope, afterId, () => cancelled)
+    const retired = () => cancelled || focusCycle.signal.aborted
+    void readAgentPage(scope, afterId, retired)
       .then(items => {
-        if (cancelled) return
+        if (retired()) return
         // A deletion may empty the last page while earlier results still exist.
         if (!items.length && activeCursor) setCursor(activeCursor.previous)
         else setPage({ scope, afterId, refresh, items })
       })
-      .catch(() => { if (!cancelled) setPage({ scope, afterId, refresh, items: null }) })
+      .catch(() => { if (!retired()) setPage({ scope, afterId, refresh, items: null }) })
     return () => { cancelled = true }
-  }, [scope, activeCursor, afterId, refresh])
+  }, [focusCycle, scope, activeCursor, afterId, refresh])
   useEffect(() => {
-    if (!form || !advancedOpen || !loadReferences) return
+    if (!focusCycle || focusCycle.management !== management || focusCycle.signal.aborted || !form || !advancedOpen || !loadReferences) return
     let cancelled = false
+    const retired = () => cancelled || focusCycle.signal.aborted
     setReferenceState('loading')
-    void loadReferences().then(value => { if (!cancelled) { setReferences(value); setReferenceState('ready') } })
-      .catch(() => { if (!cancelled) setReferenceState('failed') })
+    void loadReferences().then(value => { if (!retired()) { setReferences(value); setReferenceState('ready') } })
+      .catch(() => { if (!retired()) setReferenceState('failed') })
     return () => { cancelled = true }
-  }, [loadReferences, form?.source.id, advancedOpen, referenceRefresh])
+  }, [focusCycle, management, loadReferences, form?.source.id, advancedOpen, referenceRefresh])
 
   const bodyStyle = { ...colors.design!.semantic.typography.body, color: colors.textSecondary }
   const headingStyle = { ...colors.design!.semantic.typography.title, color: colors.text }
@@ -154,37 +161,30 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       replaceKey: saveFeedbackKey,
     })
   }
-  async function operation(work: () => Promise<void>, failure: string, onFailure: (key: string) => void = setFeedback) {
-    if (locked.current || confirming.current || lifetime.current?.signal.aborted) return
-    locked.current = true; setBusy(true); setFeedback(undefined)
-    try { await work() }
-    catch (error) { if (!lifetime.current?.signal.aborted) onFailure(error instanceof AgentDefinitionConflictError ? 'conflict' : failure) }
-    finally { locked.current = false; if (!lifetime.current?.signal.aborted) setBusy(false) }
+  async function operation(work: (signal: AbortSignal) => Promise<void>, failure: string, onFailure: (key: string) => void = setFeedback) {
+    const cycle = focusCycle
+    if (!cycle || cycle.management !== management || cycle.locked || cycle.signal.aborted) return
+    cycle.locked = true; setBusy(true); setFeedback(undefined)
+    try { await work(cycle.signal) }
+    catch (error) { if (!cycle.signal.aborted) onFailure(error instanceof AgentDefinitionConflictError ? 'conflict' : failure) }
+    finally { cycle.locked = false; if (!cycle.signal.aborted) setBusy(false) }
   }
-  async function confirmOperation(options: Parameters<typeof dialog.confirm>[0]) {
-    const controller = new AbortController()
-    confirmation.current = controller
-    try {
-      const accepted = await dialog.confirm({ ...options, signal: controller.signal })
-      return accepted && !controller.signal.aborted && !lifetime.current?.signal.aborted
-    } finally { if (confirmation.current === controller) confirmation.current = undefined }
+  async function confirmOperation(options: Parameters<typeof dialog.confirm>[0], signal: AbortSignal) {
+    const accepted = await dialog.confirm({ ...options, signal })
+    return accepted && !signal.aborted
   }
-  async function canReplaceDraft() {
-    const signal = lifetime.current?.signal
-    if (signal?.aborted || confirming.current) return false
+  async function canReplaceDraft(signal: AbortSignal) {
+    if (signal.aborted) return false
     const reviewed = draftRevision.current
     if (!reviewed.dirty) return true
-    confirming.current = true
     try {
       const approved = await dialog.confirm({ title: t('agents.discardTitle'), message: t('agents.discardMessage'), signal })
-      return approved && reviewed === draftRevision.current && !signal?.aborted
+      return approved && reviewed === draftRevision.current && !signal.aborted
     } catch { return false }
-    finally { confirming.current = false }
   }
   const closeDraft = () => { resetScroll?.(true); setForm(undefined); setDirty(false); setFeedback(undefined) }
   const requestCloseDraft = useSettingsDraft(dirty, busy, closeDraft, draftSnapshot)
   function openDraft(definition: AgentDefinition, revision?: number) {
-    if (lifetime.current?.signal.aborted) return
     if (!form) resetScroll?.(false)
     setAdvancedOpen(false)
     setForm(agentDefinitionToForm(definition)); setExpectedRevision(revision); setDirty(revision === undefined)
@@ -222,15 +222,15 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
     {!form ? <>
     <Text style={bodyStyle}>{t('agents.managementOnly')}</Text>
     <View style={rowsStyle}>
-      <IsleButton label={t('agents.create')} disabled={busy || !providers.length} onPress={() => { void operation(async () => {
-        if (!await canReplaceDraft()) return
+      <IsleButton label={t('agents.create')} disabled={busy || !providers.length} onPress={() => { void operation(async signal => {
+        if (!await canReplaceDraft(signal) || signal.aborted) return
         const provider = providers[0]
         openDraft(management.newDraft({ name: t('agents.newName'), providerId: provider.id, modelId: getProviderPreferredModel(provider) || 'unbound-model' }))
       }, 'saveFailed') }} />
-      <IsleButton label={t('agents.import')} disabled={busy} onPress={() => { void operation(async () => {
-        if (!await canReplaceDraft()) return
-        const imported = await management.importDraft(lifetime.current?.signal)
-        if (imported && !lifetime.current?.signal.aborted) { openDraft(imported); setFeedback('importPreview') }
+      <IsleButton label={t('agents.import')} disabled={busy} onPress={() => { void operation(async signal => {
+        if (!await canReplaceDraft(signal) || signal.aborted) return
+        const imported = await management.importDraft(signal)
+        if (imported && !signal.aborted) { openDraft(imported); setFeedback('importPreview') }
       }, 'importFailed') }} />
     </View>
     {!providers.length ? <Text style={bodyStyle}>{t('agents.noProviders')}</Text> : null}
@@ -290,11 +290,11 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       <View style={rowsStyle}>
         <IsleButton label={t('common.save')} tone="primary" busy={busy} disabled={busy || !dirty || referencesLoading} onPress={() => {
           if (referencesLoading) return
-          void operation(async () => {
+          void operation(async signal => {
           let definition: AgentDefinition
           try { definition = agentDefinitionFromForm(form) } catch { setAdvancedOpen(true); showSaveFeedback('invalid'); return }
-          const saved = await management.save(definition, expectedRevision, lifetime.current?.signal)
-          if (!lifetime.current?.signal.aborted) { openDraft(saved, saved.revision); showSaveFeedback('saved'); setRefresh((value) => value + 1) }
+          const saved = await management.save(definition, expectedRevision, signal)
+          if (!signal.aborted) { openDraft(saved, saved.revision); showSaveFeedback('saved'); setRefresh((value) => value + 1) }
         }, 'saveFailed', showSaveFeedback) }} />
         <IsleButton label={t(dirty ? 'common.cancel' : 'capabilityExperience.backToList')} disabled={busy} onPress={() => { void requestCloseDraft(() => undefined) }} />
       </View>
@@ -314,23 +314,22 @@ export function AgentDefinitionsScreen({ management, resolveModelBinding, loadRe
       {item.instructions ? <Text numberOfLines={2} style={bodyStyle}>{item.instructions}</Text> : null}
       <Text style={bodyStyle}>{t('agents.revision', { revision: item.revision })}</Text>
       <Text style={bodyStyle}>{providerLabels.get(item.modelBinding.providerId) ?? `${item.modelBinding.providerId} (${t('agents.unresolved')})`} · {item.modelBinding.modelId} · {t(`agents.capabilities.${item.modelBinding.actionCapability}`)}</Text>
-      <SettingsCapabilityActions primary={<IsleButton compact label={t('common.edit')} accessibilityLabel={t('agents.editNamed', { name: item.name })} disabled={busy} onPress={() => { void operation(async () => {
-          if (!await canReplaceDraft()) return
+      <SettingsCapabilityActions primary={<IsleButton compact label={t('common.edit')} accessibilityLabel={t('agents.editNamed', { name: item.name })} disabled={busy} onPress={() => { void operation(async signal => {
+          if (!await canReplaceDraft(signal) || signal.aborted) return
           const saved = await management.get(item.id)
+          if (signal.aborted) return
           if (!saved) throw new AgentDefinitionConflictError()
           openDraft(saved, saved.revision)
         }, 'readFailed') }} />}>
-        <IsleButton compact label={t('agents.export')} disabled={busy} onPress={() => { void operation(async () => {
-          const signal = lifetime.current?.signal
-          if (!await confirmOperation({ title: t('agents.export'), message: t('agents.exportWarning') })) return
+        <IsleButton compact label={t('agents.export')} disabled={busy} onPress={() => { void operation(async signal => {
+          if (!await confirmOperation({ title: t('agents.export'), message: t('agents.exportWarning') }, signal) || signal.aborted) return
           await management.exportSaved(item.id, signal)
-          if (!lifetime.current?.signal.aborted) setFeedback('exported')
+          if (!signal.aborted) setFeedback('exported')
         }, 'exportFailed') }} />
-        <IsleButton compact tone="danger" label={t('common.delete')} disabled={busy} onPress={() => { void operation(async () => {
-          const signal = lifetime.current?.signal
-          if (!await confirmOperation({ title: t('agents.deleteTitle'), message: t('agents.deleteMessage', { name: item.name }), tone: 'danger' })) return
+        <IsleButton compact tone="danger" label={t('common.delete')} disabled={busy} onPress={() => { void operation(async signal => {
+          if (!await confirmOperation({ title: t('agents.deleteTitle'), message: t('agents.deleteMessage', { name: item.name }), tone: 'danger' }, signal) || signal.aborted) return
           await management.remove(item.id, item.revision, signal)
-          if (!lifetime.current?.signal.aborted) {
+          if (!signal.aborted) {
             setFeedback('deleted'); setRefresh((value) => value + 1)
           }
         }, 'deleteFailed') }} />
