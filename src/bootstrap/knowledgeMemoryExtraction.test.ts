@@ -24,8 +24,10 @@ beforeEach(() => {
 
 it('uses the admitted memory setting instead of rereading a different live setting', async () => {
   const settings = { ...mockSettings, memoryEnabled: true }
-  await extractConversationMemories('reviewed', [], undefined, undefined, new AbortController().signal, { settings })
-  expect(mockExtract.mock.calls[0][0].memoryEnabled).toBe(true)
+  await extractConversationMemories('reviewed', [], undefined, undefined, new AbortController().signal, {
+    settings, conversationMemoryOnly: true,
+  })
+  expect(mockExtract.mock.calls[0][0]).toMatchObject({ memoryEnabled: true, conversationMemoryOnly: true })
   expect(mockSettings.memoryEnabled).toBe(false)
 })
 

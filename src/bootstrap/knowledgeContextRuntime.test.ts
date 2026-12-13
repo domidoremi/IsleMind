@@ -95,6 +95,21 @@ it('captures default settings and conversation provenance before a queued local 
   }))
   expect(mockSearchKnowledge.mock.calls[0][0].knowledgeScope).toEqual({ sources: ['reviewed-document'] })
   expect(mockSearchMemories).toHaveBeenCalledTimes(1)
+  expect(mockSearchMemories.mock.calls[0][0].scopes).toEqual([
+    { kind: 'user', id: 'local-user' }, { kind: 'conversation', id: 'reviewed-chat' },
+  ])
+})
+
+it('keeps conversation-only memory retrieval scoped while waiting for a local job', async () => {
+  const gate = deferred<void>()
+  mockRunLocal.mockImplementationOnce(async (_signal, work) => { await gate.promise; return work() })
+  const reviewed = conversation(), options = { conversationMemoryOnly: true }
+  const pending = retrieveConversationKnowledgeContext(reviewed, message(), undefined, options)
+  reviewed.id = 'changed-chat'
+  options.conversationMemoryOnly = false
+  gate.resolve()
+  await pending
+  expect(mockSearchMemories.mock.calls[0][0].scopes).toEqual([{ kind: 'conversation', id: 'reviewed-chat' }])
 })
 
 it('detaches explicitly admitted settings and provider before local repository initialization', async () => {

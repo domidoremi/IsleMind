@@ -10,6 +10,7 @@ import {
   buildExactKnowledgeScope,
   resolveKnowledgeScopeReferences,
   LOCAL_USER_MEMORY_SCOPE_ID,
+  type KnowledgeMemoryScope,
   runAgenticRag,
 } from '@/modules/knowledge'
 import { st } from '@/i18n/service'
@@ -63,6 +64,7 @@ export interface RetrievedConversationFlareContext {
 export interface ConversationKnowledgeContextOptions {
   settings?: Settings
   provider?: AIProvider | null
+  conversationMemoryOnly?: boolean
 }
 
 function captureConversationKnowledgeContext(
@@ -71,7 +73,10 @@ function captureConversationKnowledgeContext(
   options: ConversationKnowledgeContextOptions,
 ) {
   const state = useSettingsStore.getState()
+  const memoryScopes: KnowledgeMemoryScope[] = [{ kind: 'conversation', id: conversation.id }]
+  if (!options.conversationMemoryOnly) memoryScopes.unshift({ kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID })
   return {
+    memoryScopes,
     conversation: snapshotProviderConfiguration(conversation),
     draftMessage: snapshotProviderConfiguration(draftMessage),
     settings: snapshotProviderConfiguration(resolveConversationSceneSettings(options.settings ?? state.settings, conversation)),
@@ -146,7 +151,7 @@ async function retrieveCapturedConversationKnowledgeContext(
       ? await searchMemorySources(
         query,
         settings.memoryTopK ?? 4,
-        conversation.id,
+        captured.memoryScopes,
         signal,
       )
       : []
@@ -350,7 +355,7 @@ function formatConversationContextPrompt(sources: RetrievalSource[]): string {
 async function searchMemorySources(
   query: string,
   limit: number,
-  conversationId: string,
+  scopes: readonly KnowledgeMemoryScope[],
   signal?: AbortSignal,
 ): Promise<RetrievalSource[]> {
   if (!query.trim() || limit <= 0) return []
@@ -358,10 +363,7 @@ async function searchMemorySources(
     query,
     limit,
     statuses: ['active'],
-    scopes: [
-      { kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID },
-      { kind: 'conversation', id: conversationId },
-    ],
+    scopes,
     signal,
   })
   throwIfCancelled(signal)

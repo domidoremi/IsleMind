@@ -8,10 +8,13 @@ const {
   createSqliteKnowledgeRepository,
 } = require('../src/modules/knowledge/adapters/sqliteKnowledgeRepository.ts')
 const { createKnowledgeDocumentImporter } = require('../src/modules/knowledge/application/knowledgeDocumentImporter.ts')
+const { createMemoryCandidatePersistenceUseCase } = require('../src/modules/knowledge/application/memoryCandidatePersistence.ts')
+const { createMemoryExtractionUseCase } = require('../src/modules/knowledge/application/memoryExtraction.ts')
 const { createPortableKnowledgeSnapshotService } = require('../src/modules/knowledge/application/portableKnowledgeSnapshot.ts')
 const {
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA,
   KNOWLEDGE_CHUNK_RECORD_SCHEMA,
+  LOCAL_USER_MEMORY_SCOPE_ID,
 } = require('../src/modules/knowledge/contracts.ts')
 
 function fixture() {
@@ -421,6 +424,38 @@ check('cancelled status acknowledgement rolls back the persisted update', async 
     expectedDocument: reviewed, signal: controller.signal,
   }), { name: 'KnowledgeRepositoryCancelledError' })
   assert.equal((await repository.listDocuments())[0].status, 'error')
+})
+
+check('self-test memory extraction and search preserve identical user memories and their hit times', async ({ repository }) => {
+  const extraction = createMemoryExtractionUseCase(createMemoryCandidatePersistenceUseCase(repository))
+  const input = {
+    memoryEnabled: true, sourceDetails: { deterministic: 'rules', model: 'model' },
+    messages: [{ id: 'original', role: 'user', status: 'done', content: 'My trail is velvet-river.' }],
+  }
+  const original = await extraction.extract({ ...input, conversationId: 'ordinary' })
+  assert.equal(original.length, 1)
+  const manual = { status: 'active', content: 'Preferred route: velvet-river' }
+  await repository.saveMemory(memory('ordinary-manual', manual))
+  const before = await repository.listMemories()
+  const user = { kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID }
+  for (const record of before) assert.deepEqual(record.scope, user)
+
+  const scope = { kind: 'conversation', id: 'self-test' }
+  const sources = ['first', 'second']
+  assert.deepEqual(await extraction.extract({
+    ...input, conversationId: scope.id, conversationMemoryOnly: true,
+    messages: sources.map(id => ({ ...input.messages[0], id })),
+  }), original)
+  await repository.saveMemory(memory('self-test-manual', { ...manual, scope }))
+  const hits = await repository.searchMemories({
+    query: 'velvet-river', limit: 5, statuses: ['pending', 'active'], scopes: [scope],
+  })
+  assert.equal(hits.length, 2)
+  assert.ok(hits.some(hit => hit.id === 'self-test-manual'))
+  assert.deepEqual(hits.find(hit => hit.content === original[0])?.sourceMessageIds, sources)
+  const after = await repository.listMemories()
+  assert.deepEqual(after.filter(record => record.scope.kind === 'user'), before)
+  for (const hit of hits) assert.equal(after.find(record => record.id === hit.id)?.lastHitAt, 100)
 })
 
 check('activation refuses same-ID content changes even within the same clock tick', async ({ repository }) => {

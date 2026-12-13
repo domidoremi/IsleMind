@@ -17,7 +17,7 @@ import { listRagEmbeddingJobs } from '@/bootstrap/knowledgeRagEvaluation'
 import { SEARCH_DIAGNOSTIC_QUERY, resolveSearchProvider } from '@/modules/integrations'
 import { getPolicyPreferredProviderModel } from '@/bootstrap/providerModelAccess'
 import {
-  buildExactKnowledgeScope, LOCAL_USER_MEMORY_SCOPE_ID, snapshotKnowledgeMemory, type KnowledgeDocumentImportIdentity,
+  buildExactKnowledgeScope, snapshotKnowledgeMemory, type KnowledgeDocumentImportIdentity, type KnowledgeMemoryScope,
 } from '@/modules/knowledge'
 import { snapshotProviderConfiguration } from '@/modules/providers'
 export interface ContextSelfTestStep {
@@ -59,14 +59,14 @@ function throwIfSelfTestCancelled(signal?: AbortSignal): void {
 }
 
 async function searchSelfTestMemories(
+  scope: KnowledgeMemoryScope,
   query: string,
   limit: number,
   statuses: Array<'pending' | 'active'> = ['active'],
   signal?: AbortSignal,
 ) {
   const hits = await knowledgeRepository.searchMemories({
-    query, limit, statuses, signal,
-    scopes: [{ kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID }],
+    query, limit, statuses, signal, scopes: [scope],
   })
   return hits.map((hit) => ({ ...hit, excerpt: hit.content }))
 }
@@ -80,6 +80,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
   const canary = `islemind_canary_${identity}`
   const autoMemoryCanary = `autotest_${identity}`
   const conversationId = `self-test-${canary}`
+  const memoryScope: KnowledgeMemoryScope = { kind: 'conversation', id: conversationId }
   const knowledgeTitle = `Self test ${canary}`
   const memoryContent = `User preference: ${canary} preferred answer = mint-echo`
   let importedDocument: KnowledgeDocumentImportIdentity | undefined
@@ -172,12 +173,12 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
   }))
 
   const manualMemory = await knowledgeRepository.saveMemory(
-    { content: memoryContent, status: 'active', sourceKind: 'manual', confidence: 1 },
+    { content: memoryContent, status: 'active', sourceKind: 'manual', confidence: 1, scope: memoryScope, conversationId },
     { signal: input.signal },
   )
   manualMemoryId = manualMemory.id
   throwIfSelfTestCancelled(input.signal)
-  const memoryHits = (await searchSelfTestMemories(`${canary} mint-echo`, 3, ['active'], input.signal))
+  const memoryHits = (await searchSelfTestMemories(memoryScope, `${canary} mint-echo`, 3, ['active'], input.signal))
     .filter((hit) => hit.content.includes(canary))
   pushStep({
     name: input.t('contextPanel.selfTest.memoryWriteSearch'),
@@ -216,10 +217,10 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
       input.primaryProvider ?? undefined,
       primaryModel,
       input.signal,
-      { settings: input.settings },
+      { settings: input.settings, conversationMemoryOnly: true },
     )
     throwIfSelfTestCancelled(input.signal)
-    const extractedHits = (await searchSelfTestMemories(`${autoMemoryCanary} velvet-river`, 5, ['pending', 'active'], input.signal))
+    const extractedHits = (await searchSelfTestMemories(memoryScope, `${autoMemoryCanary} velvet-river`, 5, ['pending', 'active'], input.signal))
       .filter((hit) => hit.content.includes(autoMemoryCanary))
     pushStep({
       name: input.t('contextPanel.selfTest.autoMemory'),
@@ -265,7 +266,7 @@ export async function runContextSelfTest(input: RunContextSelfTestInput): Promis
       conversation,
       message,
       input.signal ?? new AbortController().signal,
-      { settings: input.settings, provider: input.primaryProvider },
+      { settings: input.settings, provider: input.primaryProvider, conversationMemoryOnly: true },
     )
     const memoryCount = context.sources.filter((source) => source.type === 'memory' && source.content.includes(canary)).length
     const knowledgeCount = context.sources.filter((source) => source.type === 'knowledge' && documentId

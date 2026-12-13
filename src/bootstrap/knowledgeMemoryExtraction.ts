@@ -18,6 +18,7 @@ const memoryExtraction = createMemoryExtractionUseCase(
 
 export interface ConversationMemoryExtractionOptions {
   settings?: Settings
+  conversationMemoryOnly?: boolean
 }
 
 export async function extractConversationMemories(
@@ -33,6 +34,7 @@ export async function extractConversationMemories(
   provider = snapshotProviderConfiguration(provider)
   return memoryExtraction.extract({
     conversationId,
+    conversationMemoryOnly: options.conversationMemoryOnly,
     messages,
     memoryEnabled: settings.memoryEnabled === true,
     ...(provider?.apiKey && model

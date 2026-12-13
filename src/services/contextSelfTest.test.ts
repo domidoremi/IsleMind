@@ -3,7 +3,7 @@ import type { Settings } from '@/types/settingsContracts'
 import type { KnowledgeDocumentImportOptions } from '@/bootstrap/knowledgeDocumentImportRuntime'
 import {
   KNOWLEDGE_DOCUMENT_RECORD_SCHEMA, KNOWLEDGE_MEMORY_RECORD_SCHEMA,
-  KnowledgeRepositoryConflictError, type KnowledgeDocumentRecord, type KnowledgeMemoryRecord,
+  KnowledgeRepositoryConflictError, type KnowledgeDocumentRecord, type KnowledgeMemoryRecord, type KnowledgeMemoryWrite,
 } from '@/modules/knowledge/contracts'
 
 // All persistence, retrieval, import and remote ports are isolated mocks.
@@ -40,7 +40,6 @@ jest.mock('@/modules/integrations', () => ({
 jest.mock('@/modules/knowledge', () => ({
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeMutationGuard'),
   ...jest.requireActual('@/modules/knowledge/domain/knowledgeScope'),
-  LOCAL_USER_MEMORY_SCOPE_ID: 'local-user',
 }))
 
 function input(controller = new AbortController()) {
@@ -59,10 +58,10 @@ function preparedDocument(title: string, options: KnowledgeDocumentImportOptions
   options.onDocumentPrepared?.({ id: record.id, contentHash: record.contentHash, createdAt: record.createdAt })
   return record
 }
-function memory(content: string): KnowledgeMemoryRecord {
-  return { schema: KNOWLEDGE_MEMORY_RECORD_SCHEMA, id: 'owned-memory', content, status: 'active',
-    sourceKind: 'manual', scope: { kind: 'user', id: 'local-user' }, sensitivity: 'normal',
-    sourceMessageIds: [], createdAt: 1, updatedAt: 1 }
+function memory(value: KnowledgeMemoryWrite): KnowledgeMemoryRecord {
+  return { schema: KNOWLEDGE_MEMORY_RECORD_SCHEMA, id: 'owned-memory',
+    scope: { kind: 'user', id: 'local-user' }, sensitivity: 'normal',
+    sourceMessageIds: [], createdAt: 1, updatedAt: 1, ...value }
 }
 beforeEach(() => {
   jest.resetAllMocks()
@@ -73,8 +72,8 @@ beforeEach(() => {
     mockDocuments = [preparedDocument(title, options)]
     return { ok: true, message: 'Mock import' }
   })
-  mockSaveMemory.mockImplementation(async (value: { content: string }) => {
-    const record = memory(value.content); mockMemories = [record]; return record
+  mockSaveMemory.mockImplementation(async (value: KnowledgeMemoryWrite) => {
+    const record = memory(value); mockMemories = [record]; return record
   })
   for (const method of [mockFts, mockHybrid, mockAgentic, mockExtract, mockSearchMemory, mockJobs, mockWeb]) method.mockResolvedValue([])
   mockContext.mockResolvedValue({ sources: [] })
@@ -123,8 +122,8 @@ it.each(['import', 'fts', 'hybrid', 'agentic', 'memory-search', 'extract', 'cont
 
 it('cleans a manual memory acknowledged after cancellation without admitting retrieval', async () => {
   const controller = new AbortController(), options = input(controller)
-  mockSaveMemory.mockImplementationOnce(async (value: { content: string }) => {
-    const record = memory(value.content); mockMemories = [record]; controller.abort(); return record
+  mockSaveMemory.mockImplementationOnce(async (value: KnowledgeMemoryWrite) => {
+    const record = memory(value); mockMemories = [record]; controller.abort(); return record
   })
   await expect(runContextSelfTest(options)).rejects.toMatchObject({ name: 'AbortError' })
   expect(mockSearchMemory).not.toHaveBeenCalled()
@@ -209,6 +208,29 @@ it('uses an empty document selection when the import cannot provide a document',
   expect(mockContext.mock.calls[0][0]).toMatchObject({
     knowledgeSources: [], resourceScopeOverride: { knowledge: 'selected' },
   })
+})
+
+it('confines both memory checks and chat retrieval to the same temporary conversation', async () => {
+  const options = input()
+  options.settings.memoryEnabled = true
+  mockExtract.mockImplementationOnce(async (conversationId, [message]) => {
+    mockMemories.push(memory({ id: 'extracted', content: message.content, status: 'pending', sourceKind: 'deterministic',
+      scope: { kind: 'conversation', id: conversationId }, conversationId, sourceMessageIds: [message.id] }))
+    return [message.content]
+  })
+  mockSearchMemory.mockImplementation(async () => mockMemories)
+  mockContext.mockImplementationOnce(async () => ({ sources: [{ ...mockMemories[0], type: 'memory' }] }))
+  const result = await runContextSelfTest(options)
+  const conversationId = mockContext.mock.calls[0][0].id
+  const scope = { kind: 'conversation', id: conversationId }
+  expect(mockSaveMemory.mock.calls[0][0]).toMatchObject({ scope, conversationId })
+  expect(mockSearchMemory.mock.calls.map(([search]) => search.scopes)).toEqual([[scope], [scope]])
+  expect(mockExtract.mock.calls[0][0]).toBe(conversationId)
+  expect(mockExtract.mock.calls[0][5].conversationMemoryOnly).toBe(true)
+  expect(mockContext.mock.calls[0][3].conversationMemoryOnly).toBe(true)
+  for (const name of ['memoryWriteSearch', 'autoMemory', 'chatContext']) {
+    expect(result.steps.find(step => step.name === `contextPanel.selfTest.${name}`)?.status).toBe('ok')
+  }
 })
 
 it('guards cleanup document and memory snapshots rather than deleting a replacement record', async () => {
@@ -399,10 +421,10 @@ it('retains the original cancellation signal when a caller replaces input during
 it('removes owned extracted memory only when conversation, source and diagnostic marker agree', async () => {
   const options = input()
   options.settings.memoryEnabled = true
-  mockExtract.mockImplementationOnce(async (conversationId: string, messages: any[]) => {
-    const content = messages[0].content
-    mockMemories.push({ ...memory(content), id: 'extracted', sourceKind: 'deterministic', conversationId })
-    mockMemories.push({ ...memory(content), id: 'different-conversation', sourceKind: 'deterministic', conversationId: 'user-chat' })
+  mockExtract.mockImplementationOnce(async (conversationId, [message]) => {
+    const candidate = memory({ id: 'extracted', content: message.content, status: 'pending', sourceKind: 'deterministic',
+      scope: { kind: 'conversation', id: conversationId }, conversationId, sourceMessageIds: [message.id] })
+    mockMemories.push(candidate, { ...candidate, id: 'different-conversation', conversationId: 'user-chat' })
     return []
   })
   await runContextSelfTest(options)

@@ -31,11 +31,33 @@ it('limits model memory provenance to its transcript while retaining the separat
   ])
   expect(f.generate).toHaveBeenCalledWith(recentMessages.map(message => `${message.role}: ${message.content}`).join('\n'), undefined)
   expect(f.writes.find(candidate => candidate.sourceKind === 'model')).toMatchObject({
-    sourceMessageIds: ['user-0', 'user-1', 'user-2'],
+    scope: { kind: 'user', id: 'local-user' }, sourceMessageIds: ['user-0', 'user-1', 'user-2'],
   })
   expect(f.writes.find(candidate => candidate.sourceKind === 'deterministic')).toMatchObject({
     content: '用户偏好：逐项解释', sourceMessageIds: ['older-user'],
   })
+})
+
+it('keeps both kinds of candidates in the admitted conversation across model generation', async () => {
+  const persist = jest.fn(async () => [])
+  const extraction = createMemoryExtractionUseCase({ persist })
+  const input = {
+    conversationId: 'test-chat', conversationMemoryOnly: true, memoryEnabled: true,
+    messages: [{ id: 'test-message', role: 'user', status: 'done', content: '我喜欢逐项解释。' }],
+    modelExtraction: { generate: async () => '["用户偏好：使用项目清单"]' },
+    sourceDetails: { deterministic: 'deterministic', model: 'model' },
+  }
+  const pending = extraction.extract(input)
+  input.conversationId = 'changed-chat'
+  input.conversationMemoryOnly = false
+  await pending
+  expect(persist).toHaveBeenCalledWith(expect.objectContaining({
+    conversationId: 'test-chat', scope: { kind: 'conversation', id: 'test-chat' },
+    candidates: [
+      expect.objectContaining({ sourceKind: 'deterministic', sourceMessageIds: ['test-message'] }),
+      expect.objectContaining({ sourceKind: 'model', sourceMessageIds: ['test-message'] }),
+    ],
+  }))
 })
 
 it('does not attach older user sources when only assistant turns remain in the model transcript', async () => {

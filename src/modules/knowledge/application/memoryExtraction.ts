@@ -10,6 +10,7 @@ import type { MemoryCandidatePersistenceUseCase } from './memoryCandidatePersist
 
 export interface MemoryExtractionInput {
   conversationId: string
+  conversationMemoryOnly?: boolean
   messages: readonly MemoryCandidateMessage[]
   memoryEnabled: boolean
   modelExtraction?: {
@@ -35,6 +36,7 @@ export function createMemoryExtractionUseCase(
       throwIfMemoryExtractionAborted(input.signal)
       if (!input.memoryEnabled) return []
 
+      const { conversationId, conversationMemoryOnly } = input
       const recentMessages = input.messages
         .filter((message) => message.status === 'done' && message.content.trim())
         .slice(-6)
@@ -64,8 +66,10 @@ export function createMemoryExtractionUseCase(
 
       throwIfMemoryExtractionAborted(input.signal)
       return persistence.persist({
-        conversationId: input.conversationId,
-        scope: { kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID },
+        conversationId,
+        scope: conversationMemoryOnly
+          ? { kind: 'conversation', id: conversationId }
+          : { kind: 'user', id: LOCAL_USER_MEMORY_SCOPE_ID },
         candidates: [
           ...deterministicItems.map((candidate) => ({
             ...candidate,
