@@ -63,19 +63,34 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   const captureIntent = useMemo(() => ({ conversationId: captureOnOpen ? conversationId : undefined, port }), [captureOnOpen, conversationId, port])
   const [operationFeedback, setFeedback] = useState<{ key: string; error: boolean; captureIntent?: typeof captureIntent }>()
   const feedback = operationFeedback && (!operationFeedback.captureIntent || operationFeedback.captureIntent === captureIntent) ? operationFeedback : undefined
-  const inFlight = useRef(false)
+  const inFlight = useRef<{ signal: AbortSignal; intent?: typeof captureIntent } | undefined>(undefined)
   const latestCapture = useRef(captureIntent)
   latestCapture.current = captureIntent
   const attemptedCapture = useRef<typeof captureIntent | undefined>(undefined)
   const [reviewingCapture, setReviewingCapture] = useState(false)
   const openedPlan = useRef<string | undefined>(undefined)
   const lifetime = useSettingsLifetime()
+  const [readSignal, setReadSignal] = useState<AbortSignal>()
+  const mounted = useRef(false)
   const confirmation = useRef<AbortController | undefined>(undefined)
-  useEffect(() => () => confirmation.current?.abort(), [])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; confirmation.current?.abort() }
+  }, [])
   useFocusEffect(useCallback(() => {
-    const retire = () => confirmation.current?.abort()
-    retire()
-    return retire
+    const controller = new AbortController()
+    confirmation.current?.abort()
+    setReadSignal(controller.signal)
+    return () => {
+      controller.abort()
+      confirmation.current?.abort()
+      const active = inFlight.current
+      if (active?.signal === controller.signal) {
+        if (active.intent === attemptedCapture.current) attemptedCapture.current = undefined
+        inFlight.current = undefined
+        if (mounted.current) setBusy(false)
+      }
+    }
   }, []))
   const dialog = useIsleDialog()
   const leave = useSettingsLeave()
@@ -105,10 +120,12 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
     setForm(next); setBase({ signature: JSON.stringify(next), plan: plan ? normalizeScenePlan(plan)! : null })
     setTask('edit'); setPreview(undefined); setApplied(undefined); setFeedback(undefined)
   }
-  async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string, intent?: typeof captureIntent) {
-    const signal = lifetime.current?.signal
+  async function operation(work: (signal: AbortSignal) => Promise<void>, fallback: string,
+    { readOnly = false, intent }: { readOnly?: boolean; intent?: typeof captureIntent } = {}) {
+    const signal = readOnly ? readSignal : lifetime.current?.signal
     if (inFlight.current || !signal || signal.aborted) return
-    inFlight.current = true; setBusy(true); setFeedback(undefined)
+    const active = { signal, intent }
+    inFlight.current = active; setBusy(true); setFeedback(undefined)
     try { await work(signal) }
     catch (error) {
       if (!signal.aborted && (!intent || latestCapture.current === intent)) {
@@ -120,7 +137,9 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
         setFeedback({ key, error: true, captureIntent: intent })
         if (code === CONVERSATION_SCENE_PLAN_CONFLICT) setPreviewInvalid(true)
       }
-    } finally { inFlight.current = false; if (!signal.aborted) setBusy(false) }
+    } finally {
+      if (inFlight.current === active) { inFlight.current = undefined; if (!signal.aborted) setBusy(false) }
+    }
   }
   async function capture(signal: AbortSignal, intent: typeof captureIntent) {
     const sourceId = intent.conversationId
@@ -136,20 +155,21 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
   }
   async function requestCapture() {
     const intent = captureIntent
-    if (!intent.conversationId || inFlight.current || reviewingCapture || latestCapture.current !== intent) return
+    if (!readSignal || readSignal.aborted || !intent.conversationId || inFlight.current || reviewingCapture || latestCapture.current !== intent) return
     attemptedCapture.current = intent
     setReviewingCapture(true)
     try {
       await replaceDraft(() => {
+        if (readSignal.aborted) return
         setTask(undefined)
-        void operation(signal => capture(signal, intent), 'scenes.captureFailed', intent)
+        void operation(signal => capture(signal, intent), 'scenes.captureFailed', { readOnly: true, intent })
       })
     } finally { if (!lifetime.current?.signal.aborted) setReviewingCapture(false) }
   }
   useEffect(() => {
-    if (!captureIntent.conversationId || busy || inFlight.current || reviewingCapture || attemptedCapture.current === captureIntent) return
+    if (!readSignal || readSignal.aborted || !captureIntent.conversationId || busy || inFlight.current || reviewingCapture || attemptedCapture.current === captureIntent) return
     void requestCapture()
-  }, [captureIntent, busy, reviewingCapture])
+  }, [readSignal, captureIntent, busy, reviewingCapture])
   useEffect(() => {
     if (!planId || openedPlan.current === planId || form || task || inFlight.current || captureOnOpen) return
     openedPlan.current = planId
@@ -275,10 +295,10 @@ export function ScenePlansScreen({ port, conversations, conversationId, captureO
       </View> : !targets.loading && targets.hasMore ? <IsleButton compact testID="scene-target-older"
         label={t('scenes.moreTargets')} disabled={busy} onPress={targets.load} /> : null}
       {!preview ? <IsleButton testID="scene-preview" label={t('scenes.preview')} tone="primary" busy={busy} disabled={busy}
-        onPress={event => void operation(signal => makePreview(signal, event), 'scenes.previewFailed')} /> : <ScenePlanPreview
+        onPress={event => void operation(signal => makePreview(signal, event), 'scenes.previewFailed', { readOnly: true })} /> : <ScenePlanPreview
           preview={preview} providers={providers} threshold={threshold} declarationMode={settings.toolDeclarationMode ?? 'full'} stale={stale} busy={busy}
           headingRef={previewFocus.targetRef}
-          onRefresh={() => void operation(makePreview, 'scenes.previewFailed')}
+          onRefresh={() => void operation(makePreview, 'scenes.previewFailed', { readOnly: true })}
           onApply={() => { if (!stale) void operation(async signal => {
             const result = await port.apply(preview, signal)
             if (!signal.aborted) setApplied({ conversationId: result.conversation.id, persisted: result.persisted })

@@ -4,8 +4,10 @@ import { ScenePlansScreen } from './ScenePlansScreen'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
 import { useSettingsStore } from '@/store/settingsStore'
 import { useChatStore } from '@/store/chatStore'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import type { ScenePlan } from '@/core'
-import type { ScenePlanCatalog, ScenePlanWorkspacePort } from './scenePlanWorkspacePort'
+import type { Conversation } from '@/types/chatContracts'
+import type { ScenePlanCatalog, ScenePlanPreview, ScenePlanWorkspacePort } from './scenePlanWorkspacePort'
 import {
   bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence,
   type SettingsStorePersistence,
@@ -83,6 +85,13 @@ const original: ScenePlan = {
   description: 'Original purpose', configuration: { systemPrompt: 'Original instructions', enabledTools: [] },
 }
 const catalog: ScenePlanCatalog = { tools: [], knowledge: [], skills: [], skillVariables: {} }
+const conversation: Conversation = { id: 'preview-target', title: 'Current work', providerId: '', model: '', systemPrompt: 'Before',
+  temperature: 0.6, maxTokens: 1024, messages: [], createdAt: 1, updatedAt: 1 }
+function scenePreview(systemPrompt: string): ScenePlanPreview {
+  return { plan: original, target: { kind: 'new' }, before: conversation, after: { ...conversation, systemPrompt },
+    changes: [{ field: 'systemPrompt', before: conversation.systemPrompt, after: systemPrompt, changed: true }],
+    catalog, issues: [], warnings: [], previewedAt: 2 }
+}
 let persistence: SettingsStorePersistence
 let save: jest.Mock
 let port: ScenePlanWorkspacePort
@@ -133,6 +142,135 @@ async function failSave(view: Awaited<ReturnType<typeof render>>) {
   await waitFor(() => expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.saveFailed'))
   expect(view.getByTestId('scene-save')).not.toBeDisabled()
 }
+
+it.each(['preview', 'capture'] as const)('releases pending %s busy state and update blockers on blur', async operation => {
+  const pending = deferred<void>()
+  if (operation === 'preview') {
+    ;(port.preview as jest.Mock).mockImplementationOnce(async () => { await pending.promise; return scenePreview('Late preview') })
+  } else {
+    ;(port.capture as jest.Mock).mockImplementationOnce(async () => { await pending.promise; return original.configuration })
+  }
+  const props = operation === 'capture' ? { conversationId: 'capture-source', captureOnOpen: true } : {}
+  const view = await screen(props)
+  try {
+    if (operation === 'preview') {
+      await fireEvent.press(view.getByTestId('scene-saved-original-scene'))
+      await fireEvent.press(view.getByTestId('scene-preview'))
+    }
+    await waitFor(() => expect(port[operation]).toHaveBeenCalledTimes(1))
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    mockFocused = false
+    await view.rerender(workspace(props))
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    expect(view.getByTestId(operation === 'preview' ? 'scene-preview' : 'scene-edit-original-scene')).not.toBeDisabled()
+    await act(async () => { pending.resolve(); await pending.promise })
+    expect(view.queryByTestId('scene-application-preview')).toBeNull()
+    expect(view.queryByTestId('scene-editor')).toBeNull()
+    expect(view.queryByTestId('scene-feedback')).toBeNull()
+  } finally { await act(async () => { pending.resolve(); await pending.promise }) }
+})
+
+it.each([
+  ['preview', 'success'], ['preview', 'failure'], ['capture', 'success'], ['capture', 'failure'],
+] as const)('keeps a refocused %s locked when the retired request ends with %s', async (operation, outcome) => {
+  const retired = deferred<void>()
+  const current = deferred<void>()
+  if (operation === 'preview') {
+    ;(port.preview as jest.Mock)
+      .mockImplementationOnce(async () => { await retired.promise; return scenePreview('Obsolete preview') })
+      .mockImplementationOnce(async () => { await current.promise; return scenePreview('Current preview') })
+  } else {
+    ;(port.capture as jest.Mock)
+      .mockImplementationOnce(async () => { await retired.promise; return { systemPrompt: 'Obsolete capture' } })
+      .mockImplementationOnce(async () => { await current.promise; return { systemPrompt: 'Current capture' } })
+  }
+  const props = operation === 'capture' ? { conversationId: 'capture-source', captureOnOpen: true } : {}
+  const view = await screen(props)
+  try {
+    if (operation === 'preview') {
+      await fireEvent.press(view.getByTestId('scene-saved-original-scene'))
+      await fireEvent.press(view.getByTestId('scene-preview'))
+    }
+    await waitFor(() => expect(port[operation]).toHaveBeenCalledTimes(1))
+    mockFocused = false
+    await view.rerender(workspace(props))
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    mockFocused = true
+    await view.rerender(workspace(props))
+    if (operation === 'preview') await fireEvent.press(view.getByTestId('scene-preview'))
+    await waitFor(() => expect(port[operation]).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      if (outcome === 'success') retired.resolve()
+      else retired.reject(Error('Obsolete read failure'))
+      await retired.promise.catch(() => undefined)
+    })
+    expect(view.queryByTestId('scene-application-preview')).toBeNull()
+    expect(view.queryByTestId('scene-editor')).toBeNull()
+    expect(view.queryByTestId('scene-feedback')).toBeNull()
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    expect(view.getByTestId(operation === 'preview' ? 'scene-preview' : 'scene-edit-original-scene')).toBeDisabled()
+    await fireEvent.press(view.getByTestId(operation === 'preview' ? 'scene-preview' : 'scene-edit-original-scene'))
+    expect(port[operation]).toHaveBeenCalledTimes(2)
+    await act(async () => { current.resolve(); await current.promise })
+    if (operation === 'preview') {
+      expect(view.getByTestId('scene-application-preview')).toBeTruthy()
+      expect(view.getByTestId('scene-apply')).not.toBeDisabled()
+      expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    } else expect(view.getByTestId('scene-system-prompt')).toHaveProp('value', 'Current capture')
+  } finally {
+    await act(async () => { retired.resolve(); current.resolve(); await Promise.allSettled([retired.promise, current.promise]) })
+  }
+})
+
+it('retains a completed capture draft and its update blocker across blur and refocus', async () => {
+  const props = { conversationId: 'capture-source', captureOnOpen: true }
+  const view = await screen(props)
+  await waitFor(() => expect(view.getByTestId('scene-editor')).toBeTruthy())
+  await fireEvent.changeText(view.getByTestId('scene-name'), 'Unpublished captured scene')
+  mockFocused = false
+  await view.rerender(workspace(props))
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+  mockFocused = true
+  await view.rerender(workspace(props))
+  expect(view.getByTestId('scene-name')).toHaveProp('value', 'Unpublished captured scene')
+  expect(port.capture).toHaveBeenCalledTimes(1)
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+})
+
+it.each(['save', 'apply'] as const)('retains an already started scene %s and its operation lock through blur', async operation => {
+  const pending = deferred<void>()
+  const view = await screen()
+  if (operation === 'save') {
+    await openDraft(view)
+    save.mockImplementationOnce(() => pending.promise)
+  } else {
+    ;(port.preview as jest.Mock).mockResolvedValueOnce(scenePreview('Applied scene'))
+    ;(port.apply as jest.Mock).mockImplementationOnce(async () => { await pending.promise; return { conversation, persisted: true } })
+    await fireEvent.press(view.getByTestId('scene-saved-original-scene'))
+    await fireEvent.press(view.getByTestId('scene-preview'))
+    await waitFor(() => expect(view.getByTestId('scene-apply')).toBeTruthy())
+  }
+  try {
+    await fireEvent.press(view.getByTestId(`scene-${operation}`))
+    await waitFor(() => expect(operation === 'save' ? save : port.apply).toHaveBeenCalledTimes(1))
+    mockFocused = false
+    await view.rerender(workspace())
+    expect(view.getByTestId(`scene-${operation}`)).toBeDisabled()
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    if (operation === 'apply') expect((port.apply as jest.Mock).mock.calls[0][1].aborted).toBe(false)
+    await act(async () => { pending.resolve(); await pending.promise; await flushPersistedSettings() })
+    mockFocused = true
+    await view.rerender(workspace())
+    if (operation === 'save') {
+      expect(view.queryByTestId('scene-editor')).toBeNull()
+      expect(view.getByTestId('scene-feedback')).toHaveTextContent('scenes.saved')
+      expect(useSettingsStore.getState().settings.scenePlans![0].name).toBe('Unpublished research')
+    } else expect(view.getByTestId('scene-applied')).toBeTruthy()
+    expect(operation === 'save' ? save : port.apply).toHaveBeenCalledTimes(1)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  } finally { await act(async () => { pending.resolve(); await pending.promise }) }
+})
 
 it('keeps the failed draft and error when continuing, then retires both after confirmed cancel', async () => {
   const view = await screen()

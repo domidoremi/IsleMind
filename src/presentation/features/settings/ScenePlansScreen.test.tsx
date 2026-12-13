@@ -11,6 +11,7 @@ import type { ConversationSummaryReader } from '@/modules/conversations'
 import { bindSettingsStorePersistence, flushPersistedSettings, releaseSettingsStorePersistence, type SettingsStorePersistence } from './settingsStorePersistenceCommand'
 
 let mockPreviewHeading: object | undefined
+let mockFocused = true
 jest.mock('@/components/ui/AppText', () => {
   const { useImperativeHandle } = jest.requireActual<typeof import('react')>('react')
   const { Text } = jest.requireActual<typeof import('react-native')>('react-native')
@@ -20,7 +21,7 @@ jest.mock('@/components/ui/AppText', () => {
   } }
 })
 jest.mock('expo-router', () => ({ router: { push: jest.fn(), dismissTo: jest.fn() },
-  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(callback, [callback]),
+  useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
   useNavigationContainerRef: () => ({ getRootState: () => undefined }) }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
@@ -83,6 +84,7 @@ let port: ScenePlanWorkspacePort
 const loadSummaryPage = jest.fn<ReturnType<ConversationSummaryReader['loadSummaryPage']>, Parameters<ConversationSummaryReader['loadSummaryPage']>>()
 const conversations: ConversationSummaryReader = { loadSummaryPage }
 beforeEach(() => {
+  mockFocused = true
   save = jest.fn(async () => undefined)
   persistence = { settings: { load: async () => null, save }, providers: { load: async () => [], save: async () => undefined } }
   bindSettingsStorePersistence(persistence)
@@ -343,7 +345,7 @@ test.each([
   }
 })
 
-test.each(['failure', 'unmount'] as const)('releases pending preview focus listeners after %s', async outcome => {
+test.each(['failure', 'unmount', 'blur'] as const)('releases pending preview focus listeners after %s', async outcome => {
   Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' })
   seedPlan()
   const body = {}
@@ -368,6 +370,13 @@ test.each(['failure', 'unmount'] as const)('releases pending preview focus liste
     await view.unmount()
     expect(listeners.size).toBe(0)
     await act(async () => resolve(preview))
+  } else if (outcome === 'blur') {
+    mockFocused = false
+    await view.rerender(<ScenePlansScreen port={port} conversations={conversations} onOpenConversation={() => undefined} />)
+    expect(listeners.size).toBe(0)
+    await act(async () => resolve(preview))
+    expect(view.queryByTestId('scene-application-preview')).toBeNull()
+    expect(view.queryByRole('alert')).toBeNull()
   } else {
     await act(async () => reject(new Error('preview unavailable')))
     expect(view.getByRole('alert')).toHaveTextContent('scenes.previewFailed')
