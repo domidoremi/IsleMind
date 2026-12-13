@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.154",
-  "sourceAndroidVersionCode": 279,
-  "includedThroughCommit": "45bded4bac33f30b2432a7070a5f7407fe084fd8",
+  "sourceVersion": "1.1.155",
+  "sourceAndroidVersionCode": 280,
+  "includedThroughCommit": "696c1047e95b8b63adfce8e92257603be91d0c5c",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.153",
-    "previousVersionCommit": "7ce6b0cceb0254bc05a9551fefa62f89d6648cc0",
-    "previousIncludedThroughCommit": "1c140fecd7d55fb75da96206f11130b201eb4d05",
+    "previousVersion": "1.1.154",
+    "previousVersionCommit": "39204a2b07bb3a16c54040cf7f01438f0b4abc2f",
+    "previousIncludedThroughCommit": "45bded4bac33f30b2432a7070a5f7407fe084fd8",
     "verifiedLatestPushes": [
-      "cb615a5b7c25f7c7d803ec691be0e3da61358386",
-      "45bded4bac33f30b2432a7070a5f7407fe084fd8"
+      "34d2f0a9d431c2a265cfe3c579ee995b28c0b9fd",
+      "696c1047e95b8b63adfce8e92257603be91d0c5c"
     ],
-    "checkpointReason": "批量服务商激活在任务池结算后校验中止信号，在卸载取消或意外异常时清理节流进度定时器、立即冲刷延迟持久化写入并将运行中任务收敛为失败态。可观测性导出批次评估对齐策略允许的 64 项属性预算上限，消除自定义高属性预算下的误报失败。服务商激活与通知契约 9 项单测、可观测性兼容检查、架构依赖门禁及全仓类型检查通过。Android 真机通知栏进度展示还没验证。"
+    "checkpointReason": "知识库统一文档错误信息的读写上限，保留旧记录的可读性，并在索引完成或失败时核对文档和原文分块，避免旧任务覆盖已恢复或替换的记录。两项修复影响知识库列表、备份和导入状态的准确性。内存 SQLite 42 项、导入与变更保护 Jest 88 项、架构契约及全仓类型检查通过。Android 真机 SQLite 并发导入和恢复还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
