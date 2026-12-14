@@ -160,16 +160,23 @@ export function createTavernWorkspaceApplication(
   const now = dependencies.now ?? (() => Date.now())
   const generateDuplicateScopeId = dependencies.generateDuplicateScopeId ?? generateDefaultDuplicateScopeId
 
+  async function readTavernSnapshot(
+    scopeId: string,
+    options: TavernWorkspaceRepositoryOptions = {},
+  ): Promise<TavernSnapshot> {
+    return unwrapTavernWorkspaceResult(
+      await dependencies.persistence.loadOrEmpty(scopeId, options),
+      options.signal,
+    ).snapshot
+  }
+
   async function loadTavernSnapshot(
     scopeId?: string,
     options: TavernWorkspaceRepositoryOptions = {},
   ): Promise<TavernSnapshot> {
     const resolvedScopeId = normalizeTavernScopeId(scopeId)
     try {
-      return unwrapTavernWorkspaceResult(
-        await dependencies.persistence.loadOrEmpty(resolvedScopeId, options),
-        options.signal,
-      ).snapshot
+      return await readTavernSnapshot(resolvedScopeId, options)
     } catch (error) {
       throwIfTavernOperationAborted(options.signal)
       if (error instanceof TavernWorkspacePersistenceError && error.code === 'corrupt_record') throw error
@@ -206,7 +213,8 @@ export function createTavernWorkspaceApplication(
     scopeId?: string,
   ): Promise<TavernSnapshot> {
     const exportOptions = { ...options }
-    return filterTavernSnapshotForExport(await loadTavernSnapshot(scopeId), exportOptions)
+    const snapshot = await readTavernSnapshot(normalizeTavernScopeId(scopeId))
+    return filterTavernSnapshotForExport(snapshot, exportOptions)
   }
 
   async function listTavernScopeIds(): Promise<string[]> {
@@ -252,9 +260,10 @@ export function createTavernWorkspaceApplication(
   ): Promise<TavernScopeDuplicateResult> {
     const resolvedSourceScopeId = normalizeTavernScopeId(sourceScopeId ?? DEFAULT_TAVERN_SCOPE_ID)
     const operationTime = now()
+    const includePendingWritebacks = Boolean(options.includePendingWritebacks)
     const sourceSnapshot = options.sourceSnapshot
       ? normalizeTavernSnapshot(options.sourceSnapshot, operationTime)
-      : await loadTavernSnapshot(sourceScopeId)
+      : await readTavernSnapshot(resolvedSourceScopeId)
     const requestedTargetScopeId = normalizeOptionalTavernScopeId(targetScopeId)
     const existingScopeIds = new Set(await listTavernScopeIds())
     const preferredTargetScopeId = requestedTargetScopeId !== undefined &&
@@ -262,7 +271,6 @@ export function createTavernWorkspaceApplication(
       !existingScopeIds.has(requestedTargetScopeId)
       ? requestedTargetScopeId
       : await generateUniqueTavernDuplicateScopeId(resolvedSourceScopeId, operationTime)
-    const includePendingWritebacks = Boolean(options.includePendingWritebacks)
     const duplicateSnapshot = normalizeTavernSnapshot({
       ...sourceSnapshot,
       pendingWritebacks: includePendingWritebacks ? sourceSnapshot.pendingWritebacks : [],

@@ -67,6 +67,25 @@ async function seedWorkspaceExport() {
   return { application, empty, visible, privateMemory, pending, storage, stored, repository, persistence }
 }
 
+describe('Tavern workspace snapshot reads', () => {
+  it('rejects a single export when storage fails instead of returning an empty snapshot', async () => {
+    const { application, storage } = await seedWorkspaceExport()
+    storage.get.mockRejectedValueOnce(new Error('Read unavailable'))
+
+    await expect(application.exportTavernSnapshot({}, 'z-visible')).rejects.toMatchObject({ code: 'persistence_failed' })
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it('keeps empty exports for missing scopes and the normal load fallback for unavailable storage', async () => {
+    const { application, empty, storage } = await seedWorkspaceExport()
+    await expect(application.exportTavernSnapshot({}, 'missing')).resolves.toEqual(empty)
+
+    storage.get.mockRejectedValueOnce(new Error('Read unavailable'))
+    await expect(application.loadTavernSnapshot('z-visible')).resolves.toEqual(empty)
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+})
+
 describe('Tavern workspace batch export', () => {
   it('keeps hidden memories out of a single export when options change during the read', async () => {
     const { application, empty } = await seedWorkspaceExport()
@@ -147,6 +166,29 @@ describe('Tavern workspace batch export', () => {
 })
 
 describe('Tavern workspace duplication', () => {
+  it('does not create an empty copy when reading the source fails', async () => {
+    const { application, storage } = await seedWorkspaceExport()
+    storage.get.mockRejectedValueOnce(new Error('Read unavailable'))
+
+    await expect(application.duplicateTavernScope('z-visible', 'copy')).rejects.toMatchObject({ code: 'persistence_failed' })
+    expect(storage.set).not.toHaveBeenCalled()
+    expect(storage.remove).not.toHaveBeenCalled()
+  })
+
+  it('keeps pending writebacks out of the copy if the option changes during the read', async () => {
+    const { application, empty, repository } = await seedWorkspaceExport()
+    const options = { includePendingWritebacks: false }
+    const copying = application.duplicateTavernScope('pending', 'copy', options)
+    options.includePendingWritebacks = true
+
+    await expect(copying).resolves.toMatchObject({
+      scopeId: 'copy',
+      snapshot: empty,
+      duplicateAudit: { includePendingWritebacks: false, pendingWritebackOmitted: 1 },
+    })
+    expect(await repository.getScope('copy')).toMatchObject({ ok: true, value: { snapshot: empty } })
+  })
+
   it('creates distinct copies when concurrent requests choose the same target scope', async () => {
     const { persistence, visible, privateMemory, repository } = await seedWorkspaceExport()
     let initialListCalls = 0
