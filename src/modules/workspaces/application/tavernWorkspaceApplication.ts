@@ -330,18 +330,15 @@ export function createTavernWorkspaceApplication(
   ): Promise<TavernWorkspaceRestoreSource> {
     const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll({ signal }), signal)
     const scopeIds: string[] = []
+    const entries: { scopeId: string; snapshot: TavernSnapshot }[] = []
     const reviewSnapshots = new Map<string, string>()
     for (const { scopeId, snapshot } of state.scopes) {
       scopeIds.push(scopeId)
-      // Even an unlinked empty scope can be replaced. Use its canonical stored content, not the export projection.
+      // Selective restore replaces the repository, so the merge must retain even unlinked empty scopes.
+      entries.push({ scopeId, snapshot })
       if (reviewScopeIds?.has(scopeId)) reviewSnapshots.set(scopeId, JSON.stringify(snapshot))
     }
     const activeScopeLinks = filterTavernActiveScopeLinks(state.activeScopeLinks, { conversationIds, scopeIds })
-    const linkedScopeIds = new Set(Object.values(activeScopeLinks))
-    // These are local records being kept, so the private and pending data stays intact.
-    const entries = state.scopes
-      .filter(({ snapshot, scopeId }) => hasTavernSnapshotData(snapshot) || linkedScopeIds.has(scopeId))
-      .map(({ scopeId, snapshot }) => ({ scopeId, snapshot }))
     return { repositoryRevision: state.revision, scopeIds, reviewSnapshots, entries, activeScopeLinks }
   }
 

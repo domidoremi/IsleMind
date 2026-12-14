@@ -886,6 +886,7 @@ it('ignores unused workspace keys when the backup selects only providers', async
 const priorRoom = 'local-room'
 const recentRoom = 'recent-room'
 const backupRoom = 'backup-room'
+const emptyLocalRoom = 'empty-local-room'
 const primaryChat = 'primary-chat'
 const otherChat = 'other-chat'
 
@@ -916,6 +917,7 @@ it.each<{
   { description: 'uses the existing repository fence after planning', switchLink: { owner: primaryChat, target: recentRoom, afterMerge: true },
     expected: recentRoom, stale: true },
   { description: 'restores a link for a local chat with no explicit setting', primaryBefore: 'implicit', linksOnly: true, expected: backupRoom, linkHint: true },
+  { description: 'links a chat to an existing unlinked empty workspace', linkTarget: emptyLocalRoom, linksOnly: true, expected: emptyLocalRoom },
   { description: 'ignores a link for an unknown chat', linkOwner: 'unknown-chat', expected: priorRoom, linkHint: true },
   { description: 'ignores a link to a missing workspace', linkTarget: 'missing-room', expected: priorRoom },
   { description: 'ignores a self link', linkOwner: 'primary chat', linkTarget: primaryChat, expected: priorRoom, linkHint: false },
@@ -928,6 +930,7 @@ it.each<{
   const newRoom = 'new-room'
   const snapshot = upsertTavernCharacter(createEmptyTavernSnapshot(now()), { id: 'character', name: 'A character' }, now())
   for (const room of [priorRoom, recentRoom, backupRoom]) await workspaces.saveTavernSnapshot(snapshot, room)
+  await workspaces.saveTavernSnapshot(createEmptyTavernSnapshot(now()), emptyLocalRoom)
   if (!scenario.primaryBefore) await workspaces.setTavernActiveScopeId(primaryChat, priorRoom)
   await workspaces.setTavernActiveScopeId(otherChat, priorRoom)
   const localChats = [primaryChat, otherChat].map(id => ({ id, title: id, providerId: null, model: null, messages: [],
@@ -974,13 +977,15 @@ it.each<{
     return true
   })
   const result = await payloadRuntime.importJson(JSON.stringify(backup), { confirmRestore })
+  const rooms = await workspaces.listTavernScopeIds()
 
   expect({
     status: result.ok ? 'committed' : result.reason,
     links: await workspaces.exportTavernActiveScopeLinks(),
     primary: await workspaces.resolveTavernActiveScopeId(primaryChat),
     other: await workspaces.resolveTavernActiveScopeId(otherChat),
-    addedRoom: (await workspaces.listTavernScopeIds()).includes(newRoom),
+    addedRoom: rooms.includes(newRoom),
+    keptEmptyRoom: rooms.includes(emptyLocalRoom),
     applyCalls: apply.mock.calls.length,
     backups: backups.size,
   }).toEqual({
@@ -992,6 +997,7 @@ it.each<{
     primary: scenario.expected,
     other: scenario.expectedOther ?? priorRoom,
     addedRoom: !scenario.stale && !scenario.linksOnly,
+    keptEmptyRoom: !scenario.full,
     applyCalls: scenario.stale && !scenario.switchLink?.afterMerge ? 0 : 1,
     backups: scenario.stale ? 0 : 1,
   })
