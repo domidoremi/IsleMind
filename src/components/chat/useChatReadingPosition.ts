@@ -63,7 +63,8 @@ export function useChatReadingPosition({ active, conversationId, focusKey, messa
   useLayoutEffect(() => {
     const last = previous.current
     previous.current = { active, conversationId, focusKey }
-    if (last.conversationId !== conversationId || last.focusKey !== focusKey) {
+    // A send can claim the bottom just before coverage, before onScroll drops the old anchor.
+    if (last.conversationId !== conversationId || last.focusKey !== focusKey || autoStickToBottom.current) {
       cancel(); anchor.current = undefined
       return
     }

@@ -224,12 +224,74 @@ it('restores the retained reading anchor after a covered chat is remeasured', as
   rowY = 940
   await act(() => result.current.handleListContentSizeChange(360, 8_300))
   await rerender(props)
+  // Focusing the composer requests a non-forced alignment, unlike sending.
+  await act(() => result.current.scrollToLatestMessage(false, 0, { replacePending: true }))
   await act(() => result.current.handleListLayout(listLayout))
   await advance(1_500)
 
   // Keep the same 60px within the visible row, with the 80px header offset.
   expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 1_080, animated: false, skipFirstItemOffset: true })
   expect(scroll).toHaveBeenCalledTimes(oldBottomCalls)
+})
+
+it.each(['reading position', 'linked message', 'older reply'] as const)(
+  'keeps following a sent message when a pending %s is measured late', async pending => {
+    const { props, scroll, scrollToOffset } = fixture()
+    props.messages = longFeed(props.messages[0])
+    let measured = pending === 'reading position'
+    props.listRef.current!.getFirstVisibleIndex = () => 6
+    props.listRef.current!.getLayout = () => measured ? { x: 0, y: 720, width: 360, height: 200 } : undefined
+    if (pending === 'linked message') props.focusTarget = { key: 'linked', index: 6 }
+    const { result, rerender } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+    let height = 8_080
+    scroll.mockImplementation(() => result.current.handleListScroll(scrollEvent(height - viewportHeight, height)))
+    await act(() => {
+      result.current.handleListLayout(listLayout)
+      result.current.handleListContentSizeChange(360, height)
+      result.current.handleListLoad()
+      if (pending === 'older reply') result.current.scrollToAssistantNavigationItem(result.current.assistantNavigationItems[6])
+      if (pending === 'reading position') {
+        result.current.handleListScrollBeginDrag()
+        result.current.handleListScroll(scrollEvent(860, height))
+        result.current.handleListScrollEndDrag()
+      }
+    })
+    if (pending === 'reading position') {
+      await rerender({ ...props, active: false })
+      measured = false
+      await rerender(props)
+    }
+    await advance(120)
+    scroll.mockClear()
+    await act(() => result.current.scrollToLatestMessage(false, 0, { force: true, replacePending: true }))
+    expect(scroll).toHaveBeenCalledWith({ animated: false })
+    await advance(380)
+    measured = true
+    await advance()
+    expect(scrollToOffset).not.toHaveBeenCalled()
+    height += 100
+    await act(() => result.current.handleListContentSizeChange(360, height))
+    await advance()
+    expect(props.lastScrollOffset.current).toBe(height - viewportHeight)
+  },
+)
+
+it('forgets the old reading position when leaving before the send scroll is reported', async () => {
+  const { props, scroll, scrollToOffset } = fixture()
+  const { result, rerender } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  await act(() => {
+    result.current.handleListLoad()
+    result.current.handleListScrollBeginDrag()
+    result.current.handleListScroll(scrollEvent(160, 1_200))
+    result.current.handleListScrollEndDrag()
+  })
+  await act(() => result.current.scrollToLatestMessage(false, 0, { force: true, replacePending: true }))
+  await rerender({ ...props, active: false })
+  scroll.mockClear()
+  await rerender(props)
+  await advance()
+  expect(scrollToOffset).not.toHaveBeenCalled()
+  expect(scroll).toHaveBeenCalledWith({ animated: false })
 })
 
 it('does not let the initial bottom correction override an early jump to an older reply', async () => {

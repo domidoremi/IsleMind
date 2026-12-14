@@ -441,6 +441,7 @@ export function useChatMessageListScrollController({
     if (!canScroll()) return
     const force = options?.force === true
     if (force) {
+      if (options?.replacePending) cancelMessageFocusScroll()
       autoStickToBottom.current = true
     } else if (!shouldAutoFollowLatestMessage()) {
       return
@@ -463,10 +464,9 @@ export function useChatMessageListScrollController({
       scroll()
     }, delay)
     latestMessageScrollTimers.current.add(timer)
-  }, [autoStickToBottom, bottomScroll.cancel, bottomScroll.request, canScroll, clearLatestMessageScrollTimers, clearLayoutScrollTimer, shouldAutoFollowLatestMessage])
+  }, [autoStickToBottom, bottomScroll.cancel, bottomScroll.request, canScroll, cancelMessageFocusScroll, clearLatestMessageScrollTimers, clearLayoutScrollTimer, shouldAutoFollowLatestMessage])
 
   const scrollToMessageListBottom = useCallback(() => {
-    cancelMessageFocusScroll()
     unreadMessageIdsRef.current.clear()
     setUnreadMessageCount(0)
     if (latestAssistantNavigationId) {
@@ -476,7 +476,7 @@ export function useChatMessageListScrollController({
     }
     onCloseOverlays()
     scrollToLatestMessage(true, 0, { force: true, replacePending: true })
-  }, [cancelMessageFocusScroll, latestAssistantNavigationId, markAssistantNavigationJumping, onCloseOverlays, revealAssistantNavigation, scrollToLatestMessage])
+  }, [latestAssistantNavigationId, markAssistantNavigationJumping, onCloseOverlays, revealAssistantNavigation, scrollToLatestMessage])
 
   const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!canScroll()) return
