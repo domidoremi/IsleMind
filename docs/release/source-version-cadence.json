@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.170",
-  "sourceAndroidVersionCode": 295,
-  "includedThroughCommit": "2461b20e1e474300a6412216a3fb6a4fd4256117",
+  "sourceVersion": "1.1.171",
+  "sourceAndroidVersionCode": 296,
+  "includedThroughCommit": "df8931c1c0b63bb0095cbed415ba3ce76cb3f80f",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.169",
-    "previousVersionCommit": "07ee86516f43c7c7a4dd845df99089f0bf0c038e",
-    "previousIncludedThroughCommit": "d3ed2c457a38eae975197e404383e1439795da51",
+    "previousVersion": "1.1.170",
+    "previousVersionCommit": "70cfc83a7cc6943f599d9a1e36717707a32a5b61",
+    "previousIncludedThroughCommit": "2461b20e1e474300a6412216a3fb6a4fd4256117",
     "verifiedLatestPushes": [
-      "53bd3d248619badac7aaf7278efc18ddaa587ad5",
-      "2461b20e1e474300a6412216a3fb6a4fd4256117"
+      "7b30a087fbafa1ccace749d2a5fe10de51ecd7dd",
+      "df8931c1c0b63bb0095cbed415ba3ce76cb3f80f"
     ],
-    "checkpointReason": "内存 SQLite 复现了备份漏掉不可读的用量明细、每日汇总或手动定价，以及恢复覆盖本机坏记录的问题。现阻止不完整的导出和覆盖，确认后才出现的坏记录也会保留。设置页提示如何单独备份或恢复其他数据。备份、设置页和用量导入 Jest 471 项、用量仓储 Bun 36 项、三语资源、类型和架构契约检查通过。Android 真机还没验证。"
+    "checkpointReason": "Web 内存存储和内存 SQLite 复现了其他会话已有工作区时，无工作区的会话打开审核报错。现显示空列表，不写入空记录。Web 迁移完成后每次审核从两次读取降为一次，SQLite 从两个事务降为一个，不再全表读取工作区和关联。取消、确认后改绑和损坏目标回归通过。酒馆核心与界面、架构契约、类型检查及 Jest 188 项通过。Android 真机和浏览器页面还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
