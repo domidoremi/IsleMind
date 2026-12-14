@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.166",
-  "sourceAndroidVersionCode": 291,
-  "includedThroughCommit": "30af9dfc674440d367c8c28fe0df7b743afb19c9",
+  "sourceVersion": "1.1.167",
+  "sourceAndroidVersionCode": 292,
+  "includedThroughCommit": "a81210288f3e3bf4c7bc8430c9c468033641409d",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.165",
-    "previousVersionCommit": "5ac6398e9466a9dd20276b14d2c23ca89cf7b2c9",
-    "previousIncludedThroughCommit": "bf6aea3af53d8c87e84b92def7c7c5b0f86573c1",
+    "previousVersion": "1.1.166",
+    "previousVersionCommit": "396f986ad57e6f7a78c04f125ff0937f3d7419be",
+    "previousIncludedThroughCommit": "30af9dfc674440d367c8c28fe0df7b743afb19c9",
     "verifiedLatestPushes": [
-      "21338c32f262af007d0520c169a80c1ec4a1cc8e",
-      "30af9dfc674440d367c8c28fe0df7b743afb19c9"
+      "2f438d6a0882e4f87abb1e52dc235f19cbb5aa34",
+      "a81210288f3e3bf4c7bc8430c9c468033641409d"
     ],
-    "checkpointReason": "选择性恢复保留未关联的本地空酒馆工作区并支持恢复指向它们的会话关联，批量导出减少重复整理。64 个模拟工作区的三组内存导出耗时中位数均约减半，输出哈希不变。工作区与便携备份恢复 Jest 269 项、Tavern 核心、全仓类型和架构契约检查通过。Android 真机还没验证。"
+    "checkpointReason": "阻止工作区和会话关联超限写入，避免后续整库读取失败。副本名称过长且重名时能保留序号，自动命名减少重复读取。真实内存 SQLite 和键值存储的容量边界回归、工作区与便携备份恢复 Jest 271 项、SQLite 生命周期 Bun 55 项、Tavern 核心、全仓类型和架构契约检查通过。Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
