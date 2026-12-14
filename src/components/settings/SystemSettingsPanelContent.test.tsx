@@ -391,6 +391,54 @@ it('cancels download, ignores stale progress and allows retry without an error d
   expect(checkLatestApkRelease).toHaveBeenCalledTimes(2)
 })
 
+it('releases a manual update check on blur and isolates the next check from its late result', async () => {
+  const first = deferred<ApkUpdateResult>()
+  const second = deferred<ApkUpdateResult>()
+  jest.mocked(checkLatestApkRelease).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const page = (focused: boolean) => <mockFocusContext.Provider value={focused}><UpdateRoot panel="updates" /></mockFocusContext.Provider>
+  const screen = await render(page(true))
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+  const signal = jest.mocked(checkLatestApkRelease).mock.calls[0][0]?.signal
+  try {
+    await screen.rerender(page(false))
+    expect(signal?.aborted).toBe(true)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    expect(clearAndroidStatusNotification).toHaveBeenCalledWith({ owner: expect.stringMatching(/^apk-update:/) })
+    await screen.rerender(page(true))
+    await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+    expect(checkLatestApkRelease).toHaveBeenCalledTimes(2)
+    await act(() => first.resolve({ status: 'available', message: 'Old result', release }))
+    expect(mockUpdateSettings).not.toHaveBeenCalled()
+    expect(mockDialog.confirm).not.toHaveBeenCalled()
+    expect(mockDialog.notice).not.toHaveBeenCalled()
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(true)
+    await act(() => second.resolve({ status: 'unavailable', message: 'Current result' }))
+    expect(mockDialog.notice).toHaveBeenCalledWith(expect.objectContaining({ message: 'Current result' }))
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+  } finally {
+    await act(() => {
+      first.resolve({ status: 'cancelled', message: '' })
+      second.resolve({ status: 'cancelled', message: '' })
+    })
+  }
+})
+
+it.each([true, false])('drops a late manual update confirmation after a focus round trip (result %s)', async confirmed => {
+  const confirmation = deferred<boolean>()
+  mockDialog.confirm.mockReturnValueOnce(confirmation.promise)
+  const page = (focused: boolean) => <mockFocusContext.Provider value={focused}><UpdateRoot panel="updates" /></mockFocusContext.Provider>
+  const screen = await render(page(true))
+  await fireEvent.press(screen.getByRole('button', { name: 'settings.checkApk' }))
+  const signal = mockDialog.confirm.mock.calls[0][0].signal as AbortSignal
+  await screen.rerender(page(false))
+  await screen.rerender(page(true))
+  await act(() => confirmation.resolve(confirmed))
+  expect(signal.aborted).toBe(true)
+  expect(prepareApkRelease).not.toHaveBeenCalled()
+  expect(mockState.settings.ignoredApkUpdate).toBeUndefined()
+  expect(screen.getByRole('button', { name: 'settings.checkApk' })).toBeEnabled()
+})
+
 it.each(['unmount', 'panel-change'] as const)('never starts an installer after leaving a pending confirmation: %s', async exit => {
   const confirmation = deferred<boolean>()
   mockDialog.confirm.mockReturnValueOnce(confirmation.promise)

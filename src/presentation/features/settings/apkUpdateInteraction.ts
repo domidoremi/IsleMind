@@ -6,17 +6,22 @@ const automaticPrompts = new Set<AbortController>()
 const handledTargets = new Set<string>()
 
 /** A manual action owns confirmation; cancel any queued automatic duplicate without ignoring it. */
-export function beginManualApkUpdateCheck(): () => void {
+export function beginManualApkUpdateCheck(signal?: AbortSignal): () => void {
+  if (signal?.aborted) return () => undefined
   manualChecks += 1
   const releaseBlocker = appUpdateActivity.acquireBlocker('manual-update-check')
   for (const controller of automaticPrompts) controller.abort()
   let finished = false
-  return () => {
+  const finish = () => {
     if (finished) return
     finished = true
+    signal?.removeEventListener('abort', finish)
     manualChecks -= 1
     releaseBlocker()
   }
+  if (signal?.aborted) finish()
+  else signal?.addEventListener('abort', finish, { once: true })
+  return finish
 }
 
 export function claimAutomaticApkUpdatePrompt(

@@ -21,6 +21,23 @@ it('gives a manual check ownership and cancels a queued automatic duplicate with
   expect(claimAutomaticApkUpdatePrompt(installed, target, new AbortController())).toBeDefined()
 })
 
+it('releases only the cancelled manual check and leaves a newer check in control', () => {
+  const first = new AbortController()
+  const finishFirst = beginManualApkUpdateCheck(first.signal)
+  first.abort()
+  const automatic = new AbortController()
+  const release = claimAutomaticApkUpdatePrompt(installed, target, automatic)
+  expect(release).toBeDefined()
+  beginManualApkUpdateCheck(first.signal)()
+  expect(automatic.signal.aborted).toBe(false)
+  const finishSecond = beginManualApkUpdateCheck()
+  finishFirst()
+  expect(automatic.signal.aborted).toBe(true)
+  expect(claimAutomaticApkUpdatePrompt(installed, target, new AbortController())).toBeUndefined()
+  finishSecond()
+  expect(claimAutomaticApkUpdatePrompt(installed, target, new AbortController())).toBeDefined()
+})
+
 it('does not enqueue two automatic confirmations at the same time', () => {
   const release = claimAutomaticApkUpdatePrompt(installed, target, new AbortController())!
   expect(claimAutomaticApkUpdatePrompt(installed, target, new AbortController())).toBeUndefined()

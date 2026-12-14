@@ -362,7 +362,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const apkUpdateFeedbackClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const apkNotificationOwnerRef = useRef<string | null>(null)
   const apkOperationRef = useRef<AbortController | null>(null)
-  const apkMountedRef = useRef(true)
+  const apkFocusedRef = useRef(false)
   const apkDialogRef = useRef(dialog)
   apkDialogRef.current = dialog
   const [cancellingApk, setCancellingApk] = useState(false)
@@ -466,14 +466,14 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const updateProgressIndeterminate = apkUpdateStage != null && (
     apkUpdateStage !== 'downloading' || apkInstallProgress?.percent == null
   )
-  useEffect(() => {
-    apkMountedRef.current = true
+  useFocusEffect(useCallback(() => {
+    apkFocusedRef.current = true
     setCancellingApk(false)
     setApkUpdateStage(null)
     setActiveApkRelease(null)
     setApkInstallProgress(null)
     return () => {
-      apkMountedRef.current = false
+      apkFocusedRef.current = false
       apkOperationRef.current?.abort()
       apkOperationRef.current = null
       if (apkUpdateFeedbackClearTimerRef.current) clearTimeout(apkUpdateFeedbackClearTimerRef.current)
@@ -486,7 +486,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
           .catch(() => undefined)
       }
     }
-  }, [panel])
+  }, [panel]))
   useEffect(() => {
     if (panel !== 'advanced') return
     void refreshSystemStatusNotificationStatus()
@@ -856,7 +856,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     })
     void loadAndroidStatusNotification()
       .then(async ({ updateAndroidStatusNotification }) => {
-        if (!apkMountedRef.current || apkNotificationOwnerRef.current !== owner) return
+        if (!apkFocusedRef.current || apkNotificationOwnerRef.current !== owner) return
         await updateAndroidStatusNotification({
           state: 'running',
           title,
@@ -890,7 +890,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     })
     void loadAndroidStatusNotification()
       .then(async ({ updateAndroidStatusNotification }) => {
-        if (!apkMountedRef.current || apkNotificationOwnerRef.current !== owner) return
+        if (!apkFocusedRef.current || apkNotificationOwnerRef.current !== owner) return
         await updateAndroidStatusNotification({
           state: options.tone === 'danger' ? 'error' : 'completed',
           title: options.title,
@@ -906,7 +906,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       })
       .catch(() => undefined)
     apkUpdateFeedbackClearTimerRef.current = setTimeout(() => {
-      if (!apkMountedRef.current || apkNotificationOwnerRef.current !== owner) return
+      if (!apkFocusedRef.current || apkNotificationOwnerRef.current !== owner) return
       apkUpdateFeedbackClearTimerRef.current = null
       dialog.dismissBanner(APK_UPDATE_BANNER_ID)
       if (apkNotificationOwnerRef.current === owner) apkNotificationOwnerRef.current = null
@@ -917,16 +917,17 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   }
 
   async function checkApkUpdate() {
-    if (apkOperationRef.current) return
+    if (!apkFocusedRef.current || apkOperationRef.current) return
     const controller = new AbortController()
     apkOperationRef.current = controller
-    const finishManualCheck = beginManualApkUpdateCheck()
+    const finishManualCheck = beginManualApkUpdateCheck(controller.signal)
     const checkedChannel = useSettingsStore.getState().settings.apkUpdateChannel ?? 'stable'
     let approvalCaptured = false
     const unsubscribeChannel = useSettingsStore.subscribe((state) => {
       if (!approvalCaptured && (state.settings.apkUpdateChannel ?? 'stable') !== checkedChannel) controller.abort()
     })
-    const isCurrent = () => apkMountedRef.current && apkOperationRef.current === controller
+    controller.signal.addEventListener('abort', unsubscribeChannel, { once: true })
+    const isCurrent = () => apkFocusedRef.current && apkOperationRef.current === controller
     setCancellingApk(false)
     setApkUpdateStage('checking')
     setActiveApkRelease(null)
@@ -972,15 +973,16 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       if (isCurrent()) dismissApkUpdateFeedback()
       // Confirmed delivery belongs to the mounted root across route changes.
       void apkUpdateDeliverySession.install(approved).then((accepted) => {
-        if (!accepted && apkMountedRef.current) dialog.notice({ title: t('updates.installInProgress'), message: t('updates.cancelBeforeReplacing'), tone: 'amber' })
-      }).catch(() => { if (apkMountedRef.current) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger' }) })
+        if (!accepted && apkFocusedRef.current) dialog.notice({ title: t('updates.installInProgress'), message: t('updates.cancelBeforeReplacing'), tone: 'amber' })
+      }).catch(() => { if (apkFocusedRef.current) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger' }) })
     } catch (error) {
       if (isCurrent() && !controller.signal.aborted) {
         dismissApkUpdateFeedback()
         dialog.notice({ title: t('settings.apkUpdateFailed'), message: userFacingErrorDetail(error), tone: 'danger' })
       }
     } finally {
-      unsubscribeChannel()
+      controller.signal.removeEventListener('abort', unsubscribeChannel)
+      if (!controller.signal.aborted) unsubscribeChannel()
       finishManualCheck()
       if (isCurrent()) {
         if (controller.signal.aborted && apkNotificationOwnerRef.current) dismissApkUpdateFeedback()
