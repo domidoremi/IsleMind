@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.177",
-  "sourceAndroidVersionCode": 302,
-  "includedThroughCommit": "2e19c239808abf115293cf4def29711ba846c79d",
+  "sourceVersion": "1.1.178",
+  "sourceAndroidVersionCode": 303,
+  "includedThroughCommit": "7a1246e818b2413a13ec2fd8dbd75003a5298f7d",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.176",
-    "previousVersionCommit": "6b2c773c922d37e45805d5c8aebce5f24f0ee463",
-    "previousIncludedThroughCommit": "e618fff0c683fe2070e0ece1407ad99c712e139f",
+    "previousVersion": "1.1.177",
+    "previousVersionCommit": "faf127ca5394b19e1fb623133aea263ca6412d25",
+    "previousIncludedThroughCommit": "2e19c239808abf115293cf4def29711ba846c79d",
     "verifiedLatestPushes": [
-      "006714bfe44e7ae081dc91b1400a9f199538d571",
-      "2e19c239808abf115293cf4def29711ba846c79d"
+      "3fa20624fd03be8ecf7e541c4b37fae660f01a5e",
+      "7a1246e818b2413a13ec2fd8dbd75003a5298f7d"
     ],
-    "checkpointReason": "新会话发送首条消息前复核所选服务商和模型，失效时保留草稿，仍可用时采用最新模型限制。修复调整系统时间后聊天列表停止跟随或导航高亮错位的问题。聊天列表、回复导航、新会话与草稿 7 组共 231 项 Jest 测试、聊天会话脚本及 TypeScript 检查通过。真机和浏览器交互、实际联网发送还没验证。"
+    "checkpointReason": "返回聊天遇到列表延迟挂载时重试恢复阅读位置，超时后可继续记录。技能更新中断共享读取后，等待中的聊天页面重新加载文档和记忆引用。系统时间回拨不再延长缓存有效期。阅读位置与消息列表、来源缓存与消息操作的回归测试、产品体验兼容性脚本及 TypeScript 检查通过。真机和浏览器交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
