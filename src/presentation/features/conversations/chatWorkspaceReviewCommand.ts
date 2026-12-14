@@ -12,11 +12,12 @@ export type ChatWorkspaceReviewRuntimeResolver = () => ChatWorkspaceReviewRuntim
 
 let runtimeResolver: ChatWorkspaceReviewRuntimeResolver | undefined
 
-const controller = createChatWorkspaceReviewController({
-  resolveRuntime() {
-    return runtimeResolver?.()
-  },
-})
+// Home and the detail route can both stay mounted. Each review owns its cancellation.
+export function createChatWorkspaceReviewSession() {
+  return createChatWorkspaceReviewController({ resolveRuntime: () => runtimeResolver?.() })
+}
+
+const controller = createChatWorkspaceReviewSession()
 
 export function bindChatWorkspaceReviewRuntime(
   resolver: ChatWorkspaceReviewRuntimeResolver,

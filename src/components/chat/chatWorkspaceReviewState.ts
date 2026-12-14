@@ -1,13 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 
 import type { ChatWorkspacePrivateMemoryConfirmation } from '@/modules/workspaces'
 import {
-  approveChatWorkspacePendingWriteback,
-  cancelChatWorkspaceReviewOperation,
-  clearChatWorkspacePrivateMemory,
-  dismissChatWorkspacePendingWriteback,
-  loadChatWorkspaceReview,
+  createChatWorkspaceReviewSession,
   type ChatWorkspaceReviewViewState,
 } from '@/presentation/features/conversations/chatWorkspaceReviewCommand'
 import type { ChatWorkspaceReviewControllerOutcome } from '@/presentation/features/conversations/chatWorkspaceReviewController'
@@ -29,15 +25,18 @@ interface PendingConfirmation {
 }
 
 export function useChatWorkspaceReviewState({
+  active = true,
   conversationId,
   t,
 }: {
+  active?: boolean
   conversationId?: string
   t: TFunction
 }): {
   openReview: () => void
   sheetProps: ChatWorkspaceReviewSheetProps
 } {
+  const [review] = useState(createChatWorkspaceReviewSession)
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState<ChatWorkspaceReviewBusyAction | null>(null)
@@ -49,24 +48,24 @@ export function useChatWorkspaceReviewState({
 
   const closeReview = useCallback(() => {
     operationSequence.current += 1
-    cancelChatWorkspaceReviewOperation()
+    review.cancel()
     setOpen(false)
     setLoading(false)
     setBusyAction(null)
     setError(null)
     setState(null)
     setPendingConfirmation(null)
-  }, [])
+  }, [review])
 
-  useEffect(closeReview, [closeReview, conversationId])
+  useLayoutEffect(closeReview, [active, closeReview, conversationId])
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     operationSequence.current += 1
-    cancelChatWorkspaceReviewOperation()
-  }, [])
+    review.cancel()
+  }, [review])
 
   function openReview() {
-    if (!conversationId) return
+    if (!active || !conversationId) return
     setOpen(true)
     setPendingConfirmation(null)
     void refresh(true)
@@ -82,7 +81,7 @@ export function useChatWorkspaceReviewState({
     setPendingConfirmation(null)
     if (initial || !state) setLoading(true)
     else setBusyAction({ kind: 'refresh' })
-    const outcome = await loadChatWorkspaceReview(conversationId)
+    const outcome = await review.load(conversationId)
     if (operationSequence.current !== sequence) return
     if (outcome.status === 'ready') {
       setState(outcome.state)
@@ -94,20 +93,14 @@ export function useChatWorkspaceReviewState({
   }
 
   async function requestConfirmation(request: ChatWorkspaceReviewConfirmationRequest) {
+    if (!state) return
     if (request.kind === 'dismiss-writeback') {
       setPendingConfirmation({ request })
       return
     }
-    if (!state) return
-    const sequence = ++operationSequence.current
-    setError(null)
-    setBusyAction(request)
-    const outcome = request.kind === 'approve-writeback'
-      ? await approveChatWorkspacePendingWriteback(state, request.writebackId)
-      : await clearChatWorkspacePrivateMemory(state)
-    if (operationSequence.current !== sequence) return
-    applyMutationOutcome(outcome, request)
-    setBusyAction(null)
+    await mutate(request, () => request.kind === 'approve-writeback'
+      ? review.approve(state, request.writebackId)
+      : review.clearPrivateMemory(state))
   }
 
   async function approve(writebackId: string) {
@@ -117,13 +110,13 @@ export function useChatWorkspaceReviewState({
       && pendingConfirmation.request.writebackId === writebackId
       ? pendingConfirmation.token
       : undefined
-    await mutate(request, () => approveChatWorkspacePendingWriteback(state, writebackId, token))
+    await mutate(request, () => review.approve(state, writebackId, token))
   }
 
   async function dismiss(writebackId: string) {
     if (!state) return
     const request = { kind: 'dismiss-writeback' as const, writebackId }
-    await mutate(request, () => dismissChatWorkspacePendingWriteback(state, writebackId))
+    await mutate(request, () => review.dismiss(state, writebackId))
   }
 
   async function clearPrivateMemory() {
@@ -132,7 +125,7 @@ export function useChatWorkspaceReviewState({
     const token = pendingConfirmation?.request.kind === request.kind
       ? pendingConfirmation.token
       : undefined
-    await mutate(request, () => clearChatWorkspacePrivateMemory(state, token))
+    await mutate(request, () => review.clearPrivateMemory(state, token))
   }
 
   async function mutate(
@@ -183,7 +176,7 @@ export function useChatWorkspaceReviewState({
   return {
     openReview,
     sheetProps: {
-      open: open && (!state || state.conversationId === conversationId),
+      open: active && open && (!state || state.conversationId === conversationId),
       loading,
       busyAction,
       error,

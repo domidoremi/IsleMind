@@ -39,6 +39,39 @@ beforeEach(() => {
 })
 afterEach(() => releaseChatWorkspaceReviewRuntime(resolveRuntime))
 
+it('keeps the visible review loading while another chat changes conversation and unmounts', async () => {
+  let finish!: (outcome: ChatWorkspaceReviewLoadOutcome) => void
+  runtime.loadReview.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const home = await renderHook((conversationId: string) => useChatWorkspaceReviewState({ conversationId, t }),
+    { initialProps: 'chat' })
+  const detail = await renderHook(() => useChatWorkspaceReviewState({ conversationId: 'chat', t }))
+  await act(() => detail.result.current.openReview())
+  const { signal } = runtime.loadReview.mock.calls[0][1]
+  await home.rerender('other')
+  await home.unmount()
+  expect(signal.aborted).toBe(false)
+  await act(() => finish({ status: 'ready', projection }))
+  expect(detail.result.current.sheetProps).toMatchObject({
+    open: true, loading: false, projection: { privateMemoryCount: 2 }, error: null,
+  })
+})
+
+it('cancels a pending review when its page loses focus and ignores its late result', async () => {
+  let finish!: (outcome: ChatWorkspaceReviewLoadOutcome) => void
+  runtime.loadReview.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const initialProps = { active: true, conversationId: 'chat', t }
+  const view = await renderHook((props: typeof initialProps) => useChatWorkspaceReviewState(props), { initialProps })
+  await act(() => view.result.current.openReview())
+  const { signal } = runtime.loadReview.mock.calls[0][1]
+  await view.rerender({ ...initialProps, active: false })
+  expect(signal.aborted).toBe(true)
+  await act(() => view.result.current.openReview())
+  expect(runtime.loadReview).toHaveBeenCalledTimes(1)
+  await view.rerender(initialProps)
+  await act(() => finish({ status: 'ready', projection }))
+  expect(view.result.current.sheetProps).toMatchObject({ open: false, loading: false, projection: null, error: null })
+})
+
 it('starts a reopened review without the previous counts or confirmation, even when loading fails', async () => {
   let finish!: (outcome: ChatWorkspaceReviewLoadOutcome) => void
   runtime.loadReview.mockResolvedValueOnce({ status: 'ready', projection })

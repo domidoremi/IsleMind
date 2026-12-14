@@ -142,6 +142,7 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
   const runtimeTarget = resolveRuntimeTarget(conversation, providers, modelAccessSettings)
   const runtimeConversation = runtimeTarget?.conversation ?? conversation
   const workspaceReview = useChatWorkspaceReviewState({
+    active,
     conversationId: runtimeConversation?.id,
     t,
   })
