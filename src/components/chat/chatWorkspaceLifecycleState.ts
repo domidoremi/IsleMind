@@ -1,9 +1,10 @@
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, type Dispatch, type SetStateAction } from 'react'
 import { AppState, BackHandler, Keyboard, Platform, type AppStateStatus } from 'react-native'
 
 import { extractUserFacingErrorDetail } from '@/core'
 import { st } from '@/i18n/service'
 import { recoverStaleConversationMessages } from '@/presentation/features/conversations/conversationControlCommand'
+import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import {
   resolveAndroidBackAction,
   resolveAndroidLifecyclePolicy,
@@ -59,33 +60,37 @@ export function useChatWorkspaceConversationRecovery({
   conversationId,
   onConversationActivated,
 }: ChatWorkspaceConversationRecoveryOptions): void {
-  const appStateRef = useRef<AppStateStatus | null>(AppState.currentState)
-
   useEffect(() => {
-    if (!active) return
-    if (!conversationId) return
+    if (!active || !conversationId) return
+    let latestGuard: (() => boolean) | undefined
+    const recover = () => {
+      const canReport = captureConversationFeedbackGuard(conversationId)
+      latestGuard = canReport
+      void recoverStaleConversationMessages(conversationId).catch(error => {
+        if (latestGuard === canReport && canReport()) reportConversationRecoveryFailure(error)
+      })
+    }
+
     onConversationActivated()
-    void recoverStaleConversationMessages(conversationId).catch(reportConversationRecoveryFailure)
-  }, [active, conversationId, onConversationActivated])
+    recover()
 
-  useEffect(() => {
-    if (!active) return undefined
-    if (!conversationId) return undefined
-    const activeConversationId = conversationId
+    let appState = AppState.currentState
     const subscription = AppState.addEventListener('change', (nextState) => {
-      const previousState = appStateRef.current
-      appStateRef.current = nextState
+      const previousState = appState
+      appState = nextState
       const recoverOnResume = Platform.OS === 'android'
         ? resolveAndroidLifecyclePolicy({
             previousState: normalizeAndroidLifecycleState(previousState),
             nextState: normalizeAndroidLifecycleState(nextState),
           }).recoverOnResume
         : nextState === 'active' && previousState !== 'active'
-      if (!recoverOnResume) return
-      void recoverStaleConversationMessages(activeConversationId).catch(reportConversationRecoveryFailure)
+      if (recoverOnResume) recover()
     })
-    return () => subscription.remove()
-  }, [active, conversationId])
+    return () => {
+      latestGuard = undefined
+      subscription.remove()
+    }
+  }, [active, conversationId, onConversationActivated])
 }
 
 function normalizeAndroidLifecycleState(
