@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { Text } from '@/components/ui/AppText'
@@ -19,73 +20,84 @@ export function ApkUpdateDeliverySettings() {
   const prompt = useApkUpdatePrompt()
   const snapshot = useSyncExternalStore(apkUpdateDeliverySession.subscribe,
     apkUpdateDeliverySession.getSnapshot, apkUpdateDeliverySession.getSnapshot)
-  const review = useRef<{ controller: AbortController; approved: boolean } | undefined>(undefined)
-  const downloadConsent = useRef<AbortController | undefined>(undefined)
+  const review = useRef<{ controller: AbortController; approved: boolean; snapshot: typeof snapshot } | undefined>(undefined)
+  const downloadConsent = useRef<AbortSignal | undefined>(undefined)
   const [reviewing, setReviewing] = useState(false)
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      downloadConsent.current?.abort()
-      if (!review.current?.approved) review.current?.controller.abort()
-    }
-  }, [])
-  useEffect(() => {
-    if (snapshot.stage !== 'prepared' && !review.current?.approved) review.current?.controller.abort()
-  }, [snapshot.stage])
-  const toggleDownload = async () => {
-    if (downloadConsent.current) return
-    const enable = useSettingsStore.getState().settings.autoApkDownloadEnabled !== true
+  const focus = useRef<AbortSignal | undefined>(undefined)
+  useFocusEffect(useCallback(() => {
     const controller = new AbortController()
-    downloadConsent.current = controller
+    focus.current = controller.signal
+    setReviewing(false)
+    return () => {
+      focus.current = undefined
+      controller.abort()
+      downloadConsent.current = undefined
+      if (!review.current?.approved) review.current?.controller.abort()
+      review.current = undefined
+    }
+  }, []))
+  useEffect(() => {
+    const request = review.current
+    if (!request || request.snapshot === snapshot) return
+    if (!request.approved) request.controller.abort()
+    review.current = undefined
+    setReviewing(false)
+  }, [snapshot])
+  const toggleDownload = async () => {
+    const signal = focus.current
+    if (!signal || downloadConsent.current) return
+    const enable = useSettingsStore.getState().settings.autoApkDownloadEnabled !== true
+    downloadConsent.current = signal
     try {
       if (enable && !await dialog.confirm({
-        title: t('updates.autoDownloadTitle'), message: t('updates.autoDownloadConsent'), signal: controller.signal,
+        title: t('updates.autoDownloadTitle'), message: t('updates.autoDownloadConsent'), signal,
         renderBody: () => <ApkAutomaticDownloadConsent />,
         confirmLabel: t('updates.enableAutoDownload'), cancelLabel: t('updates.notNow'), tone: 'amber',
       })) return
-      if (controller.signal.aborted || !mounted.current) return
+      if (signal.aborted) return
       useSettingsStore.getState().updateSettings({ autoApkDownloadEnabled: enable })
-      await flushPersistedSettings().catch(() => dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger' }))
+      await flushPersistedSettings().catch(() => {
+        if (!signal.aborted) dialog.toast({ title: t('settingsWorkspace.saveFailed'), tone: 'danger' })
+      })
     } finally {
-      if (downloadConsent.current === controller) downloadConsent.current = undefined
+      if (downloadConsent.current === signal) downloadConsent.current = undefined
     }
   }
   const reviewPrepared = async () => {
-    if (review.current || snapshot.stage !== 'prepared' || !snapshot.target) return
-    const expected = snapshot
-    const request = { controller: new AbortController(), approved: false }
+    const signal = focus.current
+    if (!signal || review.current || snapshot.stage !== 'prepared' || !snapshot.target) return
+    const request = { controller: new AbortController(), approved: false, snapshot }
     review.current = request
     setReviewing(true)
-    const finish = beginManualApkUpdateCheck()
+    const finish = beginManualApkUpdateCheck(request.controller.signal)
     try {
       const native = await import('@/platform/native/androidApkUpdates')
-      if (request.controller.signal.aborted || apkUpdateDeliverySession.getSnapshot() !== expected) return
+      if (request.controller.signal.aborted || apkUpdateDeliverySession.getSnapshot() !== snapshot) return
       const target = await prompt(snapshot.target, native.getVersionSnapshot(), {
         signal: request.controller.signal, cancelMeansIgnore: false, onApproved: () => { request.approved = true },
       })
       finish()
-      if (target && apkUpdateDeliverySession.getSnapshot() === expected) await apkUpdateDeliverySession.install(target)
+      if (target && apkUpdateDeliverySession.getSnapshot() === snapshot) await apkUpdateDeliverySession.install(target)
     } catch {
-      if (!request.controller.signal.aborted) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger' })
+      if (!signal.aborted && !request.controller.signal.aborted) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger' })
     } finally {
       finish()
-      if (review.current === request) { review.current = undefined; if (mounted.current) setReviewing(false) }
+      if (review.current === request) { review.current = undefined; setReviewing(false) }
     }
   }
   const readNotes = async () => {
-    if (!snapshot.target) return
-    const expected = snapshot
+    const signal = focus.current
+    const target = snapshot.target
+    if (!signal || !target) return
     try {
       const native = await import('@/platform/native/androidApkUpdates')
-      if (!mounted.current || apkUpdateDeliverySession.getSnapshot() !== expected) return
+      if (signal.aborted || apkUpdateDeliverySession.getSnapshot() !== snapshot) return
       const baseline = native.getVersionSnapshot()
-      dialog.notice({ title: t('updates.releaseNotes'), message: t('updates.preparedNotInstalled'),
-        renderBody: () => <ApkUpdateReleaseNotes release={expected.target!}
+      dialog.notice({ title: t('updates.releaseNotes'), message: t('updates.preparedNotInstalled'), signal,
+        renderBody: () => <ApkUpdateReleaseNotes release={target}
           installedVersion={baseline.appVersion} installedBuildVersion={baseline.buildVersion} /> })
     } catch {
-      if (mounted.current) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger' })
+      if (!signal.aborted && apkUpdateDeliverySession.getSnapshot() === snapshot) dialog.notice({ title: t('settings.apkUpdateFailed'), tone: 'danger' })
     }
   }
   const pending = snapshot.target && ['preparing', 'prepared', 'waiting', 'validating', 'cancelling', 'opening'].includes(snapshot.stage)

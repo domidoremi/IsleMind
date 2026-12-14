@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { appUpdateActivity } from '@/presentation/app-shell/appUpdateActivity'
 import { useSettingsStore } from '@/store/settingsStore'
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { clearAutomaticApkUpdatePromptSession } from '@/presentation/features/settings/apkUpdateInteraction'
@@ -8,6 +9,13 @@ import { ApkAutomaticDownloadConsent } from './ApkAutomaticDownloadConsent'
 import { ApkUpdateDeliverySettings } from './ApkUpdateDeliverySettings'
 
 const mockDialog = { confirm: jest.fn(), notice: jest.fn(), toast: jest.fn() }
+let mockFocused = true
+jest.mock('expo-router', () => ({
+  useFocusEffect: (callback: () => void | (() => void)) => {
+    const React = require('react')
+    React.useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused])
+  },
+}))
 jest.mock('./ApkAutomaticDownloadConsent', () => ({ ApkAutomaticDownloadConsent: () => null }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => ({
@@ -50,6 +58,7 @@ function deferred<T>() {
 }
 beforeEach(() => {
   jest.clearAllMocks()
+  mockFocused = true
   clearAutomaticApkUpdatePromptSession()
   useSettingsStore.setState({ ...initial,
     updateSettings: async (patch) => useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, ...patch } }),
@@ -116,6 +125,65 @@ it('fences repeated enable taps and a confirmation that resolves after Settings 
   expect(signal.aborted).toBe(true)
   await act(() => confirmation.resolve(true))
   expect(useSettingsStore.getState().settings.autoApkDownloadEnabled).toBe(false)
+})
+
+it('lets a new download consent replace the old one on return without applying its late result', async () => {
+  const old = deferred<boolean>()
+  const current = deferred<boolean>()
+  mockDialog.confirm.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+  const screen = await render(<ApkUpdateDeliverySettings />)
+  const toggle = () => fireEvent.press(screen.getByRole('switch', { name: 'updates.autoDownload' }))
+  await toggle()
+  const previous = mockDialog.confirm.mock.calls[0][0]
+  mockFocused = false
+  await screen.rerender(<ApkUpdateDeliverySettings />)
+  mockFocused = true
+  await screen.rerender(<ApkUpdateDeliverySettings />)
+  await toggle()
+  await act(() => old.resolve(true))
+  expect(useSettingsStore.getState().settings.autoApkDownloadEnabled).toBe(false)
+  expect(flushPersistedSettings).not.toHaveBeenCalled()
+  expect(previous.signal.aborted).toBe(true)
+  await toggle()
+  expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+  await act(() => current.resolve(true))
+  expect(useSettingsStore.getState().settings.autoApkDownloadEnabled).toBe(true)
+  expect(flushPersistedSettings).toHaveBeenCalledTimes(1)
+})
+
+it.each(['blur', 'replacement'] as const)('revokes an unfinished review on %s and immediately admits a fresh review', async reason => {
+  binding.publish({ stage: 'prepared', target, approved: false })
+  const old = deferred<boolean>()
+  const current = deferred<boolean>()
+  mockDialog.confirm.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+  const screen = await render(<ApkUpdateDeliverySettings />)
+  const button = () => screen.getByRole('button', { name: 'updates.reviewPrepared' })
+  await fireEvent.press(button())
+  const previous = mockDialog.confirm.mock.calls[0][0]
+  const next = reason === 'blur' ? target : { ...target, version: '1.2.1', versionCode: 13 }
+  try {
+    if (reason === 'blur') {
+      mockFocused = false
+      await screen.rerender(<ApkUpdateDeliverySettings />)
+      mockFocused = true
+      await screen.rerender(<ApkUpdateDeliverySettings />)
+    } else {
+      await act(() => binding.publish({ stage: 'prepared', target: next, approved: false }))
+    }
+    expect(previous.signal.aborted).toBe(true)
+    expect(appUpdateActivity.getSnapshot().blocked).toBe(false)
+    expect(button()).toBeEnabled()
+    await fireEvent.press(button())
+    await act(() => old.resolve(true))
+    expect(button()).toBeDisabled()
+    expect(install).not.toHaveBeenCalled()
+    await act(() => current.resolve(true))
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(install).toHaveBeenCalledWith(expect.objectContaining({ versionCode: next.versionCode }))
+    expect(cancel).not.toHaveBeenCalled()
+  } finally {
+    await act(() => { old.resolve(false); current.resolve(false) })
+  }
 })
 
 it('prepared-review cancellation neither ignores the version nor approves installation', async () => {
