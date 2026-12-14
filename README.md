@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.168` |
-| Source Android versionCode | `293` |
+| Current source version | `1.1.169` |
+| Source Android versionCode | `294` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,6 +61,8 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- If the app cannot read all local conversations, it stops backups that include conversations or Tavern workspaces and explains why. You can still back up other categories, such as documents, separately.
+- The app no longer marks the first usage import from older conversations as complete after a partial read. Reopen usage statistics to retry once the conversations are readable again.
 - If a restore would exceed the limit for Tavern workspaces or conversation links, the app tells you which limit applies and shows the maximum. Replacing an entry does not count it twice.
 - When restoring only Tavern workspaces, the app stops if it cannot read all local conversations. This preserves existing conversation links.
 - At the limit for Tavern workspaces or conversation links, the app blocks new entries of that kind. You can still open existing workspaces and change or remove links.
@@ -161,7 +163,7 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Portable backup imports reject duplicate skill or MCP server IDs before preview or restore.
 - Cancelled conversation page requests stop before initiating SQLite reads.
 
-[Full source update notes](docs/release/v1.1.168.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.169.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -335,7 +337,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.168-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.169-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
