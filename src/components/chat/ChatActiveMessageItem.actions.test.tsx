@@ -2,6 +2,7 @@ import { act, fireEvent, render } from '@testing-library/react-native'
 import { router } from 'expo-router'
 import { regenerateLastConversationAssistant, retryConversationMessage, resumePausedConversationMessage, stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
+import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { speakText } from '@/services/speech'
 import type { Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
@@ -90,6 +91,7 @@ function fixture(action: typeof actions[number] | 'latest retry') {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockChatState.currentId = 'source'
   mockControlActions = {} as typeof mockControlActions
   jest.mocked(retryConversationMessage).mockResolvedValue(undefined)
   jest.mocked(resumePausedConversationMessage).mockResolvedValue(true)
@@ -319,24 +321,31 @@ it('keeps the current answer-selection failure visible and allows an explicit re
   } finally { await view.unmount() }
 })
 
-it.each(actions.flatMap(action => (['accept', 'reject'] as const).map(outcome => ({ action, outcome }))))(
-  'ignores a delayed $outcome for $action after its page lifetime ends and returns', async ({ action, outcome }) => {
+const confirmations = actions.flatMap(action => (['accept', 'reject'] as const).map(outcome => ({ action, outcome })))
+it.each(confirmations.flatMap(input => (['page change', 'restore'] as const).map(change => ({ ...input, change }))))(
+  'ignores a delayed $outcome for $action after a $change', async ({ action, outcome, change }) => {
     const { props, controller, original } = fixture(action)
-    let accept!: (value: boolean) => void, reject!: (error: Error) => void
-    jest.mocked(props.dialog.confirm).mockImplementationOnce(() => new Promise((resolve, fail) => { accept = resolve; reject = fail }))
+    const pending = Promise.withResolvers<boolean>()
+    jest.mocked(props.dialog.confirm).mockReturnValueOnce(pending.promise)
     const view = await render(<ChatActiveMessageItem {...props} />)
     try {
       const oldPress = mockBubbleActions[action]
       await fireEvent.press(view.getByRole('button', { name: action }))
       expect(props.dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
-      controller.abort()
-      const current = new AbortController()
-      await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => current.signal} />)
+      let current = controller
+      if (change === 'restore') {
+        await withConversationStoreRestore(async () => undefined)
+        expect(controller.signal.aborted).toBe(false)
+      } else {
+        controller.abort()
+        current = new AbortController()
+        await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => current.signal} />)
+      }
       await act(async () => {
-        if (outcome === 'accept') accept(true)
-        else reject(new Error('Synthetic delayed confirmation failure'))
+        if (outcome === 'accept') pending.resolve(true)
+        else pending.reject(new Error('Synthetic delayed confirmation failure'))
       })
-      await act(() => oldPress())
+      if (change === 'page change') await act(() => oldPress())
       expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
       expect(regenerateLastConversationAssistant).not.toHaveBeenCalled()
       expect(retryConversationMessage).not.toHaveBeenCalled()
@@ -351,6 +360,64 @@ it.each(actions.flatMap(action => (['accept', 'reject'] as const).map(outcome =>
     } finally { await view.unmount() }
   },
 )
+
+it.each(actions)('runs a current %s confirmation against the intended conversation', async action => {
+  const { props } = fixture(action)
+  jest.mocked(props.dialog.confirm).mockResolvedValueOnce(true)
+  if (action !== 'regenerate') jest.mocked(branchConversationFromMessage).mockImplementationOnce(() => {
+    mockChatState.currentId = 'draft'
+    return 'draft'
+  })
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: action }))
+    if (action === 'regenerate') {
+      expect(props.onDismissLink).toHaveBeenCalledTimes(1)
+      expect(regenerateLastConversationAssistant).toHaveBeenCalledWith('source')
+      expect(branchConversationFromMessage).not.toHaveBeenCalled()
+      expect(router.push).not.toHaveBeenCalled()
+    } else {
+      expect(branchConversationFromMessage).toHaveBeenCalledWith('source', 'answer')
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/chat/[id]', params: { id: 'draft', returnTo: 'chat' } })
+      if (action === 'branch retry') expect(regenerateLastConversationAssistant).toHaveBeenCalledWith('draft')
+      else expect(regenerateLastConversationAssistant).not.toHaveBeenCalled()
+    }
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
+it.each(['current', 'restored', 'switched'] as const)('reports a branch retry failure only in the selected draft (%s)', async state => {
+  const { props } = fixture('branch retry')
+  const pending = Promise.withResolvers<void>()
+  jest.mocked(props.dialog.confirm).mockResolvedValueOnce(true)
+  jest.mocked(branchConversationFromMessage).mockImplementationOnce(() => {
+    mockChatState.currentId = 'draft'
+    return 'draft'
+  })
+  jest.mocked(regenerateLastConversationAssistant).mockReturnValueOnce(pending.promise)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'branch retry' }))
+    expect(regenerateLastConversationAssistant).toHaveBeenCalledWith('draft')
+    if (state === 'restored') await withConversationStoreRestore(async () => undefined)
+    if (state === 'switched') mockChatState.currentId = 'source'
+    await act(() => pending.reject(new Error('Synthetic branch retry failure')))
+    expect(props.dialog.toast).toHaveBeenCalledTimes(state === 'current' ? 1 : 0)
+  } finally { await view.unmount() }
+})
+
+it('does not open a confirmation or retry the latest answer during restore', async () => {
+  const { props } = fixture('latest retry')
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await withConversationStoreRestore(async () => {
+      for (const action of actions) await fireEvent.press(view.getByRole('button', { name: action }))
+    })
+    expect(props.dialog.confirm).not.toHaveBeenCalled()
+    expect(retryConversationMessage).not.toHaveBeenCalled()
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
 
 it.each(actions)('does not start %s from a retired page callback', async action => {
   const { props, controller, original } = fixture(action)
@@ -399,17 +466,18 @@ it('retries the latest interrupted answer once without opening a branch confirma
   } finally { await view.unmount() }
 })
 
-it.each([false, true])('shows a latest-answer retry failure only while its page remains active (retired: %s)', async retired => {
+it.each(['current', 'retired', 'restored'] as const)('shows a latest-answer retry failure only in the original chat (%s)', async state => {
   const { props, controller } = fixture('latest retry')
-  let reject!: (error: Error) => void
-  jest.mocked(retryConversationMessage).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+  const pending = Promise.withResolvers<void>()
+  jest.mocked(retryConversationMessage).mockReturnValueOnce(pending.promise)
   const view = await render(<ChatActiveMessageItem {...props} />)
   try {
     await fireEvent.press(view.getByRole('button', { name: 'branch retry' }))
-    if (retired) controller.abort()
-    await act(() => reject(new Error('Synthetic delayed retry failure')))
+    if (state === 'retired') controller.abort()
+    if (state === 'restored') await withConversationStoreRestore(async () => undefined)
+    await act(() => pending.reject(new Error('Synthetic delayed retry failure')))
     expect(retryConversationMessage).toHaveBeenCalledTimes(1)
-    expect(props.dialog.toast).toHaveBeenCalledTimes(retired ? 0 : 1)
+    expect(props.dialog.toast).toHaveBeenCalledTimes(state === 'current' ? 1 : 0)
     expect(props.dialog.confirm).not.toHaveBeenCalled()
     expect(branchConversationFromMessage).not.toHaveBeenCalled()
   } finally { await view.unmount() }
