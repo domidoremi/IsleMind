@@ -63,6 +63,7 @@ export interface ConversationReplyDispatchControllerDependencies<
     options: ConversationReplyWorkflowStartOptions<TManifest, TBlockedState>,
   ): Promise<void>
   startAssistantReply(conversationId: string): Promise<void>
+  isConversationCurrent?(conversationId: string): boolean
   reportError(message: string): void
   sendFailedFallback(): string
 }
@@ -84,10 +85,6 @@ export function createConversationReplyDispatchController<
     TBlockedState
   >,
 ): ConversationReplyDispatchController {
-  const reportStartupFailure = (error: unknown): void => {
-    dependencies.reportError(composeUserFacingError(dependencies.sendFailedFallback(), extractUserFacingErrorDetail(error)))
-  }
-
   return {
     async dispatch({
       conversation,
@@ -101,13 +98,16 @@ export function createConversationReplyDispatchController<
       const normalizedContent = dependencies.normalizeContent(content)
       if (!normalizedContent && attachments.length === 0) return
 
+      const restoreChanged = () => isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()
+      const reportStartupFailure = (error: unknown): void => {
+        if (restoreChanged() || dependencies.isConversationCurrent?.(conversation.id) === false) return
+        dependencies.reportError(composeUserFacingError(dependencies.sendFailedFallback(), extractUserFacingErrorDetail(error)))
+      }
       const normalizedWorkflowId = workflowId?.trim()
       const startsStructuredWorkflow = Boolean(normalizedWorkflowId)
         || requestedOutput === 'work-artifact'
       if (!startsStructuredWorkflow) {
-        void dependencies.startAssistantReply(conversation.id).catch((error: unknown) => {
-          reportStartupFailure(error)
-        })
+        void dependencies.startAssistantReply(conversation.id).catch(reportStartupFailure)
         return
       }
 
@@ -116,7 +116,7 @@ export function createConversationReplyDispatchController<
         conversation,
         settings,
       )
-      if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) {
+      if (restoreChanged()) {
         throw new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
       }
       const limits = dependencies.resolveWorkflowRunLimits(settings)
@@ -127,9 +127,7 @@ export function createConversationReplyDispatchController<
         enabledWorkflowIds: decisionContext.enabledWorkflowIds,
         blockedWorkflowStates: decisionContext.blockedWorkflowStates,
         limits,
-      }).catch((error: unknown) => {
-        reportStartupFailure(error)
-      })
+      }).catch(reportStartupFailure)
     },
   }
 }

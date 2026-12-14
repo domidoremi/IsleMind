@@ -1,4 +1,5 @@
 import { initializeConversationReplyStart } from './conversationReplyStart'
+import { startConversationAssistantReplyAfterHistoryProjection } from './conversationAssistantReplyStartRuntime'
 import { resolveConversationChatWorkflowAssistantMessage } from './conversationChatWorkflowResolutionRuntime'
 import { cancelConversationAssistantDetachedWork, conversationAssistantDetachedWorkRegistry } from './conversationAssistantDetachedWorkRegistry'
 import { asAssistantRunId } from '@/core'
@@ -16,6 +17,7 @@ import type { Settings } from '@/types/settingsContracts'
 
 let mockRuntime: ConversationMessageRuntime
 let mockConversation: Conversation | undefined
+let mockCurrentId: string | null
 let mockProvider: AIProvider | undefined
 let mockSettings: Settings
 const mockHydrate = jest.fn()
@@ -25,6 +27,7 @@ const mockPausedResume = jest.fn()
 const mockRevalidatePausedRoute = jest.fn()
 const mockStop = jest.fn()
 const mockAddMessage = jest.fn()
+const mockUpdateMessage = jest.fn()
 const mockStartTask = jest.fn()
 const mockStartWorkflow = jest.fn()
 const mockSetActiveStream = jest.fn()
@@ -46,9 +49,10 @@ let mockActiveStreams: Map<string, boolean>
 let mockLiveStreamingStore: typeof import('@/store/chatStreamingStore').useChatStreamingStore | undefined
 
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({
+  currentId: mockCurrentId,
   conversations: mockConversation ? [mockConversation] : [],
   addMessage: mockAddMessage, removeMessage: jest.fn(),
-  transitionMessageLifecycle: mockLifecycle, updateMessage: jest.fn(), setError: mockSetError,
+  transitionMessageLifecycle: mockLifecycle, updateMessage: mockUpdateMessage, setError: mockSetError,
   commitStreamingContent: mockCommitStreamingText, commitStreamingTraceSnapshot: mockCommitStreamingTraces,
   persistStreamingContentSnapshot: mockPersistStreamingText, flushStreamingMessage: mockPersistStreaming,
 }) } }))
@@ -57,6 +61,7 @@ jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: () => 
 }) } }))
 jest.mock('@/store/chatStreamingStore', () => ({ useChatStreamingStore: { getState: () => mockLiveStreamingStore?.getState() ?? ({
   activeStreams: mockActiveStreams, setStreaming: mockSetStreaming,
+  commitStreamingText: mockCommitStreamingText, commitStreamingTraces: mockCommitStreamingTraces,
   clearStreaming: mockClearStreaming, flushStreamingMessage: mockFlushStreaming,
 }) } }))
 jest.mock('@/presentation/features/conversations/conversationMessageRuntimeBinding', () => ({
@@ -102,7 +107,7 @@ jest.mock('@/presentation/features/conversations/chatWorkspaceReviewCommand', ()
   bindChatWorkspaceReviewRuntime: jest.fn(), releaseChatWorkspaceReviewRuntime: jest.fn(),
 }))
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({ stopConversationMessage: (...args: unknown[]) => mockStop(...args) }))
-jest.mock('@/services/chatErrorUtils', () => ({ classifyChatError: jest.fn(), toUserFacingError: jest.fn() }))
+jest.mock('@/services/chatErrorUtils', () => ({ classifyChatError: jest.fn(), toUserFacingError: (message: string) => message }))
 jest.mock('@/services/chatMessageUtils', () => ({ normalizeUserContent: (content: string) => content.trim() }))
 jest.mock('@/services/tokenUsage', () => ({ buildEstimatedUsage: jest.fn(), estimateTextTokens: jest.fn() }))
 jest.mock('@/i18n/service', () => ({ st: (key: string) => key }))
@@ -142,6 +147,7 @@ beforeAll(() => initializeConversationReplyStart())
 beforeEach(() => {
   jest.clearAllMocks()
   mockLiveStreamingStore = undefined
+  mockCurrentId = 'conversation'
   mockConversation = {
     id: 'conversation', title: 'Review', providerId: 'provider', model: 'reviewed-model',
     systemPrompt: '', temperature: 0, maxTokens: 128, createdAt: 1, updatedAt: 1,
@@ -206,6 +212,54 @@ function resumedEvent(): Parameters<ConversationRunProjection>[0] {
   const next = event()
   return { ...next, run: { ...next.run, journalSequence: 10 }, journalEntry: { ...next.journalEntry!, sequence: 10, type: 'run.resumed' } }
 }
+
+describe.each(['ordinary', 'workflow', 'workflow fallback'] as const)('%s startup feedback', kind => {
+  it.each(['selected', 'switched', 'restored'] as const)('only shows late failures in the original chat (%s)', async state => {
+    const ready = deferred<void>()
+    const fail = async () => { await ready.promise; throw new Error('reply failed') }
+    const ordinary = jest.mocked(startConversationAssistantReplyAfterHistoryProjection)
+    if (kind === 'workflow') mockStop.mockImplementationOnce(fail)
+    else ordinary.mockImplementationOnce(fail)
+    await mockRuntime.dispatchAfterUserProjection({ conversation: mockConversation!, content: 'Question',
+      requestedOutput: kind === 'ordinary' ? 'reply' : 'work-artifact' })
+    if (kind === 'workflow fallback') {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const [{ executor, cancellationSignal }] = mockStartWorkflow.mock.calls[0]
+      jest.mocked(resolveConversationChatWorkflowAssistantMessage).mockResolvedValueOnce({
+        handled: false, reply: { handled: false, content: '', status: 'skipped', traces: [] },
+      })
+      await executor.execute({ run: { id: 'workflow-run' }, signal: cancellationSignal })
+    }
+    expect(kind === 'workflow' ? mockStop : ordinary).toHaveBeenCalledTimes(1)
+    if (state === 'switched') mockCurrentId = 'other-chat'
+    if (state === 'restored') await withConversationStoreRestore(async () => {
+      mockConversation = { ...mockConversation!, messages: [] }
+    })
+    ready.resolve()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(mockSetError).toHaveBeenCalledTimes(state === 'selected' ? 1 : 0)
+    if (state === 'selected') expect(mockSetError).toHaveBeenCalledWith(expect.stringContaining('reply failed'))
+  })
+})
+
+it.each(['selected', 'switched'] as const)('keeps workflow failures on the original message (%s)', async state => {
+  const completion = deferred<{ ok: false; error: Error }>()
+  mockAddMessage.mockImplementationOnce((_id, message) => {
+    mockConversation = { ...mockConversation!, messages: [message] }
+  })
+  mockStartWorkflow.mockReturnValueOnce({ runId: 'workflow-run', completion: completion.promise })
+  const reply = mockRuntime.startConfirmedWorkflowReply(mockConversation!, 'Question', {
+    explicitToolRequest: { toolId: 'fixture.read' }, limits: {}, userConfirmed: true,
+  })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(mockStartWorkflow).toHaveBeenCalledTimes(1)
+  if (state === 'switched') mockCurrentId = 'other-chat'
+  completion.resolve({ ok: false, error: new Error('workflow failed') })
+  await reply
+  expect(mockUpdateMessage).toHaveBeenCalledWith('conversation', mockAddMessage.mock.calls[0][1].id,
+    expect.objectContaining({ status: 'error', content: 'workflow failed' }))
+  expect(mockSetError.mock.calls).toEqual(state === 'selected' ? [['workflow failed']] : [])
+})
 
 it.each(deletionStates)('does not start a structured reply when history deletion is %s after Stop settles', async state => {
   const stop = deferred<void>()

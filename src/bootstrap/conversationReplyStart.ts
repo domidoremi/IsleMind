@@ -14,7 +14,11 @@ import {
   startConversationTaskActivity,
 } from '@/modules/tasks'
 import { createConversationReplyDispatchController } from '@/presentation/features/conversations/conversationReplyDispatchController'
-import { captureConversationRestoreWriteGuard } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import {
+  captureConversationRestoreWriteGuard,
+  getConversationStoreRestoreRevision,
+  isConversationStoreRestoreBlocked,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
   bindConversationMessageRuntime,
   releaseConversationMessageRuntime,
@@ -61,6 +65,15 @@ import type { Message } from '@/types/chatContracts'
 
 function createMessageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function isConversationCurrent(conversationId: string): boolean {
+  return useChatStore.getState().currentId === conversationId
+}
+
+const replyFeedback = {
+  reportError: (message: string) => useChatStore.getState().setError(message),
+  sendFailedFallback: () => st('chat.replyStartFailedAfterSave'),
 }
 
 const startConversationChatWorkflowReply = createConversationChatWorkflowReplyStarter({
@@ -140,9 +153,11 @@ const startConversationChatWorkflowReply = createConversationChatWorkflowReplySt
   startOrdinaryReply: startConversationAssistantReplyAfterHistoryProjection,
   classifyChatError,
   toUserFacingError,
-  sendFailedFallback: () => st('chat.replyStartFailedAfterSave'),
-  reportError(message) {
-    useChatStore.getState().setError(message)
+  ...replyFeedback,
+  captureErrorVisibility(conversationId) {
+    const revision = getConversationStoreRestoreRevision()
+    return () => isConversationCurrent(conversationId) && !isConversationStoreRestoreBlocked()
+      && revision === getConversationStoreRestoreRevision()
   },
   buildEstimatedUsage,
   estimateTextTokens,
@@ -179,12 +194,8 @@ const conversationReplyDispatchController = createConversationReplyDispatchContr
   resolveWorkflowRunLimits: resolveWorkflowRunLimitsFromSettings,
   startWorkflowReply: startUserRequestedChatWorkflowReply,
   startAssistantReply: startUserRequestedAssistantReply,
-  reportError(message) {
-    useChatStore.getState().setError(message)
-  },
-  sendFailedFallback() {
-    return st('chat.replyStartFailedAfterSave')
-  },
+  ...replyFeedback,
+  isConversationCurrent,
 })
 
 const chatWorkspaceReviewRuntimeResolver = resolveChatWorkspaceReviewRuntime

@@ -130,6 +130,7 @@ export interface ConversationChatWorkflowReplyStartDependencies {
     input: ConversationChatWorkflowRuntimeInput,
   ): Promise<ConversationChatWorkflowRuntimeResolution>
   startOrdinaryReply(conversationId: string): Promise<void>
+  captureErrorVisibility?(conversationId: string): () => boolean
   classifyChatError(message: string): ChatErrorCode
   toUserFacingError(message: string): string
   sendFailedFallback(): string
@@ -162,6 +163,10 @@ export function createConversationChatWorkflowReplyStarter(
   ): Promise<void> => {
     const assertCanStart = dependencies.captureStartGuard?.()
     assertCanStart?.()
+    const isVisible = dependencies.captureErrorVisibility?.(conversation.id)
+    const reportError = (message: string) => {
+      if (isVisible?.() !== false) dependencies.reportError(message)
+    }
     const source = conversation
     const requestMessages = selectConversationRequestMessages(source)
     const requestMessage = requestMessages.findLast(message => message.role === 'user')
@@ -338,7 +343,7 @@ export function createConversationChatWorkflowReplyStarter(
                   error instanceof Error
                     ? error.message
                     : dependencies.sendFailedFallback()
-                dependencies.reportError(message)
+                reportError(message)
               })
             return { outputText: '', eventCount: 0 }
           },
@@ -373,6 +378,7 @@ export function createConversationChatWorkflowReplyStarter(
           assistantMessage.id,
           dependencies.toUserFacingError(completed.error.message),
           dependencies.classifyChatError(completed.error.message),
+          reportError,
         )
       }
     } catch (error) {
@@ -393,6 +399,7 @@ export function createConversationChatWorkflowReplyStarter(
         assistantMessage.id,
         dependencies.toUserFacingError(message),
         dependencies.classifyChatError(message),
+        reportError,
       )
     } finally {
       releaseTaskCancellation()
@@ -461,6 +468,7 @@ function finishWithError(
   messageId: string,
   content: string,
   errorCode: ChatErrorCode,
+  reportError: (message: string) => void,
 ): void {
   const active = dependencies.getActiveStream(conversationId)
   if (active?.messageId === messageId) {
@@ -498,7 +506,7 @@ function finishWithError(
     error: content,
     metadata: { errorCode, providerId: undefined },
   })
-  dependencies.reportError(content)
+  reportError(content)
 }
 
 function isReplyCancelled(
