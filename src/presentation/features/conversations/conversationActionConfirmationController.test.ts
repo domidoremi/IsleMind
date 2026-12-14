@@ -67,8 +67,9 @@ function pending(conversation: Conversation): Pending {
 }
 
 it.each((['catalog', 'stop'] as const).flatMap(boundary =>
-  (['resolved', 'rejected'] as const).map(outcome => ({ boundary, outcome })),
-))('keeps a fresh confirmation owned after an aborted $boundary is $outcome', async ({ boundary, outcome }) => {
+  (['departure', 'restore'] as const).flatMap(change =>
+    (['resolved', 'rejected'] as const).map(outcome => ({ boundary, change, outcome }))),
+))('keeps a fresh confirmation owned when $boundary is $outcome after $change', async ({ boundary, change, outcome }) => {
   const test = fixture()
   const previous = new AbortController(), current = new AbortController()
   const oldCatalog = deferred<{ id: string }[]>(), currentCatalog = deferred<{ id: string }[]>(), oldStop = deferred<void>()
@@ -79,14 +80,18 @@ it.each((['catalog', 'stop'] as const).flatMap(boundary =>
     test.stop.mockReturnValueOnce(oldStop.promise)
   }
   test.discover.mockReturnValueOnce(currentCatalog.promise)
-  const oldConfirmation = test.controller.confirm('conversation', 'response', previous.signal)
+  let restored = false
+  const oldConfirmation = test.controller.confirm('conversation', 'response', previous.signal, () => !restored)
   const oldOutcome = oldConfirmation.catch(error => error)
   let currentConfirmation: Promise<boolean> | undefined
   try {
     await Promise.resolve()
     await Promise.resolve()
     expect(test.stop).toHaveBeenCalledTimes(boundary === 'stop' ? 1 : 0)
-    previous.abort()
+    if (change === 'restore') {
+      restored = true
+      test.replace(makeConversation())
+    } else previous.abort()
     currentConfirmation = test.controller.confirm('conversation', 'response', current.signal)
     expect(test.discover).toHaveBeenCalledTimes(2)
     if (boundary === 'catalog') {

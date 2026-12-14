@@ -1214,7 +1214,7 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
   }, 15000,
 )
 
-it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+it.each((['back', 'covered', 'changed conversation', 'restored with the same content'] as const).flatMap(navigation =>
   (['shown', 'waiting for lookup'] as const).map(phase => ({ navigation, phase })),
 ))(
   'retires a pending-message operation confirmation $phase when its actual conversation route is $navigation', async ({ navigation, phase }) => {
@@ -1257,7 +1257,19 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
       } else expect(view.queryByText('agentTasks.confirmation')).toBeNull()
       const pending = confirming.mock.results[0].value
 
-      await act(() => {
+      if (navigation === 'restored with the same content') {
+        await act(() => withConversationStoreRestore(async () => {
+          const copy: Conversation = JSON.parse(JSON.stringify(source))
+          records.set(source.id, copy)
+          useChatStore.setState({ conversations: [copy, next] })
+        }))
+        expect(useChatStore.getState().currentId).toBe(source.id)
+        expect(view.getByTestId('selection-route-active')).toHaveTextContent(/^true$/)
+        if (phase === 'shown') {
+          await act(async () => { activateOldConfirmation?.({ nativeEvent: {} }); await pending })
+          activateOldConfirmation = undefined
+        }
+      } else await act(() => {
         if (navigation === 'back') router.back()
         if (navigation === 'covered') router.push('/settings')
         if (navigation === 'changed conversation') router.setParams({ id: next.id })
@@ -1277,12 +1289,13 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
       await act(async () => {
         unrelated = mockDialog.confirm({ title: 'Unrelated review', confirmLabel: 'Approve unrelated' })
         activateOldConfirmation?.({ nativeEvent: {} })
-        await pending
+        expect(await pending).toBe(false)
       })
       expect({ staleDialogVisible, resumed: jest.mocked(runtime.resumePendingModelOperation!).mock.calls.length })
         .toEqual({ staleDialogVisible: false, resumed: 0 })
       expect(view.queryByText('messageBubble.confirmAgentActionQueued')).toBeNull()
       expect(view.queryByText('messageBubble.confirmAgentActionUnavailable')).toBeNull()
+      expect(view.queryByText('messageBubble.confirmAgentActionFailed')).toBeNull()
       expect(view.getByText('Unrelated review')).toBeVisible()
       await fireEvent.press(view.getByRole('button', { name: 'Approve unrelated' }))
       expect(await unrelated).toBe(true)

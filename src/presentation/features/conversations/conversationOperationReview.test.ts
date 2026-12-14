@@ -1,4 +1,5 @@
 import { confirmConversationAction } from './conversationMessageActionCommand'
+import { withConversationStoreRestore } from './conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { Conversation } from '@/types/chatContracts'
@@ -125,6 +126,38 @@ it.each(['lookup', 'review'] as const)('does not resume after lifetime cancellat
   await expect(confirmConversationAction('conversation', 'response', review, lifetime.signal)).resolves.toBe(false)
   if (boundary === 'lookup') expect(review).not.toHaveBeenCalled()
   expect(mockResume).not.toHaveBeenCalled()
+})
+
+it.each(['entry', 'lookup', 'approve', 'decline'] as const)('invalidates a review across an identical restore at %s', async phase => {
+  const restore = () => withConversationStoreRestore(async () => {
+    useChatStore.setState({ conversations: [JSON.parse(JSON.stringify(conversation))] })
+  })
+  if (phase === 'lookup') mockLatest.mockImplementationOnce(async () => { await restore(); return run })
+  const review = jest.fn(async () => {
+    if (phase === 'approve' || phase === 'decline') await restore()
+    return phase === 'decline' ? 'decline' as const : true
+  })
+  const confirm = () => confirmConversationAction('conversation', 'response', review)
+  const result = phase === 'entry' ? await withConversationStoreRestore(confirm) : await confirm()
+  expect(result).toBe(false)
+  expect(mockLatest).toHaveBeenCalledTimes(phase === 'entry' ? 0 : 1)
+  expect(review).toHaveBeenCalledTimes(phase === 'approve' || phase === 'decline' ? 1 : 0)
+  expect(mockResume).not.toHaveBeenCalled()
+  await expect(confirmConversationAction('conversation', 'response', async () => true)).resolves.toBe(true)
+  expect(mockResume).toHaveBeenCalledTimes(1)
+})
+
+it('allows a new review before the pre-restore lookup settles', async () => {
+  const pending = Promise.withResolvers<AssistantRun>()
+  mockLatest.mockReturnValueOnce(pending.promise)
+  const review = jest.fn(async () => true)
+  const oldConfirmation = confirmConversationAction('conversation', 'response', review)
+  await withConversationStoreRestore(async () => undefined)
+  const freshConfirmation = confirmConversationAction('conversation', 'response', async () => true)
+  pending.resolve(run)
+  await expect(Promise.all([oldConfirmation, freshConfirmation])).resolves.toEqual([false, true])
+  expect(review).not.toHaveBeenCalled()
+  expect(mockResume).toHaveBeenCalledTimes(1)
 })
 
 it.each(['resolved', 'rejected'] as const)('lets a fresh lifetime review while an aborted lookup remains %s later', async outcome => {

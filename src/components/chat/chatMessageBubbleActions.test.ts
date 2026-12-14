@@ -386,7 +386,9 @@ it('does not enter confirmation from an expired chat lifetime', () => {
   expect(dialog.confirm).not.toHaveBeenCalled()
 })
 
-it.each(['resolved', 'rejected'] as const)('keeps a fresh review occupied after an aborted review is %s', async outcome => {
+it.each((['departure', 'restore'] as const).flatMap(change =>
+  (['resolved', 'rejected'] as const).map(outcome => ({ change, outcome })),
+))('keeps a fresh review occupied when the old review is $outcome after $change', async ({ change, outcome }) => {
   const previous = new AbortController(), current = new AbortController()
   let finishOld!: () => void, failOld!: () => void, finishCurrent!: () => void
   const oldCommand = new Promise<boolean>((resolve, reject) => {
@@ -398,7 +400,8 @@ it.each(['resolved', 'rejected'] as const)('keeps a fresh review occupied after 
   const target = { ...message, id: 'returned-review-' + outcome }
   try {
     confirmActionForMessage({ conversationId: 'qa', dialog, message: target, t, signal: previous.signal })
-    previous.abort()
+    if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+    else previous.abort()
     confirmActionForMessage({ conversationId: 'qa', dialog, message: target, t, signal: current.signal })
     expect(confirmConversationAction).toHaveBeenCalledTimes(2)
     if (outcome === 'resolved') finishOld()
@@ -423,7 +426,9 @@ it.each(['resolved', 'rejected'] as const)('keeps a fresh review occupied after 
   }
 })
 
-it.each(['success', 'rejection'] as const)('ignores a late workspace preview %s after leaving the chat', async outcome => {
+it.each((['departure', 'restore'] as const).flatMap(change =>
+  (['success', 'rejection'] as const).map(outcome => ({ change, outcome })),
+))('ignores a late workspace preview $outcome after $change', async ({ change, outcome }) => {
   const lifetime = new AbortController()
   let finish!: (diff: string) => void
   let fail!: (error: Error) => void
@@ -436,10 +441,12 @@ it.each(['success', 'rejection'] as const)('ignores a late workspace preview %s 
   confirmActionForMessage({ conversationId: 'qa', dialog, message: { ...message, id: 'late-preview-' + outcome }, t, signal: lifetime.signal })
   const pending = jest.mocked(confirmConversationAction).mock.results[0].value
   const diffSignal = jest.mocked(loadWorkspaceEditReview).mock.calls[0][1]
-  lifetime.abort()
+  if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+  else lifetime.abort()
   if (outcome === 'success') finish('Exact diff')
   else fail(new Error('Preview unavailable'))
   await pending
+  await Promise.resolve()
   await Promise.resolve()
   expect(diffSignal.aborted).toBe(true)
   expect(reviewed).toBe(false)
@@ -447,7 +454,9 @@ it.each(['success', 'rejection'] as const)('ignores a late workspace preview %s 
   expect(dialog.toast).not.toHaveBeenCalled()
 })
 
-it.each(['approval', 'unavailable decline'] as const)('ignores a late %s dialog result after leaving the chat', async kind => {
+it.each((['departure', 'restore'] as const).flatMap(change =>
+  (['approval', 'unavailable decline'] as const).map(kind => ({ change, kind })),
+))('ignores a late $kind dialog result after $change', async ({ change, kind }) => {
   const lifetime = new AbortController()
   let finish!: (confirmed: boolean) => void
   let reviewed: unknown
@@ -463,9 +472,11 @@ it.each(['approval', 'unavailable decline'] as const)('ignores a late %s dialog 
   await Promise.resolve()
   const pending = jest.mocked(confirmConversationAction).mock.results[0].value
   const signal = dialog.confirm.mock.calls[0][0].signal as AbortSignal | undefined
-  lifetime.abort()
+  if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+  else lifetime.abort()
   finish(true)
   await pending
+  await Promise.resolve()
   await Promise.resolve()
   expect(signal?.aborted).toBe(true)
   expect(reviewed).toBe(false)

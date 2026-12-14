@@ -41,7 +41,7 @@ type ChatMessageActionDialog = {
 }
 
 type ApplyStarterDraft = (draft: string) => void
-const reviewingActions = new Map<string, { signal?: AbortSignal }>()
+const reviewingActions = new Map<string, () => boolean>()
 
 export function copyChatMessageText({
   message,
@@ -164,32 +164,31 @@ export function confirmActionForMessage({
   signal?: AbortSignal
 }) {
   const key = conversationId + ':' + message.id
-  const previous = reviewingActions.get(key)
-  if (signal?.aborted || (previous && !previous.signal?.aborted)) return
-  const attempt = { signal }
-  reviewingActions.set(key, attempt)
+  const isCurrent = captureConversationFeedbackGuard(conversationId, signal)
+  if (!isCurrent() || reviewingActions.get(key)?.()) return
+  reviewingActions.set(key, isCurrent)
   let decision: boolean | 'decline' | undefined
   const controller = new AbortController()
   const abort = () => controller.abort()
   signal?.addEventListener('abort', abort, { once: true })
   if (signal?.aborted) abort()
   void confirmConversationAction(conversationId, message.id, async run => {
-    if (signal?.aborted) { decision = false; return false }
+    if (!isCurrent()) { decision = false; return false }
     const preview = agentConfirmationPreview(run)
     const pending = run.pendingModelOperation
     if (!preview || !pending || agentConfirmationExpiry(run, Date.now())?.expired) return false
     let diff: string | undefined
     try { diff = await loadWorkspaceEditReview(pending, controller.signal) } catch {
-      if (signal?.aborted) { decision = false; return false }
+      if (!isCurrent()) { decision = false; return false }
       // An unavailable diff blocks approval, not the user's ability to refuse.
       const decline = await dialog.confirm({ title: t('agentTasks.confirmation'),
         message: [t('chat.workspacePreviewUnavailable'), preview.operation].join('\n\n'),
         confirmLabel: t('agentTasks.decline'), cancelLabel: t('common.cancel'), tone: 'danger', signal: controller.signal })
-      if (signal?.aborted) { decision = false; return false }
+      if (!isCurrent()) { decision = false; return false }
       decision = decline ? 'decline' : false
       return decision
     }
-    if (signal?.aborted || agentConfirmationExpiry(run, Date.now())?.expired) { decision = false; return false }
+    if (!isCurrent() || agentConfirmationExpiry(run, Date.now())?.expired) { decision = false; return false }
     let declined = false
     const approved = await dialog.confirm({
       title: t('agentTasks.confirmation'),
@@ -201,19 +200,19 @@ export function confirmActionForMessage({
         onPress: () => { declined = true; controller.abort() } }),
     })
     // The explicit decline button aborts only its dialog, not the chat lifetime.
-    if (signal?.aborted) { decision = false; return false }
+    if (!isCurrent()) { decision = false; return false }
     decision = declined ? 'decline' : approved
     return decision
   }, signal)
     .then((confirmed) => {
-      if (signal?.aborted || decision === false) return
+      if (!isCurrent() || decision === false) return
       dialog.toast({
         title: confirmed ? t(decision === 'decline' ? 'agentTasks.code.confirmation_declined' : 'messageBubble.confirmAgentActionQueued') : t('messageBubble.confirmAgentActionUnavailable'),
         tone: confirmed ? 'mint' : 'amber',
       })
     })
     .catch((error) => {
-      if (!signal?.aborted) dialog.toast({
+      if (isCurrent()) dialog.toast({
         title: t('messageBubble.confirmAgentActionFailed'),
         message: userFacingErrorDetail(error) || t('messageBubble.confirmAgentActionFailedMessage'),
         tone: 'danger',
@@ -222,7 +221,7 @@ export function confirmActionForMessage({
     .finally(() => {
       signal?.removeEventListener('abort', abort)
       controller.abort()
-      if (reviewingActions.get(key) === attempt) reviewingActions.delete(key)
+      if (reviewingActions.get(key) === isCurrent) reviewingActions.delete(key)
     })
 }
 

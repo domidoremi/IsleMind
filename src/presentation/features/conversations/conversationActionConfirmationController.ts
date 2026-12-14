@@ -49,7 +49,7 @@ export interface ConversationActionConfirmationControllerDependencies<
 }
 
 export interface ConversationActionConfirmationController {
-  confirm(conversationId: string, assistantMessageId: string, signal?: AbortSignal): Promise<boolean>
+  confirm(conversationId: string, assistantMessageId: string, signal?: AbortSignal, isStoreCurrent?: () => boolean): Promise<boolean>
 }
 
 interface ConfirmationTarget<
@@ -83,7 +83,7 @@ export function createConversationActionConfirmationController<
     TRunLimits
   >,
 ): ConversationActionConfirmationController {
-  const confirming = new Map<string, { signal?: AbortSignal }>()
+  const confirming = new Map<string, () => boolean>()
 
   function readTarget(conversation: Conversation, assistantMessageId: string): ConfirmationTarget<TRequest, TPendingAction> | undefined {
     const assistantIndex = conversation.messages.findIndex((message) => message.id === assistantMessageId)
@@ -118,11 +118,10 @@ export function createConversationActionConfirmationController<
   }
 
   return {
-    async confirm(conversationId, assistantMessageId, signal) {
-      const previous = confirming.get(conversationId)
-      if (signal?.aborted || (previous && !previous.signal?.aborted)) return false
-      const attempt = { signal }
-      confirming.set(conversationId, attempt)
+    async confirm(conversationId, assistantMessageId, signal, isStoreCurrent) {
+      const isCurrent = () => !signal?.aborted && (isStoreCurrent?.() ?? true)
+      if (!isCurrent() || confirming.get(conversationId)?.()) return false
+      confirming.set(conversationId, isCurrent)
       try {
         const initialConversation = dependencies.getConversation(conversationId)
         if (!initialConversation) return false
@@ -132,7 +131,7 @@ export function createConversationActionConfirmationController<
         const manifests = await dependencies.listToolManifests()
 
         // Capture consent by value and revalidate after each asynchronous owner.
-        if (signal?.aborted) return false
+        if (!isCurrent()) return false
         const currentConversation = dependencies.getConversation(conversationId)
         if (!currentConversation) return false
         const current = readTarget(currentConversation, assistantMessageId)
@@ -142,21 +141,21 @@ export function createConversationActionConfirmationController<
           manifests,
         })) return false
 
-        if (signal?.aborted) return false
+        if (!isCurrent()) return false
         await dependencies.stopConversation(conversationId)
-        if (signal?.aborted) return false
+        if (!isCurrent()) return false
         const stoppedConversation = dependencies.getConversation(conversationId)
         const stopped = stoppedConversation && readTarget(stoppedConversation, assistantMessageId)
         if (!stopped || !sameConfirmationTarget(initial, stopped)) return false
 
         dependencies.removeMessage(conversationId, initial.assistantMessage.id)
         const nextConversation = dependencies.getConversation(conversationId)
-        if (!nextConversation || signal?.aborted
+        if (!nextConversation || !isCurrent()
           || !sameJsonValue(initial.context, snapshotConversationContext(nextConversation))
           || !sameJsonValue(initial.remainingMessages, nextConversation.messages)) return false
 
         const limits = dependencies.getRunLimits()
-        if (signal?.aborted) return false
+        if (!isCurrent()) return false
         await dependencies.startWorkflowReply(nextConversation, initial.previousUser.content, {
           explicitToolRequest: initial.request,
           limits,
@@ -164,7 +163,7 @@ export function createConversationActionConfirmationController<
         })
         return true
       } finally {
-        if (confirming.get(conversationId) === attempt) confirming.delete(conversationId)
+        if (confirming.get(conversationId) === isCurrent) confirming.delete(conversationId)
       }
     },
   }
