@@ -111,13 +111,18 @@ export function createKnowledgeQueryEmbeddingUseCase<Provider>(
         && (input.embeddingMode === 'provider' || providerVectorExists)
       ) {
         fallbackReason ??= 'provider_embedding_unavailable'
-        await raceWithAbort(
-          Promise.resolve(dependencies.notifyProviderUnsupported({
-            provider: input.provider,
-            ...(input.signal === undefined ? {} : { signal: input.signal }),
-          })),
-          input.signal,
-        )
+        try {
+          await raceWithAbort(
+            Promise.resolve(dependencies.notifyProviderUnsupported({
+              provider: input.provider,
+              ...(input.signal === undefined ? {} : { signal: input.signal }),
+            })).catch(() => undefined),
+            input.signal,
+          )
+        } catch {
+          throwIfAborted(input.signal)
+          // Diagnostic failures must not block local retrieval fallback.
+        }
       }
 
       if (providerReady && providerVectorExists && input.provider !== undefined) {

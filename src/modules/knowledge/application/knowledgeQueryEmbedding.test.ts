@@ -46,6 +46,31 @@ describe('knowledge query embedding fallback diagnostics', () => {
     expect(resolved).toEqual([{ source: 'local-hash', reason: 'provider_embedding_failed' }])
   })
 
+  it.each([
+    ['synchronously', () => { throw new Error('diagnostics unavailable') }],
+    ['asynchronously', async () => { throw new Error('diagnostics unavailable') }],
+  ] as const)('keeps local retrieval available when unsupported-provider diagnostics fail %s', async (_failureMode, notifyProviderUnsupported) => {
+    const resolved: unknown[] = []
+    const useCase = createKnowledgeQueryEmbeddingUseCase({
+      async embedWithOnnx() { return null },
+      async embedWithProvider() { throw new Error('unsupported provider must not be called') },
+      notifyProviderUnsupported,
+    })
+
+    const embedding = await useCase.resolve({
+      query: 'provider query',
+      availableSources: ['provider'],
+      embeddingMode: 'hybrid',
+      provider: { id: 'provider-1' },
+      providerConfigured: true,
+      providerSupportsEmbeddings: false,
+      onResolved: (notice) => resolved.push(notice),
+    })
+
+    expect(embedding.source).toBe('local')
+    expect(resolved).toEqual([{ source: 'local-hash', reason: 'provider_embedding_unavailable' }])
+  })
+
   it('reports a successful provider embedding without a fallback notice', async () => {
     const resolved: unknown[] = []
     const useCase = createKnowledgeQueryEmbeddingUseCase({
