@@ -7,6 +7,7 @@ import { WORK_ARTIFACT_WORKFLOW_CONTRACT } from '@/modules/integrations'
 import { summarizeWorkArtifact } from '@/utils/workArtifact'
 import { formatProcessTraceForCopy } from './tracePresentation'
 import { confirmConversationAction, saveConversationWorkflowSkillFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
+import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { loadWorkspaceEditReview } from '@/bootstrap/workspaceEditReview'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import { isWebClipboardWritePending, writeClipboardText } from '@/platform/native/clipboard'
@@ -15,7 +16,7 @@ import { confirmActionForMessage, continueChatAgentWorkflow, continueChatMessage
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }))
 jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('@/bootstrap/workspaceEditReview', () => ({ loadWorkspaceEditReview: jest.fn() }))
-jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: jest.fn() } }))
+jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ currentId: 'qa' }) } }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: { getState: jest.fn() } }))
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({ stopConversationMessage: jest.fn() }))
 jest.mock('@/presentation/features/conversations/conversationMessageActionCommand', () => ({
@@ -45,14 +46,17 @@ it('does not open skill-save confirmation from an expired lifetime', () => {
   expect(refreshSkills).not.toHaveBeenCalled()
 })
 
-it.each(['accept', 'reject'] as const)('ignores a departed skill-save confirmation that %ss late', async outcome => {
+it.each((['departure', 'restore'] as const).flatMap(change =>
+  (['accept', 'reject'] as const).map(outcome => ({ change, outcome })),
+))('ignores a late skill-save confirmation ($outcome) after $change', async ({ change, outcome }) => {
   const controller = new AbortController(), refreshSkills = jest.fn(async () => {})
   let accept!: (confirmed: boolean) => void, reject!: (error: Error) => void
   dialog.confirm.mockReturnValueOnce(new Promise<boolean>((resolve, fail) => { accept = resolve; reject = fail }))
   jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({ ok: true, status: 'saved', skillName: 'Synthetic skill' })
   const input = { conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }
   saveWorkflowSkillFromMessage(input)
-  controller.abort()
+  if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+  else controller.abort()
   await act(async () => {
     if (outcome === 'accept') accept(true)
     else reject(new Error('Synthetic late confirmation failure'))
@@ -62,8 +66,10 @@ it.each(['accept', 'reject'] as const)('ignores a departed skill-save confirmati
   expect(dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
 })
 
-it.each((['saving', 'refreshing'] as const).flatMap(phase => (['resolve', 'reject'] as const).map(outcome => ({ phase, outcome }))))(
-  'retires skill-save feedback when $phase will $outcome after departure', async ({ phase, outcome }) => {
+it.each((['departure', 'restore'] as const).flatMap(change =>
+  (['saving', 'refreshing'] as const).flatMap(phase => (['resolve', 'reject'] as const).map(outcome => ({ change, phase, outcome }))),
+))(
+  'retires skill-save feedback when $phase will $outcome after $change', async ({ change, phase, outcome }) => {
     const controller = new AbortController(), refreshSkills = jest.fn(async () => {})
     let finish!: () => void, reject!: (error: Error) => void
     const pending = new Promise<void>((resolve, fail) => { finish = resolve; reject = fail })
@@ -77,7 +83,8 @@ it.each((['saving', 'refreshing'] as const).flatMap(phase => (['resolve', 'rejec
     const input = { conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }
     saveWorkflowSkillFromMessage(input)
     await waitFor(() => expect(phase === 'saving' ? saveConversationWorkflowSkillFromMessage : refreshSkills).toHaveBeenCalledTimes(1))
-    controller.abort()
+    if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+    else controller.abort()
     await act(async () => {
       if (outcome === 'resolve') finish()
       else reject(new Error('Synthetic late save completion failure'))
@@ -135,6 +142,33 @@ it('does not delete a message when a departed confirmation adapter accepts late'
   expect(removeMessage).not.toHaveBeenCalled()
   expect(dialog.toast).not.toHaveBeenCalled()
   expect(dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
+})
+
+it('does not offer single-message deletion or skill saving during a restore', async () => {
+  const removeMessage = jest.fn()
+  dialog.confirm.mockResolvedValue(true)
+  await withConversationStoreRestore(async () => {
+    deleteChatMessageWithConfirmation({ conversationId: 'qa', dialog, message, removeMessage, t })
+    saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message, refreshSkills: jest.fn(), t })
+  })
+  expect(dialog.confirm).not.toHaveBeenCalled()
+  expect(removeMessage).not.toHaveBeenCalled()
+  expect(saveConversationWorkflowSkillFromMessage).not.toHaveBeenCalled()
+})
+
+it('requires a new confirmation to delete a restored message with the same ID', async () => {
+  const pending = Promise.withResolvers<boolean>()
+  const removeMessage = jest.fn()
+  const input = { conversationId: 'qa', dialog, message, removeMessage, t, signal: new AbortController().signal }
+  dialog.confirm.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)
+  deleteChatMessageWithConfirmation(input)
+  expect(dialog.confirm).toHaveBeenCalledTimes(1)
+  await withConversationStoreRestore(async () => undefined)
+  pending.resolve(true)
+  await pending.promise
+  expect(removeMessage).not.toHaveBeenCalled()
+  await act(async () => deleteChatMessageWithConfirmation({ ...input, message: { ...message, content: 'Restored text' } }))
+  expect(removeMessage.mock.calls).toEqual([['qa', message.id]])
 })
 
 describe.each([

@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 import { createElement, type ReactNode } from 'react'
 
+import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import {
   confirmConversationAction,
   copyConversationMessageFinalText,
@@ -240,7 +241,8 @@ export function saveWorkflowSkillFromMessage({
   t: TFunction
   signal?: AbortSignal
 }) {
-  if (signal?.aborted) return
+  const isCurrent = captureConversationFeedbackGuard(conversationId, signal)
+  if (!isCurrent()) return
   const confirmOptions = buildWorkflowSkillSaveConfirmOptions(message, t)
   void dialog.confirm({
     title: t('messageBubble.saveAgentWorkflowTitle'),
@@ -252,12 +254,12 @@ export function saveWorkflowSkillFromMessage({
     metrics: confirmOptions.metrics,
     signal,
   }).then((confirmed) => {
-    if (!confirmed || signal?.aborted) return
+    if (!confirmed || !isCurrent()) return
     return saveConversationWorkflowSkillFromMessage(conversationId, message.id)
       .then(async (result) => {
-        if (signal?.aborted) return
+        if (!isCurrent()) return
         if (result.ok) await refreshSkills()
-        if (signal?.aborted) return
+        if (!isCurrent()) return
         dialog.toast({
           title: result.ok
             ? result.status === 'already_saved'
@@ -269,7 +271,7 @@ export function saveWorkflowSkillFromMessage({
         })
       })
   }).catch((error) => {
-    if (signal?.aborted) return
+    if (!isCurrent()) return
     dialog.toast({
       title: t('messageBubble.saveAgentWorkflowFailed'),
       message: userFacingErrorDetail(error) || t('messageBubble.saveAgentWorkflowFailedMessage'),
@@ -293,7 +295,8 @@ export function deleteChatMessageWithConfirmation({
   t: TFunction
   signal?: AbortSignal
 }) {
-  if (signal?.aborted) return
+  const isCurrent = captureConversationFeedbackGuard(conversationId, signal)
+  if (!isCurrent()) return
   void dialog.confirm({
     title: t('messageBubble.deleteConfirmTitle'),
     message: t('messageBubble.deleteConfirmMessage'),
@@ -302,6 +305,6 @@ export function deleteChatMessageWithConfirmation({
     tone: 'danger',
     signal,
   }).then((confirmed) => {
-    if (confirmed && !signal?.aborted) removeMessage(conversationId, message.id)
+    if (confirmed && isCurrent()) removeMessage(conversationId, message.id)
   }).catch(() => {})
 }
