@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.178",
-  "sourceAndroidVersionCode": 303,
-  "includedThroughCommit": "7a1246e818b2413a13ec2fd8dbd75003a5298f7d",
+  "sourceVersion": "1.1.179",
+  "sourceAndroidVersionCode": 304,
+  "includedThroughCommit": "733520b59462bc0dbde835b86e982f87ef6118aa",
   "lastUpdate": {
-    "date": "2026-12-14",
-    "previousVersion": "1.1.177",
-    "previousVersionCommit": "faf127ca5394b19e1fb623133aea263ca6412d25",
-    "previousIncludedThroughCommit": "2e19c239808abf115293cf4def29711ba846c79d",
+    "date": "2026-12-15",
+    "previousVersion": "1.1.178",
+    "previousVersionCommit": "c9941324036de5747161d6a908aa8260ecec0156",
+    "previousIncludedThroughCommit": "7a1246e818b2413a13ec2fd8dbd75003a5298f7d",
     "verifiedLatestPushes": [
-      "3fa20624fd03be8ecf7e541c4b37fae660f01a5e",
-      "7a1246e818b2413a13ec2fd8dbd75003a5298f7d"
+      "235806975347224f6b1ea45d90ceeb7e2df382b6",
+      "733520b59462bc0dbde835b86e982f87ef6118aa"
     ],
-    "checkpointReason": "返回聊天遇到列表延迟挂载时重试恢复阅读位置，超时后可继续记录。技能更新中断共享读取后，等待中的聊天页面重新加载文档和记忆引用。系统时间回拨不再延长缓存有效期。阅读位置与消息列表、来源缓存与消息操作的回归测试、产品体验兼容性脚本及 TypeScript 检查通过。真机和浏览器交互还没验证。"
+    "checkpointReason": "两项修复影响返回聊天后阅读和发送消息的主要流程。页面切换中断滚动时，列表会清除旧手势状态，保留跟随或阅读选择。发送消息后，旧的阅读位置和回复跳转不会再覆盖最新消息。滚动、阅读恢复、消息定位、发送与输入框回归测试、TypeScript 和移动布局检查通过。Android、iOS 真机和浏览器交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
