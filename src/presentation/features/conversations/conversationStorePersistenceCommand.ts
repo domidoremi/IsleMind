@@ -24,6 +24,7 @@ let restoreInProgress = false
 let restorePending = false
 let restoreRevision = 0
 const cancelOnRestore = new Set<AbortController>()
+const restoreListeners = new Set<() => void>()
 const pendingRecordDeletions = new Map<string, { count: number; committed: boolean }>()
 type PendingConversationRename = { title: string; updatedAt: number; committed: boolean }
 const pendingRecordRenames = new Map<string, Set<PendingConversationRename>>()
@@ -120,6 +121,17 @@ export function isConversationStoreRevisionCurrent(revision: number): boolean {
   return !isConversationStoreRestoreBlocked() && revision === getConversationStoreRestoreRevision()
 }
 
+export function subscribeConversationStoreRestore(listener: () => void): () => void {
+  restoreListeners.add(listener)
+  return () => { restoreListeners.delete(listener) }
+}
+
+function notifyRestoreListeners(): void {
+  for (const listener of restoreListeners) {
+    try { listener() } catch { /* A UI observer cannot interrupt recovery. */ }
+  }
+}
+
 /** Bind a caller-owned operation to the current store until it settles. */
 export function abortOnConversationStoreRestore(controller: AbortController): () => void {
   if (isConversationStoreRestoreBlocked()) controller.abort()
@@ -161,11 +173,13 @@ export async function withConversationStoreRestore<Value>(work: (controls: {
   try {
     for (const controller of cancelOnRestore) controller.abort()
     cancelOnRestore.clear()
+    notifyRestoreListeners()
     await mutationTail
     await activeSelectionMutationTail
     return await work({ pending: restorePending, setPending: pending => { restorePending = pending } })
   } finally {
     restoreInProgress = false
+    notifyRestoreListeners()
   }
 }
 

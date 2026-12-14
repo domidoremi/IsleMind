@@ -1136,7 +1136,7 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
   }, 15000,
 )
 
-it.each(['back', 'covered', 'changed conversation'] as const)(
+it.each(['back', 'covered', 'changed conversation', 'restored'] as const)(
   'retires a deletion confirmation when its actual conversation route is %s', async navigation => {
     const previous = useChatStore.getState()
     const source = conversation('source'), next = conversation('next')
@@ -1164,7 +1164,10 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
       const deleting = mockDeleting!
       expect(saveRecord).not.toHaveBeenCalled()
 
-      await act(() => {
+      if (navigation === 'restored') {
+        await act(() => withConversationStoreRestore(async () => undefined))
+        expect(view.getByTestId('selected-message-count')).toHaveTextContent(/^0$/)
+      } else await act(() => {
         if (navigation === 'back') router.back()
         if (navigation === 'covered') router.push('/settings')
         if (navigation === 'changed conversation') router.setParams({ id: next.id })
@@ -1527,7 +1530,7 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
   }, 15000,
 )
 
-it.each(['back', 'covered', 'changed conversation'] as const)(
+it.each(['back', 'covered', 'changed conversation', 'restored'] as const)(
   'retires source-disclosure consent when its actual conversation route is %s', async navigation => {
     const previous = useChatStore.getState()
     const source = conversation('source'), next = conversation('next')
@@ -1535,7 +1538,10 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
       ...source.messages[0], role: 'assistant',
       citations: [{ id: 'synthetic-source', type: 'knowledge', title: 'Synthetic reference', excerpt: 'Retained source excerpt' }],
     }
-    const original = JSON.stringify([source, next])
+    const current = navigation === 'restored'
+      ? { ...source, messages: [{ ...source.messages[0], content: 'Restored response with the same ID' }] }
+      : source
+    const expected = JSON.stringify([current, next])
     const records = new Map([source, next].map(record => [record.id, record]))
     const saveRecord = jest.fn(async (record: Conversation) => { records.set(record.id, record) })
     const persistence: ConversationStorePersistencePort = {
@@ -1559,7 +1565,13 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
       const exporting = mockExporting!
       expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
 
-      await act(() => {
+      if (navigation === 'restored') {
+        await act(() => withConversationStoreRestore(async () => {
+          records.set(source.id, current)
+          useChatStore.setState({ conversations: [current, next] })
+        }))
+        expect(useChatStore.getState().currentId).toBe(source.id)
+      } else await act(() => {
         if (navigation === 'back') router.back()
         if (navigation === 'covered') router.push('/settings')
         if (navigation === 'changed conversation') router.setParams({ id: next.id })
@@ -1588,8 +1600,8 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
       expect(view.getByText('Unrelated export approval')).toBeVisible()
       await fireEvent.press(view.getByRole('button', { name: 'Approve unrelated export' }))
       expect(await unrelated).toBe(true)
-      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
-      expect(JSON.stringify([...records.values()])).toBe(original)
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(expected)
+      expect(JSON.stringify([...records.values()])).toBe(expected)
       expect(saveRecord).not.toHaveBeenCalled()
 
       if (navigation === 'back') await act(() => router.push('/chat/source'))
@@ -1603,7 +1615,8 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
       expect(await currentExport).toBe(true)
       expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
       const [[text]] = jest.mocked(Clipboard.setStringAsync).mock.calls
-      expect(text).toContain(source.messages[0].content)
+      expect(text).toContain(current.messages[0].content)
+      if (navigation === 'restored') expect(text).not.toContain(source.messages[0].content)
       expect(text).toContain('Synthetic reference')
       expect(text).not.toContain('Retained source excerpt')
       expect(text).not.toContain(next.messages[0].content)
@@ -1613,8 +1626,8 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
       expect(Sharing.shareAsync).toHaveBeenCalledTimes(1)
       expect(Sharing.shareAsync).toHaveBeenCalledWith(uri, expect.objectContaining({ mimeType: 'text/markdown' }))
       expect(FileSystem.deleteAsync).not.toHaveBeenCalled()
-      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
-      expect(JSON.stringify([...records.values()])).toBe(original)
+      expect(JSON.stringify(useChatStore.getState().conversations)).toBe(expected)
+      expect(JSON.stringify([...records.values()])).toBe(expected)
       expect(saveRecord).not.toHaveBeenCalled()
     } finally {
       await view?.unmount()

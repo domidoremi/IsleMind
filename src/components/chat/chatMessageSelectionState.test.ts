@@ -8,6 +8,7 @@ import type { Conversation, Message } from '@/types/chatContracts'
 import type { ConversationStorePersistencePort } from '@/modules/conversations'
 import {
   bindConversationStorePersistence,
+  isConversationStoreRestorePending,
   loadConversationRecord,
   releaseConversationStorePersistence,
   withConversationStoreRestore,
@@ -43,6 +44,18 @@ beforeEach(() => {
   jest.clearAllMocks()
   useChatStore.setState({ conversations: [mockConversation], draftConversationIds: new Set(), currentId: mockConversation.id })
 })
+
+async function duringPausedRestore(check: () => void | Promise<void>) {
+  let finish!: () => void
+  const waiting = new Promise<void>(resolve => { finish = resolve })
+  let restoring: Promise<void> | undefined
+  try {
+    await act(() => { restoring = withConversationStoreRestore(() => waiting) })
+    await check()
+  } finally {
+    await act(async () => { finish(); await restoring })
+  }
+}
 
 describe('Web selected-message copy', () => {
   const secondMessage: Message = { ...mockUser, id: 'second', content: 'Second selection' }
@@ -336,9 +349,9 @@ it.each(['success', 'failure', 'unmounted', 'restored'] as const)('does not trim
   expect(mockEdit).not.toHaveBeenCalled()
   if (outcome === 'unmounted') await view.unmount()
   if (outcome === 'restored') {
-    await withConversationStoreRestore(async () => {
+    await act(() => withConversationStoreRestore(async () => {
       useChatStore.setState({ conversations: [{ ...mockConversation, messages: [{ ...mockUser, content: 'Restored text' }] }] })
-    })
+    }))
   }
   await act(async () => { finish(outcome !== 'failure'); await editing })
   expect(mockEdit).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0)
@@ -410,7 +423,9 @@ it.each([false, true])('settles the rewind animation without committing an outda
     await act(() => view.result.current.editUserMessage(mockUser))
     expect(view.result.current.rewindingMessageIds).toEqual(new Set([mockUser.id]))
 
-    if (restored) await withConversationStoreRestore(async () => undefined)
+    if (restored) await duringPausedRestore(() => {
+      expect(view.result.current.rewindingMessageIds.size).toBe(0)
+    })
     await act(() => jest.runOnlyPendingTimers())
 
     expect(view.result.current.rewindingMessageIds.size).toBe(0)
@@ -634,15 +649,17 @@ it.each(['in progress', 'completed'] as const)('preserves replaced messages when
     expect(dialog.confirm).toHaveBeenCalledTimes(1)
     expect(saveRecord).not.toHaveBeenCalled()
 
-    restoring = withConversationStoreRestore(async () => {
-      await persistence.replaceRecords([replacement])
-      await useChatStore.getState().load({ afterReplacement: true })
-      projectionReady()
-      await waiting
+    await act(async () => {
+      restoring = withConversationStoreRestore(async () => {
+        await persistence.replaceRecords([replacement])
+        await useChatStore.getState().load({ afterReplacement: true })
+        projectionReady()
+        await waiting
+      })
+      await ready
     })
-    await ready
     expect(useChatStore.getState().conversations[0]).toEqual(replacement)
-    if (phase === 'completed') { finishRestore(); await restoring }
+    if (phase === 'completed') await act(async () => { finishRestore(); await restoring })
 
     await act(async () => {
       confirm(true)
@@ -654,9 +671,8 @@ it.each(['in progress', 'completed'] as const)('preserves replaced messages when
     expect(dialog.toast).not.toHaveBeenCalled()
   } finally {
     confirm?.(false)
-    finishRestore()
     await deleting
-    await restoring
+    await act(async () => { finishRestore(); await restoring })
     await view.unmount()
     releaseConversationStorePersistence(persistence)
   }
@@ -672,7 +688,7 @@ it('does not open a deletion confirmation while a conversation restore is active
   const view = await renderHook(() => useChatMessageSelectionController(options))
   try {
     await act(() => view.result.current.startMessageMultiSelect(mockUser))
-    await withConversationStoreRestore(async () => {
+    await duringPausedRestore(async () => {
       await act(async () => { expect(await view.result.current.deleteSelectedMessages()).toBe(0) })
     })
     expect(dialog.confirm).not.toHaveBeenCalled()
@@ -681,10 +697,35 @@ it('does not open a deletion confirmation while a conversation restore is active
   } finally { await view.unmount() }
 })
 
-it.each(['covered', 'changed conversation', 'unmounted'] as const)(
+it('keeps selection inactive while recovery is pending and resumes on the same page', async () => {
+  const options = {
+    conversation: mockConversation, setActiveActionMessageId: jest.fn(), onApplyStarter: jest.fn(),
+    dialog: { toast: jest.fn(), confirm: jest.fn() }, t: (key: string) => key,
+  } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  const view = await renderHook(() => useChatMessageSelectionController(options))
+  try {
+    await act(() => withConversationStoreRestore(async ({ setPending }) => setPending(true)))
+    const pending = view.result.current
+    await act(() => pending.startMessageMultiSelect(mockUser))
+    expect(view.result.current.selectedMessages).toHaveLength(0)
+    expect(await pending.exportSelectedMessages()).toBe(false)
+    expect(options.dialog.toast).not.toHaveBeenCalled()
+    await act(() => withConversationStoreRestore(async ({ setPending }) => setPending(false)))
+    await act(() => pending.toggleSelectedMessage(mockUser))
+    expect(view.result.current.selectedMessages).toHaveLength(0)
+    await act(() => view.result.current.startMessageMultiSelect(mockUser))
+    expect(view.result.current.selectedMessages).toEqual([mockUser])
+  } finally {
+    await view.unmount()
+    if (isConversationStoreRestorePending()) await withConversationStoreRestore(async ({ setPending }) => setPending(false))
+  }
+})
+
+it.each(['covered', 'changed conversation', 'unmounted', 'restored'] as const)(
   'rejects a late deletion result and saved callback after its owner is %s', async departure => {
     let confirm!: (accepted: boolean) => void
-    const dialog = { toast: jest.fn(), confirm: jest.fn((_options: { signal?: AbortSignal }) => new Promise<boolean>(resolve => { confirm = resolve })) }
+    const dialog = { toast: jest.fn(), confirm: jest.fn(async (_options: { signal?: AbortSignal }) => false)
+      .mockImplementationOnce(() => new Promise<boolean>(resolve => { confirm = resolve })) }
     const options = {
       active: true, conversation: mockConversation, dialog, onApplyStarter: jest.fn(), safeStopMessage: jest.fn(),
       setActiveActionMessageId: jest.fn(), updateConversation: useChatStore.getState().updateConversation, t: (key: string) => key,
@@ -694,12 +735,22 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
     let deleting: Promise<number> | undefined
     try {
       await act(() => view.result.current.startMessageMultiSelect(mockUser))
-      const oldDelete = view.result.current.deleteSelectedMessages
+      const { deleteSelectedMessages: oldDelete, startMessageMultiSelect: oldSelect } = view.result.current
       deleting = oldDelete()
       const signal = dialog.confirm.mock.calls[0][0].signal as AbortSignal
       expect(signal.aborted).toBe(false)
       if (departure === 'unmounted') await view.unmount()
-      else {
+      else if (departure === 'restored') {
+        await duringPausedRestore(async () => {
+          expect(signal.aborted).toBe(true)
+          expect(view.result.current.selectedMessageIds.size).toBe(0)
+          expect(view.result.current.multiSelectActive).toBe(false)
+          await act(() => view.result.current.startMessageMultiSelect(mockUser))
+          expect(view.result.current.selectedMessageIds.size).toBe(0)
+        })
+        await act(() => oldSelect(mockUser))
+        expect(view.result.current.selectedMessageIds.size).toBe(0)
+      } else {
         const changed = departure === 'covered'
           ? { ...options, active: false }
           : { ...options, conversation: { ...mockConversation, id: 'next' } }
@@ -717,6 +768,10 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
       await act(async () => { confirm(true); expect(await deleting).toBe(0) })
       expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
       expect(dialog.toast).not.toHaveBeenCalled()
+      if (departure === 'restored') {
+        await act(() => view.result.current.startMessageMultiSelect(mockUser))
+        expect(view.result.current.selectedMessages).toEqual([mockUser])
+      }
     } finally {
       confirm?.(false)
       await deleting
@@ -725,10 +780,11 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
   },
 )
 
-it.each(['covered', 'changed conversation', 'unmounted'] as const)(
+it.each(['covered', 'changed conversation', 'unmounted', 'restored'] as const)(
   'rejects late export consent and a saved callback after its owner is %s', async departure => {
     let confirm!: (accepted: boolean) => void
-    const dialog = { toast: jest.fn(), confirm: jest.fn((_options: { signal?: AbortSignal }) => new Promise<boolean>(resolve => { confirm = resolve })) }
+    const dialog = { toast: jest.fn(), confirm: jest.fn(async (_options: { signal?: AbortSignal }) => false)
+      .mockImplementationOnce(() => new Promise<boolean>(resolve => { confirm = resolve })) }
     const message = { ...mockUser, citations: [{ id: 'source', type: 'knowledge' as const, title: 'Synthetic source' }] }
     const conversation = { ...mockConversation, messages: [message] }
     useChatStore.setState({ conversations: [conversation] })
@@ -741,12 +797,19 @@ it.each(['covered', 'changed conversation', 'unmounted'] as const)(
     let exporting: Promise<boolean> | undefined
     try {
       await act(() => view.result.current.startMessageMultiSelect(message))
-      const oldExport = view.result.current.exportSelectedMessages
+      const { exportSelectedMessages: oldExport, toggleSelectedMessage: oldToggle } = view.result.current
       exporting = oldExport()
       const signal = dialog.confirm.mock.calls[0][0].signal as AbortSignal
       expect(signal.aborted).toBe(false)
       if (departure === 'unmounted') await view.unmount()
-      else {
+      else if (departure === 'restored') {
+        await duringPausedRestore(() => {
+          expect(signal.aborted).toBe(true)
+          expect(view.result.current.selectedMessageIds.size).toBe(0)
+        })
+        await act(() => oldToggle(message))
+        expect(view.result.current.selectedMessageIds.size).toBe(0)
+      } else {
         const changed = departure === 'covered'
           ? { ...options, active: false }
           : { ...options, conversation: { ...conversation, id: 'next' } }

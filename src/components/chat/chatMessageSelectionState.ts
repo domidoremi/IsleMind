@@ -19,6 +19,7 @@ import {
   type MessageActionDialog,
 } from './chatMessageSelectionActions'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { useChatMessageLifetime } from './useChatMessageLifetime'
 import {
   getConversationStoreRestoreRevision,
   isConversationStoreRestoreBlocked,
@@ -52,18 +53,11 @@ export function useChatMessageSelectionController({
   const [multiSelectActive, setMultiSelectActive] = useState(false)
   const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(() => new Set())
   const [rewindingMessageIds, setRewindingMessageIds] = useState<Set<string>>(() => new Set())
-  const selectionLifetime = useMemo(() => ({ controller: new AbortController() }), [active, conversation.id])
+  const selectionLifetime = useChatMessageLifetime(active, conversation.id)
 
-  useEffect(() => {
-    const controller = new AbortController()
-    selectionLifetime.controller.abort()
-    selectionLifetime.controller = controller
-    if (!active) {
-      controller.abort()
-      setRewindingMessageIds(new Set())
-    }
+  useLayoutEffect(() => {
+    if (!active) setRewindingMessageIds(new Set())
     return () => {
-      controller.abort()
       if (editTimerRef.current !== null) {
         clearTimeout(editTimerRef.current)
         editTimerRef.current = null
@@ -103,8 +97,9 @@ export function useChatMessageSelectionController({
   }, [conversation.id, dialog, selectionLifetime, t])
 
   const quoteMessage = useCallback((message: Message) => {
+    if (selectionLifetime.controller.signal.aborted) return
     quoteChatMessageDraft({ dialog, message, onApplyStarter, setActiveActionMessageId, setMultiSelectActive, setSelectedMessageIds, t })
-  }, [dialog, onApplyStarter, setActiveActionMessageId, t])
+  }, [dialog, onApplyStarter, selectionLifetime, setActiveActionMessageId, t])
 
   const editUserMessage = useCallback(async (message: Message) => {
     const signal = selectionLifetime.controller.signal
@@ -146,12 +141,14 @@ export function useChatMessageSelectionController({
   }, [conversation.id, dialog, motion, onApplyStarter, safeStopMessage, selectionLifetime, setActiveActionMessageId, t, updateConversation])
 
   const startMessageMultiSelect = useCallback((message: Message) => {
+    if (selectionLifetime.controller.signal.aborted) return
     startChatMessageMultiSelect({ message, setActiveActionMessageId, setMultiSelectActive, setSelectedMessageIds })
-  }, [setActiveActionMessageId])
+  }, [selectionLifetime, setActiveActionMessageId])
 
   const toggleSelectedMessage = useCallback((message: Message) => {
+    if (selectionLifetime.controller.signal.aborted) return
     toggleChatMessageSelection({ message, setMultiSelectActive, setSelectedMessageIds })
-  }, [])
+  }, [selectionLifetime])
 
   const copySelectedMessages = useCallback(async () => {
     return copySelectedMessagesToClipboard({
@@ -178,12 +175,12 @@ export function useChatMessageSelectionController({
     return deletedCount
   }, [clearMessageSelection, conversation.id, selectionLifetime, dialog, selectedMessages, t])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     editRequestRef.current += 1
     clearMessageSelection()
     setActiveActionMessageId(null)
     setRewindingMessageIds(new Set())
-  }, [clearMessageSelection, conversation.id, setActiveActionMessageId])
+  }, [clearMessageSelection, conversation.id, selectionLifetime.revision, setActiveActionMessageId])
 
   useEffect(() => {
     if (multiSelectActive && selectedMessageIds.size === 0) setMultiSelectActive(false)
