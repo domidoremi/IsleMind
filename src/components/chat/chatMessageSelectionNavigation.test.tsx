@@ -22,6 +22,7 @@ import { st } from '@/i18n/service'
 import {
   bindConversationStorePersistence,
   releaseConversationStorePersistence,
+  withConversationStoreRestore,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
 import {
@@ -662,9 +663,13 @@ it.each(['unavailable', 'failure'] as const)('retains the actual continuation lo
   }
 }, 15000)
 
-it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
-  (['resume unavailable', 'resume failure', 'stop failure'] as const).map(action => ({ navigation, action })),
-))('retires $action feedback when its actual route is $navigation and returns', async ({ navigation, action }) => {
+it.each([
+  ...(['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+    (['resume unavailable', 'resume failure', 'stop failure'] as const).map(action => ({ navigation, action })),
+  ),
+  { navigation: 'still on another conversation', action: 'stop failure' } as const,
+  { navigation: 'restored with the same id', action: 'stop failure' } as const,
+])('retires $action feedback when its actual route is $navigation', async ({ navigation, action }) => {
   mockSingleMessageActions = true
   const previous = useChatStore.getState()
   const source = conversation('source'), next = conversation('next')
@@ -705,14 +710,18 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
     await waitFor(() => expect(stopping ? runtime.getLatestResponseRun : runtime.resumePausedResponse).toHaveBeenCalledTimes(1))
     if (stopping) expect(runtime.getLatestResponseRun).toHaveBeenCalledWith(source.id, 'source-attempt')
     else expect(runtime.resumePausedResponse).toHaveBeenCalledWith(source.id, 'source-attempt', { runId: 'synthetic-run', journalSequence: 9 }, undefined)
+    const away = navigation === 'still on another conversation'
+    const restored = navigation === 'restored with the same id'
     await act(() => {
       if (navigation === 'back') router.back()
       if (navigation === 'covered') router.push('/settings')
-      if (navigation === 'changed conversation') router.setParams({ id: next.id })
+      if (navigation === 'changed conversation' || away) router.setParams({ id: next.id })
     })
     if (navigation === 'back') expect(view.getByText('History origin')).toBeVisible()
     if (navigation === 'covered') expect(view.getByText('Settings destination')).toBeVisible()
-    if (navigation === 'changed conversation') expect(useChatStore.getState().currentId).toBe(next.id)
+    if (navigation === 'changed conversation' || away) expect(useChatStore.getState().currentId).toBe(next.id)
+    if (restored) await act(() => withConversationStoreRestore(async () => undefined))
+    if (away || restored) await act(() => useChatStore.getState().setError('New conversation error'))
     if (navigation === 'back') await act(() => router.push('/chat/source'))
     if (navigation === 'covered') await act(() => router.back())
     if (navigation === 'changed conversation') await act(() => router.setParams({ id: source.id }))
@@ -722,7 +731,9 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
     })
     const feedback = stopping ? 'chat.stopFailedMessage' : action === 'resume unavailable' ? 'messageBubble.resumeUnavailable' : 'messageBubble.resumeFailed'
     const staleFeedbackVisible = Boolean(view.queryByText(feedback))
-    expect(useChatStore.getState().error).toBe(stopping ? st('chat.stopFailedMessage') : previous.error)
+    if (away || restored) expect(useChatStore.getState().error).toBe('New conversation error')
+    else expect(useChatStore.getState().error).toBe(stopping ? st('chat.stopFailedMessage') : previous.error)
+    if (away) await act(() => router.setParams({ id: source.id }))
     await fireEvent.press(view.getByRole('button', { name: trigger }))
     await waitFor(() => expect(stopping ? runtime.getLatestResponseRun : runtime.resumePausedResponse).toHaveBeenCalledTimes(2))
     if (stopping) expect(view.getByText('chat.stopFailedMessage')).toBeVisible()

@@ -23,6 +23,7 @@ import { describeUserFacingError, type ProcessTrace } from '@/core'
 import {
   createConversationControlController,
 } from './conversationControlController'
+import { captureConversationFeedbackGuard } from './conversationFeedback'
 import { cancelConversationResponseRunRuntime, getLatestConversationResponseRunRuntime, resumePausedConversationResponseRuntime, startConversationReplyAfterHistoryProjectionRuntime } from './conversationMessageRuntimeBinding'
 import { getPausedConversationResponseAction } from './pausedConversationResponseAction'
 import { recoverChatProjection } from './plainChatProjection'
@@ -133,10 +134,13 @@ const controller = createConversationControlController({
 
 export const stopConversationMessage = (conversationId: string): void | Promise<void> => {
   if (isConversationLocked(conversationId)) return
+  const canReport = captureConversationFeedbackGuard(conversationId)
   const stopping = controller.stop(conversationId)
   // Shutdown callers may be synchronous; keep failures visible even when they
   // cannot await. Interactive callers still receive the original rejection.
-  if (stopping) void stopping.catch(() => useChatStore.getState().setError(st('chat.stopFailedMessage')))
+  if (stopping) void stopping.catch(() => {
+    if (canReport()) useChatStore.getState().setError(st('chat.stopFailedMessage'))
+  })
   return stopping
 }
 export const recoverStaleConversationMessages = controller.recoverStale

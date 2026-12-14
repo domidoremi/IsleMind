@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, type Dispatch, type SetStateAction } f
 import type { TFunction } from 'i18next'
 
 import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
+import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { useChatStore } from '@/store/chatStore'
 import { isConversationLocked } from '@/services/conversationLock'
 import type { Attachment, CommandReference, Conversation, Message } from '@/types/chatContracts'
@@ -66,15 +67,21 @@ export function useChatActiveWorkspaceActions({
   const getMessageActionSignal = useCallback(() => lifetime.controller.signal, [lifetime])
 
   const safeStopMessage = useCallback(async (conversationId: string) => {
-    if (isConversationLocked(conversationId)) return false
+    const signal = getMessageActionSignal()
+    if (signal.aborted || isConversationLocked(conversationId)) return false
+    const canReport = captureConversationFeedbackGuard(conversationId, signal)
     try {
       await stopConversationMessage(conversationId)
       return true
     } catch {
-      useChatStore.getState().setError(t('chat.stopFailedMessage'))
+      if (canReport()) {
+        const message = t('chat.stopFailedMessage')
+        const chat = useChatStore.getState()
+        if (chat.error !== message) chat.setError(message)
+      }
       return false
     }
-  }, [t])
+  }, [getMessageActionSignal, t])
 
   function rememberCommandReference(reference: CommandReference) {
     const existing = activeConversation.commandRefs ?? []

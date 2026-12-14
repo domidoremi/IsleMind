@@ -12,6 +12,7 @@ import {
   resumePausedConversationMessage,
   stopConversationMessage,
 } from '@/presentation/features/conversations/conversationControlCommand'
+import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { speakText } from '@/services/speech'
 import type { Attachment, Message } from '@/types/chatContracts'
@@ -136,6 +137,17 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     } catch {
       if (signal.aborted) return
       dialog.toast({ title: t('answerVersions.saveFailed'), tone: 'danger' })
+    }
+  }
+
+  async function stopAnswer() {
+    const signal = getMessageActionSignal()
+    if (signal.aborted) return
+    const canReport = captureConversationFeedbackGuard(conversationId, signal)
+    try {
+      await stopConversationMessage(conversationId)
+    } catch {
+      if (canReport()) dialog.toast({ title: t('chat.stopFailedMessage'), tone: 'danger' })
     }
   }
 
@@ -314,14 +326,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onConfigure={openAgentWorkflowSettings}
       />
       {answerGroup ? <AnswerVersionNavigator group={answerGroup} displayedMessage={message} busy={answerBusy} disabled={multiSelectActive} hidePreviewReturn={!!linkedMessage}
-        onStop={() => {
-          const signal = getMessageActionSignal()
-          if (signal.aborted) return
-          void Promise.resolve(stopConversationMessage(conversationId)).catch(() => {
-            if (signal.aborted) return
-            dialog.toast({ title: t('chat.stopFailedMessage'), tone: 'danger' })
-          })
-        }}
+        onStop={() => void stopAnswer()}
         onPreviewAttempt={item => {
           onActionMessageChange(null)
           setPreviewAttemptId(item?.id)

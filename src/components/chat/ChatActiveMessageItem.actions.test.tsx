@@ -6,7 +6,7 @@ import { speakText } from '@/services/speech'
 import type { Conversation } from '@/types/chatContracts'
 import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatActiveMessageItem'
 
-const mockChatState = { conversations: [] as Conversation[], draftConversationIds: new Set<string>(),
+const mockChatState = { currentId: 'source', conversations: [] as Conversation[], draftConversationIds: new Set<string>(),
   selectAnswerVersion: jest.fn(async (_conversationId: string, _messageId: string) => {}) }
 let mockBubbleActions: Record<'regenerate' | 'branch' | 'branch retry', () => void>
 let mockSelectAnswer: () => void
@@ -243,12 +243,13 @@ it.each(['resume', 'stop'] as const)('does not start %s from an expired page', a
   } finally { await view.unmount() }
 })
 
-it.each(['resume unavailable', 'resume failure', 'resume success', 'stop failure', 'stop success'] as const)('preserves current control feedback: %s', async outcome => {
+it.each(['resume unavailable', 'resume failure', 'resume success', 'stop failure', 'stop success', 'synchronous stop failure'] as const)('preserves current control feedback: %s', async outcome => {
   const { props } = answerSelectionFixture()
   if (outcome === 'resume unavailable') jest.mocked(resumePausedConversationMessage).mockResolvedValueOnce(false)
   if (outcome === 'resume failure') jest.mocked(resumePausedConversationMessage).mockRejectedValueOnce(new Error('Synthetic current resume failure'))
   if (outcome === 'stop failure') jest.mocked(stopConversationMessage).mockRejectedValueOnce(new Error('Synthetic current stop failure'))
-  const stopping = outcome.startsWith('stop')
+  if (outcome === 'synchronous stop failure') jest.mocked(stopConversationMessage).mockImplementationOnce(() => { throw new Error('Stop failed') })
+  const stopping = outcome.includes('stop')
   const view = await render(<ChatActiveMessageItem {...props} />)
   try {
     await fireEvent.press(view.getByRole('button', { name: stopping ? 'Stop answer' : 'Resume paused answer' }))

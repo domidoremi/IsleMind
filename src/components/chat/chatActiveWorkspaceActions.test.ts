@@ -1,4 +1,5 @@
 import { renderHook } from '@testing-library/react-native'
+import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import { confirmActionForMessage, deleteChatMessageWithConfirmation } from './chatMessageBubbleActions'
 import { confirmConversationModelSwitch } from './chatModelActions'
@@ -6,14 +7,18 @@ import type { Message } from '@/types/chatContracts'
 
 const mockStop = jest.fn()
 const mockError = jest.fn()
+const mockChat = { currentId: 'conversation', setError: mockError }
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({
   stopConversationMessage: (...args: unknown[]) => mockStop(...args),
 }))
-jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({ setError: mockError }) } }))
+jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => mockChat } }))
 jest.mock('./chatModelActions', () => ({ confirmConversationModelSwitch: jest.fn() }))
 jest.mock('./chatMessageBubbleActions', () => ({ confirmActionForMessage: jest.fn(), deleteChatMessageWithConfirmation: jest.fn(), repairAgentEvidenceDraft: jest.fn() }))
 
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockChat.currentId = 'conversation'
+})
 
 it.each(['covered', 'changed conversation', 'unmounted'] as const)(
   'retires single-message deletion and saved callbacks when its workspace is %s', async navigation => {
@@ -86,6 +91,25 @@ it.each([true, false])('acknowledges asynchronous Stop only after persistence se
   await expect(stopped).resolves.toBe(success)
   if (success) expect(mockError).not.toHaveBeenCalled()
   else expect(mockError).toHaveBeenCalledWith('chat.stopFailedMessage')
+})
+
+it.each(['switched', 'restored', 'unmounted'] as const)('ignores a late Stop failure after the workspace is %s', async change => {
+  let reject!: (error: Error) => void
+  mockStop.mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail }))
+  const options = { activeConversation: { id: 'conversation' }, t: (key: string) => key } as Parameters<typeof useChatActiveWorkspaceActions>[0]
+  const view = await renderHook(() => useChatActiveWorkspaceActions(options))
+  const stop = view.result.current.safeStopMessage
+  const stopped = stop('conversation')
+  if (change === 'switched') mockChat.currentId = 'other'
+  if (change === 'restored') await withConversationStoreRestore(async () => undefined)
+  if (change === 'unmounted') await view.unmount()
+  reject(new Error('Previous Stop failed'))
+  await expect(stopped).resolves.toBe(false)
+  expect(mockError).not.toHaveBeenCalled()
+  if (change === 'unmounted') {
+    await expect(stop('conversation')).resolves.toBe(false)
+    expect(mockStop).toHaveBeenCalledTimes(1)
+  }
 })
 
 it('binds pending-action dialogs to the active conversation and aborts the old lifetime on navigation', async () => {
