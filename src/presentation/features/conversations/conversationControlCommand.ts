@@ -111,6 +111,7 @@ const controller = createConversationControlController({
   getMessage: getConversationMessage,
   getLatestResponseRun: getLatestConversationResponseRunRuntime,
   hasActiveStream,
+  isConversationCurrent: conversationId => useChatStore.getState().currentId === conversationId,
   recoverProjection: recoverChatProjection,
   now: Date.now,
   reportReplyStartFailure(kind, error) {

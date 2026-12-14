@@ -2,7 +2,11 @@ import { buildConversationTerminalUsage, getMessageResponseText, conversationAns
 import type { Conversation, Message, MessageUsage } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import type { AssistantRun } from '@/modules/assistant-runtime'
-import { captureConversationRestoreWriteGuard } from './conversationStorePersistenceCommand'
+import {
+  captureConversationRestoreWriteGuard,
+  getConversationStoreRestoreRevision,
+  isConversationStoreRestoreBlocked,
+} from './conversationStorePersistenceCommand'
 
 export interface ConversationControlActiveStream {
   controller: AbortController
@@ -26,6 +30,7 @@ export interface ConversationControlDependencies {
   getMessage(conversationId: string, messageId: string): Message | undefined
   getLatestResponseRun(conversationId: string, messageId: string): Promise<AssistantRun | undefined>
   hasActiveStream(conversationId: string): boolean
+  isConversationCurrent(conversationId: string): boolean
   recoverProjection(run: AssistantRun): Promise<void>
   reportReplyStartFailure(kind: 'regenerate' | 'retry', error: unknown): void
   settleRunningTraces(
@@ -190,14 +195,15 @@ export function createConversationControlController(
     }
   }
 
-  const pendingRestarts = new Map<string, Promise<void>>()
+  const pendingRestarts = new Map<string, { revision: number; operation: Promise<void> }>()
 
   function restart(conversationId: string, messageId: string, kind: 'retry' | 'regenerate'): Promise<void> {
+    const assertCanRestart = captureConversationRestoreWriteGuard()
+    assertCanRestart()
+    const revision = getConversationStoreRestoreRevision()
     const pending = pendingRestarts.get(conversationId)
-    if (pending) return pending
+    if (pending?.revision === revision) return pending.operation
     const operation = (async () => {
-      const assertCanRestart = captureConversationRestoreWriteGuard()
-      assertCanRestart()
       const conversation = dependencies.getConversation(conversationId)
       if (!conversation) return
       const latest = conversationAnswerGroups(conversation).at(-1)
@@ -211,12 +217,15 @@ export function createConversationControlController(
       // Old messages and their source/request identities are never removed.
       await dependencies.startAssistantReplyAfterHistoryProjection(conversationId, messageId)
     })().catch(error => {
-      dependencies.reportReplyStartFailure(kind, error)
+      if (!isConversationStoreRestoreBlocked() && revision === getConversationStoreRestoreRevision()
+        && dependencies.isConversationCurrent(conversationId)) {
+        dependencies.reportReplyStartFailure(kind, error)
+      }
       throw error
     }).finally(() => {
-      if (pendingRestarts.get(conversationId) === operation) pendingRestarts.delete(conversationId)
+      if (pendingRestarts.get(conversationId)?.operation === operation) pendingRestarts.delete(conversationId)
     })
-    pendingRestarts.set(conversationId, operation)
+    pendingRestarts.set(conversationId, { revision, operation })
     return operation
   }
 

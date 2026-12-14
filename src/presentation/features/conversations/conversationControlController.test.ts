@@ -30,6 +30,7 @@ function fixture() {
     getMessage: () => message,
     getLatestResponseRun: jest.fn(async () => run),
     hasActiveStream: () => live,
+    isConversationCurrent: id => id === conversation.id,
     recoverProjection: jest.fn(async () => undefined),
     reportReplyStartFailure: jest.fn(),
     settleRunningTraces: jest.fn(),
@@ -115,20 +116,52 @@ it('retries without deleting any answer, and coalesces concurrent restart reques
   expect(JSON.stringify(conversation)).toBe(before)
 })
 
-it.each(['retry', 'regenerate'] as const)('reports a failed %s with the action and exact error', async (kind) => {
+describe.each(['retry', 'regenerate'] as const)('failed %s', kind => {
+  it.each(['current', 'switched', 'restored'] as const)('reports only to the original chat (%s)', async selection => {
+    const fx = fixture()
+    const conversation = fx.ports.getConversation('owned-conversation')!
+    fx.message.status = 'done'
+    conversation.messages.unshift({ id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
+    const failure = new Error('reply could not start')
+    jest.mocked(fx.ports.startAssistantReplyAfterHistoryProjection).mockImplementationOnce(async () => {
+      if (selection === 'switched') fx.ports.isConversationCurrent = id => id === 'other'
+      if (selection === 'restored') await withConversationStoreRestore(async () => undefined)
+      throw failure
+    })
+
+    const restarting = kind === 'retry' ? fx.controller.retry(conversation.id, fx.message.id)
+      : fx.controller.regenerateLastAssistant(conversation.id)
+    await expect(restarting).rejects.toBe(failure)
+    expect(fx.ports.startAssistantReplyAfterHistoryProjection).toHaveBeenCalledWith(conversation.id, fx.message.id)
+    if (selection === 'current') {
+      expect(fx.ports.reportReplyStartFailure).toHaveBeenCalledTimes(1)
+      expect(fx.ports.reportReplyStartFailure).toHaveBeenCalledWith(kind, failure)
+    } else expect(fx.ports.reportReplyStartFailure).not.toHaveBeenCalled()
+  })
+})
+
+it('does not reuse a pending restart or release its replacement after a same-ID restore', async () => {
   const fx = fixture()
   const conversation = fx.ports.getConversation('owned-conversation')!
   fx.message.status = 'done'
   conversation.messages.unshift({ id: 'question', role: 'user', content: 'Question', status: 'done', timestamp: 1 })
-  const failure = new Error('reply could not start')
-  jest.mocked(fx.ports.startAssistantReplyAfterHistoryProjection).mockRejectedValueOnce(failure)
-
-  const restarting = kind === 'retry' ? fx.controller.retry(conversation.id, fx.message.id)
-    : fx.controller.regenerateLastAssistant(conversation.id)
-  await expect(restarting).rejects.toBe(failure)
-  expect(fx.ports.startAssistantReplyAfterHistoryProjection).toHaveBeenCalledWith(conversation.id, fx.message.id)
-  expect(fx.ports.reportReplyStartFailure).toHaveBeenCalledTimes(1)
-  expect(fx.ports.reportReplyStartFailure).toHaveBeenCalledWith(kind, failure)
+  let finishOld!: () => void, finishNew!: () => void
+  const start = jest.mocked(fx.ports.startAssistantReplyAfterHistoryProjection)
+    .mockReturnValueOnce(new Promise<void>(resolve => { finishOld = resolve }))
+    .mockReturnValueOnce(new Promise<void>(resolve => { finishNew = resolve }))
+  const original = fx.controller.retry(conversation.id, fx.message.id)
+  await Promise.resolve()
+  expect(start).toHaveBeenCalledTimes(1)
+  await withConversationStoreRestore(async () => undefined)
+  const restored = fx.controller.regenerateLastAssistant(conversation.id)
+  await Promise.resolve()
+  expect(start).toHaveBeenCalledTimes(2)
+  finishOld()
+  await original
+  const duplicate = fx.controller.retry(conversation.id, fx.message.id)
+  finishNew()
+  await Promise.all([restored, duplicate])
+  expect(start).toHaveBeenCalledTimes(2)
 })
 
 it('rejects retrying an older turn in place without trimming its later history', async () => {
@@ -143,7 +176,7 @@ it('rejects retrying an older turn in place without trimming its later history',
   expect(JSON.stringify(conversation)).toBe(before)
 })
 
-describe.each(['send', 'retry'] as const)('portable restore during ordinary %s', (kind) => {
+describe.each(['send', 'retry', 'regenerate'] as const)('portable restore during ordinary %s', (kind) => {
   it.each(['before start', 'during stop', 'completed during stop'] as const)('retains the restored transcript (%s)', async timing => {
     const fx = fixture()
     const original = fx.ports.getConversation('owned-conversation')!
@@ -185,7 +218,7 @@ describe.each(['send', 'retry'] as const)('portable restore during ordinary %s',
     })
     const start = () => kind === 'send'
       ? session.start({ conversationId: original.id })
-      : fx.controller.retry(original.id, fx.message.id)
+      : kind === 'retry' ? fx.controller.retry(original.id, fx.message.id) : fx.controller.regenerateLastAssistant(original.id)
 
     if (timing === 'before start') {
       await withConversationStoreRestore(async () => {
@@ -216,6 +249,7 @@ describe.each(['send', 'retry'] as const)('portable restore during ordinary %s',
     expect(conversation).toBe(restored)
     expect(appendMessage).not.toHaveBeenCalled()
     expect(fx.ports.startAssistantReplyAfterHistoryProjection).not.toHaveBeenCalled()
+    expect(fx.ports.reportReplyStartFailure).not.toHaveBeenCalled()
     expect(setActiveStream).not.toHaveBeenCalled()
   })
 })

@@ -46,7 +46,7 @@ function run() {
   assert.match(conversationControlSource, /(?:return|await) restart\(conversationId, assistantMessageId, 'retry'\)/, 'retry uses the shared restart path')
   assert.match(conversationControlSource, /await restart\(conversationId, latest\.id, 'regenerate'\)/, 'regenerate uses the shared restart path')
   assert.match(conversationControlSource, /await dependencies\.startAssistantReplyAfterHistoryProjection\(conversationId, messageId\)/, 'restart passes conversation and answer version identity without product mode')
-  assert.match(conversationControlSource, /\.catch\(error => \{\s*dependencies\.reportReplyStartFailure\(kind, error\)\s*throw error/, 'shared restart reports the original error with the requested action')
+  assert.match(conversationControlSource, /\.catch\(error => \{\s*if \(!isConversationStoreRestoreBlocked\(\) && revision === getConversationStoreRestoreRevision\(\)\s*&& dependencies\.isConversationCurrent\(conversationId\)\) \{\s*dependencies\.reportReplyStartFailure\(kind, error\)\s*\}\s*throw error/, 'shared restart reports only current failures and preserves the original rejection')
   assert.ok(conversationControlCommandSource.includes("setError(describeUserFacingError(error, st, { headlineKey: fallbackKey }))"), 'retry and regenerate failures write the single Chat error in the selected language')
   assert.equal(conversationControlSource.includes('previousUser.productMode ??'), false, 'historical user mode cannot select retry or regenerate execution')
   assert.ok(conversationReplyDispatchSource.includes('reportError(message: string): void'), 'ordinary and structured startup share one mode-free error contract')

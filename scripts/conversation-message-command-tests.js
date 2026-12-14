@@ -1730,6 +1730,7 @@ function createControlFixture(controlModule, options = {}) {
     hasActiveStream(conversationId) {
       return activeStreams.has(conversationId)
     },
+    isConversationCurrent: conversationId => conversations[0]?.id === conversationId,
     now() {
       return 100
     },
