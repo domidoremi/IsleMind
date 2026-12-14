@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.179",
-  "sourceAndroidVersionCode": 304,
-  "includedThroughCommit": "733520b59462bc0dbde835b86e982f87ef6118aa",
+  "sourceVersion": "1.1.180",
+  "sourceAndroidVersionCode": 305,
+  "includedThroughCommit": "043685f6aa1a8adb379894ad882e97073125aac9",
   "lastUpdate": {
     "date": "2026-12-15",
-    "previousVersion": "1.1.178",
-    "previousVersionCommit": "c9941324036de5747161d6a908aa8260ecec0156",
-    "previousIncludedThroughCommit": "7a1246e818b2413a13ec2fd8dbd75003a5298f7d",
+    "previousVersion": "1.1.179",
+    "previousVersionCommit": "87c297363b7d509b374f2e8666ea946a47f2908b",
+    "previousIncludedThroughCommit": "733520b59462bc0dbde835b86e982f87ef6118aa",
     "verifiedLatestPushes": [
-      "235806975347224f6b1ea45d90ceeb7e2df382b6",
-      "733520b59462bc0dbde835b86e982f87ef6118aa"
+      "cba0cb0cb22ddb603432b98933154a32802f5127",
+      "043685f6aa1a8adb379894ad882e97073125aac9"
     ],
-    "checkpointReason": "两项修复影响返回聊天后阅读和发送消息的主要流程。页面切换中断滚动时，列表会清除旧手势状态，保留跟随或阅读选择。发送消息后，旧的阅读位置和回复跳转不会再覆盖最新消息。滚动、阅读恢复、消息定位、发送与输入框回归测试、TypeScript 和移动布局检查通过。Android、iOS 真机和浏览器交互还没验证。"
+    "checkpointReason": "两项修复保护聊天中已经输入的内容。系统提示词编辑会隔离旧会话和旧场景的输入，在会话解锁后核对原文并保存。发送失败后，新草稿保留光标、选区和撤销重做记录。提示词、长文编辑、发送与草稿回归测试、TypeScript、聊天会话和移动布局检查通过。Android、iOS 真机和浏览器交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
