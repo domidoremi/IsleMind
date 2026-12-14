@@ -480,30 +480,35 @@ describe('direct APK update lifecycle', () => {
     expect(markDownloadedApkForCleanup).toHaveBeenCalledWith(downloaded.uri)
   })
 
-  it('throttles intermediate progress, retains completion and ignores late callbacks', async () => {
-    let now = 1000
-    jest.spyOn(Date, 'now').mockImplementation(() => now)
+  it.each([0, -86_400_000, 86_400_000])('throttles progress by elapsed time after a %i ms wall clock shift', async shift => {
+    jest.useFakeTimers().setSystemTime(1_000_000_000)
     const pending = deferred<FileSystem.FileSystemDownloadResult>()
     mockDownload.mockReturnValueOnce(pending.promise)
     const onProgress = jest.fn<void, [ApkInstallProgress]>()
     const install = downloadAndOpenApkInstaller(release, { onProgress })
     const emit = (bytes: number) => nativeProgress({ totalBytesWritten: bytes, totalBytesExpectedToWrite: -1 })
-    emit(1)
-    now += 100
-    emit(2)
-    now += 150
-    emit(3)
-    emit(100)
-    emit(100)
-    expect(onProgress.mock.calls.flatMap(([p]) => p.bytesWritten == null ? [] : [p.bytesWritten])).toEqual([1, 3, 100])
-    expect(onProgress).toHaveBeenLastCalledWith(expect.objectContaining({ bytesExpected: 100, percent: 100 }))
-    pending.resolve(downloaded)
-    expect((await install).status).toBe('downloaded')
-    const count = onProgress.mock.calls.length
-    now += 500
-    emit(50)
-    expect(onProgress).toHaveBeenCalledTimes(count)
-    expect(onProgress.mock.calls.map(([p]) => p.stage)).toEqual(['downloading', 'downloading', 'downloading', 'downloading', 'verifying', 'verifying', 'opening-installer'])
+    try {
+      emit(1)
+      jest.setSystemTime(Date.now() + shift)
+      jest.advanceTimersByTime(249)
+      emit(2)
+      jest.advanceTimersByTime(1)
+      emit(3)
+      emit(100)
+      emit(100)
+      const progress = onProgress.mock.calls.map(([p]) => p)
+      pending.resolve(downloaded)
+      expect((await install).status).toBe('downloaded')
+      expect(progress.flatMap(p => p.bytesWritten == null ? [] : [p.bytesWritten])).toEqual([1, 3, 100])
+      expect(progress.at(-1)).toMatchObject({ bytesExpected: 100, percent: 100 })
+      const count = onProgress.mock.calls.length
+      jest.advanceTimersByTime(500)
+      emit(50)
+      expect(onProgress).toHaveBeenCalledTimes(count)
+      expect(onProgress.mock.calls.map(([p]) => p.stage)).toEqual(['downloading', 'downloading', 'downloading', 'downloading', 'verifying', 'verifying', 'opening-installer'])
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('ignores download progress after abort', async () => {

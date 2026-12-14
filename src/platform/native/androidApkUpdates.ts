@@ -683,8 +683,8 @@ async function downloadApkWithProgress(
       if (!acceptingProgress || options.signal?.aborted) return
       const bytesWritten = Math.max(0, progress.totalBytesWritten)
       const bytesExpected = progress.totalBytesExpectedToWrite > 0 ? progress.totalBytesExpectedToWrite : release.sizeBytes
-      const now = Date.now()
       if (bytesWritten === lastBytes && bytesExpected === lastExpected) return
+      const now = globalThis.performance.now()
       if (now - lastProgressAt < APK_PROGRESS_INTERVAL_MS && !(bytesExpected && bytesWritten >= bytesExpected)) return
       lastProgressAt = now
       lastBytes = bytesWritten
