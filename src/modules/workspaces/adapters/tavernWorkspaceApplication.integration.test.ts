@@ -241,6 +241,31 @@ describe('Tavern workspace duplication', () => {
     expect(await repository.getScope('copy')).toMatchObject({ ok: true, value: { snapshot: empty } })
   })
 
+  it('lists workspaces only once when choosing an automatic copy name', async () => {
+    const { application, persistence, visible } = await seedWorkspaceExport()
+    const listScopes = jest.spyOn(persistence, 'listScopes')
+
+    const copy = await application.duplicateTavernScope('z-visible')
+
+    expect(copy.scopeId).not.toBe('z-visible')
+    expect(copy.snapshot).toEqual(visible)
+    expect(listScopes).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the numeric suffix when a generated name already uses the entire scope ID limit', async () => {
+    const { persistence, repository, visible, privateMemory } = await seedWorkspaceExport()
+    const longId = 'x'.repeat(160)
+    const application = createTavernWorkspaceApplication({ now, persistence, generateDuplicateScopeId: () => longId })
+
+    const first = await application.duplicateTavernScope('z-visible')
+    const second = await application.duplicateTavernScope('a-private')
+
+    expect(first.scopeId).toBe(longId)
+    expect(second.scopeId).toBe(`${'x'.repeat(158)}-2`)
+    expect(await repository.getScope(first.scopeId)).toMatchObject({ ok: true, value: { snapshot: visible } })
+    expect(await repository.getScope(second.scopeId)).toMatchObject({ ok: true, value: { snapshot: privateMemory } })
+  })
+
   it('creates distinct copies when concurrent requests choose the same target scope', async () => {
     const { persistence, visible, privateMemory, repository } = await seedWorkspaceExport()
     let initialListCalls = 0

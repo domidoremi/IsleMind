@@ -19,6 +19,7 @@ import {
 } from '../domain/tavernSnapshotPolicy'
 import type { TavernWorkspacePersistence } from './tavernWorkspacePersistence'
 import {
+  MAX_TAVERN_WORKSPACE_SCOPE_ID_LENGTH,
   normalizeTavernWorkspaceScopeId,
   type TavernWorkspaceReplacementScope,
   type TavernWorkspaceRepositoryOptions,
@@ -265,19 +266,17 @@ export function createTavernWorkspaceApplication(
       ? normalizeTavernSnapshot(options.sourceSnapshot, operationTime)
       : await readTavernSnapshot(resolvedSourceScopeId)
     const requestedTargetScopeId = normalizeOptionalTavernScopeId(targetScopeId)
-    const existingScopeIds = new Set(await listTavernScopeIds())
-    const preferredTargetScopeId = requestedTargetScopeId !== undefined &&
-      requestedTargetScopeId !== resolvedSourceScopeId &&
-      !existingScopeIds.has(requestedTargetScopeId)
-      ? requestedTargetScopeId
-      : await generateUniqueTavernDuplicateScopeId(resolvedSourceScopeId, operationTime)
     const duplicateSnapshot = normalizeTavernSnapshot({
       ...sourceSnapshot,
       pendingWritebacks: includePendingWritebacks ? sourceSnapshot.pendingWritebacks : [],
       updatedAt: operationTime,
     }, operationTime)
-    let candidateTargetScopeId = preferredTargetScopeId
     for (let attempt = 0; attempt < MAX_TAVERN_SCOPE_DUPLICATE_ATTEMPTS; attempt += 1) {
+      const existingScopeIds = new Set(await listTavernScopeIds())
+      existingScopeIds.add(resolvedSourceScopeId)
+      const candidateTargetScopeId = attempt === 0 && requestedTargetScopeId && !existingScopeIds.has(requestedTargetScopeId)
+        ? requestedTargetScopeId
+        : generateUniqueTavernDuplicateScopeId(resolvedSourceScopeId, operationTime, existingScopeIds)
       const created = await dependencies.persistence.createScope({
         scopeId: candidateTargetScopeId,
         snapshot: duplicateSnapshot,
@@ -293,7 +292,6 @@ export function createTavernWorkspaceApplication(
       if (created.error.code !== 'duplicate') {
         unwrapTavernWorkspaceResult(created)
       }
-      candidateTargetScopeId = await generateUniqueTavernDuplicateScopeId(resolvedSourceScopeId, operationTime)
     }
     throw new TavernWorkspacePersistenceError('duplicate', 'A unique Tavern workspace duplicate scope could not be created.')
   }
@@ -369,17 +367,19 @@ export function createTavernWorkspaceApplication(
     return Object.fromEntries(state.scopes.map((scope) => [scope.scopeId, scope.snapshot]))
   }
 
-  async function generateUniqueTavernDuplicateScopeId(sourceScopeId: string, timestamp: number): Promise<string> {
-    const existingScopeIds = new Set(await listTavernScopeIds())
+  function generateUniqueTavernDuplicateScopeId(
+    sourceScopeId: string,
+    timestamp: number,
+    existingScopeIds: ReadonlySet<string>,
+  ): string {
     const baseScopeId = normalizeTavernScopeId(generateDuplicateScopeId(sourceScopeId, timestamp))
-    if (!existingScopeIds.has(baseScopeId)) return baseScopeId
-    for (let index = 2; index < 1000; index += 1) {
-      const candidateScopeId = normalizeTavernScopeId(`${baseScopeId}-${index}`)
-      if (!existingScopeIds.has(candidateScopeId)) return candidateScopeId
+    let candidateScopeId = baseScopeId
+    for (let index = 2; existingScopeIds.has(candidateScopeId); index += 1) {
+      const suffix = `-${index}`
+      const prefix = baseScopeId.slice(0, MAX_TAVERN_WORKSPACE_SCOPE_ID_LENGTH - suffix.length)
+      candidateScopeId = normalizeTavernScopeId(`${prefix}${suffix}`)
     }
-    return normalizeTavernScopeId(
-      `${baseScopeId}-${Math.abs(hashString(`${sourceScopeId}:${timestamp}:${existingScopeIds.size}`)).toString(36)}`,
-    )
+    return candidateScopeId
   }
 
   return {

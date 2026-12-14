@@ -2,6 +2,7 @@ import type { Result } from '@/core'
 
 export const TAVERN_WORKSPACE_SCOPE_RECORD_SCHEMA = 'islemind.tavern-workspace-scope.v1'
 export const TAVERN_WORKSPACE_REPOSITORY_SNAPSHOT_SCHEMA = 'islemind.tavern-workspace-repository.v1'
+export const MAX_TAVERN_WORKSPACE_SCOPE_ID_LENGTH = 160
 
 export type TavernWorkspaceRepositoryErrorCode =
   | 'cancelled'
@@ -131,7 +132,7 @@ export interface TavernWorkspaceRepository<Snapshot> {
 /** Canonicalizes legacy-compatible scope identifiers without accepting empties. */
 export function normalizeTavernWorkspaceScopeId(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
-  const trimmed = value.replace(/\s+/g, ' ').trim().slice(0, 160)
+  const trimmed = value.replace(/\s+/g, ' ').trim().slice(0, MAX_TAVERN_WORKSPACE_SCOPE_ID_LENGTH)
   if (!trimmed) return undefined
   const normalized = trimmed.replace(/[^\w.-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
   return normalized || undefined
