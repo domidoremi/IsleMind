@@ -16,6 +16,7 @@ import { flushPersistedSettings } from '@/presentation/features/settings/setting
 import { resolveProviderModelAccess, type ProviderModelAccessSettings } from '@/bootstrap/providerModelAccess'
 import { IsleButton } from '@/components/ui/isle'
 import { ConversationRepositoryDataError } from '@/modules/conversations'
+import { UsageRecordRepositoryDataError } from '@/modules/diagnostics'
 import { createPortableDataApplication, PortableImportRecoveryPendingError, type PortableDataRestorePreview } from '@/modules/data-management'
 import { createAsyncStoragePortableImportRecoveryStore } from '@/platform/storage/portableImportRecoveryStore'
 import { changeAppLanguage } from '@/i18n'
@@ -1100,6 +1101,7 @@ it.each([
   ['preview_changed', 'settings.importPreviewChangedMessage'],
   ['workspace_limit_exceeded', 'settings.importWorkspaceLimitMessage'],
   ['workspace_link_limit_exceeded', 'settings.importWorkspaceLinkLimitMessage'],
+  ['usage_unreadable', 'settings.importUnreadableUsage'],
   ['chat_reply_active', 'settings.importChatReplyActiveMessage'],
   ['protected_storage_required', 'settings.importProtectedStorageRequiredMessage'],
 ])('reports %s accurately and releases the import controls', async (reason, message) => {
@@ -1134,14 +1136,17 @@ it.each([
   expect(importButton).not.toBeDisabled()
 })
 
-it('explains when unreadable conversations prevent a backup and releases the controls', async () => {
-  mockExportData.mockRejectedValueOnce(new ConversationRepositoryDataError())
+it.each([
+  [new ConversationRepositoryDataError(), 'settings.exportUnreadableConversations'],
+  [new UsageRecordRepositoryDataError(), 'settings.exportUnreadableUsage'],
+] as const)('explains when %s prevents a backup and releases the controls', async (error, message) => {
+  mockExportData.mockRejectedValueOnce(error)
   const screen = await render(<SystemSettingsPanelContent panel="data" />)
   const exportButton = screen.getByRole('button', { name: 'settings.exportJson' })
   await fireEvent.press(exportButton)
   expect(mockDialog.notice).toHaveBeenCalledTimes(1)
   expect(mockDialog.notice).toHaveBeenCalledWith({
-    title: 'settings.exportStopped', message: 'settings.exportUnreadableConversations', tone: 'danger',
+    title: 'settings.exportStopped', message, tone: 'danger',
   })
   expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
   expect(exportButton).toBeEnabled()

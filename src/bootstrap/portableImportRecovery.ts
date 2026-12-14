@@ -28,11 +28,12 @@ import {
   type KnowledgeRepositorySnapshot,
   type PortableKnowledgeSnapshot,
 } from '@/modules/knowledge'
-import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableBackupSelection, type PortableDataImportOptions } from '@/modules/data-management'
+import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableBackupSelection, type PortableDataImportOptions, type PortableDataRecoveryResult } from '@/modules/data-management'
 import {
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA,
   parseUsagePortableSnapshot,
   USAGE_PORTABLE_SNAPSHOT_SCHEMA,
+  UsageRecordRepositoryDataError,
   UsageSnapshotConflictError,
   type UsagePortableSnapshot,
 } from '@/modules/diagnostics'
@@ -167,12 +168,7 @@ export interface PortableImportRecoveryCoordinatorDependencies<Plan> {
   readonly postCommit: (envelope: PortableImportRecoveryEnvelopeV1) => Promise<void>
 }
 
-export type PortableImportRecoveryExecutionResult = Readonly<{
-  status: 'committed' | 'rolled_back' | 'recovery_required'
-  cancellationObserved: boolean
-  reason?: 'protected_storage_required' | 'preview_changed' | 'chat_reply_active' | 'cancelled_waiting_for_lock'
-  settingsRefreshPending?: true
-}>
+export type PortableImportRecoveryExecutionResult = Readonly<PortableDataRecoveryResult>
 
 export type InterruptedPortableImportRecoveryResult = Readonly<{
   status: 'none' | 'restored' | 'committed' | 'recovery_required'
@@ -190,8 +186,11 @@ class PortableImportParticipantApplyError extends Error {
   }
 }
 
-class PortableImportProtectedStorageError extends Error {
-  readonly name = 'PortableImportProtectedStorageError'
+class PortableImportPreparationError extends Error {
+  constructor(readonly reason: 'protected_storage_required' | 'usage_unreadable', message: string) {
+    super(message)
+    this.name = 'PortableImportPreparationError'
+  }
 }
 
 class PortableImportPreviewChangedError extends Error {
@@ -382,8 +381,8 @@ export function createPortableImportRecoveryCoordinator<Plan>(
             ? {
                 status: 'rolled_back',
                 cancellationObserved,
-                ...(error instanceof PortableImportProtectedStorageError
-                  ? { reason: 'protected_storage_required' as const }
+                ...(error instanceof PortableImportPreparationError
+                  ? { reason: error.reason }
                   : error instanceof PortableImportPreviewChangedError && !cancellationObserved
                     ? { reason: 'preview_changed' as const }
                   : {}),
@@ -967,7 +966,15 @@ function createUsageParticipant(
         await store.createBlob(envelope.operationId, id, raw)
         return store.digest(raw)
       }
-      const source = await usagePortableSnapshotRepository.load({ signal })
+      let source: UsagePortableSnapshot
+      try {
+        source = await usagePortableSnapshotRepository.load({ signal })
+      } catch (error) {
+        if (error instanceof UsageRecordRepositoryDataError && !signal?.aborted) {
+          throw new PortableImportPreparationError('usage_unreadable', 'Local usage could not be read before the import.')
+        }
+        throw error
+      }
       const requested = parseUsagePortableSnapshot(plan.usage)
       // New journals keep the exact marker precondition even for a V1 backup.
       const target = requested.schema === LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA && source.schema === USAGE_PORTABLE_SNAPSHOT_SCHEMA
@@ -1144,7 +1151,7 @@ function createSecureStateParticipant(
         isUnprotectedWebRuntime() &&
         prepared.some((item) => decodeSecureSidecar(item.sourceRaw) !== null || decodeSecureSidecar(item.targetRaw) !== null)
       ) {
-        throw new PortableImportProtectedStorageError('Credential-bearing portable imports require protected recovery storage.')
+        throw new PortableImportPreparationError('protected_storage_required', 'Credential-bearing portable imports require protected recovery storage.')
       }
       const manifest: SecureManifest = {
         schema: SECURE_MANIFEST_SCHEMA,

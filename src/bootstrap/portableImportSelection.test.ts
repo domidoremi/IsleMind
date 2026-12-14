@@ -852,7 +852,7 @@ it.each(['createdAt', 'updatedAt'] as const)('exports an existing SQLite memory 
   } finally { close() }
 })
 
-it.each(['before preparation', 'during apply'] as const)('preserves unreadable local usage added %s instead of overwriting it', async timing => {
+it.each(['before preparation', 'during apply', 'before interrupted cleanup'] as const)('preserves unreadable local usage added %s instead of overwriting it', async timing => {
   const fixture = openSqliteImportFixture()
   const usage = createSqliteUsagePortableSnapshotRepository(fixture.provider)
   const records = createSqliteUsageRecordRepository(fixture.provider)
@@ -865,17 +865,30 @@ it.each(['before preparation', 'during apply'] as const)('preserves unreadable l
       await records.append(createUsageRestoreTestRecord('unreadable', 23))
       fixture.native.prepare('UPDATE usage_records SET recordJson = ? WHERE id = ?').run('{incomplete', 'unreadable')
     }
-    if (timing === 'before preparation') await addUnreadable()
-    else mockBeforeUsageReplacement.mockImplementationOnce(addUnreadable)
+    if (timing === 'during apply') mockBeforeUsageReplacement.mockImplementationOnce(addUnreadable)
+    else await addUnreadable()
+    if (timing === 'before interrupted cleanup') mockBeforeRecoveryRemove.mockImplementation(key => {
+      if (key === PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY) throw new Error('Journal cleanup interrupted')
+    })
 
-    const result = await importPortableApplicationDataWithRecovery(() => ({ ...plan(['usage']), usage: incoming }))
-    expect(result).toMatchObject({ status: 'rolled_back', cancellationObserved: false })
-    if (timing === 'during apply') expect(result.reason).toBe('preview_changed')
-    else expect(mockBeforeUsageReplacement).not.toHaveBeenCalled()
+    const result = await importPortableApplicationDataWithRecovery(() => ({ ...plan(['usage', 'documents']), usage: incoming }))
+    if (timing === 'before interrupted cleanup') {
+      expect(result).toEqual({ status: 'recovery_required', cancellationObserved: false })
+      expect(JSON.parse(mockRecords.get(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)!)).toMatchObject({ phase: 'restored' })
+      mockBeforeRecoveryRemove.mockReset()
+      await expect(recoverInterruptedPortableImport()).resolves.toEqual({ status: 'restored' })
+    } else {
+      expect(result).toMatchObject({ status: 'rolled_back', cancellationObserved: false,
+        reason: timing === 'during apply' ? 'preview_changed' : 'usage_unreadable' })
+    }
+    if (timing !== 'during apply') expect(mockBeforeUsageReplacement).not.toHaveBeenCalled()
+    expect(mockDocumentWrite).not.toHaveBeenCalled()
     expect(await records.listAll()).toEqual([original])
     expect(fixture.native.prepare('SELECT recordJson FROM usage_records WHERE id = ?').get('unreadable'))
       .toEqual({ recordJson: '{incomplete' })
     expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+    await expect(importPortableApplicationDataWithRecovery(() => plan(['documents']))).resolves.toMatchObject({ status: 'committed' })
+    expect(mockDocuments[0].title).toBe('Restored')
   } finally {
     mockUsage = undefined
     fixture.close()

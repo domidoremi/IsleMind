@@ -46,6 +46,7 @@ import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { useSettingsStore } from '@/store/settingsStore'
 import { ConversationRepositoryDataError } from '@/modules/conversations'
+import { UsageRecordRepositoryDataError } from '@/modules/diagnostics'
 import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableDataExportOptions, type PortableDataExportResult, type PortableDataRestorePreview } from '@/modules/data-management'
 import { MAX_TAVERN_WORKSPACE_LINKS, MAX_TAVERN_WORKSPACE_SCOPES } from '@/modules/workspaces'
 import {
@@ -556,8 +557,10 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       })
     } catch (error) {
       if (signal.aborted) return
-      if (!(error instanceof ConversationRepositoryDataError)) throw error
-      dialog.notice({ title: t('settings.exportStopped'), message: t('settings.exportUnreadableConversations'), tone: 'danger' })
+      const message = error instanceof ConversationRepositoryDataError ? t('settings.exportUnreadableConversations')
+        : error instanceof UsageRecordRepositoryDataError ? t('settings.exportUnreadableUsage') : undefined
+      if (!message) throw error
+      dialog.notice({ title: t('settings.exportStopped'), message, tone: 'danger' })
       return
     }
     if (signal.aborted) return
@@ -2581,6 +2584,7 @@ function importResultMessage(
   if (!result.ok && result.reason === 'read_failed') return t('settings.importReadFailedMessage')
   if (!result.ok && result.reason === 'invalid_json') return t('settings.importInvalidJsonMessage')
   if (!result.ok && result.reason === 'persistence_failed') return t('settings.importPersistenceFailedMessage')
+  if (!result.ok && result.reason === 'usage_unreadable') return t('settings.importUnreadableUsage')
   if (!result.ok && result.reason === 'recovery_required') return t('settings.importRecoveryRequiredMessage')
   if (!result.ok && result.reason === 'preview_changed') return t('settings.importPreviewChangedMessage')
   if (!result.ok && result.reason === 'workspace_limit_exceeded') {

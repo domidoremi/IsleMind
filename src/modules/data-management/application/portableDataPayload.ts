@@ -167,6 +167,13 @@ export interface PortableDataApplicationImportPlan {
   readonly conversationIds: readonly string[]
 }
 
+export type PortableDataRecoveryResult = {
+  status: 'committed' | 'rolled_back' | 'recovery_required'
+  cancellationObserved: boolean
+  reason?: 'protected_storage_required' | 'usage_unreadable' | 'preview_changed' | 'chat_reply_active' | 'cancelled_waiting_for_lock'
+  settingsRefreshPending?: true
+}
+
 export interface PortableDataRecoveryPort {
   importApplication(
     request: {
@@ -175,12 +182,7 @@ export interface PortableDataRecoveryPort {
       buildPlan(): Promise<PortableDataApplicationImportPlan | undefined>
     },
     options?: Pick<PortableDataImportOptions, 'signal' | 'onRestoreAdmitted'>,
-  ): Promise<{
-    status: 'committed' | 'rolled_back' | 'recovery_required'
-    cancellationObserved: boolean
-    reason?: 'protected_storage_required' | 'preview_changed' | 'chat_reply_active' | 'cancelled_waiting_for_lock'
-    settingsRefreshPending?: true
-  }>
+  ): Promise<PortableDataRecoveryResult>
 }
 
 export interface PortableDataPayloadFailure {
@@ -613,8 +615,8 @@ export function createPortableDataPayloadRuntime(
             kind: 'invalid',
             reason: recovery.cancellationObserved
               ? 'operation_cancelled'
-              : recovery.reason === 'protected_storage_required'
-                ? 'protected_storage_required'
+              : recovery.reason === 'protected_storage_required' || recovery.reason === 'usage_unreadable'
+                ? recovery.reason
                 : 'persistence_failed',
           }
         }

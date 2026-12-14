@@ -1331,6 +1331,8 @@ it.each<[
   [{ status: 'rolled_back', cancellationObserved: true, reason: 'cancelled_waiting_for_lock' }, 'operation_cancelled'],
   [{ status: 'rolled_back', cancellationObserved: true }, 'operation_cancelled'],
   [{ status: 'rolled_back', cancellationObserved: false, reason: 'protected_storage_required' }, 'protected_storage_required'],
+  [{ status: 'rolled_back', cancellationObserved: false, reason: 'usage_unreadable' }, 'usage_unreadable'],
+  [{ status: 'rolled_back', cancellationObserved: true, reason: 'usage_unreadable' }, 'operation_cancelled'],
   [{ status: 'rolled_back', cancellationObserved: false }, 'persistence_failed'],
 ])('reports durable file import outcome %j as %s', async (outcome, reason) => {
   const { dependencies } = runtime()
@@ -1754,6 +1756,17 @@ describe('portable provider identity validation', () => {
       },
     })
     expect(envelope.payload.providers[0].models).toEqual(['current-model'])
+    expect(importedPlans).toHaveLength(0)
+  })
+
+  it('reports malformed usage in an incoming backup before preparing a local restore', async () => {
+    const { payloadRuntime, importedPlans } = runtime()
+    const { json } = await payloadRuntime.exportJson({ selection: { mode: 'selective', categories: ['usage'] } })
+    const envelope = JSON.parse(json)
+    envelope.payload.usage.records = [{ id: 'incomplete' }]
+    await expect(payloadRuntime.importJson(JSON.stringify(envelope))).resolves.toEqual({
+      ok: false, kind: 'invalid', reason: 'invalid_structure',
+    })
     expect(importedPlans).toHaveLength(0)
   })
 

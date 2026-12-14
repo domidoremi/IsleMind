@@ -102,6 +102,7 @@ export type PortableDataImportFailureReason =
   | 'invalid_structure'
   | 'operation_cancelled'
   | 'protected_storage_required'
+  | 'usage_unreadable'
   | 'persistence_failed'
   | 'recovery_required'
   | 'preview_changed'
