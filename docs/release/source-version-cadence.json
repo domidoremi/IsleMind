@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.175",
-  "sourceAndroidVersionCode": 300,
-  "includedThroughCommit": "2e9d42eca13e645900b5f4e0c8be17e81b7a6e52",
+  "sourceVersion": "1.1.176",
+  "sourceAndroidVersionCode": 301,
+  "includedThroughCommit": "e618fff0c683fe2070e0ece1407ad99c712e139f",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.174",
-    "previousVersionCommit": "d91b46c813e53694b9c2bb6c3bd43e67d8b2be75",
-    "previousIncludedThroughCommit": "2bedd3bc6e08ebdd509cb470aa9e6f9875e1c310",
+    "previousVersion": "1.1.175",
+    "previousVersionCommit": "aba0f76e1a32c12e6e07de486266aff3281f7093",
+    "previousIncludedThroughCommit": "2e9d42eca13e645900b5f4e0c8be17e81b7a6e52",
     "verifiedLatestPushes": [
-      "44d92627606b1544423ed8c5b3f01c367d0255aa",
-      "2e9d42eca13e645900b5f4e0c8be17e81b7a6e52"
+      "f1a943f0f66c0bbe4c4296c311e2835714363a03",
+      "e618fff0c683fe2070e0ece1407ad99c712e139f"
     ],
-    "checkpointReason": "修复自动下载条件恢复后重复获取用户已取消或已交给系统安装的同一 APK，保留同版本不同文件的下载资格。过滤旧横幅的取消和关闭操作，保留回调刚显示的新横幅。自动下载与安装时序、主题交互、弹窗与更新提醒组合 6 组共 154 项 Jest 和 TypeScript 检查通过。Android 真机切网、实际下载与安装、浏览器交互还没验证。"
+    "checkpointReason": "修复调整系统时间后 APK 下载进度停滞或提前刷新的问题。页面提示只接受当前按钮的一次操作，保留操作产生的新提示。APK 更新、页面提示、主题交互和聊天设置 4 组共 139 项 Jest 测试及 TypeScript 检查通过。Android 真机下载、调时和浏览器交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
