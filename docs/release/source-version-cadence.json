@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.164",
-  "sourceAndroidVersionCode": 289,
-  "includedThroughCommit": "62bfe38f98b4a305bc58430ed82db11abc38d5c1",
+  "sourceVersion": "1.1.165",
+  "sourceAndroidVersionCode": 290,
+  "includedThroughCommit": "bf6aea3af53d8c87e84b92def7c7c5b0f86573c1",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.163",
-    "previousVersionCommit": "2febf6f6954a63ee9d17c152dadd32625d87ddeb",
-    "previousIncludedThroughCommit": "23f225561e15d2747f50c0e1fd077423d5a07f0c",
+    "previousVersion": "1.1.164",
+    "previousVersionCommit": "3ce4e73b9587f4594bfc95eeae6354eba006e27b",
+    "previousIncludedThroughCommit": "62bfe38f98b4a305bc58430ed82db11abc38d5c1",
     "verifiedLatestPushes": [
-      "c994c68041080b67073849a718cd593090856e4b",
-      "62bfe38f98b4a305bc58430ed82db11abc38d5c1"
+      "9c721f6a52191c8262d86a019968a045f12357f0",
+      "bf6aea3af53d8c87e84b92def7c7c5b0f86573c1"
     ],
-    "checkpointReason": "便携备份固定导出开始时的分类和工作区隐私选项，选择性恢复前复核预览中跳过的连接是否已删除。导出与工作区 Jest 170 项、恢复相关 Jest 254 项分别通过，Tavern 核心、全仓类型和架构契约检查通过。Android 真机还没验证。"
+    "checkpointReason": "酒馆工作区导出和复制沿用开始时的筛选与隐私选项，读取单个工作区失败时停止导出或复制。工作区与便携备份 Jest 156 项、Tavern 核心、全仓类型和架构契约检查通过。Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
