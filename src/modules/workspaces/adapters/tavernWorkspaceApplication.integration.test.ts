@@ -68,10 +68,36 @@ async function seedWorkspaceExport() {
 }
 
 describe('Tavern workspace batch export', () => {
+  it('keeps hidden memories out of a single export when options change during the read', async () => {
+    const { application, empty } = await seedWorkspaceExport()
+    const options = { includeHiddenMemory: false }
+    const exporting = application.exportTavernSnapshot(options, 'a-private')
+    options.includeHiddenMemory = true
+
+    await expect(exporting).resolves.toEqual(empty)
+  })
+
+  it('uses the initial conversation and scope filters for a links-only export', async () => {
+    const { application, storage } = await seedWorkspaceExport()
+    const conversationIds = ['conversation', 'unknown-conversation']
+    const scopeIds = ['linked-empty', 'a-private']
+    const exporting = application.exportTavernActiveScopeLinks({ conversationIds, scopeIds })
+    conversationIds.push('conversation-with-memory')
+    scopeIds.push('foreign-empty')
+
+    await expect(exporting).resolves.toEqual({ conversation: 'linked-empty' })
+    expect(storage.get).toHaveBeenCalledTimes(1)
+  })
+
   it('reads once and preserves order, privacy audits and the requested linked empty scope', async () => {
     const { application, empty, visible, storage } = await seedWorkspaceExport()
 
-    const entries = await application.exportTavernSnapshots({ includeEmptyScopeIds: ['linked-empty'] })
+    const options = { includeHiddenMemory: false, includePendingWritebacks: false, includeEmptyScopeIds: ['linked-empty'] }
+    const exporting = application.exportTavernSnapshots(options)
+    options.includeHiddenMemory = true
+    options.includePendingWritebacks = true
+    options.includeEmptyScopeIds[0] = 'foreign-empty'
+    const entries = await exporting
 
     expect(entries).toMatchObject([
       { scopeId: 'z-visible', snapshot: visible },
@@ -91,10 +117,13 @@ describe('Tavern workspace batch export', () => {
   it('uses one snapshot for entries and links, preserving empty scopes only for known conversations', async () => {
     const { application, empty, visible, privateMemory, pending, storage } = await seedWorkspaceExport()
 
-    const { entries, activeScopeLinks } = await application.exportTavernWorkspaceState(
-      ['conversation', 'conversation-with-memory'],
-      { includeHiddenMemory: true, includePendingWritebacks: true },
-    )
+    const conversationIds = ['conversation', 'conversation-with-memory']
+    const options = { includeHiddenMemory: true, includePendingWritebacks: true }
+    const exporting = application.exportTavernWorkspaceState(conversationIds, options)
+    conversationIds[0] = 'unknown-conversation'
+    options.includeHiddenMemory = false
+    options.includePendingWritebacks = false
+    const { entries, activeScopeLinks } = await exporting
 
     expect(entries).toMatchObject([
       { scopeId: 'z-visible', snapshot: visible },

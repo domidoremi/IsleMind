@@ -205,7 +205,8 @@ export function createTavernWorkspaceApplication(
     options: TavernExportOptions = {},
     scopeId?: string,
   ): Promise<TavernSnapshot> {
-    return filterTavernSnapshotForExport(await loadTavernSnapshot(scopeId), options)
+    const exportOptions = { ...options }
+    return filterTavernSnapshotForExport(await loadTavernSnapshot(scopeId), exportOptions)
   }
 
   async function listTavernScopeIds(): Promise<string[]> {
@@ -235,10 +236,12 @@ export function createTavernWorkspaceApplication(
   async function exportTavernActiveScopeLinks(
     options: TavernActiveScopeLinksExportOptions = {},
   ): Promise<Record<string, string>> {
+    const conversationIds = options.conversationIds?.slice()
+    const scopeIds = options.scopeIds?.slice()
     const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll())
     return filterTavernActiveScopeLinks(state.activeScopeLinks, {
-      ...options,
-      scopeIds: options.scopeIds ?? state.scopes.map((scope) => scope.scopeId),
+      conversationIds,
+      scopeIds: scopeIds ?? state.scopes.map((scope) => scope.scopeId),
     })
   }
 
@@ -288,22 +291,24 @@ export function createTavernWorkspaceApplication(
   }
 
   async function exportTavernSnapshots(
-    options: TavernScopedExportOptions = {},
+    { includeEmptyScopeIds, ...options }: TavernScopedExportOptions = {},
   ): Promise<TavernScopedExportEntry[]> {
-    const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll())
-    const includeEmptyScopeIds = new Set(
-      (options.includeEmptyScopeIds ?? []).map(normalizeOptionalTavernScopeId).filter(isString),
+    const emptyScopes = new Set(
+      (includeEmptyScopeIds ?? []).map(normalizeOptionalTavernScopeId).filter(isString),
     )
-    return projectTavernExportEntries(state.scopes, options, includeEmptyScopeIds)
+    const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll())
+    return projectTavernExportEntries(state.scopes, options, emptyScopes)
   }
 
   async function exportTavernWorkspaceState(
     conversationIds: readonly string[],
     options: TavernExportOptions = {},
   ): Promise<TavernWorkspaceExportState> {
+    const linkFilter = { conversationIds: conversationIds.slice() }
+    const exportOptions = { ...options }
     const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll())
-    const links = filterTavernActiveScopeLinks(state.activeScopeLinks, { conversationIds })
-    const entries = projectTavernExportEntries(state.scopes, options, new Set(Object.values(links)))
+    const links = filterTavernActiveScopeLinks(state.activeScopeLinks, linkFilter)
+    const entries = projectTavernExportEntries(state.scopes, exportOptions, new Set(Object.values(links)))
     const exportedScopeIds = new Set(entries.map(({ scopeId }) => scopeId))
     const activeScopeLinks = Object.fromEntries(
       Object.entries(links).filter(([, scopeId]) => exportedScopeIds.has(scopeId)),
