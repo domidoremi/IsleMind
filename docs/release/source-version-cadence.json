@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.169",
-  "sourceAndroidVersionCode": 294,
-  "includedThroughCommit": "d3ed2c457a38eae975197e404383e1439795da51",
+  "sourceVersion": "1.1.170",
+  "sourceAndroidVersionCode": 295,
+  "includedThroughCommit": "2461b20e1e474300a6412216a3fb6a4fd4256117",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.168",
-    "previousVersionCommit": "bc618a9bc4471f2082d7e5e4b67e174087fae27d",
-    "previousIncludedThroughCommit": "f295a106a2d1b3eea4e1f3d3a09a7ab2583c6324",
+    "previousVersion": "1.1.169",
+    "previousVersionCommit": "07ee86516f43c7c7a4dd845df99089f0bf0c038e",
+    "previousIncludedThroughCommit": "d3ed2c457a38eae975197e404383e1439795da51",
     "verifiedLatestPushes": [
-      "d2bb80b1df3d49df4fa83c02f9d9bfeb89ffeca6",
-      "d3ed2c457a38eae975197e404383e1439795da51"
+      "53bd3d248619badac7aaf7278efc18ddaa587ad5",
+      "2461b20e1e474300a6412216a3fb6a4fd4256117"
     ],
-    "checkpointReason": "内存 SQLite 复现了备份跳过不可读会话、旧用量首次导入只写入部分记录却标记完成的问题。现阻止不完整的备份，允许会话修复后重新导入用量，保留清空记录和旧备份的防重复行为。备份、设置页和用量导入 Jest 回归、用量仓储 Bun 32 项、三语资源、类型和架构契约检查通过。Android 真机还没验证。"
+    "checkpointReason": "内存 SQLite 复现了备份漏掉不可读的用量明细、每日汇总或手动定价，以及恢复覆盖本机坏记录的问题。现阻止不完整的导出和覆盖，确认后才出现的坏记录也会保留。设置页提示如何单独备份或恢复其他数据。备份、设置页和用量导入 Jest 471 项、用量仓储 Bun 36 项、三语资源、类型和架构契约检查通过。Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
