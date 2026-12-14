@@ -363,6 +363,13 @@ export function useComposerLongDraftEditor({
       restoredText: string,
     ) => {
       sendPendingRef.current = false;
+      newDraftDuringSendRef.current = false;
+      // A nonempty draft typed during the send owns its selection and history,
+      // even when the user typed the same message again.
+      if (restoredText && restoredText === valueRef.current) {
+        markDraftChanged(restoredText);
+        return;
+      }
       const restoringOriginal = restoredText === recovery.text;
       valueRef.current = restoredText;
       const restoredSelection = normalizeComposerSelection(
@@ -381,7 +388,6 @@ export function useComposerLongDraftEditor({
             }),
       );
       if (restoringOriginal) updateSize(recovery.sizeState);
-      newDraftDuringSendRef.current = false;
       markDraftChanged(restoredText);
       onValueChange(restoredText);
     },

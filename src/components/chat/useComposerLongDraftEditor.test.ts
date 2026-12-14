@@ -240,6 +240,26 @@ describe("useComposerLongDraftEditor", () => {
     expect(result.current.editor.captureSendRecovery()).toEqual(recovery);
   });
 
+  it.each(["different", "identical"] as const)("keeps the cursor and undo history of a new draft with %s text when sending fails", async (text) => {
+    const sent = "The previous message";
+    const remaining = text === "identical" ? sent : "The next draft";
+    const firstParagraph = "A paragraph to recover.\n";
+    const { result } = await renderHook(() => useHarness(sent));
+    const recovery = result.current.editor.captureSendRecovery();
+    await act(async () => result.current.editor.beginOptimisticSend());
+    await act(async () => result.current.editor.changeText(firstParagraph + remaining));
+    await act(async () => result.current.editor.changeSelection({ start: 0, end: firstParagraph.length }));
+    await act(async () => result.current.editor.changeText(remaining));
+
+    await act(async () => result.current.editor.restoreRejectedSend(recovery, remaining));
+    expect(result.current.editor.selection).toEqual({ start: 0, end: 0 });
+    await act(async () => result.current.editor.undo());
+    expect(result.current.value).toBe(firstParagraph + remaining);
+    expect(result.current.editor.selection).toEqual({ start: 0, end: firstParagraph.length });
+    await act(async () => result.current.editor.redo());
+    expect(result.current.value).toBe(remaining);
+  });
+
   it("does not clear or resize a new draft when an earlier send completes", async () => {
     const onValueChange = jest.fn();
     const { result } = await renderHook(() =>
@@ -397,6 +417,8 @@ describe("useComposerLongDraftEditor", () => {
     }
     expect(harness.current.editor.currentText()).toBe(transcript);
     expect(harness.current.editor.sizeState).toEqual(transcriptSize);
+    await act(async () => harness.current.editor.redo());
+    expect(harness.current.editor.currentText()).toBe(`${transcript}!`);
   });
 
   it("resets externally cleared draft geometry even when native sends no empty measurement", async () => {
