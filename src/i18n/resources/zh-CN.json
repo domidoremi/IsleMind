@@ -3034,6 +3034,8 @@
     "importRecoveryRequiredMessage": "导入未完成，部分更改可能已保存。请刷新网页或重新打开 IsleMind。恢复完成后，先检查导入结果，再决定是否重新导入。",
     "importSettingsRefreshPendingMessage": "备份中的数据已保存。请重新打开 IsleMind 以载入恢复的设置；网页版可直接刷新页面。无需再次导入。",
     "importPreviewChangedMessage": "预览后本地数据有变动，继续恢复可能覆盖这些变动。请重新选择备份文件，并检查更新后的预览。",
+    "importWorkspaceLimitMessage": "恢复后酒馆工作区将超过 {{limit}} 个，未导入。请改用包含较少工作区的备份。",
+    "importWorkspaceLinkLimitMessage": "恢复后会话与酒馆工作区的关联将超过 {{limit}} 条，未导入。请改用包含较少关联的备份。",
     "importChatReplyActiveMessage": "还有聊天回复正在生成。请等回复完成，或停止回复后再重试恢复。",
     "importProtectedStorageRequiredMessage": "此浏览器无法安全保存凭据恢复副本，现有数据未改动。请在原生应用中完整恢复，或改用保留凭据的分类备份。",
     "exportReady": "备份已生成",

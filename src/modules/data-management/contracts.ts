@@ -105,6 +105,8 @@ export type PortableDataImportFailureReason =
   | 'persistence_failed'
   | 'recovery_required'
   | 'preview_changed'
+  | 'workspace_limit_exceeded'
+  | 'workspace_link_limit_exceeded'
   | 'chat_reply_active'
 
 export type PortableDataImportResult =

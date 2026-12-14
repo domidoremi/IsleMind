@@ -82,8 +82,9 @@ export interface TavernWorkspaceApplication {
     conversationIds: readonly string[],
     options?: TavernExportOptions,
   ): Promise<TavernWorkspaceExportState>
+  /** Pass undefined to review all links before the restore has resolved their owners. */
   loadTavernRestoreSource(
-    conversationIds: readonly string[],
+    conversationIds: readonly string[] | undefined,
     options?: TavernWorkspaceRestoreSourceOptions,
   ): Promise<TavernWorkspaceRestoreSource>
   matchesTavernRestoreSourceRevision(
@@ -323,7 +324,7 @@ export function createTavernWorkspaceApplication(
   }
 
   async function loadTavernRestoreSource(
-    conversationIds: readonly string[],
+    conversationIds: readonly string[] | undefined,
     { signal, reviewScopeIds }: TavernWorkspaceRestoreSourceOptions = {},
   ): Promise<TavernWorkspaceRestoreSource> {
     const state = unwrapTavernWorkspaceResult(await dependencies.persistence.loadAll({ signal }), signal)

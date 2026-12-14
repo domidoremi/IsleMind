@@ -46,6 +46,7 @@ import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { useSettingsStore } from '@/store/settingsStore'
 import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableDataExportOptions, type PortableDataExportResult, type PortableDataRestorePreview } from '@/modules/data-management'
+import { MAX_TAVERN_WORKSPACE_LINKS, MAX_TAVERN_WORKSPACE_SCOPES } from '@/modules/workspaces'
 import {
   clearPortableApplicationData,
   exportPortableDataToJsonFile,
@@ -2573,6 +2574,12 @@ function importResultMessage(
   if (!result.ok && result.reason === 'persistence_failed') return t('settings.importPersistenceFailedMessage')
   if (!result.ok && result.reason === 'recovery_required') return t('settings.importRecoveryRequiredMessage')
   if (!result.ok && result.reason === 'preview_changed') return t('settings.importPreviewChangedMessage')
+  if (!result.ok && result.reason === 'workspace_limit_exceeded') {
+    return t('settings.importWorkspaceLimitMessage', { limit: MAX_TAVERN_WORKSPACE_SCOPES })
+  }
+  if (!result.ok && result.reason === 'workspace_link_limit_exceeded') {
+    return t('settings.importWorkspaceLinkLimitMessage', { limit: MAX_TAVERN_WORKSPACE_LINKS })
+  }
   if (!result.ok && result.reason === 'chat_reply_active') return t('settings.importChatReplyActiveMessage')
   if (!result.ok && result.reason === 'protected_storage_required') return t('settings.importProtectedStorageRequiredMessage')
   if (!result.ok && (result.reason === 'selection_cancelled' || result.reason === 'operation_cancelled')) return t('settings.importCancelledMessage')

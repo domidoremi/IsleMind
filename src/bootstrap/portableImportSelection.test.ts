@@ -23,7 +23,7 @@ import {
   cloneCanonicalTavernSnapshot, createChatWorkspaceReviewRuntime, createEmptyTavernSnapshot,
   createSqliteChatWorkspaceReviewScopePort, createSqliteTavernWorkspaceRepository,
   createTavernPortableWorkspaceImportRuntime, createTavernWorkspaceApplication, createTavernWorkspacePersistence,
-  tavernSnapshotCodec, upsertTavernCharacter, upsertTavernPendingWriteback, upsertTavernRelationshipMemory,
+  MAX_TAVERN_WORKSPACE_SCOPES, tavernSnapshotCodec, upsertTavernCharacter, upsertTavernPendingWriteback, upsertTavernRelationshipMemory,
 } from '@/modules/workspaces'
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from '@/platform/storage'
 import { PORTABLE_IMPORT_RECOVERY_BLOB_STORAGE_KEY_PREFIX, PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY } from '@/platform/storage/portableImportRecoveryStore'
@@ -1465,7 +1465,7 @@ const receiptRunId = asAssistantRunId('before-import-run')
 
 it.each([
   'no deletion', 'unrelated workspace deleted', 'reviewed workspace deleted',
-  'unreadable linked conversation',
+  'unreadable linked conversation', 'workspace added at capacity',
   'unrelated workspace updated', 'reviewed workspace recreated with private memory', 'reviewed writeback updated',
   'before merge', 'after merge', 'after prepare', 'after workspace backup', 'interrupted legacy apply',
 ] as const)(
@@ -1591,6 +1591,27 @@ it.each([
           .toEqual({ result: { ok: false, kind: 'invalid', reason: 'persistence_failed' }, link: workspaceId, backups: 0 })
         expect(mockBeforeEnvelopeWrite).not.toHaveBeenCalled()
         expect(await repository.load()).toEqual(before)
+        return
+      }
+
+      if (changeAt === 'workspace added at capacity') {
+        const empty = createEmptyTavernSnapshot(time)
+        const snapshots = { ...backup.payload.tavernSnapshots }
+        // Three local workspaces, one incoming addition, and one replacement.
+        for (let index = 0; index < MAX_TAVERN_WORKSPACE_SCOPES - 4; index++) {
+          snapshots[`extra-${index}`] = empty
+        }
+        backup.payload.tavernSnapshots = snapshots
+        const confirmRestore = jest.fn(async () => {
+          await application.saveTavernSnapshot(empty, 'added-during-review')
+          return true
+        })
+        const result = await payload.importJson(JSON.stringify(backup), { confirmRestore })
+        expect(confirmRestore).toHaveBeenCalledTimes(1)
+        expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'workspace_limit_exceeded' })
+        expect(mockBeforeEnvelopeWrite).not.toHaveBeenCalled()
+        expect(createBackup).not.toHaveBeenCalled()
+        expect(await application.listTavernScopeIds()).toEqual(['added-during-review', emptyWorkspaceId, workspaceId, reviewedWorkspaceId])
         return
       }
 

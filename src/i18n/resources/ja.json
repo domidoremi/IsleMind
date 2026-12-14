@@ -3017,6 +3017,8 @@
     "importRecoveryRequiredMessage": "インポートが完了せず、一部の変更が保存されている可能性があります。このページを再読み込みするか IsleMind を開き直してください。復旧が完了したら、再試行する前にインポート結果を確認してください。",
     "importSettingsRefreshPendingMessage": "バックアップのデータは保存されました。復元した設定を読み込むには、IsleMind を開き直してください。Web 版ではページを再読み込みできます。再インポートは不要です。",
     "importPreviewChangedMessage": "プレビュー後にローカルデータが変更されました。復元すると、その変更が上書きされる可能性があります。バックアップファイルをもう一度選び、更新されたプレビューを確認してください。",
+    "importWorkspaceLimitMessage": "復元すると Tavern ワークスペースが上限の {{limit}} 件を超えるため、インポートしませんでした。ワークスペースの少ないバックアップを選んでください。",
+    "importWorkspaceLinkLimitMessage": "復元すると会話と Tavern ワークスペースの紐づけが上限の {{limit}} 件を超えるため、インポートしませんでした。紐づけの少ないバックアップを選んでください。",
     "importChatReplyActiveMessage": "チャットの返信が進行中です。返信が完了するまで待つか、返信を停止してから、もう一度復元してください。",
     "importProtectedStorageRequiredMessage": "このブラウザーでは認証情報の復元用コピーを安全に保存できません。既存データは変更されていません。ネイティブアプリで完全復元するか、認証情報を保持するカテゴリ別バックアップを使用してください。",
     "exportReady": "バックアップを生成しました",

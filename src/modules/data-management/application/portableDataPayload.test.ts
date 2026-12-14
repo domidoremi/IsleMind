@@ -18,6 +18,8 @@ import {
   createTavernPortableWorkspaceImportRuntime,
   createTavernWorkspaceApplication,
   createTavernWorkspacePersistence,
+  MAX_TAVERN_WORKSPACE_LINKS,
+  MAX_TAVERN_WORKSPACE_SCOPES,
   tavernSnapshotCodec,
   upsertTavernCharacter,
   upsertTavernPendingWriteback,
@@ -865,6 +867,87 @@ it.each([
   expect(confirmRestore).not.toHaveBeenCalled()
   expect(importApplication).not.toHaveBeenCalled()
 })
+
+it.each(['selective', 'full', 'no preview', 'concurrent creation', 'replace at limit'] as const)(
+  'checks the effective workspace count before restoring: %s', async variant => {
+    const { dependencies, importedPlans } = runtime()
+    const { now } = dependencies
+    const { repository, workspaces } = keyValueWorkspaceFixture(now)
+    const snapshot = createEmptyTavernSnapshot(now())
+    const scopes = Array.from({ length: MAX_TAVERN_WORKSPACE_SCOPES }, (_, index) => ({ scopeId: `room-${index}`, snapshot }))
+    const concurrent = variant === 'concurrent creation'
+    const full = variant === 'full'
+    const replace = variant === 'replace at limit'
+    expect(await repository.replaceAll({ expectedRepositoryRevision: 0, activeScopeLinks: {},
+      scopes: concurrent ? scopes.slice(1) : scopes })).toMatchObject({ ok: true })
+    const importApplication = jest.fn(dependencies.recovery.importApplication)
+    const confirmRestore = jest.fn(async () => {
+      if (concurrent) await workspaces.saveTavernSnapshot(snapshot, 'room-0')
+      return true
+    })
+    const payloadRuntime = createPortableDataPayloadRuntime({ ...dependencies, recovery: { importApplication },
+      workspaces: { ...dependencies.workspaces, loadRestoreSource: workspaces.loadTavernRestoreSource,
+        listScopeIds: workspaces.listTavernScopeIds } })
+    const backup = createPortableBackupEnvelope({
+      app: 'islemind', version: 2, exportedAt: now(), settings: null, conversations: [], providers: [],
+      tavernSnapshots: { ...(full ? Object.fromEntries(scopes.map(scope => [scope.scopeId, snapshot])) : {}),
+        [replace ? 'room 0' : 'new-room']: snapshot },
+    }, full ? { mode: 'full' } : { mode: 'selective', categories: ['workspaces'] }, now())
+
+    const result = await payloadRuntime.importJson(JSON.stringify(backup), variant === 'no preview' ? {} : { confirmRestore })
+    expect(result).toMatchObject(replace ? { ok: true } : { ok: false, kind: 'invalid', reason: 'workspace_limit_exceeded' })
+    expect(confirmRestore).toHaveBeenCalledTimes(concurrent || replace ? 1 : 0)
+    expect(importApplication).toHaveBeenCalledTimes(concurrent || replace || variant === 'no preview' ? 1 : 0)
+    expect(importedPlans).toHaveLength(replace ? 1 : 0)
+    if (replace) expect(importedPlans[0].tavernEntries).toHaveLength(MAX_TAVERN_WORKSPACE_SCOPES)
+  },
+)
+
+it.each(['new owner', 'existing owner', 'unknown owner', 'missing target', 'no preview', 'full', 'new chat in backup'] as const)(
+  'counts only valid workspace links after merging by conversation: %s', async variant => {
+    const { dependencies, importedPlans } = runtime()
+    const { now } = dependencies
+    const { repository, workspaces, storage } = keyValueWorkspaceFixture(now)
+    const snapshot = createEmptyTavernSnapshot(now())
+    const chats = Array.from({ length: MAX_TAVERN_WORKSPACE_LINKS + 1 }, (_, index) => ({
+      id: `chat-${index}`, title: 'Local chat', providerId: null, model: null, messages: [],
+      systemPrompt: '', temperature: 0, maxTokens: 10, createdAt: now(), updatedAt: now(),
+    }))
+    const activeScopeLinks = Object.fromEntries(chats.slice(1).map(({ id }) => [id, 'prior']))
+    expect(await repository.replaceAll({ expectedRepositoryRevision: 0, activeScopeLinks,
+      scopes: [{ scopeId: 'prior', snapshot }, { scopeId: 'target', snapshot }] })).toMatchObject({ ok: true })
+    storage.get.mockClear()
+    const importApplication = jest.fn(dependencies.recovery.importApplication)
+    const confirmRestore = jest.fn(async () => true)
+    const newChat = variant === 'new chat in backup'
+    const loadReplacementSnapshot = jest.fn(async () => newChat ? chats.slice(1) : chats)
+    const payloadRuntime = createPortableDataPayloadRuntime({ ...dependencies, recovery: { importApplication },
+      conversations: { ...dependencies.conversations, loadReplacementSnapshot },
+      workspaces: { ...dependencies.workspaces, loadRestoreSource: workspaces.loadTavernRestoreSource,
+        listScopeIds: workspaces.listTavernScopeIds } })
+    const full = variant === 'full'
+    const owner = variant === 'existing owner' ? 'chat 1' : variant === 'unknown owner' ? 'unknown' : 'chat-0'
+    const backup = createPortableBackupEnvelope({
+      app: 'islemind', version: 2, exportedAt: now(), settings: null, conversations: full ? chats : newChat ? [chats[0]] : [], providers: [],
+      tavernSnapshots: full ? { prior: snapshot, target: snapshot } : undefined,
+      tavernActiveScopes: { ...(full ? activeScopeLinks : {}), [owner]: variant === 'missing target' ? 'missing' : 'target' },
+    }, full ? { mode: 'full' } : { mode: 'selective', categories: newChat ? ['workspaces', 'conversations'] : ['workspaces'] }, now())
+    const noPreview = variant === 'no preview'
+    const overLimit = variant === 'new owner' || full || noPreview || newChat
+    const result = await payloadRuntime.importJson(JSON.stringify(backup), noPreview ? {} : { confirmRestore })
+
+    expect(result).toMatchObject(overLimit ? { ok: false, kind: 'invalid', reason: 'workspace_link_limit_exceeded' } : { ok: true })
+    expect(confirmRestore).toHaveBeenCalledTimes(overLimit ? 0 : 1)
+    expect(importApplication).toHaveBeenCalledTimes(overLimit && !noPreview ? 0 : 1)
+    expect(loadReplacementSnapshot).toHaveBeenCalledTimes(full ? 0 : variant === 'unknown owner' ? 2 : 1)
+    expect(importedPlans).toHaveLength(overLimit ? 0 : 1)
+    if (!overLimit) {
+      expect(Object.keys(importedPlans[0].tavernActiveScopeLinks)).toHaveLength(MAX_TAVERN_WORKSPACE_LINKS)
+      expect(importedPlans[0].tavernActiveScopeLinks['chat-1']).toBe(variant === 'existing owner' ? 'target' : 'prior')
+      expect(storage.get).toHaveBeenCalledTimes(2)
+    }
+  },
+)
 
 it('ignores unused workspace keys when the backup selects only providers', async () => {
   const { payloadRuntime, importedPlans, dependencies } = runtime()

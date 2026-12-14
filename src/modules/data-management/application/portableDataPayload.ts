@@ -27,6 +27,8 @@ import {
 } from '@/modules/settings'
 import {
   filterTavernActiveScopeLinks,
+  MAX_TAVERN_WORKSPACE_LINKS,
+  MAX_TAVERN_WORKSPACE_SCOPES,
   normalizeTavernWorkspaceScopeId,
   type TavernExportOptions,
   type TavernSnapshot,
@@ -131,7 +133,7 @@ export interface PortableDataWorkspacePort {
     options?: TavernExportOptions,
   ): Promise<TavernWorkspaceExportState>
   loadRestoreSource(
-    conversationIds: readonly string[],
+    conversationIds: readonly string[] | undefined,
     options?: TavernWorkspaceRestoreSourceOptions,
   ): Promise<TavernWorkspaceRestoreSource>
 }
@@ -169,7 +171,7 @@ export interface PortableDataRecoveryPort {
   importApplication(
     request: {
       selection: Required<PortableBackupSelection>
-      /** Undefined means the confirmed preview no longer covers the restore. */
+      /** Undefined rejects the plan before journaling, reported as preview_changed. */
       buildPlan(): Promise<PortableDataApplicationImportPlan | undefined>
     },
     options?: Pick<PortableDataImportOptions, 'signal' | 'onRestoreAdmitted'>,
@@ -409,8 +411,11 @@ export function createPortableDataPayloadRuntime(
         }
         const importedTavernEntries = Object.entries(importedTavernSnapshots ?? {})
           .map(([scopeId, snapshot]) => ({ scopeId, snapshot }))
+        if (importedTavernEntries.length > MAX_TAVERN_WORKSPACE_SCOPES) {
+          return { ok: false, kind: 'invalid', reason: 'workspace_limit_exceeded' }
+        }
         const importedActiveScopeLinks = has('workspaces') ? payload.tavernActiveScopes ?? {} : {}
-        const importedLinkOwners = Object.keys(importedActiveScopeLinks)
+        const importedLinkCount = Object.keys(importedActiveScopeLinks).length
         const workspaceReviewScopeIds = selective && options.confirmRestore && importedTavernEntries.length > 0
           ? new Set(importedTavernEntries.map(({ scopeId }) => scopeId))
           : undefined
@@ -431,12 +436,32 @@ export function createPortableDataPayloadRuntime(
           const sources = await loadPortableRestoreSources(dependencies, selection, {
             includeDocuments: importedDocuments !== undefined,
             workspacePreview: {
-              conversationIds: selective ? importedLinkOwners : [],
+              reviewLinks: selective && importedLinkCount > 0,
               options: { reviewScopeIds: workspaceReviewScopeIds, signal: options.signal },
             },
           })
+          throwIfPortableImportCancelled(options.signal)
+          const localScopeIds = selective ? sources.workspaceIds ?? [] : []
+          if (workspaceReviewScopeIds && localScopeIds.length + workspaceReviewScopeIds.size > MAX_TAVERN_WORKSPACE_SCOPES &&
+              new Set([...localScopeIds, ...workspaceReviewScopeIds]).size > MAX_TAVERN_WORKSPACE_SCOPES) {
+            return { ok: false, kind: 'invalid', reason: 'workspace_limit_exceeded' }
+          }
+          const localLinks = sources.workspaceActiveScopeLinks ?? {}
+          if (importedLinkCount + Object.keys(localLinks).length > MAX_TAVERN_WORKSPACE_LINKS) {
+            const scopeIds = [...localScopeIds, ...importedTavernEntries.map(entry => entry.scopeId)]
+            const links = { ...localLinks, ...filterTavernActiveScopeLinks(importedActiveScopeLinks, { scopeIds }) }
+            // Only read unselected chats if resolving their ownership could change the result.
+            if (Object.keys(links).length > MAX_TAVERN_WORKSPACE_LINKS) {
+              const local = selective ? sources.conversations ?? await dependencies.conversations.loadReplacementSnapshot() : []
+              throwIfPortableImportCancelled(options.signal)
+              const conversationIds = [...local, ...(has('conversations') ? importedConversations : [])].map(chat => chat.id)
+              if (Object.keys(filterTavernActiveScopeLinks(links, { conversationIds })).length > MAX_TAVERN_WORKSPACE_LINKS) {
+                return { ok: false, kind: 'invalid', reason: 'workspace_link_limit_exceeded' }
+              }
+            }
+          }
           const preview = createPreview(sources)
-          if (importedLinkOwners.length > 0 && Object.keys(filterTavernActiveScopeLinks(importedActiveScopeLinks, {})).length > 0) {
+          if (importedLinkCount > 0 && Object.keys(filterTavernActiveScopeLinks(importedActiveScopeLinks, {})).length > 0) {
             preview.hasWorkspaceLinkCandidates = true
           }
           if (selective) {
@@ -462,6 +487,7 @@ export function createPortableDataPayloadRuntime(
         }
 
         let conversationCount = importedConversations.length
+        let rejectedPlanReason: 'preview_changed' | 'workspace_limit_exceeded' | 'workspace_link_limit_exceeded' = 'preview_changed'
         const recovery = await dependencies.recovery.importApplication({
           selection,
           // Review only describes the incoming changes. Merge against live data
@@ -490,7 +516,7 @@ export function createPortableDataPayloadRuntime(
               ? mergeWorkspaceEntries(workspaceSource.entries, importedTavernEntries)
               : importedTavernEntries
             // Discard invalid incoming links before they can shadow valid local links in the merge.
-            const admittedWorkspaceLinks = workspaceSource && importedLinkOwners.length > 0
+            const admittedWorkspaceLinks = importedLinkCount > 0
               ? filterTavernActiveScopeLinks(importedActiveScopeLinks, {
                   conversationIds, scopeIds: tavernEntries.map(({ scopeId }) => scopeId),
                 })
@@ -513,6 +539,15 @@ export function createPortableDataPayloadRuntime(
                 (reviewedDocumentRevisions && !matchesSavedDocumentRevisions(current.documents ?? [], reviewedDocumentRevisions))) return undefined
             }
             throwIfPortableImportCancelled(options.signal)
+            const tavernActiveScopeLinks = { ...workspaceSource?.activeScopeLinks, ...admittedWorkspaceLinks }
+            if (tavernEntries.length > MAX_TAVERN_WORKSPACE_SCOPES) {
+              rejectedPlanReason = 'workspace_limit_exceeded'
+              return undefined
+            }
+            if (Object.keys(tavernActiveScopeLinks).length > MAX_TAVERN_WORKSPACE_LINKS) {
+              rejectedPlanReason = 'workspace_link_limit_exceeded'
+              return undefined
+            }
             const [currentSettings, currentLanguageSource] = selective && has('settings')
               ? await Promise.all([dependencies.records.loadSettings(), dependencies.records.loadLanguagePreferenceSource()])
               : [null, 'system'] as const
@@ -545,7 +580,7 @@ export function createPortableDataPayloadRuntime(
               reviewedDocumentRevisions,
               agentDefinitions: importedAgents,
               tavernEntries,
-              tavernActiveScopeLinks: { ...workspaceSource?.activeScopeLinks, ...admittedWorkspaceLinks },
+              tavernActiveScopeLinks,
               tavernMergeBaseRevision: workspaceSource?.repositoryRevision,
               conversationIds,
             }
@@ -558,7 +593,7 @@ export function createPortableDataPayloadRuntime(
             return cancelledImportResult()
           }
           if (recovery.reason === 'preview_changed' || recovery.reason === 'chat_reply_active') {
-            return { ok: false, kind: 'invalid', reason: recovery.reason }
+            return { ok: false, kind: 'invalid', reason: recovery.reason === 'preview_changed' ? rejectedPlanReason : recovery.reason }
           }
           try {
             await dependencies.reportFailure({
@@ -642,7 +677,7 @@ async function loadPortableRestoreSources(
   dependencies: PortableDataPayloadRuntimeDependencies,
   selection: Required<PortableBackupSelection>,
   options: { includeDocuments: boolean; workspacePreview?: {
-    conversationIds: readonly string[]; options: TavernWorkspaceRestoreSourceOptions
+    reviewLinks: boolean; options: TavernWorkspaceRestoreSourceOptions
   } },
 ) {
   const has = (category: PortableBackupCategory) => selection.categories.includes(category)
@@ -655,8 +690,8 @@ async function loadPortableRestoreSources(
         : dependencies.conversations.loadAll()
       : undefined,
     has('workspaces') && workspacePreview
-      ? workspacePreview.options.reviewScopeIds || workspacePreview.conversationIds.length > 0
-        ? dependencies.workspaces.loadRestoreSource(workspacePreview.conversationIds, workspacePreview.options)
+      ? workspacePreview.options.reviewScopeIds || workspacePreview.reviewLinks
+        ? dependencies.workspaces.loadRestoreSource(workspacePreview.reviewLinks ? undefined : [], workspacePreview.options)
         : dependencies.workspaces.listScopeIds().then(scopeIds => ({ scopeIds, reviewSnapshots: undefined, activeScopeLinks: undefined }))
       : undefined,
     has('skills') ? dependencies.records.loadSkills() : undefined,

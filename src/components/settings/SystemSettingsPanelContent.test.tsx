@@ -1097,6 +1097,8 @@ it.each([
   ['operation_cancelled', 'settings.importCancelledMessage'],
   ['invalid_json', 'settings.importInvalidJsonMessage'],
   ['preview_changed', 'settings.importPreviewChangedMessage'],
+  ['workspace_limit_exceeded', 'settings.importWorkspaceLimitMessage'],
+  ['workspace_link_limit_exceeded', 'settings.importWorkspaceLinkLimitMessage'],
   ['chat_reply_active', 'settings.importChatReplyActiveMessage'],
   ['protected_storage_required', 'settings.importProtectedStorageRequiredMessage'],
 ])('reports %s accurately and releases the import controls', async (reason, message) => {

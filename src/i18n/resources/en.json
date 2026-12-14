@@ -3034,6 +3034,8 @@
     "importRecoveryRequiredMessage": "An import did not finish, and some changes may already have been saved. Refresh this page or reopen IsleMind. After recovery, check what was imported before trying again.",
     "importSettingsRefreshPendingMessage": "Your backup data was saved. Reopen IsleMind, or reload the page on the web, to load the restored settings. You don’t need to import the backup again.",
     "importPreviewChangedMessage": "Local data changed after the preview. This restore could overwrite those changes. Select the backup file again and check the updated preview.",
+    "importWorkspaceLimitMessage": "This restore would exceed the limit of {{limit}} Tavern workspaces. Nothing was imported. Choose a backup with fewer workspaces.",
+    "importWorkspaceLinkLimitMessage": "This restore would exceed the limit of {{limit}} conversation links to Tavern workspaces. Nothing was imported. Choose a backup with fewer links.",
     "importChatReplyActiveMessage": "A chat reply is still in progress. Wait for it to finish or stop it, then retry the restore.",
     "importProtectedStorageRequiredMessage": "This browser cannot safely store credential recovery copies. Existing data is unchanged. Restore in the native app, or use a category backup that preserves credentials.",
     "exportReady": "Backup generated",
