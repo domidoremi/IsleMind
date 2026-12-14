@@ -141,6 +141,30 @@ it.each([true, false])('keeps a queued configuration save consistent with the fi
   }
 })
 
+it('does not persist an empty draft when a message update arrives during a failed first insert', async () => {
+  const { firstId, started, resume, close } = await openSqliteFixture(true)
+  const getState = useChatStore.getState
+  const id = getState().createDraft('fixture', 'fixture')
+  const sending = sendConversationMessage({
+    conversation: getState().getCurrent()!, content: 'First question', draftSubmissionId: firstId,
+  }).then(() => undefined, (error: unknown) => error)
+  try {
+    await Promise.race([started, sending.then(() => { throw new Error('Send did not reach the SQLite insert') })])
+    getState().updateMessage(id, firstId, { content: 'Premature edit' })
+    resume()
+    await expect(sending).resolves.toMatchObject({ message: expect.stringContaining('first user insert failed') })
+    await expect(loadConversationRecord(id)).resolves.toBeUndefined()
+    expect(getState().draftConversationIds.has(id)).toBe(true)
+    expect(getState().getCurrent()?.messages).toEqual([])
+    expect(dispatchConversationMessageRuntime).not.toHaveBeenCalled()
+  } finally {
+    resume()
+    await sending
+    await loadConversationRecord(id).catch(() => undefined)
+    close()
+  }
+})
+
 it('deletes a transient chat after its queued first Composer insert without starting a reply', async () => {
   const { chat: existing, firstId, started, resume, close } = await openSqliteFixture(false)
   const getState = useChatStore.getState

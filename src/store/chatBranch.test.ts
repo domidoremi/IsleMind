@@ -3,6 +3,7 @@ import { createConversationBranchDraft, type ConversationStorePersistencePort } 
 import { createConversationMessageController } from '@/presentation/features/conversations/conversationMessageController'
 import {
   bindConversationStorePersistence,
+  loadConversationRecord,
   releaseConversationStorePersistence,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { lockConversation, resetConversationLocksForTests } from '@/services/conversationLock'
@@ -130,9 +131,11 @@ describe('non-destructive Chat branch drafts', () => {
   it('can modify or discard the unsent branch without saving it or changing the original', async () => {
     const before = JSON.stringify(source)
     const draft = branch()
+    useChatStore.getState().updateMessage(draft.id, draft.messages[0].id, { content: 'Edited question' })
+    expect(useChatStore.getState().getCurrent()?.messages[0].content).toBe('Edited question')
     useChatStore.getState().removeMessage(draft.id, draft.messages[1].id)
     useChatStore.getState().trimAfterMessage(draft.id, draft.messages[0].id)
-    await Promise.resolve()
+    await expect(loadConversationRecord(draft.id)).resolves.toBeUndefined()
     expect(saveRecord).not.toHaveBeenCalled()
     useChatStore.getState().select(source.id)
     expect(useChatStore.getState().conversations).toEqual([source])

@@ -105,9 +105,9 @@ async function run() {
     ['switchConversationModel', 'persistEditedConversation(updated, id, state.draftConversationIds.has(id))'],
     ['removeMessage', 'get().removeMessages(convId, new Set([msgId]))'],
     ['removeMessages', 'persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), messageIds)'],
-    ['trimAfterMessage', 'persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), found ? true : undefined)'],
+    ['trimAfterMessage', 'persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), true)'],
     ['addMessage', 'persistConversationRecord(updated, convId)'],
-    ['updateMessage', 'persistConversationRecord(updated, convId)'],
+    ['updateMessage', 'persistEditedConversation(updated, convId, state.draftConversationIds.has(convId))'],
     ['upsertMessageTrace', 'persistConversationRecord(updated, convId)'],
   ]) {
     const methodSource = chatStoreImplementationSource.match(new RegExp(`^  ${methodName}: \\([\\s\\S]*?^  \\},$`, 'm'))?.[0] ?? ''

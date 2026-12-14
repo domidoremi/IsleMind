@@ -421,6 +421,47 @@ it.each([false, true])('saves the final answer with only a committed rename (com
   } finally { clock.mockRestore() }
 })
 
+it.each(['update', 'trim', 'trim at end'] as const)('leaves history untouched for a no-op message %s', async action => {
+  const state = useChatStore.getState()
+  const chat = state.getCurrent()!
+  if (action === 'update') state.updateMessage(chat.id, 'removed-answer', { content: 'Late reply', status: 'done' })
+  else state.trimAfterMessage(chat.id, action === 'trim' ? 'removed-answer' : chat.messages[0].id)
+
+  const reopened = await loadConversationRecord(chat.id)
+  expect(reopened?.updatedAt).toBe(chat.updatedAt)
+  expect(useChatStore.getState().conversations).toBe(state.conversations)
+  expect(persistence.saveRecord).not.toHaveBeenCalled()
+  expect(JSON.stringify([...database])).toBe(original)
+})
+
+it('ignores edits targeting a pending user turn until its first save commits', async () => {
+  const state = useChatStore.getState()
+  const chat = state.getCurrent()!
+  const message = record(1).messages[0]
+  const sending = state.commitUserMessage(chat.id, message)
+  state.updateMessage(chat.id, message.id, { content: 'Premature edit' })
+  state.trimAfterMessage(chat.id, message.id)
+  await sending
+
+  const reopened = await loadConversationRecord(chat.id)
+  expect(reopened?.messages).toEqual([...chat.messages, message])
+  expect(useChatStore.getState().getCurrent()?.messages.at(-1)).toBe(message)
+  expect(persistence.saveRecord).toHaveBeenCalledTimes(1)
+})
+
+it('discards a pending turn when trimming to the last visible message', async () => {
+  const state = useChatStore.getState()
+  const chat = state.getCurrent()!
+  const sending = state.commitUserMessage(chat.id, record(1).messages[0])
+  state.trimAfterMessage(chat.id, chat.messages[0].id)
+  await sending
+
+  const reopened = await loadConversationRecord(chat.id)
+  expect(reopened?.messages).toEqual(chat.messages)
+  expect(useChatStore.getState().getCurrent()?.messages).toEqual(chat.messages)
+  expect(persistence.saveRecord).toHaveBeenCalledTimes(2)
+})
+
 it('persists a trimmed transcript without replacing unloaded history', async () => {
   const first = record(0)
   const conversation = { ...first, messages: [...first.messages, ...record(1).messages] }

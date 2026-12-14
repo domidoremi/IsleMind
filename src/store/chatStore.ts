@@ -797,18 +797,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
   trimAfterMessage: (convId: string, msgId: string) => {
     if (isConversationStoreRestoreBlocked() || isConversationLocked(convId)) return
     set((state) => {
-      let found = false
+      let changed = false
       const updated = state.conversations.map((c) => {
         if (c.id !== convId) return c
         const index = c.messages.findIndex((m) => m.id === msgId)
-        found = index >= 0
+        if (index < 0) return c
+        // A pending send is already after the visible tail, even before it appears on screen.
+        if (index === c.messages.length - 1 && !hasPendingConversationUserTurn(convId)) return c
+        changed = true
         return {
           ...c,
-          ...retainConversationMessages(c, index >= 0 ? c.messages.slice(0, index + 1) : c.messages),
+          ...retainConversationMessages(c, c.messages.slice(0, index + 1)),
           updatedAt: Date.now(),
         }
       })
-      persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), found ? true : undefined)
+      if (!changed) return state
+      persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), true)
       return { conversations: updated }
     })
   },
@@ -940,24 +944,25 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   updateMessage: (convId: string, msgId: string, updates: Partial<Message>) => {
     if (isConversationStoreRestoreBlocked()) return
-    const safeUpdates = sanitizeMessageTraceUpdates(updates)
     set((state) => {
+      let found = false
       const updated = state.conversations.map((c) => {
         if (c.id !== convId) return c
-        const next = {
-          ...c,
-          messages: c.messages.map((m) =>
-            m.id === msgId ? applyMessageUpdateWithLifecycle(m, safeUpdates) : m
-          ),
-          updatedAt: Date.now(),
-        }
+        const index = c.messages.findIndex(message => message.id === msgId)
+        if (index < 0) return c
+        found = true
+        const safeUpdates = sanitizeMessageTraceUpdates(updates)
+        const messages = c.messages.slice()
+        messages[index] = applyMessageUpdateWithLifecycle(c.messages[index], safeUpdates)
+        const next = { ...c, messages, updatedAt: Date.now() }
         const previous = c.messages.at(-1)
         // Keep the selected old answer throughout preparation/cancellation.
         // Only the exact newest attempt becoming complete adopts its version.
         return safeUpdates.status === 'done' && previous?.id === msgId && previous.answerVersionOf && previous.status !== 'done'
           ? selectConversationAnswerVersion(next, msgId) : next
       })
-      void persistConversationRecord(updated, convId)
+      if (!found) return state
+      persistEditedConversation(updated, convId, state.draftConversationIds.has(convId))
       return { conversations: updated }
     })
   },
