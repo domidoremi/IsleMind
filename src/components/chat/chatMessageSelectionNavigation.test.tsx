@@ -24,6 +24,7 @@ import {
   releaseConversationStorePersistence,
   withConversationStoreRestore,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { clearActiveStream, setActiveStream } from '@/services/chatStreamLifecycle'
 import { useChatStore } from '@/store/chatStore'
 import {
   bindConversationMessageRuntime,
@@ -664,17 +665,10 @@ it.each(['unavailable', 'failure'] as const)('retains the actual continuation lo
   }
 }, 15000)
 
-it.each([
-  ...(['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
-    (['resume unavailable', 'resume failure', 'stop failure'] as const).map(action => ({ navigation, action })),
-  ),
-  { navigation: 'still on another conversation', action: 'stop failure' } as const,
-  { navigation: 'restored with the same id', action: 'stop failure' } as const,
-])('retires $action feedback when its actual route is $navigation', async ({ navigation, action }) => {
+function delayedControlFixture(stopping: boolean) {
   mockSingleMessageActions = true
   const previous = useChatStore.getState()
   const source = conversation('source'), next = conversation('next')
-  const stopping = action === 'stop failure'
   source.messages.push({ id: 'source-answer', role: 'assistant', content: 'Retained completed answer', timestamp: 2, status: 'done' },
     { id: 'source-attempt', role: 'assistant', content: 'Retained unfinished answer', timestamp: 3, status: 'streaming',
       answerVersionOf: 'source-answer', ...(!stopping ? { responseLifecycle: {
@@ -702,6 +696,57 @@ it.each([
   bindConversationStorePersistence(persistence)
   bindConversationMessageRuntime(runtime)
   useChatStore.setState({ conversations: [source, next], currentId: source.id, draftConversationIds: new Set() })
+  function release() {
+    releaseConversationMessageRuntime(runtime)
+    releaseConversationStorePersistence(persistence)
+    useChatStore.setState(previous, true)
+  }
+  return { source, next, previous, original, records, persistence, runtime, finish, reject, release }
+}
+
+it.each(['resolve', 'reject'] as const)('ignores a late Stop lookup (%s) after stopping a newer live reply on the same route', async outcome => {
+  const { source, next, runtime, finish, reject, release } = delayedControlFixture(true)
+  const live = { controller: new AbortController(), messageId: 'live-attempt' }
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: 'chat.stopGenerating' }))
+    expect(runtime.getLatestResponseRun).toHaveBeenCalledWith(source.id, 'source-attempt')
+    await act(() => {
+      const reply = { ...source.messages[2], id: live.messageId, timestamp: 4 }
+      useChatStore.setState({ conversations: [{ ...source, messages: [...source.messages, reply] }, next] })
+      setActiveStream(source.id, live)
+    })
+    await fireEvent.press(view.getByRole('button', { name: 'chat.stopGenerating' }))
+    expect(live.controller.signal.aborted).toBe(true)
+    expect(useChatStore.getState().conversations[0].messages.at(-1)).toMatchObject({ id: live.messageId, status: 'cancelled' })
+    await act(async () => {
+      useChatStore.getState().setError('New conversation error')
+      if (outcome === 'resolve') finish(false)
+      else reject(new Error('Delayed lookup failure'))
+    })
+    expect(runtime.getLatestResponseRun).toHaveBeenCalledTimes(1)
+    expect(runtime.cancelResponseRun).not.toHaveBeenCalled()
+    expect({ error: useChatStore.getState().error, toast: Boolean(view.queryByText('chat.stopFailedMessage')) })
+      .toEqual({ error: 'New conversation error', toast: false })
+  } finally {
+    finish(false)
+    clearActiveStream(source.id)
+    await view?.unmount()
+    release()
+  }
+}, 15000)
+
+it.each([
+  ...(['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+    (['resume unavailable', 'resume failure', 'stop failure'] as const).map(action => ({ navigation, action })),
+  ),
+  { navigation: 'still on another conversation', action: 'stop failure' } as const,
+  { navigation: 'restored with the same id', action: 'stop failure' } as const,
+])('retires $action feedback when its actual route is $navigation', async ({ navigation, action }) => {
+  const stopping = action === 'stop failure'
+  const { source, next, previous, original, records, persistence, runtime, finish, reject, release } = delayedControlFixture(stopping)
   let view: Awaited<ReturnType<typeof render>> | undefined
   try {
     view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
@@ -753,9 +798,7 @@ it.each([
   } finally {
     finish(false)
     await view?.unmount()
-    releaseConversationMessageRuntime(runtime)
-    releaseConversationStorePersistence(persistence)
-    useChatStore.setState(previous, true)
+    release()
   }
 }, 15000)
 

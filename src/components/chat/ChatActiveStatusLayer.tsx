@@ -111,10 +111,11 @@ export function ChatActiveStatusLayer({
     pendingCancellation.current = canReport
     setCancelling(true)
     let failed: boolean
+    let superseded = false
     try {
       const outcome = await cancelConversationTask({
         conversation: activeConversation,
-        stopStreaming: safeStopMessage,
+        stopStreaming: id => safeStopMessage(id, () => { superseded = true }),
         task,
       })
       failed = outcome === 'failed'
@@ -124,7 +125,7 @@ export function ChatActiveStatusLayer({
     if (pendingCancellation.current !== canReport) return
     pendingCancellation.current = null
     setCancelling(false)
-    if (failed && canReport()) {
+    if (failed && !superseded && canReport()) {
       const message = t('chat.stopFailedMessage')
       setProgramError(message)
       if (useChatStore.getState().error !== message) setError(message)

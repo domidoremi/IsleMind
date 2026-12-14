@@ -1,4 +1,5 @@
 import { renderHook } from '@testing-library/react-native'
+import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import { confirmActionForMessage, deleteChatMessageWithConfirmation } from './chatMessageBubbleActions'
@@ -10,6 +11,9 @@ const mockError = jest.fn()
 const mockChat = { currentId: 'conversation', setError: mockError }
 jest.mock('@/presentation/features/conversations/conversationControlCommand', () => ({
   stopConversationMessage: (...args: unknown[]) => mockStop(...args),
+}))
+jest.mock('@/presentation/features/conversations/conversationControlController', () => ({
+  isSupersededConversationStop: jest.fn(() => false),
 }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => mockChat } }))
 jest.mock('./chatModelActions', () => ({ confirmConversationModelSwitch: jest.fn() }))
@@ -91,6 +95,20 @@ it.each([true, false])('acknowledges asynchronous Stop only after persistence se
   await expect(stopped).resolves.toBe(success)
   if (success) expect(mockError).not.toHaveBeenCalled()
   else expect(mockError).toHaveBeenCalledWith('chat.stopFailedMessage')
+})
+
+it('blocks dependent actions without reporting a superseded Stop as a current failure', async () => {
+  const pending = Promise.withResolvers<void>()
+  mockStop.mockReturnValueOnce(pending.promise)
+  jest.mocked(isSupersededConversationStop).mockImplementationOnce(operation => operation === pending.promise)
+  const options = { activeConversation: { id: 'conversation' }, t: (key: string) => key } as Parameters<typeof useChatActiveWorkspaceActions>[0]
+  const view = await renderHook(() => useChatActiveWorkspaceActions(options))
+  const onSuperseded = jest.fn()
+  const stopped = view.result.current.safeStopMessage('conversation', onSuperseded)
+  pending.reject(new Error('Late lookup failure'))
+  await expect(stopped).resolves.toBe(false)
+  expect(onSuperseded).toHaveBeenCalledTimes(1)
+  expect(mockError).not.toHaveBeenCalled()
 })
 
 it.each(['switched', 'restored', 'unmounted'] as const)('ignores a late Stop failure after the workspace is %s', async change => {

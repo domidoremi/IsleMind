@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, type Dispatch, type SetStateAction } f
 import type { TFunction } from 'i18next'
 
 import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
+import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { useChatStore } from '@/store/chatStore'
 import { isConversationLocked } from '@/services/conversationLock'
@@ -40,7 +41,7 @@ export interface ChatActiveWorkspaceActions {
   confirmSwitchModel: (nextProvider: AIProvider, nextModel: string, routingPlan?: Conversation['routingPlan'], intent?: 'routing-preference') => boolean
   rememberCommandReference: (reference: CommandReference) => void
   repairAgentEvidenceFromMessage: (item: Message) => void
-  safeStopMessage: (conversationId: string) => Promise<boolean>
+  safeStopMessage: (conversationId: string, onSuperseded?: () => void) => Promise<boolean>
 }
 
 export function useChatActiveWorkspaceActions({
@@ -66,15 +67,19 @@ export function useChatActiveWorkspaceActions({
 
   const getMessageActionSignal = useCallback(() => lifetime.controller.signal, [lifetime])
 
-  const safeStopMessage = useCallback(async (conversationId: string) => {
+  const safeStopMessage = useCallback(async (conversationId: string, onSuperseded?: () => void) => {
     const signal = getMessageActionSignal()
     if (signal.aborted || isConversationLocked(conversationId)) return false
     const canReport = captureConversationFeedbackGuard(conversationId, signal)
+    let stopping: void | Promise<void> = undefined
     try {
-      await stopConversationMessage(conversationId)
+      stopping = stopConversationMessage(conversationId)
+      await stopping
       return true
     } catch {
-      if (canReport()) {
+      if (isSupersededConversationStop(stopping)) {
+        onSuperseded?.()
+      } else if (canReport()) {
         const message = t('chat.stopFailedMessage')
         const chat = useChatStore.getState()
         if (chat.error !== message) chat.setError(message)

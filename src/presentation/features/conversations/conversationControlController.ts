@@ -52,6 +52,14 @@ export interface ConversationControlController {
   regenerateLastAssistant(conversationId: string): Promise<void>
 }
 
+// A replacement stop invalidates feedback, not the rejection awaited by callers.
+// Different lookups can reject with the very same error object.
+const supersededStops = new WeakSet<Promise<void>>()
+
+export function isSupersededConversationStop(operation: void | Promise<void>): boolean {
+  return !!operation && supersededStops.has(operation)
+}
+
 export function createConversationControlController(
   dependencies: ConversationControlDependencies,
 ): ConversationControlController {
@@ -72,6 +80,7 @@ export function createConversationControlController(
       const target = { revision, messageId: message.id }
       const stopping = stopRecoveredResponse(conversationId, target).finally(() => {
         if (pendingStops.get(conversationId)?.target === target) pendingStops.delete(conversationId)
+        else supersededStops.add(stopping)
       })
       pendingStops.set(conversationId, { target, operation: stopping })
       return stopping

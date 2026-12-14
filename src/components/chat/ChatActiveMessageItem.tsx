@@ -12,6 +12,7 @@ import {
   resumePausedConversationMessage,
   stopConversationMessage,
 } from '@/presentation/features/conversations/conversationControlCommand'
+import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
 import { branchConversationFromMessage } from '@/presentation/features/conversations/conversationMessageActionCommand'
 import { speakText } from '@/services/speech'
@@ -145,10 +146,12 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     const signal = getMessageActionSignal()
     if (signal.aborted) return
     const canReport = captureConversationFeedbackGuard(conversationId, signal)
+    let stopping: void | Promise<void> = undefined
     try {
-      await stopConversationMessage(conversationId)
+      stopping = stopConversationMessage(conversationId)
+      await stopping
     } catch {
-      if (canReport()) dialog.toast({ title: t('chat.stopFailedMessage'), tone: 'danger' })
+      if (!isSupersededConversationStop(stopping) && canReport()) dialog.toast({ title: t('chat.stopFailedMessage'), tone: 'danger' })
     }
   }
 

@@ -109,6 +109,22 @@ it('keeps a failed cancellation visible and dismissible', async () => {
   expect(view.queryByRole('alert')).toBeNull()
 })
 
+it('releases a superseded stop without showing a second error on the same task', async () => {
+  const safeStopMessage: ChatActiveStatusLayerProps['safeStopMessage'] = async (_, onSuperseded) => {
+    onSuperseded?.()
+    return false
+  }
+  jest.mocked(cancelConversationTask).mockImplementationOnce(async ({ stopStreaming }) => {
+    await stopStreaming(conversation.id)
+    return 'failed'
+  })
+  const view = await render(<ChatActiveStatusLayer {...props} primaryConversationTask={task} safeStopMessage={safeStopMessage} />)
+  await fireEvent.press(view.getByRole('button', { name: 'Cancel task' }))
+  expect(view.queryByRole('alert')).toBeNull()
+  expect(useChatStore.getState().setError).not.toHaveBeenCalled()
+  expect(view.getByRole('button', { name: 'Cancel task' })).toBeEnabled()
+})
+
 it.each(['task', 'conversation', 'restore'] as const)('allows a new cancellation immediately after a change of %s', async change => {
   const first = Promise.withResolvers<ConversationTaskCancellationOutcome>()
   const second = Promise.withResolvers<ConversationTaskCancellationOutcome>()

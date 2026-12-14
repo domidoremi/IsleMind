@@ -1,5 +1,5 @@
 import { asAssistantRunId } from '@/core'
-import { createConversationControlController, type ConversationControlDependencies } from './conversationControlController'
+import { createConversationControlController, isSupersededConversationStop, type ConversationControlDependencies } from './conversationControlController'
 import {
   CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR,
   captureConversationRestoreWriteGuard,
@@ -159,6 +159,7 @@ it.each(['lookup', 'cancellation', 'projection'] as const)('stops a newly live r
   expect(fx.ports.finishCancelledTask).toHaveBeenCalledWith(fx.conversation.id, live.messageId, 'user_stopped')
   gate.resolve(fx.run)
   await expect(oldStop).rejects.toThrow('conversation_stop_target_changed')
+  expect(isSupersededConversationStop(oldStop)).toBe(true)
   expect(fx.ports.cancelResponseRun).toHaveBeenCalledTimes(phase === 'lookup' ? 0 : 1)
   expect(fx.ports.recoverProjection).toHaveBeenCalledTimes(phase === 'projection' ? 1 : 0)
   expect(fx.ports.updateMessage).toHaveBeenCalledTimes(1)
@@ -177,12 +178,38 @@ it('deduplicates only stops targeting the same recovered reply', async () => {
   expect(lookup.mock.calls).toEqual([[fx.conversation.id, fx.message.id], [fx.conversation.id, next.id]])
   first.resolve(fx.run)
   await expect(oldStop).rejects.toThrow('conversation_stop_target_changed')
+  expect(isSupersededConversationStop(oldStop)).toBe(true)
   expect(fx.controller.stop(fx.conversation.id)).toBe(stopping)
   second.resolve({ ...fx.run, id: asAssistantRunId('other-run'), responseMessageId: next.id, status: 'cancelled' })
   await stopping
+  expect(isSupersededConversationStop(stopping)).toBe(false)
   expect(fx.ports.cancelResponseRun).not.toHaveBeenCalled()
   expect(fx.ports.recoverProjection).toHaveBeenCalledTimes(1)
 })
+
+it.each(['live', 'recovered', 'same target', 'live without stop'] as const)(
+  'preserves the original rejection and retires feedback only for a replacement stop (%s)', async change => {
+    const fx = pausedFixture()
+    const pending = Promise.withResolvers<AssistantRun>()
+    const failure = new Error('Lookup failed')
+    jest.mocked(fx.ports.getLatestResponseRun).mockReturnValueOnce(pending.promise).mockRejectedValueOnce(failure)
+    const first = fx.controller.stop(fx.conversation.id)
+    if (change === 'live') {
+      fx.ports.getActiveStream = () => ({ controller: new AbortController(), messageId: 'other' })
+      fx.controller.stop(fx.conversation.id)
+    } else if (change === 'recovered') {
+      fx.conversation.messages.push({ ...fx.message, id: 'other' })
+      const replacement = fx.controller.stop(fx.conversation.id)
+      await expect(replacement).rejects.toBe(failure)
+      expect(isSupersededConversationStop(replacement)).toBe(false)
+    } else if (change === 'same target') {
+      expect(fx.controller.stop(fx.conversation.id)).toBe(first)
+    } else fx.setLive()
+    pending.reject(failure)
+    await expect(first).rejects.toBe(failure)
+    expect(isSupersededConversationStop(first)).toBe(change === 'live' || change === 'recovered')
+  },
+)
 
 it('limits an orphaned Stop to its selected message even when a second reply appears during lookup', async () => {
   const fx = pausedFixture()
