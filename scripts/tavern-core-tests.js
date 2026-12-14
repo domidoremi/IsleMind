@@ -4397,6 +4397,14 @@ async function run() {
   assert.equal(loadedReview.status, 'ready', 'Chat review loads a coherent linked key-value envelope')
   assert.equal(loadedReview.projection.revision, 1, 'Chat review exposes the exact repository authority revision')
   assert.equal(loadedReview.projection.counts.totalPrivateRelationshipMemoryCount, 2, 'Chat review counts existing and pending private memory without exposing content')
+  const beforeEmptyReview = reviewStorage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY)
+  const emptyReview = await reviewRuntime.loadReview({ conversationId: 'chat-without-scope' }, { signal: reviewSignal })
+  assert.equal(emptyReview.status, 'ready', 'a new chat needs no workspace even when other chats have pending reviews')
+  assert.equal(emptyReview.projection.workspaceId, 'chat-without-scope')
+  assert.equal(emptyReview.projection.revision, loadedReview.projection.revision)
+  assert.equal(emptyReview.projection.counts.totalPrivateRelationshipMemoryCount, 0)
+  assert.deepEqual(emptyReview.projection.pendingWritebacks, [])
+  assert.equal(reviewStorage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY), beforeEmptyReview, 'empty review does not create a workspace')
   const confirmationRequired = await reviewRuntime.approvePendingWriteback({
     conversationId: 'chat-review-conversation',
     pendingWritebackId: 'chat-review-pending',
@@ -4488,6 +4496,22 @@ async function run() {
     workspaceId: 'chat-review-workspace',
   }, { signal: new AbortController().signal })
   assert.equal(staleReviewLoad.status, 'stale', 'key-value review rejects a workspace after the active link changes')
+
+  const deletedReview = await restartedReviewRepository.deleteScope({
+    scopeId: 'chat-review-other', expectedRevision: 1, updatedAt: 65,
+  })
+  assert.equal(deletedReview.ok, true)
+  const afterDelete = await restartedReviewRuntime.loadReview({ conversationId: 'chat-review-conversation' }, { signal: reviewSignal })
+  assert.equal(afterDelete.status, 'ready', 'deleting the linked workspace restores the empty conversation scope')
+  assert.equal(afterDelete.projection.workspaceId, 'chat-review-conversation')
+  assert.equal(afterDelete.projection.revision, deletedReview.value.repositoryRevision)
+  const missingTarget = JSON.stringify({
+    ...reviewEnvelopeAfterCas, activeScopeLinks: { 'chat-review-conversation': 'missing-workspace' },
+  })
+  const brokenLinkPort = createReviewScopePort(createMapStoragePort(new Map([[TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY, missingTarget]])))
+  assert.equal((await brokenLinkPort.loadLinkedScope({
+    conversationId: 'chat-review-conversation', workspaceId: 'missing-workspace',
+  }, { signal: reviewSignal })).status, 'failed', 'an explicit link to a missing workspace still fails')
 
   const corruptReviewPort = createKeyValueChatWorkspaceReviewScopePort({
     storage: createMapStoragePort(new Map([[TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY, '{corrupt-review-envelope']])),

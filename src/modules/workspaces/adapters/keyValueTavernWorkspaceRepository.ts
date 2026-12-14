@@ -438,7 +438,7 @@ export function createKeyValueChatWorkspaceReviewScopePort<Snapshot>(
 
         const record = envelope.scopes.find((scope) => scope.scopeId === activeScopeId)
         if (!record) {
-          if (activeScopeId !== identity.conversationId || envelope.revision !== 0) {
+          if (activeScopeId !== identity.conversationId) {
             throw new KeyValueTavernWorkspaceCorruptionError('The linked Chat workspace scope is missing.')
           }
           const snapshot = cloneSnapshot(
@@ -451,7 +451,7 @@ export function createKeyValueChatWorkspaceReviewScopePort<Snapshot>(
             status: 'ready',
             conversationId: identity.conversationId,
             workspaceId: identity.workspaceId,
-            repositoryRevision: 0,
+            repositoryRevision: envelope.revision,
             snapshot,
           }
         }

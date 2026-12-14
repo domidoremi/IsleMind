@@ -529,7 +529,7 @@ export function createSqliteChatWorkspaceReviewScopePort<Snapshot>(
           )
           throwIfCancelled(signal)
           if (!row) {
-            if (activeScopeId !== identity.conversationId || state.revision !== 0) {
+            if (activeScopeId !== identity.conversationId) {
               throw new TavernWorkspaceCorruptionError('The linked Chat workspace scope is missing.')
             }
             const empty = encodeSnapshot(
@@ -544,7 +544,7 @@ export function createSqliteChatWorkspaceReviewScopePort<Snapshot>(
               status: 'ready',
               conversationId: identity.conversationId,
               workspaceId: identity.workspaceId,
-              repositoryRevision: 0,
+              repositoryRevision: state.revision,
               snapshot: empty.value.snapshot,
             } as const
           }
@@ -993,7 +993,7 @@ async function readLinkedActiveScopeId(
   throwIfCancelled(signal)
   if (!row) return conversationScopeId
   validateLinkRow(row)
-  if (row.conversationScopeId !== conversationScopeId) {
+  if (row.conversationScopeId !== conversationScopeId || row.activeScopeId === conversationScopeId) {
     throw new TavernWorkspaceCorruptionError('The Chat workspace active-scope link is incoherent.')
   }
   return row.activeScopeId

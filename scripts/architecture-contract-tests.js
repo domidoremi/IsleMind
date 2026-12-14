@@ -1910,6 +1910,12 @@ async function testChatWorkspaceReviewRuntimeAndSqlitePort(workspaceModule) {
     assert.equal(linked.ok, true, 'Chat review fixture links the exact conversation to its workspace')
     assert.equal(linked.value.repositoryRevision, 2)
 
+    const createScopePort = (provider = databaseProvider) => workspaceModule.createSqliteChatWorkspaceReviewScopePort({
+      runtime: 'native',
+      databaseProvider: provider,
+      codec: workspaceModule.tavernSnapshotCodec,
+      createEmptySnapshot: workspaceModule.createEmptyTavernSnapshot,
+    })
     const createRuntime = (provider = databaseProvider) => workspaceModule.createChatWorkspaceReviewRuntime({
       application: {
         async resolveTavernActiveScopeId(id, options) {
@@ -1918,12 +1924,7 @@ async function testChatWorkspaceReviewRuntimeAndSqlitePort(workspaceModule) {
           return workspaceId
         },
       },
-      scopePort: workspaceModule.createSqliteChatWorkspaceReviewScopePort({
-        runtime: 'native',
-        databaseProvider: provider,
-        codec: workspaceModule.tavernSnapshotCodec,
-        createEmptySnapshot: workspaceModule.createEmptyTavernSnapshot,
-      }),
+      scopePort: createScopePort(provider),
       now: () => 200,
     })
 
@@ -1934,6 +1935,19 @@ async function testChatWorkspaceReviewRuntimeAndSqlitePort(workspaceModule) {
     assert.equal(loaded.projection.revision, 2, 'Chat review cursor uses repository authority, not snapshot time')
     assert.equal(loaded.projection.counts.pendingPrivateRelationshipMemoryCandidateCount, 1)
     assert.doesNotMatch(JSON.stringify(loaded.projection), /Private content|explicit confirmation/, 'Chat review projection never exposes private content or reasons')
+
+    const reviewPort = createScopePort()
+    const unlinkedChat = { conversationId: 'new-chat', workspaceId: 'new-chat' }
+    const empty = await reviewPort.loadLinkedScope(unlinkedChat, { signal: signal() })
+    assert.equal(empty.status, 'ready', 'an unlinked chat without a scope has an empty review in a populated repository')
+    assert.equal(empty.repositoryRevision, linked.value.repositoryRevision)
+    assert.deepEqual(empty.snapshot, workspaceModule.createEmptyTavernSnapshot(101))
+    assert.equal((await repository.getScope(unlinkedChat.workspaceId)).error.code, 'not_found')
+
+    database.query('INSERT INTO workspace_tavern_active_scope_links VALUES (?, ?, ?)').run(workspaceId, workspaceId, 101)
+    const selfLink = await reviewPort.loadLinkedScope({ conversationId: workspaceId, workspaceId }, { signal: signal() })
+    assert.equal(selfLink.status, 'failed', 'an explicit self-link is not an implicit default workspace')
+    database.query('DELETE FROM workspace_tavern_active_scope_links WHERE conversationScopeId = ?').run(workspaceId)
 
     const expected = Object.freeze({ workspaceId, revision: 2 })
     const confirmationRequired = await runtime.approvePendingWriteback({
