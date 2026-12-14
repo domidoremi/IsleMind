@@ -14,7 +14,7 @@ import { IslePressable } from './isle/Pressable'
 type FeedbackContext = {
   item: AppFeedbackItem | null
   pendingCount: number
-  dismiss: (id: number) => void
+  finish: (id: number, reason: 'action' | 'dismiss') => void
 }
 
 const PageFeedbackContext = createContext<FeedbackContext | null>(null)
@@ -37,12 +37,14 @@ export function PageFeedbackBoundary({ children, scopeKey }: { children: ReactNo
   const queue = receipt?.owner === ticket ? receipt.queue : EMPTY_APP_TOAST_QUEUE
   const item = queue.active
 
-  const dismiss = useCallback((id: number) => {
-    if (receiptRef.current?.owner !== currentTicket.current) return
-    const current = receiptRef.current?.queue.active
-    if (!current || current.id !== id) return
-    receiptRef.current = { owner: receiptRef.current!.owner, queue: dismissActiveAppToast(receiptRef.current!.queue) }
-    if (mounted.current) setReceipt(receiptRef.current)
+  const finish = useCallback<FeedbackContext['finish']>((id, reason) => {
+    const activeReceipt = receiptRef.current
+    if (activeReceipt?.owner !== currentTicket.current) return
+    const current = activeReceipt.queue.active
+    if (current?.id !== id) return
+    receiptRef.current = { owner: activeReceipt.owner, queue: dismissActiveAppToast(activeReceipt.queue) }
+    setReceipt(receiptRef.current)
+    if (reason === 'action') current.onAction?.()
     current.onDismiss?.()
   }, [])
   const publish = useCallback((options: ToastOptions) => {
@@ -73,12 +75,12 @@ export function PageFeedbackBoundary({ children, scopeKey }: { children: ReactNo
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     void resolveAppFeedbackTimeout(duration, AccessibilityInfo).then(timeout => {
-      if (!cancelled) timer = setTimeout(() => dismiss(item.id), timeout)
+      if (!cancelled) timer = setTimeout(() => finish(item.id, 'dismiss'), timeout)
     })
     return () => { cancelled = true; if (timer !== undefined) clearTimeout(timer) }
-  }, [dismiss, item])
+  }, [finish, item])
 
-  const value = useMemo(() => ({ item, pendingCount: queue.pending.length, dismiss }), [item, queue.pending.length, dismiss])
+  const value = useMemo(() => ({ item, pendingCount: queue.pending.length, finish }), [item, queue.pending.length, finish])
   return <PageFeedbackContext.Provider value={value}>
     <IsleLocalFeedbackProvider onFeedback={publish}>{children}</IsleLocalFeedbackProvider>
   </PageFeedbackContext.Provider>
@@ -95,7 +97,7 @@ export function PageFeedbackIndicator({ testID = 'page-feedback-indicator', acti
   const label = success ? [item!.title, item!.message].filter(Boolean).join('. ') : undefined
   return <View testID={testID} style={compact && !action && !success ? styles.idleIndicator : styles.indicator}>
     {action ?? (success ? <IslePressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={t('common.close')}
-      onPress={() => { if (item) context.dismiss(item.id) }}
+      onPress={() => { if (item) context.finish(item.id, 'dismiss') }}
       style={[styles.indicator, { borderRadius: 22, backgroundColor: colors.ui.tone.success.background }]}>
       <FeedbackGlyph phase="success" receiptKey={item?.id} announce={false} />
     </IslePressable> : null)}
@@ -130,11 +132,10 @@ export function PageFeedbackRegion({ style, testID = 'page-action-feedback' }: {
     </View>
     <View style={styles.actions}>
       {context.pendingCount ? <Text style={[styles.message, styles.pending, colors.design?.semantic.typography.caption, { fontFamily, color: colors.textSecondary }]}>{t('dialog.pendingFeedback', { count: context.pendingCount })}</Text> : null}
-      {item.actionLabel && item.onAction ? <IslePressable accessibilityRole="button" accessibilityLabel={item.actionLabel} style={styles.action} onPress={() => {
-        item.onAction?.()
-        context.dismiss(item.id)
-      }}><Text style={[styles.actionLabel, colors.design?.semantic.typography.label, { fontFamily, color: tone.foreground }]}>{item.actionLabel}</Text></IslePressable> : null}
-      <IslePressable accessibilityRole="button" accessibilityLabel={t('common.close')} style={styles.action} onPress={() => context.dismiss(item.id)}>
+      {item.actionLabel && item.onAction ? <IslePressable accessibilityRole="button" accessibilityLabel={item.actionLabel} style={styles.action} onPress={() => context.finish(item.id, 'action')}>
+        <Text style={[styles.actionLabel, colors.design?.semantic.typography.label, { fontFamily, color: tone.foreground }]}>{item.actionLabel}</Text>
+      </IslePressable> : null}
+      <IslePressable accessibilityRole="button" accessibilityLabel={t('common.close')} style={styles.action} onPress={() => context.finish(item.id, 'dismiss')}>
         <Text style={[styles.actionLabel, colors.design?.semantic.typography.label, { fontFamily, color: colors.textSecondary }]}>{t('common.close')}</Text>
       </IslePressable>
     </View>

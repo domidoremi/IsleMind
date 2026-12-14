@@ -158,12 +158,34 @@ it('honors accessible success duration but never expires warnings or actionable 
   await view.unmount()
 })
 
-it('runs an action once and preserves a new result it publishes', async () => {
+it('ignores a late action when a repeated page warning has updated the handler', async () => {
+  const view = await render(tree())
+  const previous = jest.fn(), current = jest.fn()
+  const warning = { title: 'No provider', actionLabel: 'Configure', dedupeKey: 'chat-setup-provider-required' }
+  await act(() => local.toast({ ...warning, onAction: previous }))
+  const button = view.getByRole('button', { name: 'Configure' })
+  await act(async () => {
+    local.toast({ ...warning, onAction: current })
+    await fireEvent.press(button)
+  })
+  expect(previous).not.toHaveBeenCalled()
+  expect(current).not.toHaveBeenCalled()
+  await fireEvent.press(view.getByRole('button', { name: 'Configure' }))
+  expect(current).toHaveBeenCalledTimes(1)
+  expect(view.queryByText('No provider')).toBeNull()
+  await view.unmount()
+})
+
+it('runs an action once on a double press and preserves a new result it publishes', async () => {
   const view = await render(tree())
   const action = jest.fn(() => local.toast({ title: 'Restored', tone: 'success' }))
   const dismiss = jest.fn()
   await act(() => local.toast({ title: 'Deleted', actionLabel: 'Undo', onAction: action, onDismiss: dismiss }))
-  await fireEvent.press(view.getByRole('button', { name: 'Undo' }))
+  const button = view.getByRole('button', { name: 'Undo' })
+  await act(async () => {
+    await fireEvent.press(button)
+    await fireEvent.press(button)
+  })
   expect(action).toHaveBeenCalledTimes(1)
   expect(dismiss).toHaveBeenCalledTimes(1)
   expect(view.getByRole('button', { name: 'Restored' })).toBeTruthy()
