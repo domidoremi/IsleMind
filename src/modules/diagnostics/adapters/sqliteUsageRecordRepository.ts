@@ -244,9 +244,25 @@ const usagePortableSnapshotSchema = v.variant('schema', [
   }),
 ])
 
+async function reconcileUsageImport(transaction: SqliteExecutor, markerId: string): Promise<boolean> {
+  const marker = await transaction.getFirst<{ id: string }>(
+    'SELECT id FROM usage_import_markers WHERE id = ?', [markerId],
+  )
+  if (marker?.id === markerId) return true
+  if (markerId !== LEGACY_CONVERSATION_USAGE_IMPORT) return false
+  // A v1 restore can retain the atomic import's rows or rollups without its marker.
+  const restored = await transaction.getFirst<{ present: number }>(
+    `SELECT 1 AS present FROM usage_records WHERE dataSource = 'legacy-message'
+     UNION ALL SELECT 1 FROM usage_daily_rollups WHERE dataSource = 'legacy-message' LIMIT 1`,
+  )
+  if (!restored) return false
+  await transaction.run('INSERT INTO usage_import_markers (id, completedAt) VALUES (?, 0)', [markerId])
+  return true
+}
+
 export function createSqliteUsageRecordRepository(
   databaseProvider: SqliteDatabaseProvider,
-): UsageRecordRepository {
+): UsageRecordRepository & { reconcileLegacyImport(): Promise<boolean> } {
   let initialized: Promise<void> | undefined
   const connectionIds = new WeakMap<SqliteExecutor, number>()
   let nextConnectionId = 0
@@ -454,26 +470,19 @@ export function createSqliteUsageRecordRepository(
       return result.changes > 0
     },
 
+    async reconcileLegacyImport() {
+      const value = await database()
+      return value.transaction(transaction => reconcileUsageImport(transaction, LEGACY_CONVERSATION_USAGE_IMPORT))
+    },
+
     async importOnce(markerId, records) {
       const normalizedMarkerId = normalizeId(markerId)
       const normalizedRecords = records.map(parseUsageRecord)
       const value = await database()
       return value.transaction(async (transaction) => {
-        const marker = await transaction.getFirst<{ id: string }>(
-          'SELECT id FROM usage_import_markers WHERE id = ?',
-          [normalizedMarkerId],
-        )
-        if (marker?.id === normalizedMarkerId) return false
-        // A v1 portable restore can lose the marker while retaining records or
-        // rollups from the atomic legacy import. Replaying would double count.
-        const restoredLegacyUsage = normalizedMarkerId === LEGACY_CONVERSATION_USAGE_IMPORT
-          && await transaction.getFirst<{ present: number }>(
-            `SELECT 1 AS present FROM usage_records WHERE dataSource = 'legacy-message'
-             UNION ALL SELECT 1 FROM usage_daily_rollups WHERE dataSource = 'legacy-message' LIMIT 1`,
-          ) !== null
-        const pendingRecords = restoredLegacyUsage ? [] : normalizedRecords
-        for (const record of pendingRecords) await insertUsageRecord(transaction, record)
-        const completedAt = pendingRecords.reduce(
+        if (await reconcileUsageImport(transaction, normalizedMarkerId)) return false
+        for (const record of normalizedRecords) await insertUsageRecord(transaction, record)
+        const completedAt = normalizedRecords.reduce(
           (latest, record) => Math.max(latest, record.completedAt),
           0,
         )
@@ -481,7 +490,7 @@ export function createSqliteUsageRecordRepository(
           'INSERT INTO usage_import_markers (id, completedAt) VALUES (?, ?)',
           [normalizedMarkerId, completedAt],
         )
-        return !restoredLegacyUsage
+        return true
       })
     },
 

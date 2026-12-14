@@ -276,7 +276,11 @@ function ensureLegacyUsageImported(): Promise<void> {
 }
 
 async function importLegacyUsage(generation: number): Promise<void> {
-  const conversations = await conversationPersistence.loadAll()
+  // A completed import or a restored v1 history must not depend on chat readability.
+  const completed = await trackLegacyImportWrite(usageRecordRepository.reconcileLegacyImport())
+  while (usageReplacement) await usageReplacement
+  if (completed || generation !== legacyImportGeneration) return
+  const conversations = await conversationPersistence.loadReplacementSnapshot()
   while (usageReplacement) await usageReplacement
   if (generation !== legacyImportGeneration) return
   const records: UsageRecord[] = []
@@ -325,10 +329,13 @@ async function importLegacyUsage(generation: number): Promise<void> {
       })
     }
   }
-  const write = usageRecordRepository.importOnce(LEGACY_CONVERSATION_USAGE_IMPORT, records)
+  await trackLegacyImportWrite(usageRecordRepository.importOnce(LEGACY_CONVERSATION_USAGE_IMPORT, records))
+}
+
+async function trackLegacyImportWrite(write: Promise<boolean>): Promise<boolean> {
   legacyImportWrite = write
   try {
-    await write
+    return await write
   } finally {
     if (legacyImportWrite === write) legacyImportWrite = undefined
   }

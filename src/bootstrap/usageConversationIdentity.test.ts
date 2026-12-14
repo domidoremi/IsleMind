@@ -162,6 +162,31 @@ it('preserves distinct first-import legacy records for exact conversation and me
   }
 })
 
+it('keeps a partial legacy scan retryable and imports both conversations after repair', async () => {
+  const fixture = await loadProviderAdmissionStoreFixture({ persistUsage: true })
+  try {
+    const { conversationPersistence } = require('./conversationPersistence') as typeof import('./conversationPersistence')
+    const runtime = require('./usageStatisticsRuntime') as typeof UsageRuntime
+    const now = Date.now()
+    const damaged = legacyConversation('needs-repair', now - 1, 13)
+    await conversationPersistence.replaceAll([legacyConversation('readable', now, 19), damaged])
+    const database = await fixture.provider.get()
+    await database.run('UPDATE conversation_message_records SET messageJson = ? WHERE conversationId = ?', ['{incomplete', damaged.id])
+
+    await expect(runtime.loadUsagePortableSnapshotForExport()).rejects.toMatchObject({ name: 'ConversationRepositoryDataError' })
+    expect(await runtime.usagePortableSnapshotRepository.load()).toMatchObject({ legacyConversationUsageImported: false, records: [] })
+
+    await conversationPersistence.save(damaged)
+    const snapshot = await runtime.loadUsagePortableSnapshotForExport()
+    expect(snapshot).toMatchObject({ legacyConversationUsageImported: true, records: [
+      { conversationId: 'readable', tokens: { inputTokens: 19 } },
+      { conversationId: damaged.id, tokens: { inputTokens: 13 } },
+    ] })
+  } finally {
+    await fixture.close()
+  }
+})
+
 it.each(['archived', 'retained'] as const)('cold-restores %s legacy usage once without replaying the original conversation', async (state) => {
   const now = Date.now()
   const conversation = legacyConversation(`${sharedPrefix}b`, state === 'archived' ? 100 : now - 1, 19)
@@ -190,9 +215,11 @@ it.each(['archived', 'retained'] as const)('cold-restores %s legacy usage once w
     await runtime.usagePortableSnapshotRepository.replace({ schema: LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA, records, dailyRollups, pricingEntries })
     expect(await runtime.usagePortableSnapshotRepository.load()).toEqual({ ...snapshot, legacyConversationUsageImported: false })
 
+    const scan = jest.spyOn(conversationPersistence, 'loadReplacementSnapshot')
     const restored = await runtime.loadUsageStatistics({ filter: { endAt: now } })
     expect(restored.summary).toMatchObject({ inputTokens: 19, requestCount: 1 })
     expect(await runtime.usagePortableSnapshotRepository.load()).toEqual(snapshot)
+    expect(scan).not.toHaveBeenCalled()
   } finally {
     await destination.close()
   }
@@ -223,7 +250,10 @@ it('does not resurrect cleared legacy usage after restoring a portable snapshot 
     const runtime = require('./usageStatisticsRuntime') as typeof UsageRuntime
     await conversationPersistence.save(conversation)
     await runtime.usagePortableSnapshotRepository.replace(snapshot)
+    const scan = jest.spyOn(conversationPersistence, 'loadReplacementSnapshot')
+    expect(await runtime.loadUsagePortableSnapshotForExport()).toEqual(snapshot)
     expect((await runtime.loadUsageStatistics(scope)).summary.requestCount).toBe(0)
+    expect(scan).not.toHaveBeenCalled()
     expect(await runtime.usagePortableSnapshotRepository.load()).toEqual(snapshot)
     expect(await conversationPersistence.loadAll()).toEqual([conversation])
   } finally {
@@ -266,9 +296,9 @@ it('does not import a stale conversation scan across a clear and portable usage 
     const unprocessed = await runtime.usagePortableSnapshotRepository.load()
     await conversationPersistence.save(legacyConversation('stale-scan', now - 1, 19))
     const scanning = deferred<void>()
-    const loadAll = conversationPersistence.loadAll.bind(conversationPersistence)
-    jest.spyOn(conversationPersistence, 'loadAll').mockImplementationOnce(async () => {
-      const snapshot = await loadAll()
+    const loadSnapshot = conversationPersistence.loadReplacementSnapshot.bind(conversationPersistence)
+    jest.spyOn(conversationPersistence, 'loadReplacementSnapshot').mockImplementationOnce(async () => {
+      const snapshot = await loadSnapshot()
       scanning.resolve()
       await proceed.promise
       return snapshot
@@ -308,9 +338,9 @@ it('settles a cancelled usage replacement without waiting for a legacy scan to f
     await conversationPersistence.save(legacyConversation('scan-until-cancel', now - 1, 19))
     expect(await recordUsage(runtime, 'recent-chat', 'recent-request', 7, now)).toBe(true)
     const scanning = deferred<void>()
-    const loadAll = conversationPersistence.loadAll.bind(conversationPersistence)
-    jest.spyOn(conversationPersistence, 'loadAll').mockImplementationOnce(async () => {
-      const snapshot = await loadAll()
+    const loadSnapshot = conversationPersistence.loadReplacementSnapshot.bind(conversationPersistence)
+    jest.spyOn(conversationPersistence, 'loadReplacementSnapshot').mockImplementationOnce(async () => {
+      const snapshot = await loadSnapshot()
       scanning.resolve()
       await proceed.promise
       return snapshot
@@ -377,7 +407,7 @@ it('retries a rolled-back SQLite legacy import once when multiple readers return
     const now = Date.now()
     await conversationPersistence.save(legacyConversation('retry-import', now - 1, 13))
     expect(await recordUsage(runtime, 'recent-chat', 'recent-request', 7, now)).toBe(true)
-    const loadConversations = jest.spyOn(conversationPersistence, 'loadAll')
+    const loadConversations = jest.spyOn(conversationPersistence, 'loadReplacementSnapshot')
     let markerWrites = 0
     fixture.hooks.beforeSql = async sql => {
       if (sql.includes('INSERT INTO usage_import_markers') && ++markerWrites === 1) {
@@ -418,9 +448,9 @@ it('does not retry a late legacy import failure after clearing and keeps the SQL
     await conversationPersistence.save(legacyConversation('clear-import', now - 1, 11))
     expect(await recordUsage(runtime, 'recent-chat', 'recent-request', 7, now)).toBe(true)
     const readStarted = deferred<void>()
-    const loadAll = conversationPersistence.loadAll.bind(conversationPersistence)
-    const loadConversations = jest.spyOn(conversationPersistence, 'loadAll').mockImplementationOnce(async () => {
-      await loadAll()
+    const loadSnapshot = conversationPersistence.loadReplacementSnapshot.bind(conversationPersistence)
+    const loadConversations = jest.spyOn(conversationPersistence, 'loadReplacementSnapshot').mockImplementationOnce(async () => {
+      await loadSnapshot()
       readStarted.resolve()
       await releaseFailedRead.promise
       throw new Error('late legacy conversation read failure')

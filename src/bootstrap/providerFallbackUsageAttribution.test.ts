@@ -1900,7 +1900,7 @@ it('rejects an incomplete usage backup if legacy usage cannot be read, then allo
         usage: { inputTokens: 17, source: 'provider' } }],
     })
     const failure = new Error('Fixture conversation read failed')
-    jest.spyOn(conversationPersistence, 'loadAll').mockRejectedValueOnce(failure)
+    jest.spyOn(conversationPersistence, 'loadReplacementSnapshot').mockRejectedValueOnce(failure)
 
     await expect(exportUsageBackup()).rejects.toBe(failure)
     const retried = JSON.parse(await exportUsageBackup())
@@ -1922,8 +1922,8 @@ it('cancels a usage backup while a shared legacy scan is pending', async () => {
   try {
     const { conversationPersistence } = require('./conversationPersistence') as typeof import('./conversationPersistence')
     const runtime = require('./usageStatisticsRuntime') as typeof import('./usageStatisticsRuntime')
-    const load = conversationPersistence.loadAll.bind(conversationPersistence)
-    jest.spyOn(conversationPersistence, 'loadAll').mockImplementationOnce(async () => {
+    const load = conversationPersistence.loadReplacementSnapshot.bind(conversationPersistence)
+    jest.spyOn(conversationPersistence, 'loadReplacementSnapshot').mockImplementationOnce(async () => {
       scanning.resolve()
       await releaseScan.promise
       return load()

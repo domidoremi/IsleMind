@@ -7,13 +7,13 @@ const mockSnapshot = jest.fn(async () => ({ records: { records: [] } }))
 const mockLoadConversations = jest.fn(async () => mockConversations)
 const mockLoadConversationTitles = jest.fn(async (_ids: readonly string[]) => new Map([['older', 'Older chat']]))
 jest.mock('@/modules/diagnostics', () => ({ ...jest.requireActual('@/modules/diagnostics'),
-  createSqliteUsageRecordRepository: () => ({ importOnce: mockImport }),
+  createSqliteUsageRecordRepository: () => ({ reconcileLegacyImport: async () => false, importOnce: mockImport }),
   createSqliteUsagePortableSnapshotRepository: () => ({}),
   createUsageStatisticsService: () => ({ record: mockRecord, snapshot: mockSnapshot, runRetention: async () => undefined }),
 }))
 jest.mock('@/platform/storage', () => ({ createExpoSqliteDatabaseProvider: () => ({}) }))
 jest.mock('@/bootstrap/conversationPersistence', () => ({ conversationPersistence: {
-  loadAll: () => mockLoadConversations(),
+  loadReplacementSnapshot: () => mockLoadConversations(),
   loadConversationTitles: (ids: readonly string[]) => mockLoadConversationTitles(ids),
 } }))
 jest.mock('./responseUsageReceipts', () => ({ responseUsageReceipts: { record: jest.fn() } }))
