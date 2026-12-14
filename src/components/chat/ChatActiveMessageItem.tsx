@@ -291,8 +291,9 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
         onResumePaused={async item => {
           const signal = getMessageActionSignal()
           if (signal.aborted) return
+          const canReport = captureConversationFeedbackGuard(conversationId, signal)
           try {
-            if (!await resumePausedConversationMessage(conversationId, item) && !signal.aborted) {
+            if (!await resumePausedConversationMessage(conversationId, item) && canReport()) {
               dialog.toast({
                 title: t('agentTasks.status.paused'),
                 message: t('messageBubble.resumeUnavailable'),
@@ -301,7 +302,7 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
               })
             }
           } catch {
-            if (signal.aborted) return
+            if (!canReport()) return
             dialog.toast({
               title: t('agentTasks.status.paused'),
               message: t('messageBubble.resumeFailed'),

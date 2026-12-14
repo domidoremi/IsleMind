@@ -233,6 +233,35 @@ it.each(['resume unavailable', 'resume failure', 'stop failure'] as const)('reti
   } finally { finish(false); await view.unmount() }
 })
 
+it.each(['unavailable', 'failure'] as const)('ignores late resume %s feedback after restoring the same paused answer', async outcome => {
+  const { props } = fixture('regenerate')
+  props.message.status = 'streaming'
+  props.message.responseLifecycle = { stage: 'paused', startedAt: 2, stageStartedAt: 3,
+    history: [{ stage: 'paused', startedAt: 3, traceId: 'harness-pause-v1:synthetic-run:9' }] }
+  const copy: Conversation = JSON.parse(JSON.stringify(mockChatState.conversations[0]))
+  let finish!: (value: boolean) => void, reject!: (error: Error) => void
+  const pending = new Promise<boolean>((resolve, fail) => { finish = resolve; reject = fail })
+  jest.mocked(resumePausedConversationMessage).mockReturnValueOnce(pending)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'Resume paused answer' }))
+    expect(resumePausedConversationMessage).toHaveBeenCalledTimes(1)
+    await withConversationStoreRestore(async () => { mockChatState.conversations = [copy] })
+    await view.rerender(<ChatActiveMessageItem {...props} message={copy.messages[1]} />)
+    await act(async () => {
+      if (outcome === 'unavailable') finish(false)
+      else reject(new Error('Synthetic old resume failure'))
+    })
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+
+    jest.mocked(resumePausedConversationMessage).mockResolvedValueOnce(false)
+    await fireEvent.press(view.getByRole('button', { name: 'Resume paused answer' }))
+    expect(resumePausedConversationMessage).toHaveBeenCalledTimes(2)
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ message: 'messageBubble.resumeUnavailable' }))
+  } finally { finish(false); await view.unmount() }
+})
+
 it.each(['resume', 'stop'] as const)('does not start %s from an expired page', async action => {
   const { props, controller } = answerSelectionFixture()
   controller.abort()
