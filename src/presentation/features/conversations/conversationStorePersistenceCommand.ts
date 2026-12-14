@@ -23,7 +23,7 @@ let activeSelectionRevision = 0
 let restoreInProgress = false
 let restorePending = false
 let restoreRevision = 0
-const readsForPendingWrites = new Set<AbortController>()
+const cancelOnRestore = new Set<AbortController>()
 const pendingRecordDeletions = new Map<string, { count: number; committed: boolean }>()
 type PendingConversationRename = { title: string; updatedAt: number; committed: boolean }
 const pendingRecordRenames = new Map<string, Set<PendingConversationRename>>()
@@ -120,6 +120,13 @@ export function isConversationStoreRevisionCurrent(revision: number): boolean {
   return !isConversationStoreRestoreBlocked() && revision === getConversationStoreRestoreRevision()
 }
 
+/** Bind a caller-owned operation to the current store until it settles. */
+export function abortOnConversationStoreRestore(controller: AbortController): () => void {
+  if (isConversationStoreRestoreBlocked()) controller.abort()
+  else cancelOnRestore.add(controller)
+  return () => { cancelOnRestore.delete(controller) }
+}
+
 export function captureConversationRestoreWriteGuard(): () => void {
   const revision = getConversationStoreRestoreRevision()
   return () => {
@@ -134,11 +141,11 @@ export async function readForConversationWrite<Value>(read: (signal: AbortSignal
   const assertRestoreUnchanged = captureConversationRestoreWriteGuard()
   assertRestoreUnchanged()
   const controller = new AbortController()
-  readsForPendingWrites.add(controller)
+  const detach = abortOnConversationStoreRestore(controller)
   try {
     return await read(controller.signal)
   } finally {
-    readsForPendingWrites.delete(controller)
+    detach()
     assertRestoreUnchanged()
   }
 }
@@ -152,7 +159,8 @@ export async function withConversationStoreRestore<Value>(work: (controls: {
   restoreInProgress = true
   restoreRevision++
   try {
-    for (const controller of readsForPendingWrites) controller.abort()
+    for (const controller of cancelOnRestore) controller.abort()
+    cancelOnRestore.clear()
     await mutationTail
     await activeSelectionMutationTail
     return await work({ pending: restorePending, setPending: pending => { restorePending = pending } })

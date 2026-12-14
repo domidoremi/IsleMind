@@ -15,9 +15,10 @@ import {
 } from '@/modules/tasks'
 import { createConversationReplyDispatchController } from '@/presentation/features/conversations/conversationReplyDispatchController'
 import {
+  abortOnConversationStoreRestore,
   captureConversationRestoreWriteGuard,
   getConversationStoreRestoreRevision,
-  isConversationStoreRestoreBlocked,
+  isConversationStoreRevisionCurrent,
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
   bindConversationMessageRuntime,
@@ -156,8 +157,7 @@ const startConversationChatWorkflowReply = createConversationChatWorkflowReplySt
   ...replyFeedback,
   captureErrorVisibility(conversationId) {
     const revision = getConversationStoreRestoreRevision()
-    return () => isConversationCurrent(conversationId) && !isConversationStoreRestoreBlocked()
-      && revision === getConversationStoreRestoreRevision()
+    return () => isConversationCurrent(conversationId) && isConversationStoreRevisionCurrent(revision)
   },
   buildEstimatedUsage,
   estimateTextTokens,
@@ -199,7 +199,18 @@ const conversationReplyDispatchController = createConversationReplyDispatchContr
 })
 
 const chatWorkspaceReviewRuntimeResolver = resolveChatWorkspaceReviewRuntime
-const restoringModelOperations = new Set<string>()
+// Restored history may reuse the same IDs. Each attempt releases its own revision's set.
+let resumeScope: { revision: number; restoringModelOperations: Set<string> } | undefined
+
+function beginConversationResume(conversationId: string, signal?: AbortSignal) {
+  const revision = getConversationStoreRestoreRevision()
+  if (signal?.aborted || !isConversationStoreRevisionCurrent(revision) || isConversationLocked(conversationId)
+    || getActiveStream(conversationId)) return
+  if (resumeScope?.revision !== revision) resumeScope = { revision, restoringModelOperations: new Set() }
+  if (resumeScope.restoringModelOperations.has(conversationId)) return
+  resumeScope.restoringModelOperations.add(conversationId)
+  return resumeScope
+}
 
 function pendingResponse(conversation: Conversation | undefined, messageId: string, runId: string): Message | undefined {
   const index = conversation?.messages.findIndex(message => message.id === messageId) ?? -1
@@ -241,21 +252,24 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
   getLatestResponseRun: getLatestConversationResponseRun,
   cancelResponseRun: cancelConversationResponseRun,
   async resumePausedResponse(conversationId, assistantMessageId, identity, signal) {
-    if (signal?.aborted || isConversationLocked(conversationId) || restoringModelOperations.has(conversationId) || getActiveStream(conversationId)) return false
     const selected = { runId: identity.runId, journalSequence: identity.journalSequence }
     const current = useChatStore.getState().conversations.find(item => item.id === conversationId)
     const target = pausedResponse(current, assistantMessageId, selected)
     if (!target || !current?.providerId?.trim() || !current.model?.trim()) return false
-    restoringModelOperations.add(conversationId)
+    const resume = beginConversationResume(conversationId, signal)
+    if (!resume) return false
+    const { revision, restoringModelOperations } = resume
     const timestamp = target.timestamp
     const controller = new AbortController()
     const cancel = () => controller.abort()
     signal?.addEventListener('abort', cancel, { once: true })
+    const detach = abortOnConversationStoreRestore(controller)
     let admitted = false
     let projected = false
     let released = false
     let projection: ConversationRunProjection | undefined
     const ownsProjection = () => {
+      if (!isConversationStoreRevisionCurrent(revision)) return false
       const active = getActiveStream(conversationId)
       if (active && active.controller !== controller) return false
       const conversation = useChatStore.getState().conversations.find(item => item.id === conversationId)
@@ -273,6 +287,7 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
         )
       } finally {
         if (getActiveStream(conversationId)?.controller === controller) clearActiveStream(conversationId)
+        detach()
         restoringModelOperations.delete(conversationId)
         signal?.removeEventListener('abort', cancel)
       }
@@ -285,7 +300,7 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
       const run = await getLatestConversationResponseRun(conversationId, assistantMessageId)
       const checkpoint = run?.lifecycleCheckpoint
       const summaryRecovery = checkpoint?.recovery === 'reconciliation-required' ? checkpoint.summaryRecovery : undefined
-      if (signal?.aborted || !run || run.id !== selected.runId || run.journalSequence !== selected.journalSequence
+      if (controller.signal.aborted || !run || run.id !== selected.runId || run.journalSequence !== selected.journalSequence
         || run.conversationId !== conversationId || run.responseMessageId !== assistantMessageId
         || run.status !== 'paused' || run.parentRunId || run.pendingModelOperation || run.engineVersion !== HARNESS_ENGINE_VERSION
         || !checkpoint || (checkpoint.recovery !== 'resumable' && !summaryRecovery) || (summaryRecovery && run.routeDetails)
@@ -382,8 +397,9 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
     }
   },
   async resumePendingModelOperation(conversationId, assistantMessageId, runId, approved, identity, signal) {
-    if (signal?.aborted || isConversationLocked(conversationId) || restoringModelOperations.has(conversationId) || getActiveStream(conversationId)) return false
-    restoringModelOperations.add(conversationId)
+    const resume = beginConversationResume(conversationId, signal)
+    if (!resume) return false
+    const { revision, restoringModelOperations } = resume
     // Deletion must reach the run even before Harness has a cancellable active owner.
     const lease = conversationAssistantDetachedWorkRegistry.acquire({ conversationId, workId: `approval-resume:${runId}` })
     const controller = new AbortController()
@@ -391,11 +407,12 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
     lease.signal.addEventListener('abort', cancel, { once: true })
     signal?.addEventListener('abort', cancel, { once: true })
     if (lease.signal.aborted || signal?.aborted) cancel()
+    const detach = abortOnConversationStoreRestore(controller)
     let projection: ConversationRunProjection | undefined
     let projected = false
     let timestamp: number | undefined
     const ownsProjection = () => {
-      if (lease.signal.aborted || getActiveStream(conversationId)) return false
+      if (!isConversationStoreRevisionCurrent(revision) || lease.signal.aborted || getActiveStream(conversationId)) return false
       const conversation = useChatStore.getState().conversations.find(item => item.id === conversationId)
       const message = conversation?.messages.find(item => item.id === assistantMessageId)
       if (!message || message.role !== 'assistant' || message.timestamp !== timestamp) return false
@@ -472,6 +489,7 @@ const conversationMessageRuntime: ConversationMessageRuntime = {
         },
       })
     } finally {
+      detach()
       try {
         if (projected && ownsProjection()) {
           // The flush owns conditional clearing; later chunks can arrive while it persists.

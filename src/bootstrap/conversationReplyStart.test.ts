@@ -370,6 +370,71 @@ it.each(['removed before Stop', 'removed during Stop', 'prior document removed',
 )
 
 describe.each(['paused response', 'pending approval'] as const)('%s', kind => {
+  const attemptResume = kind === 'paused response' ? resumePause : resume
+  const runtimeResume = kind === 'paused response' ? mockPausedResume : mockResume
+
+  it('rejects a resume during store restore before looking up the run', async () => {
+    if (kind === 'paused response') setupPausedResponse()
+    await expect(withConversationStoreRestore(() => attemptResume())).resolves.toBe(false)
+    expect(mockLatestRun).not.toHaveBeenCalled()
+    expect(mockHydrate).not.toHaveBeenCalled()
+    expect(runtimeResume).not.toHaveBeenCalled()
+  })
+
+  it('skips provider hydration when restore starts during the run lookup', async () => {
+    if (kind === 'paused response') setupPausedResponse()
+    const attempt = attemptResume()
+    expect(mockLatestRun).toHaveBeenCalledTimes(1)
+    await withConversationStoreRestore(async () => undefined)
+    await expect(attempt).resolves.toBe(false)
+    expect(mockHydrate).not.toHaveBeenCalled()
+    expect(runtimeResume).not.toHaveBeenCalled()
+  })
+
+  it('allows a new resume while a pre-restore credential read is still pending', async () => {
+    if (kind === 'paused response') setupPausedResponse()
+    const previous = deferred<AIProvider>(), current = deferred<AIProvider>()
+    mockHydrate.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    runtimeResume.mockResolvedValueOnce(true)
+    const first = attemptResume()
+    await Promise.resolve()
+    expect(mockHydrate).toHaveBeenCalledTimes(1)
+    await withConversationStoreRestore(async () => { mockConversation = JSON.parse(JSON.stringify(mockConversation)) })
+    const second = attemptResume()
+    try {
+      await Promise.resolve()
+      expect(mockHydrate).toHaveBeenCalledTimes(2)
+      previous.resolve(mockProvider!)
+      await expect(first).resolves.toBe(false)
+      expect(runtimeResume).not.toHaveBeenCalled()
+      await expect(attemptResume()).resolves.toBe(false)
+      expect(mockHydrate).toHaveBeenCalledTimes(2)
+      current.resolve(mockProvider!)
+      await expect(second).resolves.toBe(true)
+      expect(runtimeResume).toHaveBeenCalledTimes(1)
+    } finally {
+      previous.resolve(mockProvider!)
+      current.resolve(mockProvider!)
+      await Promise.allSettled([first, second])
+    }
+  })
+
+  it('cancels a resume before a late persisted event can update identical restored history', async () => {
+    if (kind === 'paused response') setupPausedResponse()
+    const caller = new AbortController()
+    runtimeResume.mockImplementationOnce(async input => {
+      await withConversationStoreRestore(async () => { mockConversation = JSON.parse(JSON.stringify(mockConversation)) })
+      expect(input.cancellationSignal.aborted).toBe(true)
+      await input.projection(event('cancelled'))
+      return false
+    })
+    await expect(attemptResume(caller.signal)).resolves.toBe(false)
+    expect(runtimeResume).toHaveBeenCalledTimes(1)
+    expect(caller.signal.aborted).toBe(false)
+    expect(mockRecoverProjection).not.toHaveBeenCalled()
+    expect(mockFlushStreaming).not.toHaveBeenCalled()
+  })
+
   it.each(deletionStates)('does not resume when history deletion is %s after credential hydration', async state => {
     if (kind === 'paused response') setupPausedResponse()
     const hydrationStarted = deferred<string>()
@@ -586,6 +651,19 @@ it('surfaces a post-admission persistence failure and releases its lifetime with
   expect(response().completedAt).toBeUndefined()
 })
 
+it('retires an admitted pause on restore without flushing or reporting into the restored conversation', async () => {
+  setupPausedResponse()
+  mockPausedResume.mockImplementationOnce(async input => { await input.projection(resumedEvent()); return true })
+  await expect(resumePause()).resolves.toBe(true)
+  const input = mockPausedResume.mock.calls[0][0]
+  await withConversationStoreRestore(async () => { mockConversation = JSON.parse(JSON.stringify(mockConversation)) })
+  expect(input.cancellationSignal.aborted).toBe(true)
+  await input.onSettled({ ok: false, error: { code: 'persistence_failed', message: 'fixture' } })
+  expect(mockSetError).not.toHaveBeenCalled()
+  expect(mockFlushStreaming).not.toHaveBeenCalled()
+  expect(mockClearActiveStream).toHaveBeenCalledTimes(1)
+})
+
 it('aborts and releases a resume lifetime if its caller fails after admission', async () => {
   setupPausedResponse()
   const failure = new Error('unexpected caller failure')
@@ -771,7 +849,7 @@ it('retains the review lifetime through the canonical admission boundary', async
   expect(mockSetStreaming).not.toHaveBeenCalled()
 })
 
-it('cancels an approved operation when deletion starts during tool catalog restoration', async () => {
+it.each(['deletion', 'restore'] as const)('cancels an approved operation when %s starts during tool catalog restoration', async change => {
   const runId = asAssistantRunId('run')
   const entered = deferred<void>()
   const catalog = deferred<AssistantModelOperationSession>()
@@ -803,9 +881,12 @@ it('cancels an approved operation when deletion starts during tool catalog resto
   let unlock: (() => void) | undefined
   try {
     await expect(Promise.race([entered.promise.then(() => true), attempt.then(() => false)])).resolves.toBe(true)
-    // History sends this synchronously before it acquires the deletion lock.
-    cancelConversationAssistantDetachedWork('conversation')
-    unlock = beginDeletion('still locked')
+    if (change === 'restore') await withConversationStoreRestore(async () => undefined)
+    else {
+      // History sends this synchronously before it acquires the deletion lock.
+      cancelConversationAssistantDetachedWork('conversation')
+      unlock = beginDeletion('still locked')
+    }
     expect(approvalSignal?.aborted).toBe(true)
     expect(caller.signal.aborted).toBe(false)
     expect(anotherConversation.signal.aborted).toBe(false)
