@@ -177,3 +177,32 @@ it.each(appearances)('follows $family $mode interaction in persistent banner act
   expect(screen.queryByText('Another banner')).toBeNull()
   await screen.unmount()
 })
+
+it.each(['Cancel download', 'common.close'])('ignores a late %s press after the update banner was replaced', async name => {
+  const cancel = jest.fn(), dismiss = jest.fn(), review = jest.fn()
+  const screen = await render(<Frame><IsleDialogProvider><Capture /></IsleDialogProvider></Frame>)
+  await act(() => api.banner({ id: 'update', title: 'Downloading', actionLabel: 'Cancel download', onAction: cancel, onDismiss: dismiss }))
+  const button = screen.getByRole('button', { name })
+  await act(async () => {
+    api.banner({ id: 'update', title: 'Ready', actionLabel: 'Review', onAction: review })
+    await fireEvent.press(button)
+  })
+  expect(cancel).not.toHaveBeenCalled()
+  expect(dismiss).not.toHaveBeenCalled()
+  expect(review).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('button', { name: 'Review' }))
+  expect(review).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText('Ready')).toBeNull()
+  await screen.unmount()
+})
+
+it('keeps the new banner when an action immediately replaces the current one', async () => {
+  const screen = await render(<Frame><IsleDialogProvider><Capture /></IsleDialogProvider></Frame>)
+  await act(() => api.banner({ id: 'update', title: 'Download failed', actionLabel: 'Retry download',
+    onAction: () => api.banner({ id: 'update', title: 'Retrying' }),
+  }))
+  await fireEvent.press(screen.getByRole('button', { name: 'Retry download' }))
+  expect(screen.getByText('Retrying')).toBeTruthy()
+  expect(screen.queryByText('Download failed')).toBeNull()
+  await screen.unmount()
+})

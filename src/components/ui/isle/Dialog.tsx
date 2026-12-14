@@ -106,6 +106,7 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
   const [dialogQueue, setDialogQueue] = useState<DialogState[]>([])
   const [toastQueue, setToastQueue] = useState(EMPTY_APP_TOAST_QUEUE)
   const [banners, setBanners] = useState<BannerState[]>([])
+  const bannersRef = useRef(banners)
   const toastTopOffset = 18 + insets.top
   const idRef = useRef(0)
   const lastUpdateNotice = useRef<string | null>(null)
@@ -115,6 +116,19 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
   const dialog = dialogQueue[0] ?? null
   const islandDialog = canonicalThemeId === 'animal-island-ui' ? dialog : null
   const activeToast = toastQueue.active
+
+  const publishBanners = useCallback((next: BannerState[]) => {
+    bannersRef.current = next
+    setBanners(next)
+  }, [])
+
+  const handleBannerPress = (banner: BannerState, action: 'onAction' | 'onDismiss') => {
+    // A newer banner can reuse the same id before this press reaches the UI.
+    const current = bannersRef.current
+    if (!current.includes(banner)) return
+    publishBanners(current.filter(item => item !== banner))
+    banner[action]?.()
+  }
 
   const publishDialogs = useCallback((next: DialogState[]) => {
     dialogQueueRef.current = next
@@ -175,25 +189,24 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
     },
     banner: (options) => {
       const id = options.id?.trim() || options.dedupeKey?.trim() || `banner-${idRef.current++}`
-      setBanners((current) => {
-        const next = { ...options, id }
-        const existingIndex = current.findIndex((item) => item.id === id)
-        if (existingIndex < 0) return [next, ...current].slice(0, 2)
-        const updated = [...current]
-        updated[existingIndex] = next
-        return updated
-      })
+      const current = bannersRef.current
+      const next = { ...options, id }
+      const existingIndex = current.findIndex((item) => item.id === id)
+      publishBanners(existingIndex < 0 ? [next, ...current].slice(0, 2)
+        : current.map((item, index) => index === existingIndex ? next : item))
       return id
     },
     dismissBanner: (id) => {
-      setBanners((current) => current.filter((item) => item.id !== id))
+      const current = bannersRef.current
+      const next = current.filter((item) => item.id !== id)
+      if (next.length !== current.length) publishBanners(next)
     },
     hasPendingDialogs: () => dialogQueueRef.current.length > 0,
     subscribeDialogs: (listener) => {
       dialogListenersRef.current.add(listener)
       return () => { dialogListenersRef.current.delete(listener) }
     },
-  }), [publishDialogs])
+  }), [publishBanners, publishDialogs])
 
   const dismissToast = useCallback((id?: number) => {
     setToastQueue((current) => {
@@ -308,14 +321,8 @@ export function IsleDialogProvider({ children, updateNotice }: { children: React
       ))}
       <AppBannerViewport
         banners={banners}
-        onAction={(banner) => {
-          banner.onAction?.()
-          api.dismissBanner(banner.id)
-        }}
-        onDismiss={(banner) => {
-          banner.onDismiss?.()
-          api.dismissBanner(banner.id)
-        }}
+        onAction={(banner) => handleBannerPress(banner, 'onAction')}
+        onDismiss={(banner) => handleBannerPress(banner, 'onDismiss')}
       />
       <View
         testID="app-toast-viewport"
