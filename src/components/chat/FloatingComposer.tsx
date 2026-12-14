@@ -2,7 +2,7 @@ import { buildSameModelRoutingPlans, resolveRoutingPlanSelection } from '@/boots
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { useCompactKeyboardEditing } from '@/presentation/layout/useCompactKeyboardEditing'
 import { AppNavigationButton } from '@/presentation/app-shell/AppNavigationButton'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent } from 'react'
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { KeyboardAvoidingView, Platform, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native'
 import { Text, TextInput } from '@/components/ui/AppText'
 import { useTranslation } from 'react-i18next'
@@ -41,9 +41,6 @@ import type { ComposerDraftPresence, ComposerExternalSubmission, ComposerSendRes
 export type ComposerPanel = 'prompt' | 'more' | 'reasoning' | null
 
 const QUICK_TOOL_HIT_SLOP = { top: 8, right: 6, bottom: 8, left: 6 }
-function RetainedComposer(props: ComponentProps<typeof Composer>) {
-  return useContext(ChatComposerRetentionContext) ? <Composer key={props.draftPersistenceKey} {...props} /> : null
-}
 
 export function FloatingComposer({
   insets,
@@ -167,6 +164,7 @@ export function FloatingComposer({
   const { colors, isLiquidGlass, canonicalThemeId, isDark } = useAppTheme()
   const { t } = useTranslation()
   const compactEditing = useCompactKeyboardEditing()
+  const retainComposer = useContext(ChatComposerRetentionContext)
   const [composerPresentation, setComposerPresentation] =
     useState<ComposerPresentationState>({
       sizeMode: 'compact',
@@ -176,6 +174,7 @@ export function FloatingComposer({
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [modelSelectorAnchor, setModelSelectorAnchor] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
   const modelSelectorRef = useRef<View>(null)
+  const modelMenuRequest = useRef(0)
   const toolsTriggerRef = useRef<View>(null)
   const firstToolRef = useRef<View>(null)
   const focusToolsOnOpen = useRef(false)
@@ -298,27 +297,31 @@ export function FloatingComposer({
     ? `routing:${conversation.routingPlan.id}:0`
     : provider && conversation.model ? getModelQuickOptionId(provider.id, conversation.model) : undefined
 
-  function measureModelSelector(afterMeasure?: () => void) {
+  function handleOpenModelMenu() {
+    onCollapseTools()
+    const request = ++modelMenuRequest.current
     modelSelectorRef.current?.measureInWindow((x, y, width, height) => {
+      if (request !== modelMenuRequest.current) return
       setModelSelectorAnchor((current) => current && current.x === x && current.y === y && current.width === width && current.height === height
         ? current
         : { x, y, width, height })
-      afterMeasure?.()
+      setModelMenuOpen(true)
     })
   }
 
-  function handleOpenModelMenu() {
-    onCollapseTools()
-    measureModelSelector(() => setModelMenuOpen(true))
-  }
-
-  function handleCloseModelMenu() {
+  const handleCloseModelMenu = useCallback(() => {
+    modelMenuRequest.current += 1
     setModelMenuOpen(false)
-  }
+  }, [])
 
-  useEffect(() => {
-    if (panel) setModelMenuOpen(false)
-  }, [panel])
+  useLayoutEffect(() => {
+    setModelMenuOpen(false)
+    return () => { modelMenuRequest.current += 1 }
+  }, [conversation.id, retainComposer])
+
+  useLayoutEffect(() => {
+    if (panel) handleCloseModelMenu()
+  }, [panel, handleCloseModelMenu])
 
   function handleInputFocus() {
     onCollapseTools()
@@ -565,7 +568,8 @@ export function FloatingComposer({
               onDismiss={onRuntimeRepairDismiss}
             />
           ) : null}
-          <RetainedComposer
+          {retainComposer && <Composer
+            key={`composer:${draftPersistenceKey}`}
             compactEditing={compactEditing}
             disabled={disabled}
             streaming={streaming}
@@ -614,7 +618,7 @@ export function FloatingComposer({
             onComposerPresentationChange={setComposerPresentation}
             onOpenKnowledge={handleOpenKnowledgeFromComposer}
             onRequestCloseUtilities={() => onPanelChange(null)}
-          />
+          />}
         </View>
       </KeyboardAvoidingView>
       <ModelMenu
@@ -633,7 +637,7 @@ export function FloatingComposer({
           return selectedProvider && onSwitchModel ? onSwitchModel(selectedProvider, item.model, item.routingPlan) : false
         }}
         onOpenConfiguration={() => {
-          setModelMenuOpen(false)
+          handleCloseModelMenu()
           onOpenModelPicker()
         }}
         onClose={handleCloseModelMenu}

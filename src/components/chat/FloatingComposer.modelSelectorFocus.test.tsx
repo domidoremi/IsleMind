@@ -6,6 +6,7 @@ import type { AIProvider } from '@/types/providerContracts'
 
 import { FloatingComposer } from './FloatingComposer'
 import type { ModelMenuItem } from './FloatingComposerSurfaces'
+import { ChatComposerRetentionContext } from './useChatWorkspaceRetention'
 
 const mockMeasureInWindow = jest.fn()
 let mockReasoningOptions: ReasoningEffort[] = []
@@ -169,6 +170,57 @@ it('keeps Web focus on mouse down and opens only after the click measures the se
   expect(screen.getByTestId('focus-test-model-menu').props.accessibilityValue.text)
     .toBe(JSON.stringify({ x: 26, y: 357, width: 44, height: 44 }))
   expect(input.onOpenModelPicker).not.toHaveBeenCalled()
+})
+
+it.each(['switch chats', 'open tools'])('ignores a late selector measurement after %s', async action => {
+  const { input, screen, finishMeasurement } = await mount('android')
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  if (action === 'switch chats') {
+    await screen.rerender(<FloatingComposer {...input} conversation={{ ...input.conversation, id: 'other' }} />)
+  } else {
+    await screen.rerender(<FloatingComposer {...input} panel="more" />)
+  }
+  await screen.rerender(<FloatingComposer {...input} />)
+  await finishMeasurement()
+  expect(screen.queryByTestId('focus-test-model-menu')).toBeNull()
+})
+
+it('closes an open model menu when a different conversation takes over', async () => {
+  const { input, screen, finishMeasurement } = await mount('web')
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await finishMeasurement()
+  expect(screen.getByTestId('focus-test-model-menu')).toBeTruthy()
+  await screen.rerender(<FloatingComposer {...input} conversation={{ ...input.conversation, id: 'other' }} />)
+  expect(screen.queryByTestId('focus-test-model-menu')).toBeNull()
+})
+
+it('discards a pending menu when the editor is handed to a different route for the same chat', async () => {
+  const input = props()
+  const workspace = (retain: boolean) => <ChatComposerRetentionContext.Provider value={retain}>
+    <FloatingComposer {...input} />
+  </ChatComposerRetentionContext.Provider>
+  const measure = mockMeasureInWindow.mockReset()
+  const screen = await render(workspace(true))
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await screen.rerender(workspace(false))
+  expect(screen.queryByTestId('chat-model-selector')).toBeNull()
+  await act(() => measure.mock.calls[0][0](26, 357, 44, 44))
+  expect(screen.queryByTestId('focus-test-model-menu')).toBeNull()
+  await screen.rerender(workspace(true))
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await act(() => measure.mock.calls[1][0](26, 357, 44, 44))
+  expect(screen.getByTestId('focus-test-model-menu')).toBeTruthy()
+})
+
+it('keeps the latest selector position when measurements finish out of order', async () => {
+  const { screen, measureInWindow, finishMeasurement } = await mount('android')
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  const firstMeasurement = measureInWindow.mock.calls[0][0]
+  await fireEvent.press(screen.getByTestId('chat-model-selector'))
+  await finishMeasurement()
+  await act(() => firstMeasurement(32, 580, 44, 44))
+  expect(screen.getByTestId('focus-test-model-menu').props.accessibilityValue.text)
+    .toBe(JSON.stringify({ x: 26, y: 357, width: 44, height: 44 }))
 })
 
 it('offers the expanded matching group from the quick menu without altering the active group', async () => {
