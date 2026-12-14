@@ -301,7 +301,8 @@ it.each([
       .toEqual({ feedback: 0, copies: 1, availability: phase === 'clipboard' ? 0 : 1,
         directories: ['directory', 'write', 'share'].includes(phase) ? 1 : 0,
         files: ['write', 'share'].includes(phase) ? 1 : 0, shares: phase === 'share' ? 1 : 0 })
-    expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual(phase === 'directory' ? [[directory, { idempotent: true }]] : [])
+    const abandonedBeforeSharing = phase === 'directory' || phase === 'write'
+    expect(jest.mocked(FileSystem.deleteAsync).mock.calls).toEqual(abandonedBeforeSharing ? [[directory, { idempotent: true }]] : [])
     expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
     expect(JSON.stringify([...records.values()])).toBe(original)
     expect(persistence.saveRecord).not.toHaveBeenCalled()
