@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 
 import type { ChatWorkspacePrivateMemoryConfirmation } from '@/modules/workspaces'
@@ -47,7 +47,7 @@ export function useChatWorkspaceReviewState({
   const operationSequence = useRef(0)
   const labels = useMemo(() => buildLabels(t), [t])
 
-  useEffect(() => {
+  const closeReview = useCallback(() => {
     operationSequence.current += 1
     cancelChatWorkspaceReviewOperation()
     setOpen(false)
@@ -56,7 +56,9 @@ export function useChatWorkspaceReviewState({
     setError(null)
     setState(null)
     setPendingConfirmation(null)
-  }, [conversationId])
+  }, [])
+
+  useEffect(closeReview, [closeReview, conversationId])
 
   useEffect(() => () => {
     operationSequence.current += 1
@@ -68,15 +70,6 @@ export function useChatWorkspaceReviewState({
     setOpen(true)
     setPendingConfirmation(null)
     void refresh(true)
-  }
-
-  function closeReview() {
-    operationSequence.current += 1
-    cancelChatWorkspaceReviewOperation()
-    setOpen(false)
-    setLoading(false)
-    setBusyAction(null)
-    setPendingConfirmation(null)
   }
 
   async function refresh(initial = false) {
