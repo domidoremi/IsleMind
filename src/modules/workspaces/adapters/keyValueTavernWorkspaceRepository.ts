@@ -16,7 +16,10 @@ import {
   type TavernWorkspaceScopeRecord,
   type TavernWorkspaceSnapshotCodec,
 } from '../application/tavernWorkspaceRepository'
-import type { ChatWorkspaceReviewScopePort } from '../application/chatWorkspaceReviewRuntime'
+import type {
+  ChatWorkspaceActiveReviewScopePort,
+  ChatWorkspaceReviewScopeLoadResult,
+} from '../application/chatWorkspaceReviewRuntime'
 import {
   CHAT_WORKSPACE_WRITEBACK_FINAL_OUTPUT_MAX_CHARACTERS,
   CHAT_WORKSPACE_WRITEBACK_IDEMPOTENCY_KEY_MAX_CHARACTERS,
@@ -390,7 +393,7 @@ export function createKeyValueTavernWorkspaceRepository<Snapshot>(
  */
 export function createKeyValueChatWorkspaceReviewScopePort<Snapshot>(
   dependencies: KeyValueChatWorkspaceReviewScopePortDependencies<Snapshot>,
-): ChatWorkspaceReviewScopePort {
+): ChatWorkspaceActiveReviewScopePort {
   const storageKey = dependencies.storageKey ?? TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY
   const maxEnvelopeCharacters = dependencies.maxEnvelopeCharacters ?? DEFAULT_MAX_ENVELOPE_CHARACTERS
   if (
@@ -423,55 +426,52 @@ export function createKeyValueChatWorkspaceReviewScopePort<Snapshot>(
     return parseRawEnvelope(raw, dependencies.codec, maxEnvelopeCharacters)
   }
 
+  async function readScope(
+    conversationId: string,
+    signal: AbortSignal,
+    expectedWorkspaceId?: string,
+  ): Promise<ChatWorkspaceReviewScopeLoadResult> {
+    try {
+      const envelope = await readEnvelope(signal)
+      const workspaceId = resolveEnvelopeActiveScopeId(envelope, conversationId)
+      if (expectedWorkspaceId !== undefined && workspaceId !== expectedWorkspaceId) return { status: 'stale' }
+
+      const record = envelope.scopes.find((scope) => scope.scopeId === workspaceId)
+      if (!record && workspaceId !== conversationId) {
+        throw new KeyValueTavernWorkspaceCorruptionError('The linked Chat workspace scope is missing.')
+      }
+      if (record && envelope.revision === 0) {
+        throw new KeyValueTavernWorkspaceCorruptionError('The Chat workspace repository authority is incoherent.')
+      }
+      // Parsing the envelope already creates an isolated, validated snapshot for every scope.
+      const snapshot = record
+        ? record.snapshot
+        : cloneSnapshot(dependencies.createEmptySnapshot(envelope.updatedAt), dependencies.codec, maxEnvelopeCharacters)
+      throwIfCancelled(signal)
+      return { status: 'ready', conversationId, workspaceId, repositoryRevision: envelope.revision, snapshot }
+    } catch (error) {
+      return error instanceof KeyValueTavernWorkspaceCancellationError || signal.aborted
+        ? { status: 'cancelled' }
+        : { status: 'failed' }
+    }
+  }
+
   return {
+    async loadActiveScope(conversationId, options) {
+      const signal = readChatWorkspaceReviewSignal(options)
+      if (!signal) return { status: 'failed' }
+      if (signal.aborted) return { status: 'cancelled' }
+      if (!conversationId || normalizeTavernWorkspaceScopeId(conversationId) !== conversationId) return { status: 'failed' }
+      return readScope(conversationId, signal)
+    },
+
     async loadLinkedScope(input, options) {
       const signal = readChatWorkspaceReviewSignal(options)
       if (!signal) return { status: 'failed' }
       if (signal.aborted) return { status: 'cancelled' }
       const identity = prepareChatWorkspaceReviewScopeIdentity(input)
       if (!identity) return { status: 'failed' }
-
-      try {
-        const envelope = await readEnvelope(signal)
-        const activeScopeId = resolveEnvelopeActiveScopeId(envelope, identity.conversationId)
-        if (activeScopeId !== identity.workspaceId) return { status: 'stale' }
-
-        const record = envelope.scopes.find((scope) => scope.scopeId === activeScopeId)
-        if (!record) {
-          if (activeScopeId !== identity.conversationId) {
-            throw new KeyValueTavernWorkspaceCorruptionError('The linked Chat workspace scope is missing.')
-          }
-          const snapshot = cloneSnapshot(
-            dependencies.createEmptySnapshot(envelope.updatedAt),
-            dependencies.codec,
-            maxEnvelopeCharacters,
-          )
-          throwIfCancelled(signal)
-          return {
-            status: 'ready',
-            conversationId: identity.conversationId,
-            workspaceId: identity.workspaceId,
-            repositoryRevision: envelope.revision,
-            snapshot,
-          }
-        }
-        if (envelope.revision === 0) {
-          throw new KeyValueTavernWorkspaceCorruptionError('The Chat workspace repository authority is incoherent.')
-        }
-        const snapshot = cloneSnapshot(record.snapshot, dependencies.codec, maxEnvelopeCharacters)
-        throwIfCancelled(signal)
-        return {
-          status: 'ready',
-          conversationId: identity.conversationId,
-          workspaceId: identity.workspaceId,
-          repositoryRevision: envelope.revision,
-          snapshot,
-        }
-      } catch (error) {
-        return error instanceof KeyValueTavernWorkspaceCancellationError || signal.aborted
-          ? { status: 'cancelled' }
-          : { status: 'failed' }
-      }
+      return readScope(identity.conversationId, signal, identity.workspaceId)
     },
 
     async compareAndSwap(input, options) {

@@ -22,6 +22,7 @@ const tavernReviewPolicySource = fs.readFileSync(path.join(root, 'src/modules/wo
 const originalResolve = Module._resolveFilename
 const originalLoad = Module._load
 const memoryStorage = new Map()
+let workspaceStorageReads = 0
 let tavernAsyncStorageNextFault
 
 registerTypeScriptSupport()
@@ -149,7 +150,10 @@ function registerTypeScriptSupport() {
     }
     if (request === '@react-native-async-storage/async-storage') {
       return {
-        getItem: async (key) => memoryStorage.get(key) ?? null,
+        getItem: async (key) => {
+          if (key === TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY) workspaceStorageReads += 1
+          return memoryStorage.get(key) ?? null
+        },
         setItem: async (key, value) => {
           if (consumeTavernAsyncStorageFault('set', key)) return
           memoryStorage.set(key, String(value))
@@ -4135,6 +4139,16 @@ async function run() {
   assert.equal(await resolveTavernActiveScopeId('conversation-one'), 'conversation-one', 'Tavern active scope defaults to the conversation scope')
   await setTavernActiveScopeId('conversation-one', duplicatedScope.scopeId)
   assert.equal(await resolveTavernActiveScopeId('conversation-one'), duplicatedScope.scopeId, 'Tavern active scope can point a conversation at a forked profile')
+  const boundReview = tavernServiceModule.resolveChatWorkspaceReviewRuntime()
+  if (globalThis.navigator?.locks) {
+    workspaceStorageReads = 0
+    const result = await boundReview.loadReview({ conversationId: 'conversation-one' }, { signal: new AbortController().signal })
+    assert.equal(result.status, 'ready')
+    assert.equal(result.projection.workspaceId, duplicatedScope.scopeId)
+    assert.equal(workspaceStorageReads, 1, 'the browser bootstrap resolves the active review with one storage read after migration')
+  } else {
+    assert.equal(boundReview, undefined, 'cross-context review still requires browser locks')
+  }
   assert.equal(await setTavernActiveScopeId('conversation-one', 'missing-scope'), 'conversation-one', 'Tavern active scope setter rejects missing scope links')
   assert.deepEqual(
     await exportTavernActiveScopeLinks({ conversationIds: ['conversation-one'], scopeIds: await listTavernScopeIds() }),
@@ -4320,7 +4334,14 @@ async function run() {
   assert.equal(commitStorage.has(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY), true, 'post-commit Tavern cancellation keeps the committed envelope')
 
   const reviewStorage = new Map()
-  const reviewStoragePort = createMapStoragePort(reviewStorage)
+  let reviewReads = 0
+  const reviewStoragePort = {
+    ...createMapStoragePort(reviewStorage),
+    async get(key) {
+      reviewReads += 1
+      return reviewStorage.get(key) ?? null
+    },
+  }
   const reviewRepository = createKeyValueTavernWorkspaceRepository({
     codec: tavernSnapshotCodec,
     storage: reviewStoragePort,
@@ -4385,16 +4406,18 @@ async function run() {
   }
 
   const reviewRuntime = createChatWorkspaceReviewRuntime({
-    application: createReviewApplication(reviewRepository),
     scopePort: createReviewScopePort(),
     now: () => 60,
   })
   const reviewSignal = new AbortController().signal
+  reviewReads = 0
   const loadedReview = await reviewRuntime.loadReview(
     { conversationId: 'chat-review-conversation' },
     { signal: reviewSignal },
   )
   assert.equal(loadedReview.status, 'ready', 'Chat review loads a coherent linked key-value envelope')
+  assert.equal(reviewReads, 1, 'Chat review reads the link and selected workspace from one envelope')
+  assert.equal(loadedReview.projection.workspaceId, 'chat-review-workspace')
   assert.equal(loadedReview.projection.revision, 1, 'Chat review exposes the exact repository authority revision')
   assert.equal(loadedReview.projection.counts.totalPrivateRelationshipMemoryCount, 2, 'Chat review counts existing and pending private memory without exposing content')
   const beforeEmptyReview = reviewStorage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY)
@@ -4405,6 +4428,7 @@ async function run() {
   assert.equal(emptyReview.projection.counts.totalPrivateRelationshipMemoryCount, 0)
   assert.deepEqual(emptyReview.projection.pendingWritebacks, [])
   assert.equal(reviewStorage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY), beforeEmptyReview, 'empty review does not create a workspace')
+  reviewReads = 0
   const confirmationRequired = await reviewRuntime.approvePendingWriteback({
     conversationId: 'chat-review-conversation',
     pendingWritebackId: 'chat-review-pending',
@@ -4414,6 +4438,7 @@ async function run() {
     },
   }, { signal: reviewSignal })
   assert.equal(confirmationRequired.status, 'confirmation_required', 'private key-value review approval requires the exact visible confirmation token')
+  assert.equal(reviewReads, 1, 'requesting confirmation rechecks one fresh envelope')
   const approvedReview = await reviewRuntime.approvePendingWriteback({
     conversationId: 'chat-review-conversation',
     pendingWritebackId: 'chat-review-pending',
@@ -4491,6 +4516,14 @@ async function run() {
     updatedAt: 64,
   })
   assert.equal(changedReviewLink.ok, true, 'stale-link fixture changes the selected workspace through repository CAS')
+  const beforeStaleReview = reviewStorage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY)
+  const staleConfirmation = await reviewRuntime.approvePendingWriteback({
+    conversationId: 'chat-review-conversation', pendingWritebackId: 'chat-review-pending',
+    expected: loadedReview.projection, confirmation: confirmationRequired.confirmation,
+  }, { signal: reviewSignal })
+  assert.equal(staleConfirmation.status, 'stale')
+  assert.equal(staleConfirmation.projection.workspaceId, 'chat-review-other')
+  assert.equal(reviewStorage.get(TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY), beforeStaleReview, 'a stale review never changes the new target')
   const staleReviewLoad = await firstReviewPort.loadLinkedScope({
     conversationId: 'chat-review-conversation',
     workspaceId: 'chat-review-workspace',
@@ -4530,6 +4563,19 @@ async function run() {
     workspaceId: 'chat-review-other',
   }, { signal: cancelledReview.signal })
   assert.equal(preCancelledReview.status, 'cancelled', 'pre-effect key-value review cancellation performs no read or write')
+  const duringRead = new AbortController()
+  const cancelledRuntime = createChatWorkspaceReviewRuntime({
+    scopePort: createReviewScopePort({
+      ...reviewStoragePort,
+      async get(key) {
+        const raw = await reviewStoragePort.get(key)
+        duringRead.abort()
+        return raw
+      },
+    }),
+  })
+  assert.deepEqual(await cancelledRuntime.loadReview({ conversationId: 'chat-review-conversation' }, { signal: duringRead.signal }),
+    { status: 'cancelled' }, 'cancellation during the active-scope read discards the result')
 
   const postWriteStorage = new Map()
   const postWriteSeedPort = createMapStoragePort(postWriteStorage)

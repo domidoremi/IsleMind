@@ -1910,6 +1910,26 @@ async function testChatWorkspaceReviewRuntimeAndSqlitePort(workspaceModule) {
     assert.equal(linked.ok, true, 'Chat review fixture links the exact conversation to its workspace')
     assert.equal(linked.value.repositoryRevision, 2)
 
+    const storage = await databaseProvider.get()
+    let reads = 0
+    let fullScans = 0
+    const measuredProvider = {
+      async get() {
+        return {
+          ...storage,
+          async transaction(work) {
+            reads += 1
+            return storage.transaction((transaction) => work({
+              ...transaction,
+              async getAll(...args) {
+                fullScans += 1
+                return transaction.getAll(...args)
+              },
+            }))
+          },
+        }
+      },
+    }
     const createScopePort = (provider = databaseProvider) => workspaceModule.createSqliteChatWorkspaceReviewScopePort({
       runtime: 'native',
       databaseProvider: provider,
@@ -1928,9 +1948,10 @@ async function testChatWorkspaceReviewRuntimeAndSqlitePort(workspaceModule) {
       now: () => 200,
     })
 
-    const runtime = createRuntime()
+    const runtime = workspaceModule.createChatWorkspaceReviewRuntime({ scopePort: createScopePort(measuredProvider), now: () => 200 })
     const loaded = await runtime.loadReview({ conversationId }, { signal: signal() })
     assert.equal(loaded.status, 'ready', 'Chat review loads the exact linked workspace')
+    assert.deepEqual({ reads, fullScans }, { reads: 1, fullScans: 0 }, 'Chat review uses one indexed transaction and no repository scan')
     assert.equal(loaded.projection.workspaceId, workspaceId)
     assert.equal(loaded.projection.revision, 2, 'Chat review cursor uses repository authority, not snapshot time')
     assert.equal(loaded.projection.counts.pendingPrivateRelationshipMemoryCandidateCount, 1)
@@ -2056,6 +2077,51 @@ async function testChatWorkspaceReviewRuntimeAndSqlitePort(workspaceModule) {
     assert.equal(committedAfterAbort.status, 'updated', 'a committed Chat review CAS remains authoritative after post-effect cancellation')
     assert.equal(committedAfterAbort.projection.revision, authorityBeforeDismiss + 1)
     assert.equal(committedAfterAbort.projection.counts.pendingWritebackCount, 0)
+
+    const otherId = 'other-chat-workspace'
+    const replacement = await repository.replaceAll({
+      scopes: [workspaceId, otherId].map(scopeId => ({ scopeId, snapshot: createPrivatePendingSnapshot(pendingWritebackId, 410) })),
+      activeScopeLinks: { [conversationId]: workspaceId },
+      expectedRepositoryRevision: committedAfterAbort.projection.revision,
+      updatedAt: 410,
+    })
+    assert.equal(replacement.ok, true)
+    const command = { conversationId, pendingWritebackId, expected: { workspaceId, revision: replacement.value.revision } }
+    const requested = await runtime.approvePendingWriteback(command, { signal: signal() })
+    assert.equal(requested.status, 'confirmation_required')
+    const confirmed = { ...command, confirmation: requested.confirmation }
+    const changedBeforeWrite = workspaceModule.createChatWorkspaceReviewRuntime({
+      scopePort: {
+        ...reviewPort,
+        async compareAndSwap(input, options) {
+          const rebound = await repository.setActiveScope({
+            conversationScopeId: conversationId, activeScopeId: otherId,
+            expectedRepositoryRevision: command.expected.revision, updatedAt: 411,
+          })
+          assert.equal(rebound.ok, true)
+          return reviewPort.compareAndSwap(input, options)
+        },
+      },
+      now: () => 412,
+    })
+    const raced = await changedBeforeWrite.approvePendingWriteback(confirmed, { signal: signal() })
+    assert.equal(raced.status, 'stale', 'a link change after the review read stops the pending write')
+    const replay = await runtime.approvePendingWriteback(confirmed, { signal: signal() })
+    assert.equal(replay.status, 'stale', 'a confirmation cannot follow the conversation to a different workspace')
+    assert.equal(replay.projection.workspaceId, otherId)
+    const afterRace = await repository.load()
+    assert.equal(afterRace.value.revision, command.expected.revision + 1, 'only the link changed')
+    assert.deepEqual(afterRace.value.scopes, replacement.value.scopes, 'both pending writebacks remain untouched')
+    assert.equal((await createRuntime().loadReview({ conversationId }, { signal: signal() })).status, 'failed',
+      'a custom link resolver still has to agree with the stored link')
+
+    database.query('UPDATE workspace_tavern_scopes SET payloadJson = ? WHERE scopeId = ?').run('{invalid', workspaceId)
+    assert.equal((await runtime.loadReview({ conversationId }, { signal: signal() })).status, 'ready',
+      'reading one SQLite review does not decode other workspaces')
+    assert.equal((await repository.load()).error.code, 'corrupt_record', 'full repository reads still validate every workspace')
+    database.query('UPDATE workspace_tavern_scopes SET payloadJson = ? WHERE scopeId = ?').run('{invalid', otherId)
+    assert.equal((await runtime.loadReview({ conversationId }, { signal: signal() })).status, 'failed',
+      'a corrupt selected workspace cannot be displayed as an empty review')
   } finally {
     database.close()
   }

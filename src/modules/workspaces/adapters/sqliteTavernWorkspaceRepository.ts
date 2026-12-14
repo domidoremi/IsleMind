@@ -35,7 +35,10 @@ import {
   CHAT_WORKSPACE_WRITEBACK_IDEMPOTENCY_KEY_MAX_CHARACTERS,
   CHAT_WORKSPACE_WRITEBACK_IDENTITY_MAX_CHARACTERS,
 } from '../application/chatWorkspaceWritebackRuntime'
-import type { ChatWorkspaceReviewScopePort } from '../application/chatWorkspaceReviewRuntime'
+import type {
+  ChatWorkspaceActiveReviewScopePort,
+  ChatWorkspaceReviewScopeLoadResult,
+} from '../application/chatWorkspaceReviewRuntime'
 import type {
   TavernChatWorkspaceWritebackCommittedReceipt,
   TavernChatWorkspaceWritebackReceiptLookup,
@@ -474,7 +477,7 @@ export function createSqliteTavernWorkspaceRepository<Snapshot>(
  */
 export function createSqliteChatWorkspaceReviewScopePort<Snapshot>(
   dependencies: SqliteChatWorkspaceReviewScopePortDependencies<Snapshot>,
-): ChatWorkspaceReviewScopePort {
+): ChatWorkspaceActiveReviewScopePort {
   if (dependencies.runtime !== 'native') {
     throw new TypeError('The SQLite Chat workspace review scope port is native-only.')
   }
@@ -504,68 +507,64 @@ export function createSqliteChatWorkspaceReviewScopePort<Snapshot>(
     return value
   }
 
+  async function readScope(
+    conversationId: string,
+    signal: AbortSignal,
+    expectedWorkspaceId?: string,
+  ): Promise<ChatWorkspaceReviewScopeLoadResult> {
+    try {
+      const value = await database(signal)
+      const result = await value.transaction(async (transaction) => {
+        const state = await readRepositoryState(transaction, signal)
+        const workspaceId = await readLinkedActiveScopeId(transaction, conversationId, signal)
+        if (expectedWorkspaceId !== undefined && workspaceId !== expectedWorkspaceId) return { status: 'stale' } as const
+
+        const row = await transaction.getFirst<ScopeRow>(`${scopeSelectSql()} WHERE scopeId = ?`, [workspaceId])
+        throwIfCancelled(signal)
+        let snapshot: Snapshot
+        if (row) {
+          if (state.revision === 0 || row.scopeId !== workspaceId) {
+            throw new TavernWorkspaceCorruptionError('The Chat workspace repository authority is incoherent.')
+          }
+          snapshot = decodeScopeRow(row, dependencies.codec, maxSnapshotCharacters).snapshot
+        } else {
+          if (workspaceId !== conversationId) {
+            throw new TavernWorkspaceCorruptionError('The linked Chat workspace scope is missing.')
+          }
+          const empty = encodeSnapshot(
+            dependencies.createEmptySnapshot(state.updatedAt),
+            dependencies.codec,
+            maxSnapshotCharacters,
+          )
+          if (!empty.ok) throw new TavernWorkspaceCorruptionError('The empty Chat workspace snapshot is invalid.')
+          snapshot = empty.value.snapshot
+        }
+        return { status: 'ready', conversationId, workspaceId, repositoryRevision: state.revision, snapshot } as const
+      })
+      return signal.aborted ? { status: 'cancelled' } : result
+    } catch (error) {
+      return error instanceof TavernWorkspaceCancellationError || signal.aborted
+        ? { status: 'cancelled' }
+        : { status: 'failed' }
+    }
+  }
+
   return {
+    async loadActiveScope(conversationId, options) {
+      const signal = readChatWorkspaceReviewSignal(options)
+      if (!signal) return { status: 'failed' }
+      if (signal.aborted) return { status: 'cancelled' }
+      if (!conversationId || normalizeTavernWorkspaceScopeId(conversationId) !== conversationId) return { status: 'failed' }
+      return readScope(conversationId, signal)
+    },
+
     async loadLinkedScope(input, options) {
       const signal = readChatWorkspaceReviewSignal(options)
       if (!signal) return { status: 'failed' }
       if (signal.aborted) return { status: 'cancelled' }
       const identity = prepareChatWorkspaceReviewScopeIdentity(input)
       if (!identity) return { status: 'failed' }
-
-      try {
-        const value = await database(signal)
-        const result = await value.transaction(async (transaction) => {
-          const state = await readRepositoryState(transaction, signal)
-          const activeScopeId = await readLinkedActiveScopeId(
-            transaction,
-            identity.conversationId,
-            signal,
-          )
-          if (activeScopeId !== identity.workspaceId) return { status: 'stale' } as const
-
-          const row = await transaction.getFirst<ScopeRow>(
-            `${scopeSelectSql()} WHERE scopeId = ?`,
-            [activeScopeId],
-          )
-          throwIfCancelled(signal)
-          if (!row) {
-            if (activeScopeId !== identity.conversationId) {
-              throw new TavernWorkspaceCorruptionError('The linked Chat workspace scope is missing.')
-            }
-            const empty = encodeSnapshot(
-              dependencies.createEmptySnapshot(state.updatedAt),
-              dependencies.codec,
-              maxSnapshotCharacters,
-            )
-            if (!empty.ok) {
-              throw new TavernWorkspaceCorruptionError('The empty Chat workspace snapshot is invalid.')
-            }
-            return {
-              status: 'ready',
-              conversationId: identity.conversationId,
-              workspaceId: identity.workspaceId,
-              repositoryRevision: state.revision,
-              snapshot: empty.value.snapshot,
-            } as const
-          }
-          if (state.revision === 0) {
-            throw new TavernWorkspaceCorruptionError('The Chat workspace repository authority is incoherent.')
-          }
-          const scope = decodeScopeRow(row, dependencies.codec, maxSnapshotCharacters)
-          return {
-            status: 'ready',
-            conversationId: identity.conversationId,
-            workspaceId: identity.workspaceId,
-            repositoryRevision: state.revision,
-            snapshot: scope.snapshot,
-          } as const
-        })
-        return signal.aborted ? { status: 'cancelled' } : result
-      } catch (error) {
-        return error instanceof TavernWorkspaceCancellationError || signal.aborted
-          ? { status: 'cancelled' }
-          : { status: 'failed' }
-      }
+      return readScope(identity.conversationId, signal, identity.workspaceId)
     },
 
     async compareAndSwap(input, options) {

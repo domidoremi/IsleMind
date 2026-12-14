@@ -132,7 +132,6 @@ const tavernChatWorkspaceReviewScopePort = isReactNativeRuntime()
 
 const tavernChatWorkspaceReviewRuntime = tavernChatWorkspaceReviewScopePort
   ? createChatWorkspaceReviewRuntime({
-      application: tavernWorkspaceApplication,
       scopePort: tavernChatWorkspaceReviewScopePort,
       now,
     })

@@ -28,6 +28,20 @@ export interface ChatWorkspaceReviewRuntimeDependencies {
   readonly now?: () => number
 }
 
+interface ActiveScopeReviewDependencies {
+  readonly application?: never
+  readonly scopePort: ChatWorkspaceActiveReviewScopePort
+  readonly now?: () => number
+}
+
+export interface ChatWorkspaceActiveReviewScopePort extends ChatWorkspaceReviewScopePort {
+  /** Resolve the conversation link, revision and snapshot in the same read. */
+  loadActiveScope(
+    conversationId: string,
+    options: ChatWorkspaceReviewOperationOptions,
+  ): Promise<ChatWorkspaceReviewScopeLoadResult>
+}
+
 export interface ChatWorkspaceReviewScopePort {
   /** The load must coherently verify that the conversation still selects workspaceId. */
   loadLinkedScope(
@@ -238,10 +252,14 @@ type FreshWorkspaceRead =
   | ChatWorkspaceReviewFailedOutcome
 
 export function createChatWorkspaceReviewRuntime(
-  dependencies: ChatWorkspaceReviewRuntimeDependencies,
+  dependencies: ChatWorkspaceReviewRuntimeDependencies | ActiveScopeReviewDependencies,
 ): ChatWorkspaceReviewRuntime {
-  assertApplication(dependencies.application)
   assertScopePort(dependencies.scopePort)
+  if (dependencies.application !== undefined) {
+    assertApplication(dependencies.application)
+  } else if (typeof dependencies.scopePort.loadActiveScope !== 'function') {
+    throw new TypeError('The Chat workspace review scope port cannot resolve active links.')
+  }
   const now = dependencies.now ?? (() => Date.now())
   if (typeof now !== 'function') {
     throw new TypeError('The Chat workspace review clock is invalid.')
@@ -255,33 +273,30 @@ export function createChatWorkspaceReviewRuntime(
     const conversationId = normalizeExactScopeId(input.conversationId)
     if (!conversationId) return failed('The Chat workspace review conversation identity is invalid.')
 
-    let linkedWorkspaceId: string | undefined
-    try {
-      linkedWorkspaceId = await dependencies.application.resolveTavernActiveScopeId(
-        conversationId,
-        { signal: options.signal },
-      )
-    } catch {
-      return options.signal.aborted
-        ? cancelled()
-        : failed('The Chat workspace link could not be resolved.')
-    }
-    if (options.signal.aborted) return cancelled()
-
-    const workspaceId = linkedWorkspaceId === undefined
-      ? conversationId
-      : normalizeExactScopeId(linkedWorkspaceId)
-    if (!workspaceId) return failed('The linked Chat workspace identity is invalid.')
-
+    let expectedWorkspaceId: string | undefined
     let loaded: ChatWorkspaceReviewScopeLoadResult
     try {
-      loaded = await dependencies.scopePort.loadLinkedScope(
-        { conversationId, workspaceId },
-        { signal: options.signal },
-      )
+      if (dependencies.application === undefined) {
+        loaded = await dependencies.scopePort.loadActiveScope(conversationId, { signal: options.signal })
+      } else {
+        const linkedWorkspaceId = await dependencies.application.resolveTavernActiveScopeId(
+          conversationId,
+          { signal: options.signal },
+        )
+        if (options.signal.aborted) return cancelled()
+        expectedWorkspaceId = linkedWorkspaceId === undefined
+          ? conversationId
+          : normalizeExactScopeId(linkedWorkspaceId)
+        if (!expectedWorkspaceId) return failed('The linked Chat workspace identity is invalid.')
+        loaded = await dependencies.scopePort.loadLinkedScope(
+          { conversationId, workspaceId: expectedWorkspaceId },
+          { signal: options.signal },
+        )
+      }
     } catch {
-      return options.signal.aborted
-        ? cancelled()
+      if (options.signal.aborted) return cancelled()
+      return dependencies.application && !expectedWorkspaceId
+        ? failed('The Chat workspace link could not be resolved.')
         : failed('The Chat workspace review state could not be loaded.')
     }
     if (options.signal.aborted) return cancelled()
@@ -291,9 +306,11 @@ export function createChatWorkspaceReviewRuntime(
     if (loaded.status === 'cancelled') return cancelled()
     if (loaded.status === 'stale') return failed('The linked Chat workspace changed while it was being loaded.')
     if (loaded.status === 'failed') return failed('The Chat workspace review state could not be loaded.')
+    const workspaceId = normalizeExactScopeId(loaded.workspaceId)
     if (
       loaded.conversationId !== conversationId
-      || loaded.workspaceId !== workspaceId
+      || !workspaceId
+      || (expectedWorkspaceId !== undefined && workspaceId !== expectedWorkspaceId)
       || !isNonNegativeSafeInteger(loaded.repositoryRevision)
     ) {
       return failed('The Chat workspace review scope identity is invalid.')

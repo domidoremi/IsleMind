@@ -6,7 +6,7 @@ import {
   createSqliteTavernWorkspaceRepository,
   createTavernWorkspacePersistence,
   TAVERN_WORKSPACE_KEY_VALUE_STORAGE_KEY,
-  type ChatWorkspaceReviewScopePort,
+  type ChatWorkspaceActiveReviewScopePort,
   type TavernChatWorkspaceWritebackAtomicStore,
   type TavernChatWorkspaceWritebackDigestProvider,
   type TavernChatWorkspaceWritebackReceiptLookup,
@@ -38,7 +38,7 @@ export interface TavernWorkspaceRuntimeDependencies<Snapshot> {
 export interface TavernWorkspaceRuntime<Snapshot> {
   repository: TavernWorkspaceRepository<Snapshot>
   persistence: TavernWorkspacePersistence<Snapshot>
-  keyValueReviewScopePort?: ChatWorkspaceReviewScopePort
+  keyValueReviewScopePort?: ChatWorkspaceActiveReviewScopePort
   keyValueWritebackStore?: TavernChatWorkspaceWritebackAtomicStore<Snapshot>
   keyValueWritebackReceiptLookup?: TavernChatWorkspaceWritebackReceiptLookup
 }
