@@ -198,7 +198,7 @@ export async function finishPlainChatProjectionFailure(
       estimateTextTokens,
     }),
   })
-  useChatStore.getState().setError(message)
+  if (useChatStore.getState().currentId === input.conversation.id) useChatStore.getState().setError(message)
 }
 
 export async function recoverChatProjection(run: AssistantRun, isCurrent?: () => boolean): Promise<void> {

@@ -1,4 +1,4 @@
-import { createPlainChatProjection, projectPendingModelOperation, recoverChatProjection } from './plainChatProjection'
+import { createPlainChatProjection, finishPlainChatProjectionFailure, projectPendingModelOperation, recoverChatProjection } from './plainChatProjection'
 import type { PlainChatProjectionInput } from './plainChatController'
 import type { AssistantRun, HarnessPauseReason, PendingModelOperation } from '@/modules/assistant-runtime'
 import { createHarnessCheckpoint, HARNESS_ENGINE_VERSION } from '@/modules/assistant-runtime'
@@ -6,7 +6,10 @@ import { CHAT_REQUEST_SCHEMA } from '@/core'
 import type { Message } from '@/types/chatContracts'
 
 let mockMessage: Message
+let mockCurrentId: string | null
 let mockLive = false
+const mockSetError = jest.fn()
+const mockClearStreaming = jest.fn()
 const mockFlushBuffers = jest.fn()
 const mockFlushMessage = jest.fn()
 const mockFinishTask = jest.fn()
@@ -20,6 +23,8 @@ const mockResetContent = jest.fn()
 
 jest.mock('@/store/chatStore', () => ({
   useChatStore: { getState: () => ({
+    currentId: mockCurrentId,
+    setError: mockSetError,
     conversations: [{ id: 'conversation-gap', messages: [mockMessage] }],
     updateMessage: mockUpdateMessage,
     flushStreamingMessage: mockFlushMessage,
@@ -27,7 +32,7 @@ jest.mock('@/store/chatStore', () => ({
   }) },
 }))
 jest.mock('@/store/chatStreamingStore', () => ({
-  useChatStreamingStore: { getState: () => ({ flushStreamingMessage: mockFlushBuffers, upsertTrace: mockUpsertTrace, resetContent: mockResetContent, setStreaming: mockSetStreaming }) },
+  useChatStreamingStore: { getState: () => ({ flushStreamingMessage: mockFlushBuffers, upsertTrace: mockUpsertTrace, resetContent: mockResetContent, setStreaming: mockSetStreaming, clearStreaming: mockClearStreaming }) },
 }))
 jest.mock('@/services/chatStreamLifecycle', () => ({ hasActiveStream: () => mockLive }))
 jest.mock('@/services/tokenUsage', () => ({
@@ -49,10 +54,24 @@ const run = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockCurrentId = run.conversationId
   mockMessage = { id: 'message-gap', role: 'assistant', content: '', status: 'streaming', timestamp: 10, startedAt: 10 }
   mockLive = false
   mockFlushBuffers.mockResolvedValue(undefined)
   mockFlushMessage.mockResolvedValue(undefined)
+})
+
+it.each(['conversation-gap', 'other', null])('keeps projection failures in their conversation with %s selected', async currentId => {
+  mockCurrentId = currentId
+  mockMessage.content = 'partial'
+  await finishPlainChatProjectionFailure({
+    conversation: { id: run.conversationId }, assistantMessageId: mockMessage.id, provider: { id: 'fixture' },
+  } as PlainChatProjectionInput, 'Request failed')
+
+  expect(mockMessage).toMatchObject({ status: 'error', content: 'partial', errorHasPartialResponse: true })
+  expect(mockClearStreaming).toHaveBeenCalledWith(run.conversationId, mockMessage.id)
+  if (currentId === run.conversationId) expect(mockSetError).toHaveBeenCalledWith('Request failed')
+  else expect(mockSetError).not.toHaveBeenCalled()
 })
 
 it('projects durable tool receipts into independent traces and links the lifecycle to the same activity', async () => {

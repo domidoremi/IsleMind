@@ -79,7 +79,8 @@ function createProjectionExecutor(input: { conversationId: string; assistantMess
       )
     },
     reportError(error) {
-      useChatStore.getState().setError(error)
+      const chat = useChatStore.getState()
+      if (chat.currentId === input.conversationId) chat.setError(error)
     },
   })
 }
