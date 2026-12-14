@@ -167,16 +167,21 @@ it('preserves the queue on delete failure and retires it only after the existing
   bindConversationStorePersistence(persistence)
   try {
     const owner = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
-    await act(() => owner.result.current.setPendingStreamingMessage(queued()))
+    const releaseDraft = jest.fn()
+    await act(() => owner.result.current.setPendingStreamingMessage({ ...queued(), releaseDraft }))
     const oldSnapshot = owner.result.current.pendingStreamingMessage!
     const lateRestore = owner.result.current.applyQuickStartDraft
     await act(async () => { await expect(deleteConversationRecord(conversation.id)).rejects.toThrow('disk failed') })
     expect(owner.result.current.pendingStreamingMessage).toBe(oldSnapshot)
     expect(oldSnapshot.isCurrent?.()).toBe(true)
+    expect(releaseDraft).not.toHaveBeenCalled()
     await act(async () => { await deleteConversationRecord(conversation.id) })
     expect(owner.result.current.pendingStreamingMessage).toBeNull()
     expect(oldSnapshot.isCurrent?.()).toBe(false)
+    expect(releaseDraft).toHaveBeenCalledTimes(1)
     await act(() => lateRestore('deleted content must not return'))
     expect(owner.result.current.quickStartDraft).toBeNull()
+    await act(() => discardChatWorkspaceDraftSession(conversation.id))
+    expect(releaseDraft).toHaveBeenCalledTimes(1)
   } finally { releaseConversationStorePersistence(persistence) }
 })

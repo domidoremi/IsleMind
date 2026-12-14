@@ -35,10 +35,11 @@ function epochFor(key: string) {
   return `${resetEpoch}:${retired.get(key)}`
 }
 export function discardChatWorkspaceDraftSession(conversationId: string) {
-  const draft = read(conversationId).intentDraft
+  const { intentDraft, pendingStreamingMessage } = read(conversationId)
   sessions.delete(conversationId)
   retired.set(conversationId, (retired.get(conversationId) ?? 0) + 1)
-  draft?.settle(false)
+  intentDraft?.settle(false)
+  pendingStreamingMessage?.releaseDraft?.()
   notify()
 }
 function write(key: string, value: WorkspaceDraftSession) {
