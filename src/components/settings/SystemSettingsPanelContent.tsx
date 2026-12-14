@@ -45,6 +45,7 @@ import { WorkspaceSurface } from '@/presentation/layout/WorkspaceSurface'
 import { useWorkspaceViewport } from '@/presentation/layout/WorkspaceViewport'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { useSettingsStore } from '@/store/settingsStore'
+import { ConversationRepositoryDataError } from '@/modules/conversations'
 import { PortableImportRecoveryPendingError, type PortableBackupCategory, type PortableDataExportOptions, type PortableDataExportResult, type PortableDataRestorePreview } from '@/modules/data-management'
 import { MAX_TAVERN_WORKSPACE_LINKS, MAX_TAVERN_WORKSPACE_SCOPES } from '@/modules/workspaces'
 import {
@@ -546,11 +547,19 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
 
   async function exportJson(signal: AbortSignal, options: PortableDataExportOptions = {}) {
     if (signal.aborted) return
-    const result = await exportPortableDataToJsonFile({
-      ...options,
-      selection: options.selection ?? { mode: 'full' },
-      signal,
-    })
+    let result: PortableDataExportResult
+    try {
+      result = await exportPortableDataToJsonFile({
+        ...options,
+        selection: options.selection ?? { mode: 'full' },
+        signal,
+      })
+    } catch (error) {
+      if (signal.aborted) return
+      if (!(error instanceof ConversationRepositoryDataError)) throw error
+      dialog.notice({ title: t('settings.exportStopped'), message: t('settings.exportUnreadableConversations'), tone: 'danger' })
+      return
+    }
     if (signal.aborted) return
     const tavernAudit = summarizeTavernExportAudit(result)
     const tavernAuditMessage = tavernAudit.hidden || tavernAudit.privatePending || tavernAudit.pending

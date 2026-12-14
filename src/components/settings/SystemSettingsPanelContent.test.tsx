@@ -15,6 +15,7 @@ import { clearAndroidStatusNotification, updateAndroidStatusNotification } from 
 import { flushPersistedSettings } from '@/presentation/features/settings/settingsStorePersistenceCommand'
 import { resolveProviderModelAccess, type ProviderModelAccessSettings } from '@/bootstrap/providerModelAccess'
 import { IsleButton } from '@/components/ui/isle'
+import { ConversationRepositoryDataError } from '@/modules/conversations'
 import { createPortableDataApplication, PortableImportRecoveryPendingError, type PortableDataRestorePreview } from '@/modules/data-management'
 import { createAsyncStoragePortableImportRecoveryStore } from '@/platform/storage/portableImportRecoveryStore'
 import { changeAppLanguage } from '@/i18n'
@@ -1131,6 +1132,19 @@ it.each([
 
   expect(mockDialog.notice).toHaveBeenCalledWith({ title: 'settings.importDone', message, tone })
   expect(importButton).not.toBeDisabled()
+})
+
+it('explains when unreadable conversations prevent a backup and releases the controls', async () => {
+  mockExportData.mockRejectedValueOnce(new ConversationRepositoryDataError())
+  const screen = await render(<SystemSettingsPanelContent panel="data" />)
+  const exportButton = screen.getByRole('button', { name: 'settings.exportJson' })
+  await fireEvent.press(exportButton)
+  expect(mockDialog.notice).toHaveBeenCalledTimes(1)
+  expect(mockDialog.notice).toHaveBeenCalledWith({
+    title: 'settings.exportStopped', message: 'settings.exportUnreadableConversations', tone: 'danger',
+  })
+  expect(screen.queryByText('settingsSubsystem.operationFailed')).toBeNull()
+  expect(exportButton).toBeEnabled()
 })
 
 it('reports a browser backup as generated without presenting an expiring blob URL as a saved file', async () => {

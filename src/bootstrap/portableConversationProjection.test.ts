@@ -69,7 +69,9 @@ jest.mock('./applicationDataRecords', () => ({
   writeApplicationDataRecord: (...args: unknown[]) => mockWriteRecord(...args),
   removeRawApplicationDataRecords: (...args: unknown[]) => mockRemoveRawRecords(...args),
 }))
-jest.mock('./conversationPersistence', () => ({ conversationPersistence: { loadAll: async () => [] } }))
+jest.mock('./conversationPersistence', () => ({ conversationPersistence: {
+  loadAll: async () => [], loadReplacementSnapshot: async () => [],
+} }))
 jest.mock('./knowledgePortableSnapshot', () => ({ portableKnowledgeSnapshot: {
   importSnapshot: jest.fn(),
   exportSnapshot: (...args: unknown[]) => mockExportKnowledge(...args),

@@ -721,6 +721,7 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
   const workspaceSnapshot = Object.freeze({ schema: 'islemind.tavern.v2' })
   const workspaceAudit = Object.freeze({ included: 1 })
   const localConversation = { ...conversation, id: 'retained-local-chat' }
+  let storedConversations = [conversation]
   const runtime = dataManagementModule.createPortableDataPayloadRuntime({
     records: {
       async loadSettings() {
@@ -733,8 +734,8 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
       async loadLanguagePreferenceSource() { return 'user' },
     },
     conversations: {
-      async loadAll() { return [conversation] },
-      async loadReplacementSnapshot() { return [localConversation] },
+      async loadAll() { throw new Error('A portable backup must not use a partial conversation list') },
+      async loadReplacementSnapshot() { return storedConversations },
     },
     knowledge: {
       async exportSnapshot() { return { memories: [], documents: [], chunks: [] } },
@@ -831,6 +832,7 @@ async function testPortableDataPayloadRuntime(dataManagementModule) {
   assert.equal(recoveryPlans.length, 1, 'pre-cancelled payload import does not construct another recovery plan')
 
   const chatBackup = await runtime.exportJson({ selection: { mode: 'selective', categories: ['conversations'] } })
+  storedConversations = [localConversation]
   assert.deepEqual(await runtime.importJson(chatBackup.json), { ok: true, kind: 'islemind', conversations: 2 })
   assert.deepEqual(recoveryPlans[1].conversationMergeBase, [localConversation], 'selective merge carries the exact replacement baseline into recovery')
   assert.deepEqual(recoveryPlans[1].conversations.find(chat => chat.id === localConversation.id), localConversation,

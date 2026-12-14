@@ -3009,6 +3009,8 @@
     "listRuleNote": "One per line or comma-separated; * wildcard is supported.",
     "blocklistNote": "Blocklist wins over allowlist; one per line or comma-separated.",
     "exportDone": "Export complete",
+    "exportStopped": "Backup not created",
+    "exportUnreadableConversations": "Some local conversations could not be read. The export stopped to avoid leaving data out. You can still back up other categories, such as documents, separately.",
     "exportDoneMessage": "JSON export is ready:\n{{uri}}",
     "exportDownloadsWithoutSharing": "Backup saved to Downloads. The share sheet did not open.",
     "importDone": "Import complete",

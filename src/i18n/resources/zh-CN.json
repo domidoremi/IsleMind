@@ -3009,6 +3009,8 @@
     "listRuleNote": "每行或逗号分隔；支持 * 通配符。",
     "blocklistNote": "黑名单优先于白名单；每行或逗号分隔。",
     "exportDone": "导出完成",
+    "exportStopped": "未生成备份",
+    "exportUnreadableConversations": "部分本地会话无法读取。为避免遗漏数据，已停止导出。你仍可通过“导出所选分类”单独备份文档等其他数据。",
     "exportDoneMessage": "JSON 导出已准备完成：\n{{uri}}",
     "exportDownloadsWithoutSharing": "备份已保存到下载目录。系统分享未打开。",
     "importDone": "导入完成",

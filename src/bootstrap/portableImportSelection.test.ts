@@ -6,8 +6,8 @@ import { COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS, useComposerDraftPersistence } from 
 import { importPortableApplicationDataWithRecovery, recoverInterruptedPortableImport, withSettledPortableImport, type PortableApplicationImportPlan } from './portableImportRecovery'
 import { asAssistantRunId, asContextSnapshotId, type PortableImportRecoveryEnvelopeV1, type ProcessTrace } from '@/core'
 import { createAssistantConversationWorkspaceWritebackRecoveryRuntime, createSqliteAssistantRunPersistence } from '@/modules/assistant-runtime'
-import { createConversationComposerDraftPersistence, createSqliteConversationRepository, type ConversationStorePersistencePort } from '@/modules/conversations'
-import { createPortableBackupEnvelope, createPortableDataPayloadRuntime } from '@/modules/data-management'
+import { ConversationRepositoryDataError, createConversationComposerDraftPersistence, createSqliteConversationRepository, type ConversationStorePersistencePort } from '@/modules/conversations'
+import { createPortableBackupEnvelope, createPortableDataApplication, createPortableDataPayloadRuntime } from '@/modules/data-management'
 import {
   createSqliteUsagePortableSnapshotRepository, createSqliteUsageRecordRepository, LEGACY_CONVERSATION_USAGE_IMPORT,
   LEGACY_USAGE_PORTABLE_SNAPSHOT_SCHEMA, USAGE_RECORD_SCHEMA, type UsagePortableSnapshot, type UsagePortableSnapshotRepository, type UsageRecord,
@@ -1039,7 +1039,7 @@ it.each(['none', 'application sidecar', 'journal removal'] as const)(
   },
 )
 
-it('exports the exact saved document from SQLite when unselected conversation storage is unavailable', async () => {
+it.each(['missing table', 'missing state', 'invalid message'] as const)('stops incomplete backups but still exports documents from SQLite: %s', async failure => {
   const fixture = openSqliteImportFixture()
   let nextId = 0
   const documents = createSqliteDocumentRepository({ databaseProvider: fixture.provider, createId: () => `doc-${++nextId}`, now: () => 20 })
@@ -1058,9 +1058,27 @@ it('exports the exact saved document from SQLite when unselected conversation st
   })
   try {
     const saved = await documents.create({ title: 'Local notes', body: 'Exact synthetic body\nSecond line.' })
-    await fixture.conversations.loadAll()
-    fixture.native.exec('ALTER TABLE conversation_record_state RENAME TO unavailable_conversation_state')
-    await expect(payload.exportJson({ selection: { mode: 'full' } })).rejects.toThrow('no such table: conversation_record_state')
+    await fixture.conversations.save(conversationBeforeImport)
+    await fixture.conversations.save({ ...conversationBeforeImport, id: 'intact' })
+    const exportJsonFile = jest.fn(async () => ({ uri: 'memory-backup' }))
+    const application = createPortableDataApplication({
+      payload: { ...payload, clearAllData: unused }, transfer: { exportJsonFile, selectJsonFile: unused },
+    })
+    if (failure === 'missing table') {
+      fixture.native.exec('ALTER TABLE conversation_record_state RENAME TO unavailable_conversation_state')
+    } else if (failure === 'missing state') {
+      fixture.native.prepare('DELETE FROM conversation_record_state WHERE conversationId = ?').run(conversationBeforeImport.id)
+    } else {
+      fixture.native.prepare('UPDATE conversation_message_records SET messageJson = ? WHERE conversationId = ?')
+        .run('{incomplete', conversationBeforeImport.id)
+    }
+    for (const selection of [{ mode: 'full' }, { mode: 'selective', categories: ['conversations'] },
+      { mode: 'selective', categories: ['workspaces'] }] as const) {
+      await expect(application.exportToJsonFileDetailed({ selection })).rejects.toThrow(
+        failure === 'missing table' ? 'no such table: conversation_record_state' : ConversationRepositoryDataError,
+      )
+    }
+    expect(exportJsonFile).not.toHaveBeenCalled()
 
     const { json } = await payload.exportJson({ selection: { mode: 'selective', categories: ['documents'] } })
     expect(JSON.parse(json)).toMatchObject({ selection: { mode: 'selective', categories: ['documents'] },

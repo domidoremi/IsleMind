@@ -2992,6 +2992,8 @@
     "listRuleNote": "改行またはカンマ区切り。* ワイルドカードを使用できます。",
     "blocklistNote": "ブロックリストは許可リストより優先します。改行またはカンマ区切り。",
     "exportDone": "エクスポート完了",
+    "exportStopped": "バックアップを作成できませんでした",
+    "exportUnreadableConversations": "端末内の一部の会話を読み込めませんでした。データの欠落を防ぐため、エクスポートを中止しました。ドキュメントなど他のカテゴリは個別にバックアップできます。",
     "exportDoneMessage": "JSON エクスポートの準備ができました:\n{{uri}}",
     "exportDownloadsWithoutSharing": "バックアップを「ダウンロード」に保存しました。共有画面を開けませんでした。",
     "importDone": "インポート完了",

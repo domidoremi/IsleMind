@@ -246,7 +246,8 @@ export function createPortableDataPayloadRuntime(
       savedDocuments,
       agentDefinitions,
     ] = await Promise.all([
-      has('conversations') || includeWorkspaces ? dependencies.conversations.loadAll() : [],
+      // A partial read would also omit workspace links owned by unreadable chats.
+      has('conversations') || includeWorkspaces ? dependencies.conversations.loadReplacementSnapshot() : [],
       includeSettings ? dependencies.records.loadSettings() : null,
       has('providers') || has('models') ? dependencies.records.loadProviders() : [],
       has('skills') ? dependencies.records.loadSkills() : [],

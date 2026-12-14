@@ -665,7 +665,7 @@ it.each([undefined, false, true])('exports workspaces from one repository snapsh
     ...dependencies,
     conversations: {
       ...dependencies.conversations,
-      loadAll: async () => [{ id: 'known-chat', title: 'Local chat', providerId: null, model: null, messages: [],
+      loadReplacementSnapshot: async () => [{ id: 'known-chat', title: 'Local chat', providerId: null, model: null, messages: [],
         systemPrompt: '', temperature: 0, maxTokens: 10, createdAt: now(), updatedAt: now() }],
     },
     workspaces: { ...dependencies.workspaces, exportWorkspaceState: workspaces.exportTavernWorkspaceState },
