@@ -100,24 +100,26 @@ async function run() {
   // chatHistoryMutation.test.ts exercises the store end to end: discarding an
   // unsent draft makes no record or selection writes, and stale initial,
   // older-page, and background reads cannot restore a scoped deletion.
-  const updateConversationSource = chatStoreImplementationSource.match(/updateConversation: \(id: string, updates: Partial<Conversation>\) => \{[\s\S]*?\n  \},\n\n  switchConversationModel:/)?.[0] ?? ''
-  assert.ok(updateConversationSource.includes('persistConversationRecord(updated, id)'), 'single-conversation settings persist through the record upsert path')
-  assert.equal(updateConversationSource.includes('persistConversations(updated)'), false, 'single-conversation settings do not replace the complete conversation table')
-  const switchConversationModelSource = chatStoreImplementationSource.match(/switchConversationModel: \([\s\S]*?\n  \},\n\n  removeMessage:/)?.[0] ?? ''
-  assert.ok(switchConversationModelSource.includes('persistConversationRecord(updated, id)'), 'provider/model changes retain the explicit full-save compatibility barrier')
-  assert.equal(switchConversationModelSource.includes('persistConversations(updated'), false, 'provider/model changes do not replace the complete conversation table')
-  for (const [methodName, nextMethodName, conversationId] of [
-    ['removeMessage', 'trimAfterMessage', 'convId'],
-    ['trimAfterMessage', 'addMessage', 'convId'],
-    ['addMessage', 'updateMessage', 'convId'],
-    ['updateMessage', 'upsertMessageTrace', 'convId'],
-    ['upsertMessageTrace', 'appendContent', 'convId'],
+  for (const [methodName, expectedWrite] of [
+    ['updateConversation', 'persistEditedConversation(updated, id, state.draftConversationIds.has(id), updates.messages ? true : undefined)'],
+    ['switchConversationModel', 'persistEditedConversation(updated, id, state.draftConversationIds.has(id))'],
+    ['removeMessage', 'get().removeMessages(convId, new Set([msgId]))'],
+    ['removeMessages', 'persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), messageIds)'],
+    ['trimAfterMessage', 'persistEditedConversation(updated, convId, state.draftConversationIds.has(convId), found ? true : undefined)'],
+    ['addMessage', 'persistConversationRecord(updated, convId)'],
+    ['updateMessage', 'persistConversationRecord(updated, convId)'],
+    ['upsertMessageTrace', 'persistConversationRecord(updated, convId)'],
   ]) {
-    const methodSource = chatStoreImplementationSource.match(new RegExp(`${methodName}: \\([\\s\\S]*?\\n  \\},\\n\\n  ${nextMethodName}:`))?.[0] ?? ''
-    assert.ok(methodSource.includes(`persistConversationRecord(updated, ${conversationId})`), `${methodName} persists its changed messages through the record upsert path`)
-    assert.equal(methodSource.includes('persistConversations(updated'), false, `${methodName} does not replace the complete conversation table`)
+    const methodSource = chatStoreImplementationSource.match(new RegExp(`^  ${methodName}: \\([\\s\\S]*?^  \\},$`, 'm'))?.[0] ?? ''
+    assert.ok(methodSource.includes(expectedWrite), `${methodName} uses the single-conversation write path`)
+    assert.doesNotMatch(methodSource, /\b(?:persistConversations|replaceConversationRecords)\s*\(/, `${methodName} does not replace the complete conversation table`)
   }
-  assert.match(chatStoreSource, /function persistConversationRecord\([\s\S]*?conversations\.find\(\(item\) => item\.id === convId\)[\s\S]*?sanitizeConversationsForPersistence\(\[sourceConversation\]\)[\s\S]*?saveConversationRecord\(conversation\)/, 'record persistence locates and sanitizes only the selected conversation')
+  const editSource = chatStoreSource.match(/function persistEditedConversation\([\s\S]*?\n\}/)?.[0] ?? ''
+  assert.match(editSource, /if \(!draft \|\| hasPendingConversationUserTurn\(convId\)\) \{\s*void persistConversationRecord\(conversations, convId, \{ draft, discardPendingUserTurns \}\)/, 'edits preserve local drafts and pass pending-turn decisions to the record write')
+  const recordSource = chatStoreSource.match(/function persistConversationRecord\([\s\S]*?\n\}/)?.[0] ?? ''
+  assert.doesNotMatch(editSource + recordSource, /\b(?:persistConversations|replaceConversationRecords)\s*\(/, 'record writes never replace unloaded history')
+  assert.match(recordSource, /const sourceConversation = conversations\.find\(\(item\) => item\.id === convId\)[\s\S]*?saveConversationRecord\(sourceConversation, \{ \.\.\.options, prepare: sanitizeConversationRecord \}\)/, 'record persistence queues only the selected conversation with its sanitizer')
+  assert.match(chatStoreSource, /function sanitizeConversationRecord\(conversation: Conversation\): Conversation \{\s*return sanitizeConversationsForPersistence\(\[conversation\]\)\[0\]/, 'the queued sanitizer prepares only the selected record')
   assert.match(chatStoreSource, /trackConversationPersistence\([\s\S]*?redactSensitiveText\(detail\)[\s\S]*?storage\.sqliteSyncFailed/, 'conversation persistence failures are redacted and projected into visible Chat feedback')
   assert.equal(chatStoreSource.includes('getCurrentForMode'), false, 'chat state exposes no per-mode lookup')
   assert.equal(chatStoreSource.includes('buildModeCurrentIds'), false, 'chat store no longer reconstructs per-mode selections')
@@ -420,12 +422,13 @@ async function run() {
   assert.equal(/<ChatWorkspace[^>]*\bproductMode=/.test(deepLinkSource), false, 'deep links cannot inject historical mode authority into ChatWorkspace')
 
   const workspaceSetupSource = read('src/components/chat/chatSetupWorkspaceState.ts')
-  assert.ok(workspaceSetupSource.includes('createConversation(readyProvider.id, model)'), 'workspace setup creates only Chat conversations')
-  assert.match(workspaceSetupSource, /const restoreBlockedDraft = \(\) => \{[\s\S]{0,220}applyQuickStartDraft\(blockedDraft\.content, blockedDraft\.attachments, blockedDraft\.restoreIfEmpty\)/, 'setup recovery restores text, attachments, and non-overwriting semantics together')
-  assert.match(workspaceSetupSource, /if \(!readyProvider\)[\s\S]{0,180}restoreBlockedDraft\(\)/, 'provider setup failure restores the complete blocked draft')
-  assert.match(workspaceSetupSource, /if \(!model\)[\s\S]{0,140}restoreBlockedDraft\(\)/, 'model setup failure restores the complete blocked draft')
+  assert.ok(chatWorkspaceSource.includes('const createConversation = useChatStore((state) => state.createDraft)'), 'workspace setup creates only in-memory Chat drafts')
+  assert.match(workspaceSetupSource, /const providerId = groupPlan \? groupPreferenceId : readyProvider\?\.id[\s\S]*?const id = createConversation\(providerId, model\)/, 'workspace setup creates a draft with the selected group or provider and model')
+  assert.match(workspaceSetupSource, /const restoreBlockedDraft = \(\) => \{[^}]*?if \(draftSubmissionId\) return\s*const blockedDraft = resolveBlockedComposerDraftRecovery\(content, attachments\)\s*if \(!blockedDraft\) return\s*applyQuickStartDraft\(blockedDraft\.content, blockedDraft\.attachments, blockedDraft\.restoreIfEmpty\)/, 'setup recovery leaves Composer-owned drafts intact and restores text and attachments together')
+  assert.match(workspaceSetupSource, /if \(!groupPlan && !readyProvider\) \{\s*restoreBlockedDraft\(\)/, 'provider setup failure restores the complete blocked draft')
+  assert.match(workspaceSetupSource, /if \(!providerId \|\| !model\) \{\s*restoreBlockedDraft\(\)/, 'model setup failure restores the complete blocked draft')
   assert.match(workspaceSetupSource, /if \(!nextConversation\)[\s\S]{0,140}restoreBlockedDraft\(\)[\s\S]{0,100}select\(null\)/, 'a failed draft lookup restores input before clearing the invalid selection')
-  assert.match(workspaceSetupSource, /await sendMessage\([\s\S]*?currentState\.draftConversationIds\.has\(id\)[\s\S]{0,140}restoreBlockedDraft\(\)[\s\S]{0,100}currentState\.select\(null\)/, 'a setup payload normalized to no message restores input before removing its empty draft')
+  assert.match(workspaceSetupSource, /await sendMessage\([\s\S]*?if \(!committed\) \{\s*const currentState = useChatStore\.getState\(\)\s*restoreBlockedDraft\(\)\s*if \(currentState\.currentId === id && currentState\.draftConversationIds\.has\(id\)\) currentState\.select\(null\)/, 'a setup payload normalized to no message restores input before removing only its own empty draft')
   assert.equal(workspaceSetupSource.includes('applyQuickStartDraft(content)'), false, 'blocked setup never restores text while silently dropping attachments')
   assert.match(workspaceSetupSource, /showNoAvailableModelsFeedback[\s\S]{0,420}actionLabel: t\('chat\.configureProviders'\)[\s\S]{0,180}onAction: openSetupAiConfiguration[\s\S]{0,180}dedupeKey: 'chat-setup-model-unavailable'/, 'unavailable-model feedback offers one deduplicated path into AI configuration')
   assert.match(workspaceSetupSource, /showNoProviderFeedback[\s\S]{0,520}actionLabel: t\('chat\.configureProviders'\)[\s\S]{0,180}onAction: openSetupAiConfiguration[\s\S]{0,180}dedupeKey: 'chat-setup-provider-required'/, 'missing-provider feedback offers one deduplicated path into AI configuration')

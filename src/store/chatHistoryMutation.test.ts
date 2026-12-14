@@ -421,6 +421,23 @@ it.each([false, true])('saves the final answer with only a committed rename (com
   } finally { clock.mockRestore() }
 })
 
+it('persists a trimmed transcript without replacing unloaded history', async () => {
+  const first = record(0)
+  const conversation = { ...first, messages: [...first.messages, ...record(1).messages] }
+  database.set(first.id, conversation)
+  useChatStore.setState({ conversations: [conversation] })
+  const otherRecords = [...database.values()].slice(1)
+
+  useChatStore.getState().trimAfterMessage(first.id, first.messages[0].id)
+  const reopened = await loadConversationRecord(first.id)
+  expect(reopened?.messages).toEqual(first.messages)
+  expect(useChatStore.getState().getCurrent()?.messages).toEqual(first.messages)
+  expect(persistence.saveRecord).toHaveBeenCalledTimes(1)
+  expect(persistence.saveRecord).toHaveBeenCalledWith(expect.objectContaining({ id: first.id }))
+  expect(persistence.replaceRecords).not.toHaveBeenCalled()
+  expect([...database.values()].slice(1)).toEqual(otherRecords)
+})
+
 it('saves a queued first turn with the last successful title when the next rename fails', async () => {
   const state = useChatStore.getState
   const chat = { ...database.get('c-0')!, title: '', messages: [] }
