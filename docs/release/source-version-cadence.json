@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.173",
-  "sourceAndroidVersionCode": 298,
-  "includedThroughCommit": "cb8a653e46c16246e9c4715b7828913ab3865bc4",
+  "sourceVersion": "1.1.174",
+  "sourceAndroidVersionCode": 299,
+  "includedThroughCommit": "2bedd3bc6e08ebdd509cb470aa9e6f9875e1c310",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.172",
-    "previousVersionCommit": "d2ea1461c1a42f1165ec10f7b80b90de1ebd4787",
-    "previousIncludedThroughCommit": "6193b8d8c290e99e44a2f2c05596e0fcfac8a3f0",
+    "previousVersion": "1.1.173",
+    "previousVersionCommit": "70db63ec239c71502efda40e34e6551512e7f3ec",
+    "previousIncludedThroughCommit": "cb8a653e46c16246e9c4715b7828913ab3865bc4",
     "verifiedLatestPushes": [
-      "6ef60790684f8f025ca666cacb1e08d25b29fd9a",
-      "cb8a653e46c16246e9c4715b7828913ab3865bc4"
+      "c51d74ad7b6a90e7dd65323464bc8340ce73d3e0",
+      "3c89a4f2b1997086b8224006f7b9e928a31896dd",
+      "2bedd3bc6e08ebdd509cb470aa9e6f9875e1c310"
     ],
-    "checkpointReason": "修复缺失消息更新和截断触发无效写入的问题，并让未发送分支消息编辑继续遵循草稿保存规则；服务商 embedding 不可用且诊断日志失败时，知识检索仍会退回本地向量。聊天会话、消息命令、77 项聊天 Jest、知识检索应用层/组合根/索引和版本元数据 99 项 Jest、TypeScript 检查通过。Android 真机和浏览器页面还没验证。"
+    "checkpointReason": "离开更新设置页时立即释放未确认的手动检查，避免返回后受到旧检查或自动下载确认的影响。已下载的更新被替换后，旧安装复核失效。设置页、更新提示与交付流程 7 组共 231 项 Jest、TypeScript 和 Expo/Metro 目录排除回归通过。Android 真机、实际安装流程和浏览器页面还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
