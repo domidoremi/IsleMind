@@ -89,6 +89,7 @@ async function main() {
   assert.equal(workspaceModule.createKeyValueTavernKeyValueToSqliteMigrationSourcePort, undefined, 'Workspaces removes the legacy migration source port')
   assert.equal(workspaceModule.createSqliteTavernKeyValueToSqliteMigrationTargetPort, undefined, 'Workspaces removes the legacy migration target port')
   await testPortableTavernWorkspaceImportWithConcreteRepositories(workspaceModule)
+  await testTavernWorkspaceCapacity(workspaceModule)
   await testChatWorkspaceReviewRuntimeAndSqlitePort(workspaceModule)
   await testChatWorkspaceReviewController(workspaceModule, workspaceReviewControllerModule)
   await testSqliteTavernChatWorkspaceWriteback(workspaceModule)
@@ -1784,6 +1785,73 @@ async function testPortableTavernWorkspaceImportWithConcreteRepositories(workspa
   assert.equal(refusedRestore.ok, false)
   assert.equal(refusedRestore.error.code, 'source_drift', 'restore refuses to overwrite post-import repository drift')
   assert.equal((await restoreDriftHarness.baseRepository.getScope('restore-drift-newer')).ok, true)
+}
+
+async function testTavernWorkspaceCapacity(workspaceModule) {
+  const database = new Database(':memory:')
+  const storage = new Map()
+  const options = { codec: workspaceModule.tavernSnapshotCodec, now: () => 100 }
+  const snapshot = workspaceModule.createEmptyTavernSnapshot(100)
+  try {
+    const repositories = {
+      sqlite: workspaceModule.createSqliteTavernWorkspaceRepository({
+        ...options, databaseProvider: createBunSqliteProvider(database),
+      }),
+      keyValue: workspaceModule.createKeyValueTavernWorkspaceRepository({
+        ...options,
+        storage: {
+          async get(key) { return storage.get(key) },
+          async set(key, value) { storage.set(key, value) },
+          async remove(key) { storage.delete(key) },
+        },
+      }),
+    }
+    for (const [name, repository] of Object.entries(repositories)) {
+      const seed = await repository.replaceAll({
+        expectedRepositoryRevision: 0,
+        scopes: Array.from({ length: 511 }, (_, index) => ({ scopeId: `scope-${index}`, snapshot })),
+        activeScopeLinks: Object.fromEntries(Array.from({ length: 2047 }, (_, index) => [`chat-${index}`, 'scope-0'])),
+      })
+      assert.equal(seed.ok, true, `${name} seeds just below both limits`)
+      const lastScope = await repository.createScope({ scopeId: 'last', snapshot })
+      assert.equal(lastScope.ok, true, `${name} admits the 512th workspace`)
+      const lastLink = await repository.setActiveScope({
+        conversationScopeId: 'last-chat', activeScopeId: 'last', expectedRepositoryRevision: seed.value.revision + 1,
+      })
+      assert.equal(lastLink.ok, true, `${name} admits the 2048th link`)
+      const full = await repository.load()
+      assert.equal(full.ok, true)
+      const extraLink = await repository.setActiveScope({
+        conversationScopeId: 'extra-chat', activeScopeId: 'last', expectedRepositoryRevision: full.value.revision,
+      })
+      const extraScope = await repository.createScope({ scopeId: 'extra', snapshot })
+      const extraCopy = await repository.duplicateScope({
+        sourceScopeId: 'last', targetScopeId: 'copy', expectedSourceRevision: lastScope.value.revision,
+      })
+      const reloaded = await repository.load()
+      assert.deepEqual(
+        [extraLink, extraScope, extraCopy, reloaded].map(result => result.ok ? 'ok' : result.error.code),
+        ['validation_failed', 'validation_failed', 'validation_failed', 'ok'],
+        `${name} rejects extra links, new workspaces and copies while preserving readability`,
+      )
+      assert.deepEqual(reloaded, full, `${name} leaves the data and repository revision unchanged`)
+
+      const changed = await repository.setActiveScope({
+        conversationScopeId: 'last-chat', activeScopeId: 'scope-1', expectedRepositoryRevision: full.value.revision,
+      })
+      assert.equal(changed.ok, true, `${name} can change a link at capacity`)
+      const removed = await repository.setActiveScope({
+        conversationScopeId: 'last-chat', activeScopeId: null, expectedRepositoryRevision: changed.value.repositoryRevision,
+      })
+      assert.equal(removed.ok, true, `${name} can remove a link at capacity`)
+      const reused = await repository.setActiveScope({
+        conversationScopeId: 'extra-chat', activeScopeId: 'last', expectedRepositoryRevision: removed.value.repositoryRevision,
+      })
+      assert.equal(reused.ok, true, `${name} reuses the freed link slot`)
+    }
+  } finally {
+    database.close()
+  }
 }
 
 async function testChatWorkspaceReviewRuntimeAndSqlitePort(workspaceModule) {

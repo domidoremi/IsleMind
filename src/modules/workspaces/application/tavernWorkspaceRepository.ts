@@ -3,6 +3,8 @@ import type { Result } from '@/core'
 export const TAVERN_WORKSPACE_SCOPE_RECORD_SCHEMA = 'islemind.tavern-workspace-scope.v1'
 export const TAVERN_WORKSPACE_REPOSITORY_SNAPSHOT_SCHEMA = 'islemind.tavern-workspace-repository.v1'
 export const MAX_TAVERN_WORKSPACE_SCOPE_ID_LENGTH = 160
+export const MAX_TAVERN_WORKSPACE_SCOPES = 512
+export const MAX_TAVERN_WORKSPACE_LINKS = 2_048
 
 export type TavernWorkspaceRepositoryErrorCode =
   | 'cancelled'

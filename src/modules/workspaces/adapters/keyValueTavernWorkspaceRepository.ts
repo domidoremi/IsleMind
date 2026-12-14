@@ -1,5 +1,7 @@
 import { err, ok } from '@/core'
 import {
+  MAX_TAVERN_WORKSPACE_LINKS as MAX_ACTIVE_SCOPE_LINK_COUNT,
+  MAX_TAVERN_WORKSPACE_SCOPES as MAX_SCOPE_COUNT,
   normalizeTavernWorkspaceScopeId,
   TAVERN_WORKSPACE_REPOSITORY_SNAPSHOT_SCHEMA,
   TAVERN_WORKSPACE_SCOPE_RECORD_SCHEMA,
@@ -41,8 +43,6 @@ export const TAVERN_CHAT_WORKSPACE_KEY_VALUE_WRITEBACK_RECEIPT_RECORD_SCHEMA =
   'islemind.tavern-chat-workspace-key-value-writeback-receipt.v1' as const
 
 const DEFAULT_MAX_ENVELOPE_CHARACTERS = 16 * 1024 * 1024
-const MAX_SCOPE_COUNT = 512
-const MAX_ACTIVE_SCOPE_LINK_COUNT = 2_048
 const MAX_WRITEBACK_RECEIPT_COUNT = 4_096
 const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/
 const fallbackStorageLockTails = new Map<string, Promise<void>>()
@@ -345,15 +345,14 @@ export function createKeyValueTavernWorkspaceRepository<Snapshot>(
         if (storedTarget === nextStoredTarget || (!storedTarget && !nextStoredTarget)) {
           return ok({ activeScopeId, repositoryRevision: envelope.revision })
         }
-        envelope.activeScopeLinks = Object.fromEntries(
-          Object.entries(envelope.activeScopeLinks).filter(([candidate]) => candidate !== conversationScopeId),
-        )
+        const links = Object.entries(envelope.activeScopeLinks).filter(([candidate]) => candidate !== conversationScopeId)
         if (nextStoredTarget) {
-          envelope.activeScopeLinks = Object.fromEntries([
-            ...Object.entries(envelope.activeScopeLinks),
-            [conversationScopeId, nextStoredTarget],
-          ])
+          if (links.length >= MAX_ACTIVE_SCOPE_LINK_COUNT) {
+            return failure('validation_failed', 'The Tavern workspace active-scope link limit has been reached.')
+          }
+          links.push([conversationScopeId, nextStoredTarget])
         }
+        envelope.activeScopeLinks = Object.fromEntries(links)
         advanceEnvelope(envelope, updatedAt)
         const persisted = await persistEnvelope(envelope, signal)
         return ok({ activeScopeId, repositoryRevision: persisted.revision })

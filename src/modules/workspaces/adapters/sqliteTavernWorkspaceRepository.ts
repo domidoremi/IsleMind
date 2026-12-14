@@ -5,6 +5,8 @@ import type {
   SqliteExecutor,
 } from '@/platform/storage'
 import {
+  MAX_TAVERN_WORKSPACE_LINKS as MAX_ACTIVE_SCOPE_LINK_COUNT,
+  MAX_TAVERN_WORKSPACE_SCOPES as MAX_SCOPE_COUNT,
   normalizeTavernWorkspaceScopeId,
   TAVERN_WORKSPACE_REPOSITORY_SNAPSHOT_SCHEMA,
   TAVERN_WORKSPACE_SCOPE_RECORD_SCHEMA,
@@ -45,8 +47,6 @@ export const TAVERN_CHAT_WORKSPACE_WRITEBACK_RECEIPT_RECORD_SCHEMA =
   'islemind.tavern-chat-workspace-writeback-receipt-record.v1' as const
 
 const DEFAULT_MAX_SNAPSHOT_CHARACTERS = 16 * 1024 * 1024
-const MAX_SCOPE_COUNT = 512
-const MAX_ACTIVE_SCOPE_LINK_COUNT = 2_048
 const WRITEBACK_RECEIPT_TABLE = 'workspace_tavern_chat_writeback_receipts'
 const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/
 
@@ -226,6 +226,9 @@ export function createSqliteTavernWorkspaceRepository<Snapshot>(
           decodeScopeRow(existing, dependencies.codec, maxSnapshotCharacters)
           return failure('duplicate', 'The Tavern workspace scope already exists.', false, prepared.value.scopeId)
         }
+        if (await scopeLimitReached(transaction, signal)) {
+          return failure('validation_failed', 'The Tavern workspace scope limit has been reached.')
+        }
         const record = buildScopeRecord(prepared.value, 1)
         await insertScope(transaction, record, prepared.value.payloadJson, dependencies.codec.schema)
         throwIfCancelled(signal)
@@ -326,6 +329,9 @@ export function createSqliteTavernWorkspaceRepository<Snapshot>(
           decodeScopeRow(targetRow, dependencies.codec, maxSnapshotCharacters)
           return failure('duplicate', 'The Tavern workspace target scope already exists.', false, targetScopeId)
         }
+        if (await scopeLimitReached(transaction, signal)) {
+          return failure('validation_failed', 'The Tavern workspace scope limit has been reached.')
+        }
         const record: TavernWorkspaceScopeRecord<Snapshot> = {
           ...source,
           scopeId: targetScopeId,
@@ -377,6 +383,16 @@ export function createSqliteTavernWorkspaceRepository<Snapshot>(
         const nextStoredTarget = requestedActiveScopeId === conversationScopeId ? undefined : requestedActiveScopeId
         if (existing?.activeScopeId === nextStoredTarget || (!existing && !nextStoredTarget)) {
           return ok({ activeScopeId: requestedActiveScopeId, repositoryRevision: state.revision })
+        }
+        if (nextStoredTarget && !existing) {
+          const links = await transaction.getFirst<{ count: number }>(
+            'SELECT COUNT(*) AS count FROM workspace_tavern_active_scope_links',
+          )
+          throwIfCancelled(signal)
+          if (!links) throw new TavernWorkspaceCorruptionError('The Tavern workspace link count is unavailable.')
+          if (links.count >= MAX_ACTIVE_SCOPE_LINK_COUNT) {
+            return failure('validation_failed', 'The Tavern workspace active-scope link limit has been reached.')
+          }
         }
         if (nextStoredTarget) {
           await transaction.run(
@@ -938,6 +954,13 @@ async function ensureSchema(database: SqliteDatabase): Promise<void> {
 function scopeSelectSql(): string {
   return `SELECT scopeId, recordSchema, snapshotSchema, revision, updatedAt, payloadJson
             FROM workspace_tavern_scopes`
+}
+
+async function scopeLimitReached(transaction: SqliteExecutor, signal?: AbortSignal): Promise<boolean> {
+  const scopes = await transaction.getFirst<{ count: number }>('SELECT COUNT(*) AS count FROM workspace_tavern_scopes')
+  throwIfCancelled(signal)
+  if (!scopes) throw new TavernWorkspaceCorruptionError('The Tavern workspace scope count is unavailable.')
+  return scopes.count >= MAX_SCOPE_COUNT
 }
 
 async function readRepositoryState(

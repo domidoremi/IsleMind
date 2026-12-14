@@ -7,6 +7,8 @@ import { TAVERN_SNAPSHOT_SCHEMA } from '../domain/tavernContracts'
 import { normalizeTavernSnapshot } from '../domain/tavernSnapshotPolicy'
 import { normalizeTavernWorkspaceImportState } from './tavernWorkspaceApplication'
 import {
+  MAX_TAVERN_WORKSPACE_LINKS as MAX_ACTIVE_SCOPE_LINK_COUNT,
+  MAX_TAVERN_WORKSPACE_SCOPES as MAX_SCOPE_COUNT,
   normalizeTavernWorkspaceScopeId,
   TAVERN_WORKSPACE_REPOSITORY_SNAPSHOT_SCHEMA,
   TAVERN_WORKSPACE_SCOPE_RECORD_SCHEMA,
@@ -21,8 +23,6 @@ export const TAVERN_PORTABLE_WORKSPACE_BACKUP_SCHEMA =
 
 const DEFAULT_MAX_REPOSITORY_CHARACTERS = 16 * 1024 * 1024
 const DEFAULT_MAX_BACKUP_CHARACTERS = 48 * 1024 * 1024
-const MAX_SCOPE_COUNT = 512
-const MAX_ACTIVE_SCOPE_LINK_COUNT = 2_048
 const MAX_BACKUP_ID_CHARACTERS = 160
 const MAX_DIGEST_CHARACTERS = 256
 
