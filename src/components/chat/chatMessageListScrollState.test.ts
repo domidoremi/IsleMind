@@ -5,6 +5,7 @@ import { Platform, type LayoutChangeEvent, type NativeScrollEvent, type NativeSy
 import type { Conversation, Message } from '@/types/chatContracts'
 import { appendConversationAnswerAttempt, retainConversationMessages, selectConversationAnswerVersion, selectConversationDisplayMessages } from '@/modules/conversations'
 import { useChatMessageListScrollController } from './chatMessageListScrollState'
+import { AUTO_SCROLL_DELAY_MS, CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS } from './chatWorkspaceConstants'
 
 function fixture() {
   const scroll = jest.fn()
@@ -572,6 +573,41 @@ it('rejects a previous conversation callback after the controller receives a new
   await act(() => previous(false, 0, { force: true }))
   await advance()
   expect(scroll).toHaveBeenCalledTimes(calls)
+})
+
+it.each([-3_600_000, 3_600_000])('tracks the visible reply after the navigation lock despite a %i ms clock change', async shift => {
+  const { props } = fixture()
+  props.messages = longFeed(props.messages[0]).slice(0, 3)
+  const { result } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  const item = props.messages[0]
+  const reportFirst = () => result.current.handleMessageViewableItemsChanged({
+    viewableItems: [{ item, key: item.id, index: 0, isViewable: true, timestamp: Date.now() }],
+  })
+  await act(() => result.current.scrollToAssistantNavigationItem(result.current.assistantNavigationItems[1], { animated: false }))
+  jest.setSystemTime(Date.now() + shift)
+  await advance(CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS - 1)
+  await act(reportFirst)
+  expect(result.current.activeAssistantNavigationIndex).toBe(1)
+  await advance(1)
+  await act(reportFirst)
+  expect(result.current.activeAssistantNavigationIndex).toBe(0)
+})
+
+it('keeps following a growing reply after the clock moves back', async () => {
+  const { props, scroll } = fixture()
+  const { result } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  await act(() => {
+    result.current.handleListLayout(listLayout)
+    result.current.handleListContentSizeChange(360, 1_200)
+    result.current.handleListLoad()
+    result.current.handleListScroll(scrollEvent(560, 1_200))
+  })
+  await advance()
+  scroll.mockClear()
+  jest.setSystemTime(Date.now() - 3_600_000)
+  await act(() => result.current.handleListContentSizeChange(360, 1_640))
+  await advance(AUTO_SCROLL_DELAY_MS)
+  expect(scroll).toHaveBeenCalledWith({ animated: false })
 })
 
 it('follows measured content growth at the bottom, stops when reading, and resumes on an explicit latest action', async () => {

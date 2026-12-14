@@ -135,7 +135,7 @@ export function useChatMessageListScrollController({
   const androidGestureLayoutChanged = useRef(false)
   const pagerGestureScrollReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const persistentPagerGestureLockRef = useRef(false)
-  const lastLayoutScrollAt = useRef(0)
+  const lastLayoutScrollAt = useRef(-Infinity)
   const chromeScrollAccumulator = useRef<{ direction: ChatChromeScrollDirection; distance: number }>({
     direction: 0,
     distance: 0,
@@ -352,7 +352,7 @@ export function useChatMessageListScrollController({
     restoreChrome()
     autoStickToBottom.current = true
     lastScrollOffset.current = 0
-    lastLayoutScrollAt.current = 0
+    lastLayoutScrollAt.current = -Infinity
   }, [autoStickToBottom, clearAssistantNavigationHideTimer, clearAssistantNavigationJumpTimer, clearPagerGestureScrollReleaseTimer, clearPendingMessageScrolls, conversationId, lastScrollOffset, resetChromeScrollAccumulator, restoreChrome, setActiveActionMessageId, setPagerGestureLocked])
 
   useEffect(() => {
@@ -382,7 +382,7 @@ export function useChatMessageListScrollController({
     setActiveActionMessageId(null)
     resetChromeScrollAccumulator()
     restoreChrome()
-    assistantNavigationProgrammaticLockUntil.current = Date.now() + CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS
+    assistantNavigationProgrammaticLockUntil.current = globalThis.performance.now() + CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS
   }, [clearPendingMessageScrolls, setActiveActionMessageId, resetChromeScrollAccumulator, restoreChrome])
   const readingPosition = useChatReadingPosition({ active, conversationId, focusKey: focusTarget?.key,
     messages, listRef, autoStickToBottom, onBegin: beginMessageFocus })
@@ -411,7 +411,7 @@ export function useChatMessageListScrollController({
     const force = options?.force === true
     if (force) autoStickToBottom.current = true
     if (!force && !canAlignBottom()) return
-    const now = Date.now()
+    const now = globalThis.performance.now()
     const wait = Math.max(0, AUTO_SCROLL_DELAY_MS - (now - lastLayoutScrollAt.current))
     if (wait === 0) {
       clearLayoutScrollTimer()
@@ -423,7 +423,7 @@ export function useChatMessageListScrollController({
     layoutScrollTimer.current = setTimeout(() => {
       layoutScrollTimer.current = null
       if (!canScroll() || (!force && !canAlignBottom())) return
-      lastLayoutScrollAt.current = Date.now()
+      lastLayoutScrollAt.current = globalThis.performance.now()
       bottomScroll.request(false)
     }, wait)
   }, [autoStickToBottom, bottomScroll.request, canAlignBottom, canScroll, clearLayoutScrollTimer])
@@ -490,6 +490,7 @@ export function useChatMessageListScrollController({
     const nextViewport = buildMessageScrollViewport(contentHeight, viewportHeight, y, USER_SCROLL_PAUSE_THRESHOLD)
     const previous = messageScrollViewportRef.current
     const measuredSizeChanged = Math.abs(contentHeight - previous.contentHeight) >= 1 || Math.abs(viewportHeight - previous.viewportHeight) >= 1
+    const navigationUnlocked = globalThis.performance.now() >= assistantNavigationProgrammaticLockUntil.current
     commitMessageScrollViewport(nextViewport)
     if (!nextViewport.awayFromBottom && !messageFocusScroll.pending() && !readingPosition.pending()) {
       autoStickToBottom.current = true
@@ -499,7 +500,7 @@ export function useChatMessageListScrollController({
         assistantNavigationVisible &&
         latestAssistantNavigationId &&
         !assistantNavigationGestureActive.current &&
-        Date.now() >= assistantNavigationProgrammaticLockUntil.current
+        navigationUnlocked
       ) {
         setActiveAssistantNavigationId(latestAssistantNavigationId)
       }
@@ -512,7 +513,7 @@ export function useChatMessageListScrollController({
     const navigationScrollActivity = userDrivenScroll || (
       !messageFocusScroll.pending() && nextViewport.awayFromBottom &&
       Math.abs(delta) > 4 &&
-      Date.now() >= assistantNavigationProgrammaticLockUntil.current
+      navigationUnlocked
     )
     const chromeScrollActivity = navigationScrollActivity && !readingPosition.pending()
     if (assistantNavigationVisible && navigationScrollActivity) {
@@ -664,7 +665,7 @@ export function useChatMessageListScrollController({
   const handleMessageViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<Message>[] }) => {
     if (!active) return
     if (!messageFocusScroll.pending()) readingPosition.record(lastScrollOffset.current)
-    if (assistantNavigationGestureActive.current || Date.now() < assistantNavigationProgrammaticLockUntil.current) return
+    if (assistantNavigationGestureActive.current || globalThis.performance.now() < assistantNavigationProgrammaticLockUntil.current) return
     const firstAssistant = viewableItems
       .filter((token) => token.isViewable && token.item?.role === 'assistant' && typeof token.index === 'number')
       .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))[0]
@@ -680,7 +681,7 @@ export function useChatMessageListScrollController({
     autoStickToBottom.current = false
     if (settle) markAssistantNavigationJumping(animated ? 560 : 240)
     setActiveAssistantNavigationId(item.messageId)
-    assistantNavigationProgrammaticLockUntil.current = Date.now() + (animated ? 520 : CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS)
+    assistantNavigationProgrammaticLockUntil.current = globalThis.performance.now() + (animated ? 520 : CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS)
     revealAssistantNavigation(settle ? CONVERSATION_NAVIGATION_INTERACTION_HIDE_DELAY_MS : CONVERSATION_NAVIGATION_IDLE_HIDE_DELAY_MS)
     onCloseOverlays()
     // The newest reply is also the bottom boundary of the transcript. Using
@@ -707,7 +708,7 @@ export function useChatMessageListScrollController({
   const handleAssistantNavigationInteractionEnd = useCallback(() => {
     if (!canScroll()) return
     assistantNavigationGestureActive.current = false
-    assistantNavigationProgrammaticLockUntil.current = Date.now() + CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS
+    assistantNavigationProgrammaticLockUntil.current = globalThis.performance.now() + CONVERSATION_NAVIGATION_PROGRAMMATIC_LOCK_MS
     revealAssistantNavigation(CONVERSATION_NAVIGATION_INTERACTION_HIDE_DELAY_MS)
   }, [canScroll, revealAssistantNavigation])
 
