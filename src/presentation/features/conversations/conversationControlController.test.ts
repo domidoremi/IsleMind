@@ -1,3 +1,4 @@
+import { asAssistantRunId } from '@/core'
 import { createConversationControlController, type ConversationControlDependencies } from './conversationControlController'
 import {
   CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR,
@@ -56,11 +57,11 @@ it('reconstructs durable pause attention without cancelling or resuming its owne
 function pausedFixture() {
   const fx = fixture()
   const conversation = fx.ports.getConversation('owned-conversation')!
+  fx.ports.getMessage = (_, id) => conversation.messages.find(item => item.id === id)
   fx.message.responseLifecycle = { stage: 'paused', startedAt: 100, stageStartedAt: 120, history: [] }
   const restored = { ...fx.message, content: 'Restored partial answer' }
   const restore = () => withConversationStoreRestore(async () => {
     conversation.messages = [restored]
-    fx.ports.getMessage = () => restored
   })
   return { ...fx, conversation, restored, restore }
 }
@@ -132,6 +133,71 @@ it('lets a restored chat stop its own paused reply while the old lookup settles'
   finishNew({ ...fx.run, status: 'cancelled' })
   await newStop
   expect(fx.ports.recoverProjection).toHaveBeenCalledTimes(1)
+})
+
+it.each(['lookup', 'cancellation', 'projection'] as const)('stops a newly live reply immediately during an older %s', async phase => {
+  const fx = pausedFixture()
+  const gate = Promise.withResolvers<AssistantRun>()
+  const entered = Promise.withResolvers<void>()
+  const wait = () => { entered.resolve(); return gate.promise }
+  if (phase === 'lookup') jest.mocked(fx.ports.getLatestResponseRun).mockImplementationOnce(wait)
+  if (phase === 'cancellation') jest.mocked(fx.ports.cancelResponseRun).mockImplementationOnce(wait)
+  if (phase === 'projection') jest.mocked(fx.ports.recoverProjection).mockImplementationOnce(async (_, isCurrent) => {
+    expect(isCurrent()).toBe(true)
+    await wait()
+    expect(isCurrent()).toBe(false)
+  })
+  const oldStop = fx.controller.stop(fx.conversation.id)
+  await entered.promise
+  const live = { controller: new AbortController(), messageId: 'live-reply' }
+  const reply = { ...fx.message, id: live.messageId }
+  fx.conversation.messages.push(reply)
+  fx.ports.getActiveStream = () => live.controller.signal.aborted ? undefined : live
+  fx.ports.hasActiveStream = () => !live.controller.signal.aborted
+  fx.controller.stop(fx.conversation.id)
+  expect(live.controller.signal.aborted).toBe(true)
+  expect(fx.ports.finishCancelledTask).toHaveBeenCalledWith(fx.conversation.id, live.messageId, 'user_stopped')
+  gate.resolve(fx.run)
+  await expect(oldStop).rejects.toThrow('conversation_stop_target_changed')
+  expect(fx.ports.cancelResponseRun).toHaveBeenCalledTimes(phase === 'lookup' ? 0 : 1)
+  expect(fx.ports.recoverProjection).toHaveBeenCalledTimes(phase === 'projection' ? 1 : 0)
+  expect(fx.ports.updateMessage).toHaveBeenCalledTimes(1)
+})
+
+it('deduplicates only stops targeting the same recovered reply', async () => {
+  const fx = pausedFixture()
+  const first = Promise.withResolvers<AssistantRun>()
+  const second = Promise.withResolvers<AssistantRun>()
+  const lookup = jest.mocked(fx.ports.getLatestResponseRun).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const oldStop = fx.controller.stop(fx.conversation.id)
+  const next = { ...fx.message, id: 'other-response' }
+  fx.conversation.messages.push(next)
+  jest.mocked(fx.ports.recoverProjection).mockImplementationOnce(async () => { next.status = 'cancelled' })
+  const stopping = fx.controller.stop(fx.conversation.id)
+  expect(lookup.mock.calls).toEqual([[fx.conversation.id, fx.message.id], [fx.conversation.id, next.id]])
+  first.resolve(fx.run)
+  await expect(oldStop).rejects.toThrow('conversation_stop_target_changed')
+  expect(fx.controller.stop(fx.conversation.id)).toBe(stopping)
+  second.resolve({ ...fx.run, id: asAssistantRunId('other-run'), responseMessageId: next.id, status: 'cancelled' })
+  await stopping
+  expect(fx.ports.cancelResponseRun).not.toHaveBeenCalled()
+  expect(fx.ports.recoverProjection).toHaveBeenCalledTimes(1)
+})
+
+it('limits an orphaned Stop to its selected message even when a second reply appears during lookup', async () => {
+  const fx = pausedFixture()
+  jest.mocked(fx.ports.getLatestResponseRun).mockResolvedValue(undefined)
+  fx.ports.updateMessage = (conversationId, id, patch) => {
+    const message = fx.ports.getMessage(conversationId, id)
+    if (message) Object.assign(message, patch)
+  }
+  const stopping = fx.controller.stop(fx.conversation.id)
+  const next = { ...fx.message, id: 'other-response' }
+  fx.conversation.messages.push(next)
+  await stopping
+  expect(fx.message.status).toBe('cancelled')
+  expect(next.status).toBe('streaming')
+  expect(fx.ports.finishCancelledTask).toHaveBeenCalledTimes(1)
 })
 
 it.each(['empty', 'partial', 'reported'] as const)('stops live %s output without inventing or replacing usage', kind => {

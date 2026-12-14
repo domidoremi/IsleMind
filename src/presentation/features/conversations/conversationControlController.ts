@@ -55,27 +55,30 @@ export interface ConversationControlController {
 export function createConversationControlController(
   dependencies: ConversationControlDependencies,
 ): ConversationControlController {
-  type PendingOperation = { revision: number; operation: Promise<void> }
-  const pendingStops = new Map<string, PendingOperation>()
-  const pendingRestarts = new Map<string, PendingOperation>()
+  type StopTarget = { revision: number; messageId: string }
+  const pendingStops = new Map<string, { target: StopTarget; operation: Promise<void> }>()
+  const pendingRestarts = new Map<string, { revision: number; operation: Promise<void> }>()
 
   function stop(conversationId: string): void | Promise<void> {
-    const revision = getConversationStoreRestoreRevision()
-    const pending = pendingStops.get(conversationId)
-    if (pending?.revision === revision) return pending.operation
     const active = dependencies.getActiveStream(conversationId)
     if (!active) {
+      const revision = getConversationStoreRestoreRevision()
+      const pending = pendingStops.get(conversationId)
       const message = dependencies.getConversation(conversationId)?.messages.findLast(
         (item) => item.role === 'assistant' && (item.status === 'streaming' || item.status === 'sending'),
       )
+      if (pending?.target.revision === revision && (!message || pending.target.messageId === message.id)) return pending.operation
       if (!message) return
-      const stopping = stopRecoveredResponse(conversationId, message.id, revision).finally(() => {
-        if (pendingStops.get(conversationId)?.operation === stopping) pendingStops.delete(conversationId)
+      const target = { revision, messageId: message.id }
+      const stopping = stopRecoveredResponse(conversationId, target).finally(() => {
+        if (pendingStops.get(conversationId)?.target === target) pendingStops.delete(conversationId)
       })
-      pendingStops.set(conversationId, { revision, operation: stopping })
+      pendingStops.set(conversationId, { target, operation: stopping })
       return stopping
     }
 
+    // Retire the old lookup even after this live stream has been cleared.
+    pendingStops.delete(conversationId)
     // Drain both runner-level batching and the streaming store before reading
     // partial output for terminal usage accounting.
     active.flush?.()
@@ -109,30 +112,32 @@ export function createConversationControlController(
     )
   }
 
-  async function stopRecoveredResponse(conversationId: string, messageId: string, revision: number): Promise<void> {
-    const assertCanStop = captureConversationRestoreWriteGuard()
-    assertCanStop()
+  async function stopRecoveredResponse(conversationId: string, target: StopTarget): Promise<void> {
+    const { messageId, revision } = target
+    const assertRestoreUnchanged = captureConversationRestoreWriteGuard()
+    assertRestoreUnchanged()
     const run = await dependencies.getLatestResponseRun(conversationId, messageId)
+    const ownsTarget = () => pendingStops.get(conversationId)?.target === target && !dependencies.hasActiveStream(conversationId)
+    const isCurrent = () => isConversationStoreRevisionCurrent(revision) && ownsTarget()
+    const assertCanStop = () => {
+      assertRestoreUnchanged()
+      if (!ownsTarget()) throw new Error('conversation_stop_target_changed')
+    }
     assertCanStop()
-    // Recovery has no in-memory AbortController. Never substitute a newly
-    // registered stream for the exact response selected by the user's Stop.
-    if (dependencies.hasActiveStream(conversationId)) throw new Error('conversation_stop_target_changed')
     const current = dependencies.getMessage(conversationId, messageId)
     if (!current || (current.status !== 'streaming' && current.status !== 'sending')) return
     if (!run) {
-      await recoverStale(conversationId)
+      await recoverMessages(conversationId, [messageId], isCurrent)
     } else {
       const terminal = run.status === 'succeeded' || run.status === 'failed' || run.status === 'cancelled'
         ? run
         : await dependencies.cancelResponseRun(run.id)
       assertCanStop()
-      if (dependencies.hasActiveStream(conversationId)) throw new Error('conversation_stop_target_changed')
       // Cancellation must be acknowledged by the journal before the disposable
       // projection changes. This path never approves or resumes a model request.
-      await dependencies.recoverProjection(terminal, () => isConversationStoreRevisionCurrent(revision) && !dependencies.hasActiveStream(conversationId))
+      await dependencies.recoverProjection(terminal, isCurrent)
     }
     assertCanStop()
-    if (dependencies.hasActiveStream(conversationId)) throw new Error('conversation_stop_target_changed')
     const latest = dependencies.getMessage(conversationId, messageId)
     if (latest?.status === 'streaming' || latest?.status === 'sending') throw new Error('conversation_stop_not_acknowledged')
   }
@@ -145,7 +150,10 @@ export function createConversationControlController(
     const staleMessageIds = conversation?.messages
       .filter((message) => message.role === 'assistant' && (message.status === 'streaming' || message.status === 'sending'))
       .map((message) => message.id) ?? []
+    await recoverMessages(conversationId, staleMessageIds, isCurrent)
+  }
 
+  async function recoverMessages(conversationId: string, staleMessageIds: readonly string[], isCurrent: () => boolean): Promise<void> {
     for (const messageId of staleMessageIds) {
       // A newly registered live stream always wins over restart recovery.
       if (!isCurrent()) return
