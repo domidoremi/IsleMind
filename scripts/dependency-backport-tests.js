@@ -190,6 +190,31 @@ async function verifyTestExcludeConsumers() {
   console.log('test-exclude real sync/async discovery and Babel execution coverage under literal directories passed.')
 }
 
+function verifyExpoGlobConsumers(directory) {
+  const { IOSConfig } = require('@expo/config-plugins')
+  const { globAllPackageJsonPaths } = require('@expo/metro-config/build/getWatchFolders')
+  for (const name of ['plain', 'brace-{7,8}', 'bracket-[ab]']) {
+    const cwd = path.join(directory, name)
+    const fixture = (relative, content) => {
+      const file = path.join(cwd, relative)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, content, 'utf8')
+      return file
+    }
+    const project = fixture('ios/App.xcodeproj/project.pbxproj', '')
+    const workspace = fixture('packages/app/package.json', '{}')
+    for (const excluded of ['Pods', 'Carthage', 'node_modules']) {
+      fixture(`ios/${excluded}/Library.xcodeproj/project.pbxproj`, '')
+      fixture(`packages/${excluded}/library/package.json`, '{}')
+    }
+    fixture('ios/vendor/Library.xcodeproj/project.pbxproj', '')
+    assert.deepEqual(IOSConfig.Paths.getAllPBXProjectPaths(cwd), [project],
+      `Expo discovers only the application project under ${name}`)
+    assert.deepEqual(globAllPackageJsonPaths(cwd, ['packages/**']), [workspace],
+      `Metro discovers only the workspace package under ${name}`)
+  }
+}
+
 async function verifyDependencyBackports() {
   await verifyTestExcludeDirectoryBoundaries()
   await verifyTestExcludeConsumers()
@@ -274,7 +299,8 @@ async function verifyDependencyBackports() {
       assert.deepEqual(new Set(matches), new Set(glob.globSync('**', { cwd: directory })),
         `${name}: paused streams resume and retain all ordinary matches`)
     }
-    console.log('Dependency regressions passed: glob 13.0.7 public/raw identity, CJS/ESM ignore budgets and numeric-range file exclusions, cancellation and stream resume, bounded minimatch preprocessing, literal #/! escaping, and legacy matching.')
+    verifyExpoGlobConsumers(directory)
+    console.log('Dependency regressions passed: Expo iOS and Metro relative exclusions, glob 13.0.7 public/raw identity, CJS/ESM ignore budgets and numeric-range file exclusions, cancellation and stream resume, bounded minimatch preprocessing, literal #/! escaping, and legacy matching.')
   } finally {
     const resolved = fs.realpathSync(directory)
     assert.equal(path.dirname(resolved).toLowerCase(), fs.realpathSync(os.tmpdir()).toLowerCase())
