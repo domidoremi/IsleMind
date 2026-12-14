@@ -321,17 +321,46 @@ it.each(['resolve', 'reject'] as const)('retires a late answer-selection %s and 
   } finally { await view.unmount() }
 })
 
-it('does not start answer selection from an expired page', async () => {
+it.each(['expired page', 'store restore'] as const)('does not start answer selection during %s', async state => {
   const { props, controller } = answerSelectionFixture()
-  controller.abort()
+  if (state === 'expired page') controller.abort()
   const view = await render(<ChatActiveMessageItem {...props} />)
   try {
-    await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' }))
+    const select = async () => { await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' })) }
+    if (state === 'store restore') await withConversationStoreRestore(select)
+    else await select()
     expect(mockChatState.selectAnswerVersion).not.toHaveBeenCalled()
     expect(props.onActionMessageChange).not.toHaveBeenCalled()
     expect(props.onDismissLink).not.toHaveBeenCalled()
     expect(props.dialog.toast).not.toHaveBeenCalled()
   } finally { await view.unmount() }
+})
+
+it.each(['resolve', 'reject'] as const)('ignores a late answer-selection %s after restoring identical answers', async outcome => {
+  const { props } = answerSelectionFixture()
+  const copy: Conversation = JSON.parse(JSON.stringify(mockChatState.conversations[0]))
+  const pending = Promise.withResolvers<void>()
+  mockChatState.selectAnswerVersion.mockReturnValueOnce(pending.promise)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' }))
+    expect(mockChatState.selectAnswerVersion).toHaveBeenCalledWith('source', 'answer')
+    await withConversationStoreRestore(async () => { mockChatState.conversations = [copy] })
+    const selected = copy.messages[2]
+    await view.rerender(<ChatActiveMessageItem {...props} message={selected}
+      answerGroup={{ rootId: 'answer', messages: copy.messages.slice(1), selected }} />)
+    await act(async () => {
+      if (outcome === 'resolve') pending.resolve()
+      else pending.reject(new Error('Synthetic pre-restore answer selection failure'))
+    })
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+
+    await fireEvent.press(view.getByRole('button', { name: 'Select saved answer' }))
+    expect(mockChatState.selectAnswerVersion.mock.calls).toEqual([['source', 'answer'], ['source', 'answer']])
+    expect(props.onDismissLink).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { pending.resolve(); await view.unmount() }
 })
 
 it('keeps the current answer-selection failure visible and allows an explicit retry', async () => {

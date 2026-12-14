@@ -128,16 +128,16 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   })
 
   async function selectAnswer(item: Message) {
-    const signal = getMessageActionSignal()
-    if (signal.aborted) return
+    const isCurrent = captureConversationFeedbackGuard(conversationId, getMessageActionSignal())
+    if (!isCurrent()) return
     onActionMessageChange(null)
     try {
       await useChatStore.getState().selectAnswerVersion(conversationId, item.id)
-      if (signal.aborted) return
+      if (!isCurrent()) return
       setPreviewAttemptId(undefined)
       onDismissLink?.()
     } catch {
-      if (signal.aborted) return
+      if (!isCurrent()) return
       dialog.toast({ title: t('answerVersions.saveFailed'), tone: 'danger' })
     }
   }
