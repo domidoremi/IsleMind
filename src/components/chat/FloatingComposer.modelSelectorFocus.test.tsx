@@ -124,6 +124,18 @@ afterEach(() => {
   mockReasoningOptions = []
 })
 
+it('keeps the native prompt input while typing and replaces it when switching conversations', async () => {
+  const { input, screen } = await mount('android', { panel: 'prompt' })
+  const first = screen.getByLabelText('chat.systemPrompt')
+  await screen.rerender(<FloatingComposer {...input} systemPrompt="Typing" />)
+  expect(screen.getByLabelText('chat.systemPrompt')).toBe(first)
+
+  await screen.rerender(<FloatingComposer {...input} conversation={{ ...input.conversation, id: 'second' }} systemPrompt="New prompt" />)
+  const second = screen.getByLabelText('chat.systemPrompt')
+  expect(second).not.toBe(first)
+  expect(second.props.value).toBe('New prompt')
+})
+
 it('shows reasoning in the composer only when the selected model has choices', async () => {
   const input = { ...props(), showReasoningControl: true }
   const screen = await render(<FloatingComposer {...input} />)

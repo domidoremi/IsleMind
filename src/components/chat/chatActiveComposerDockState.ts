@@ -1,8 +1,8 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { sendConversationMessage as sendMessage } from '@/presentation/features/conversations/conversationMessageCommand'
 import { useChatStore } from '@/store/chatStore'
-import { isConversationLocked } from '@/services/conversationLock'
+import { isConversationLocked, subscribeConversationLocks } from '@/services/conversationLock'
 
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import type { ChatActiveWorkspaceProps } from './chatActiveWorkspaceTypes'
@@ -97,6 +97,25 @@ type ChatActiveComposerDockStateProps = Pick<ChatActiveComposerDockProps,
   | 'scrollToLatestMessage'
 > & { onReplyStartFailure?: (conversationId: string) => void }
 
+function persistSystemPrompt(
+  conversationId: string, baseValue: string, value: string,
+  updateConversation: ChatActiveComposerDockStateProps['updateConversation'],
+) {
+  const save = () => {
+    const current = useChatStore.getState().conversations.find(item => item.id === conversationId)
+    // Applying a scene or deleting the conversation supersedes the local edit.
+    if (current?.systemPrompt === baseValue) updateConversation(conversationId, { systemPrompt: value })
+  }
+  if (!isConversationLocked(conversationId)) return save()
+  // The store ignores writes during compression. Keep only this edit until unlock,
+  // even if the user has switched to another conversation in the meantime.
+  const unsubscribe = subscribeConversationLocks(() => {
+    if (isConversationLocked(conversationId)) return
+    unsubscribe()
+    save()
+  })
+}
+
 export function useChatActiveComposerDockState({
   conversation: activeConversation,
   runtimeRepairIntent,
@@ -120,11 +139,11 @@ export function useChatActiveComposerDockState({
   safeStopMessage,
   scrollToLatestMessage,
 }: ChatActiveComposerDockStateProps) {
-  const [systemPromptDraft, setSystemPromptDraft] = useState(activeConversation.systemPrompt)
-  const systemPromptDraftRef = useRef({
+  const promptSource = useMemo(() => ({
     conversationId: activeConversation.id, value: activeConversation.systemPrompt,
-    baseValue: activeConversation.systemPrompt, dirty: false,
-  })
+  }), [activeConversation.id, activeConversation.systemPrompt])
+  const [systemPromptDraft, setSystemPromptDraft] = useState(promptSource.value)
+  const systemPromptDraftRef = useRef<{ source: typeof promptSource; baseValue: string; value: string } | null>(null)
   const systemPromptPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const flushSystemPrompt = useCallback(() => {
     if (systemPromptPersistTimerRef.current) {
@@ -132,26 +151,20 @@ export function useChatActiveComposerDockState({
       systemPromptPersistTimerRef.current = null
     }
     const pending = systemPromptDraftRef.current
-    if (!pending.dirty) return
-    const current = useChatStore.getState().conversations.find((item) => item.id === pending.conversationId)
-    pending.dirty = false
-    // Only local edits based on the current prompt may write back. Scene application
-    // and other external updates replace that base while this editor stays mounted.
-    if (!current || current.systemPrompt !== pending.baseValue) return
+    if (!pending || pending.baseValue === pending.value) return
+    const { source, baseValue, value } = pending
     pending.baseValue = pending.value
-    if (current.systemPrompt !== pending.value) updateConversation(pending.conversationId, { systemPrompt: pending.value })
+    persistSystemPrompt(source.conversationId, baseValue, value, updateConversation)
   }, [updateConversation])
 
-  useEffect(() => {
-    flushSystemPrompt()
-    systemPromptDraftRef.current = {
-      conversationId: activeConversation.id, value: activeConversation.systemPrompt,
-      baseValue: activeConversation.systemPrompt, dirty: false,
+  useLayoutEffect(() => {
+    systemPromptDraftRef.current = { source: promptSource, value: promptSource.value, baseValue: promptSource.value }
+    setSystemPromptDraft(promptSource.value)
+    return () => {
+      flushSystemPrompt()
+      systemPromptDraftRef.current = null
     }
-    setSystemPromptDraft(activeConversation.systemPrompt)
-  }, [activeConversation.id, activeConversation.systemPrompt, flushSystemPrompt])
-
-  useEffect(() => () => flushSystemPrompt(), [flushSystemPrompt])
+  }, [promptSource, flushSystemPrompt])
 
   const closeRuntimeRepairOverlays = useCallback(() => {
     setComposerPanel(null)
@@ -230,18 +243,16 @@ export function useChatActiveComposerDockState({
   }, [collapseQuickTools, flushSystemPrompt, submitWhileStreaming])
   const handleStop = useCallback(() => safeStopMessage(activeConversation.id), [activeConversation.id, safeStopMessage])
   const handleSystemPromptChange = useCallback((systemPrompt: string) => {
-    if (isConversationLocked(activeConversation.id)) return
-    systemPromptDraftRef.current = {
-      conversationId: activeConversation.id, value: systemPrompt,
-      baseValue: systemPromptDraftRef.current.baseValue, dirty: true,
-    }
+    const draft = systemPromptDraftRef.current
+    if (draft?.source !== promptSource || isConversationLocked(promptSource.conversationId)) return
+    draft.value = systemPrompt
     setSystemPromptDraft(systemPrompt)
     if (systemPromptPersistTimerRef.current) clearTimeout(systemPromptPersistTimerRef.current)
     systemPromptPersistTimerRef.current = setTimeout(() => {
       systemPromptPersistTimerRef.current = null
       flushSystemPrompt()
     }, SYSTEM_PROMPT_PERSIST_DEBOUNCE_MS)
-  }, [activeConversation.id, flushSystemPrompt])
+  }, [promptSource, flushSystemPrompt])
 
   return {
     applyRuntimeRepairIntentDraft,

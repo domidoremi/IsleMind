@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native'
 
-import { lockConversation } from '@/services/conversationLock'
+import { isConversationLocked, lockConversation } from '@/services/conversationLock'
 import { useChatStore } from '@/store/chatStore'
 import type { Conversation } from '@/types/chatContracts'
 
@@ -27,6 +27,7 @@ function replacePrompt(id: string, systemPrompt: string) {
 function mount(initialId = 'first') {
   const updateConversation = jest.fn((id: string, patch: Partial<Conversation>) => {
     if (updateConversation.mock.calls.length > 12) throw new Error('Unbounded prompt writeback')
+    if (isConversationLocked(id)) return
     useChatStore.setState(state => ({ conversations: state.conversations.map(row => row.id === id ? { ...row, ...patch } : row) }))
   })
   const callback = jest.fn()
@@ -124,6 +125,76 @@ it('flushes the previous conversation draft when switching and loads the next pr
   expect(mounted.result.current.systemPrompt).toBe('Second prompt')
   expect(useChatStore.getState().conversations[1].systemPrompt).toBe('Second prompt')
   await mounted.unmount()
+})
+
+it('ignores late input from the previous conversation without restarting the new prompt debounce', async () => {
+  const { view, updateConversation } = mount()
+  const mounted = await view
+  const editFirst = mounted.result.current.handleSystemPromptChange
+  await mounted.rerender({ id: 'second' })
+  await act(() => mounted.result.current.handleSystemPromptChange('Keep this edit'))
+  await act(() => jest.advanceTimersByTime(300))
+  await act(() => editFirst('Late first input'))
+  expect(mounted.result.current.systemPrompt).toBe('Keep this edit')
+  await act(() => jest.advanceTimersByTime(100))
+  expect(updateConversation).toHaveBeenCalledWith('second', { systemPrompt: 'Keep this edit' })
+  await mounted.unmount()
+  expect(updateConversation).toHaveBeenCalledTimes(1)
+})
+
+it('ignores an old clear action after a scene replaces the prompt', async () => {
+  const { view, updateConversation } = mount()
+  const mounted = await view
+  const editPreviousPrompt = mounted.result.current.handleSystemPromptChange
+  await act(() => replacePrompt('first', 'Scene prompt'))
+  await act(() => editPreviousPrompt(''))
+  await mounted.unmount()
+  expect(useChatStore.getState().conversations[0].systemPrompt).toBe('Scene prompt')
+  expect(updateConversation).not.toHaveBeenCalled()
+})
+
+it('does not restart prompt persistence from a late input after unmount', async () => {
+  const { view, updateConversation } = mount()
+  const mounted = await view
+  const edit = mounted.result.current.handleSystemPromptChange
+  await mounted.unmount()
+  await act(() => edit('Late input'))
+  await act(() => jest.advanceTimersByTime(400))
+  expect(updateConversation).not.toHaveBeenCalled()
+})
+
+it('saves the prompt once after a temporary lock outlasts the debounce and a conversation switch', async () => {
+  const { view, updateConversation } = mount()
+  const mounted = await view
+  await act(() => mounted.result.current.handleSystemPromptChange('Before compression'))
+  const release = lockConversation('first')
+  try {
+    await act(() => jest.advanceTimersByTime(400))
+    await mounted.rerender({ id: 'second' })
+    expect(updateConversation).not.toHaveBeenCalled()
+  } finally {
+    await act(release)
+  }
+  expect(useChatStore.getState().conversations[0].systemPrompt).toBe('Before compression')
+  expect(mounted.result.current.systemPrompt).toBe('Second prompt')
+  await mounted.unmount()
+  expect(updateConversation).toHaveBeenCalledTimes(1)
+})
+
+it('does not overwrite a scene that changed the prompt while its save was locked', async () => {
+  const { view, updateConversation } = mount()
+  const mounted = await view
+  await act(() => mounted.result.current.handleSystemPromptChange('Local edit'))
+  const release = lockConversation('first')
+  try {
+    await act(() => jest.advanceTimersByTime(400))
+    await act(() => replacePrompt('first', 'Scene prompt'))
+  } finally {
+    await act(release)
+  }
+  expect(mounted.result.current.systemPrompt).toBe('Scene prompt')
+  await mounted.unmount()
+  expect(updateConversation).not.toHaveBeenCalled()
 })
 
 it('flushes a pending user edit once on unmount', async () => {

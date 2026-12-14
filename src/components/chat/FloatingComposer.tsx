@@ -515,6 +515,7 @@ export function FloatingComposer({
           {toolsOpen ? renderComposerToolsPanel() : null}
           {promptOpen ? (
             <View
+              key={conversation.id}
               style={{ marginBottom: 5, borderRadius: panelRadius, padding: 10, backgroundColor: panelChromeSurface, borderWidth: subtleBorderWidth, borderColor: panelChromeBorder }}
             >
               <Text style={{ color: colors.textSecondary, fontSize: 11, fontWeight: '700', marginBottom: 6 }}>{t('chat.systemPrompt')}</Text>
