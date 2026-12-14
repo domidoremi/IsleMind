@@ -40,10 +40,12 @@ const provider = {
 } as AIProvider
 
 function options(providers: AIProvider[] = [provider]) {
+  const state = useSettingsStore.getState()
+  jest.spyOn(useSettingsStore, 'getState').mockReturnValue({ ...state, providers })
   return {
     active: true,
     providers,
-    settings: useSettingsStore.getState().settings,
+    settings: state.settings,
     conversation: null,
     composerOutputMode: 'auto' as const,
     modelAccessSettings: {},
@@ -76,6 +78,14 @@ it('restores the exact Unicode provider and model instead of their composed look
     lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId: preferred.id, model: preferred.models[0] } })
   const screen = await renderHook(() => useChatSetupWorkspaceState(input))
   expect(screen.result.current.setupConversation).toMatchObject({ providerId: preferred.id, model: preferred.models[0] })
+})
+
+it('displays the available model when a remembered model has left the catalog', async () => {
+  const input = options()
+  input.settings = normalizeSettingsIdentityPreferences({ ...input.settings,
+    lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId: provider.id, model: 'old-model' } })
+  const screen = await renderHook(() => useChatSetupWorkspaceState(input))
+  expect(screen.result.current.setupConversation.model).toBe('model-a')
 })
 
 it('carries the selected plan to a newly created conversation and clears it for a regular model', async () => {
@@ -115,6 +125,7 @@ it.each([
     const settingsState = useSettingsStore.getState()
     const state = useChatStore.getState()
     let liveProviders = explicitlySelectB ? [{ ...first, enabled: false }, second] : [first, second]
+    const input = options(liveProviders)
     let chatState = state
     const remember = jest.fn(async () => {})
     jest.spyOn(useSettingsStore, 'getState').mockImplementation(() => ({ ...settingsState, providers: liveProviders, rememberPreferredModel: remember }))
@@ -134,7 +145,6 @@ it.each([
     const dispatch = jest.fn()
     const admit = jest.spyOn(conversationProviderAdmissionRuntime, 'admitConversation')
     try {
-      const input = options(liveProviders)
       input.createConversation.mockImplementation((providerId, model) => {
         const conversation = { ...screen.result.current.setupConversation, id, providerId, model }
         chatState = { ...state, conversations: [conversation], currentId: id, draftConversationIds: new Set([id]) }
