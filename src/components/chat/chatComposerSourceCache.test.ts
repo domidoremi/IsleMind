@@ -1,4 +1,5 @@
 import {
+  COMPOSER_SOURCE_CACHE_TTL_MS,
   invalidateComposerSourceCache,
   loadComposerSourceSnapshot,
 } from './chatComposerSourceCache'
@@ -69,6 +70,30 @@ describe('chat composer source cache', () => {
     expect(first).toBe(second)
     expect(third).toBe(first)
     expect(calls).toEqual({ skills: 1, documents: 1, memories: 1 })
+  })
+
+  it('expires snapshots on monotonic time when the system clock moves backward', async () => {
+    jest.useFakeTimers()
+    try {
+      let loadCount = 0
+      const loaders = {
+        loadSkills: async () => [createSkill(`skill-${++loadCount}`)],
+        loadDocuments: async () => [],
+        loadMemories: async () => [],
+      }
+      const initial = await loadComposerSourceSnapshot(loaders)
+      jest.setSystemTime(Date.now() - COMPOSER_SOURCE_CACHE_TTL_MS * 10)
+      const beforeExpiry = await loadComposerSourceSnapshot(loaders)
+      expect(beforeExpiry).toBe(initial)
+      expect(loadCount).toBe(1)
+
+      await jest.advanceTimersByTimeAsync(COMPOSER_SOURCE_CACHE_TTL_MS)
+      const afterExpiry = await loadComposerSourceSnapshot(loaders)
+      expect(afterExpiry).not.toBe(initial)
+      expect(loadCount).toBe(2)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('fails open per optional source without hiding a successful source', async () => {
@@ -158,6 +183,30 @@ describe('chat composer source cache', () => {
       },
     })
     expect(cached).toBe(fresh)
+  })
+
+  it('does not restart an invalidated read after the last subscriber leaves', async () => {
+    const gate = deferred<SkillDefinition[]>()
+    const loadSkills = jest.fn(() => gate.promise)
+    const leaving = new AbortController()
+    const pending = loadComposerSourceSnapshot({
+      loadSkills, loadDocuments: async () => [], loadMemories: async () => [],
+    }, leaving.signal, 'reload')
+    invalidateComposerSourceCache()
+    leaving.abort()
+    gate.resolve([])
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(loadSkills).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates a source cancellation without retrying it as cache invalidation', async () => {
+    const error = Object.assign(new Error('Read cancelled'), { name: 'AbortError' })
+    const loadSkills = jest.fn().mockRejectedValueOnce(error).mockResolvedValue([])
+    const pending = loadComposerSourceSnapshot({
+      loadSkills, loadDocuments: async () => [], loadMemories: async () => [],
+    }, new AbortController().signal, 'reload')
+    await expect(pending).rejects.toBe(error)
+    expect(loadSkills).toHaveBeenCalledTimes(1)
   })
 
   it('invalidates a resolved snapshot before the next read', async () => {

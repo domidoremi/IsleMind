@@ -205,7 +205,7 @@ export function useChatComposerSourceState({
       loadSkills: listSkills,
       loadDocuments: listComposerKnowledgeDocuments,
       loadMemories: listComposerMemories,
-    }, controller.signal)
+    }, controller.signal, 'reload')
     void loadPromise.then(({ skills, documents, memories }) => {
       if (cancelled || controller.signal.aborted) return
       if (skillsCommitRevisionRef.current === skillsRevisionAtLoadStart) setSkills(skills)

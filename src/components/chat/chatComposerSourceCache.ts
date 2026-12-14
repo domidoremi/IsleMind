@@ -95,13 +95,14 @@ function startComposerSourceLoad(loaders: ComposerSourceLoaders): ComposerSource
       generation === cacheGeneration &&
       inFlight?.token === token
     ) {
-      cache = { expiresAt: Date.now() + COMPOSER_SOURCE_CACHE_TTL_MS, snapshot }
+      cache = { expiresAt: globalThis.performance.now() + COMPOSER_SOURCE_CACHE_TTL_MS, snapshot }
     }
     return snapshot
   }).finally(() => {
     if (inFlight?.token === token) inFlight = null
   })
-  const entry = { token, controller, promise }
+  // A storage read may still be waiting even after its snapshot is invalidated.
+  const entry = { token, controller, promise: awaitWithAbort(promise, controller.signal) }
   inFlight = entry
   return entry
 }
@@ -109,10 +110,20 @@ function startComposerSourceLoad(loaders: ComposerSourceLoaders): ComposerSource
 export async function loadComposerSourceSnapshot(
   loaders: ComposerSourceLoaders,
   signal?: AbortSignal,
+  onInvalidation: 'abort' | 'reload' = 'abort',
 ): Promise<ComposerSourceSnapshot> {
-  if (signal?.aborted) throw createAbortError()
-  const now = Date.now()
-  if (cache && cache.expiresAt > now) return cache.snapshot
-  const entry = inFlight ?? startComposerSourceLoad(loaders)
-  return awaitWithAbort(entry.promise, signal)
+  while (!signal?.aborted) {
+    if (cache && cache.expiresAt > globalThis.performance.now()) return cache.snapshot
+    const generation = cacheGeneration
+    const entry = inFlight ?? startComposerSourceLoad(loaders)
+    try {
+      const snapshot = await awaitWithAbort(entry.promise, signal)
+      if (generation === cacheGeneration) return snapshot
+      throw createAbortError()
+    } catch (error) {
+      // Only an explicit invalidation can start another shared read.
+      if (onInvalidation === 'abort' || generation === cacheGeneration) throw error
+    }
+  }
+  throw createAbortError()
 }
