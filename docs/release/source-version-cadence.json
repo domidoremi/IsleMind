@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.172",
-  "sourceAndroidVersionCode": 297,
-  "includedThroughCommit": "6193b8d8c290e99e44a2f2c05596e0fcfac8a3f0",
+  "sourceVersion": "1.1.173",
+  "sourceAndroidVersionCode": 298,
+  "includedThroughCommit": "cb8a653e46c16246e9c4715b7828913ab3865bc4",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.171",
-    "previousVersionCommit": "53f38dcd1c8a08e7f4f4041787e56b30324beeea",
-    "previousIncludedThroughCommit": "df8931c1c0b63bb0095cbed415ba3ce76cb3f80f",
+    "previousVersion": "1.1.172",
+    "previousVersionCommit": "d2ea1461c1a42f1165ec10f7b80b90de1ebd4787",
+    "previousIncludedThroughCommit": "6193b8d8c290e99e44a2f2c05596e0fcfac8a3f0",
     "verifiedLatestPushes": [
-      "7f018969444fab613558662828f23e414f752691",
-      "f4f64cacccee7f6af1b4cab5eeac2ce52daf537d",
-      "6193b8d8c290e99e44a2f2c05596e0fcfac8a3f0"
+      "6ef60790684f8f025ca666cacb1e08d25b29fd9a",
+      "cb8a653e46c16246e9c4715b7828913ab3865bc4"
     ],
-    "checkpointReason": "修复前复现了重开工作区审核仍显示上次的私密记忆计数、后台页面取消当前审核和离开页面时请求仍在继续。重开后加载失败与重试、跨页面请求隔离、失焦取消和忽略迟到结果的回归通过。截断历史只写入目标会话，另 80 条记录保持不变。聊天会话、消息命令、酒馆界面、架构契约、类型检查及 Jest 107 项通过。Android 真机和浏览器页面还没验证。"
+    "checkpointReason": "修复缺失消息更新和截断触发无效写入的问题，并让未发送分支消息编辑继续遵循草稿保存规则；服务商 embedding 不可用且诊断日志失败时，知识检索仍会退回本地向量。聊天会话、消息命令、77 项聊天 Jest、知识检索应用层/组合根/索引和版本元数据 99 项 Jest、TypeScript 检查通过。Android 真机和浏览器页面还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
