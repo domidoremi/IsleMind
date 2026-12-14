@@ -116,10 +116,14 @@ export function getConversationStoreRestoreRevision(): number {
   return restoreRevision
 }
 
+export function isConversationStoreRevisionCurrent(revision: number): boolean {
+  return !isConversationStoreRestoreBlocked() && revision === getConversationStoreRestoreRevision()
+}
+
 export function captureConversationRestoreWriteGuard(): () => void {
   const revision = getConversationStoreRestoreRevision()
   return () => {
-    if (isConversationStoreRestoreBlocked() || revision !== getConversationStoreRestoreRevision()) {
+    if (!isConversationStoreRevisionCurrent(revision)) {
       throw new Error(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
     }
   }

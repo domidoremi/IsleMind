@@ -46,11 +46,92 @@ function fixture() {
 it('reconstructs durable pause attention without cancelling or resuming its owner', async () => {
   const fx = fixture()
   await fx.controller.recoverStale('owned-conversation')
-  expect(fx.ports.recoverProjection).toHaveBeenCalledWith(fx.run)
+  expect(fx.ports.recoverProjection).toHaveBeenCalledWith(fx.run, expect.any(Function))
   expect(fx.ports.cancelResponseRun).not.toHaveBeenCalled()
   expect(fx.ports.updateMessage).not.toHaveBeenCalled()
   expect(fx.ports.finishCancelledTask).not.toHaveBeenCalled()
   expect(fx.message.status).toBe('streaming')
+})
+
+function pausedFixture() {
+  const fx = fixture()
+  const conversation = fx.ports.getConversation('owned-conversation')!
+  fx.message.responseLifecycle = { stage: 'paused', startedAt: 100, stageStartedAt: 120, history: [] }
+  const restored = { ...fx.message, content: 'Restored partial answer' }
+  const restore = () => withConversationStoreRestore(async () => {
+    conversation.messages = [restored]
+    fx.ports.getMessage = () => restored
+  })
+  return { ...fx, conversation, restored, restore }
+}
+
+it.each(['paused', 'succeeded', 'missing'] as const)('discards a %s lookup after a same-ID restore', async status => {
+  const fx = pausedFixture()
+  jest.mocked(fx.ports.getLatestResponseRun).mockImplementationOnce(async () => {
+    await fx.restore()
+    return status === 'missing' ? undefined : { ...fx.run, status }
+  })
+
+  await fx.controller.recoverStale(fx.conversation.id)
+  expect(fx.ports.recoverProjection).not.toHaveBeenCalled()
+  expect(fx.ports.commitStreamingBuffers).not.toHaveBeenCalled()
+  expect(fx.ports.updateMessage).not.toHaveBeenCalled()
+  expect(fx.ports.finishCancelledTask).not.toHaveBeenCalled()
+  expect(fx.ports.flushStreamingMessage).not.toHaveBeenCalled()
+})
+
+it.each(['lookup', 'cancellation'] as const)('rejects an old stop if the backup changes during %s', async phase => {
+  const fx = pausedFixture()
+  jest.mocked(fx.ports.getLatestResponseRun).mockImplementationOnce(async () => {
+    if (phase === 'lookup') await fx.restore()
+    return fx.run
+  })
+  jest.mocked(fx.ports.cancelResponseRun).mockImplementationOnce(async () => {
+    if (phase === 'cancellation') await fx.restore()
+    return { ...fx.run, status: 'cancelled' }
+  })
+
+  await expect(fx.controller.stop(fx.conversation.id)).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+  expect(fx.ports.cancelResponseRun).toHaveBeenCalledTimes(phase === 'lookup' ? 0 : 1)
+  expect(fx.ports.recoverProjection).not.toHaveBeenCalled()
+  expect(fx.ports.updateMessage).not.toHaveBeenCalled()
+})
+
+it.each(['stop', 'recoverStale'] as const)('keeps the restore guard through asynchronous %s projection', async action => {
+  const fx = pausedFixture()
+  fx.run.status = 'succeeded'
+  const writes: string[] = []
+  jest.mocked(fx.ports.recoverProjection).mockImplementationOnce(async (run, isCurrent) => {
+    expect(isCurrent()).toBe(true)
+    await fx.restore()
+    if (isCurrent()) writes.push(run.id)
+  })
+  const operation = fx.controller[action](fx.conversation.id)
+  if (action === 'stop') await expect(operation).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+  else await operation
+  expect(fx.ports.recoverProjection).toHaveBeenCalledTimes(1)
+  expect(writes).toEqual([])
+})
+
+it('lets a restored chat stop its own paused reply while the old lookup settles', async () => {
+  const fx = pausedFixture()
+  let finishOld!: (run: AssistantRun) => void, finishNew!: (run: AssistantRun) => void
+  const lookup = jest.mocked(fx.ports.getLatestResponseRun)
+    .mockReturnValueOnce(new Promise(resolve => { finishOld = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { finishNew = resolve }))
+  jest.mocked(fx.ports.recoverProjection).mockImplementationOnce(async () => { fx.restored.status = 'cancelled' })
+
+  const oldStop = fx.controller.stop(fx.conversation.id)
+  await fx.restore()
+  const newStop = fx.controller.stop(fx.conversation.id)
+  expect(lookup).toHaveBeenCalledTimes(2)
+  finishOld(fx.run)
+  await expect(oldStop).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+  expect(fx.ports.cancelResponseRun).not.toHaveBeenCalled()
+  expect(fx.controller.stop(fx.conversation.id)).toBe(newStop)
+  finishNew({ ...fx.run, status: 'cancelled' })
+  await newStop
+  expect(fx.ports.recoverProjection).toHaveBeenCalledTimes(1)
 })
 
 it.each(['empty', 'partial', 'reported'] as const)('stops live %s output without inventing or replacing usage', kind => {
