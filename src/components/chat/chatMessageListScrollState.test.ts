@@ -643,6 +643,84 @@ it('follows measured content growth at the bottom, stops when reading, and resum
 })
 
 it.each([
+  { platform: 'ios', phase: 'drag', distance: 0 },
+  { platform: 'android', phase: 'momentum', distance: 0 },
+  { platform: 'android', phase: 'drag', distance: 160 },
+])('preserves follow intent when covered mid-$phase on $platform ($distance from bottom)', async ({ platform, phase, distance }) => {
+  const original = Platform.OS
+  Object.defineProperty(Platform, 'OS', { value: platform, configurable: true })
+  try {
+    const { props, scroll } = fixture()
+    const { result, rerender } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+    let height = 1_200
+    const offset = height - viewportHeight - distance
+    scroll.mockImplementation(() => result.current.handleListScroll(scrollEvent(height - viewportHeight, height)))
+    await act(() => {
+      result.current.handleListLayout(listLayout)
+      result.current.handleListContentSizeChange(360, height)
+      result.current.handleListLoad()
+    })
+    await advance()
+    scroll.mockClear()
+    await act(() => {
+      result.current.handleListScrollBeginDrag()
+      if (phase === 'momentum') {
+        result.current.handleListScrollEndDrag()
+        result.current.handleListMomentumScrollBegin()
+      }
+      result.current.handleListScroll(scrollEvent(offset, height))
+    })
+    // The native view disappears without a final drag or momentum event.
+    await rerender({ ...props, active: false })
+    await rerender(props)
+    await advance()
+    height += 48
+    await act(() => result.current.handleListContentSizeChange(360, height))
+    await advance()
+    expect(props.lastScrollOffset.current).toBe(distance ? offset : height - viewportHeight)
+    if (distance) expect(scroll).not.toHaveBeenCalled()
+    expect(props.setPagerGestureLocked).toHaveBeenLastCalledWith(false)
+  } finally {
+    Object.defineProperty(Platform, 'OS', { value: original, configurable: true })
+  }
+})
+
+it.each(['covered', 'replaced'])('ignores late native gesture callbacks from a %s conversation', async change => {
+  const { props } = fixture()
+  const { result, rerender } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  const previous = result.current
+  await rerender(change === 'covered' ? { ...props, active: false } : { ...props, conversationId: 'second' })
+  const lockCalls = (props.setPagerGestureLocked as jest.Mock).mock.calls.length
+  await act(() => {
+    previous.handleListTouchStart()
+    previous.handleListScrollBeginDrag()
+    previous.handleListScrollEndDrag()
+    previous.handleListMomentumScrollBegin()
+    previous.handleListMomentumScrollEnd()
+    previous.handleListTouchEnd()
+  })
+  await advance()
+  expect(props.setPagerGestureLocked).toHaveBeenCalledTimes(lockCalls)
+  expect(props.autoStickToBottom.current).toBe(true)
+})
+
+it('cancels a pending native drag release without unlocking the overlay', async () => {
+  const { props } = fixture()
+  const setLocked = jest.fn()
+  props.setPagerGestureLocked = setLocked
+  const { result, rerender } = await renderHook(useChatMessageListScrollController, { initialProps: props })
+  await act(() => {
+    result.current.handleListScrollBeginDrag()
+    result.current.handleListScrollEndDrag()
+  })
+  setLocked.mockClear()
+  await rerender({ ...props, active: false, pagerGesturePersistentlyLocked: true })
+  await rerender(props)
+  await advance()
+  expect(setLocked).not.toHaveBeenCalled()
+})
+
+it.each([
   { scenario: 'aligns deferred growth after a no-fling drag ends at the bottom', distance: 0, growth: 48, aligns: true },
   { scenario: 'preserves an older reading position despite growth during momentum', distance: 160, growth: 48, aligns: false },
   { scenario: 'does not correct a near-bottom drag without new layout', distance: 32, growth: 0, aligns: false },

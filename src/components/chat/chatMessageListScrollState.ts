@@ -270,7 +270,7 @@ export function useChatMessageListScrollController({
     })
   }, [assistantNavigationItems, assistantNavigationSignature, autoStickToBottom, conversationId, latestAssistantNavigationId])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     persistentPagerGestureLockRef.current = pagerGesturePersistentlyLocked
   }, [pagerGesturePersistentlyLocked])
 
@@ -297,6 +297,17 @@ export function useChatMessageListScrollController({
     }
     pagerGestureScrollReleaseTimer.current = setTimeout(release, delayMs)
   }, [clearPagerGestureScrollReleaseTimer, setPagerGestureLocked])
+
+  const cancelScrollInteraction = useCallback(() => {
+    userScrollInteractionActive.current = false
+    userDragMomentumEligible.current = false
+    androidGestureLayoutChanged.current = false
+    if (userDragMomentumEligibilityTimer.current) {
+      clearTimeout(userDragMomentumEligibilityTimer.current)
+      userDragMomentumEligibilityTimer.current = null
+    }
+    releasePagerGestureAfterMessageScroll()
+  }, [releasePagerGestureAfterMessageScroll])
 
   const commitMessageScrollViewport = useCallback((nextViewport: MessageScrollViewport) => {
     const previous = messageScrollViewportRef.current
@@ -336,15 +347,7 @@ export function useChatMessageListScrollController({
       ids: new Set(allMessages.map((message) => message.id)),
       keys: new Set(messages.map(messageObservationKey)),
     }
-    userScrollInteractionActive.current = false
-    userDragMomentumEligible.current = false
-    androidGestureLayoutChanged.current = false
-    if (userDragMomentumEligibilityTimer.current) {
-      clearTimeout(userDragMomentumEligibilityTimer.current)
-      userDragMomentumEligibilityTimer.current = null
-    }
-    clearPagerGestureScrollReleaseTimer()
-    if (!persistentPagerGestureLockRef.current) setPagerGestureLocked?.(false)
+    cancelScrollInteraction()
     clearPendingMessageScrolls()
     clearAssistantNavigationJumpTimer()
     setAssistantNavigationJumping(false)
@@ -353,21 +356,20 @@ export function useChatMessageListScrollController({
     autoStickToBottom.current = true
     lastScrollOffset.current = 0
     lastLayoutScrollAt.current = -Infinity
-  }, [autoStickToBottom, clearAssistantNavigationHideTimer, clearAssistantNavigationJumpTimer, clearPagerGestureScrollReleaseTimer, clearPendingMessageScrolls, conversationId, lastScrollOffset, resetChromeScrollAccumulator, restoreChrome, setActiveActionMessageId, setPagerGestureLocked])
+  }, [autoStickToBottom, cancelScrollInteraction, clearAssistantNavigationHideTimer, clearAssistantNavigationJumpTimer, clearPendingMessageScrolls, conversationId, lastScrollOffset, resetChromeScrollAccumulator, restoreChrome, setActiveActionMessageId])
 
   useEffect(() => {
     return () => {
       clearPendingMessageScrolls()
       clearAssistantNavigationJumpTimer()
-      if (userDragMomentumEligibilityTimer.current) clearTimeout(userDragMomentumEligibilityTimer.current)
-      clearPagerGestureScrollReleaseTimer()
-      if (!persistentPagerGestureLockRef.current) setPagerGestureLocked?.(false)
+      cancelScrollInteraction()
     }
-  }, [clearAssistantNavigationJumpTimer, clearPendingMessageScrolls, clearPagerGestureScrollReleaseTimer, setPagerGestureLocked])
+  }, [cancelScrollInteraction, clearAssistantNavigationJumpTimer, clearPendingMessageScrolls])
 
   useLayoutEffect(() => {
     if (!active) {
-      androidGestureLayoutChanged.current = false
+      // Native lists can disappear without sending drag or momentum end.
+      if (Platform.OS !== 'web') cancelScrollInteraction()
       assistantNavigationFocused.current = false
       assistantNavigationGestureActive.current = false
       clearAssistantNavigationHideTimer()
@@ -375,7 +377,7 @@ export function useChatMessageListScrollController({
       clearPendingMessageScrolls()
     }
     return clearPendingMessageScrolls
-  }, [active, conversationId, clearAssistantNavigationHideTimer, clearPendingMessageScrolls])
+  }, [active, conversationId, cancelScrollInteraction, clearAssistantNavigationHideTimer, clearPendingMessageScrolls])
 
   const beginMessageFocus = useCallback(() => {
     clearPendingMessageScrolls()
@@ -548,17 +550,19 @@ export function useChatMessageListScrollController({
   }, [canScroll, isListLoaded, bottomScroll.pending, readingPosition.pending, readingPosition.record, messageFocusScroll.pending, activeActionMessageId, assistantNavigationVisible, autoStickToBottom, chromeCollapsed, collapseChrome, commitMessageScrollViewport, lastScrollOffset, latestAssistantNavigationId, requestMessageLayoutScroll, resetChromeScrollAccumulator, restoreChrome, revealAssistantNavigation, setActiveActionMessageId])
 
   const handleListTouchStart = useCallback(() => {
+    if (!canScroll()) return
     cancelMessageFocusScroll()
     Keyboard.dismiss()
     lockPagerGestureForMessageScroll()
-  }, [cancelMessageFocusScroll, lockPagerGestureForMessageScroll])
+  }, [canScroll, cancelMessageFocusScroll, lockPagerGestureForMessageScroll])
 
   const handleListTouchEnd = useCallback(() => {
-    if (userScrollInteractionActive.current || userDragMomentumEligible.current) return
+    if (!canScroll() || userScrollInteractionActive.current || userDragMomentumEligible.current) return
     releasePagerGestureAfterMessageScroll(MESSAGE_LIST_TOUCH_PAGER_GESTURE_RELEASE_DELAY_MS)
-  }, [releasePagerGestureAfterMessageScroll])
+  }, [canScroll, releasePagerGestureAfterMessageScroll])
 
   const handleListScrollBeginDrag = useCallback(() => {
+    if (!canScroll()) return
     cancelMessageFocusScroll()
     resetChromeScrollAccumulator()
     lockPagerGestureForMessageScroll()
@@ -573,13 +577,14 @@ export function useChatMessageListScrollController({
     androidGestureLayoutChanged.current = false
     autoStickToBottom.current = false
     clearPendingMessageScrolls()
-  }, [cancelMessageFocusScroll, autoStickToBottom, clearPendingMessageScrolls, lockPagerGestureForMessageScroll, resetChromeScrollAccumulator, revealAssistantNavigation])
+  }, [canScroll, cancelMessageFocusScroll, autoStickToBottom, clearPendingMessageScrolls, lockPagerGestureForMessageScroll, resetChromeScrollAccumulator, revealAssistantNavigation])
 
   const restoreAutoStickIfNearBottom = useCallback(() => {
     if (!messageScrollViewportRef.current.awayFromBottom) autoStickToBottom.current = true
   }, [autoStickToBottom])
 
   const handleListScrollEndDrag = useCallback(() => {
+    if (!canScroll()) return
     userScrollInteractionActive.current = false
     restoreAutoStickIfNearBottom()
     if (userDragMomentumEligibilityTimer.current) clearTimeout(userDragMomentumEligibilityTimer.current)
@@ -589,10 +594,10 @@ export function useChatMessageListScrollController({
       androidGestureLayoutChanged.current = false
     }, MESSAGE_LIST_MOMENTUM_ELIGIBILITY_MS)
     releasePagerGestureAfterMessageScroll(MESSAGE_LIST_MOMENTUM_ELIGIBILITY_MS + 40)
-  }, [releasePagerGestureAfterMessageScroll, restoreAutoStickIfNearBottom])
+  }, [canScroll, releasePagerGestureAfterMessageScroll, restoreAutoStickIfNearBottom])
 
   const handleListMomentumScrollBegin = useCallback(() => {
-    if (!userDragMomentumEligible.current) return
+    if (!canScroll() || !userDragMomentumEligible.current) return
     lockPagerGestureForMessageScroll()
     revealAssistantNavigation()
     if (userDragMomentumEligibilityTimer.current) {
@@ -602,7 +607,7 @@ export function useChatMessageListScrollController({
     userScrollInteractionActive.current = true
     autoStickToBottom.current = false
     clearPendingMessageScrolls()
-  }, [autoStickToBottom, clearPendingMessageScrolls, lockPagerGestureForMessageScroll, revealAssistantNavigation])
+  }, [autoStickToBottom, canScroll, clearPendingMessageScrolls, lockPagerGestureForMessageScroll, revealAssistantNavigation])
 
   const interruptWebProgrammaticScroll = useCallback(() => {
     cancelMessageFocusScroll()
@@ -611,40 +616,23 @@ export function useChatMessageListScrollController({
     autoStickToBottom.current = false
   }, [autoStickToBottom, cancelMessageFocusScroll, clearPendingMessageScrolls])
 
-  const cancelWebScrollInteraction = useCallback(() => {
-    userScrollInteractionActive.current = false
-    userDragMomentumEligible.current = false
-    if (userDragMomentumEligibilityTimer.current) {
-      clearTimeout(userDragMomentumEligibilityTimer.current)
-      userDragMomentumEligibilityTimer.current = null
-    }
-    releasePagerGestureAfterMessageScroll()
-  }, [releasePagerGestureAfterMessageScroll])
-
   const webScrollIntent = useChatWebScrollIntent({ active, conversationId, listRef,
     onStart: handleListScrollBeginDrag, onIntent: interruptWebProgrammaticScroll,
-    onEnd: handleListScrollEndDrag, onCancel: cancelWebScrollInteraction })
+    onEnd: handleListScrollEndDrag, onCancel: cancelScrollInteraction })
 
   const handleListMomentumScrollEnd = useCallback(() => {
-    if (scrollOwnerRef.current.conversationId !== conversationId) return
+    if (!canScroll()) return
     const layoutChangedWhileDragging = userDragMomentumEligible.current && androidGestureLayoutChanged.current
-    androidGestureLayoutChanged.current = false
-    userScrollInteractionActive.current = false
-    userDragMomentumEligible.current = false
-    if (userDragMomentumEligibilityTimer.current) {
-      clearTimeout(userDragMomentumEligibilityTimer.current)
-      userDragMomentumEligibilityTimer.current = null
-    }
     resetChromeScrollAccumulator()
     restoreAutoStickIfNearBottom()
-    releasePagerGestureAfterMessageScroll()
+    cancelScrollInteraction()
     const { awayFromBottom, contentHeight, viewportHeight, scrollY } = messageScrollViewportRef.current
     // Android sends momentum end even for a slow release. Only replay a
     // layout correction the gesture suppressed, without pulling back readers.
     if (layoutChangedWhileDragging && !awayFromBottom && contentHeight - viewportHeight - scrollY >= 2) {
       requestMessageLayoutScroll()
     }
-  }, [conversationId, releasePagerGestureAfterMessageScroll, requestMessageLayoutScroll, resetChromeScrollAccumulator, restoreAutoStickIfNearBottom])
+  }, [canScroll, cancelScrollInteraction, requestMessageLayoutScroll, resetChromeScrollAccumulator, restoreAutoStickIfNearBottom])
 
   const handleListLayout = useCallback((event: LayoutChangeEvent) => {
     const viewportHeight = Math.ceil(event.nativeEvent.layout.height)
