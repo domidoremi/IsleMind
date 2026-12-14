@@ -1265,10 +1265,7 @@ it.each((['back', 'covered', 'changed conversation', 'restored with the same con
         }))
         expect(useChatStore.getState().currentId).toBe(source.id)
         expect(view.getByTestId('selection-route-active')).toHaveTextContent(/^true$/)
-        if (phase === 'shown') {
-          await act(async () => { activateOldConfirmation?.({ nativeEvent: {} }); await pending })
-          activateOldConfirmation = undefined
-        }
+        expect(view.queryByText('agentTasks.confirmation')).toBeNull()
       } else await act(() => {
         if (navigation === 'back') router.back()
         if (navigation === 'covered') router.push('/settings')

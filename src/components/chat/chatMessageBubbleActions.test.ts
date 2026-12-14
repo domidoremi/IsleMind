@@ -443,12 +443,14 @@ it.each((['departure', 'restore'] as const).flatMap(change =>
   const diffSignal = jest.mocked(loadWorkspaceEditReview).mock.calls[0][1]
   if (change === 'restore') await withConversationStoreRestore(async () => undefined)
   else lifetime.abort()
+  const cancelledBeforeResult = diffSignal.aborted
   if (outcome === 'success') finish('Exact diff')
   else fail(new Error('Preview unavailable'))
   await pending
   await Promise.resolve()
   await Promise.resolve()
-  expect(diffSignal.aborted).toBe(true)
+  expect(cancelledBeforeResult).toBe(true)
+  expect(lifetime.signal.aborted).toBe(change === 'departure')
   expect(reviewed).toBe(false)
   expect(dialog.confirm).not.toHaveBeenCalled()
   expect(dialog.toast).not.toHaveBeenCalled()
@@ -474,11 +476,13 @@ it.each((['departure', 'restore'] as const).flatMap(change =>
   const signal = dialog.confirm.mock.calls[0][0].signal as AbortSignal | undefined
   if (change === 'restore') await withConversationStoreRestore(async () => undefined)
   else lifetime.abort()
+  const cancelledBeforeDecision = signal?.aborted
   finish(true)
   await pending
   await Promise.resolve()
   await Promise.resolve()
-  expect(signal?.aborted).toBe(true)
+  expect(cancelledBeforeDecision).toBe(true)
+  expect(lifetime.signal.aborted).toBe(change === 'departure')
   expect(reviewed).toBe(false)
   expect(dialog.toast).not.toHaveBeenCalled()
 })

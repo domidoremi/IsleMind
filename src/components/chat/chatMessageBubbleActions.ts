@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 import { createElement, type ReactNode } from 'react'
 
 import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
+import { abortOnConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import {
   confirmConversationAction,
   copyConversationMessageFinalText,
@@ -169,6 +170,7 @@ export function confirmActionForMessage({
   reviewingActions.set(key, isCurrent)
   let decision: boolean | 'decline' | undefined
   const controller = new AbortController()
+  const detach = abortOnConversationStoreRestore(controller)
   const abort = () => controller.abort()
   signal?.addEventListener('abort', abort, { once: true })
   if (signal?.aborted) abort()
@@ -219,6 +221,7 @@ export function confirmActionForMessage({
       })
     })
     .finally(() => {
+      detach()
       signal?.removeEventListener('abort', abort)
       controller.abort()
       if (reviewingActions.get(key) === isCurrent) reviewingActions.delete(key)
