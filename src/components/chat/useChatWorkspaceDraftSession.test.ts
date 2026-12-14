@@ -1,10 +1,14 @@
 import { act, renderHook } from '@testing-library/react-native'
 import { notifyConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
-import { bindConversationStorePersistence, deleteConversationRecord, releaseConversationStorePersistence } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { createConversationMessageController } from '@/presentation/features/conversations/conversationMessageController'
+import {
+  bindConversationStorePersistence, CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR, deleteConversationRecord,
+  notifyConversationEditorInvalidation, releaseConversationStorePersistence, withConversationStoreRestore,
+} from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { ConversationStorePersistencePort } from '@/modules/conversations'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import { discardChatWorkspaceDraftSession, useChatWorkspaceDraftSession } from './useChatWorkspaceDraftSession'
-import { applyStreamingIntentDraft, cancelPendingStreamingMessage, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
+import { applyStreamingIntentDraft, cancelPendingStreamingMessage, sendActiveChatMessage, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
 
 const conversation: Conversation = { id: 'original', title: 'Original', providerId: 'fixture', model: 'fixture',
   systemPrompt: '', temperature: 0.7, maxTokens: 1024, messages: [], createdAt: 0, updatedAt: 0 }
@@ -63,6 +67,56 @@ it('restores a late send failure to the original chat after the workspace switch
   const original = await renderHook(useChatWorkspaceDraftSession, { initialProps: conversation.id })
   expect(original.result.current.quickStartDraft).toEqual(expect.objectContaining({ content: draft().content,
     attachments: [attachment], restoreIfEmpty: true }))
+})
+
+it('lets a restored conversation send while the old queued document read is still settling', async () => {
+  const read = deferred<void>()
+  const nextRead = deferred<void>()
+  const releaseDraft = jest.fn()
+  const onSendFailure = jest.fn()
+  let current = conversation
+  const controller = createConversationMessageController({
+    prepareAttachments: async items => {
+      if (items.length) await (current === conversation ? read : nextRead).promise
+      return []
+    },
+    createMessageId: () => 'new-turn', normalizeContent: text => text, now: () => 1,
+    estimateTextTokens: jest.fn(), buildEstimatedUsage: jest.fn(), dispatchLegacyMessage: jest.fn(),
+    store: { getConversation: () => current, getPendingHistoryRemoval: () => undefined, setError: jest.fn(),
+      async commitUserMessage(_id, message) { return current = { ...current, messages: [...current.messages, message] } } },
+  })
+  const sendMessage = jest.fn(controller.send)
+  const sendNext = () => sendActiveChatMessage({ conversation: current, content: 'New question', attachments: [],
+    requestedOutput: 'reply', sendMessage })
+  const owner = await renderHook(() => {
+    const session = useChatWorkspaceDraftSession(current.id)
+    usePendingStreamingMessageDispatch({ ...session, active: true, isStreaming: false, conversation: current,
+      onApplyStarter: session.applyQuickStartDraft, onSendFailure, sendMessage })
+    return session
+  })
+  await act(() => owner.result.current.setPendingStreamingMessage({ ...queued(), draftSubmissionId: 'old-turn', releaseDraft }))
+  expect(sendMessage).toHaveBeenCalledTimes(1)
+  expect(owner.result.current.pendingStreamingMessage).toBeNull()
+  await act(async () => withConversationStoreRestore(async () => {
+    current = { ...conversation, title: 'Restored from backup' }
+    notifyConversationEditorInvalidation(new Set([current.id]))
+  }))
+  try {
+    await expect(sendNext()).resolves.toBeUndefined()
+    await act(() => owner.result.current.setPendingStreamingMessage({ ...queued(), draftSubmissionId: 'new-queue' }))
+    expect(sendMessage).toHaveBeenCalledTimes(3)
+    await act(async () => {
+      read.resolve()
+      await expect(sendMessage.mock.results[0].value).rejects.toThrow(CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR)
+    })
+    await expect(sendNext()).rejects.toThrow('streaming_draft_already_pending')
+  } finally {
+    await act(async () => { read.resolve(); nextRead.resolve(); await Promise.allSettled(sendMessage.mock.results.map(item => item.value)) })
+  }
+  expect(current.messages.map(item => item.id)).toEqual(['new-turn', 'new-queue'])
+  expect(releaseDraft).toHaveBeenCalledTimes(1)
+  expect(onSendFailure).not.toHaveBeenCalled()
+  expect(owner.result.current.quickStartDraft).toBeNull()
 })
 
 it('returns a cancelled queue once, preserves an existing handoff, and consumes it across route remounts', async () => {

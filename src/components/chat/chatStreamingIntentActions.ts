@@ -6,13 +6,14 @@ import type { Attachment, Conversation } from '@/types/chatContracts'
 import { assertConversationUnlocked, isConversationLocked } from '@/services/conversationLock'
 import { deferConversationComposerDraft, holdQueuedConversationComposerDraft, subscribeConversationComposerDraftReset } from '@/presentation/features/conversations/conversationComposerDraftCommand'
 import type { ConversationMessageInput } from '@/presentation/features/conversations/conversationMessageController'
+import { getConversationStoreRestoreRevision } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 
 import type { ComposerSendResult } from './composerDraftState'
 import type { StreamingInputIntent, StreamingInputProcessing } from './StreamingIntentSheet'
 
 const handledIntents = new WeakSet<IntentDraft>()
 const dispatchedMessages = new WeakSet<PendingStreamingMessage>()
-const admittingQueuedMessages = new Set<string>()
+const admittingQueuedMessages = new Map<string, number>()
 let resetEpoch = 0
 subscribeConversationComposerDraftReset(() => { resetEpoch += 1 })
 
@@ -102,9 +103,10 @@ export async function sendActiveChatMessage({
   // A lock acquired after render must reject so the optimistic draft is restored.
   const conversationId = conversation.id
   assertConversationUnlocked(conversationId)
-  // Capturing a queued attachment must finish before a newer turn in this chat can commit.
-  if (admittingQueuedMessages.has(conversationId)) throw new Error('streaming_draft_already_pending')
-  if (fromQueue) admittingQueuedMessages.add(conversationId)
+  // A restore cancels pending attachment reads. They can no longer commit to the restored history.
+  const restoreRevision = getConversationStoreRestoreRevision()
+  if (admittingQueuedMessages.get(conversationId) === restoreRevision) throw new Error('streaming_draft_already_pending')
+  if (fromQueue) admittingQueuedMessages.set(conversationId, restoreRevision)
   const epoch = resetEpoch
   let committed = false
   try {
@@ -119,12 +121,12 @@ export async function sendActiveChatMessage({
     })
   } catch (error) {
     if (!committed) throw error
-    if (epoch === resetEpoch) {
+    if (epoch === resetEpoch && restoreRevision === getConversationStoreRestoreRevision()) {
       // Feedback cannot turn a committed message back into an unsent draft.
       try { onReplyStartFailure?.(conversationId) } catch { /* The user turn is already saved. */ }
     }
   } finally {
-    if (fromQueue) admittingQueuedMessages.delete(conversationId)
+    if (fromQueue && admittingQueuedMessages.get(conversationId) === restoreRevision) admittingQueuedMessages.delete(conversationId)
   }
   if (!committed) return false
 }
@@ -177,10 +179,12 @@ export function usePendingStreamingMessageDispatch({
       || dispatchedMessages.has(pendingStreamingMessage)) return
     const queued = pendingStreamingMessage
     const epoch = resetEpoch
+    const restoreRevision = getConversationStoreRestoreRevision()
     dispatchedMessages.add(queued)
     setPendingStreamingMessage(null)
     const isCurrent = () => epoch === resetEpoch && queued.isCurrent?.() !== false
     const isVisible = () => foreground.current.active && foreground.current.conversationId === queued.conversationId
+      && restoreRevision === getConversationStoreRestoreRevision()
     const restore = async () => {
       if (queued.releaseDraft) {
         queued.releaseDraft()

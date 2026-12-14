@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react-native'
 import { captureConversationTextAttachments } from '@/modules/conversations'
 import { createConversationMessageController, type ConversationMessageInput } from '@/presentation/features/conversations/conversationMessageController'
+import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 import { CONVERSATION_LOCK_REASON, lockConversation } from '@/services/conversationLock'
 
@@ -72,6 +73,18 @@ describe('active chat send acceptance', () => {
     })
     await expect(sendActiveChatMessage({ ...input, onReplyStartFailure: () => { throw new Error('fixture: feedback failed') } }))
       .resolves.toBeUndefined()
+  })
+
+  it('keeps the saved receipt without showing an old reply failure after restore', async () => {
+    const input = createSendInput()
+    const onReplyStartFailure = jest.fn()
+    input.sendMessage.mockImplementation(async ({ onUserMessageCommitted }) => {
+      onUserMessageCommitted?.('committed-user-message')
+      await withConversationStoreRestore(async () => {})
+      throw new Error('fixture: old reply startup failed')
+    })
+    await expect(sendActiveChatMessage({ ...input, onReplyStartFailure })).resolves.toBeUndefined()
+    expect(onReplyStartFailure).not.toHaveBeenCalled()
   })
 })
 
