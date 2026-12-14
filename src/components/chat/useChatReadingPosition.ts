@@ -42,12 +42,12 @@ export function useChatReadingPosition({ active, conversationId, focusKey, messa
   const attempt = useCallback(() => {
     const current = request.current
     const list = listRef.current
-    if (!current || !latest.current.active || !list) return
+    if (!current || !latest.current.active) return
     current.attempts += 1
     const index = latest.current.messages.findIndex(message => message.id === current.anchor.id)
     if (index < 0) { cancel(); return }
-    const layout = list.getLayout(index)
-    if (layout && layout.height > 0) {
+    const layout = list?.getLayout(index)
+    if (list && layout && layout.height > 0) {
       const within = Math.min(current.anchor.within, Math.max(0, layout.height - 1))
       const offset = Math.max(0, layout.y + list.getFirstItemOffset() + within)
       current.stable = current.offset !== undefined && Math.abs(offset - current.offset) < 1 ? current.stable + 1 : 0
