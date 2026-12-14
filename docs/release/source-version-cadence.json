@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.174",
-  "sourceAndroidVersionCode": 299,
-  "includedThroughCommit": "2bedd3bc6e08ebdd509cb470aa9e6f9875e1c310",
+  "sourceVersion": "1.1.175",
+  "sourceAndroidVersionCode": 300,
+  "includedThroughCommit": "2e9d42eca13e645900b5f4e0c8be17e81b7a6e52",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.173",
-    "previousVersionCommit": "70db63ec239c71502efda40e34e6551512e7f3ec",
-    "previousIncludedThroughCommit": "cb8a653e46c16246e9c4715b7828913ab3865bc4",
+    "previousVersion": "1.1.174",
+    "previousVersionCommit": "d91b46c813e53694b9c2bb6c3bd43e67d8b2be75",
+    "previousIncludedThroughCommit": "2bedd3bc6e08ebdd509cb470aa9e6f9875e1c310",
     "verifiedLatestPushes": [
-      "c51d74ad7b6a90e7dd65323464bc8340ce73d3e0",
-      "3c89a4f2b1997086b8224006f7b9e928a31896dd",
-      "2bedd3bc6e08ebdd509cb470aa9e6f9875e1c310"
+      "44d92627606b1544423ed8c5b3f01c367d0255aa",
+      "2e9d42eca13e645900b5f4e0c8be17e81b7a6e52"
     ],
-    "checkpointReason": "离开更新设置页时立即释放未确认的手动检查，避免返回后受到旧检查或自动下载确认的影响。已下载的更新被替换后，旧安装复核失效。设置页、更新提示与交付流程 7 组共 231 项 Jest、TypeScript 和 Expo/Metro 目录排除回归通过。Android 真机、实际安装流程和浏览器页面还没验证。"
+    "checkpointReason": "修复自动下载条件恢复后重复获取用户已取消或已交给系统安装的同一 APK，保留同版本不同文件的下载资格。过滤旧横幅的取消和关闭操作，保留回调刚显示的新横幅。自动下载与安装时序、主题交互、弹窗与更新提醒组合 6 组共 154 项 Jest 和 TypeScript 检查通过。Android 真机切网、实际下载与安装、浏览器交互还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
