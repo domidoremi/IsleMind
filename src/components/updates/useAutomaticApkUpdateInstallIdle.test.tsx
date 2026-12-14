@@ -188,6 +188,30 @@ it('automatic preparation never opens the installer, and disabling its policy ca
   expect(mockDiscard).not.toHaveBeenCalled()
 })
 
+it.each(['cancelled', 'handed-off'] as const)(
+  'does not download the same APK again when automatic preparation becomes eligible after a manual update was %s',
+  async (outcome) => {
+    await act(() => useSettingsStore.getState().updateSettings({ autoApkDownloadEnabled: true, proxyMode: 'custom-base-url' }))
+    await renderHook(() => {
+      useAutomaticApkUpdateInstall(loadNotifications)
+      useAutomaticApkUpdatePreparation(target, { appVersion: '1.1.0', buildVersion: '11' })
+    })
+    await tick()
+    expect(mockPrepare).not.toHaveBeenCalled()
+    const { operation } = await approve()
+    expect(apkUpdateDeliverySession.getSnapshot()).toMatchObject({ stage: 'waiting', approved: true })
+    if (outcome === 'cancelled') await act(() => apkUpdateDeliverySession.cancel())
+    await tick(APP_UPDATE_QUIET_PERIOD_MS)
+    await operation
+    expect(mockOpen).toHaveBeenCalledTimes(outcome === 'cancelled' ? 0 : 1)
+
+    await act(() => useSettingsStore.getState().updateSettings({ proxyMode: 'off' }))
+    await tick(60_000)
+    expect(mockPrepare).toHaveBeenCalledTimes(1)
+    expect(apkUpdateDeliverySession.getSnapshot().stage).toBe(outcome === 'cancelled' ? 'idle' : 'handed-off')
+  },
+)
+
 it.each(['prepared', 'preparing'] as const)(
   'prepares the same APK again after its %s candidate was withdrawn',
   async (stage) => {

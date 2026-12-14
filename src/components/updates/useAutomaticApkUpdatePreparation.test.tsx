@@ -113,6 +113,23 @@ it('does not revoke an approved target when network or automatic-download settin
   expect(mockRemoveNetworkListener).toHaveBeenCalledTimes(1)
 })
 
+it('recognizes an existing manual update without suppressing a replacement APK of the same version', async () => {
+  binding.publish({ stage: 'waiting', target, approved: true })
+  await settings({ autoApkDownloadEnabled: true })
+  let candidate = target
+  const hook = await renderHook(() => useAutomaticApkUpdatePreparation(candidate, installed))
+  await flush()
+  await act(() => binding.publish({ stage: 'idle', approved: false }))
+  await network(wifi)
+  expect(start).not.toHaveBeenCalled()
+
+  candidate = { ...target, sha256: 'b'.repeat(64) }
+  await hook.rerender(undefined)
+  await flush()
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(start).toHaveBeenCalledWith(candidate, true)
+})
+
 it('fences a delayed initial network result behind a newer listener observation', async () => {
   let resolve!: (state: Network.NetworkState) => void
   jest.mocked(Network.getNetworkStateAsync).mockReturnValue(new Promise((yes) => { resolve = yes }))

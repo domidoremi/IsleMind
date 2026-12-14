@@ -22,6 +22,14 @@ export function useAutomaticApkUpdatePreparation(release?: ApkReleaseInfo, insta
     let network: Network.NetworkState | undefined
     let revision = 0
     const target = freezeApkUpdateTarget(release)
+    const rememberApproval = () => {
+      if (disposed || attempted.current === identity) return
+      const pending = apkUpdateDeliverySession.getSnapshot()
+      // A manual download can start while automatic downloads are ineligible.
+      if (pending.approved && pending.target && apkUpdateTargetIdentity(pending.target) === identity) {
+        attempted.current = identity
+      }
+    }
     const cancelPendingPreparation = () => {
       if (attempted.current !== identity) return
       const pending = apkUpdateDeliverySession.getSnapshot()
@@ -49,6 +57,8 @@ export function useAutomaticApkUpdatePreparation(release?: ApkReleaseInfo, insta
         if (!disposed && !accepted && attempted.current === identity) attempted.current = undefined
       }).catch(() => undefined)
     }
+    rememberApproval()
+    const unsubscribeDelivery = apkUpdateDeliverySession.subscribe(rememberApproval)
     const version = revision
     void Network.getNetworkStateAsync().then((state) => {
       if (!disposed && version === revision) { network = state; attempt() }
@@ -57,7 +67,7 @@ export function useAutomaticApkUpdatePreparation(release?: ApkReleaseInfo, insta
     const unsubscribeSettings = useSettingsStore.subscribe(attempt)
     const unsubscribeActivity = appUpdateActivity.subscribe(attempt)
     return () => {
-      disposed = true; subscription.remove(); unsubscribeSettings(); unsubscribeActivity()
+      disposed = true; subscription.remove(); unsubscribeSettings(); unsubscribeActivity(); unsubscribeDelivery()
       cancelPendingPreparation()
     }
     // Notes can be enriched without replacing the captured artifact or resetting download admission.
