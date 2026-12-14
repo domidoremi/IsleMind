@@ -13,7 +13,7 @@ function run() {
   assert.ok(chatStoreSource.includes('error: string | null'), 'Chat state exposes one recoverable error value')
   assert.ok(chatStoreSource.includes('setError: (error: string | null) => void'), 'Chat state exposes one error setter')
   assert.equal(/modeErrors|setErrorForMode|getErrorForMode|type ModeErrors/.test(chatStoreSource), false, 'mode-scoped error storage stays deleted')
-  const clearAllSource = chatStoreSource.match(/\n  clearAll:\s*async\s*\(\)\s*=>\s*\{[\s\S]*?\n  \},/)?.[0] ?? ''
+  const clearAllSource = chatStoreSource.match(/\n  clearAll:\s*async\s*\(mode\)\s*=>\s*\{[\s\S]*?\n  \},/)?.[0] ?? ''
   assert.match(clearAllSource, /error:\s*null/, 'clearAll resets the Chat error')
   assert.ok(
     /importData:\s*\(conversations:\s*Conversation\[\]\)\s*=>\s*\{[\s\S]*error:\s*null/.test(chatStoreSource),
