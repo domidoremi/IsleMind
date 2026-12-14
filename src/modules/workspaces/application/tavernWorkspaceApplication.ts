@@ -9,9 +9,9 @@ import type {
   TavernSnapshot,
 } from '../domain/tavernContracts'
 import {
-  buildTavernExportAudit,
   buildTavernScopeDuplicateAudit,
   filterTavernSnapshotForExport,
+  projectTavernSnapshotForExport,
 } from '../domain/tavernExportPolicy'
 import {
   createEmptyTavernSnapshot,
@@ -410,8 +410,7 @@ function projectTavernExportEntries(
 ): TavernScopedExportEntry[] {
   const entries: TavernScopedExportEntry[] = []
   for (const { scopeId, snapshot: rawSnapshot } of scopes) {
-    const snapshot = filterTavernSnapshotForExport(rawSnapshot, options)
-    const exportAudit = buildTavernExportAudit(rawSnapshot, options)
+    const { snapshot, exportAudit } = projectTavernSnapshotForExport(rawSnapshot, options)
     if (hasTavernSnapshotData(snapshot) ||
         hasTavernExportAuditOmissions(exportAudit) ||
         includeEmptyScopeIds.has(scopeId)) {

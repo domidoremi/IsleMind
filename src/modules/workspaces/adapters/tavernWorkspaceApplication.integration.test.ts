@@ -5,6 +5,7 @@ import {
 import {
   cloneCanonicalTavernSnapshot,
   createEmptyTavernSnapshot,
+  normalizeTavernSnapshot,
   tavernSnapshotCodec,
   upsertTavernCharacter,
   upsertTavernPendingWriteback,
@@ -87,6 +88,57 @@ describe('Tavern workspace snapshot reads', () => {
 })
 
 describe('Tavern workspace batch export', () => {
+  it.each([
+    { includeHiddenMemory: false, includePendingWritebacks: false },
+    { includeHiddenMemory: true, includePendingWritebacks: false },
+    { includeHiddenMemory: false, includePendingWritebacks: true },
+    { includeHiddenMemory: true, includePendingWritebacks: true },
+  ])('audits the original snapshot with hidden=$includeHiddenMemory and pending=$includePendingWritebacks', async (options) => {
+    const { application, privateMemory } = await seedWorkspaceExport()
+    const mixed = normalizeTavernSnapshot({
+      ...privateMemory,
+      pendingWritebacks: [
+        {
+          id: 'mixed',
+          relationshipMemoryCandidates: [
+            { id: 'private', content: 'Private note', suggestedUserVisible: false },
+            { id: 'public', content: 'Public note', suggestedUserVisible: true },
+          ],
+          evidence: ['memory:private-memory', 'memory-candidate:private', 'memory-candidate:public'],
+        },
+        {
+          id: 'private-only',
+          relationshipMemoryCandidates: [{ id: 'other', content: 'Other private note', suggestedUserVisible: false }],
+          evidence: ['memory:private-memory', 'memory-candidate:other'],
+        },
+      ],
+    }, now())
+    await application.saveTavernSnapshot(mixed, 'mixed')
+
+    const entries = await application.exportTavernSnapshots(options)
+    const entry = entries.find(({ scopeId }) => scopeId === 'mixed')
+    const { includeHiddenMemory, includePendingWritebacks } = options
+    expect(entry?.exportAudit).toMatchObject({
+      ...options,
+      hiddenRelationshipMemoryOmitted: includeHiddenMemory ? 0 : 1,
+      pendingWritebackOmitted: includePendingWritebacks ? 0 : 2,
+      pendingRelationshipMemoryCandidateOmitted: includePendingWritebacks ? 0 : 3,
+      hiddenPendingRelationshipMemoryCandidateOmitted: includePendingWritebacks && !includeHiddenMemory ? 2 : 0,
+    })
+    expect(entry?.snapshot.relationshipMemories).toEqual(includeHiddenMemory ? mixed.relationshipMemories : [])
+    if (!includePendingWritebacks) {
+      expect(entry?.snapshot.pendingWritebacks).toEqual([])
+    } else if (includeHiddenMemory) {
+      expect(entry?.snapshot.pendingWritebacks).toEqual(mixed.pendingWritebacks)
+    } else {
+      expect(entry?.snapshot.pendingWritebacks).toMatchObject([{
+        id: 'mixed',
+        relationshipMemoryCandidates: [{ id: 'public' }],
+        evidence: ['memory-candidate:public'],
+      }])
+    }
+  })
+
   it('keeps hidden memories out of a single export when options change during the read', async () => {
     const { application, empty } = await seedWorkspaceExport()
     const options = { includeHiddenMemory: false }

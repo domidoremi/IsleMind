@@ -8,11 +8,25 @@ import type {
 import { hasTavernPendingWritebackReviewUnits } from './tavernReviewPolicy'
 import { normalizeTavernSnapshot } from './tavernSnapshotPolicy'
 
+export function projectTavernSnapshotForExport(
+  snapshot: TavernSnapshot,
+  options: TavernExportOptions,
+): { snapshot: TavernSnapshot; exportAudit: TavernExportAudit } {
+  const normalized = normalizeTavernSnapshot(snapshot)
+  return {
+    snapshot: filterNormalizedSnapshotForExport(normalized, options),
+    exportAudit: auditNormalizedSnapshotForExport(normalized, options),
+  }
+}
+
 export function filterTavernSnapshotForExport(
   snapshot: TavernSnapshot,
   options: TavernExportOptions = {},
 ): TavernSnapshot {
-  const normalized = normalizeTavernSnapshot(snapshot)
+  return filterNormalizedSnapshotForExport(normalizeTavernSnapshot(snapshot), options)
+}
+
+function filterNormalizedSnapshotForExport(normalized: TavernSnapshot, options: TavernExportOptions): TavernSnapshot {
   const includeHiddenMemory = Boolean(options.includeHiddenMemory)
   const includePendingWritebacks = Boolean(options.includePendingWritebacks)
   return {
@@ -21,11 +35,7 @@ export function filterTavernSnapshotForExport(
       ? normalized.relationshipMemories
       : normalized.relationshipMemories.filter((memory) => memory.userVisible),
     pendingWritebacks: includePendingWritebacks
-      ? filterPendingWritebacksForExport(
-          normalized.pendingWritebacks,
-          includeHiddenMemory,
-          new Set(normalized.relationshipMemories.filter((memory) => !memory.userVisible).map((memory) => memory.id)),
-        )
+      ? filterPendingWritebacksForExport(normalized, includeHiddenMemory)
       : [],
   }
 }
@@ -34,7 +44,10 @@ export function buildTavernExportAudit(
   snapshot: TavernSnapshot,
   options: TavernExportOptions = {},
 ): TavernExportAudit {
-  const normalized = normalizeTavernSnapshot(snapshot)
+  return auditNormalizedSnapshotForExport(normalizeTavernSnapshot(snapshot), options)
+}
+
+function auditNormalizedSnapshotForExport(normalized: TavernSnapshot, options: TavernExportOptions): TavernExportAudit {
   const includePendingWritebacks = Boolean(options.includePendingWritebacks)
   return {
     includeHiddenMemory: Boolean(options.includeHiddenMemory),
@@ -80,11 +93,13 @@ export function buildTavernScopeDuplicateAudit(
 }
 
 function filterPendingWritebacksForExport(
-  pendingWritebacks: readonly TavernPendingWriteback[],
+  { pendingWritebacks, relationshipMemories }: TavernSnapshot,
   includeHiddenMemory: boolean,
-  hiddenRelationshipMemoryIds: ReadonlySet<string> = new Set(),
 ): TavernPendingWriteback[] {
-  if (includeHiddenMemory) return [...pendingWritebacks]
+  if (includeHiddenMemory || !pendingWritebacks.length) return pendingWritebacks
+  const hiddenMemoryEvidence = new Set(
+    relationshipMemories.filter((memory) => !memory.userVisible).map((memory) => `memory:${memory.id}`),
+  )
   return pendingWritebacks
     .map((pending) => {
       const hiddenCandidateEvidence = new Set(
@@ -92,7 +107,6 @@ function filterPendingWritebacksForExport(
           .filter((candidate) => !candidate.suggestedUserVisible)
           .map((candidate) => `memory-candidate:${candidate.id}`),
       )
-      const hiddenMemoryEvidence = new Set(Array.from(hiddenRelationshipMemoryIds).map((memoryId) => `memory:${memoryId}`))
       return {
         ...pending,
         relationshipMemoryCandidates: pending.relationshipMemoryCandidates.filter((candidate) => candidate.suggestedUserVisible),
