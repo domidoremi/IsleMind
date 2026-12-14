@@ -475,10 +475,10 @@ export function createPortableDataPayloadRuntime(
             const conversations = current?.conversations
               ? mergeById(current.conversations, importedConversations)
               : importedConversations
-            // A workspaces-only backup leaves local chats untouched, but its
-            // links still need those chats as valid owners.
+            // The workspace replacement also replaces local links. A best-effort
+            // read would silently drop links to chats it could not decode.
             const linkOwners = selective && has('workspaces') && !has('conversations')
-              ? await dependencies.conversations.loadAll()
+              ? await dependencies.conversations.loadReplacementSnapshot()
               : conversations
             const conversationIds = linkOwners.map((conversation) => conversation.id)
             const workspaceSource = selective && has('workspaces')

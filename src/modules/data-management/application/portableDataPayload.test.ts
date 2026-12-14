@@ -772,7 +772,7 @@ it.each([false, true])('uses the stored workspace ID when reviewing an old backu
     ...dependencies,
     conversations: {
       ...dependencies.conversations,
-      loadAll: async () => [{ id: conversationId, title: 'Local chat', providerId: null, model: null, messages: [],
+      loadReplacementSnapshot: async () => [{ id: conversationId, title: 'Local chat', providerId: null, model: null, messages: [],
         systemPrompt: '', temperature: 0, maxTokens: 10, createdAt: now(), updatedAt: now() }],
     },
     workspaces: {
@@ -951,7 +951,7 @@ it.each<{
   }
   const payloadRuntime = createPortableDataPayloadRuntime({
     ...dependencies,
-    conversations: { ...dependencies.conversations, loadAll: async () => localChats },
+    conversations: { ...dependencies.conversations, loadReplacementSnapshot: async () => localChats },
     workspaces: { listScopeIds: workspaces.listTavernScopeIds, exportWorkspaceState: workspaces.exportTavernWorkspaceState,
       loadRestoreSource: workspaces.loadTavernRestoreSource },
     recovery: { async importApplication({ buildPlan }) {

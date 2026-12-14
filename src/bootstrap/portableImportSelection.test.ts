@@ -1465,6 +1465,7 @@ const receiptRunId = asAssistantRunId('before-import-run')
 
 it.each([
   'no deletion', 'unrelated workspace deleted', 'reviewed workspace deleted',
+  'unreadable linked conversation',
   'unrelated workspace updated', 'reviewed workspace recreated with private memory', 'reviewed writeback updated',
   'before merge', 'after merge', 'after prepare', 'after workspace backup', 'interrupted legacy apply',
 ] as const)(
@@ -1579,6 +1580,19 @@ it.each([
       if (changeAt === 'after prepare') mockBeforeEnvelopeWrite.mockImplementation(async envelope => {
         if (envelope.phase === 'applying' && envelope.activeParticipantIndex === 0) await clearPrivate()
       })
+
+      if (changeAt === 'unreadable linked conversation') {
+        const before = await repository.load()
+        fixture.native.prepare('UPDATE conversation_message_records SET messageJson = ? WHERE conversationId = ?')
+          .run('{incomplete', conversationId)
+        expect((await fixture.conversations.loadAll()).map(chat => chat.id)).toEqual([emptyWorkspaceChat])
+        const result = await payload.importJson(JSON.stringify(backup), { confirmRestore: async () => true })
+        expect({ result, link: await application.resolveTavernActiveScopeId(conversationId), backups: createBackup.mock.calls.length })
+          .toEqual({ result: { ok: false, kind: 'invalid', reason: 'persistence_failed' }, link: workspaceId, backups: 0 })
+        expect(mockBeforeEnvelopeWrite).not.toHaveBeenCalled()
+        expect(await repository.load()).toEqual(before)
+        return
+      }
 
       const confirmRestore = jest.fn(async () => {
         if (changeAt === 'before merge') await clearPrivate()
