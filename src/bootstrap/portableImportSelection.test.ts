@@ -852,6 +852,36 @@ it.each(['createdAt', 'updatedAt'] as const)('exports an existing SQLite memory 
   } finally { close() }
 })
 
+it.each(['before preparation', 'during apply'] as const)('preserves unreadable local usage added %s instead of overwriting it', async timing => {
+  const fixture = openSqliteImportFixture()
+  const usage = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+  const records = createSqliteUsageRecordRepository(fixture.provider)
+  mockUsage = usage
+  try {
+    const original = createUsageRestoreTestRecord('original', 7)
+    const incoming = { ...await usage.load(), records: [createUsageRestoreTestRecord('backup', 11)] }
+    await records.append(original)
+    const addUnreadable = async () => {
+      await records.append(createUsageRestoreTestRecord('unreadable', 23))
+      fixture.native.prepare('UPDATE usage_records SET recordJson = ? WHERE id = ?').run('{incomplete', 'unreadable')
+    }
+    if (timing === 'before preparation') await addUnreadable()
+    else mockBeforeUsageReplacement.mockImplementationOnce(addUnreadable)
+
+    const result = await importPortableApplicationDataWithRecovery(() => ({ ...plan(['usage']), usage: incoming }))
+    expect(result).toMatchObject({ status: 'rolled_back', cancellationObserved: false })
+    if (timing === 'during apply') expect(result.reason).toBe('preview_changed')
+    else expect(mockBeforeUsageReplacement).not.toHaveBeenCalled()
+    expect(await records.listAll()).toEqual([original])
+    expect(fixture.native.prepare('SELECT recordJson FROM usage_records WHERE id = ?').get('unreadable'))
+      .toEqual({ recordJson: '{incomplete' })
+    expect(mockRecords.has(PORTABLE_IMPORT_RECOVERY_ENVELOPE_STORAGE_KEY)).toBe(false)
+  } finally {
+    mockUsage = undefined
+    fixture.close()
+  }
+})
+
 it.each(['unchanged source', 'usage during apply', 'price during apply', 'usage during rollback'] as const)(
   'protects the SQLite usage ledger when restoring with %s', async timing => {
     const fixture = openSqliteImportFixture()

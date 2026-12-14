@@ -11,7 +11,7 @@ import type {
 } from '@/platform/storage'
 import { LEGACY_CONVERSATION_USAGE_IMPORT, USAGE_PORTABLE_SNAPSHOT_SCHEMA, type UsagePortableSnapshot, type UsageRecord } from '../contracts'
 import { createUsageStatisticsService, DEFAULT_USAGE_RETENTION_MS } from '../application/usageStatistics'
-import { createSqliteUsagePortableSnapshotRepository, createSqliteUsageRecordRepository } from './sqliteUsageRecordRepository'
+import { createSqliteUsagePortableSnapshotRepository, createSqliteUsageRecordRepository, UsageRecordRepositoryDataError } from './sqliteUsageRecordRepository'
 
 interface BunQuery {
   run(...parameters: unknown[]): { changes: number; lastInsertRowid: number | bigint }
@@ -810,6 +810,38 @@ describeWithBunSqlite('SQLite execution identities and filtering', () => {
 })
 
 describeWithBunSqlite('SQLite usage portable snapshots', () => {
+  it.each([
+    ['record', 'UPDATE usage_records SET recordJson = ?'],
+    ['daily rollup', 'UPDATE usage_daily_rollups SET measurementsJson = ?'],
+    ['manual price', 'UPDATE usage_pricing_entries SET entryJson = ?'],
+  ])('rejects an incomplete backup with an unreadable %s while preserving usable statistics', async (kind, sql) => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      const repository = createSqliteUsageRecordRepository(fixture.provider)
+      await portable.replace(snapshot)
+      await fixture.database.run(sql, ['{incomplete'])
+      await expect(portable.load()).rejects.toThrow(UsageRecordRepositoryDataError)
+      expect(await repository.listAll({ includeEstimated: true })).toEqual(kind === 'record' ? [] : snapshot.records)
+      expect(await repository.listRollups()).toEqual(kind === 'daily rollup' ? [] : snapshot.dailyRollups)
+      expect(await repository.listPricingEntries()).toEqual(kind === 'manual price' ? [] : snapshot.pricingEntries)
+    } finally { fixture.close() }
+  })
+
+  it('rolls back an unreadable write instead of treating it as a pre-write conflict', async () => {
+    const fixture = createBunSqliteFixture()
+    try {
+      const portable = createSqliteUsagePortableSnapshotRepository(fixture.provider)
+      await portable.replace(snapshot)
+      const original = await portable.load()
+      await fixture.database.exec(`CREATE TRIGGER mismatch_usage_record AFTER INSERT ON usage_records
+        BEGIN UPDATE usage_records SET providerName = 'mismatch' WHERE id = NEW.id; END`)
+      const incoming = { ...original, records: [{ ...original.records[0], id: 'replacement' }] }
+      await expect(portable.replace(incoming, { expectedSnapshots: [original] })).rejects.toThrow(UsageRecordRepositoryDataError)
+      expect(await portable.load()).toEqual(original)
+    } finally { fixture.close() }
+  })
+
   it.each(['record', 'rollup'] as const)('preserves restored %s timestamp metadata through CSV and JSON export', async field => {
     const fixture = createBunSqliteFixture()
     try {

@@ -260,14 +260,10 @@ async function reconcileUsageImport(transaction: SqliteExecutor, markerId: strin
   return true
 }
 
-export function createSqliteUsageRecordRepository(
-  databaseProvider: SqliteDatabaseProvider,
-): UsageRecordRepository & { reconcileLegacyImport(): Promise<boolean> } {
+function createUsageDatabase(databaseProvider: SqliteDatabaseProvider) {
   let initialized: Promise<void> | undefined
-  const connectionIds = new WeakMap<SqliteExecutor, number>()
-  let nextConnectionId = 0
 
-  async function database() {
+  return async function database() {
     const value = await databaseProvider.get()
     initialized ??= applySqliteMigrations(value, [
       {
@@ -462,6 +458,14 @@ export function createSqliteUsageRecordRepository(
     await initialized
     return value
   }
+}
+
+export function createSqliteUsageRecordRepository(
+  databaseProvider: SqliteDatabaseProvider,
+): UsageRecordRepository & { reconcileLegacyImport(): Promise<boolean> } {
+  const database = createUsageDatabase(databaseProvider)
+  const connectionIds = new WeakMap<SqliteExecutor, number>()
+  let nextConnectionId = 0
 
   return {
     async append(record) {
@@ -587,15 +591,7 @@ export function createSqliteUsageRecordRepository(
     },
 
     async listPricingEntries() {
-      const rows = await (await database()).getAll<UsagePricingEntryRow>(
-        `SELECT id, providerId, modelPattern, effectiveFrom, source, entryJson
-         FROM usage_pricing_entries
-         ORDER BY effectiveFrom DESC, id ASC`,
-      )
-      return rows.flatMap((row) => {
-        const entry = parsePersistedPricingEntry(row)
-        return entry ? [entry] : []
-      })
+      return readPricingEntries(await database())
     },
 
     async savePricingEntry(entry, expectedRevision) {
@@ -693,14 +689,13 @@ export function createSqliteUsageRecordRepository(
 export function createSqliteUsagePortableSnapshotRepository(
   databaseProvider: SqliteDatabaseProvider,
 ): UsagePortableSnapshotRepository {
-  const recordRepository = createSqliteUsageRecordRepository(databaseProvider)
+  const getDatabase = createUsageDatabase(databaseProvider)
 
   async function database(signal?: AbortSignal) {
     throwIfUsageSnapshotCancelled(signal)
-    // Initializes the shared diagnostics schema without scanning the usage history.
-    await recordRepository.listPricingEntries()
+    const value = await getDatabase()
     throwIfUsageSnapshotCancelled(signal)
-    return databaseProvider.get()
+    return value
   }
 
   return {
@@ -716,7 +711,14 @@ export function createSqliteUsagePortableSnapshotRepository(
       await value.transaction(async (transaction) => {
         throwIfUsageSnapshotCancelled(options.signal)
         if (expected !== undefined) {
-          const current = await readUsagePortableSnapshot(transaction, options.signal)
+          let current: UsagePortableSnapshot
+          try {
+            current = await readUsagePortableSnapshot(transaction, options.signal)
+          } catch (error) {
+            // No writes yet. A now-unreadable baseline cannot match the reviewed source.
+            if (error instanceof UsageRecordRepositoryDataError) throw new UsageSnapshotConflictError()
+            throw error
+          }
           if (!expected.some(candidate => sameUsagePortableSnapshot(current, candidate))) {
             throw new UsageSnapshotConflictError()
           }
@@ -768,19 +770,11 @@ export function createSqliteUsagePortableSnapshotRepository(
 
 async function readUsagePortableSnapshot(transaction: SqliteExecutor, signal?: AbortSignal): Promise<UsagePortableSnapshot> {
   throwIfUsageSnapshotCancelled(signal)
-  const records = await readFilteredRecords(transaction, { includeEstimated: true })
+  const records = await readFilteredRecords(transaction, { includeEstimated: true }, 'snapshot')
   throwIfUsageSnapshotCancelled(signal)
-  const dailyRollups = await readFilteredRollups(transaction, { includeEstimated: true })
+  const dailyRollups = await readFilteredRollups(transaction, { includeEstimated: true }, 'snapshot')
   throwIfUsageSnapshotCancelled(signal)
-  const pricingRows = await transaction.getAll<UsagePricingEntryRow>(
-    `SELECT id, providerId, modelPattern, effectiveFrom, source, entryJson
-     FROM usage_pricing_entries
-     ORDER BY effectiveFrom DESC, id ASC`,
-  )
-  const pricingEntries = pricingRows.flatMap(row => {
-    const entry = parsePersistedPricingEntry(row)
-    return entry?.source === 'manual' ? [entry] : []
-  })
+  const pricingEntries = await readPricingEntries(transaction, 'snapshot')
   const marker = await transaction.getFirst<{ id: string }>(
     'SELECT id FROM usage_import_markers WHERE id = ?', [LEGACY_CONVERSATION_USAGE_IMPORT],
   )
@@ -858,24 +852,48 @@ export function parseUsagePortableSnapshot(value: unknown): UsagePortableSnapsho
   }
 }
 
+type UsageReadMode = 'statistics' | 'snapshot'
+
+function decodeUsageRows<Row, Value>(
+  rows: readonly Row[],
+  decode: (row: Row) => Value | undefined,
+  mode: UsageReadMode,
+): Value[] {
+  const values: Value[] = []
+  for (const row of rows) {
+    const value = decode(row)
+    if (value !== undefined) values.push(value)
+    else if (mode === 'snapshot') throw new UsageRecordRepositoryDataError('Usage snapshot row cannot be decoded.')
+  }
+  return values
+}
+
+async function readPricingEntries(database: SqliteExecutor, mode: UsageReadMode = 'statistics'): Promise<UsagePricingEntry[]> {
+  const rows = await database.getAll<UsagePricingEntryRow>(
+    `SELECT id, providerId, modelPattern, effectiveFrom, source, entryJson
+     FROM usage_pricing_entries
+     ORDER BY effectiveFrom DESC, id ASC`,
+  )
+  return decodeUsageRows(rows, parsePersistedPricingEntry, mode)
+}
+
 async function readFilteredRecords(
   database: SqliteExecutor,
   filter: UsageRecordFilter | undefined,
+  mode: UsageReadMode = 'statistics',
 ): Promise<UsageRecord[]> {
   const query = buildUsageRecordQuery(filter)
   const rows = await database.getAll<UsageRecordRow>(
     `${usageRecordSelect()}${query.where} ORDER BY occurredAt DESC, id DESC`,
     query.parameters,
   )
-  return rows.flatMap((row) => {
-    const record = parsePersistedUsageRecord(row)
-    return record ? [record] : []
-  })
+  return decodeUsageRows(rows, parsePersistedUsageRecord, mode)
 }
 
 async function readFilteredRollups(
   database: SqliteExecutor,
   filter: UsageRecordFilter | undefined,
+  mode: UsageReadMode = 'statistics',
 ): Promise<UsageDailyRollup[]> {
   // Compaction intentionally removes request/conversation identities. Never attribute a rollup to a scoped conversation.
   if (filter?.conversationIds !== undefined || filter?.logicalRequestIds !== undefined) return []
@@ -884,10 +902,7 @@ async function readFilteredRollups(
     `${usageDailyRollupSelect()}${query.where} ORDER BY dayStart DESC, providerId ASC, upstreamModel ASC`,
     query.parameters,
   )
-  return rows.flatMap((row) => {
-    const rollup = parseUsageDailyRollupRow(row)
-    return rollup ? [rollup] : []
-  })
+  return decodeUsageRows(rows, parseUsageDailyRollupRow, mode)
 }
 
 async function insertUsageRecord(database: SqliteExecutor, record: UsageRecord) {
