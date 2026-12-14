@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.167",
-  "sourceAndroidVersionCode": 292,
-  "includedThroughCommit": "a81210288f3e3bf4c7bc8430c9c468033641409d",
+  "sourceVersion": "1.1.168",
+  "sourceAndroidVersionCode": 293,
+  "includedThroughCommit": "f295a106a2d1b3eea4e1f3d3a09a7ab2583c6324",
   "lastUpdate": {
     "date": "2026-12-14",
-    "previousVersion": "1.1.166",
-    "previousVersionCommit": "396f986ad57e6f7a78c04f125ff0937f3d7419be",
-    "previousIncludedThroughCommit": "30af9dfc674440d367c8c28fe0df7b743afb19c9",
+    "previousVersion": "1.1.167",
+    "previousVersionCommit": "6dab91d3e553775071bb43e97d829342b512b031",
+    "previousIncludedThroughCommit": "a81210288f3e3bf4c7bc8430c9c468033641409d",
     "verifiedLatestPushes": [
-      "2f438d6a0882e4f87abb1e52dc235f19cbb5aa34",
-      "a81210288f3e3bf4c7bc8430c9c468033641409d"
+      "216c56d821c4692b33693d57c004c26cb41c144a",
+      "f295a106a2d1b3eea4e1f3d3a09a7ab2583c6324"
     ],
-    "checkpointReason": "阻止工作区和会话关联超限写入，避免后续整库读取失败。副本名称过长且重名时能保留序号，自动命名减少重复读取。真实内存 SQLite 和键值存储的容量边界回归、工作区与便携备份恢复 Jest 271 项、SQLite 生命周期 Bun 55 项、Tavern 核心、全仓类型和架构契约检查通过。Android 真机还没验证。"
+    "checkpointReason": "内存 SQLite 复现了单独恢复工作区时跳过不可读会话导致关联丢失的问题。现改为读取不完整时停止恢复，保留原有关联。工作区和关联超限时提前提示对应上限，确认期间新增工作区导致超限也不会写恢复日志或创建备份。备份恢复、工作区和设置页 Jest 481 项、Tavern 核心、全仓类型和架构契约检查通过。Android 真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
