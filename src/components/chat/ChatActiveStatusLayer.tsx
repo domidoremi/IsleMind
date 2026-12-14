@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { View } from 'react-native'
 import { useTranslation } from 'react-i18next'
 
-import { useChatStore } from '@/store/chatStore'
 import { useAppTheme } from '@/hooks/useAppTheme'
+import { captureConversationFeedbackGuard } from '@/presentation/features/conversations/conversationFeedback'
+import { getConversationStoreRestoreRevision } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
+import { useChatStore } from '@/store/chatStore'
 
 import { CompressionBanner, ConversationHealthBanner } from './ChatStatusBanners'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
@@ -14,6 +16,7 @@ import { cancelConversationTask, type ConversationTaskStatusState } from './conv
 
 export type ChatActiveStatusLayerProps = Pick<
   ChatActiveWorkspaceProps,
+  | 'active'
   | 'conversation'
   | 'providerHealth'
   | 'latestCompression'
@@ -37,6 +40,7 @@ export type ChatActiveStatusLayerProps = Pick<
 }
 
 export function ChatActiveStatusLayer({
+  active = true,
   conversation: activeConversation,
   providerHealth,
   latestCompression,
@@ -61,8 +65,9 @@ export function ChatActiveStatusLayer({
   const { isLiquidGlass } = useAppTheme()
   const conversationError = useChatStore((state) => state.error)
   const setError = useChatStore((state) => state.setError)
-  const cancellingTaskIdRef = useRef<string | null>(null)
-  const [cancellingTaskId, setCancellingTaskId] = useState<string | null>(null)
+  const pendingCancellation = useRef<(() => boolean) | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const restoreRevision = getConversationStoreRestoreRevision()
   const isProjectedError = Boolean(conversationError && isConversationErrorProjected(activeConversation, conversationError))
   const incomingProgramError = conversationError && !isProjectedError
     ? conversationError
@@ -70,6 +75,11 @@ export function ChatActiveStatusLayer({
   const [programError, setProgramError] = useState<string | null>(incomingProgramError)
   const chromeAwareTopOffset = visualTopInset + topChromeInset + chromeHeight + 8
   const showCompressionBanner = Boolean(latestCompression?.metadata) && !programError && !primaryConversationTask && !providerHealth?.code
+
+  useLayoutEffect(() => {
+    setCancelling(false)
+    return () => { pendingCancellation.current = null }
+  }, [active, activeConversation.id, primaryConversationTask?.id, restoreRevision])
 
   useEffect(() => {
     if (!providerHealth?.code || programError) onProviderHealthHeight(0)
@@ -92,32 +102,32 @@ export function ChatActiveStatusLayer({
     if (dismissedError && conversationError === dismissedError) setError(null)
   }
 
-  function reportTaskCancellationFailure() {
-    const message = t('chat.stopFailedMessage')
-    setProgramError(message)
-    setError(message)
-  }
-
   async function cancelPrimaryConversationTask() {
     const task = primaryConversationTask
-    if (!task || cancellingTaskIdRef.current) return
+    if (!active || !task || pendingCancellation.current) return
+    const canReport = captureConversationFeedbackGuard(activeConversation.id)
+    if (!canReport()) return
 
-    cancellingTaskIdRef.current = task.id
-    setCancellingTaskId(task.id)
+    pendingCancellation.current = canReport
+    setCancelling(true)
+    let failed: boolean
     try {
       const outcome = await cancelConversationTask({
         conversation: activeConversation,
         stopStreaming: safeStopMessage,
         task,
       })
-      if (outcome === 'failed') reportTaskCancellationFailure()
+      failed = outcome === 'failed'
     } catch {
-      reportTaskCancellationFailure()
-    } finally {
-      if (cancellingTaskIdRef.current === task.id) {
-        cancellingTaskIdRef.current = null
-        setCancellingTaskId(null)
-      }
+      failed = true
+    }
+    if (pendingCancellation.current !== canReport) return
+    pendingCancellation.current = null
+    setCancelling(false)
+    if (failed && canReport()) {
+      const message = t('chat.stopFailedMessage')
+      setProgramError(message)
+      if (useChatStore.getState().error !== message) setError(message)
     }
   }
 
@@ -140,7 +150,7 @@ export function ChatActiveStatusLayer({
           message={primaryConversationTaskMessage}
           topOffset={Math.max(providerHealthTopOffset, chromeAwareTopOffset)}
           compact={compactViewport}
-          cancelling={cancellingTaskId === primaryConversationTask.id}
+          cancelling={cancelling}
           onCancel={cancelPrimaryConversationTask}
           onRepairAgentEvidence={repairAgentEvidenceFromMessage}
           onConfirmAction={confirmActionFromMessage}

@@ -2,6 +2,7 @@ import type { ChatActiveStatusLayerProps } from './ChatActiveStatusLayer'
 import type { ChatActiveWorkspaceViewProps } from './chatActiveWorkspaceLayerPropTypes'
 
 export function buildChatActiveStatusLayerProps({
+  active,
   conversation: activeConversation,
   providerHealth,
   latestCompression,
@@ -27,6 +28,7 @@ export function buildChatActiveStatusLayerProps({
   primaryConversationTaskMessage,
 }: ChatActiveWorkspaceViewProps): ChatActiveStatusLayerProps {
   return {
+    active,
     conversation: activeConversation,
     providerHealth,
     latestCompression,
