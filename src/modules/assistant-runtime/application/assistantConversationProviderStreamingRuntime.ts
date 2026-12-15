@@ -219,17 +219,16 @@ export function createAssistantConversationProviderStreamingRuntime<
         return { kind: 'cancelled' }
       }
 
-      if (terminalCallbackStarted) {
-        void handle.done.catch(() => undefined)
-        return { kind: 'started', handle }
+      // Completion may precede the handle. Do not republish a finished
+      // stream, but still release its initial registration on settlement.
+      if (!terminalCallbackStarted) {
+        dependencies.setActiveStream(input.conversationId, {
+          controller: handle.controller,
+          messageId: input.assistantMessageId,
+          flush,
+          done: handle.done,
+        })
       }
-
-      dependencies.setActiveStream(input.conversationId, {
-        controller: handle.controller,
-        messageId: input.assistantMessageId,
-        flush,
-        done: handle.done,
-      })
       const settle = () => {
         // A settled transport cannot produce more projection events, even if
         // an adapter retained its callbacks after completion or cancellation.

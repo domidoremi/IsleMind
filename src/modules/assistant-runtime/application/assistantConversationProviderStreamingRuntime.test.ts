@@ -356,6 +356,26 @@ describe('provider stream cancellation boundaries', () => {
     },
   )
 
+  it.each(['resolved', 'rejected', 'replaced'] as const)(
+    'releases only its own stream when completion precedes the dispatch handle and transport is %s',
+    async (settlement) => {
+      const harness = createStreamingHarness()
+      harness.dependencies.dispatch = async (_request, _text, complete) => {
+        complete({ text: 'immediate answer' })
+        return harness.handle
+      }
+      expect(await harness.runtime.start(harness.input)).toEqual({ kind: 'started', handle: harness.handle })
+      const replacement = { controller: new AbortController(), messageId: harness.input.assistantMessageId }
+      if (settlement === 'replaced') harness.state.active = replacement
+      if (settlement === 'rejected') harness.rejectDone(new Error('late disconnect'))
+      else harness.resolveDone()
+      await harness.handle.done.catch(() => undefined)
+      expect(harness.state.active).toBe(settlement === 'replaced' ? replacement : undefined)
+      expect(harness.input.complete).toHaveBeenCalledTimes(1)
+      expect(harness.input.providerFailed).not.toHaveBeenCalled()
+    },
+  )
+
   it('ignores callbacks during cancellation before dispatch returns its handle', async () => {
     const harness = createStreamingHarness()
     let returnHandle!: () => void
