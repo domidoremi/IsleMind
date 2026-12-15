@@ -153,7 +153,7 @@ test.each(['bun run test', 'bun run native-helper', 'bun run $RUNTIME_STEP'])(
   },
 )
 
-test.each([null, [], 'not-an-object', { prepare: null }])('refuses malformed script evidence %j', (scripts) => {
+test.each([[null], [[]], ['not-an-object'], [{ prepare: null }]])('refuses malformed script evidence %j', (scripts) => {
   expect(classifyReleasePlanFile({
     path: 'package.json', status: 'M', beforeContent: '{"scripts":{}}', afterContent: JSON.stringify({ scripts }),
   })).toBe('native')
