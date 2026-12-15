@@ -220,6 +220,7 @@ export function createConversationAssistantDurableExecutionRuntime(
         contextReceipt: input.contextReceipt,
       }),
       context: contextOutcome.value.snapshot,
+      allowTaggedToolCalls: !!input.modelOperationSession,
       workspaceWritebackHandoff: input.workspaceWritebackHandoff,
       cancellationSignal: input.requestController.signal,
       onPersisted({ run }) {
@@ -242,6 +243,9 @@ export function createConversationAssistantDurableExecutionRuntime(
         let activitySettled = false
         let checkpointFailure: unknown
         let checkpointTail = Promise.resolve()
+        const toolCallPrefix = '<islemind_tool_call'
+        let firstTextTail = ''
+        let firstTaggedToolTurn = false
         const firstCalls: Array<{
           callId: string
           name: string
@@ -404,8 +408,26 @@ export function createConversationAssistantDurableExecutionRuntime(
               onStreamEvent: queueStreamEvent,
               buildStreamLifecycle(lifecycleInput) {
                 const lifecycle = input.buildStreamLifecycle(lifecycleInput)
+                const canProjectReplyText = () => canProjectOperation() && useChatStore.getState().conversations
+                  .find(item => item.id === input.conversationId)?.messages
+                  .find(item => item.id === input.assistantMessageId)?.status === 'streaming'
+                const resetReplyText = () => useChatStreamingStore.getState().resetContent(
+                  input.conversationId, input.assistantMessageId,
+                )
                 const durableLifecycle = {
                   ...lifecycle,
+                  shouldProjectText(chunk: string, flush: () => void, isCurrent: () => boolean) {
+                    if (!input.modelOperationSession) return true
+                    if (firstTaggedToolTurn) return false
+                    const text = firstTextTail + chunk
+                    firstTextTail = text.slice(1 - toolCallPrefix.length)
+                    if (!text.includes(toolCallPrefix)) return true
+                    firstTaggedToolTurn = true
+                    // Stop can commit the visible buffer before provider completion.
+                    flush()
+                    if (isCurrent() && canProjectReplyText()) resetReplyText()
+                    return false
+                  },
                   async complete(...args: Parameters<typeof lifecycle.complete>) {
                     terminalLifecycleStarted = true
                     try {
@@ -419,16 +441,10 @@ export function createConversationAssistantDurableExecutionRuntime(
                       if (
                         input.modelOperationSession
                         && continueProviderTurns
-                        && (firstCalls.length || result.text.includes('<islemind_tool_call'))
+                        && (firstCalls.length || result.text.includes(toolCallPrefix))
                       ) {
                         ownsReply = completionContext.isCurrent
-                        const canProjectReplyText = () => canProjectOperation() && useChatStore.getState().conversations
-                          .find(item => item.id === input.conversationId)?.messages
-                          .find(item => item.id === input.assistantMessageId)?.status === 'streaming'
-                        const resetReplyText = () => useChatStreamingStore.getState().resetContent(
-                          input.conversationId, input.assistantMessageId,
-                        )
-                        if (canProjectReplyText()) {
+                        if (!firstTaggedToolTurn && canProjectReplyText()) {
                           // Drain the first turn before clearing it, so a late flush cannot restore its narration.
                           completionContext.flush()
                           if (canProjectReplyText()) resetReplyText()

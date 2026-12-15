@@ -51,6 +51,7 @@ export interface AssistantConversationDurableExecutionInput<TStarted> {
   readonly request?: ChatRequest
   readonly contextReceipt?: AssistantContextPlanReceipt
   readonly deferFirstRequestCapture?: boolean
+  readonly allowTaggedToolCalls?: boolean
   readonly context: ContextSnapshot
   readonly workspaceWritebackHandoff?: AssistantConversationWorkspaceWritebackHandoff
   readonly cancellationSignal?: AbortSignal
@@ -124,6 +125,7 @@ export function createAssistantConversationDurableExecutionRuntime(
       request: input.request,
       contextReceipt: input.contextReceipt,
       ...(input.deferFirstRequestCapture ? { deferFirstRequestCapture: true } : {}),
+      allowTaggedToolCalls: input.allowTaggedToolCalls,
       context: input.context,
       ...(input.workspaceWritebackHandoff
         ? { workspaceWritebackHandoff: input.workspaceWritebackHandoff }

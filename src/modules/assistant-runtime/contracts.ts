@@ -696,6 +696,8 @@ export interface AssistantActivityExecutor {
 
 export interface StartAssistantActivityRunInput {
   runId?: AssistantRunId
+  /** Tagged model operations may occur in the externally streamed first turn. */
+  allowTaggedToolCalls?: boolean
   /** Activities are Chat-owned; unsupported kinds are rejected before persistence. */
   kind: 'chat'
   conversationId: string

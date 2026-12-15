@@ -62,6 +62,8 @@ export interface AssistantConversationProviderStreamingRuntimeInput<
   readonly assistantMessageId: string
   readonly request: TRequest
   readonly requestController: AbortController
+  /** A tool turn still needs every raw delta for evaluation and checkpointing. */
+  readonly shouldProjectText?: (chunk: string, flush: () => void, isCurrent: () => boolean) => boolean
   readonly onTextDelta?: (chunk: string) => void
   readonly onTrace?: (trace: TTrace) => void
   readonly onStreamEvent?: (event: StreamEvent) => void
@@ -186,7 +188,7 @@ export function createAssistantConversationProviderStreamingRuntime<
         input.request,
         (chunk) => {
           if (terminalCallbackStarted || !isCurrent() || isCancelled(input, providerController)) return
-          projection.pushText(chunk)
+          if (input.shouldProjectText?.(chunk, flush, isCurrent) !== false) projection.pushText(chunk)
           input.onTextDelta?.(chunk)
         },
         (result) => {

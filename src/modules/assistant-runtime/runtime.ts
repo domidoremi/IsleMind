@@ -498,7 +498,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
             }
             try {
               if (item.event.type === 'tool-call') active.answerBeforeToolTurn = ''
-              applyStreamEvent(active, item.event, maxOutputChars)
+              applyStreamEvent(active, item.event, maxOutputChars, 0, input.allowTaggedToolCalls === true)
               await record(active, 'stream.event', journalDataForStreamEvent(item.event), {
                 ...producingRoutePatch(active, item.event),
                 checkpoint: answerCheckpoint(active),
@@ -2134,7 +2134,7 @@ function answerCheckpoint(active: ActiveRun): AssistantRunCheckpoint {
 const TOOL_CALL_PREFIX = '<islemind_tool_call'
 const DELEGATE_TAG = `<${DELEGATE_OPERATION}>`
 
-function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars: number, operationTurnStart?: number): void {
+function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars: number, operationTurnStart?: number, allowTaggedToolCalls = !!active.operationSession): void {
   active.streamEventCount += streamEventCount(event)
   if (!Number.isSafeInteger(active.streamEventCount)) throw new Error('The stream event count exceeded its limit.')
   if (event.type !== 'text-delta') return
@@ -2154,7 +2154,7 @@ function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars:
   // Only scan new text and the overlap needed for a tag split across deltas.
   if (operationTurnStart !== undefined && active.answerBeforeToolTurn === undefined) {
     const scanFrom = Math.max(operationTurnStart, active.outputText.length - Math.max(TOOL_CALL_PREFIX.length, DELEGATE_TAG.length) + 1)
-    if (output.includes(DELEGATE_TAG, scanFrom) || (active.operationSession && output.includes(TOOL_CALL_PREFIX, scanFrom))) {
+    if (output.includes(DELEGATE_TAG, scanFrom) || (allowTaggedToolCalls && output.includes(TOOL_CALL_PREFIX, scanFrom))) {
       active.answerBeforeToolTurn = output.slice(0, operationTurnStart)
     }
   }

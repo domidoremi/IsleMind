@@ -19,7 +19,7 @@ type ProviderStreamingInput = Parameters<
 >[0]
 type ProviderStreamingLifecycle = Pick<
   ProviderStreamingInput,
-  'complete' | 'completionFailed' | 'providerFailed' | 'startFailed'
+  'complete' | 'completionFailed' | 'providerFailed' | 'startFailed' | 'shouldProjectText'
 >
 type ProviderStreamingOutcome = Awaited<ReturnType<
   typeof conversationProviderStreamingRuntime.start

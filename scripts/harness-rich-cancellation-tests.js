@@ -17,6 +17,7 @@ const coreRuntime = createAssistantRuntime({ clock: { now: () => 1 }, ids: { nex
 mock.module('../src/bootstrap/applicationAssistantRuntime.ts', () => ({ applicationAssistantRuntime: coreRuntime, assistantRunPersistence: persistence }));
 const continuationDisconnect = new Error('tool continuation disconnected');
 let continuationScenario;
+let textAtFirstTurnStop;
 mock.module('../src/bootstrap/providerRuntime.ts', () => ({
   createProviderRuntimeAdapter() {
     let turns = 0;
@@ -37,7 +38,17 @@ mock.module('../src/bootstrap/providerRuntime.ts', () => ({
       throw continuationDisconnect;
     } };
   },
-  async streamProviderChat(_request, onChunk, onDone) {
+  async streamProviderChat(_request, onChunk, onDone, onError) {
+    if (continuationScenario?.startsWith('first-')) {
+      onChunk('OLD <islemind_to');
+      await Promise.resolve();
+      onChunk('ol_call>');
+      onChunk('{}');
+      getActiveStream('conv').flush();
+      textAtFirstTurnStop = useChatStreamingStore.getState().getStreamingText('conv', 'answer');
+      onError(continuationDisconnect);
+      return { controller: new AbortController(), done: Promise.resolve() };
+    }
     onChunk('OLD');
     onDone({ text: 'OLD', providerToolCalls: [{ callId: 'call', name: 'lookup', arguments: {} }] });
     return { controller: new AbortController(), done: Promise.resolve() };
@@ -288,7 +299,7 @@ clearStreaming.mockRestore();
 const { toUserFacingError } = await import('../src/services/chatErrorUtils.ts');
 const evaluationError = new Error('tool evaluation failed');
 const toolFailures = [];
-for (const scenario of ['evaluation', 'continuation', 'native', 'tagged', 'tagged-disconnect', 'replaced']) {
+for (const scenario of ['evaluation', 'continuation', 'native', 'tagged', 'tagged-disconnect', 'first-tagged', 'first-no-session', 'replaced']) {
   continuationScenario = scenario;
   const message = { id: 'answer', role: 'assistant', status: 'streaming', content: '', startedAt: 1 };
   projectedConversations.splice(0, projectedConversations.length, { id: 'conv', messages: [message] });
@@ -314,7 +325,7 @@ for (const scenario of ['evaluation', 'continuation', 'native', 'tagged', 'tagge
     runId, conversationId: 'conv', assistantMessageId: message.id, provider, upstreamModel: 'gpt-4o', requestController: new AbortController(),
     sourceMessages: [{ id: 'user', role: 'user', content: 'hello' }], attachments: [], retrievalSources: [], approvedToolContextIds: [],
     contextPrompt: '', requestText: 'hello', settings: {}, fallbackProviders: [], webSearchMode: 'off',
-    modelOperationSession: { prepareRequest: request => request, async evaluateTurn(input) {
+    modelOperationSession: scenario === 'first-no-session' ? undefined : { prepareRequest: request => request, async evaluateTurn(input) {
       if (input.stepIndex === 0) {
         assert.equal(input.calls[0].callId, 'call');
         assert.equal(input.outputText, 'OLD');
@@ -331,6 +342,9 @@ for (const scenario of ['evaluation', 'continuation', 'native', 'tagged', 'tagge
       } };
     } },
     buildStreamLifecycle: () => ({
+      providerFailed(error) {
+        projected.resolve(error);
+      },
       completionFailed(error) {
         conversationAssistantStreamFailureRuntime.projectCompletionFailure({ conversationId: 'conv', assistantMessageId: message.id, providerId: provider.id, error });
         projected.resolve(error);
@@ -349,6 +363,14 @@ for (const scenario of ['evaluation', 'continuation', 'native', 'tagged', 'tagge
   assert.equal(await projected.promise, scenario === 'evaluation' ? evaluationError : continuationDisconnect);
   const run = await coreRuntime.getRun(runId);
   assert.equal(run.status, 'failed');
+  if (scenario.startsWith('first-')) {
+    const expected = scenario === 'first-tagged' ? '' : 'OLD <islemind_tool_call>{}';
+    assert.equal(textAtFirstTurnStop, expected, scenario);
+    assert.equal(run.checkpoint.outputText, expected, scenario);
+    assert.equal(useChatStreamingStore.getState().getStreamingText('conv', message.id), expected, scenario);
+    useChatStreamingStore.getState().clearStreaming('conv', message.id);
+    continue;
+  }
   assert.equal(message.status, 'error');
   assert.equal(message.responseText, message.content);
   toolFailures.push([scenario, run.checkpoint.outputText, message.content, message.errorHasPartialResponse]);
