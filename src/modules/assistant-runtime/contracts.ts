@@ -650,7 +650,7 @@ export interface AssistantActivityProviderContinuationInput {
   readonly reasoningReplay: readonly ChatReasoningReplayPart[]
   readonly outputText: string
   readonly stream: ProviderGateway['stream']
-  readonly onStreamEvent?: (event: StreamEvent) => void
+  readonly onStreamEvent?: (event: StreamEvent, isToolTurn: boolean) => void
 }
 
 export interface AssistantActivityProviderContinuationResult {

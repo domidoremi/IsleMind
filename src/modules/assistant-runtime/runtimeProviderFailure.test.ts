@@ -76,6 +76,35 @@ it.each(['disconnect', 'cancel', 'evaluation failure', 'continuation'] as const)
   },
 )
 
+it.each(['cancel', 'evaluation failure', 'no session'] as const)(
+  'distinguishes a split tagged proposal from ordinary text during %s', async scenario => {
+    const cancellation = new AbortController()
+    const persistence = createInMemoryRunStore()
+    const proposal = 'Checking <islemind_tool_call>{}</islemind_tool_call>'
+    const evaluated: string[] = []
+    const gateway: ProviderGateway = { describe: () => undefined, async *stream() {
+      yield { type: 'text-delta', text: 'Checking <islemind_' }
+      yield { type: 'text-delta', text: 'tool_call>{}</islemind_tool_call>' }
+      if (scenario === 'cancel') cancellation.abort()
+      if (scenario === 'no session') throw new Error('Disconnected')
+    } }
+    const runtime = createAssistantRuntime({ persistence, providerGateway: gateway, clock: { now: () => 1 }, ids: { next: () => 'unused' } })
+    await runtime.execute({ runId, request, context, cancellationSignal: cancellation.signal,
+      modelOperationSession: scenario === 'no session' ? undefined : {
+        prepareRequest: value => value, validatePending: () => false,
+        async resume() { throw new Error('Unexpected resume') },
+        async evaluateTurn({ outputText }) {
+          evaluated.push(outputText)
+          throw new Error('Evaluation failed')
+        },
+      },
+    })
+    expect(await persistence.get(runId)).toMatchObject({ status: scenario === 'cancel' ? 'cancelled' : 'failed',
+      checkpoint: { outputText: scenario === 'no session' ? proposal : '', streamEventCount: 2 } })
+    expect(evaluated).toEqual(scenario === 'evaluation failure' ? [proposal] : [])
+  },
+)
+
 it.each(['failed', 'cancelled'] as const)('checkpoints only confirmed activity output when %s', async outcome => {
   const persistence = createInMemoryRunStore()
   const runtime = createAssistantRuntime({ persistence, clock: { now: () => 1 }, ids: { next: () => 'unused' },

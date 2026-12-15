@@ -459,19 +459,20 @@ export function createConversationAssistantDurableExecutionRuntime(
                           streamChat: createRichContinuationStream({ ...input, requestController: workController },
                             continuationResults, continuationBinding),
                         })
-                        let toolTurn = false
+                        let projectedText = false
                         const continuationResult = await continueProviderTurns({
                           request: canonicalRequest,
                           session: input.modelOperationSession,
                           calls: firstCalls,
                           reasoningReplay: firstReasoningReplay,
                           outputText: result.text,
-                          onStreamEvent(event) {
+                          onStreamEvent(event, isToolTurn) {
                             if (!canProjectReplyText()) return
-                            if (event.type === 'tool-call') {
-                              toolTurn = true
-                              resetReplyText()
-                            } else if (event.type === 'text-delta' && !toolTurn) {
+                            if (isToolTurn) {
+                              if (projectedText) resetReplyText()
+                              projectedText = false
+                            } else if (event.type === 'text-delta') {
+                              projectedText = true
                               useChatStreamingStore.getState().appendContent(input.conversationId, input.assistantMessageId, event.text)
                             }
                           },
@@ -483,8 +484,8 @@ export function createConversationAssistantDurableExecutionRuntime(
                               || request.model !== request.providerStateBinding.model)) {
                               throw new Error('The canonical continuation does not match its actual producing route.')
                             }
-                            toolTurn = false
-                            if (canProjectReplyText()) resetReplyText()
+                            if (projectedText && canProjectReplyText()) resetReplyText()
+                            projectedText = false
                             return adapter.stream(request, options)
                           },
                         })

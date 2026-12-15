@@ -43,6 +43,7 @@ import type {
   AssistantRunProjection,
   AssistantActivityExecutionInput,
   AssistantActivityExecutionResult,
+  AssistantActivityProviderContinuationInput,
   AssistantActivityProviderContinuationResult,
   AssistantRuntime,
   AssistantRuntimeDependencies,
@@ -1399,7 +1400,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     providerGateway = dependencies.providerGateway,
     activity?: {
       initialTurn: { calls: readonly import('./contracts').AssistantModelOperationProviderCall[]; reasoningReplay: readonly ChatReasoningReplayPart[]; outputText: string }
-      onStreamEvent?: (event: StreamEvent) => void
+      onStreamEvent?: AssistantActivityProviderContinuationInput['onStreamEvent']
     },
   ): ReturnType<AssistantRuntime['execute']> {
     let request = initialRequest
@@ -1414,7 +1415,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       if (active.cancellationRequested) return cancelledResult(active)
       if (active.pauseRequested) return await pausedResult(active)
       const outputStart = initialTurn ? 0 : active.outputText.length
-      active.answerBeforeToolTurn = initialTurn?.calls.length ? '' : undefined
+      active.answerBeforeToolTurn = initialTurn && (initialTurn.calls.length || initialTurn.outputText.includes(TOOL_CALL_PREFIX)) ? '' : undefined
       let calls: readonly import('./contracts').AssistantModelOperationProviderCall[] = initialTurn?.calls ?? []
       let reasoningReplay: readonly ChatReasoningReplayPart[] = initialTurn?.reasoningReplay ?? Object.freeze([])
       let turnOutput = initialTurn?.outputText
@@ -1459,12 +1460,12 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
             active.text.retainJson('reasoning', event.reasoningReplay)
             reasoningReplay = freezeReasoningReplay(event.reasoningReplay)
           }
-          applyStreamEvent(active, event, maxOutputChars)
+          applyStreamEvent(active, event, maxOutputChars, modelOperationSession ? outputStart : undefined)
           await record(active, 'stream.event', journalDataForStreamEvent(event), {
             ...producingRoutePatch(active, event),
             checkpoint: answerCheckpoint(active),
           })
-          activity?.onStreamEvent?.(event)
+          activity?.onStreamEvent?.(event, active.answerBeforeToolTurn !== undefined)
           if (active.failure) break
         }
         if (active.failure) {
@@ -1669,7 +1670,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     active: ActiveRun, initialRequest: StartAssistantRunInput['request'], modelOperationSession: AssistantModelOperationSession,
     initialCalls: readonly import('./contracts').AssistantModelOperationProviderCall[],
     initialReasoningReplay: readonly ChatReasoningReplayPart[], initialOutputText: string,
-    stream: import('@/modules/providers').ProviderAdapter['stream'], onStreamEvent?: (event: StreamEvent) => void,
+    stream: import('@/modules/providers').ProviderAdapter['stream'], onStreamEvent?: AssistantActivityProviderContinuationInput['onStreamEvent'],
   ): Promise<Omit<AssistantActivityProviderContinuationResult, 'eventCount'>> {
     const outcome = await runProviderTurns(active, initialRequest, undefined, modelOperationSession, 0,
       { stream, describe: dependencies.providerGateway.describe.bind(dependencies.providerGateway) },
@@ -2129,7 +2130,9 @@ function answerCheckpoint(active: ActiveRun): AssistantRunCheckpoint {
   return { outputText: active.answerBeforeToolTurn ?? active.outputText, streamEventCount: active.streamEventCount }
 }
 
-function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars: number): void {
+const TOOL_CALL_PREFIX = '<islemind_tool_call'
+
+function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars: number, operationTurnStart?: number): void {
   active.streamEventCount += streamEventCount(event)
   if (!Number.isSafeInteger(active.streamEventCount)) throw new Error('The stream event count exceeded its limit.')
   if (event.type !== 'text-delta') return
@@ -2146,6 +2149,11 @@ function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars:
 
   const delta = event.text.slice(0, remaining)
   const output = active.outputText + delta
+  // Only scan new text and the overlap needed for a tag split across deltas.
+  if (operationTurnStart !== undefined && active.answerBeforeToolTurn === undefined
+    && output.includes(TOOL_CALL_PREFIX, Math.max(operationTurnStart, active.outputText.length - TOOL_CALL_PREFIX.length + 1))) {
+    active.answerBeforeToolTurn = output.slice(0, operationTurnStart)
+  }
   active.text.retainOutput(output, delta)
   active.outputText = output
   if (event.text.length > remaining) {

@@ -27,8 +27,10 @@ mock.module('../src/bootstrap/providerRuntime.ts', () => ({
         yield { type: 'text-delta', text: ' more' };
         return;
       }
-      if (turns === 1 && continuationScenario === 'tagged') {
-        yield { type: 'text-delta', text: '<islemind_tool_call>{}</islemind_tool_call>' };
+      if (turns === 1 && continuationScenario.startsWith('tagged')) {
+        yield { type: 'text-delta', text: '<islemind_to' };
+        yield { type: 'text-delta', text: 'ol_call>{}</islemind_tool_call>' };
+        if (continuationScenario === 'tagged-disconnect') throw continuationDisconnect;
         return;
       }
       yield { type: 'text-delta', text: 'NEW' };
@@ -286,7 +288,7 @@ clearStreaming.mockRestore();
 const { toUserFacingError } = await import('../src/services/chatErrorUtils.ts');
 const evaluationError = new Error('tool evaluation failed');
 const toolFailures = [];
-for (const scenario of ['evaluation', 'continuation', 'native', 'tagged', 'replaced']) {
+for (const scenario of ['evaluation', 'continuation', 'native', 'tagged', 'tagged-disconnect', 'replaced']) {
   continuationScenario = scenario;
   const message = { id: 'answer', role: 'assistant', status: 'streaming', content: '', startedAt: 1 };
   projectedConversations.splice(0, projectedConversations.length, { id: 'conv', messages: [message] });
@@ -356,6 +358,7 @@ assert.deepEqual(toolFailures, [
   ['continuation', 'NEW', 'NEW', true],
   ['native', 'NEW', 'NEW', true],
   ['tagged', 'NEW', 'NEW', true],
+  ['tagged-disconnect', '', toUserFacingError(continuationDisconnect.message), false],
 ]);
 
 console.log("Rich canonical prompt and pause/cancel directionality regressions passed (host bridge; no native/live provider).");
