@@ -107,7 +107,36 @@ describe('Web selected-message copy', () => {
     }
   })
 
-  it('keeps the pending receipt valid when only an unselected message changes', async () => {
+  it.each(['success', 'false', 'rejection'] as const)('silences a late Markdown export %s after a selection change', async outcome => {
+    let finish!: (copied: boolean) => void, fail!: (error: Error) => void
+    jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise((resolve, reject) => { finish = resolve; fail = reject }))
+    const options = createOptions()
+    const view = await renderHook(() => useChatMessageSelectionController(options))
+    let exporting: Promise<boolean> | undefined
+    try {
+      await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      const oldExport = view.result.current.exportSelectedMessages
+      exporting = oldExport()
+      await act(() => view.result.current.startMessageMultiSelect(secondMessage))
+      expect(await view.result.current.exportSelectedMessages()).toBe(false)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+      if (outcome === 'rejection') fail(new Error('Clipboard unavailable'))
+      else finish(outcome === 'success')
+      expect(await exporting).toBe(false)
+      expect(options.dialog.toast).not.toHaveBeenCalled()
+      expect(await oldExport()).toBe(false)
+      expect(await view.result.current.exportSelectedMessages()).toBe(true)
+      expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
+      expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(expect.stringContaining(secondMessage.content))
+      expect(options.dialog.toast).toHaveBeenCalledTimes(1)
+    } finally {
+      finish(true)
+      await exporting
+      await view.unmount()
+    }
+  })
+
+  it.each(['copySelectedMessages', 'exportSelectedMessages'] as const)('keeps the pending %s receipt valid when only an unselected message changes', async action => {
     let finish!: (copied: boolean) => void
     jest.mocked(Clipboard.setStringAsync).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const options = createOptions()
@@ -115,7 +144,7 @@ describe('Web selected-message copy', () => {
     let copying: Promise<boolean> | undefined
     try {
       await act(() => view.result.current.startMessageMultiSelect(mockUser))
-      const savedCopy = view.result.current.copySelectedMessages
+      const savedCopy = view.result.current[action]
       copying = savedCopy()
       await view.rerender({ ...options, conversation: { ...options.conversation,
         messages: [mockUser, { ...secondMessage, content: 'Unselected response continues streaming' }],
@@ -779,6 +808,50 @@ it.each(['covered', 'changed conversation', 'unmounted', 'restored'] as const)(
     }
   },
 )
+
+it('retires source consent when an earlier edit finishes stopping and clears the selection', async () => {
+  const answer: Message = { ...mockUser, id: 'answer', role: 'assistant', content: 'Previous answer',
+    citations: [{ id: 'source', type: 'knowledge', title: 'Synthetic source' }] }
+  const conversation = { ...mockConversation, messages: [mockUser, answer] }
+  useChatStore.setState({ conversations: [conversation] })
+  let stop!: (ok: boolean) => void, confirm!: (ok: boolean) => void
+  const waiting = new Promise<boolean>(resolve => { stop = resolve })
+  const dialog = { toast: jest.fn(), confirm: jest.fn((_options: { signal?: AbortSignal }) => new Promise<boolean>(resolve => { confirm = resolve })) }
+  const options = {
+    conversation, dialog, onApplyStarter: jest.fn(), safeStopMessage: () => waiting,
+    setActiveActionMessageId: jest.fn(), updateConversation: jest.fn(), t: (key: string) => key,
+  } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  mockEdit.mockImplementationOnce(jest.requireActual<typeof import('./chatMessageDraftActions')>('./chatMessageDraftActions').editUserChatMessageDraft)
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+  jest.useFakeTimers()
+  const view = await renderHook(() => useChatMessageSelectionController(options))
+  const editing = view.result.current.editUserMessage(mockUser)
+  let exporting: Promise<boolean> | undefined
+  try {
+    await act(() => view.result.current.startMessageMultiSelect(answer))
+    const oldExport = view.result.current.exportSelectedMessages
+    exporting = oldExport()
+    expect(dialog.confirm).toHaveBeenCalledTimes(1)
+    const signal = dialog.confirm.mock.calls[0][0].signal
+    await act(async () => { stop(true); await editing })
+    expect(view.result.current.selectedMessages).toHaveLength(0)
+    confirm(true)
+    expect(await exporting).toBe(false)
+    expect(signal?.aborted).toBe(true)
+    expect(await oldExport()).toBe(false)
+    expect(dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+    expect(Sharing.isAvailableAsync).not.toHaveBeenCalled()
+    expect(dialog.toast).not.toHaveBeenCalled()
+  } finally {
+    stop(false)
+    confirm?.(false)
+    await editing
+    await exporting
+    await view.unmount()
+    jest.useRealTimers()
+  }
+})
 
 it.each(['covered', 'changed conversation', 'unmounted', 'restored'] as const)(
   'rejects late export consent and a saved callback after its owner is %s', async departure => {

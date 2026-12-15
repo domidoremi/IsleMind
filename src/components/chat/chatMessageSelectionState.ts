@@ -70,13 +70,12 @@ export function useChatMessageSelectionController({
     () => conversation.messages.filter((message) => selectedMessageIds.has(message.id)),
     [conversation.messages, selectedMessageIds]
   )
-  const committedCopySelection = useRef<{
-    selectedMessages: Message[]
-    language: string | undefined
-    selectionLifetime: typeof selectionLifetime
+  const committedSelection = useRef<{
+    snapshot: { selectedMessages: Message[]; language: string | undefined; selectionLifetime: typeof selectionLifetime }
+    signal: AbortSignal
   } | null>(null)
-  const copySelection = useMemo(() => {
-    const committed = committedCopySelection.current
+  const selection = useMemo(() => {
+    const committed = committedSelection.current?.snapshot
     // An unselected message may stream without changing the text being copied.
     if (committed && committed.language === language && committed.selectionLifetime === selectionLifetime
       && committed.selectedMessages.length === selectedMessages.length
@@ -84,9 +83,18 @@ export function useChatMessageSelectionController({
     return { selectedMessages, language, selectionLifetime }
   }, [language, selectedMessages, selectionLifetime])
   useLayoutEffect(() => {
-    committedCopySelection.current = copySelection
-    return () => { committedCopySelection.current = null }
-  }, [copySelection])
+    const owner = selectionLifetime.controller.signal
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    if (owner.aborted) abort()
+    else owner.addEventListener('abort', abort, { once: true })
+    committedSelection.current = { snapshot: selection, signal: controller.signal }
+    return () => {
+      committedSelection.current = null
+      owner.removeEventListener('abort', abort)
+      abort()
+    }
+  }, [selection, selectionLifetime])
 
   const clearMessageSelection = useCallback(() => {
     clearChatMessageSelection({ setMultiSelectActive, setSelectedMessageIds })
@@ -153,13 +161,15 @@ export function useChatMessageSelectionController({
   const copySelectedMessages = useCallback(async () => {
     return copySelectedMessagesToClipboard({
       selectedMessages, dialog, t, language, signal: selectionLifetime.controller.signal,
-      isCurrent: Platform.OS === 'web' ? () => committedCopySelection.current === copySelection : undefined,
+      isCurrent: Platform.OS === 'web' ? () => committedSelection.current?.snapshot === selection : undefined,
     })
-  }, [copySelection, dialog, language, selectedMessages, selectionLifetime, t])
+  }, [selection, dialog, language, selectedMessages, selectionLifetime, t])
 
   const exportSelectedMessages = useCallback(async () => {
-    return exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, language, signal: selectionLifetime.controller.signal })
-  }, [conversation, dialog, language, selectedMessages, selectionLifetime, t])
+    const current = committedSelection.current
+    if (current?.snapshot !== selection) return false
+    return exportSelectedMessagesMarkdown({ conversation, selectedMessages, dialog, t, language, signal: current.signal })
+  }, [conversation, dialog, language, selectedMessages, selection, t])
 
   const deleteSelectedMessages = useCallback(async () => {
     const signal = selectionLifetime.controller.signal
