@@ -53,6 +53,7 @@ import { clearActiveStream, getActiveStream } from '@/services/chatStreamLifecyc
 import { useChatStore } from '@/store/chatStore'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
 import { projectPendingModelOperation, recoverChatProjection } from '@/presentation/features/conversations/plainChatProjection'
+import { getConversationStoreRestoreRevision, isConversationStoreRevisionCurrent } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { captureProviderRichContinuationBinding, type ProviderRichContinuationBinding } from './providerRichContinuationBinding'
 
 const databaseProvider = createExpoSqliteDatabaseProvider()
@@ -146,6 +147,7 @@ export function createConversationAssistantDurableExecutionRuntime(
   async dispatch(
     input: ConversationAssistantDurableDispatchInput,
   ): Promise<ConversationAssistantDurableDispatchOutcome> {
+    const revision = getConversationStoreRestoreRevision()
     let preparedDispatch: ProviderPreparedDispatch
     let canonicalRequest: ChatRequest
     let applicationSummary: Awaited<ReturnType<typeof prepareConversationContextSummary>>
@@ -560,6 +562,18 @@ export function createConversationAssistantDurableExecutionRuntime(
       },
     })
 
+    const recoverPause = async (run: AssistantRun) => {
+      const isCurrent = () => isConversationStoreRevisionCurrent(revision)
+        && !input.requestController.signal.aborted && !getActiveStream(input.conversationId)
+      if (!isCurrent()) return
+      try {
+        await recoverChatProjection(run, isCurrent)
+      } catch {
+        // The run is durably paused even if the message flush failed.
+        const chat = useChatStore.getState()
+        if (isCurrent() && chat.currentId === input.conversationId) chat.setError(st('messageBubble.pausedResponse'))
+      }
+    }
     if (durableOutcome.kind === 'terminal') {
       if (durableOutcome.result.ok && durableOutcome.result.value.status === 'paused') {
         // A pause before transport publication can leave the reply session's
@@ -568,7 +582,7 @@ export function createConversationAssistantDurableExecutionRuntime(
         if (active?.controller === input.requestController && active.messageId === input.assistantMessageId) {
           clearActiveStream(input.conversationId)
         }
-        await recoverChatProjection(durableOutcome.result.value)
+        await recoverPause(durableOutcome.result.value)
         return { kind: 'terminal', outcome: { kind: 'paused' } }
       }
       if (!durableOutcome.result.ok && durableOutcome.result.error.code === 'cancelled') {
@@ -589,7 +603,10 @@ export function createConversationAssistantDurableExecutionRuntime(
     return {
       kind: 'dispatched',
       runId: durableOutcome.runId,
-      completion: durableOutcome.completion,
+      completion: durableOutcome.completion.then(async result => {
+        if (result.ok && result.value.status === 'paused') await recoverPause(result.value)
+        return result
+      }),
       providerDispatchOutcome: durableOutcome.value,
     }
   },

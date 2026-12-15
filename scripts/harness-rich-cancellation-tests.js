@@ -4,8 +4,12 @@ import { mock } from 'bun:test';
 import { createAssistantRuntime } from '../src/modules/assistant-runtime/runtime.ts';
 import { createInMemoryRunStore } from '../src/modules/assistant-runtime/testing/inMemoryRunStore.ts';
 import { createAssistantConversationDurableExecutionRuntime } from '../src/modules/assistant-runtime/application/assistantConversationDurableExecutionRuntime.ts';
+import { getActiveStream, setActiveStream, clearActiveStream } from '../src/services/chatStreamLifecycle.ts';
 const persistence = createInMemoryRunStore();
 const projectedConversations = [];
+const recovered = [];
+const errors = [];
+let currentId = 'conv';
 const coreRuntime = createAssistantRuntime({ clock: { now: () => 1 }, ids: { next: x => x + '-id' }, persistence, providerGateway: { describe: () => undefined, async *stream() {} } });
 mock.module('../src/bootstrap/applicationAssistantRuntime.ts', () => ({ applicationAssistantRuntime: coreRuntime, assistantRunPersistence: persistence }));
 mock.module('../src/bootstrap/providerRuntime.ts', () => ({ createProviderRuntimeAdapter: () => ({}), streamProviderChat: () => { throw new Error('unexpected provider'); }, toRuntimeChatRequest: () => ({}) }));
@@ -15,16 +19,27 @@ mock.module('../src/bootstrap/assistantRunGovernance.ts', () => ({ assistantRunB
 mock.module('../src/bootstrap/providerRichContinuationBinding.ts', () => ({ captureProviderRichContinuationBinding() { throw new Error('Unexpected provider route'); } }));
 mock.module('../src/bootstrap/conversationAssistantMessageProjection.ts', () => ({ projectConversationAssistantFailure() {} }));
 mock.module('../src/i18n/service.ts', () => ({ st: x => x }));
-mock.module('../src/store/chatStore.ts', () => ({ useChatStore: { getState: () => ({ conversations: projectedConversations }) } }));
+mock.module('../src/store/chatStore.ts', () => ({ useChatStore: { getState: () => ({ conversations: projectedConversations, currentId, setError: message => errors.push(message) }) } }));
 mock.module('../src/store/chatStreamingStore.ts', () => ({ useChatStreamingStore: { getState: () => ({ activeStreams: new Map() }) } }));
 mock.module('../src/presentation/features/conversations/plainChatProjection.ts', () => ({
   projectPendingModelOperation() { throw new Error('Unexpected confirmation in cancellation fixture'); },
-  recoverChatProjection() { throw new Error('Unexpected pre-dispatch recovery'); },
+  async recoverChatProjection(run, isCurrent) {
+    const observation = [run.id, run.status, isCurrent()];
+    recovered.push(observation);
+    if (run.id.endsWith('-retry')) {
+      setActiveStream('conv', { controller: new AbortController(), messageId: 'answer' });
+      observation.push(isCurrent());
+    }
+    if (run.id.endsWith('-other-chat')) currentId = 'other';
+    if (run.id.endsWith('-flush-error') || currentId === 'other') throw new Error('Message flush failed');
+  },
 }));
 const { createConversationAssistantDurableExecutionRuntime } = await import('../src/bootstrap/conversationAssistantDurableExecutionRuntime.ts');
 const results = [];
-for (const [operation, pending] of [['pause'], ['cancel'], ['external'], ['ui-stop'],
+for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], ['external'], ['ui-stop'],
+  ['pause', 'flush-error'], ['pause', 'other-chat'],
   ['pause', 'failure'], ['pause', 'success'], ['external', 'failure'], ['ui-stop', 'success'], ['none', 'failure']]) {
+  currentId = 'conv';
   const caller = new AbortController();
   let resolveDone;
   const providerDone = new Promise(r => resolveDone = r);
@@ -80,6 +95,13 @@ for (const [operation, pending] of [['pause'], ['cancel'], ['external'], ['ui-st
   else await coreRuntime[operation](id, 'budget_exhausted');
   const completion = await dispatched.completion;
   await finalizing;
+  const expectedRecovery = pending === 'retry' ? [id, 'paused', true, false] : [id, 'paused', true];
+  assert.deepEqual(recovered.splice(0), operation === 'pause' ? [expectedRecovery] : [], id);
+  assert.deepEqual(errors.splice(0), pending === 'flush-error' ? ['messageBubble.pausedResponse'] : [], id);
+  if (pending === 'retry') {
+    assert.equal(getActiveStream('conv')?.controller.signal.aborted, false);
+    clearActiveStream('conv');
+  }
   assert.deepEqual(projections, operation === 'none' ? ['failure'] : [], id);
   if (operation === 'none') {
     assert.equal((await coreRuntime.getRun(id))?.status, 'failed');
