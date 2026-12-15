@@ -29,6 +29,7 @@ export interface AssistantConversationProviderStreamingRuntimeDependencies<
   createProjection(input: {
     readonly conversationId: string
     readonly responseMessageId: string
+    readonly isCurrent: () => boolean
   }): AssistantConversationProviderStreamProjection<TTrace>
   dispatch(
     request: TRequest,
@@ -129,11 +130,34 @@ export function createAssistantConversationProviderStreamingRuntime<
   ): Promise<AssistantConversationProviderStreamingOutcome> {
     if (isCancelled(input)) return { kind: 'cancelled' }
 
+    let providerController: AbortController | undefined
+    // Dispatch initially registers the request controller. Only the returned
+    // transport may take over that registration, even for the same message.
+    function owns(active: AssistantConversationActiveProviderStream): boolean {
+      return active.messageId === input.assistantMessageId
+        && (active.controller === input.requestController || active.controller === providerController)
+    }
+
+    function isCurrent(): boolean {
+      const active = dependencies.getActiveStream(input.conversationId)
+      return !active || owns(active)
+    }
+
     const projection = dependencies.createProjection({
       conversationId: input.conversationId,
       responseMessageId: input.assistantMessageId,
+      isCurrent,
     })
     const flush = projection.flush
+
+    function release(): boolean {
+      flush()
+      const active = dependencies.getActiveStream(input.conversationId)
+      if (!active) return true
+      if (!owns(active)) return false
+      dependencies.clearActiveStream(input.conversationId)
+      return true
+    }
 
     dependencies.setActiveStream(input.conversationId, {
       controller: input.requestController,
@@ -142,22 +166,20 @@ export function createAssistantConversationProviderStreamingRuntime<
     })
 
     let terminalCallbackStarted = false
-    let providerController: AbortController | undefined
     let handle: AssistantConversationProviderStreamHandle
     try {
       handle = await dependencies.dispatch(
         input.request,
         (chunk) => {
-          if (terminalCallbackStarted || isCancelled(input, providerController)) return
+          if (terminalCallbackStarted || !isCurrent() || isCancelled(input, providerController)) return
           projection.pushText(chunk)
           input.onTextDelta?.(chunk)
         },
         (result) => {
           if (terminalCallbackStarted) return
           terminalCallbackStarted = true
-          if (isCancelled(input, providerController)) {
-            flush()
-            clearMatchingActiveStream(input.conversationId, input.assistantMessageId)
+          if (!isCurrent() || isCancelled(input, providerController)) {
+            release()
             return
           }
           void input.complete(result, {
@@ -165,35 +187,32 @@ export function createAssistantConversationProviderStreamingRuntime<
             flush,
             ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
           }).catch((error) => {
-            flush()
-            clearMatchingActiveStream(input.conversationId, input.assistantMessageId)
+            if (!release()) return
             if (!isCancelled(input, providerController)) input.completionFailed(error)
           })
         },
         (error) => {
           if (terminalCallbackStarted) return
           terminalCallbackStarted = true
-          flush()
-          clearMatchingActiveStream(input.conversationId, input.assistantMessageId)
+          if (!release()) return
           if (!isCancelled(input, providerController)) input.providerFailed(error)
         },
         (citations) => {
-          if (terminalCallbackStarted || isCancelled(input, providerController)) return
+          if (terminalCallbackStarted || !isCurrent() || isCancelled(input, providerController)) return
           input.citations(citations)
         },
         (trace) => {
-          if (terminalCallbackStarted || isCancelled(input, providerController)) return
+          if (terminalCallbackStarted || !isCurrent() || isCancelled(input, providerController)) return
           projection.pushTrace(trace)
           input.onTrace?.(trace)
         },
       )
       providerController = handle.controller
 
-      if (isCancelled(input, providerController)) {
+      if (!isCurrent() || isCancelled(input, providerController)) {
         terminalCallbackStarted = true
         handle.controller.abort()
-        flush()
-        clearMatchingActiveStream(input.conversationId, input.assistantMessageId)
+        release()
         void handle.done.catch(() => undefined)
         return { kind: 'cancelled' }
       }
@@ -213,15 +232,12 @@ export function createAssistantConversationProviderStreamingRuntime<
         // A settled transport cannot produce more projection events, even if
         // an adapter retained its callbacks after completion or cancellation.
         terminalCallbackStarted = true
-        flush()
-        clearMatchingActiveStream(input.conversationId, input.assistantMessageId)
+        release()
       }
       void handle.done.then(settle, settle)
       return { kind: 'started', handle }
     } catch (error) {
-      flush()
-      clearMatchingActiveStream(input.conversationId, input.assistantMessageId)
-      if (error instanceof Error && error.name === 'AbortError') {
+      if (!release() || (error instanceof Error && error.name === 'AbortError')) {
         terminalCallbackStarted = true
         return { kind: 'cancelled' }
       }
@@ -235,12 +251,6 @@ export function createAssistantConversationProviderStreamingRuntime<
       terminalCallbackStarted = true
       input.startFailed(error)
       return { kind: 'failed', error }
-    }
-  }
-
-  function clearMatchingActiveStream(conversationId: string, assistantMessageId: string): void {
-    if (dependencies.getActiveStream(conversationId)?.messageId === assistantMessageId) {
-      dependencies.clearActiveStream(conversationId)
     }
   }
 

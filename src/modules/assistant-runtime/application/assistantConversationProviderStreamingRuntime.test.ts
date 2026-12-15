@@ -1,5 +1,6 @@
 import {
   createAssistantConversationProviderStreamingRuntime,
+  createAssistantStreamProjectionPolicy,
   type AssistantConversationActiveProviderStream,
   type AssistantConversationProviderStreamingRuntimeDependencies,
   type AssistantConversationProviderStreamingRuntimeInput,
@@ -220,6 +221,84 @@ function expectNoProviderEffects(harness: ReturnType<typeof createStreamingHarne
 }
 
 describe('provider stream cancellation boundaries', () => {
+  it('discards buffered text and traces if the message changes owner before the timers fire', async () => {
+    const harness = createStreamingHarness()
+    const scheduled: Array<() => void> = []
+    const appendContent = jest.fn()
+    const upsertTrace = jest.fn()
+    const policy = createAssistantStreamProjectionPolicy({
+      schedule(callback) {
+        scheduled.push(callback)
+        return () => undefined
+      },
+      appendContent,
+      upsertTrace,
+      clampTraceContent: (content) => content,
+    })
+    harness.dependencies.createProjection = (identity) => {
+      const projection = policy.start(identity)
+      return {
+        ...projection,
+        pushTrace: (title) => projection.pushTrace({ id: 'trace', type: 'system', title, status: 'running' }),
+      }
+    }
+    await harness.runtime.start(harness.input)
+    harness.callbacks.text('buffered')
+    harness.callbacks.trace('buffered trace')
+    expect(scheduled).toHaveLength(2)
+    harness.state.active = { controller: new AbortController(), messageId: harness.input.assistantMessageId }
+    for (const callback of scheduled) callback()
+    harness.resolveDone()
+    await harness.handle.done
+
+    expect(appendContent).not.toHaveBeenCalled()
+    expect(upsertTrace).not.toHaveBeenCalled()
+  })
+
+  it('preserves a replacement installed synchronously during a failure flush', async () => {
+    const harness = createStreamingHarness()
+    await harness.runtime.start(harness.input)
+    const replacement = { controller: new AbortController(), messageId: harness.input.assistantMessageId }
+    harness.projection.flush.mockImplementationOnce(() => { harness.state.active = replacement })
+    harness.callbacks.error(new Error('old failure'))
+    expect(harness.state.active).toBe(replacement)
+    expect(harness.input.providerFailed).not.toHaveBeenCalled()
+    harness.resolveDone()
+  })
+
+  it('does not replace a retry when the old dispatch returns late', async () => {
+    const harness = createStreamingHarness()
+    const starting = harness.runtime.start(harness.input)
+    const retry = { controller: new AbortController(), messageId: harness.input.assistantMessageId }
+    harness.state.active = retry
+
+    expect(await starting).toEqual({ kind: 'cancelled' })
+    expect(harness.handle.controller.signal.aborted).toBe(true)
+    expect(harness.state.active).toBe(retry)
+    expectNoProviderEffects(harness)
+    harness.resolveDone()
+  })
+
+  it.each(['error', 'complete', 'settled'] as const)(
+    'preserves a retry of the same message after a late %s',
+    async (terminal) => {
+      const harness = createStreamingHarness()
+      await harness.runtime.start(harness.input)
+      const retry = { controller: new AbortController(), messageId: harness.input.assistantMessageId }
+      harness.state.active = retry
+      harness.callbacks.text('old')
+      harness.callbacks.citations(['old source'])
+      harness.callbacks.trace('old trace')
+      if (terminal === 'error') harness.callbacks.error(new Error('old failure'))
+      if (terminal === 'complete') harness.callbacks.complete({ text: 'old answer' })
+      harness.resolveDone()
+      await harness.handle.done
+
+      expect(harness.state.active).toBe(retry)
+      expectNoProviderEffects(harness)
+    },
+  )
+
   it.each(['request', 'message'] as const)('does not dispatch a pre-cancelled %s', async (source) => {
     const harness = createStreamingHarness()
     if (source === 'request') harness.input.requestController.abort()

@@ -34,7 +34,7 @@ export interface AssistantStreamProjectionSession {
 }
 
 export interface AssistantStreamProjectionPolicy {
-  start(identity: AssistantStreamProjectionIdentity): AssistantStreamProjectionSession
+  start(identity: AssistantStreamProjectionIdentity & { isCurrent?: () => boolean }): AssistantStreamProjectionSession
 }
 
 const DEFAULT_TEXT_FLUSH_MS = 64
@@ -68,6 +68,7 @@ export function createAssistantStreamProjectionPolicy(
         if (!pendingText) return
         const text = pendingText
         pendingText = ''
+        if (input.isCurrent?.() === false) return
         dependencies.appendContent({ ...identity, text })
       }
 
@@ -78,6 +79,7 @@ export function createAssistantStreamProjectionPolicy(
         const traces = Array.from(pendingTraces.values())
         pendingTraces.clear()
         for (const trace of traces) {
+          if (input.isCurrent?.() === false) return
           dependencies.upsertTrace({ ...identity, trace })
         }
       }
