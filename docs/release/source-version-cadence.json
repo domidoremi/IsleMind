@@ -17,21 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.188",
-  "sourceAndroidVersionCode": 313,
-  "includedThroughCommit": "2c5e68bfa3de0f452cbf84a3038cd6572a486287",
+  "sourceVersion": "1.1.189",
+  "sourceAndroidVersionCode": 314,
+  "includedThroughCommit": "8712ed51362ac4343fd4a41909e65cf0335857ca",
   "lastUpdate": {
     "date": "2026-12-15",
-    "previousVersion": "1.1.187",
-    "previousVersionCommit": "5b763feb7dc969e5987d41b516a4c70098d7d406",
-    "previousIncludedThroughCommit": "aebdcd3d3fa7c358e2bdf5b5ada109cd5de17623",
+    "previousVersion": "1.1.188",
+    "previousVersionCommit": "e3edbe312c346bf531718724924ae5df4448ade5",
+    "previousIncludedThroughCommit": "2c5e68bfa3de0f452cbf84a3038cd6572a486287",
     "verifiedLatestPushes": [
-      "0087a5a015c2903c6619cfe8045c27d57dba10e0",
-      "16e6bfe1e5a15fec044f84e009434d4077975a66",
-      "179a60ce0604d510eac82bae3616fb3a374bae1c",
-      "2c5e68bfa3de0f452cbf84a3038cd6572a486287"
+      "0cda3cf135ff05def8606f33b6b575d3afd8801a",
+      "4816e937144068757e4508848af120998af13472",
+      "8dc783f0c5ddb9b3667e33b8e157a30d783fce7c",
+      "8712ed51362ac4343fd4a41909e65cf0335857ca"
     ],
-    "checkpointReason": "技能应用被拒时可能改写部分对话设置或覆盖草稿，直接影响用户数据。本次修复先校验技能指定的服务商和模型，切换成功后一起更新对话设置，拒绝修改时保留草稿。关闭技能会隐藏入口并取消待应用操作。技能应用、来源缓存、会话历史、模型选择与偏好的离线回归、聊天会话、产品兼容性及 TypeScript 检查通过。Android、iOS 真机、浏览器交互、真实模型请求、完整备份恢复和实际磁盘故障还没验证。"
+    "checkpointReason": "新会话首条消息会使用已选技能和模型设置；发送失败或切换会话时保留设置和新草稿。选择命令或引用会保留草稿格式与撤销历史，关闭命令面板时隐藏技能入口并保留独立引用。聊天设置组件与状态回归、会话静态脚本和 TypeScript 检查通过。Android、iOS 真机、浏览器实际交互、真实模型请求、完整备份恢复和磁盘故障场景还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
