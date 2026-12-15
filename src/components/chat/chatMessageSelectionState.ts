@@ -168,6 +168,7 @@ export function useChatMessageSelectionController({
   }, [selectionLifetime])
 
   const copySelectedMessages = useCallback(async () => {
+    if (committedSelection.current?.snapshot !== selection) return false
     return copySelectedMessagesToClipboard({
       selectedMessages, dialog, t, language, signal: selectionLifetime.controller.signal,
       isCurrent: Platform.OS === 'web' ? () => committedSelection.current?.snapshot === selection : undefined,

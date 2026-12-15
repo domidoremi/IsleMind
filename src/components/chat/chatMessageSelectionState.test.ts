@@ -232,8 +232,10 @@ describe('Web selected-message copy', () => {
     let copying: Promise<boolean> | undefined
     try {
       await act(() => view.result.current.startMessageMultiSelect(mockUser))
-      copying = view.result.current.copySelectedMessages()
+      const savedCopy = view.result.current.copySelectedMessages
+      copying = savedCopy()
       await act(() => view.result.current.startMessageMultiSelect(secondMessage))
+      expect(await savedCopy()).toBe(false)
       expect(await view.result.current.copySelectedMessages()).toBe(true)
       expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(2)
       finish(true)
