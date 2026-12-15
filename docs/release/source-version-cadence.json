@@ -17,21 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.193",
-  "sourceAndroidVersionCode": 318,
-  "includedThroughCommit": "25a45e46db6e486aa43e168ee7cdbf9a96fae1ad",
+  "sourceVersion": "1.1.194",
+  "sourceAndroidVersionCode": 319,
+  "includedThroughCommit": "b3009ebbfc4ab4adb38f6eac9912c3c1e103024c",
   "lastUpdate": {
     "date": "2026-12-16",
-    "previousVersion": "1.1.192",
-    "previousVersionCommit": "d17448c1c0a3c747c4751a6b9b9311ed7f70978d",
-    "previousIncludedThroughCommit": "e7636a4d407a6b902545819e557fcbe7b55ccf87",
+    "previousVersion": "1.1.193",
+    "previousVersionCommit": "f15732a2c446668b0f7125c36bfde6e9a7f0f0dc",
+    "previousIncludedThroughCommit": "25a45e46db6e486aa43e168ee7cdbf9a96fae1ad",
     "verifiedLatestPushes": [
-      "9b588ba0fd013757e16f6b5e36b5d5cf0724e190",
-      "3de06a1bb00f98210533f676aed2a6289f509d12",
-      "af346c9b36151385996c7652bc834a2de715bc30",
-      "25a45e46db6e486aa43e168ee7cdbf9a96fae1ad"
+      "ab9f5b8438d91bfb1bbc647c121c6107db64b76d",
+      "39423d1b18323382e10d38b375d51e5cd6d3cb0a",
+      "b3009ebbfc4ab4adb38f6eac9912c3c1e103024c"
     ],
-    "checkpointReason": "修复 Rich 聊天中重试后旧流回写、断流后消息与任务状态不同步、启动出错时通用错误覆盖首次结果的问题。流式请求、容量错误与续写测试、内存运行记录回归、架构契约及 TypeScript 检查通过。真机、浏览器交互与真实模型还没验证。"
+    "checkpointReason": "普通聊天停止后忽略迟到的正文和错误。异常结束时保留已显示的内容并同步后台任务状态。控制器、消息投影、流式缓存和会话配置回归通过，架构契约及 TypeScript 检查通过。真机、浏览器交互与真实模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
