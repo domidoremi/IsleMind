@@ -166,6 +166,7 @@ export async function deleteSelectedMessagesWithConfirmation({
   t,
   removeMessages,
   signal,
+  isCurrent,
 }: {
   conversationId: string
   selectedMessages: Message[]
@@ -173,9 +174,10 @@ export async function deleteSelectedMessagesWithConfirmation({
   t: TFunction
   removeMessages: (id: string, messageIds: ReadonlySet<string>) => number
   signal?: AbortSignal
+  isCurrent?: () => boolean
 }): Promise<number> {
   const restoreRevision = getConversationStoreRestoreRevision()
-  if (signal?.aborted || isConversationStoreRestoreBlocked()) return 0
+  if (signal?.aborted || isConversationStoreRestoreBlocked() || isCurrent?.() === false) return 0
   const selected = new Set(selectedMessages.map((message) => message.id))
   if (!selected.size) {
     dialog.toast({ title: t('messageBubble.multiSelectNone'), tone: 'amber' })
@@ -189,7 +191,8 @@ export async function deleteSelectedMessagesWithConfirmation({
     tone: 'danger',
     signal,
   })
-  if (!confirmed || signal?.aborted || isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return 0
+  if (!confirmed || signal?.aborted || isConversationStoreRestoreBlocked()
+    || restoreRevision !== getConversationStoreRestoreRevision() || isCurrent?.() === false) return 0
 
   const removed = removeMessages(conversationId, selected)
   if (!removed) {

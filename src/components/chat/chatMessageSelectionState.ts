@@ -26,6 +26,10 @@ import {
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatStore } from '@/store/chatStore'
 
+function sameMessages(left: Message[], right: Message[]) {
+  return left.length === right.length && left.every((message, index) => message === right[index])
+}
+
 export function useChatMessageSelectionController({
   active = true,
   conversation,
@@ -71,17 +75,16 @@ export function useChatMessageSelectionController({
     [conversation.messages, selectedMessageIds]
   )
   const committedSelection = useRef<{
-    snapshot: { selectedMessages: Message[]; language: string | undefined; selectionLifetime: typeof selectionLifetime }
+    snapshot: { selectedMessageIds: Set<string>; selectedMessages: Message[]; language: string | undefined; selectionLifetime: typeof selectionLifetime }
     signal: AbortSignal
   } | null>(null)
   const selection = useMemo(() => {
     const committed = committedSelection.current?.snapshot
-    // An unselected message may stream without changing the text being copied.
+    // Unselected replies may keep streaming while a confirmation is open.
     if (committed && committed.language === language && committed.selectionLifetime === selectionLifetime
-      && committed.selectedMessages.length === selectedMessages.length
-      && selectedMessages.every((message, index) => message === committed.selectedMessages[index])) return committed
-    return { selectedMessages, language, selectionLifetime }
-  }, [language, selectedMessages, selectionLifetime])
+      && committed.selectedMessageIds === selectedMessageIds && sameMessages(selectedMessages, committed.selectedMessages)) return committed
+    return { selectedMessageIds, selectedMessages, language, selectionLifetime }
+  }, [language, selectedMessageIds, selectedMessages, selectionLifetime])
   useLayoutEffect(() => {
     const owner = selectionLifetime.controller.signal
     const controller = new AbortController()
@@ -172,18 +175,26 @@ export function useChatMessageSelectionController({
   }, [conversation, dialog, language, selectedMessages, selection, t])
 
   const deleteSelectedMessages = useCallback(async () => {
-    const signal = selectionLifetime.controller.signal
+    const current = committedSelection.current
+    if (current?.snapshot !== selection) return 0
     const deletedCount = await deleteSelectedMessagesWithConfirmation({
       conversationId: conversation.id,
       selectedMessages,
       dialog,
       t,
       removeMessages: useChatStore.getState().removeMessages,
-      signal,
+      signal: current.signal,
+      isCurrent: () => {
+        // The store can change before React commits the updated rows.
+        const messages = useChatStore.getState().conversations.find(item => item.id === conversation.id)?.messages
+        return !!messages && sameMessages(selectedMessages, messages.filter(message => selectedMessageIds.has(message.id)))
+      },
     })
-    if (deletedCount && !signal.aborted) clearMessageSelection()
+    // Deletion itself can refresh the rows without starting a new selection.
+    if (deletedCount && !selectionLifetime.controller.signal.aborted
+      && committedSelection.current?.snapshot.selectedMessageIds === selectedMessageIds) clearMessageSelection()
     return deletedCount
-  }, [clearMessageSelection, conversation.id, selectionLifetime, dialog, selectedMessages, t])
+  }, [clearMessageSelection, conversation.id, selectionLifetime, dialog, selectedMessageIds, selectedMessages, selection, t])
 
   useLayoutEffect(() => {
     editRequestRef.current += 1

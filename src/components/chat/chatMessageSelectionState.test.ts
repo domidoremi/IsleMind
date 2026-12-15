@@ -639,6 +639,34 @@ it.each(['confirm', 'cancel', 'locked'] as const)('preserves live reply updates 
   }
 })
 
+it.each(['removed', 'replaced'] as const)('keeps the entire selection if one target is %s before the view refreshes', async change => {
+  const second: Message = { ...mockUser, id: 'other', content: 'Other message' }
+  const conversation = { ...mockConversation, messages: [mockUser, second] }
+  const latest = { ...conversation, messages: change === 'removed' ? [mockUser] : [mockUser, { ...second, content: 'Updated message' }] }
+  useChatStore.setState({ conversations: [conversation], draftConversationIds: new Set([conversation.id]) })
+  let confirm!: (accepted: boolean) => void
+  const dialog = { toast: jest.fn(), confirm: jest.fn(() => new Promise<boolean>(resolve => { confirm = resolve })) }
+  const options = {
+    conversation, dialog, onApplyStarter: jest.fn(), safeStopMessage: jest.fn(), setActiveActionMessageId: jest.fn(),
+    t: (key: string) => key, updateConversation: useChatStore.getState().updateConversation,
+  } as unknown as Parameters<typeof useChatMessageSelectionController>[0]
+  const view = await renderHook(() => useChatMessageSelectionController(options))
+  try {
+    await act(() => view.result.current.startMessageMultiSelect(mockUser))
+    await act(() => view.result.current.toggleSelectedMessage(second))
+    expect(view.result.current.selectedMessages).toEqual(conversation.messages)
+    const deleting = view.result.current.deleteSelectedMessages()
+    useChatStore.setState({ conversations: [latest] })
+    await act(async () => { confirm(true); await deleting })
+    expect(useChatStore.getState().conversations[0].messages).toEqual(latest.messages)
+    expect(await deleting).toBe(0)
+    expect(dialog.toast).not.toHaveBeenCalled()
+  } finally {
+    confirm?.(false)
+    await view.unmount()
+  }
+})
+
 it.each(['in progress', 'completed'] as const)('preserves replaced messages when an old deletion confirmation crosses a restore (%s)', async phase => {
   const conversation: Conversation = {
     ...mockConversation, title: 'Synthetic conversation', providerId: 'synthetic', model: 'synthetic',
@@ -750,7 +778,7 @@ it('keeps selection inactive while recovery is pending and resumes on the same p
   }
 })
 
-it.each(['covered', 'changed conversation', 'unmounted', 'restored'] as const)(
+it.each(['covered', 'changed conversation', 'unmounted', 'restored', 'reselected'] as const)(
   'rejects a late deletion result and saved callback after its owner is %s', async departure => {
     let confirm!: (accepted: boolean) => void
     const dialog = { toast: jest.fn(), confirm: jest.fn(async (_options: { signal?: AbortSignal }) => false)
@@ -769,7 +797,10 @@ it.each(['covered', 'changed conversation', 'unmounted', 'restored'] as const)(
       const signal = dialog.confirm.mock.calls[0][0].signal as AbortSignal
       expect(signal.aborted).toBe(false)
       if (departure === 'unmounted') await view.unmount()
-      else if (departure === 'restored') {
+      else if (departure === 'reselected') {
+        await act(() => view.result.current.clearMessageSelection())
+        await act(() => view.result.current.startMessageMultiSelect(mockUser))
+      } else if (departure === 'restored') {
         await duringPausedRestore(async () => {
           expect(signal.aborted).toBe(true)
           expect(view.result.current.selectedMessageIds.size).toBe(0)
@@ -797,6 +828,7 @@ it.each(['covered', 'changed conversation', 'unmounted', 'restored'] as const)(
       await act(async () => { confirm(true); expect(await deleting).toBe(0) })
       expect(JSON.stringify(useChatStore.getState().conversations)).toBe(original)
       expect(dialog.toast).not.toHaveBeenCalled()
+      if (departure === 'reselected') expect(view.result.current.selectedMessages).toEqual([mockUser])
       if (departure === 'restored') {
         await act(() => view.result.current.startMessageMultiSelect(mockUser))
         expect(view.result.current.selectedMessages).toEqual([mockUser])

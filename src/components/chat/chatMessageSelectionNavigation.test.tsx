@@ -167,6 +167,7 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
       <Text testID="selection-route-active">{String(active)}</Text>
       {mockSingleMessageActions ? <ChatActiveMessageFeed {...feed} /> : null}
       <Text testID="selected-message-count">{selection.selectedMessages.length}</Text>
+      <Text testID="multi-select-active">{String(selection.multiSelectActive)}</Text>
       <Text testID="rewinding-message-count">{selection.rewindingMessageIds.size}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Select first message"
         onPress={() => selection.startMessageMultiSelect(conversation.messages[0])}><Text>Select</Text></Pressable>
@@ -180,6 +181,8 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
         onPress={() => { mockCopying = selection.copyConversationLink() }}><Text>Copy link</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Edit first message"
         onPress={() => { mockEditing = selection.editUserMessage(conversation.messages[0]) }}><Text>Edit first</Text></Pressable>
+      {conversation.messages[2]?.role === 'user' ? <Pressable accessibilityRole="button" accessibilityLabel="Edit follow-up"
+        onPress={() => { mockEditing = selection.editUserMessage(conversation.messages[2]) }}><Text>Edit follow-up</Text></Pressable> : null}
       <Pressable accessibilityRole="button" accessibilityLabel="Review pending action"
         onPress={() => controllers.activeActions.confirmActionFromMessage(conversation.messages.find(message => message.role === 'assistant')!)}><Text>Review</Text></Pressable>
     </>
@@ -1137,6 +1140,58 @@ it.each(['back', 'covered', 'changed conversation'] as const)(
     }
   }, 15000,
 )
+
+it('keeps earlier messages when an edit clears the selection behind a deletion prompt', async () => {
+  const { source, next, records, persistence, runtime, finish, release } = delayedControlFixture(true)
+  mockSingleMessageActions = false
+  mockDeleting = undefined
+  mockMotion = 'full'
+  const retained = source.messages.slice(0, 2)
+  const conversation = { ...source, messages: [...retained,
+    { ...source.messages[0], id: 'follow-up', content: 'Edit this question', timestamp: 3 },
+    { ...source.messages[2], answerVersionOf: undefined, timestamp: 4 }] }
+  records.set(source.id, conversation)
+  jest.mocked(persistence.saveRecord).mockImplementation(async record => { records.set(record.id, record) })
+  jest.mocked(runtime.getLatestResponseRun).mockResolvedValue(undefined)
+  useChatStore.setState({ conversations: [conversation, next] })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    jest.useFakeTimers()
+    await fireEvent.press(view.getByRole('button', { name: 'Edit follow-up' }))
+    expect(runtime.getLatestResponseRun).toHaveBeenCalledWith(source.id, 'source-attempt')
+    await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+    await fireEvent.press(view.getByRole('button', { name: 'Delete selected messages' }))
+    const acceptOld = view.getByRole('button', { name: 'common.delete' }).props.onClick
+    await act(async () => { finish(true); await mockEditing })
+    await act(() => jest.advanceTimersByTime(180))
+    expect(view.getByTestId('selected-message-count')).toHaveTextContent(/^0$/)
+    const afterEdit = records.get(source.id)?.messages
+    expect(afterEdit).toMatchObject(retained)
+    const writes = jest.mocked(persistence.saveRecord).mock.calls.length
+    const stillVisible = Boolean(view.queryByText('messageBubble.multiSelectDeleteTitle'))
+    await act(async () => { acceptOld({ nativeEvent: {} }); await mockDeleting })
+    expect({ stillVisible, removed: await mockDeleting }).toEqual({ stillVisible: false, removed: 0 })
+    expect(persistence.saveRecord).toHaveBeenCalledTimes(writes)
+    expect(records.get(source.id)?.messages).toEqual(afterEdit)
+    expect(useChatStore.getState().conversations.find(record => record.id === source.id)?.messages).toMatchObject(retained)
+    await fireEvent.press(view.getByRole('button', { name: 'Select first message' }))
+    await fireEvent.press(view.getByRole('button', { name: 'Delete selected messages' }))
+    await fireEvent.press(view.getByRole('button', { name: 'common.delete' }))
+    expect(await mockDeleting).toBe(1)
+    expect(records.get(source.id)?.messages).toMatchObject(retained.slice(1))
+    expect(view.getByTestId('selected-message-count')).toHaveTextContent(/^0$/)
+    expect(view.getByTestId('multi-select-active')).toHaveTextContent(/^false$/)
+  } finally {
+    finish(false)
+    await mockEditing
+    await view?.unmount()
+    await mockDeleting
+    jest.useRealTimers()
+    release()
+  }
+}, 15000)
 
 it.each(['back', 'covered', 'changed conversation', 'restored'] as const)(
   'retires a deletion confirmation when its actual conversation route is %s', async navigation => {
