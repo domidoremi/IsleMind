@@ -250,7 +250,33 @@ it('keeps an already-cancelled summary candidate behind the Plain handoff cancel
   expect(mockStartPlain).not.toHaveBeenCalled()
 })
 
-it.each(['stopped', 'superseded'] as const)('does not register a %s Plain reply after its start returns late', async (reason) => {
+it.each(['stopped', 'replaced', 'current'] as const)('settles only the owning Plain reply (%s)', async reason => {
+  let finish!: () => void
+  const done = new Promise<void>(resolve => { finish = resolve })
+  mockStartPlain.mockResolvedValueOnce({ done })
+  const controller = new AbortController()
+  mockPlainConversation = { ...conversation, providerId: 'provider', systemPrompt: '', temperature: 0, maxTokens: 8,
+    messages: [...conversation.messages, { id: 'response', role: 'assistant', content: 'answer', status: 'done', timestamp: 2 }] }
+  const outcome = await conversationAssistantPlainChatHandoffRuntime.handoff({
+    conversationId: 'conversation', assistantMessageId: 'response',
+    runtimeConversation: mockPlainConversation as BoundConversation, provider, settings: { ...mockSettings, memoryEnabled: true },
+    hasAttachments: false, requestController: controller,
+  })
+  if (outcome.kind !== 'started') throw new Error('Plain fixture did not start')
+  if (reason === 'stopped') controller.abort()
+  const active = { messageId: 'response', controller: reason === 'replaced' ? new AbortController() : controller }
+  jest.mocked(getActiveStream).mockReturnValue(active)
+  try {
+    finish()
+    await outcome.handle.done
+    expect(clearActiveStream).toHaveBeenCalledTimes(reason === 'replaced' ? 0 : 1)
+    expect(mockExtract).toHaveBeenCalledTimes(reason === 'current' ? 1 : 0)
+  } finally {
+    jest.mocked(getActiveStream).mockReset()
+  }
+})
+
+it.each(['stopped', 'superseded', 'retried'] as const)('does not register a %s Plain reply after its start returns late', async (reason) => {
   let returnHandle!: (handle: { done: Promise<void> }) => void
   mockStartPlain.mockImplementationOnce(() => new Promise(resolve => { returnHandle = resolve }))
   const controller = new AbortController()
@@ -263,7 +289,7 @@ it.each(['stopped', 'superseded'] as const)('does not register a %s Plain reply 
   })
   expect(mockStartPlain).toHaveBeenCalledTimes(1)
 
-  const replacement = { controller: new AbortController(), messageId: 'replacement' }
+  const replacement = { controller: new AbortController(), messageId: reason === 'retried' ? 'response' : 'replacement' }
   jest.mocked(getActiveStream).mockReturnValueOnce(replacement)
   if (reason === 'stopped') controller.abort()
   returnHandle({ done: Promise.reject(new Error('late old reply settlement')) })

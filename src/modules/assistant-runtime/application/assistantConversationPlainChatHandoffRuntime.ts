@@ -72,7 +72,7 @@ export interface AssistantConversationPlainChatHandoffRuntimeDependencies<
     handle: AssistantConversationPlainChatActiveStream,
   ): void
   getActiveStream(conversationId: string):
-    | Pick<AssistantConversationPlainChatActiveStream, 'messageId'>
+    | Pick<AssistantConversationPlainChatActiveStream, 'messageId' | 'controller'>
     | undefined
   clearActiveStream(conversationId: string): void
   projectFailure(input: {
@@ -201,10 +201,8 @@ export function createAssistantConversationPlainChatHandoffRuntime<
         done: handle.done,
       })
       const settle = () => {
-        if (
-          dependencies.getActiveStream(input.conversationId)?.messageId ===
-          input.assistantMessageId
-        ) {
+        const active = dependencies.getActiveStream(input.conversationId)
+        if (active?.controller === input.requestController && active.messageId === input.assistantMessageId) {
           dependencies.clearActiveStream(input.conversationId)
         }
       }
@@ -227,7 +225,8 @@ export function createAssistantConversationPlainChatHandoffRuntime<
 
   function abortIfRetired(input: AssistantConversationPlainChatHandoffInput<TConversation, TProvider, TSettings>): boolean {
     const active = dependencies.getActiveStream(input.conversationId)
-    if (!isCancelled(input) && (!active || active.messageId === input.assistantMessageId)) return false
+    if (!isCancelled(input) && (!active || (active.messageId === input.assistantMessageId
+      && active.controller === input.requestController))) return false
     input.requestController.abort()
     return true
   }

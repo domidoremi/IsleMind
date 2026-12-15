@@ -78,6 +78,8 @@ const plainChatHandoffRuntime =
       if (!handle) return undefined
       return {
         done: handle.done.then(() => {
+          const active = getActiveStream(input.conversation.id)
+          if (input.controller.signal.aborted || (active && active.controller !== input.controller)) return
           const conversation = useChatStore
             .getState()
             .conversations.find((item) => item.id === input.conversation.id)
