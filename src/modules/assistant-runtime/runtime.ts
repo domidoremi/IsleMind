@@ -37,6 +37,7 @@ import type {
   AssistantActivityContinuationIdentity,
   AssistantContextPlanReceipt,
   AssistantRun,
+  AssistantRunCheckpoint,
   AssistantRunFailure,
   AssistantRunCapturedRequestSnapshot,
   AssistantRunProjection,
@@ -91,6 +92,7 @@ interface ActiveRun {
   now: () => number
   run: AssistantRun
   outputText: string
+  answerBeforeToolTurn?: string
   streamEventCount: number
   cancellationRequested: boolean
   failure?: {
@@ -494,10 +496,11 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
               continue
             }
             try {
+              if (item.event.type === 'tool-call') active.answerBeforeToolTurn = ''
               applyStreamEvent(active, item.event, maxOutputChars)
               await record(active, 'stream.event', journalDataForStreamEvent(item.event), {
                 ...producingRoutePatch(active, item.event),
-                checkpoint: { outputText: active.outputText, streamEventCount: active.streamEventCount },
+                checkpoint: answerCheckpoint(active),
               })
               item.receipt.resolve()
             } catch (error) {
@@ -647,6 +650,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         if (normalized.outputText !== undefined) {
           active.text.retainOutput(normalized.outputText)
           active.outputText = normalized.outputText
+          active.answerBeforeToolTurn = undefined
         }
         if (normalized.eventCount !== undefined) active.streamEventCount = normalized.eventCount
         if (active.outputText.length > maxOutputChars) {
@@ -1410,6 +1414,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       if (active.cancellationRequested) return cancelledResult(active)
       if (active.pauseRequested) return await pausedResult(active)
       const outputStart = initialTurn ? 0 : active.outputText.length
+      active.answerBeforeToolTurn = initialTurn?.calls.length ? '' : undefined
       let calls: readonly import('./contracts').AssistantModelOperationProviderCall[] = initialTurn?.calls ?? []
       let reasoningReplay: readonly ChatReasoningReplayPart[] = initialTurn?.reasoningReplay ?? Object.freeze([])
       let turnOutput = initialTurn?.outputText
@@ -1441,6 +1446,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
         for await (const event of interruptibleStream(stream, active.controller.signal, active.text)) {
           if (active.controller.signal.aborted || isTerminal(active.run)) break
           if (event.type === 'tool-call') {
+            active.answerBeforeToolTurn ??= active.outputText.slice(0, outputStart)
             calls = [...calls, { callId: event.toolCallId, name: event.toolName, arguments: event.arguments ?? {},
               ...(event.providerMetadata ? { providerMetadata: event.providerMetadata } : {}) }]
             active.text.retainJson('calls', calls)
@@ -1456,7 +1462,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
           applyStreamEvent(active, event, maxOutputChars)
           await record(active, 'stream.event', journalDataForStreamEvent(event), {
             ...producingRoutePatch(active, event),
-            checkpoint: { outputText: active.outputText, streamEventCount: active.streamEventCount },
+            checkpoint: answerCheckpoint(active),
           })
           activity?.onStreamEvent?.(event)
           if (active.failure) break
@@ -1823,10 +1829,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       status: 'failed',
       completedAt: dependencies.clock.now(),
       failure,
-      checkpoint: {
-        outputText: active.outputText,
-        streamEventCount: active.streamEventCount,
-      },
+      checkpoint: answerCheckpoint(active),
     }, failure)
   }
 
@@ -1834,21 +1837,18 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
     return recordTerminal(active, 'run.cancelled', {
       status: 'cancelled',
       completedAt: dependencies.clock.now(),
-      checkpoint: {
-        outputText: active.outputText,
-        streamEventCount: active.streamEventCount,
-      },
+      checkpoint: answerCheckpoint(active),
     })
   }
 
   async function recordTerminal(
     active: ActiveRun,
     type: Extract<RunJournalEventType, 'run.succeeded' | 'run.failed' | 'run.cancelled'>,
-    patch: Partial<AssistantRun>,
+    patch: Partial<AssistantRun> & { checkpoint: AssistantRunCheckpoint },
     data: JsonRecord = {},
   ): Promise<AssistantRun> {
     return record(active, type, {
-      outputLength: active.outputText.length,
+      outputLength: patch.checkpoint.outputText.length,
       streamEventCount: active.streamEventCount,
       ...data,
     }, run => {
@@ -2122,6 +2122,11 @@ function enqueue<Value>(active: ActiveRun, work: () => Promise<Value>): Promise<
     () => undefined,
   )
   return next
+}
+
+// Keep the raw turn for tool evaluation, but never restore its narration as a partial answer.
+function answerCheckpoint(active: ActiveRun): AssistantRunCheckpoint {
+  return { outputText: active.answerBeforeToolTurn ?? active.outputText, streamEventCount: active.streamEventCount }
 }
 
 function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars: number): void {

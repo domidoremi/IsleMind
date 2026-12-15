@@ -34,6 +34,63 @@ it.each([401, 403, 429, 503])('persists HTTP %s without provider text or automat
   expect(attempts).toBe(1)
 })
 
+it.each(['disconnect', 'cancel', 'evaluation failure', 'continuation'] as const)(
+  'keeps tool narration out of answer checkpoints during %s', async scenario => {
+    const cancellation = new AbortController()
+    const persistence = createInMemoryRunStore()
+    const evaluated: string[] = []
+    const checkpoints: string[] = []
+    let turns = 0
+    const gateway: ProviderGateway = { describe: () => undefined, async *stream() {
+      if (++turns === 1) {
+        yield { type: 'text-delta', text: 'Looking ' }
+        yield { type: 'text-delta', text: 'up' }
+        yield { type: 'tool-call', toolCallId: 'call', toolName: 'lookup', arguments: {} }
+        yield { type: 'text-delta', text: ' data' }
+        if (scenario === 'disconnect') throw new Error('Disconnected')
+        if (scenario === 'cancel') cancellation.abort()
+      } else {
+        yield { type: 'text-delta', text: 'Actual answer' }
+      }
+    } }
+    const runtime = createAssistantRuntime({ persistence, providerGateway: gateway, clock: { now: () => 1 }, ids: { next: () => 'unused' } })
+    runtime.subscribe(({ run, journalEntry }) => {
+      if (journalEntry.type === 'stream.event' && run.checkpoint) checkpoints.push(run.checkpoint.outputText)
+    })
+    await runtime.execute({ runId, request, context, cancellationSignal: cancellation.signal, modelOperationSession: {
+      prepareRequest: value => value, validatePending: () => false,
+      async resume() { throw new Error('Unexpected resume') },
+      async evaluateTurn({ outputText, calls }) {
+        evaluated.push(outputText)
+        if (scenario === 'evaluation failure') throw new Error('Evaluation failed')
+        return calls.length ? { kind: 'continue', request, receipt: {} } : { kind: 'no-operation' }
+      },
+    } })
+    const saved = await persistence.get(runId)
+    const answer = scenario === 'continuation' ? 'Actual answer' : ''
+    expect(saved?.status).toBe(scenario === 'continuation' ? 'succeeded' : scenario === 'cancel' ? 'cancelled' : 'failed')
+    expect(saved?.checkpoint?.outputText).toBe(answer)
+    expect((await persistence.list(runId)).at(-1)?.data?.outputLength).toBe(answer.length)
+    expect(checkpoints).toEqual(['Looking ', 'Looking up', '', '', ...(answer ? [answer] : [])])
+    expect(evaluated).toEqual(scenario === 'evaluation failure' ? ['Looking up data'] : answer ? ['Looking up data', answer] : [])
+  },
+)
+
+it.each(['failed', 'cancelled'] as const)('checkpoints only confirmed activity output when %s', async outcome => {
+  const persistence = createInMemoryRunStore()
+  const runtime = createAssistantRuntime({ persistence, clock: { now: () => 1 }, ids: { next: () => 'unused' },
+    providerGateway: { describe: () => undefined, async *stream() {} } })
+  await runtime.executeActivity({ runId, kind: 'chat', conversationId: request.conversationId, context, request,
+    providerId: request.providerId, model: request.model, executor: { async execute({ checkpointStreamEvent }) {
+      await checkpointStreamEvent?.({ type: 'text-delta', text: 'Looking up' })
+      await checkpointStreamEvent?.({ type: 'tool-call', toolCallId: 'call', toolName: 'lookup', arguments: {} })
+      if (outcome === 'failed') throw new Error('Activity interrupted')
+      return { outcome, outputText: 'Retained work' }
+    } } })
+  expect(await persistence.get(runId)).toMatchObject({ status: outcome,
+    checkpoint: { outputText: outcome === 'failed' ? '' : 'Retained work', streamEventCount: 2 } })
+})
+
 it.each([NaN, Infinity, 399, 600, 401.5])('omits invalid transport status %s from durable evidence', async status => {
   const persistence = createInMemoryRunStore()
   const runtime = createAssistantRuntime({ persistence, providerGateway: { describe: () => undefined,
