@@ -1,7 +1,8 @@
 import { act, renderHook } from '@testing-library/react-native'
 import type { TFunction } from 'i18next'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
-import { createBaseSkill, listSkills, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
+import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
+import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { SkillDefinition } from '@/types/skillContracts'
 import { invalidateComposerSourceCache } from './chatComposerSourceCache'
 import { useChatComposerSourceState } from './chatComposerSourceState'
@@ -10,7 +11,7 @@ jest.mock('@/bootstrap/knowledgeRepository', () => ({
   knowledgeRepository: { listDocuments: jest.fn(), listMemories: jest.fn() },
 }))
 jest.mock('@/presentation/features/conversations/conversationSkillCommand', () => ({
-  createBaseSkill: jest.fn(), listSkills: jest.fn(), upsertSkill: jest.fn(),
+  applySkillStack: jest.fn(), createBaseSkill: jest.fn(), extractSkillVariables: jest.fn(), listSkills: jest.fn(), upsertSkill: jest.fn(),
 }))
 jest.mock('./SkillVariableDialogBody', () => ({ SkillVariableDialogBody: () => null }))
 
@@ -29,7 +30,12 @@ function options(): Parameters<typeof useChatComposerSourceState>[0] {
 
 const skill: SkillDefinition = {
   schema: 'islemind.skill.v1', id: 'added', name: 'New skill', description: '', layer: 'base',
-  tags: [], priority: 1, systemPrompt: '', variables: [], createdAt: 1, updatedAt: 1,
+  tags: [], priority: 1, systemPrompt: 'Skill prompt', variables: [], createdAt: 1, updatedAt: 1,
+}
+
+const conversation = {
+  id: 'chat', title: 'Chat', providerId: null, model: null, systemPrompt: 'Original prompt',
+  temperature: 0, maxTokens: 128, messages: [], createdAt: 1, updatedAt: 1,
 }
 
 beforeEach(() => {
@@ -43,6 +49,63 @@ beforeEach(() => {
   jest.mocked(createBaseSkill).mockReturnValue(skill)
   jest.mocked(upsertSkill).mockResolvedValue(skill)
   jest.mocked(listSkills).mockResolvedValueOnce([]).mockResolvedValue([skill])
+  jest.mocked(extractSkillVariables).mockImplementation(item => item.variables?.map(variable => variable.name) ?? [])
+  jest.mocked(applySkillStack).mockImplementation(({ skills: [item], variables }) => ({
+    snapshot: { skillIds: [item.id], names: [item.name], systemPrompt: item.systemPrompt, variables: variables ?? {}, firstUserMessage: item.firstUserMessage },
+    conversationUpdates: { systemPrompt: item.systemPrompt },
+  }))
+})
+
+it.each(['current', 'reopened', 'restored'] as const)('keeps the saved default skill and only applies it to the original active chat (%s)', async state => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const write = Promise.withResolvers<SkillDefinition>()
+  jest.mocked(upsertSkill).mockReturnValueOnce(write.promise)
+  const props = { ...options(), runtimeConversation: conversation }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    view.result.current.composerCommands.find(command => command.id === 'create-skill')?.run?.()
+    expect(upsertSkill).toHaveBeenCalledTimes(1)
+    if (state === 'reopened') {
+      await view.rerender({ ...props, active: false })
+      await view.rerender({ ...props, runtimeConversation: { ...conversation, systemPrompt: 'New prompt' } })
+    }
+    if (state === 'restored') await act(() => withConversationStoreRestore(async () => undefined))
+    await act(async () => { write.resolve(skill) })
+    expect(view.result.current.composerCommands.map(command => command.id)).toContain(`skill-${skill.id}`)
+    expect(props.updateConversation).toHaveBeenCalledTimes(state === 'current' ? 1 : 0)
+    expect(props.dialog.toast).toHaveBeenCalledTimes(state === 'current' ? 1 : 0)
+    if (state === 'current') expect(props.updateConversation).toHaveBeenCalledWith(conversation.id, { systemPrompt: skill.systemPrompt })
+  } finally { await view.unmount() }
+})
+
+it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted'] as const)('scopes a skill variable prompt and its draft to the active chat (%s)', async state => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const template = { ...skill, firstUserMessage: 'Start here', variables: [{ name: 'subject', type: 'text' as const }] }
+  jest.mocked(listSkills).mockReset().mockResolvedValue([template])
+  const confirm = Promise.withResolvers<boolean>()
+  const props = { ...options(), runtimeConversation: conversation }
+  jest.mocked(props.dialog.confirm).mockReturnValueOnce(confirm.promise)
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    const command = view.result.current.composerCommands.find(item => item.id === `skill-${skill.id}`)
+    command?.run?.()
+    expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
+    const signal = jest.mocked(props.dialog.confirm).mock.calls[0][0].signal
+    if (state === 'switched') await view.rerender({ ...props, runtimeConversation: { ...conversation, id: 'other' } })
+    if (state === 'restored') await act(() => withConversationStoreRestore(async () => undefined))
+    if (state === 'unmounted') await view.unmount()
+    await act(async () => { confirm.resolve(state !== 'cancelled') })
+    const applied = state === 'confirmed' ? 1 : 0
+    expect(props.updateConversation).toHaveBeenCalledTimes(applied)
+    expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(applied)
+    expect(props.dialog.toast).toHaveBeenCalledTimes(applied)
+    if (state === 'confirmed') expect(props.applyQuickStartDraft).toHaveBeenCalledWith(template.firstUserMessage)
+    if (state !== 'confirmed' && state !== 'cancelled') {
+      expect(signal?.aborted).toBe(true)
+      command?.run?.()
+      expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
+    }
+  } finally { if (state !== 'unmounted') await view.unmount() }
 })
 
 it('reloads a saved skill when reopening the chat after a failed list refresh', async () => {

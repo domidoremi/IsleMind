@@ -17,6 +17,7 @@ import { buildComposerCommands, buildComposerReferences, collectSkillVariableDef
 import { invalidateComposerSourceCache, loadComposerSourceSnapshot, type ComposerSourceSnapshot } from './chatComposerSourceCache'
 import { type ModelAccessSettings } from './chatModelSelection'
 import { SkillVariableDialogBody } from './SkillVariableDialogBody'
+import { useChatMessageLifetime } from './useChatMessageLifetime'
 
 type ComposerSourceDialog = ReturnType<typeof useIsleDialog>
 type ApplyStarterDraft = (draft: string, attachments?: Attachment[], restoreIfEmpty?: boolean) => void
@@ -79,14 +80,16 @@ export function useChatComposerSourceState({
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([])
   const sourceLoadPromiseRef = useRef<Promise<ComposerSourceSnapshot> | null>(null)
   const skillsCommitRevisionRef = useRef(0)
+  const lifetime = useChatMessageLifetime(active, runtimeConversation?.id ?? '__setup__')
   const selectableSkills = useMemo(() => skills.filter(isSkillSelectableWithWorkflowSkillState), [skills])
 
-  const collectSkillVariableValues = useCallback(async (nextSkills: SkillDefinition[]): Promise<Record<string, string | number | boolean> | null> => {
+  const collectSkillVariableValues = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal): Promise<Record<string, string | number | boolean> | null> => {
     const defaults = collectSkillVariableDefaults(nextSkills)
     const variableNames = Array.from(new Set(nextSkills.flatMap((skill) => extractSkillVariables(skill)))).sort()
     if (!variableNames.length) return defaults
     const valuesRef = { current: Object.fromEntries(variableNames.map((name) => [name, String(defaults[name] ?? '')])) as Record<string, string> }
     const confirmed = await dialog.confirm({
+      signal,
       title: t('skills.fillVariables'),
       message: t('skills.fillVariablesMessage'),
       confirmLabel: t('common.confirm'),
@@ -105,10 +108,10 @@ export function useChatComposerSourceState({
     return { ...defaults, ...valuesRef.current }
   }, [dialog, t])
 
-  const applySkillToActiveConversation = useCallback(async (nextSkills: SkillDefinition[]) => {
-    if (!nextSkills.length || !runtimeConversation) return
-    const variableValues = await collectSkillVariableValues(nextSkills)
-    if (!variableValues) return
+  const applySkillToActiveConversation = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal) => {
+    if (signal.aborted || !nextSkills.length || !runtimeConversation) return
+    const variableValues = await collectSkillVariableValues(nextSkills, signal)
+    if (signal.aborted || !variableValues) return
     const result = applySkillStack({ conversation: runtimeConversation, providers, skills: nextSkills, variables: variableValues })
     let snapshotProvider: AIProvider | undefined
     if (result.snapshot.providerId && result.snapshot.model) {
@@ -139,6 +142,8 @@ export function useChatComposerSourceState({
   ])
 
   const createDefaultSkill = useCallback(async () => {
+    const { signal } = lifetime.controller
+    if (signal.aborted) return
     const skill = await upsertSkill(createBaseSkill({
       name: t('skills.defaultChineseName'),
       systemPrompt: t('skills.defaultChinesePrompt'),
@@ -148,8 +153,9 @@ export function useChatComposerSourceState({
     skillsCommitRevisionRef.current += 1
     invalidateComposerSourceCache()
     setSkills((items) => [skill, ...items.filter((item) => item.id !== skill.id)])
-    await applySkillToActiveConversation([skill])
-  }, [applySkillToActiveConversation, t])
+    // The saved skill is shared. Only the originating chat may apply it.
+    await applySkillToActiveConversation([skill], signal)
+  }, [applySkillToActiveConversation, lifetime, t])
 
   const refreshSkills = useCallback(async () => {
     // The workflow is already saved. Reopening must retry even if this read fails.
@@ -167,13 +173,14 @@ export function useChatComposerSourceState({
       t,
       onOpenKnowledge,
       onOpenModelPicker,
-      onApplySkill: (skill) => void applySkillToActiveConversation([skill]),
+      onApplySkill: (skill) => void applySkillToActiveConversation([skill], lifetime.controller.signal),
       onCreateDefaultSkill: () => void createDefaultSkill(),
     }) : [],
     [
       active,
       applySkillToActiveConversation,
       createDefaultSkill,
+      lifetime,
       onOpenKnowledge,
       onOpenModelPicker,
       selectableSkills,
