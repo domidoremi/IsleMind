@@ -19,6 +19,7 @@ import {
   type MessageActionDialog,
 } from './chatMessageSelectionActions'
 import { useMotionPreference } from '@/hooks/useMotionPreference'
+import { useReadChatContextDraft } from './chatContextDraft'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
 import {
   getConversationStoreRestoreRevision,
@@ -52,6 +53,7 @@ export function useChatMessageSelectionController({
   updateConversation: (id: string, updates: Partial<Conversation>) => void
 }) {
   const motion = useMotionPreference()
+  const readDraft = useReadChatContextDraft()
   const editTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editRequestRef = useRef(0)
   const [multiSelectActive, setMultiSelectActive] = useState(false)
@@ -117,6 +119,9 @@ export function useChatMessageSelectionController({
     if (signal.aborted || isConversationStoreRestoreBlocked() || message.role !== 'user') return
     const editingConversation = useChatStore.getState().conversations.find(item => item.id === conversation.id)
     if (!editingConversation?.messages.includes(message)) return
+    const draft = readDraft?.()
+    if (readDraft && !draft?.ready) return
+    const isDraftUnchanged = draft?.captureUnchangedDraft?.()
     const restoreRevision = getConversationStoreRestoreRevision()
     const request = ++editRequestRef.current
     if (editTimerRef.current !== null) {
@@ -128,6 +133,7 @@ export function useChatMessageSelectionController({
       || isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()) return
     editTimerRef.current = editUserChatMessageDraft({
       conversation: editingConversation,
+      isDraftUnchanged,
       getCurrentConversation: () => useChatStore.getState().conversations.find(item => item.id === conversation.id),
       dialog,
       message,
@@ -149,7 +155,7 @@ export function useChatMessageSelectionController({
         setRewindingMessageIds(new Set())
       },
     }) ?? null
-  }, [conversation.id, dialog, motion, onApplyStarter, safeStopMessage, selectionLifetime, setActiveActionMessageId, t, updateConversation])
+  }, [conversation.id, dialog, motion, onApplyStarter, readDraft, safeStopMessage, selectionLifetime, setActiveActionMessageId, t, updateConversation])
 
   const startMessageMultiSelect = useCallback((message: Message) => {
     if (selectionLifetime.controller.signal.aborted) return

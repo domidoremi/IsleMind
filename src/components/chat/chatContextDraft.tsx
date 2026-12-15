@@ -6,6 +6,7 @@ export interface ChatContextDraft {
   readonly ready: boolean
   readonly text: string
   readonly attachmentCount: number
+  readonly captureUnchangedDraft?: () => () => boolean
   /** Only selected text documents, never binary file payloads. */
   readonly textAttachments?: readonly Attachment[]
   readonly removeTextAttachment?: (attachment: Attachment) => boolean
@@ -51,7 +52,8 @@ export function usePublishChatContextDraft(draft: ChatContextDraft) {
   const access = useContext(ChatContextDraftContext)
   const latest = useRef(draft)
   // Only committed input is observable. Updating text does not rerender Chat.
-  useLayoutEffect(() => { latest.current = draft; access?.publishPresence() }, [access, draft.ready, draft.text, draft.attachmentCount, draft.textAttachments, draft.removeTextAttachment])
+  useLayoutEffect(() => { latest.current = draft; access?.publishPresence() }, [access, draft.ready, draft.text, draft.attachmentCount,
+    draft.captureUnchangedDraft, draft.textAttachments, draft.removeTextAttachment])
   useLayoutEffect(() => access?.register(() => latest.current), [access])
 }
 

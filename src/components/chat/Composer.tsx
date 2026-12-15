@@ -220,6 +220,7 @@ export function Composer({
     retryRestore: retryDraftRestore,
     retryDraftSave,
     captureOwner: captureDraftOwner,
+    captureUnchangedDraft,
     captureOwnerSignal: captureDraftOwnerSignal,
     readCurrentAttachments,
     setCurrentAttachments: setAttachments,
@@ -262,7 +263,7 @@ export function Composer({
     // A stale review must not remove a newly selected attachment with the same ID.
     return isConversationTextAttachment(attachment) && removeDraftAttachment(attachment)
   }, [disabled, draftReady, removeDraftAttachment, sending])
-  usePublishChatContextDraft({ ready: draftReady, text: content, attachmentCount: attachments.length,
+  usePublishChatContextDraft({ ready: draftReady, text: content, attachmentCount: attachments.length, captureUnchangedDraft,
     textAttachments: contextTextAttachments, removeTextAttachment: removeContextTextAttachment })
   const editor = useComposerLongDraftEditor({
     value: content,

@@ -71,6 +71,7 @@ interface ComposerDraftPersistenceState {
   retryRestore(): void
   retryDraftSave(beforeClearingWebSaveIssue?: () => void): void
   captureOwner(): () => boolean
+  captureUnchangedDraft(): () => boolean
   captureOwnerSignal(): AbortSignal
   readCurrentAttachments(): Attachment[]
   setCurrentAttachments(update: SetStateAction<Attachment[]>): void
@@ -164,6 +165,14 @@ export function useComposerDraftPersistence({
     const epoch = ownerEpochRef.current
     return () => ownerEpochRef.current === epoch && restorePhaseRef.current !== 'retired'
   }, [])
+
+  const captureUnchangedDraft = useCallback(() => {
+    const isCurrent = captureOwner()
+    const revision = changeRevisionRef.current
+    // Session-only files can change without advancing the persisted revision.
+    const files = attachmentsRef.current
+    return () => isCurrent() && changeRevisionRef.current === revision && attachmentsRef.current === files
+  }, [captureOwner])
 
   const captureOwnerSignal = useCallback(() => {
     const controller = ownerAbortControllerRef.current ??= new AbortController()
@@ -914,5 +923,5 @@ export function useComposerDraftPersistence({
     webDraftSaveFailed: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'failed',
     webDraftConflict: ready && webDraftIssue?.epoch === ownerEpochRef.current && webDraftIssue.kind === 'conflict',
     deferredDraftWaiting: !!deferredDraft?.submissionId, restoringDeferredDraft, pendingDeferredRestore,
-    retryRestore, captureOwner, captureOwnerSignal, readCurrentAttachments, setCurrentAttachments, markChanged, markAttachmentsChanged, flush, flushDocumentEdit, beginSubmission }
+    retryRestore, captureOwner, captureUnchangedDraft, captureOwnerSignal, readCurrentAttachments, setCurrentAttachments, markChanged, markAttachmentsChanged, flush, flushDocumentEdit, beginSubmission }
 }

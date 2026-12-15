@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, rmdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRef, useEffect, useImperativeHandle, useLayoutEffect, type ComponentProps, type Ref } from 'react'
+import { useTranslation } from 'react-i18next'
 import { AppState, Platform, TextInput, View, type AppStateStatus } from 'react-native'
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context'
 
@@ -34,11 +35,13 @@ import { bindConversationMessageRuntime, captureConversationMessageAttachments, 
 import { CONVERSATION_STORE_RESTORE_WRITE_BLOCKED_ERROR, notifyConversationEditorInvalidation, withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { pickDocument } from '@/services/attachment'
 import type { transcribeLocalAudio } from '@/services/speech'
+import { useChatStore } from '@/store/chatStore'
 import type { Attachment, Conversation } from '@/types/chatContracts'
 
 import { Composer } from './Composer'
 import { StreamingIntentSheet } from './StreamingIntentSheet'
 import { ChatContextDraftProvider, useReadChatContextDraft } from './chatContextDraft'
+import { useChatMessageSelectionController } from './chatMessageSelectionState'
 import { cancelPendingStreamingMessage, sendActiveChatMessage, useChatStreamingSubmitActions, usePendingStreamingMessageDispatch } from './chatStreamingIntentActions'
 import type { ComposerExternalSubmission } from './composerDraftState'
 import { ChatWorkspaceDraftContext, useChatWorkspaceDraftSession } from './useChatWorkspaceDraftSession'
@@ -2990,6 +2993,94 @@ it.each([
     jest.useRealTimers()
   }
 })
+
+it.each(['typing during stop', 'typing before render', 'added file', 'replaced file', 'unchanged'] as const)(
+  'protects the current composer during a delayed question edit (%s)', async change => {
+    jest.useFakeTimers()
+    const key = `edit-question-${change}`
+    const original = 'Unsent question'
+    const { restart, finishRead } = delayDraftRead(key, original, [])
+    const persistence = restart()
+    const file: Attachment = { id: 'file', type: 'pdf', name: 'Notes.pdf', uri: 'file:///notes.pdf', mimeType: 'application/pdf', size: 4 }
+    const replacement = { ...file, name: 'Updated.pdf', uri: 'file:///updated.pdf' }
+    const question = { id: 'question', role: 'user' as const, content: 'Earlier question', timestamp: 1, status: 'done' as const,
+      attachments: change === 'added file' ? [file] : undefined }
+    const conversation: Conversation = { id: key, title: 'Chat', providerId: 'fixture', model: 'fixture', systemPrompt: '',
+      temperature: 0.7, maxTokens: 128, createdAt: 1, updatedAt: 2, messages: [question] }
+    const previous = useChatStore.getState()
+    const stop = Promise.withResolvers<boolean>()
+    const safeStopMessage = jest.fn(() => stop.promise)
+    const updateConversation = jest.fn(), toast = jest.fn(), setActiveActionMessageId = jest.fn()
+    const selection = createRef<ReturnType<typeof useChatMessageSelectionController>>()
+    function Workspace() {
+      const { t } = useTranslation()
+      const session = useChatWorkspaceDraftSession(key)
+      const actions = useChatMessageSelectionController({ conversation, t, safeStopMessage,
+        updateConversation, dialog: { toast, confirm: jest.fn() }, setActiveActionMessageId, onApplyStarter: session.applyQuickStartDraft })
+      useImperativeHandle(selection, () => actions)
+      return <ChatWorkspaceDraftContext.Provider value={session}>
+        <Composer draftPersistenceKey={key} onSend={jest.fn()} utilitiesOpen initialDraft={session.quickStartDraft?.content}
+          initialAttachments={session.quickStartDraft?.attachments} initialDraftKey={session.quickStartDraft?.key}
+          restoreInitialDraftIfEmpty={session.quickStartDraft?.restoreIfEmpty} viewportHeight={800} horizontalPadding={12}
+          safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+      </ChatWorkspaceDraftContext.Provider>
+    }
+    bindConversationComposerDraftPersistence(persistence)
+    useChatStore.setState({ conversations: [conversation], currentId: key })
+    let view: Awaited<ReturnType<typeof render>> | undefined
+    let editing: Promise<void> | undefined
+    try {
+      const screen = view = await render(<ChatContextDraftProvider scopeKey={key}><Workspace /></ChatContextDraftProvider>)
+      if (change === 'unchanged') {
+        await act(() => { editing = selection.current?.editUserMessage(question) })
+        expect(safeStopMessage).not.toHaveBeenCalled()
+      }
+      await act(finishRead)
+      const input = () => screen.getByLabelText('chat.inputAccessibility')
+      const attach = async (item: Attachment) => {
+        jest.mocked(pickDocument).mockResolvedValueOnce(item)
+        await fireEvent.press(screen.getByRole('button', { name: 'chat.attachFile' }))
+        expect(screen.getByText(item.name)).toBeTruthy()
+      }
+      expect(input()).toHaveProp('value', original)
+      if (change === 'replaced file' || change === 'unchanged') await attach(file)
+      await act(() => { editing = selection.current?.editUserMessage(question) })
+      expect(safeStopMessage).toHaveBeenCalledWith(key)
+      if (change === 'typing during stop') await fireEvent.changeText(input(), 'New text')
+      await act(async () => { stop.resolve(true); await editing })
+      expect(selection.current?.rewindingMessageIds.has(question.id)).toBe(change !== 'typing during stop')
+      if (change === 'replaced file') await fireEvent.press(screen.getByRole('button', { name: 'chat.removeAttachment' }))
+      if (change === 'added file' || change === 'replaced file') await attach(replacement)
+      await act(() => {
+        if (change === 'typing before render') input().props.onChangeText('New text')
+        jest.advanceTimersByTime(180)
+      })
+      expect(selection.current?.rewindingMessageIds.size).toBe(0)
+      const expected = change === 'unchanged' ? question.content : change.startsWith('typing') ? 'New text' : original
+      expect(input()).toHaveProp('value', expected)
+      if (change === 'unchanged') {
+        expect(updateConversation).toHaveBeenCalledWith(key, { messages: [] })
+        expect(toast).toHaveBeenCalledWith({ title: 'messageBubble.editInserted', tone: 'mint' })
+        expect(screen.getByText(file.name)).toBeTruthy()
+      } else {
+        expect(updateConversation).not.toHaveBeenCalled()
+        expect(toast).not.toHaveBeenCalled()
+        if (!change.startsWith('typing')) expect(screen.getByText(replacement.name)).toBeTruthy()
+      }
+      await act(async () => jest.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS))
+      await expect(restart().load(key)).resolves.toMatchObject({ content: expected })
+    } finally {
+      stop.resolve(false)
+      await act(finishRead)
+      await editing
+      await view?.unmount()
+      useChatStore.setState(previous)
+      notifyConversationComposerDraftReset()
+      releaseConversationComposerDraftPersistence(persistence)
+      jest.useRealTimers()
+    }
+  },
+)
 
 it('waits for restore before replacing the initial text and keeps the saved document', async () => {
   const key = 'replace-text-while-restoring'

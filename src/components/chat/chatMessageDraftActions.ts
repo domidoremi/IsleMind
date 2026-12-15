@@ -76,6 +76,7 @@ export function quoteChatMessageDraft({
 export function editUserChatMessageDraft({
   conversation,
   getCurrentConversation,
+  isDraftUnchanged,
   message,
   updateConversation,
   onBeforeTrim,
@@ -85,6 +86,7 @@ export function editUserChatMessageDraft({
 }: MessageDraftActionState & {
   conversation: Conversation
   getCurrentConversation: () => Conversation | undefined
+  isDraftUnchanged?: () => boolean
   message: Message
   updateConversation: (conversationId: string, updates: Partial<Conversation>) => void
   onBeforeTrim?: (messageId: string, removedMessageIds: string[]) => void
@@ -97,7 +99,7 @@ export function editUserChatMessageDraft({
 
   const plannedRemovalIds = new Set(plan.removedMessageIds)
   const resolveCurrentPlan = () => {
-    if (isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()
+    if (isDraftUnchanged?.() === false || isConversationStoreRestoreBlocked() || restoreRevision !== getConversationStoreRestoreRevision()
       || isConversationLocked(conversation.id) || hasPendingConversationUserTurn(conversation.id)) return null
     const current = getCurrentConversation()
     // The immutable selected row must still be the one the user chose.
