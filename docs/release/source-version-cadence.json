@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.190",
-  "sourceAndroidVersionCode": 315,
-  "includedThroughCommit": "d9790eff9a1196e69cc249abc42f343177564740",
+  "sourceVersion": "1.1.191",
+  "sourceAndroidVersionCode": 316,
+  "includedThroughCommit": "dfcebd796e408584761a3400b1037f25dc3fac6b",
   "lastUpdate": {
-    "date": "2026-12-15",
-    "previousVersion": "1.1.189",
-    "previousVersionCommit": "3f2053d927aa427674b0f88d349ebdee1605518d",
-    "previousIncludedThroughCommit": "8712ed51362ac4343fd4a41909e65cf0335857ca",
+    "date": "2026-12-16",
+    "previousVersion": "1.1.190",
+    "previousVersionCommit": "7218b69a8719b05bf51b3ec6dcca44326499f039",
+    "previousIncludedThroughCommit": "d9790eff9a1196e69cc249abc42f343177564740",
     "verifiedLatestPushes": [
-      "8d54170531979f43eac9f05b14a8b37579bb6bbe",
-      "5fd0b55e2437886608afc79337b0eed1bef89894",
-      "d9790eff9a1196e69cc249abc42f343177564740"
+      "ab30ae1b8961bdf946d802769b1a4243b318a321",
+      "16e9661e8045f5d6f8567972e801831a0dd77910",
+      "d567fad51ef1fa27972c9891dbd45a9d30d987e0",
+      "dfcebd796e408584761a3400b1037f25dc3fac6b"
     ],
-    "checkpointReason": "切换选区后不再复制旧消息。取消会话后台任务时不遗漏同批任务。普通聊天停止后不再启动记忆提取，重试时旧回复不会清除新请求。多选、会话取消、回复启动与完成回归、架构契约和 TypeScript 检查通过。Android、iOS 真机、浏览器实际交互与真实模型请求还没验证。"
+    "checkpointReason": "聊天重试时保护新回复和缓存，摘要完成后发送前暂停保留暂停状态。取消或跳过的回复不再记录为成功。流式清理、暂停与取消、SQLite 恢复和收尾回归、架构契约及 TypeScript 检查通过。Android、iOS 真机、浏览器实际交互与真实模型请求还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
