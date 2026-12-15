@@ -17,21 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.184",
-  "sourceAndroidVersionCode": 309,
-  "includedThroughCommit": "6896f84bd6f614edc87c5a04f75bf63352d45fe7",
+  "sourceVersion": "1.1.185",
+  "sourceAndroidVersionCode": 310,
+  "includedThroughCommit": "af5010dafa0cd9bde6a811ba6f2ec9a158279803",
   "lastUpdate": {
     "date": "2026-12-15",
-    "previousVersion": "1.1.183",
-    "previousVersionCommit": "de90ac2e8297b9b3156fcbe77ea42264a9133284",
-    "previousIncludedThroughCommit": "4bf51308f82c24271eab518ee4774ed25f13eee7",
+    "previousVersion": "1.1.184",
+    "previousVersionCommit": "7d216eb5f27f83516f6cdc3b07ed4450ba948404",
+    "previousIncludedThroughCommit": "6896f84bd6f614edc87c5a04f75bf63352d45fe7",
     "verifiedLatestPushes": [
-      "dbbe102585e1e77c6dcff168baf7c243d367e998",
-      "994cbfe7bacb91f880d280183988b7fc22129ec1",
-      "017b0c02c07f9cdd3e02d4fa63fa093b528ccd49",
-      "6896f84bd6f614edc87c5a04f75bf63352d45fe7"
+      "fc373253289d8fb5142c9f86c6dfdcbf90aa964f",
+      "af5010dafa0cd9bde6a811ba6f2ec9a158279803"
     ],
-    "checkpointReason": "恢复前的导出确认会把旧消息写入剪贴板。四项修复在恢复时清空多选，关闭旧的消息和操作确认，取消工作区预览加载，并隔离之前选择回答的结果。消息操作、多选、回答预览和聊天路由离线回归、TypeScript 及消息命令检查通过。Android、iOS 真机、浏览器交互、系统剪贴板和分享、真实模型请求及完整备份导入流程还没验证。"
+    "checkpointReason": "编辑回退清空多选后，旧确认仍能删除本应保留的消息。两项修复在选择变化时取消旧导出和删除确认，并在删除前核对整批消息。多选状态、命令和聊天路由的 229 项离线测试及 TypeScript 检查通过。Android、iOS 真机、浏览器交互、系统剪贴板和分享、真实模型请求及完整备份导入流程还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
