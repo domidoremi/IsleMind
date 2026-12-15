@@ -17,21 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.191",
-  "sourceAndroidVersionCode": 316,
-  "includedThroughCommit": "dfcebd796e408584761a3400b1037f25dc3fac6b",
+  "sourceVersion": "1.1.192",
+  "sourceAndroidVersionCode": 317,
+  "includedThroughCommit": "e7636a4d407a6b902545819e557fcbe7b55ccf87",
   "lastUpdate": {
     "date": "2026-12-16",
-    "previousVersion": "1.1.190",
-    "previousVersionCommit": "7218b69a8719b05bf51b3ec6dcca44326499f039",
-    "previousIncludedThroughCommit": "d9790eff9a1196e69cc249abc42f343177564740",
+    "previousVersion": "1.1.191",
+    "previousVersionCommit": "c1394e438368f27044bbe5415236586138a9d930",
+    "previousIncludedThroughCommit": "dfcebd796e408584761a3400b1037f25dc3fac6b",
     "verifiedLatestPushes": [
-      "ab30ae1b8961bdf946d802769b1a4243b318a321",
-      "16e9661e8045f5d6f8567972e801831a0dd77910",
-      "d567fad51ef1fa27972c9891dbd45a9d30d987e0",
-      "dfcebd796e408584761a3400b1037f25dc3fac6b"
+      "59b4f524f1d8effa52962f1300109eb95c05a24d",
+      "d660c68af5369cffb9a25dc09161d2f1f22cc948",
+      "e7636a4d407a6b902545819e557fcbe7b55ccf87"
     ],
-    "checkpointReason": "聊天重试时保护新回复和缓存，摘要完成后发送前暂停保留暂停状态。取消或跳过的回复不再记录为成功。流式清理、暂停与取消、SQLite 恢复和收尾回归、架构契约及 TypeScript 检查通过。Android、iOS 真机、浏览器实际交互与真实模型请求还没验证。"
+    "checkpointReason": "修复发送后暂停状态不同步、重试时旧工具记录干扰新回复、即时完成后请求残留三个聊天问题。暂停与工具确认回归、消息投影与缓存测试、流式请求测试、架构契约及 TypeScript 检查通过。真机、浏览器交互与真实模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
