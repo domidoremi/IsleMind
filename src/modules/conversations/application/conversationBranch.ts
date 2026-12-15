@@ -1,6 +1,6 @@
 import { normalizeModelRoutingPlan } from '@/core/modelRoutingPlan'
 import type { Conversation, Message } from '@/types/chatContracts'
-import { conversationAnswerGroups } from '../domain/conversationAnswerVersions'
+import { selectConversationBranchMessages } from '../domain/conversationAnswerVersions'
 
 /**
  * A branch is a new Chat draft, not a copied run or workflow. Only transcript
@@ -12,13 +12,9 @@ export function createConversationBranchDraft(
   throughMessageId: string,
   identity: { id: string; title: string; now: number },
 ): Conversation | null {
-  const groups = conversationAnswerGroups(source)
-  const end = groups.findIndex(group => group.messages.some(message => message.id === throughMessageId))
-  if (end < 0 || !identity.id || identity.id === source.id) return null
-  const prefix = groups.slice(0, end + 1).map((group, index) => index === end
-    ? group.messages.find(message => message.id === throughMessageId)!
-    : group.selected)
-  if (prefix.some(message => message.status === 'sending' || message.status === 'streaming')) return null
+  if (!identity.id || identity.id === source.id) return null
+  const prefix = selectConversationBranchMessages(source, throughMessageId)
+  if (!prefix || prefix.some(message => message.status === 'sending' || message.status === 'streaming')) return null
 
   const messages = prefix.map<Message>((message, index) => ({
     id: `${identity.id}-history-${index}`,

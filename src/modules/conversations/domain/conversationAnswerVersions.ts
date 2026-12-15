@@ -71,6 +71,19 @@ export function hasValidConversationAnswerVersions(value: unknown): boolean {
   })
 }
 
+/** A branch keeps earlier selections and the exact attempt chosen at its endpoint. */
+export function selectConversationBranchMessages<T extends VersionMessage>(
+  conversation: VersionConversation<T>, throughMessageId: string,
+): T[] | null {
+  const prefix: T[] = []
+  for (const group of conversationAnswerGroups(conversation)) {
+    const endpoint = group.messages.find(message => message.id === throughMessageId)
+    prefix.push(endpoint ?? group.selected)
+    if (endpoint) return prefix
+  }
+  return null
+}
+
 /** A response uses the prefix before its whole answer group, never its earlier alternatives. */
 export function selectConversationRequestMessages<T extends VersionMessage>(
   conversation: VersionConversation<T>, responseMessageId?: string,

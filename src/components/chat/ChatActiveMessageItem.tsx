@@ -25,7 +25,7 @@ import { contentReporting } from '@/bootstrap/contentReporting'
 import { MessageBubble } from './MessageBubble'
 import { AnswerVersionNavigator } from './AnswerVersionNavigator'
 import { ChatMessageFocusNotice } from './ChatMessageFocusNotice'
-import { conversationAnswerGroups, type ConversationAnswerGroup } from '@/modules/conversations'
+import { conversationAnswerGroups, selectConversationBranchMessages, type ConversationAnswerGroup } from '@/modules/conversations'
 import { resolveMessageProviderIdentity } from './messageProviderIdentity'
 import type { ChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
 import {
@@ -199,30 +199,39 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
     const current = useChatStore.getState().conversations.find(value => value.id === conversationId)
     if (!current) return
     const latest = conversationAnswerGroups(current).at(-1)
-    if (latest?.messages.some(value => value.id === item.id)) {
+    if (latest?.messages.includes(item)) {
       await retryConversationMessage(conversationId, item.id)
       return
     }
-    if (!await dialog.confirm({ title: t('answerVersions.branchRetry'), message: t('answerVersions.branchRetryDescription'),
-      confirmLabel: t('answerVersions.branchRetry'), cancelLabel: t('common.cancel'), tone: 'mint', signal: action.signal }) || !action.isCurrent()) return
-    const id = openBranch(item, action)
-    if (!id) throw new Error('conversation_branch_unavailable')
-    await regenerateLastConversationAssistant(id)
+    await confirmBranch(item, action, true)
   }
 
-  async function confirmBranch(item: Message, action: MessageAction) {
+  function branchMessages(item: Message) {
+    const current = useChatStore.getState().conversations.find(value => value.id === conversationId)
+    return current && selectConversationBranchMessages(current, item.id)
+  }
+
+  async function confirmBranch(item: Message, action: MessageAction, retry = false) {
+    const prefix = branchMessages(item)
+    if (!prefix || prefix.at(-1) !== item) return
+    const title = retry ? t('answerVersions.branchRetry') : t('messageBubble.branchChat')
     const confirmed = await dialog.confirm({
-      title: t('messageBubble.branchChat'),
-      message: t('messageBubble.branchChatDescription'),
-      confirmLabel: t('messageBubble.branchChat'),
+      title,
+      message: retry ? t('answerVersions.branchRetryDescription') : t('messageBubble.branchChatDescription'),
+      confirmLabel: title,
       cancelLabel: t('common.cancel'),
       tone: 'mint',
       signal: action.signal,
     })
     if (!confirmed || !action.isCurrent()) return
-    if (!openBranch(item, action)) {
+    // Saving an earlier answer selection may roll back while this prompt is open.
+    const latest = branchMessages(item)
+    if (latest?.length !== prefix.length || prefix.some((entry, index) => entry !== latest[index])) return
+    const id = openBranch(item, action)
+    if (!id) {
+      if (retry) throw new Error('conversation_branch_unavailable')
       dialog.toast({ title: t('messageBubble.branchChatUnavailable'), tone: 'amber' })
-    }
+    } else if (retry) await regenerateLastConversationAssistant(id)
   }
 
   function runMessageAction(run: (action: MessageAction) => Promise<void>, onFailure: () => void) {

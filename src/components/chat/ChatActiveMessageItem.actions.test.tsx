@@ -403,6 +403,58 @@ it('rejects regeneration for a replaced answer before the refreshed row renders'
   } finally { pending.resolve(false); await view.unmount() }
 })
 
+it.each(['branch', 'branch retry'] as const)('ignores %s if an earlier answer selection rolls back during confirmation', async action => {
+  const { props } = fixture(action)
+  const source = mockChatState.conversations[0]
+  source.messages.unshift(
+    { ...source.messages[0], id: 'first-question' },
+    { ...props.message, id: 'first', status: 'done' },
+    { ...props.message, id: 'second', status: 'done', answerVersionOf: 'first' },
+  )
+  source.answerVersionSelections = { first: 'first' }
+  const pending = Promise.withResolvers<boolean>()
+  jest.mocked(props.dialog.confirm).mockReturnValueOnce(pending.promise)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: action }))
+    expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
+    mockChatState.conversations = [{ ...source, answerVersionSelections: { first: 'second' } }]
+    await act(async () => { pending.resolve(true) })
+    expect(branchConversationFromMessage).not.toHaveBeenCalled()
+    expect(router.push).not.toHaveBeenCalled()
+    expect(regenerateLastConversationAssistant).not.toHaveBeenCalled()
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+  } finally { pending.resolve(false); await view.unmount() }
+})
+
+it('still opens the chosen branch when only later messages change during confirmation', async () => {
+  const { props } = fixture('branch retry')
+  const pending = Promise.withResolvers<boolean>()
+  jest.mocked(props.dialog.confirm).mockReturnValueOnce(pending.promise)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    await fireEvent.press(view.getByRole('button', { name: 'branch' }))
+    const source = mockChatState.conversations[0]
+    mockChatState.conversations = [{ ...source, messages: source.messages.slice(0, 2) }]
+    await act(async () => { pending.resolve(true) })
+    expect(branchConversationFromMessage).toHaveBeenCalledWith('source', 'answer')
+    expect(router.push).toHaveBeenCalledTimes(1)
+  } finally { pending.resolve(false); await view.unmount() }
+})
+
+it.each(['branch', 'branch retry', 'latest retry'] as const)('ignores a stale %s press after a same-ID message edit', async action => {
+  const { props } = fixture(action)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    const source = mockChatState.conversations[0]
+    source.messages[1] = { ...props.message, content: 'Updated answer' }
+    await fireEvent.press(view.getByRole('button', { name: action === 'latest retry' ? 'branch retry' : action }))
+    expect(props.dialog.confirm).not.toHaveBeenCalled()
+    expect(retryConversationMessage).not.toHaveBeenCalled()
+    expect(branchConversationFromMessage).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 const confirmations = actions.flatMap(action => (['accept', 'reject'] as const).map(outcome => ({ action, outcome })))
 it.each(confirmations.flatMap(input => (['page change', 'restore'] as const).map(change => ({ ...input, change }))))(
   'ignores a delayed $outcome for $action after a $change', async ({ action, outcome, change }) => {
