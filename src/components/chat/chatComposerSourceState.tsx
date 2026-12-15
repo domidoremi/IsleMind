@@ -81,8 +81,9 @@ export function useChatComposerSourceState({
   const sourceLoadPromiseRef = useRef<Promise<ComposerSourceSnapshot> | null>(null)
   const skillsCommitRevisionRef = useRef(0)
   const creatingDefaultSkillRef = useRef(false)
-  const lifetime = useChatMessageLifetime(active, runtimeConversation?.id ?? '__setup__')
-  const selectableSkills = useMemo(() => skills.filter(isSkillSelectableWithWorkflowSkillState), [skills])
+  const skillsEnabled = settings.skillsEnabled ?? true
+  const lifetime = useChatMessageLifetime(active && skillsEnabled, runtimeConversation?.id ?? '__setup__')
+  const selectableSkills = useMemo(() => skillsEnabled ? skills.filter(isSkillSelectableWithWorkflowSkillState) : [], [skills, skillsEnabled])
 
   const collectSkillVariableValues = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal): Promise<Record<string, string | number | boolean> | null> => {
     const defaults = collectSkillVariableDefaults(nextSkills)
@@ -177,12 +178,12 @@ export function useChatComposerSourceState({
     () => !active
       ? []
       : (settings.commandPaletteEnabled ?? true) ? buildComposerCommands({
-      skills: (settings.skillsEnabled ?? true) ? selectableSkills : [],
+      skills: selectableSkills,
       t,
       onOpenKnowledge,
       onOpenModelPicker,
       onApplySkill: (skill) => void applySkillToActiveConversation([skill], lifetime.controller.signal),
-      onCreateDefaultSkill: () => void createDefaultSkill(),
+      onCreateDefaultSkill: skillsEnabled ? () => void createDefaultSkill() : undefined,
     }) : [],
     [
       active,
@@ -193,7 +194,7 @@ export function useChatComposerSourceState({
       onOpenModelPicker,
       selectableSkills,
       settings.commandPaletteEnabled,
-      settings.skillsEnabled,
+      skillsEnabled,
       t,
     ]
   )

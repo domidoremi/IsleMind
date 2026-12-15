@@ -33,7 +33,7 @@ export function buildComposerCommands({
   onOpenKnowledge: () => void
   onOpenModelPicker: () => void
   onApplySkill: (skill: SkillDefinition) => void
-  onCreateDefaultSkill: () => void
+  onCreateDefaultSkill?: () => void
 }): ComposerCommand[] {
   const skillCommands = skills.slice(0, 8).map((skill) => ({
     id: `skill-${skill.id}`,
@@ -45,7 +45,7 @@ export function buildComposerCommands({
     { id: 'model-picker', label: t('chat.commandSwitchModel'), description: t('chat.commandSwitchModelDescription'), run: onOpenModelPicker },
     { id: 'knowledge-import', label: t('chat.importKnowledge'), description: t('chat.commandKnowledgeDescription'), run: onOpenKnowledge },
     ...skillCommands,
-    ...(skills.length ? [] : [{ id: 'create-skill', label: t('skills.createDefault'), description: t('skills.createDefaultDescription'), run: onCreateDefaultSkill }]),
+    ...(skills.length || !onCreateDefaultSkill ? [] : [{ id: 'create-skill', label: t('skills.createDefault'), description: t('skills.createDefaultDescription'), run: onCreateDefaultSkill }]),
   ]
 }
 

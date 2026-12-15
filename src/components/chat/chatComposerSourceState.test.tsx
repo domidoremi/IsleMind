@@ -56,6 +56,28 @@ beforeEach(() => {
   }))
 })
 
+it('hides skill creation, commands and references while skills are off, keeping other sources available', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const props = { ...options(), runtimeConversation: conversation, settings: { skillsEnabled: false } }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  const commandIds = () => view.result.current.composerCommands.map(command => command.id)
+  const referenceIds = () => view.result.current.composerReferences.map(item => item.id)
+  try {
+    expect(commandIds()).toEqual(['model-picker', 'knowledge-import'])
+    await act(async () => { await view.result.current.refreshSkills() })
+    expect(commandIds()).toEqual(['model-picker', 'knowledge-import'])
+    expect(referenceIds()).toEqual(['memo'])
+    await view.rerender({ ...props, settings: { skillsEnabled: true } })
+    expect(commandIds()).toContain(`skill-${skill.id}`)
+    expect(referenceIds()).toEqual([skill.id, 'memo'])
+    const apply = view.result.current.composerCommands.find(command => command.id === `skill-${skill.id}`)
+    await view.rerender(props)
+    await act(async () => { apply?.run?.() })
+    expect(referenceIds()).toEqual(['memo'])
+    expect(props.updateConversation).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
+})
+
 it('creates and applies just one default skill when the command repeats during the write', async () => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const write = Promise.withResolvers<SkillDefinition>()
@@ -98,7 +120,7 @@ it.each(['current', 'reopened'] as const)('allows retry after a failed default s
   } finally { await view.unmount() }
 })
 
-it.each(['current', 'reopened', 'restored'] as const)('keeps the saved default skill and only applies it to the original active chat (%s)', async state => {
+it.each(['current', 'reopened', 'restored', 'disabled'] as const)('keeps the saved default skill and only applies it to the original active chat (%s)', async state => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const write = Promise.withResolvers<SkillDefinition>()
   jest.mocked(upsertSkill).mockReturnValueOnce(write.promise)
@@ -112,6 +134,10 @@ it.each(['current', 'reopened', 'restored'] as const)('keeps the saved default s
       await view.rerender({ ...props, runtimeConversation: { ...conversation, systemPrompt: 'New prompt' } })
     }
     if (state === 'restored') await act(() => withConversationStoreRestore(async () => undefined))
+    if (state === 'disabled') {
+      await view.rerender({ ...props, settings: { skillsEnabled: false } })
+      await view.rerender(props)
+    }
     await act(async () => { write.resolve(skill) })
     expect(view.result.current.composerCommands.map(command => command.id)).toContain(`skill-${skill.id}`)
     expect(props.updateConversation).toHaveBeenCalledTimes(state === 'current' ? 1 : 0)
@@ -120,7 +146,7 @@ it.each(['current', 'reopened', 'restored'] as const)('keeps the saved default s
   } finally { await view.unmount() }
 })
 
-it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted'] as const)('scopes a skill variable prompt and its draft to the active chat (%s)', async state => {
+it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted', 'disabled'] as const)('scopes a skill variable prompt and its draft to the active chat (%s)', async state => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const template = { ...skill, firstUserMessage: 'Start here', variables: [{ name: 'subject', type: 'text' as const }] }
   jest.mocked(listSkills).mockReset().mockResolvedValue([template])
@@ -134,6 +160,7 @@ it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted'] as const
     expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
     const signal = jest.mocked(props.dialog.confirm).mock.calls[0][0].signal
     if (state === 'switched') await view.rerender({ ...props, runtimeConversation: { ...conversation, id: 'other' } })
+    if (state === 'disabled') await view.rerender({ ...props, settings: { skillsEnabled: false } })
     if (state === 'restored') await act(() => withConversationStoreRestore(async () => undefined))
     if (state === 'unmounted') await view.unmount()
     await act(async () => { confirm.resolve(state !== 'cancelled') })
