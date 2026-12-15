@@ -43,6 +43,7 @@ export interface PlainChatControllerDependencies {
   createProjection: (
     input: PlainChatProjectionInput,
     onTerminalPersisted: () => void,
+    isCurrent: () => boolean,
   ) => ConversationRunProjection
   finishProjectionFailure: (
     input: PlainChatProjectionInput,
@@ -79,9 +80,10 @@ export function createPlainChatController(
         ...(input.executionConstraint ? { executionConstraint: input.executionConstraint } : {}),
       })
       let terminalProjectionPersisted = false
+      const isCurrent = () => !input.controller.signal.aborted
       const projection = dependencies.createProjection(input, () => {
         terminalProjectionPersisted = true
-      })
+      }, isCurrent)
       const handle = runtime.start({
         conversationId: input.conversation.id,
         responseMessageId: input.assistantMessageId,
@@ -96,7 +98,7 @@ export function createPlainChatController(
 
       const done = handle.completion
         .then(async (result) => {
-          if (!result.ok && !terminalProjectionPersisted) {
+          if (!result.ok && !terminalProjectionPersisted && isCurrent()) {
             await dependencies.finishProjectionFailure(input, result.error.message)
           }
         })

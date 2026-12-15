@@ -5,7 +5,8 @@ async function main() {
 
   testEligibility(controllerModule)
   testRecoveryMessageIdentity(controllerModule)
-  await testStartAndCancellation(controllerModule)
+  await testStartAndCancellation(controllerModule, { ok: true, value: {} })
+  await testStartAndCancellation(controllerModule, { ok: false, error: { message: 'late failure' } })
   await testFailureProjection(controllerModule)
   await testRecoveryProjection(controllerModule)
 
@@ -47,7 +48,7 @@ function testEligibility(controllerModule) {
   )
 }
 
-async function testStartAndCancellation(controllerModule) {
+async function testStartAndCancellation(controllerModule, result) {
   const starts = []
   const cancellations = []
   let completion
@@ -67,7 +68,15 @@ async function testStartAndCancellation(controllerModule) {
       return { ok: true, value: [] }
     },
   }
-  const controller = createController(controllerModule)
+  const effects = []
+  const controller = createController(controllerModule, {
+    createProjection(_input, _persisted, isCurrent) {
+      return async (event) => {
+        if (isCurrent()) effects.push(event)
+      }
+    },
+    async finishProjectionFailure(_input, message) { effects.push(message) },
+  })
   const input = createInput({
     createRuntime(runtimeInput) {
       assert.equal(runtimeInput.conversation.id, 'conversation-1')
@@ -84,11 +93,14 @@ async function testStartAndCancellation(controllerModule) {
   assert.equal(starts[0].conversationId, 'conversation-1')
   assert.equal(starts[0].responseMessageId, 'assistant-1')
 
+  await starts[0].projection('current text')
   input.controller.abort()
   assert.deepEqual(cancellations, ['run-plain-chat'], 'AbortSignal cancellation reaches the durable run lifecycle')
 
-  completion({ ok: true, value: {} })
+  await starts[0].projection('late text')
+  completion(result)
   await handle.done
+  assert.deepEqual(effects, ['current text'], 'a retired reply cannot update the chat or surface an old failure')
 
   let factoryCalls = 0
   const cancelledInput = createInput({
