@@ -255,23 +255,28 @@ export function saveWorkflowSkillFromMessage({
     chips: confirmOptions.chips,
     metrics: confirmOptions.metrics,
     signal,
-  }).then((confirmed) => {
+  }).then(async (confirmed) => {
     if (!confirmed || !isCurrent()) return
-    return saveConversationWorkflowSkillFromMessage(conversationId, message.id)
-      .then(async (result) => {
-        if (!isCurrent()) return
-        if (result.ok) await refreshSkills()
-        if (!isCurrent()) return
-        dialog.toast({
-          title: result.ok
-            ? result.status === 'already_saved'
-              ? t('messageBubble.saveAgentWorkflowAlreadySaved')
-              : t('messageBubble.saveAgentWorkflowSaved')
-            : t('messageBubble.saveAgentWorkflowUnavailable'),
-          message: result.ok ? result.skillName : result.reason,
-          tone: result.ok ? 'mint' : 'amber',
-        })
-      })
+    const result = await saveConversationWorkflowSkillFromMessage(conversationId, message.id)
+    if (!isCurrent()) return
+    if (!result.ok) {
+      dialog.toast({ title: t('messageBubble.saveAgentWorkflowUnavailable'), message: result.reason, tone: 'amber' })
+      return
+    }
+    let refreshFailed = false
+    try {
+      await refreshSkills()
+    } catch {
+      refreshFailed = true
+    }
+    if (!isCurrent()) return
+    dialog.toast({
+      title: result.status === 'already_saved'
+        ? t('messageBubble.saveAgentWorkflowAlreadySaved')
+        : t('messageBubble.saveAgentWorkflowSaved'),
+      message: refreshFailed ? t('messageBubble.saveAgentWorkflowRefreshFailed') : result.skillName,
+      tone: refreshFailed ? 'amber' : 'mint',
+    })
   }).catch((error) => {
     if (!isCurrent()) return
     dialog.toast({

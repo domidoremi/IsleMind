@@ -2074,6 +2074,7 @@
     "saveAgentWorkflowMoreTools": "ほか {{count}} 件",
     "saveAgentWorkflowSaved": "ワークフローを保存しました",
     "saveAgentWorkflowAlreadySaved": "ワークフローは保存済みです",
+    "saveAgentWorkflowRefreshFailed": "スキル一覧を更新できませんでした。しばらくしてからこのチャットを開き直してください。",
     "saveAgentWorkflowUnavailable": "このワークフローは利用できません。",
     "saveAgentWorkflowFailed": "ワークフロー保存失敗",
     "saveAgentWorkflowFailedMessage": "このワークフローを保存できませんでした。",

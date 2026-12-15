@@ -152,9 +152,10 @@ export function useChatComposerSourceState({
   }, [applySkillToActiveConversation, t])
 
   const refreshSkills = useCallback(async () => {
+    // The workflow is already saved. Reopening must retry even if this read fails.
+    invalidateComposerSourceCache()
     const nextSkills = await listSkills()
     skillsCommitRevisionRef.current += 1
-    invalidateComposerSourceCache()
     setSkills(nextSkills)
   }, [])
 

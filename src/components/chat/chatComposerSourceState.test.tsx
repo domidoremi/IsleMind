@@ -45,6 +45,21 @@ beforeEach(() => {
   jest.mocked(listSkills).mockResolvedValueOnce([]).mockResolvedValue([skill])
 })
 
+it('reloads a saved skill when reopening the chat after a failed list refresh', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const props = options()
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual(['memo'])
+    jest.mocked(listSkills).mockRejectedValueOnce(new Error('Skill list temporarily unavailable'))
+    await expect(view.result.current.refreshSkills()).rejects.toThrow('Skill list temporarily unavailable')
+    await view.rerender({ ...props, active: false })
+    await view.rerender(props)
+    expect(view.result.current.composerCommands.map(item => item.id)).toContain(`skill-${skill.id}`)
+    expect(view.result.current.composerReferences.map(item => item.id)).toEqual([skill.id, 'memo'])
+  } finally { await view.unmount() }
+})
+
 it.each(['create', 'refresh'] as const)('keeps references for active readers when skills change during loading (%s)', async action => {
   const gate = Promise.withResolvers<void>()
   jest.mocked(knowledgeRepository.listDocuments).mockImplementation(async () => {

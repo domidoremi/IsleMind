@@ -96,7 +96,22 @@ it.each((['departure', 'restore'] as const).flatMap(change =>
   },
 )
 
-it.each(['cancel', 'saved', 'already_saved', 'blocked', 'save failure', 'refresh failure'] as const)(
+it.each(['saved', 'already_saved'] as const)('keeps the %s result when refreshing the skill list fails', async status => {
+  const refreshSkills = jest.fn(async () => { throw new Error('Synthetic refresh failure') })
+  dialog.confirm.mockResolvedValueOnce(true)
+  jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({ ok: true, status, skillName: 'Synthetic skill' })
+  await act(async () => saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message, refreshSkills, t }))
+  expect(saveConversationWorkflowSkillFromMessage).toHaveBeenCalledTimes(1)
+  expect(refreshSkills).toHaveBeenCalledTimes(1)
+  expect(dialog.toast).toHaveBeenCalledTimes(1)
+  expect(dialog.toast).toHaveBeenCalledWith({
+    title: status === 'saved' ? 'messageBubble.saveAgentWorkflowSaved' : 'messageBubble.saveAgentWorkflowAlreadySaved',
+    message: 'messageBubble.saveAgentWorkflowRefreshFailed',
+    tone: 'amber',
+  })
+})
+
+it.each(['cancel', 'saved', 'already_saved', 'blocked', 'save failure'] as const)(
   'keeps the current skill-save outcome visible: %s', async outcome => {
     const controller = new AbortController(), refreshSkills = jest.fn(async () => {})
     dialog.confirm.mockResolvedValueOnce(outcome !== 'cancel')
@@ -105,10 +120,9 @@ it.each(['cancel', 'saved', 'already_saved', 'blocked', 'save failure', 'refresh
     else jest.mocked(saveConversationWorkflowSkillFromMessage).mockResolvedValueOnce({
       ok: true, status: outcome === 'already_saved' ? 'already_saved' : 'saved', skillName: 'Synthetic skill',
     })
-    if (outcome === 'refresh failure') refreshSkills.mockRejectedValueOnce(new Error('Synthetic refresh failure'))
     await act(async () => saveWorkflowSkillFromMessage({ conversationId: 'qa', dialog, message, refreshSkills, t, signal: controller.signal }))
     expect(saveConversationWorkflowSkillFromMessage).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1)
-    expect(refreshSkills).toHaveBeenCalledTimes(outcome === 'saved' || outcome === 'already_saved' || outcome === 'refresh failure' ? 1 : 0)
+    expect(refreshSkills).toHaveBeenCalledTimes(outcome === 'saved' || outcome === 'already_saved' ? 1 : 0)
     expect(dialog.toast).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1)
     if (outcome === 'saved' || outcome === 'already_saved') {
       expect(dialog.toast).toHaveBeenCalledWith({ title: outcome === 'saved' ? 'messageBubble.saveAgentWorkflowSaved'

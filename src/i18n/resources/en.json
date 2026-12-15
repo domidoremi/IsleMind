@@ -2084,6 +2084,7 @@
     "saveAgentWorkflowMoreTools": "+{{count}} more",
     "saveAgentWorkflowSaved": "Workflow saved",
     "saveAgentWorkflowAlreadySaved": "Workflow already saved",
+    "saveAgentWorkflowRefreshFailed": "Could not refresh the skill list. Reopen this chat later.",
     "saveAgentWorkflowUnavailable": "Workflow is no longer available.",
     "saveAgentWorkflowFailed": "Workflow save failed",
     "saveAgentWorkflowFailedMessage": "Could not save this workflow.",

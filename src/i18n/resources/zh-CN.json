@@ -2091,6 +2091,7 @@
     "saveAgentWorkflowMoreTools": "另有 {{count}} 个",
     "saveAgentWorkflowSaved": "工作流已保存",
     "saveAgentWorkflowAlreadySaved": "工作流已保存过",
+    "saveAgentWorkflowRefreshFailed": "技能列表刷新失败。请稍后重新打开此对话。",
     "saveAgentWorkflowUnavailable": "此工作流已不可用。",
     "saveAgentWorkflowFailed": "工作流保存失败",
     "saveAgentWorkflowFailedMessage": "无法保存此工作流。",
