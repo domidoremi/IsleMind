@@ -134,6 +134,7 @@ jest.mock('./chatMessageListScrollState', () => ({ useChatMessageListScrollContr
 jest.mock('@/presentation/layout/WorkspaceViewport', () => ({ useWorkspaceViewport: () => ({ width: 400, height: 800, fontScale: 1 }) }))
 jest.mock('@/components/chat/ChatWorkspace', () => {
   const { useChatActiveWorkspaceControllers } = require('./chatActiveWorkspaceControllers')
+  const { conversationAnswerGroups } = jest.requireActual<typeof import('@/modules/conversations')>('@/modules/conversations')
   const { ChatActiveMessageFeed } = require('./ChatActiveMessageFeed')
   const { buildChatActiveMessageListProps } = require('./chatActiveWorkspaceMessageListProps')
   const { useIsleDialog } = require('@/components/ui/isle/Dialog')
@@ -142,6 +143,7 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
   const noop = () => {}
   const refreshSkills = async () => {}
   return { ChatWorkspace: ({ active, conversation }: { active: boolean; conversation: Conversation }) => {
+    const lastAnswer = conversationAnswerGroups(conversation).at(-1)?.selected
     const controllers = useChatActiveWorkspaceControllers({
       active, conversation, dialog: useIsleDialog(), onApplyStarter: mockApplyStarter,
       updateConversation: useChatStore.getState().updateConversation, removeMessage: useChatStore.getState().removeMessage, modelAccessSettings: {},
@@ -150,7 +152,7 @@ jest.mock('@/components/chat/ChatWorkspace', () => {
     const feed = buildChatActiveMessageListProps({
       active, conversation, provider: undefined, multimodalPolicy: {}, memoryStatus: {},
       modeEmptyTitle: '', modeEmptyDescription: '', activityLabel: '', isStreaming: false, motion: mockMotion,
-      regenerableAssistantId: conversation.messages.findLast(message => message.role === 'assistant')?.id,
+      regenerableAssistantId: lastAnswer?.role === 'assistant' ? lastAnswer.id : undefined,
       conversationTasks: [], viewportHeight: 800, messageListBottomPadding: 0,
       visualTopInset: 0, listRef: { current: null },
       dialog: useIsleDialog(), onApplyStarter: mockApplyStarter, refreshSkills,
@@ -900,13 +902,15 @@ function setWorkflowSuggestion(message: Conversation['messages'][number], id: st
   expect(getWorkflowSkillSuggestionFromMessage(message)).toEqual(expect.objectContaining({ ok: true, skill: expect.any(Object) }))
 }
 
-function singleMessageConfirmationFixture(action: 'regenerate' | 'branch' | 'branch retry' | 'save skill' | 'delete') {
+function singleMessageConfirmationFixture(action: 'regenerate' | 'branch' | 'branch retry' | 'save skill' | 'delete' | 'switch answer' | 'edit follow-up') {
   mockSingleMessageActions = true
   const previous = useChatStore.getState()
   const source = conversation('source'), next = conversation('next')
   source.messages.push({ id: 'source-answer', role: 'assistant', content: 'Retained synthetic answer', timestamp: 2,
     status: action === 'branch retry' ? 'cancelled' : 'done' })
-  if (action === 'branch retry') source.messages.push(
+  if (action === 'switch answer') source.messages.push({ ...source.messages[1], id: 'source-version',
+    content: 'Second answer', answerVersionOf: 'source-answer', timestamp: 3 })
+  if (action === 'branch retry' || action === 'edit follow-up') source.messages.push(
     { id: 'source-follow-up', role: 'user', content: 'Retained follow-up', status: 'done', timestamp: 3 },
     { id: 'source-latest-answer', role: 'assistant', content: 'Latest retained answer', status: 'done', timestamp: 4 },
   )
@@ -936,6 +940,72 @@ function singleMessageConfirmationFixture(action: 'regenerate' | 'branch' | 'bra
   }
   return { source, next, original, records, saveRecord, runtime, release }
 }
+
+it('does not redirect a regeneration prompt to an earlier question after an edit removes its answer', async () => {
+  const { source, records, runtime, release } = singleMessageConfirmationFixture('edit follow-up')
+  mockMotion = 'full'
+  mockEditing = undefined
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    jest.useFakeTimers()
+    await fireEvent.press(view.getByRole('button', { name: 'Edit follow-up' }))
+    await act(async () => { await mockEditing })
+    expect(view.getByTestId('rewinding-message-count')).toHaveTextContent(/^2$/)
+    await fireEvent.press(view.getByRole('button', { name: 'Regenerate message source-latest-answer' }))
+    const acceptOld = view.getByRole('button', { name: 'chat.regenerateConfirm' }).props.onClick
+    await act(() => jest.advanceTimersByTime(180))
+    expect(records.get(source.id)?.messages).toMatchObject(source.messages.slice(0, 2))
+    const stillVisible = Boolean(view.queryByText('chat.regenerateConfirmTitle'))
+    await act(() => acceptOld({ nativeEvent: {} }))
+    expect({ stillVisible, starts: jest.mocked(runtime.startAfterHistoryProjection).mock.calls })
+      .toEqual({ stillVisible: false, starts: [] })
+    await fireEvent.press(view.getByRole('button', { name: 'Regenerate message source-answer' }))
+    await fireEvent.press(view.getByRole('button', { name: 'chat.regenerateConfirm' }))
+    expect(jest.mocked(runtime.startAfterHistoryProjection).mock.calls).toEqual([[source.id, 'source-answer']])
+  } finally {
+    await view?.unmount()
+    jest.useRealTimers()
+    release()
+  }
+}, 15000)
+
+it.each(['saved', 'rolled back'] as const)('keeps regeneration tied to the selected answer when a version change is %s', async outcome => {
+  const { source, records, saveRecord, runtime, release } = singleMessageConfirmationFixture('switch answer')
+  const pending = Promise.withResolvers<void>()
+  saveRecord.mockImplementationOnce(async record => { await pending.promise; records.set(record.id, record) })
+  let view: Awaited<ReturnType<typeof render>> | undefined
+  try {
+    view = await render(<ExpoRoot context={getMockContext(routes)} location="/" />)
+    await act(() => router.push('/chat/source'))
+    await fireEvent.press(view.getByRole('button', { name: 'answerVersions.previous' }))
+    await waitFor(() => expect(saveRecord).toHaveBeenCalledTimes(1))
+    await fireEvent.press(view.getByRole('button', { name: 'Regenerate message source-answer' }))
+    const accept = view.getByRole('button', { name: 'chat.regenerateConfirm' }).props.onClick
+    await act(async () => {
+      if (outcome === 'saved') pending.resolve()
+      else pending.reject(new Error('Synthetic selection write failure'))
+    })
+    const stillVisible = Boolean(view.queryByText('chat.regenerateConfirmTitle'))
+    await act(() => accept({ nativeEvent: {} }))
+    const starts = jest.mocked(runtime.startAfterHistoryProjection).mock.calls
+    if (outcome === 'saved') {
+      expect(stillVisible).toBe(true)
+      expect(starts).toEqual([[source.id, 'source-answer']])
+    } else {
+      expect(view.getByText('Second answer')).toBeVisible()
+      expect({ stillVisible, starts }).toEqual({ stillVisible: false, starts: [] })
+      await fireEvent.press(view.getByRole('button', { name: 'Regenerate message source-version' }))
+      await fireEvent.press(view.getByRole('button', { name: 'chat.regenerateConfirm' }))
+      expect(starts).toEqual([[source.id, 'source-version']])
+    }
+  } finally {
+    pending.resolve()
+    await view?.unmount()
+    release()
+  }
+}, 15000)
 
 it.each(['delete', 'save skill'] as const)('requires fresh %s confirmation after restoring the same message on the active route', async action => {
   const { source, next, records, saveRecord, runtime, release } = singleMessageConfirmationFixture(action)

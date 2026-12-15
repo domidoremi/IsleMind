@@ -156,15 +156,31 @@ export const ChatActiveMessageItem = memo(function ChatActiveMessageItem({
   }
 
   async function confirmRegenerate({ signal, isCurrent }: MessageAction) {
-    const confirmed = await dialog.confirm({
-      title: t('chat.regenerateConfirmTitle', { defaultValue: '重新生成回复？' }),
-      message: t('chat.regenerateConfirmMessage'),
-      confirmLabel: t('chat.regenerateConfirm', { defaultValue: '重新生成' }),
-      cancelLabel: t('common.cancel'),
-      tone: 'amber',
-      signal,
+    // An edit or failed version save can change the last answer without leaving the chat.
+    const stillSelected = () => {
+      const current = useChatStore.getState().conversations.find(item => item.id === conversationId)
+      return current && conversationAnswerGroups(current).at(-1)?.selected === message
+    }
+    if (!stillSelected()) return
+    const target = new AbortController()
+    const promptSignal = AbortSignal.any([signal, target.signal])
+    const unsubscribe = useChatStore.subscribe((state, previous) => {
+      if (state.conversations !== previous.conversations && !stillSelected()) target.abort()
     })
-    if (!confirmed || !isCurrent()) return
+    promptSignal.addEventListener('abort', unsubscribe, { once: true })
+    try {
+      const confirmed = await dialog.confirm({
+        title: t('chat.regenerateConfirmTitle', { defaultValue: '重新生成回复？' }),
+        message: t('chat.regenerateConfirmMessage'),
+        confirmLabel: t('chat.regenerateConfirm', { defaultValue: '重新生成' }),
+        cancelLabel: t('common.cancel'),
+        tone: 'amber',
+        signal: promptSignal,
+      })
+      if (!confirmed || promptSignal.aborted || !isCurrent() || !stillSelected()) return
+    } finally {
+      target.abort()
+    }
     onDismissLink?.()
     await regenerateLastConversationAssistant(conversationId)
   }

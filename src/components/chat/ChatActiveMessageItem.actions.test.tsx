@@ -9,6 +9,7 @@ import { ChatActiveMessageItem, type ChatActiveMessageItemProps } from './ChatAc
 
 const mockChatState = { currentId: 'source', conversations: [] as Conversation[], draftConversationIds: new Set<string>(),
   selectAnswerVersion: jest.fn(async (_conversationId: string, _messageId: string) => {}) }
+const mockUnsubscribe = jest.fn()
 let mockBubbleActions: Record<'regenerate' | 'branch' | 'branch retry', () => void>
 let mockSelectAnswer: () => void
 let mockControlActions: Record<'resume' | 'stop', () => void | Promise<void>>
@@ -17,7 +18,8 @@ jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) =>
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }))
 jest.mock('moti', () => ({ MotiView: require('react-native').View }))
 jest.mock('@/store/chatStore', () => ({ useChatStore: Object.assign(
-  (select: (state: typeof mockChatState) => unknown) => select(mockChatState), { getState: () => mockChatState },
+  (select: (state: typeof mockChatState) => unknown) => select(mockChatState),
+  { getState: () => mockChatState, subscribe: () => mockUnsubscribe },
 ) }))
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: (state: object) => unknown) => select({ providers: [] }) }))
 jest.mock('@/components/ui/ProviderBrandIcon', () => ({ resolveProviderBrand: () => undefined }))
@@ -379,6 +381,28 @@ it('keeps the current answer-selection failure visible and allows an explicit re
   } finally { await view.unmount() }
 })
 
+it('rejects regeneration for a replaced answer before the refreshed row renders', async () => {
+  const { props, controller } = fixture('regenerate')
+  const pending = Promise.withResolvers<boolean>()
+  jest.mocked(props.dialog.confirm).mockReturnValueOnce(pending.promise)
+  const view = await render(<ChatActiveMessageItem {...props} />)
+  try {
+    const oldPress = mockBubbleActions.regenerate
+    await fireEvent.press(view.getByRole('button', { name: 'regenerate' }))
+    const source = mockChatState.conversations[0]
+    mockChatState.conversations = [{ ...source, messages: [...source.messages,
+      { ...props.message, id: 'new-answer', status: 'done', answerVersionOf: props.message.id }] }]
+    await act(async () => { pending.resolve(true) })
+    await act(() => oldPress())
+    expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(regenerateLastConversationAssistant).not.toHaveBeenCalled()
+    expect(props.onDismissLink).not.toHaveBeenCalled()
+    expect(props.dialog.toast).not.toHaveBeenCalled()
+    expect(controller.signal.aborted).toBe(false)
+    expect(mockUnsubscribe).toHaveBeenCalledTimes(1)
+  } finally { pending.resolve(false); await view.unmount() }
+})
+
 const confirmations = actions.flatMap(action => (['accept', 'reject'] as const).map(outcome => ({ action, outcome })))
 it.each(confirmations.flatMap(input => (['page change', 'restore'] as const).map(change => ({ ...input, change }))))(
   'ignores a delayed $outcome for $action after a $change', async ({ action, outcome, change }) => {
@@ -389,13 +413,16 @@ it.each(confirmations.flatMap(input => (['page change', 'restore'] as const).map
     try {
       const oldPress = mockBubbleActions[action]
       await fireEvent.press(view.getByRole('button', { name: action }))
-      expect(props.dialog.confirm).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
+      const promptSignal = jest.mocked(props.dialog.confirm).mock.calls[0][0].signal
+      expect(promptSignal?.aborted).toBe(false)
+      if (action !== 'regenerate') expect(promptSignal).toBe(controller.signal)
       let current = controller
       if (change === 'restore') {
         await withConversationStoreRestore(async () => undefined)
         expect(controller.signal.aborted).toBe(false)
       } else {
         controller.abort()
+        expect(promptSignal?.aborted).toBe(true)
         current = new AbortController()
         await view.rerender(<ChatActiveMessageItem {...props} getMessageActionSignal={() => current.signal} />)
       }
@@ -412,9 +439,11 @@ it.each(confirmations.flatMap(input => (['page change', 'restore'] as const).map
       expect(props.onDismissLink).not.toHaveBeenCalled()
       expect(props.dialog.toast).not.toHaveBeenCalled()
       expect(JSON.stringify(mockChatState)).toBe(original)
+      if (action === 'regenerate') expect(mockUnsubscribe).toHaveBeenCalledTimes(1)
       await fireEvent.press(view.getByRole('button', { name: action }))
       expect(props.dialog.confirm).toHaveBeenCalledTimes(2)
-      expect(props.dialog.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ signal: current.signal }))
+      if (action === 'regenerate') expect(mockUnsubscribe).toHaveBeenCalledTimes(2)
+      else expect(props.dialog.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ signal: current.signal }))
     } finally { await view.unmount() }
   },
 )
