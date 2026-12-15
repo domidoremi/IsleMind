@@ -70,6 +70,7 @@ export interface AssistantConversationProviderStreamingRuntimeInput<
     lifecycle: {
       readonly requestController: AbortController
       readonly flush: () => void
+      readonly isCurrent: () => boolean
       readonly onStreamEvent?: (event: StreamEvent) => void
       readonly onExecutionTarget?: ProviderExecutionTargetObserver
     },
@@ -185,6 +186,7 @@ export function createAssistantConversationProviderStreamingRuntime<
           void input.complete(result, {
             requestController: input.requestController,
             flush,
+            isCurrent,
             ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
           }).catch((error) => {
             if (!release()) return

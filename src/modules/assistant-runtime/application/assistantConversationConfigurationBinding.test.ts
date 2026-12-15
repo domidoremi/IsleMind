@@ -252,11 +252,12 @@ it('captures lifecycle settings and identities at build, but retains callable po
   input.conversationId = 'later-conversation'
   const controller = new AbortController()
   const flush = jest.fn()
-  await expect(lifecycle.complete({}, { requestController: controller, flush })).resolves.toBe('finalized')
+  const isCurrent = () => true
+  await expect(lifecycle.complete({}, { requestController: controller, flush, isCurrent })).resolves.toBe('finalized')
   expect(finalize).toHaveBeenCalledWith(expect.objectContaining({
     conversationId: 'conversation', provider: { id: 'provider', apiKey: 'fixture-key' },
     settings: { memoryEnabled: true }, runtimeConversation: { model: 'original-model' },
-    requestController: controller, chunkFlush: flush,
+    requestController: controller, chunkFlush: flush, isCurrent,
   }))
   lifecycle.completionFailed(new Error('failed'))
   expect(failure).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'conversation', providerId: 'provider' }))
@@ -278,6 +279,7 @@ function finalizationFixture() {
   let committedRead = false
   const events: string[] = []
   const flushStreamingMessage = jest.fn(async () => { await barrier.promise })
+  const clearActiveStream = jest.fn()
   const reviseWithMcpTools = jest.fn(async (_input: unknown) => ({ text: 'revised answer' }))
   const resolveSupplementalEvidence = jest.fn(async (_input: unknown) => ({
     status: 'skipped' as const, reason: 'verification_not_needed', sources: [], citations: [],
@@ -286,7 +288,7 @@ function finalizationFixture() {
   const commitSuccess = jest.fn(() => { events.push('commit'); committedRead = true })
   const runtime = createAssistantConversationFinalizationRuntime({
     acquireDetachedWork: () => ({ signal: detachedController.signal, release, settle: release }),
-    flushStreamingMessage, getActiveStream: () => undefined, clearActiveStream: jest.fn(),
+    flushStreamingMessage, getActiveStream: () => undefined, clearActiveStream,
     getMessage: () => message, getConversation: () => committedRead ? committed : conversation,
     getSettings, mergeUsage: (_base, extra) => extra,
     verifyInitialGeneration: () => ({ needsFlare: false }),
@@ -310,8 +312,34 @@ function finalizationFixture() {
     chunkFlush: jest.fn(), upstreamModel: 'upstream-model', remoteCompactEligible: true,
     remoteCompactStrategy: 'off', remoteCompactCapabilityKind: 'none', remoteCompactClassification: 'off' }
   return { controller, detachedController, barrier, extractionBarrier, release, extractMemory, getSettings,
+    flushStreamingMessage, clearActiveStream,
     input, runtime, committed, reviseWithMcpTools, resolveSupplementalEvidence, recordRemoteCompactCompleted, commitSuccess, events }
 }
+
+it.each(['initial flush', 'revision', 'terminal flush'] as const)(
+  'skips a superseded reply during %s', async stage => {
+    const f = finalizationFixture()
+    let current = true
+    const isCurrent = () => current
+    if (stage === 'revision') f.reviseWithMcpTools.mockImplementationOnce(async () => {
+      current = false
+      return { text: 'old answer' }
+    })
+    if (stage === 'terminal flush') f.flushStreamingMessage.mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => { current = false })
+    const pending = f.runtime.finalize({ ...f.input, isCurrent })
+    if (stage === 'initial flush') current = false
+    f.barrier.resolve()
+    await expect(pending).resolves.toMatchObject({ kind: 'skipped', reason: 'stream_replaced' })
+    expect(f.flushStreamingMessage).toHaveBeenLastCalledWith('conversation', 'response', isCurrent)
+    if (stage === 'initial flush') expect(f.reviseWithMcpTools).not.toHaveBeenCalled()
+    if (stage !== 'terminal flush') expect(f.resolveSupplementalEvidence).not.toHaveBeenCalled()
+    expect(f.clearActiveStream).not.toHaveBeenCalled()
+    expect(f.commitSuccess).not.toHaveBeenCalled()
+    expect(f.recordRemoteCompactCompleted).not.toHaveBeenCalled()
+    expect(f.extractMemory).not.toHaveBeenCalled()
+  },
+)
 
 it('binds finalization before flush and passes one snapshot to tagged revision, supplemental retrieval, compact persistence and detached extraction', async () => {
   const f = finalizationFixture()

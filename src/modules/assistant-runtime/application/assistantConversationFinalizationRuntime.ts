@@ -251,6 +251,7 @@ export interface AssistantConversationFinalizationRuntimeInput<
   readonly workspaceWritebackHandoff?: AssistantConversationWorkspaceWritebackHandoff
   readonly requestController: AbortController
   readonly chunkFlush: () => void
+  readonly isCurrent?: () => boolean
   readonly upstreamModel: string
   readonly remoteCompactEligible?: boolean
   readonly remoteCompactMode?: TRemoteCompactMode
@@ -309,7 +310,7 @@ export interface AssistantConversationFinalizationRuntimeDependencies<
     readonly conversationId: string
     readonly workId: string
   }) => AssistantConversationDetachedWorkLease
-  flushStreamingMessage(conversationId: string, assistantMessageId: string): Promise<void>
+  flushStreamingMessage(conversationId: string, assistantMessageId: string, isCurrent?: () => boolean): Promise<void>
   getActiveStream(conversationId: string): { readonly messageId: string } | undefined
   clearActiveStream(conversationId: string): void
   getMessage(
@@ -470,6 +471,11 @@ export type AssistantConversationFinalizationOutcome<
     }
   | {
       readonly kind: 'skipped'
+      readonly stage: 'stream-ownership'
+      readonly reason: 'stream_replaced'
+    }
+  | {
+      readonly kind: 'skipped'
       readonly stage: 'terminal-projection'
       readonly projection: TSkipPlan
     }
@@ -583,8 +589,12 @@ export function createAssistantConversationFinalizationRuntime<
       contextFragments: snapshotPlainData(input.contextFragments),
     }
     const settings = input.settings as TSettings
+    const replaced = { kind: 'skipped', stage: 'stream-ownership', reason: 'stream_replaced' } as const
+    const { isCurrent } = input
+    if (isCurrent?.() === false) return replaced
     input.chunkFlush()
-    await dependencies.flushStreamingMessage(input.conversationId, input.assistantMessageId)
+    await dependencies.flushStreamingMessage(input.conversationId, input.assistantMessageId, isCurrent)
+    if (isCurrent?.() === false) return replaced
     clearMatchingActiveStream(input.conversationId, input.assistantMessageId)
 
     const current = dependencies.getMessage(input.conversationId, input.assistantMessageId)
@@ -634,6 +644,7 @@ export function createAssistantConversationFinalizationRuntime<
         onExecutionTarget: input.onExecutionTarget,
         ...(input.providerContinuation ? { providerContinuation: input.providerContinuation } : {}),
       })
+      if (isCurrent?.() === false) return replaced
       if (revision?.text.trim()) {
         finalOutput = revision.text
         finalResult = {
@@ -655,6 +666,7 @@ export function createAssistantConversationFinalizationRuntime<
       settings,
       signal: input.requestController.signal,
     })
+    if (isCurrent?.() === false) return replaced
     if (supplementalEvidence.status === 'completed') {
       supplementalSources = supplementalEvidence.sources
       finalCitations = supplementalEvidence.citations
@@ -663,7 +675,8 @@ export function createAssistantConversationFinalizationRuntime<
       }
     }
 
-    await dependencies.flushStreamingMessage(input.conversationId, input.assistantMessageId)
+    await dependencies.flushStreamingMessage(input.conversationId, input.assistantMessageId, isCurrent)
+    if (isCurrent?.() === false) return replaced
     const completedAt = dependencies.now()
     const latest = dependencies.getConversation(input.conversationId)
     const latestAssistantMessage = latest?.messages.find(

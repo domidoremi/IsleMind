@@ -13,6 +13,7 @@ export interface AssistantConversationStreamLifecycleProviderErrorLike {
 export interface AssistantConversationStreamLifecycleCompletionContext {
   readonly requestController: AbortController
   readonly flush: () => void
+  readonly isCurrent?: () => boolean
   readonly onStreamEvent?: (event: StreamEvent) => void
   readonly onExecutionTarget?: ProviderExecutionTargetObserver
   readonly providerContinuation?: ProviderContinuationAdmission
@@ -96,6 +97,7 @@ export interface AssistantConversationStreamLifecycleFinalizationInput<
   readonly result: TCompletionResult
   readonly requestController: AbortController
   readonly chunkFlush: () => void
+  readonly isCurrent?: () => boolean
   readonly onStreamEvent?: (event: StreamEvent) => void
   readonly onExecutionTarget?: ProviderExecutionTargetObserver
 }
@@ -289,6 +291,7 @@ export function createAssistantConversationStreamLifecycleRuntime<
           workspaceWritebackHandoff: input.workspaceWritebackHandoff,
           requestController: lifecycle.requestController,
           chunkFlush: lifecycle.flush,
+          ...(lifecycle.isCurrent ? { isCurrent: lifecycle.isCurrent } : {}),
           ...(lifecycle.onStreamEvent ? { onStreamEvent: lifecycle.onStreamEvent } : {}),
           ...(lifecycle.onExecutionTarget ? { onExecutionTarget: lifecycle.onExecutionTarget } : {}),
           ...(lifecycle.providerContinuation ? { providerContinuation: lifecycle.providerContinuation } : {}),

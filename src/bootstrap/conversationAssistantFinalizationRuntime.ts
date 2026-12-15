@@ -89,10 +89,11 @@ export const conversationAssistantFinalizationRuntime =
     acquireDetachedWork(input) {
       return conversationAssistantDetachedWorkRegistry.acquire(input)
     },
-    flushStreamingMessage(conversationId, assistantMessageId) {
+    flushStreamingMessage(conversationId, assistantMessageId, isCurrent) {
       return useChatStreamingStore.getState().flushStreamingMessage(
         conversationId,
         assistantMessageId,
+        isCurrent,
       )
     },
     getActiveStream,
