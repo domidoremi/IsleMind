@@ -10,21 +10,30 @@ const coreRuntime = createAssistantRuntime({ clock: { now: () => 1 }, ids: { nex
 mock.module('../src/bootstrap/applicationAssistantRuntime.ts', () => ({ applicationAssistantRuntime: coreRuntime, assistantRunPersistence: persistence }));
 mock.module('../src/bootstrap/providerRuntime.ts', () => ({ createProviderRuntimeAdapter: () => ({}), streamProviderChat: () => { throw new Error('unexpected provider'); }, toRuntimeChatRequest: () => ({}) }));
 mock.module('../src/bootstrap/conversationAssistantProviderDispatchRuntime.ts', () => ({ conversationAssistantProviderDispatchRuntime: {} }));
+mock.module('../src/bootstrap/conversationContextSummaryRuntime.ts', () => ({ prepareConversationContextSummary: async () => undefined }));
+mock.module('../src/bootstrap/assistantRunGovernance.ts', () => ({ assistantRunBudgetStore: {} }));
+mock.module('../src/bootstrap/providerRichContinuationBinding.ts', () => ({ captureProviderRichContinuationBinding() { throw new Error('Unexpected provider route'); } }));
 mock.module('../src/bootstrap/conversationAssistantMessageProjection.ts', () => ({ projectConversationAssistantFailure() {} }));
 mock.module('../src/i18n/service.ts', () => ({ st: x => x }));
 mock.module('../src/store/chatStore.ts', () => ({ useChatStore: { getState: () => ({ conversations: projectedConversations }) } }));
 mock.module('../src/store/chatStreamingStore.ts', () => ({ useChatStreamingStore: { getState: () => ({ activeStreams: new Map() }) } }));
-mock.module('../src/presentation/features/conversations/plainChatProjection.ts', () => ({ projectPendingModelOperation() { throw new Error('Unexpected confirmation in cancellation fixture'); } }));
+mock.module('../src/presentation/features/conversations/plainChatProjection.ts', () => ({
+  projectPendingModelOperation() { throw new Error('Unexpected confirmation in cancellation fixture'); },
+  recoverChatProjection() { throw new Error('Unexpected pre-dispatch recovery'); },
+}));
 const { createConversationAssistantDurableExecutionRuntime } = await import('../src/bootstrap/conversationAssistantDurableExecutionRuntime.ts');
 const results = [];
-for (const operation of ['pause','cancel','external','ui-stop']) {
+for (const [operation, pending] of [['pause'], ['cancel'], ['external'], ['ui-stop'],
+  ['pause', 'failure'], ['pause', 'success'], ['external', 'failure'], ['ui-stop', 'success'], ['none', 'failure']]) {
   const caller = new AbortController();
   let resolveDone;
   const providerDone = new Promise(r => resolveDone = r);
   let transportSignal;
   let providerRequest;
   const events = [];
-  const id = 'rich-'+operation+'-proof';
+  const id = 'rich-'+operation+'-proof' + (pending ? '-' + pending : '');
+  let lifecycle;
+  const projections = [];
   const unsubscribe = coreRuntime.subscribe(({run, journalEntry}) => { if (run.id === id) events.push(journalEntry?.type+':'+run.status); });
   const provider = { id: 'fixture', type: 'openai', name: 'Fixture', enabled: true, apiKey: '', models: ['gpt-4o'] };
   const context = { schema: 'islemind.context-snapshot.v1', id: 'snapshot', createdAt: 1, conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] };
@@ -36,7 +45,7 @@ for (const operation of ['pause','cancel','external','ui-stop']) {
         assert.equal(prepared.request.generationParameterSources.maxTokens, 'internal-policy');
         assert.equal(prepared.request.maxTokens, 100);
         providerRequest = prepared.request;
-        input.buildStreamLifecycle({});
+        lifecycle = input.buildStreamLifecycle({});
         transportSignal = prepared.request.signal;
         if (transportSignal !== input.requestController.signal) throw new Error('Mismatched dispatch signals');
         transportSignal.addEventListener('abort', () => resolveDone());
@@ -49,17 +58,34 @@ for (const operation of ['pause','cancel','external','ui-stop']) {
     prepareRequest(request) { return { ...request, systemPrompt: request.systemPrompt + '\n\nMODEL_OPERATION_CATALOG_JSON=fixture' }; },
     evaluateTurn() { throw new Error('Cancelled fixture must not evaluate a model turn'); },
   } : undefined;
-  const dispatched = await bridge.dispatch({ runId: id, conversationId: 'conv', assistantMessageId: 'answer', provider, upstreamModel: 'gpt-4o', requestController: caller, sourceMessages: [{ id: 'user', role: 'user', content: 'hello' }], attachments: [], retrievalSources: [], approvedToolContextIds: [], contextPrompt: '', requestText: 'hello', settings: {}, modelOperationSession, fallbackProviders: [], webSearchMode: 'off', buildStreamLifecycle: () => ({ complete: async () => ({kind:'completed',output:'answer'}), completionFailed() {}, providerFailed() {}, startFailed() {} }) });
+  const dispatched = await bridge.dispatch({ runId: id, conversationId: 'conv', assistantMessageId: 'answer', provider, upstreamModel: 'gpt-4o', requestController: caller, sourceMessages: [{ id: 'user', role: 'user', content: 'hello' }], attachments: [], retrievalSources: [], approvedToolContextIds: [], contextPrompt: '', requestText: 'hello', settings: {}, modelOperationSession, fallbackProviders: [], webSearchMode: 'off',
+    buildStreamLifecycle: () => ({
+      async complete() { projections.push('success'); return { kind: 'completed', output: 'answer' }; },
+      providerFailed() { projections.push('failure'); },
+      completionFailed() {}, startFailed() {},
+    }),
+  });
   if (dispatched.kind !== 'dispatched') throw new Error('not started');
   assert.equal(providerRequest.systemPrompt, operation === 'pause' ? 'system\n\nretrieved context\n\nMODEL_OPERATION_CATALOG_JSON=fixture' : 'system');
   assert.equal(providerRequest.contextPrompt, operation === 'pause' ? undefined : 'retrieved context', 'Canonical context must not be sent twice');
+  // Interrupt after the terminal callback starts but before its checkpoint continuation runs.
+  if (pending === 'failure') lifecycle.providerFailed(new Error('late failure'));
+  const finalizing = pending === 'success' ? lifecycle.complete({ text: 'answer' }, {}) : undefined;
   if (operation === 'external') caller.abort();
   else if (operation === 'ui-stop') {
     projectedConversations.push({ id: 'conv', messages: [{ id: 'answer', status: 'cancelled' }] });
     dispatched.providerDispatchOutcome.streamingOutcome.handle.controller.abort();
   }
+  else if (operation === 'none') resolveDone();
   else await coreRuntime[operation](id, 'budget_exhausted');
   const completion = await dispatched.completion;
+  await finalizing;
+  assert.deepEqual(projections, operation === 'none' ? ['failure'] : [], id);
+  if (operation === 'none') {
+    assert.equal((await coreRuntime.getRun(id))?.status, 'failed');
+    unsubscribe();
+    continue;
+  }
   await new Promise(r => setTimeout(r, 0));
   results.push({ operation, callerAborted: caller.signal.aborted, transportAborted: transportSignal.aborted, completion: completion.ok ? completion.value.status : completion.error.code, savedStatus: (await coreRuntime.getRun(id))?.status, events });
   unsubscribe();
@@ -79,7 +105,7 @@ for (const tagged of [false, true]) {
   const bridge = createConversationAssistantDurableExecutionRuntime({
     durableExecutionRuntime: createAssistantConversationDurableExecutionRuntime({ ids: { next: x => x + '-id' }, activityRuntime: coreRuntime }),
     providerDispatchRuntime: {
-      prepare() { return { request: { provider, conversationId: 'conv', model: 'gpt-4o', messages: [{ role: 'user', content: 'hello' }], attachments: [], maxTokens: 100, generationParameterSources: {}, webSearchMode: 'off' } }; },
+      prepare(input) { return { request: { provider, settings: input.settings, conversationId: 'conv', model: 'gpt-4o', messages: [{ role: 'user', content: 'hello' }], attachments: [], maxTokens: 100, generationParameterSources: {}, webSearchMode: 'off' } }; },
       async dispatchPrepared(input) {
         const lifecycle = input.buildStreamLifecycle({});
         Promise.resolve().then(() => lifecycle.complete({ text }, {})).then(finishProvider, finishProvider);

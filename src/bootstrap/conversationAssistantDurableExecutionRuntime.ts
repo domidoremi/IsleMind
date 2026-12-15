@@ -49,9 +49,10 @@ import { st } from '@/i18n/service'
 import type { Attachment, Message } from '@/types/chatContracts'
 import type { RetrievalSource } from '@/types/contextContracts'
 import { preserveMessageIdentity } from '@/bootstrap/plainChatMessageIdentity'
+import { clearActiveStream, getActiveStream } from '@/services/chatStreamLifecycle'
 import { useChatStore } from '@/store/chatStore'
 import { useChatStreamingStore } from '@/store/chatStreamingStore'
-import { projectPendingModelOperation } from '@/presentation/features/conversations/plainChatProjection'
+import { projectPendingModelOperation, recoverChatProjection } from '@/presentation/features/conversations/plainChatProjection'
 import { captureProviderRichContinuationBinding, type ProviderRichContinuationBinding } from './providerRichContinuationBinding'
 
 const databaseProvider = createExpoSqliteDatabaseProvider()
@@ -115,6 +116,7 @@ export type ConversationAssistantDurableDispatchOutcome =
   | {
       readonly kind: 'terminal'
       readonly outcome:
+        | { readonly kind: 'paused' }
         | { readonly kind: 'cancelled' }
         | { readonly kind: 'failed'; readonly error: unknown }
     }
@@ -311,6 +313,10 @@ export function createConversationAssistantDurableExecutionRuntime(
           callback: () => void,
         ) => {
           const projectFailure = () => {
+            if (signal.aborted || input.requestController.signal.aborted || observeUserStop()) {
+              settleActivity({ outcome: 'cancelled' })
+              return
+            }
             let callbackResult: void | PromiseLike<void>
             try {
               callbackResult = callback()
@@ -398,6 +404,10 @@ export function createConversationAssistantDurableExecutionRuntime(
                     try {
                       await checkpointTail
                       if (checkpointFailure) throw checkpointFailure
+                      if (signal.aborted || input.requestController.signal.aborted || observeUserStop()) {
+                        settleActivity({ outcome: 'cancelled' })
+                        return
+                      }
                       let [result, completionContext] = args
                       if (
                         input.modelOperationSession
@@ -553,6 +563,16 @@ export function createConversationAssistantDurableExecutionRuntime(
     })
 
     if (durableOutcome.kind === 'terminal') {
+      if (durableOutcome.result.ok && durableOutcome.result.value.status === 'paused') {
+        // A pause before transport publication can leave the reply session's
+        // placeholder registered. Recovery requires an idle conversation.
+        const active = getActiveStream(input.conversationId)
+        if (active?.controller === input.requestController && active.messageId === input.assistantMessageId) {
+          clearActiveStream(input.conversationId)
+        }
+        await recoverChatProjection(durableOutcome.result.value)
+        return { kind: 'terminal', outcome: { kind: 'paused' } }
+      }
       if (!durableOutcome.result.ok && durableOutcome.result.error.code === 'cancelled') {
         return { kind: 'terminal', outcome: { kind: 'cancelled' } }
       }

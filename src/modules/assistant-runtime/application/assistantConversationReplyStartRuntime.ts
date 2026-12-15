@@ -292,6 +292,7 @@ export type AssistantConversationReplyStartDurableDispatchOutcome<
   | {
       readonly kind: 'terminal'
       readonly outcome:
+        | { readonly kind: 'paused' }
         | { readonly kind: 'cancelled' }
         | { readonly kind: 'failed'; readonly error: unknown }
     }

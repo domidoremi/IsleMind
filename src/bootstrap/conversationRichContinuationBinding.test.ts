@@ -352,6 +352,8 @@ it.each(['unchanged', 'original group', 'group key rotated', 'policy changed', '
     const response: Message = { id: 'response', role: 'assistant', content: '', timestamp: 1, status: 'streaming' }
     const conversation = { ...f.input.runtimeConversation, messages: [...sourceMessages, response] } as Conversation
     f.chatConversations.push(conversation)
+    const streams = require('@/services/chatStreamLifecycle') as typeof import('@/services/chatStreamLifecycle')
+    streams.setActiveStream(conversation.id, { controller: f.input.requestController, messageId: response.id })
     f.input.runtimeConversation.generationParameterOverrides = { maxTokens: true, temperature: false }
     fixture.effects.streamWire.mockResolvedValueOnce(summaryFixtureCompletion('Keep the previously reviewed plan.', 31, 7))
     fixture.effects.streamWire.mockResolvedValueOnce(summaryFixtureCompletion('Continue from the saved context.', 19, 4))
@@ -360,7 +362,7 @@ it.each(['unchanged', 'original group', 'group key rotated', 'policy changed', '
       if (journalEntry.data?.firstProviderDispatch === true) pause = f.runtime.pause(f.runId, 'application_background')
     })
     f.contextBarrier.resolve()
-    await f.finish().finally(unsubscribe)
+    const outcome = await f.finish().finally(unsubscribe)
     expect((await pause)?.ok).toBe(true)
     expect(fixture.effects.streamWire).toHaveBeenCalledTimes(1)
 
@@ -368,6 +370,10 @@ it.each(['unchanged', 'original group', 'group key rotated', 'policy changed', '
     const paused = (await persistence.get(f.runId))!
     const proof = paused.lifecycleCheckpoint?.summaryRecovery
     expect(paused.status).toBe('paused')
+    expect(f.failure.mock.calls.length).toBe(0)
+    expect(outcome.dispatched).toMatchObject({ kind: 'terminal', outcome: { kind: 'paused' } })
+    expect(streams.hasActiveStream(conversation.id)).toBe(false)
+    expect(response.responseLifecycle?.stage).toBe('paused')
     expect(proof).toMatchObject({ identity: f.input.executionConstraint?.identity, scope: f.input.executionConstraint?.scope,
       bodyDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })
     expect(await fixture.assistantRunBudgetStore.get(f.runId)).toMatchObject({ attempts: [{ settled: true }] })
