@@ -1,6 +1,6 @@
 // Regression: real Harness + Rich composition, isolated persistence/fake transport; no device or live model evidence.
 import assert from 'node:assert/strict';
-import { mock } from 'bun:test';
+import { mock, spyOn } from 'bun:test';
 import { createAssistantRuntime } from '../src/modules/assistant-runtime/runtime.ts';
 import { createInMemoryRunStore } from '../src/modules/assistant-runtime/testing/inMemoryRunStore.ts';
 import { createAssistantConversationDurableExecutionRuntime } from '../src/modules/assistant-runtime/application/assistantConversationDurableExecutionRuntime.ts';
@@ -15,20 +15,51 @@ const confirmationEvents = [];
 let ownsReply = true;
 const coreRuntime = createAssistantRuntime({ clock: { now: () => 1 }, ids: { next: x => x + '-id' }, persistence, providerGateway: { describe: () => undefined, async *stream() {} } });
 mock.module('../src/bootstrap/applicationAssistantRuntime.ts', () => ({ applicationAssistantRuntime: coreRuntime, assistantRunPersistence: persistence }));
-mock.module('../src/bootstrap/providerRuntime.ts', () => ({ createProviderRuntimeAdapter: () => ({}), streamProviderChat: () => { throw new Error('unexpected provider'); }, toRuntimeChatRequest: () => ({}) }));
+const continuationDisconnect = new Error('tool continuation disconnected');
+let continuationScenario;
+mock.module('../src/bootstrap/providerRuntime.ts', () => ({
+  createProviderRuntimeAdapter() {
+    let turns = 0;
+    return { async *stream() {
+      if (++turns === 1 && continuationScenario === 'native') {
+        yield { type: 'text-delta', text: 'Looking up' };
+        yield { type: 'tool-call', toolCallId: 'second', toolName: 'lookup', arguments: {} };
+        yield { type: 'text-delta', text: ' more' };
+        return;
+      }
+      if (turns === 1 && continuationScenario === 'tagged') {
+        yield { type: 'text-delta', text: '<islemind_tool_call>{}</islemind_tool_call>' };
+        return;
+      }
+      yield { type: 'text-delta', text: 'NEW' };
+      throw continuationDisconnect;
+    } };
+  },
+  async streamProviderChat(_request, onChunk, onDone) {
+    onChunk('OLD');
+    onDone({ text: 'OLD', providerToolCalls: [{ callId: 'call', name: 'lookup', arguments: {} }] });
+    return { controller: new AbortController(), done: Promise.resolve() };
+  },
+  toRuntimeChatRequest: () => ({}),
+}));
 mock.module('../src/bootstrap/conversationAssistantProviderDispatchRuntime.ts', () => ({ conversationAssistantProviderDispatchRuntime: {} }));
 mock.module('../src/bootstrap/conversationContextSummaryRuntime.ts', () => ({ prepareConversationContextSummary: async () => undefined }));
 mock.module('../src/bootstrap/assistantRunGovernance.ts', () => ({ assistantRunBudgetStore: {} }));
 mock.module('../src/bootstrap/providerRichContinuationBinding.ts', () => ({ captureProviderRichContinuationBinding() { throw new Error('Unexpected provider route'); } }));
-mock.module('../src/bootstrap/conversationAssistantMessageProjection.ts', () => ({ projectConversationAssistantFailure() {} }));
+mock.module('../src/modules/tasks', () => ({ finishConversationTaskActivityForMessage() {} }));
 mock.module('../src/i18n/service.ts', () => ({ st: x => x }));
 mock.module('../src/store/chatStore.ts', () => ({ useChatStore: { getState: () => ({
   conversations: projectedConversations, currentId, setError: message => errors.push(message),
+  updateMessage(conversationId, messageId, patch) {
+    const conversation = projectedConversations.find(item => item.id === conversationId);
+    Object.assign(conversation.messages.find(message => message.id === messageId), patch);
+  },
+  commitStreamingContent(conversationId, messageId, content) {
+    this.updateMessage(conversationId, messageId, { content, responseText: content });
+  },
+  commitStreamingTraceSnapshot() {},
   upsertMessageTrace() { confirmationEvents.push('trace'); },
   transitionMessageLifecycle() { confirmationEvents.push('lifecycle'); },
-}) } }));
-mock.module('../src/store/chatStreamingStore.ts', () => ({ useChatStreamingStore: { getState: () => ({
-  activeStreams: new Map(), clearStreaming() { confirmationEvents.push('clear'); },
 }) } }));
 mock.module('../src/presentation/features/conversations/plainChatProjection.ts', () => ({
   async projectPendingModelOperation(state, pending) {
@@ -48,6 +79,8 @@ mock.module('../src/presentation/features/conversations/plainChatProjection.ts',
   },
 }));
 const { createConversationAssistantDurableExecutionRuntime } = await import('../src/bootstrap/conversationAssistantDurableExecutionRuntime.ts');
+const { useChatStreamingStore } = await import('../src/store/chatStreamingStore.ts');
+const clearStreaming = spyOn(useChatStreamingStore.getState(), 'clearStreaming').mockImplementation(() => confirmationEvents.push('clear'));
 const results = [];
 for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], ['external'], ['ui-stop'],
   ['pause', 'flush-error'], ['pause', 'other-chat'],
@@ -244,5 +277,85 @@ for (const scenario of ['plain', 'tagged', 'confirm', 'during-evaluation', 'duri
     : scenario === 'during-write' ? ['trace', 'lifecycle', 'flush', 'project', false] : [], scenario);
   assert.equal(evaluated, tagged ? 1 : 0, 'Tagged output must reach the Harness without a native tool-call event');
 }
+
+// Compare the real Rich failure projection against the durable checkpoint.
+// The first request narrates a native tool call. Only its continuation can answer.
+const { conversationProviderStreamingRuntime } = await import('../src/bootstrap/conversationProviderStreamingRuntime.ts');
+const { conversationAssistantStreamFailureRuntime } = await import('../src/bootstrap/conversationAssistantStreamFailureRuntime.ts');
+clearStreaming.mockRestore();
+const { toUserFacingError } = await import('../src/services/chatErrorUtils.ts');
+const evaluationError = new Error('tool evaluation failed');
+const toolFailures = [];
+for (const scenario of ['evaluation', 'continuation', 'native', 'tagged', 'replaced']) {
+  continuationScenario = scenario;
+  const message = { id: 'answer', role: 'assistant', status: 'streaming', content: '', startedAt: 1 };
+  projectedConversations.splice(0, projectedConversations.length, { id: 'conv', messages: [message] });
+  useChatStreamingStore.getState().setStreaming('conv', message.id);
+  const runId = 'rich-tool-failure-' + scenario;
+  const provider = { id: 'fixture', type: 'openai', name: 'Fixture', enabled: true, models: ['gpt-4o'] };
+  const projected = Promise.withResolvers();
+  const bridge = createConversationAssistantDurableExecutionRuntime({
+    durableExecutionRuntime: createAssistantConversationDurableExecutionRuntime({ ids: { next: x => x + '-id' }, activityRuntime: coreRuntime }),
+    providerDispatchRuntime: {
+      prepare(input) { return { request: { provider, settings: input.settings, conversationId: 'conv', model: 'gpt-4o', messages: [{ role: 'user', content: 'hello' }], attachments: [], maxTokens: 100, generationParameterSources: {}, webSearchMode: 'off' } }; },
+      async dispatchPrepared(input, prepared) {
+        const streamingOutcome = await conversationProviderStreamingRuntime.start({
+          ...input, ...input.buildStreamLifecycle({}), request: prepared.request,
+        });
+        return { kind: 'dispatched', streamingOutcome };
+      },
+    },
+    createContextSnapshot: async () => ({ ok: true, value: { snapshot: { schema: 'islemind.context-snapshot.v1', id: 'snapshot', createdAt: 1, conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] } } }),
+    projectStartFailure() { throw new Error('Unexpected startup failure'); },
+  });
+  const dispatched = await bridge.dispatch({
+    runId, conversationId: 'conv', assistantMessageId: message.id, provider, upstreamModel: 'gpt-4o', requestController: new AbortController(),
+    sourceMessages: [{ id: 'user', role: 'user', content: 'hello' }], attachments: [], retrievalSources: [], approvedToolContextIds: [],
+    contextPrompt: '', requestText: 'hello', settings: {}, fallbackProviders: [], webSearchMode: 'off',
+    modelOperationSession: { prepareRequest: request => request, async evaluateTurn(input) {
+      if (input.stepIndex === 0) {
+        assert.equal(input.calls[0].callId, 'call');
+        assert.equal(input.outputText, 'OLD');
+      } else {
+        assert.equal(input.outputText, scenario === 'native' ? 'Looking up more' : '<islemind_tool_call>{}</islemind_tool_call>');
+      }
+      if (scenario === 'evaluation') throw evaluationError;
+      if (scenario === 'replaced') {
+        setActiveStream('conv', { controller: new AbortController(), messageId: message.id });
+        useChatStreamingStore.getState().resetContent('conv', message.id, 'Replacement');
+      }
+      return { kind: 'continue', request: input.request, receipt: {
+        schema: 'islemind.model-operation-receipt.v1', stepIndex: 0, callId: 'call', operationId: 'lookup', status: 'succeeded', output: 'ok',
+      } };
+    } },
+    buildStreamLifecycle: () => ({
+      completionFailed(error) {
+        conversationAssistantStreamFailureRuntime.projectCompletionFailure({ conversationId: 'conv', assistantMessageId: message.id, providerId: provider.id, error });
+        projected.resolve(error);
+      },
+    }),
+  });
+  assert.equal(dispatched.kind, 'dispatched');
+  assert.equal((await dispatched.completion).ok, false);
+  if (scenario === 'replaced') {
+    assert.equal(useChatStreamingStore.getState().getStreamingText('conv', message.id), 'Replacement');
+    assert.equal(message.status, 'streaming');
+    clearActiveStream('conv');
+    useChatStreamingStore.getState().clearStreaming('conv', message.id);
+    continue;
+  }
+  assert.equal(await projected.promise, scenario === 'evaluation' ? evaluationError : continuationDisconnect);
+  const run = await coreRuntime.getRun(runId);
+  assert.equal(run.status, 'failed');
+  assert.equal(message.status, 'error');
+  assert.equal(message.responseText, message.content);
+  toolFailures.push([scenario, run.checkpoint.outputText, message.content, message.errorHasPartialResponse]);
+}
+assert.deepEqual(toolFailures, [
+  ['evaluation', '', toUserFacingError(evaluationError.message), false],
+  ['continuation', 'NEW', 'NEW', true],
+  ['native', 'NEW', 'NEW', true],
+  ['tagged', 'NEW', 'NEW', true],
+]);
 
 console.log("Rich canonical prompt and pause/cancel directionality regressions passed (host bridge; no native/live provider).");

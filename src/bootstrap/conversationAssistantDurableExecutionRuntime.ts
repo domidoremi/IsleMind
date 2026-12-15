@@ -421,6 +421,18 @@ export function createConversationAssistantDurableExecutionRuntime(
                         && continueProviderTurns
                         && (firstCalls.length || result.text.includes('<islemind_tool_call'))
                       ) {
+                        ownsReply = completionContext.isCurrent
+                        const canProjectReplyText = () => canProjectOperation() && useChatStore.getState().conversations
+                          .find(item => item.id === input.conversationId)?.messages
+                          .find(item => item.id === input.assistantMessageId)?.status === 'streaming'
+                        const resetReplyText = () => useChatStreamingStore.getState().resetContent(
+                          input.conversationId, input.assistantMessageId,
+                        )
+                        if (canProjectReplyText()) {
+                          // Drain the first turn before clearing it, so a late flush cannot restore its narration.
+                          completionContext.flush()
+                          if (canProjectReplyText()) resetReplyText()
+                        }
                         // Canonical tool turns cannot reconstruct native compaction state yet.
                         // Stop before tool execution or confirmation instead of sending a weaker request.
                         if (preparedDispatch.request.settings.remoteCompactMode === 'required') {
@@ -447,13 +459,22 @@ export function createConversationAssistantDurableExecutionRuntime(
                           streamChat: createRichContinuationStream({ ...input, requestController: workController },
                             continuationResults, continuationBinding),
                         })
-                        ownsReply = completionContext.isCurrent
+                        let toolTurn = false
                         const continuationResult = await continueProviderTurns({
                           request: canonicalRequest,
                           session: input.modelOperationSession,
                           calls: firstCalls,
                           reasoningReplay: firstReasoningReplay,
                           outputText: result.text,
+                          onStreamEvent(event) {
+                            if (!canProjectReplyText()) return
+                            if (event.type === 'tool-call') {
+                              toolTurn = true
+                              resetReplyText()
+                            } else if (event.type === 'text-delta' && !toolTurn) {
+                              useChatStreamingStore.getState().appendContent(input.conversationId, input.assistantMessageId, event.text)
+                            }
+                          },
                           stream(request, options) {
                             if (continuationBinding && (!request.providerStateBinding
                               || request.providerStateBinding.providerId !== continuationBinding.constraint.identity.providerId
@@ -462,6 +483,8 @@ export function createConversationAssistantDurableExecutionRuntime(
                               || request.model !== request.providerStateBinding.model)) {
                               throw new Error('The canonical continuation does not match its actual producing route.')
                             }
+                            toolTurn = false
+                            if (canProjectReplyText()) resetReplyText()
                             return adapter.stream(request, options)
                           },
                         })
