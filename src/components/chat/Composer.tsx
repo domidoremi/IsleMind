@@ -361,13 +361,12 @@ export function Composer({
           ? t('chat.keepTypingAccessibilityHint')
           : t('chat.sendMessageAccessibilityHint'))
   const trigger = getActiveTrigger(content)
+  const hasCommands = commands.length > 0
+  const showInlineCommand = showCommandAction && hasCommands
   const commandMatches = trigger?.type === 'command' ? filterCommands(commands, trigger.query).slice(0, 6) : []
   const referenceMatches = trigger?.type === 'reference' ? filterReferences(references, trigger.query).slice(0, 8) : []
   const showCommandPanel = !documentAdmission && !!trigger && (
-    commandMatches.length > 0 ||
-    referenceMatches.length > 0 ||
-    trigger.query.length === 0 ||
-    trigger.type === 'command'
+    trigger.type === 'command' ? hasCommands : referenceMatches.length > 0 || trigger.query.length === 0
   )
   useAppUpdateBlocker(hasSendableDraft || focused || controlActive || sending || streaming || recording || voiceBusy
     || workspaceOpen || attachmentsOpen || utilitiesOpen || showCommandPanel, 'composer')
@@ -422,7 +421,7 @@ export function Composer({
   // discoverable and can animate continuously into Send/Sending/Stop.
   const showSendAction = true
   const toolsLayout = resolveProductMobileComposerToolsLayout(composerWindowWidth, {
-    entryCount: 5 + (onOpenKnowledge ? 1 : 0),
+    entryCount: 6 + (hasCommands ? 1 : 0) + (onOpenKnowledge ? 1 : 0),
     unavailableEntryCount: (multimodalPolicy?.unavailableCount ?? 0) + (multimodalPolicy?.generationUnavailableCount ?? 0),
   })
 
@@ -865,9 +864,11 @@ export function Composer({
             >
               <AppIcon name="microphone" color={recording ? colors.ui.tone.danger.foreground : isMultimodalEntryAvailable('voice') ? colors.textSecondary : colors.ui.control.disabledForeground} size={15} strokeWidth={appIconStroke.fine} />
             </AttachmentChip>
-            <AttachmentChip label={t('chat.openCommandPanel')} accessibilityHint={t('chat.openCommandPanelAccessibilityHint')} disabled={!!documentAdmission} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={openCommandEntry}>
-              <AppIcon name="slash-command" color={colors.textSecondary} size={15} strokeWidth={appIconStroke.fine} />
-            </AttachmentChip>
+            {hasCommands ? (
+              <AttachmentChip label={t('chat.openCommandPanel')} accessibilityHint={t('chat.openCommandPanelAccessibilityHint')} disabled={!!documentAdmission} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth} onPress={openCommandEntry}>
+                <AppIcon name="slash-command" color={colors.textSecondary} size={15} strokeWidth={appIconStroke.fine} />
+              </AttachmentChip>
+            ) : null}
             <AttachmentChip label={t('chat.codeWorkspace')} disabled={!!documentAdmission} minWidth={toolsLayout.chipMinWidth} maxWidth={toolsLayout.chipMaxWidth}
               onPress={() => { closeUtilities(); Keyboard.dismiss(); setWorkspaceOpen(true) }}>
               <AppIcon name="code" color={colors.textSecondary} size={15} strokeWidth={appIconStroke.fine} />
@@ -1111,7 +1112,7 @@ export function Composer({
               {attachmentsOpen ? <AppIcon name="collapse" color={colors.ui.control.primaryForeground} size={16} /> : <AppIcon name="add" color={colors.textSecondary} size={16} />}
             </IslePressable>
           ) : null}
-          {showCommandAction ? (
+          {showInlineCommand ? (
             <IslePressable
               haptic
               disabled={!!documentAdmission}
@@ -1136,7 +1137,7 @@ export function Composer({
             </IslePressable>
           ) : null}
           {middleAccessory ? <View testID="composer-middle-accessory" style={{ flex: 1, minWidth: 0 }}>{middleAccessory}</View>
-            : composerGeometry.controlsStacked || showInlineUtilities || showCommandAction ? <View style={{ flex: 1, minWidth: 0 }} /> : null}
+            : composerGeometry.controlsStacked || showInlineUtilities || showInlineCommand ? <View style={{ flex: 1, minWidth: 0 }} /> : null}
           {showInlineVoice ? <IslePressable
             haptic
             onPress={() => void (recording ? voiceInput.stop() : voiceInput.begin())}

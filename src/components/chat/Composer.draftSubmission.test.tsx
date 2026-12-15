@@ -119,6 +119,35 @@ jest.mock('./SavedDocumentPicker', () => {
   }
 })
 
+it('hides slash actions and results when the palette is turned off while keeping references available', async () => {
+  const command = { id: 'search', label: 'Search', run: jest.fn() }
+  const composer = (enabled: boolean) => <Composer onSend={jest.fn()} utilitiesOpen commands={enabled ? [command] : []}
+    references={[{ id: 'notes', type: 'knowledge', label: 'Notes', value: 'notes' }]}
+    viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />
+  const screen = await render(composer(true))
+  const input = () => screen.getByLabelText('chat.inputAccessibility')
+  const commandButtons = () => screen.queryAllByRole('button', { name: 'chat.openCommandPanel' })
+  try {
+    expect(commandButtons()).toHaveLength(2)
+    await fireEvent.changeText(input(), 'Draft /')
+    expect(screen.getByRole('button', { name: 'Search' })).toBeTruthy()
+    await screen.rerender(composer(false))
+    expect(commandButtons()).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: 'Search' })).toBeNull()
+    expect(screen.queryByText('chat.noCommandMatches')).toBeNull()
+    expect(input()).toHaveProp('value', 'Draft /')
+    await fireEvent.changeText(input(), 'Draft /unknown')
+    expect(screen.queryByText('chat.noCommandMatches')).toBeNull()
+    await fireEvent.changeText(input(), 'Draft @No')
+    await fireEvent.press(screen.getByRole('button', { name: 'Notes' }))
+    expect(input()).toHaveProp('value', 'Draft @Notes')
+    await screen.rerender(composer(true))
+    expect(commandButtons()).toHaveLength(2)
+    await fireEvent.changeText(input(), 'Draft /unknown')
+    expect(screen.getByText('chat.noCommandMatches')).toBeTruthy()
+  } finally { await screen.unmount() }
+})
+
 it.each(['command', 'reference'] as const)('preserves Markdown and undo history when choosing a %s', async kind => {
   const run = jest.fn()
   const onReferenceSelected = jest.fn()
