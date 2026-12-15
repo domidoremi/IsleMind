@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.194",
-  "sourceAndroidVersionCode": 319,
-  "includedThroughCommit": "b3009ebbfc4ab4adb38f6eac9912c3c1e103024c",
+  "sourceVersion": "1.1.195",
+  "sourceAndroidVersionCode": 320,
+  "includedThroughCommit": "cbaa7742ca50cda957b63085c3686c5a4b9f9cde",
   "lastUpdate": {
     "date": "2026-12-16",
-    "previousVersion": "1.1.193",
-    "previousVersionCommit": "f15732a2c446668b0f7125c36bfde6e9a7f0f0dc",
-    "previousIncludedThroughCommit": "25a45e46db6e486aa43e168ee7cdbf9a96fae1ad",
+    "previousVersion": "1.1.194",
+    "previousVersionCommit": "4156b2ed95edda88bc425b8c340e9c710ee604f5",
+    "previousIncludedThroughCommit": "b3009ebbfc4ab4adb38f6eac9912c3c1e103024c",
     "verifiedLatestPushes": [
-      "ab9f5b8438d91bfb1bbc647c121c6107db64b76d",
-      "39423d1b18323382e10d38b375d51e5cd6d3cb0a",
-      "b3009ebbfc4ab4adb38f6eac9912c3c1e103024c"
+      "82e24fc66040d7b3244443e48d40a838f9deb873",
+      "718bb07371faba502a097eb4cea369c88e0b556e",
+      "cbaa7742ca50cda957b63085c3686c5a4b9f9cde"
     ],
-    "checkpointReason": "普通聊天停止后忽略迟到的正文和错误。异常结束时保留已显示的内容并同步后台任务状态。控制器、消息投影、流式缓存和会话配置回归通过，架构契约及 TypeScript 检查通过。真机、浏览器交互与真实模型还没验证。"
+    "checkpointReason": "停止回复时保留已完成的回答和新请求。另开对话前复核要复制的消息。工具调用中断时避免把过程说明恢复成回答。聊天控制、消息操作、回答版本、分支、运行时和消息投影回归通过，架构契约及 TypeScript 检查通过。真机、浏览器交互与真实模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
