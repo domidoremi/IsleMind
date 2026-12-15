@@ -43,10 +43,18 @@ interface DetachedWorkEntry {
  */
 export function createAssistantConversationDetachedWorkRegistry(): AssistantConversationDetachedWorkRegistry {
   const active = new Map<string, Map<string, DetachedWorkEntry>>()
+  const cancellingConversations = new Set<string>()
+  let cancellingAll = false
 
   function acquire(
     input: AssistantConversationDetachedWorkRegistration,
   ): AssistantConversationDetachedWorkLease {
+    if (cancellingAll || cancellingConversations.has(input.conversationId)) {
+      const controller = new AbortController()
+      controller.abort()
+      return { signal: controller.signal, release() {}, settle() {} }
+    }
+
     const conversationWork = active.get(input.conversationId)
       ?? new Map<string, DetachedWorkEntry>()
     const previous = conversationWork.get(input.workId)
@@ -68,9 +76,10 @@ export function createAssistantConversationDetachedWorkRegistry(): AssistantConv
 
       // A late release from a replaced/cancelled job must never remove the
       // newer lease that now owns the same conversation/work key.
-      if (conversationWork.get(entry.workId) !== entry) return
+      // Once detached, the entire map belongs to the cancellation loop.
+      if (active.get(entry.conversationId) !== conversationWork || conversationWork.get(entry.workId) !== entry) return
       conversationWork.delete(entry.workId)
-      if (conversationWork.size === 0 && active.get(entry.conversationId) === conversationWork) {
+      if (conversationWork.size === 0) {
         active.delete(entry.conversationId)
       }
     }
@@ -86,18 +95,29 @@ export function createAssistantConversationDetachedWorkRegistry(): AssistantConv
     const conversationWork = active.get(conversationId)
     if (!conversationWork) return
     active.delete(conversationId)
-    for (const entry of conversationWork.values()) {
-      entry.controller.abort()
+    cancellingConversations.add(conversationId)
+    try {
+      for (const entry of conversationWork.values()) {
+        entry.controller.abort()
+      }
+    } finally {
+      cancellingConversations.delete(conversationId)
     }
   }
 
   function cancelAll(): void {
+    if (cancellingAll) return
     const conversationWork = [...active.values()]
     active.clear()
-    for (const work of conversationWork) {
-      for (const entry of work.values()) {
-        entry.controller.abort()
+    cancellingAll = true
+    try {
+      for (const work of conversationWork) {
+        for (const entry of work.values()) {
+          entry.controller.abort()
+        }
       }
+    } finally {
+      cancellingAll = false
     }
   }
 
