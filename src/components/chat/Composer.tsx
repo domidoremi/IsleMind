@@ -744,28 +744,17 @@ export function Composer({
   }
 
   function replaceActiveToken(next: string) {
-    if (!trigger) return
-    const before = content.slice(0, trigger.start)
-    const after = content.slice(trigger.end)
-    const spacer = next && after && !/^\s/.test(after) ? ' ' : ''
-    markDraftChanged()
-    setContent(`${before}${next}${spacer}${after}`.replace(/[ \t]+\n/g, '\n'))
+    if (!trigger || isDraftEditingLocked() || editor.currentText() !== content) return false
+    editor.applyToolText(content.slice(0, trigger.start) + next)
+    return true
   }
 
   function applyCommand(command: ComposerCommand) {
-    if (isDraftEditingLocked()) return
-    if (command.run) {
-      command.run()
-      replaceActiveToken('')
-      return
-    }
-    replaceActiveToken(command.insertText ?? '')
+    if (replaceActiveToken(command.run ? '' : command.insertText ?? '')) command.run?.()
   }
 
   function applyReference(reference: CommandReference) {
-    if (isDraftEditingLocked()) return
-    onReferenceSelected?.(reference)
-    replaceActiveToken(`@${reference.label}`)
+    if (replaceActiveToken(`@${reference.label}`)) onReferenceSelected?.(reference)
   }
 
   function insertWorkspacePath(path: string) {
@@ -1476,7 +1465,7 @@ function filterReferences(references: CommandReference[], query: string): Comman
   return references.filter((reference) => normalizeSearchText(`${reference.label} ${reference.value} ${reference.type}`).includes(needle))
 }
 
-function getActiveTrigger(value: string): { type: 'command' | 'reference'; query: string; start: number; end: number } | null {
+function getActiveTrigger(value: string): { type: 'command' | 'reference'; query: string; start: number } | null {
   const match = value.match(/(^|\s)([/@])([^\s/@]*)$/)
   if (!match || match.index === undefined) return null
   const token = match[0]
@@ -1485,7 +1474,6 @@ function getActiveTrigger(value: string): { type: 'command' | 'reference'; query
     type: match[2] === '/' ? 'command' : 'reference',
     query: match[3] ?? '',
     start: match.index + prefixLength,
-    end: value.length,
   }
 }
 

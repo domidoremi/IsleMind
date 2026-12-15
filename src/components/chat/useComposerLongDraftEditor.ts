@@ -320,6 +320,9 @@ export function useComposerLongDraftEditor({
     notifyKeyboardHide: () => resolveSize("keyboard-hide"),
     expandLarge: () => resolveSize("manual-expand"),
     collapseLarge: () => resolveSize("manual-collapse"),
+    applyToolText: (text: string) => {
+      commitSnapshot(text, { start: text.length, end: text.length }, "tool", false);
+    },
     applyMarkdown: (action: ComposerMarkdownAction) => {
       const edit = applyComposerMarkdownAction(
         valueRef.current,

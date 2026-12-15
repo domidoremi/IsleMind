@@ -119,6 +119,51 @@ jest.mock('./SavedDocumentPicker', () => {
   }
 })
 
+it.each(['command', 'reference'] as const)('preserves Markdown and undo history when choosing a %s', async kind => {
+  const run = jest.fn()
+  const onReferenceSelected = jest.fn()
+  const reference = { id: 'notes', type: 'knowledge' as const, label: 'Notes', value: 'notes' }
+  const prefix = 'Keep this break  \nKeep this tab\t\nNext line '
+  const original = prefix + (kind === 'command' ? '/No' : '@No')
+  const screen = await render(<Composer onSend={jest.fn()} commands={[{ id: 'notes', label: 'Notes', run }]}
+    references={[reference]} onReferenceSelected={onReferenceSelected} viewportHeight={800}
+    horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  const input = () => screen.getByLabelText('chat.inputAccessibility')
+  try {
+    await fireEvent.changeText(input(), original)
+    await fireEvent.press(screen.getByRole('button', { name: 'Notes' }))
+    expect(input()).toHaveProp('value', prefix + (kind === 'command' ? '' : '@Notes'))
+    expect(run).toHaveBeenCalledTimes(kind === 'command' ? 1 : 0)
+    expect(onReferenceSelected).toHaveBeenCalledTimes(kind === 'reference' ? 1 : 0)
+    await fireEvent(input(), 'contentSizeChange', { nativeEvent: { contentSize: { width: 300, height: 8 * 22 + 16 } } })
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerExpandDraft' }))
+    await fireEvent.press(screen.getByRole('button', { name: 'chat.composerUndo' }))
+    expect(input()).toHaveProp('value', original)
+  } finally { await screen.unmount() }
+})
+
+it.each(['command', 'reference'] as const)('ignores a stale %s when native input has already changed', async kind => {
+  const run = jest.fn()
+  const onReferenceSelected = jest.fn()
+  const screen = await render(<Composer onSend={jest.fn()} commands={[{ id: 'notes', label: 'Notes', run }]}
+    references={[{ id: 'notes', type: 'knowledge', label: 'Notes', value: 'notes' }]} onReferenceSelected={onReferenceSelected}
+    viewportHeight={800} horizontalPadding={12} safeAreaTop={0} safeAreaBottom={0} keyboardLift={0} motion="none" />)
+  const input = () => screen.getByLabelText('chat.inputAccessibility')
+  try {
+    const original = kind === 'command' ? 'Draft /No' : 'Draft @No'
+    await fireEvent.changeText(input(), original)
+    const pick = screen.getByRole('button', { name: 'Notes' })
+    await act(async () => {
+      await fireEvent.changeText(input(), 'Newer draft')
+      expect(input()).toHaveProp('value', original)
+      await fireEvent.press(pick)
+    })
+    expect(input()).toHaveProp('value', 'Newer draft')
+    expect(run).not.toHaveBeenCalled()
+    expect(onReferenceSelected).not.toHaveBeenCalled()
+  } finally { await screen.unmount() }
+})
+
 it.each(['cancel', 'attach', 'reopen', 'switch drafts'] as const)('handles Android picker return focus when users %s', async action => {
   jest.replaceProperty(Platform, 'OS', 'android')
   const focusInput = jest.spyOn(TextInput.State, 'focusTextInput')
