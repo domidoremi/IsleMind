@@ -69,6 +69,7 @@ function props(): Props {
         temperature: 0.7, maxTokens: 1024, messages: [], createdAt: 0, updatedAt: 0,
       },
       setupMultimodalPolicy: {} as Props['setupState']['setupMultimodalPolicy'],
+      applySetupSkill: jest.fn(() => true),
       setupReasoningEffort: undefined, setupSystemPrompt: '', setSetupReasoningEffort: jest.fn(),
       setSetupSystemPrompt: jest.fn(), submitSetup: jest.fn(), supportsSetupReasoningQuick: false,
       switchSetupModel: jest.fn(), switchSetupProviderModel: jest.fn(),

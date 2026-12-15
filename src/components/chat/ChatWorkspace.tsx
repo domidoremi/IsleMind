@@ -239,6 +239,10 @@ function ChatWorkspaceBody({ conversation, active = true, focusMessageId, onDism
     },
     providers,
     runtimeConversation,
+    setup: runtimeConversation ? undefined : {
+      setupConversation: setupState.setupConversation,
+      applySetupSkill: setupState.applySetupSkill,
+    },
     settings,
     switchConversationModel,
     t,

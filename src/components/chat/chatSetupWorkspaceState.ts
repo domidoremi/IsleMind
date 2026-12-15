@@ -7,7 +7,7 @@ import type { ConversationChatWorkflowRuntimeRequestedOutput } from '@/modules/t
 import { sendConversationMessage as sendMessage } from '@/presentation/features/conversations/conversationMessageCommand'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
-import type { Attachment, Conversation } from '@/types/chatContracts'
+import type { Attachment, Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { resolveChatMultimodalPolicy, type ChatMultimodalPolicy } from '@/presentation/features/chat/chatMultimodalPolicy'
@@ -53,7 +53,7 @@ interface ChatSetupWorkspaceStateOptions {
   setShowOptions: Dispatch<SetStateAction<boolean>>
   settings: ChatSetupSettings
   t: TFunction
-  updateConversation: (id: string, updates: Partial<Conversation>) => void
+  updateConversation: (id: string, updates: Partial<Conversation>) => boolean
 }
 
 export interface ChatSetupWorkspaceState {
@@ -66,6 +66,7 @@ export interface ChatSetupWorkspaceState {
   openSetupAiConfiguration: () => void
   quickModelProviders: AIProvider[]
   setupConversation: Conversation
+  applySetupSkill: (updates: ConversationSkillUpdates) => boolean
   setupMultimodalPolicy: ChatMultimodalPolicy
   setupProviderName?: string
   setupReasoningEffort: Conversation['reasoningEffort']
@@ -95,7 +96,8 @@ export function useChatSetupWorkspaceState({
   updateConversation,
 }: ChatSetupWorkspaceStateOptions): ChatSetupWorkspaceState {
   const [setupReasoningEffort, setSetupReasoningEffort] = useState<Conversation['reasoningEffort']>(DEFAULT_SETUP_REASONING_EFFORT)
-  const [setupParameterOverrides] = useState<Partial<Pick<Conversation, 'temperature' | 'topP' | 'topK' | 'maxTokens'>>>({})
+  const [setupParameterOverrides, setSetupParameterOverrides] = useState<Partial<Pick<Conversation, 'temperature' | 'topP' | 'topK' | 'maxTokens'>>>({})
+  const [setupSkillUpdates, setSetupSkillUpdates] = useState<ConversationSkillUpdates>({})
   const [setupSystemPrompt, setSetupSystemPrompt] = useState('')
   const [setupSelectedProviderId, setSetupSelectedProviderId] = useState<string | null>(null)
   const [setupSelectedModel, setSetupSelectedModel] = useState<string | null>(null)
@@ -136,12 +138,27 @@ export function useChatSetupWorkspaceState({
     : preferredSetupModel ?? 'setup-model')
   const setupTemperature = settings.defaultTemperature
   const setupMaxTokens = settings.defaultMaxTokens
-  const setupConversation = useMemo<Conversation>(() => ({
-    ...createSetupConversationShell(homeProvider ?? null, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides),
-    ...(groupPreferenceId && groupPreferenceModel ? { providerId: groupPreferenceId, model: groupPreferenceModel } : {}),
-    routingPlan: setupRoutingPlan, providerModelMode: setupSelectionExplicit ? 'manual' : 'inherited',
-  }), [homeProvider, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides,
-    setupSelectionExplicit, setupRoutingPlan, groupPreferenceId, groupPreferenceModel])
+  const setupConversation = useMemo<Conversation>(() => {
+    const shell = createSetupConversationShell(homeProvider ?? null, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides)
+    return {
+      ...shell,
+      ...setupSkillUpdates,
+      providerId: groupPreferenceId && groupPreferenceModel ? groupPreferenceId : homeProvider?.id ?? null,
+      model: groupPreferenceId && groupPreferenceModel ? groupPreferenceModel : homeProvider ? setupModel : null,
+      systemPrompt: setupSystemPrompt,
+      temperature: shell.temperature,
+      topP: shell.topP,
+      topK: shell.topK,
+      maxTokens: shell.maxTokens,
+      generationParameterOverrides: {
+        ...shell.generationParameterOverrides,
+        ...setupSkillUpdates.generationParameterOverrides,
+      },
+      routingPlan: setupRoutingPlan,
+      providerModelMode: setupSelectionExplicit ? 'manual' : 'inherited',
+    }
+  }, [homeProvider, setupModel, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides,
+    setupSkillUpdates, setupSelectionExplicit, setupRoutingPlan, groupPreferenceId, groupPreferenceModel])
   const supportsSetupReasoningQuick = getConversationReasoningEffortOptions(homeProvider, setupModel).length > 0
   const setupMultimodalPolicy = useMemo(
     () => resolveChatMultimodalPolicy({
@@ -156,7 +173,12 @@ export function useChatSetupWorkspaceState({
   const setupProviderName = homeProvider?.name ?? enabledProviders[0]?.name
 
   useEffect(() => {
-    if (conversation) return
+    if (conversation) {
+      setSetupSkillUpdates({})
+      setSetupParameterOverrides({})
+      setSetupSystemPrompt('')
+      return
+    }
     setSetupReasoningEffort((current) => current === DEFAULT_SETUP_REASONING_EFFORT ? current : DEFAULT_SETUP_REASONING_EFFORT)
   }, [conversation])
 
@@ -241,10 +263,21 @@ export function useChatSetupWorkspaceState({
       showNoAvailableModelsFeedback()
       return false
     }
-    const nextSetupConversation = { ...createSetupConversationShell(readyProvider ?? null, model, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides),
-      providerId, model, routingPlan: setupRoutingPlan, providerModelMode: setupSelectionExplicit ? 'manual' as const : 'inherited' as const }
+    const setupShell = createSetupConversationShell(readyProvider ?? null, model, setupReasoningEffort, setupSystemPrompt, setupTemperature, setupMaxTokens, setupParameterOverrides)
+    const nextSetupConversation = { ...setupShell, ...setupSkillUpdates,
+      id: setupShell.id, providerId, model, systemPrompt: setupSystemPrompt,
+      temperature: setupShell.temperature, topP: setupShell.topP, topK: setupShell.topK, maxTokens: setupShell.maxTokens,
+      generationParameterOverrides: {
+        ...setupShell.generationParameterOverrides,
+        ...setupSkillUpdates.generationParameterOverrides,
+      },
+      routingPlan: setupRoutingPlan, providerModelMode: setupSelectionExplicit ? 'manual' as const : 'inherited' as const }
     const id = createConversation(providerId, model)
-    updateConversation(id, {
+    const setupUpdated = updateConversation(id, {
+      skillIds: nextSetupConversation.skillIds,
+      skillSnapshot: nextSetupConversation.skillSnapshot,
+      enabledTools: nextSetupConversation.enabledTools,
+      knowledgeSources: nextSetupConversation.knowledgeSources,
       routingPlan: setupRoutingPlan,
       providerModelMode: nextSetupConversation.providerModelMode,
       systemPrompt: setupSystemPrompt,
@@ -257,7 +290,7 @@ export function useChatSetupWorkspaceState({
     })
     const setupState = useChatStore.getState()
     const nextConversation = setupState.conversations.find((item) => item.id === id)
-    if (!nextConversation) {
+    if (!setupUpdated || !nextConversation) {
       restoreBlockedDraft()
       if (setupState.currentId === id) setupState.select(null)
       return false
@@ -292,12 +325,36 @@ export function useChatSetupWorkspaceState({
     }
     setSetupSelectionExplicit(false)
     setSetupRoutingPlan(undefined)
+    setSetupSkillUpdates({})
+    setSetupParameterOverrides({})
+    setSetupSystemPrompt('')
   }
 
   function openSetupAiConfiguration() {
     markChromeActive()
     setComposerPanel(null)
     setShowOptions(true)
+  }
+
+  function applySetupSkill(updates: ConversationSkillUpdates) {
+    if (updates.providerId !== undefined || updates.model !== undefined) {
+      const { settings: currentSettings, providers: currentProviders } = useSettingsStore.getState()
+      const providerId = updates.providerId ?? setupConversation.providerId
+      const model = updates.model ?? setupConversation.model
+      const provider = providerId ? currentProviders.find((item) => item.id === providerId) : undefined
+      if (!provider || !model || !provider.enabled || !providerHasSpecificPolicyModel(provider, model, pickModelAccessSettings(currentSettings))) return false
+      setSetupSelectedProviderId(provider.id)
+      setSetupSelectedModel(model)
+      setSetupSelectionExplicit(true)
+      setSetupRoutingPlan(undefined)
+    }
+    setSetupSkillUpdates(updates)
+    setSetupSystemPrompt(updates.systemPrompt ?? '')
+    setSetupParameterOverrides({
+      ...(typeof updates.temperature === 'number' ? { temperature: updates.temperature } : {}),
+      ...(typeof updates.maxTokens === 'number' ? { maxTokens: updates.maxTokens } : {}),
+    })
+    return true
   }
 
   function switchSetupModel(nextModel: string) {
@@ -339,6 +396,7 @@ export function useChatSetupWorkspaceState({
     homeProvider,
     modelAccessHasRules,
     openSetupAiConfiguration,
+    applySetupSkill,
     quickModelProviders,
     setupConversation,
     setupMultimodalPolicy,

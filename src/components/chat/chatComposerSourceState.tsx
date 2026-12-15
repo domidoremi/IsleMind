@@ -47,6 +47,10 @@ interface ChatComposerSourceStateOptions {
   onOpenModelPicker: () => void
   providers: AIProvider[]
   runtimeConversation: Conversation | null
+  setup?: {
+    setupConversation: Conversation
+    applySetupSkill: (updates: ConversationSkillUpdates) => boolean
+  }
   settings: ComposerSourceSettings
   switchConversationModel: (id: string, providerId: string, model: string, options: { rememberPreference: false; skillUpdates: ConversationSkillUpdates }) => boolean
   t: TFunction
@@ -70,6 +74,7 @@ export function useChatComposerSourceState({
   onOpenModelPicker,
   providers,
   runtimeConversation,
+  setup,
   settings,
   switchConversationModel,
   t,
@@ -111,22 +116,33 @@ export function useChatComposerSourceState({
   }, [dialog, t])
 
   const applySkillToActiveConversation = useCallback(async (nextSkills: SkillDefinition[], signal: AbortSignal) => {
-    if (signal.aborted || !nextSkills.length || !runtimeConversation) return
+    if (signal.aborted || !nextSkills.length || (!runtimeConversation && !setup)) return
     const variableValues = await collectSkillVariableValues(nextSkills, signal)
     if (signal.aborted || !variableValues) return
-    const result = applySkillStack({ conversation: runtimeConversation, providers, skills: nextSkills, variables: variableValues })
+    const targetConversation = runtimeConversation ?? setup?.setupConversation
+    if (!targetConversation) return
+    const result = applySkillStack({ conversation: targetConversation, providers, skills: nextSkills, variables: variableValues })
+    if (!runtimeConversation) {
+      if (!setup?.applySetupSkill(result.conversationUpdates)) {
+        dialog.toast({ title: t('skills.applyFailed'), tone: 'amber' })
+        return
+      }
+      if (result.snapshot.firstUserMessage?.trim()) applyQuickStartDraft(result.snapshot.firstUserMessage)
+      dialog.toast({ title: t('skills.applied'), message: result.snapshot.names.join(' + '), tone: 'mint' })
+      return
+    }
     if (result.snapshot.providerId || result.snapshot.model) {
-      const providerId = result.snapshot.providerId ?? runtimeConversation.providerId
-      const model = result.snapshot.model ?? runtimeConversation.model
+      const providerId = result.snapshot.providerId ?? targetConversation.providerId
+      const model = result.snapshot.model ?? targetConversation.model
       const provider = providerId ? providers.find((item) => item.id === providerId) : undefined
       const switched = provider && model && provider.enabled &&
         providerHasSpecificPolicyModel(provider, model, modelAccessSettings) &&
-        switchConversationModel(runtimeConversation.id, provider.id, model, { rememberPreference: false, skillUpdates: result.conversationUpdates })
+        switchConversationModel(targetConversation.id, provider.id, model, { rememberPreference: false, skillUpdates: result.conversationUpdates })
       if (!switched) {
         dialog.toast({ title: t('skills.applyFailed'), tone: 'amber' })
         return
       }
-    } else if (!updateConversation(runtimeConversation.id, result.conversationUpdates)) {
+    } else if (!updateConversation(targetConversation.id, result.conversationUpdates)) {
       dialog.toast({ title: t('skills.chatUnavailable'), tone: 'amber' })
       return
     }
@@ -139,6 +155,7 @@ export function useChatComposerSourceState({
     modelAccessSettings,
     providers,
     runtimeConversation,
+    setup,
     switchConversationModel,
     t,
     updateConversation,

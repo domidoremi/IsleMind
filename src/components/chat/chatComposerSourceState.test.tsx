@@ -18,6 +18,7 @@ jest.mock('./SkillVariableDialogBody', () => ({ SkillVariableDialogBody: () => n
 function options(): Parameters<typeof useChatComposerSourceState>[0] {
   return {
     active: true, runtimeConversation: null, providers: [], settings: {},
+    setup: { setupConversation: { ...conversation, id: '__setup__' }, applySetupSkill: jest.fn(() => true) },
     modelAccessHasRules: false, modelAccessSettings: {}, t: ((key: string) => key) as TFunction,
     applyQuickStartDraft: jest.fn(), onOpenKnowledge: jest.fn(), onOpenModelPicker: jest.fn(),
     switchConversationModel: jest.fn(), updateConversation: jest.fn(() => true),
@@ -54,6 +55,66 @@ beforeEach(() => {
     snapshot: { skillIds: [item.id], names: [item.name], systemPrompt: item.systemPrompt, variables: variables ?? {}, firstUserMessage: item.firstUserMessage },
     conversationUpdates: { systemPrompt: item.systemPrompt },
   }))
+})
+
+it.each(['existing', 'create'] as const)('applies a skill to the unsent setup draft without a store update (%s)', async action => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const template = { ...skill, firstUserMessage: 'Start here' }
+  jest.mocked(listSkills).mockReset().mockResolvedValue(action === 'existing' ? [template] : [])
+  jest.mocked(upsertSkill).mockResolvedValue(template)
+  const props = options()
+  const setup = props.setup
+  if (!setup) throw new Error('setup fixture is missing')
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    const id = action === 'existing' ? `skill-${skill.id}` : 'create-skill'
+    await act(async () => { view.result.current.composerCommands.find(item => item.id === id)?.run?.() })
+    expect(applySkillStack).toHaveBeenCalledWith(expect.objectContaining({ conversation: setup.setupConversation, skills: [template] }))
+    expect(setup.applySetupSkill).toHaveBeenCalledWith({ systemPrompt: skill.systemPrompt })
+    expect(props.switchConversationModel).not.toHaveBeenCalled()
+    expect(props.updateConversation).not.toHaveBeenCalled()
+    expect(props.applyQuickStartDraft).toHaveBeenCalledWith(template.firstUserMessage)
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.applied' }))
+  } finally { await view.unmount() }
+})
+
+it.each(['accepted', 'unavailable', 'cancelled', 'switched'] as const)('checks the setup model and variable confirmation before replacing a draft (%s)', async state => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const template = { ...skill, model: 'new', firstUserMessage: 'Draft', variables: [{ name: 'subject', type: 'text' as const }] }
+  jest.mocked(listSkills).mockReset().mockResolvedValue([template])
+  const props = options()
+  const setup = props.setup
+  if (!setup) throw new Error('setup fixture is missing')
+  setup.setupConversation = { ...setup.setupConversation, providerId: 'p', model: 'old' }
+  jest.mocked(setup.applySetupSkill).mockReturnValue(state !== 'unavailable')
+  props.providers = [{ id: 'p', type: 'openai', name: 'P', apiKey: '', models: ['old', 'new'], enabled: state !== 'unavailable', modelCatalogKnown: true }]
+  const confirm = Promise.withResolvers<boolean>()
+  jest.mocked(props.dialog.confirm).mockReturnValueOnce(confirm.promise)
+  const snapshot = { skillIds: [skill.id], names: [skill.name], systemPrompt: skill.systemPrompt, variables: {}, model: 'new', firstUserMessage: 'Draft' }
+  const conversationUpdates = { skillSnapshot: snapshot, systemPrompt: skill.systemPrompt, model: 'new' }
+  jest.mocked(applySkillStack).mockReturnValue({ snapshot, conversationUpdates })
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    view.result.current.composerCommands.find(item => item.id === `skill-${skill.id}`)?.run?.()
+    expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
+    if (state === 'switched') await view.rerender({ ...props, runtimeConversation: conversation })
+    await act(async () => { confirm.resolve(state !== 'cancelled') })
+    if (state === 'accepted') {
+      expect(setup.applySetupSkill).toHaveBeenCalledWith(conversationUpdates)
+      expect(props.applyQuickStartDraft).toHaveBeenCalledWith('Draft')
+    } else {
+      expect(props.applyQuickStartDraft).not.toHaveBeenCalled()
+      if (state === 'unavailable') {
+        expect(setup.applySetupSkill).toHaveBeenCalledWith(conversationUpdates)
+        expect(props.dialog.toast).toHaveBeenCalledWith({ title: 'skills.applyFailed', tone: 'amber' })
+      } else {
+        expect(setup.applySetupSkill).not.toHaveBeenCalled()
+        expect(props.dialog.toast).not.toHaveBeenCalled()
+      }
+    }
+    expect(props.switchConversationModel).not.toHaveBeenCalled()
+    expect(props.updateConversation).not.toHaveBeenCalled()
+  } finally { await view.unmount() }
 })
 
 it('hides skill creation, commands and references while skills are off, keeping other sources available', async () => {

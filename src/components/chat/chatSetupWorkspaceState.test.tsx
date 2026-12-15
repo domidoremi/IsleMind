@@ -63,12 +63,16 @@ function options(providers: AIProvider[] = [provider]) {
     markChromeActive: jest.fn(),
     setComposerPanel: jest.fn(),
     setShowOptions: jest.fn(),
-    updateConversation: jest.fn(),
+    updateConversation: jest.fn((_id: string, _updates: Partial<Conversation>) => true),
     t: ((key: string) => key) as never,
   }
 }
 
 afterEach(() => jest.restoreAllMocks())
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.mocked(sendConversationMessage).mockReset().mockResolvedValue(undefined)
+})
 
 it('restores the exact Unicode provider and model instead of their composed lookalikes', async () => {
   const preferred = { ...provider, id: 'cafe\u0301', models: ['modele\u0301'] }
@@ -152,6 +156,7 @@ it.each([
       })
       input.updateConversation.mockImplementation((_id, updates) => {
         chatState = { ...chatState, conversations: [{ ...chatState.conversations[0], ...updates }] }
+        return true
       })
       jest.mocked(sendConversationMessage).mockImplementationOnce(createConversationMessageController({
         createMessageId: () => 'unexpected-id', normalizeContent: text => text, now: () => 1,
@@ -237,6 +242,105 @@ it('returns setup selection success without creating a conversation or emitting 
   expect(remember).toHaveBeenCalledWith(provider.id, 'model-b')
   expect(input.dialog.toast).not.toHaveBeenCalled()
   expect(input.createConversation).not.toHaveBeenCalled()
+})
+
+it('applies a bound skill to the setup draft and persists its snapshot with the first message', async () => {
+  const input = options()
+  const settings = useSettingsStore.getState()
+  const remember = jest.spyOn(settings, 'rememberPreferredModel').mockResolvedValue(undefined)
+  const originalState = useChatStore.getState()
+  const conversationId = 'setup-skill-first-turn'
+  const submissionId = 'setup-skill-message'
+  const select = jest.fn()
+  let persisted: Conversation | undefined
+  let currentState = { ...originalState, select }
+  jest.spyOn(useChatStore, 'getState').mockImplementation(() => currentState)
+  const screen = await renderHook(() => useChatSetupWorkspaceState(input))
+  input.createConversation.mockImplementation((providerId, model) => {
+    persisted = { ...screen.result.current.setupConversation, id: conversationId, providerId, model, messages: [] }
+    currentState = { ...currentState, conversations: [persisted], currentId: conversationId, draftConversationIds: new Set([conversationId]) }
+    return conversationId
+  })
+  input.updateConversation.mockImplementation((_id, updates) => {
+    if (!persisted) return false
+    persisted = { ...persisted, ...updates }
+    currentState = { ...currentState, conversations: [persisted] }
+    return true
+  })
+  jest.mocked(sendConversationMessage).mockImplementationOnce(async message => {
+    currentState = { ...currentState, draftConversationIds: new Set() }
+    message.onUserMessageCommitted?.(submissionId)
+  })
+  const snapshot = { skillIds: ['writing'], names: ['Writing'], systemPrompt: 'Write clearly.', variables: {},
+    providerId: provider.id, model: 'model-b' }
+  const updates = { skillIds: ['writing'], skillSnapshot: snapshot, systemPrompt: snapshot.systemPrompt,
+    enabledTools: ['search'], knowledgeSources: ['notes'],
+    providerId: provider.id, model: 'model-b', temperature: 0.4, maxTokens: 64,
+    generationParameterOverrides: { temperature: true, maxTokens: true } }
+
+  await act(() => { expect(screen.result.current.applySetupSkill(updates)).toBe(true) })
+  expect(screen.result.current.setupConversation).toMatchObject({
+    providerId: provider.id, model: 'model-b', systemPrompt: snapshot.systemPrompt,
+    enabledTools: ['search'], knowledgeSources: ['notes'],
+  })
+  expect(remember).not.toHaveBeenCalled()
+
+  await act(async () => { await screen.result.current.submitSetup('Hello', [], submissionId) })
+
+  expect(input.updateConversation).toHaveBeenCalledWith(conversationId, expect.objectContaining({
+    skillIds: ['writing'], skillSnapshot: snapshot, enabledTools: ['search'],
+    knowledgeSources: ['notes'], systemPrompt: snapshot.systemPrompt,
+    temperature: 0.4, maxTokens: 64, generationParameterOverrides: expect.objectContaining({ temperature: true, maxTokens: true }),
+  }))
+  expect(sendConversationMessage).toHaveBeenCalledWith(expect.objectContaining({
+    conversation: expect.objectContaining({ skillSnapshot: snapshot, enabledTools: ['search'], knowledgeSources: ['notes'],
+      providerId: provider.id, model: 'model-b', systemPrompt: snapshot.systemPrompt }),
+    content: 'Hello', draftSubmissionId: submissionId,
+  }))
+  expect(screen.result.current.setupConversation).not.toHaveProperty('skillSnapshot')
+  expect(screen.result.current.setupConversation.systemPrompt).toBe('')
+})
+
+it('rejects an unavailable skill model binding without changing the setup draft or global preference', async () => {
+  const input = options()
+  const remember = jest.spyOn(useSettingsStore.getState(), 'rememberPreferredModel').mockResolvedValue(undefined)
+  const screen = await renderHook(() => useChatSetupWorkspaceState(input))
+  const before = screen.result.current.setupConversation
+  await act(() => { expect(screen.result.current.applySetupSkill({ model: 'missing-model', skillSnapshot: {
+    skillIds: ['writing'], names: ['Writing'], systemPrompt: 'Write clearly.', variables: {}, model: 'missing-model',
+  } })).toBe(false) })
+  expect(screen.result.current.setupConversation).toEqual(before)
+  expect(remember).not.toHaveBeenCalled()
+})
+
+it('clears an unsent skill when the workspace leaves setup and opens a different conversation', async () => {
+  const input = options()
+  const screen = await renderHook(useChatSetupWorkspaceState, { initialProps: input })
+  await act(() => {
+    expect(screen.result.current.applySetupSkill({ skillIds: ['writing'], skillSnapshot: {
+      skillIds: ['writing'], names: ['Writing'], systemPrompt: 'Write clearly.', variables: {},
+    }, systemPrompt: 'Write clearly.' })).toBe(true)
+  })
+  expect(screen.result.current.setupConversation.systemPrompt).toBe('Write clearly.')
+  await screen.rerender({ ...input, conversation: { ...screen.result.current.setupConversation, id: 'other-chat' } })
+  await act(async () => { await Promise.resolve() })
+  await screen.rerender(input)
+  expect(screen.result.current.setupConversation.systemPrompt).toBe('')
+  expect(screen.result.current.setupConversation.skillSnapshot).toBeUndefined()
+})
+
+it('does not send the first message when the setup configuration update is rejected', async () => {
+  jest.mocked(sendConversationMessage).mockClear()
+  const input = options()
+  input.createConversation.mockReturnValue('rejected-setup-update')
+  input.updateConversation.mockReturnValueOnce(false)
+  const state = useChatStore.getState()
+  const select = jest.fn()
+  jest.spyOn(useChatStore, 'getState').mockReturnValue({ ...state, currentId: 'rejected-setup-update', select })
+  const screen = await renderHook(() => useChatSetupWorkspaceState(input))
+  await act(async () => { expect(await screen.result.current.submitSetup('Hello', [])).toBe(false) })
+  expect(sendConversationMessage).not.toHaveBeenCalled()
+  expect(select).toHaveBeenCalledWith(null)
 })
 
 it('returns rejection without changing setup selection or preferences', async () => {
