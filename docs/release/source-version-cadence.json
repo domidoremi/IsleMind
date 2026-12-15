@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.192",
-  "sourceAndroidVersionCode": 317,
-  "includedThroughCommit": "e7636a4d407a6b902545819e557fcbe7b55ccf87",
+  "sourceVersion": "1.1.193",
+  "sourceAndroidVersionCode": 318,
+  "includedThroughCommit": "25a45e46db6e486aa43e168ee7cdbf9a96fae1ad",
   "lastUpdate": {
     "date": "2026-12-16",
-    "previousVersion": "1.1.191",
-    "previousVersionCommit": "c1394e438368f27044bbe5415236586138a9d930",
-    "previousIncludedThroughCommit": "dfcebd796e408584761a3400b1037f25dc3fac6b",
+    "previousVersion": "1.1.192",
+    "previousVersionCommit": "d17448c1c0a3c747c4751a6b9b9311ed7f70978d",
+    "previousIncludedThroughCommit": "e7636a4d407a6b902545819e557fcbe7b55ccf87",
     "verifiedLatestPushes": [
-      "59b4f524f1d8effa52962f1300109eb95c05a24d",
-      "d660c68af5369cffb9a25dc09161d2f1f22cc948",
-      "e7636a4d407a6b902545819e557fcbe7b55ccf87"
+      "9b588ba0fd013757e16f6b5e36b5d5cf0724e190",
+      "3de06a1bb00f98210533f676aed2a6289f509d12",
+      "af346c9b36151385996c7652bc834a2de715bc30",
+      "25a45e46db6e486aa43e168ee7cdbf9a96fae1ad"
     ],
-    "checkpointReason": "修复发送后暂停状态不同步、重试时旧工具记录干扰新回复、即时完成后请求残留三个聊天问题。暂停与工具确认回归、消息投影与缓存测试、流式请求测试、架构契约及 TypeScript 检查通过。真机、浏览器交互与真实模型还没验证。"
+    "checkpointReason": "修复 Rich 聊天中重试后旧流回写、断流后消息与任务状态不同步、启动出错时通用错误覆盖首次结果的问题。流式请求、容量错误与续写测试、内存运行记录回归、架构契约及 TypeScript 检查通过。真机、浏览器交互与真实模型还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
