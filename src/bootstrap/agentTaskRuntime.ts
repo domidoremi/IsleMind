@@ -1,5 +1,5 @@
 import * as Crypto from 'expo-crypto'
-import { asAssistantRunId, CHAT_REQUEST_SCHEMA, systemClock, type AssistantRunId, type ChatRequest } from '@/core'
+import { asAssistantRunId, CHAT_REQUEST_SCHEMA, stripPrivateProtocolText, systemClock, type AssistantRunId, type ChatRequest } from '@/core'
 import { freezeAgentDefinition, type AgentDefinition } from '@/modules/assistant-runtime'
 import type { AssistantAgentResolver } from '@/modules/assistant-runtime'
 import { createContextSnapshotAssembler, createSqliteContextSnapshotRepository } from '@/modules/knowledge'
@@ -131,11 +131,12 @@ export const agentTaskRuntime = {
   steer: (id: string, text: string) => applicationAssistantRuntime.steer(asAssistantRunId(id), text),
   async saveDocument(id: string, title: string) {
     const run = await applicationAssistantRuntime.getRun(asAssistantRunId(id))
-    if (run?.status !== 'succeeded' || !run.result?.outputText.trim()) throw new Error('Only a completed result can be saved')
+    const output = run?.status === 'succeeded' ? stripPrivateProtocolText(run.result?.outputText ?? '') : ''
+    if (!output.trim()) throw new Error('Only a completed result can be saved')
     const sources = await taskSources(id)
     const provenance = sources.length ? `\n\n---\n${sources.map((source) =>
       `[${source.citationId}] ${source.title ?? ''}${source.url ? `\n${source.url}` : ''}`).join('\n\n')}` : ''
-    return documentLibrary.create({ title: title.trim(), body: run.result.outputText + provenance })
+    return documentLibrary.create({ title: title.trim(), body: output + provenance })
   },
   // Kept read-only. A run lookup or notification never approves or resumes work.
   recoverable: () => assistantRunPersistence.listRecoverable(),
