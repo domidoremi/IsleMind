@@ -17,20 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.186",
-  "sourceAndroidVersionCode": 311,
-  "includedThroughCommit": "06d6fe23e3cb6befa625d412f53bac525204bf13",
+  "sourceVersion": "1.1.187",
+  "sourceAndroidVersionCode": 312,
+  "includedThroughCommit": "aebdcd3d3fa7c358e2bdf5b5ada109cd5de17623",
   "lastUpdate": {
     "date": "2026-12-15",
-    "previousVersion": "1.1.185",
-    "previousVersionCommit": "1adbe3d8ea68f92292cd7e6487813c6e0dfd0f11",
-    "previousIncludedThroughCommit": "af5010dafa0cd9bde6a811ba6f2ec9a158279803",
+    "previousVersion": "1.1.186",
+    "previousVersionCommit": "06a946eb825ede109eb9862c9a5b7d0d5a42da93",
+    "previousIncludedThroughCommit": "06d6fe23e3cb6befa625d412f53bac525204bf13",
     "verifiedLatestPushes": [
-      "f12ac281d5919596389eedc7638fb422ceb7e230",
-      "6a9a4ef4c3c877ecb62b5085725d6205a998833d",
-      "06d6fe23e3cb6befa625d412f53bac525204bf13"
+      "27f54fad191746ab12bd0f2f2765e4f130acdaa6",
+      "a685d9a954454e626fbfd3f8bb2e55001a931682",
+      "aebdcd3d3fa7c358e2bdf5b5ada109cd5de17623"
     ],
-    "checkpointReason": "重新生成时回答变化可能导致误发请求，编辑旧问题时也可能覆盖新草稿并截断历史。本次修复取消这些过期操作，并在工作流保存后区分列表刷新失败，重开对话可重试。重新生成、草稿和附件、工作流提示及技能缓存的离线回归与 TypeScript 检查通过。Android、iOS 真机、浏览器交互、真实模型请求、系统文件选择器和实际存储故障还没验证。"
+    "checkpointReason": "离开对话或恢复备份后，等待中的技能仍可能改写对话的系统提示词。本次修复取消过期应用，避免默认技能重复写入，并允许创建或读取失败后重试。对话切换、技能保存、来源缓存的离线回归、产品兼容性及 TypeScript 检查通过。Android、iOS 真机、浏览器交互、完整备份恢复和真实存储故障还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
