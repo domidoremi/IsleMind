@@ -316,6 +316,30 @@ function finalizationFixture() {
     input, runtime, committed, reviseWithMcpTools, resolveSupplementalEvidence, recordRemoteCompactCompleted, commitSuccess, events }
 }
 
+it.each(['initial flush', 'revision', 'evidence', 'terminal flush'] as const)(
+  'skips a cancelled reply during %s', async stage => {
+    const f = finalizationFixture()
+    if (stage === 'revision') f.reviseWithMcpTools.mockImplementationOnce(async () => {
+      f.controller.abort()
+      return { text: 'late revision' }
+    })
+    if (stage === 'evidence') f.resolveSupplementalEvidence.mockImplementationOnce(async () => {
+      f.controller.abort()
+      return { status: 'skipped', reason: 'verification_not_needed', sources: [], citations: [] }
+    })
+    if (stage === 'terminal flush') f.flushStreamingMessage.mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => { f.controller.abort() })
+    const pending = f.runtime.finalize(f.input)
+    if (stage === 'initial flush') f.controller.abort()
+    f.barrier.resolve()
+    await expect(pending).resolves.toMatchObject({ kind: 'skipped', reason: 'request_cancelled' })
+    if (stage === 'initial flush' || stage === 'revision') expect(f.resolveSupplementalEvidence).not.toHaveBeenCalled()
+    expect(f.commitSuccess).not.toHaveBeenCalled()
+    expect(f.recordRemoteCompactCompleted).not.toHaveBeenCalled()
+    expect(f.extractMemory).not.toHaveBeenCalled()
+  },
+)
+
 it.each(['initial flush', 'revision', 'terminal flush'] as const)(
   'skips a superseded reply during %s', async stage => {
     const f = finalizationFixture()

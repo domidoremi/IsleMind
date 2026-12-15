@@ -158,7 +158,8 @@ async function richFixture(
   const projected: string[] = []
   const emitProviderEvent = jest.fn((event: StreamEvent, observe?: (event: StreamEvent) => void) => observe?.(event))
   const finalizations: RichFinalizationContext[] = []
-  const finalize = jest.fn(async (result: ProviderRuntimeCompletionResult, _completion: RichFinalizationContext) =>
+  const finalize = jest.fn(async (result: ProviderRuntimeCompletionResult, _completion: RichFinalizationContext):
+    Promise<{ kind: 'completed'; output: string } | { kind: 'skipped' }> =>
     ({ kind: 'completed' as const, output: result.text }))
   const failure = jest.fn()
   const confirmFallback = jest.fn(async () => true)
@@ -283,6 +284,17 @@ async function richFixture(
     operation, failure, projected, finalizations, finalize, finish, execution, catalog, confirmFallback, emitProviderEvent,
     startErrors, persistenceErrors, chatConversations, chatState }
 }
+
+it('cancels a Rich run when the message finalizer skips its reply', async () => {
+  const f = await richFixture()
+  f.finalize.mockResolvedValueOnce({ kind: 'skipped' })
+  f.contextBarrier.resolve()
+  const outcome = await f.finish()
+  expect(f.finalize).toHaveBeenCalledTimes(1)
+  expect(outcome.result).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+  expect((await f.persistence.get(f.runId))?.status).toBe('cancelled')
+  expect(f.failure).not.toHaveBeenCalled()
+})
 
 it('keeps the real canonical operation receipt and producing output across a successful Rich continuation', async () => {
   const f = await richFixture()

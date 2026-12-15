@@ -490,11 +490,9 @@ export function createConversationAssistantDurableExecutionRuntime(
                       // success on those writes as well.
                       await checkpointTail
                       if (checkpointFailure) throw checkpointFailure
-                      const outputText = readFinalizationOutput(finalization)
-                      settleActivity({
-                        outcome: 'succeeded',
-                        ...(outputText === undefined ? {} : { outputText }),
-                      })
+                      settleActivity(finalization.kind === 'completed'
+                        ? { outcome: 'succeeded', outputText: finalization.output }
+                        : { outcome: 'cancelled' })
                     } catch (error) {
                       failActivity(error)
                       throw error
@@ -690,12 +688,6 @@ function buildContextCitations(
       ? { score: source.rerankScore ?? source.score }
       : {}),
   }))
-}
-
-function readFinalizationOutput(
-  value: ConversationAssistantFinalizationReceipt,
-): string | undefined {
-  return value.kind === 'completed' ? value.output : undefined
 }
 
 function createCanonicalRichRequest(

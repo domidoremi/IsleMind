@@ -476,6 +476,11 @@ export type AssistantConversationFinalizationOutcome<
     }
   | {
       readonly kind: 'skipped'
+      readonly stage: 'request'
+      readonly reason: 'request_cancelled'
+    }
+  | {
+      readonly kind: 'skipped'
       readonly stage: 'terminal-projection'
       readonly projection: TSkipPlan
     }
@@ -591,9 +596,13 @@ export function createAssistantConversationFinalizationRuntime<
     const settings = input.settings as TSettings
     const replaced = { kind: 'skipped', stage: 'stream-ownership', reason: 'stream_replaced' } as const
     const { isCurrent } = input
+    const cancelled = { kind: 'skipped', stage: 'request', reason: 'request_cancelled' } as const
+    const { signal } = input.requestController
+    if (signal.aborted) return cancelled
     if (isCurrent?.() === false) return replaced
     input.chunkFlush()
     await dependencies.flushStreamingMessage(input.conversationId, input.assistantMessageId, isCurrent)
+    if (signal.aborted) return cancelled
     if (isCurrent?.() === false) return replaced
     clearMatchingActiveStream(input.conversationId, input.assistantMessageId)
 
@@ -626,7 +635,7 @@ export function createAssistantConversationFinalizationRuntime<
 
     const hasTaggedToolFallback = input.mcpTools.length > 0
       || (input.providerTools !== undefined && dependencies.hasTaggedToolRequest?.(finalOutput) === true)
-    if (hasTaggedToolFallback && !input.requestController.signal.aborted) {
+    if (hasTaggedToolFallback && !signal.aborted) {
       const revision = await dependencies.reviseWithMcpTools({
         conversationId: input.conversationId,
         assistantMessageId: input.assistantMessageId,
@@ -644,6 +653,7 @@ export function createAssistantConversationFinalizationRuntime<
         onExecutionTarget: input.onExecutionTarget,
         ...(input.providerContinuation ? { providerContinuation: input.providerContinuation } : {}),
       })
+      if (signal.aborted) return cancelled
       if (isCurrent?.() === false) return replaced
       if (revision?.text.trim()) {
         finalOutput = revision.text
@@ -666,6 +676,7 @@ export function createAssistantConversationFinalizationRuntime<
       settings,
       signal: input.requestController.signal,
     })
+    if (signal.aborted) return cancelled
     if (isCurrent?.() === false) return replaced
     if (supplementalEvidence.status === 'completed') {
       supplementalSources = supplementalEvidence.sources
@@ -676,6 +687,7 @@ export function createAssistantConversationFinalizationRuntime<
     }
 
     await dependencies.flushStreamingMessage(input.conversationId, input.assistantMessageId, isCurrent)
+    if (signal.aborted) return cancelled
     if (isCurrent?.() === false) return replaced
     const completedAt = dependencies.now()
     const latest = dependencies.getConversation(input.conversationId)
