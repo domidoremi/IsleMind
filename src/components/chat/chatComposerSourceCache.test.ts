@@ -2,6 +2,7 @@ import {
   COMPOSER_SOURCE_CACHE_TTL_MS,
   invalidateComposerSourceCache,
   loadComposerSourceSnapshot,
+  type ComposerSourceSnapshot,
 } from './chatComposerSourceCache'
 import type { SkillDefinition } from '@/types/skillContracts'
 
@@ -96,18 +97,24 @@ describe('chat composer source cache', () => {
     }
   })
 
-  it('fails open per optional source without hiding a successful source', async () => {
-    const snapshot = await loadComposerSourceSnapshot({
-      loadSkills: async () => [createSkill('skill-1')],
-      loadDocuments: async () => {
-        throw new Error('documents unavailable')
-      },
-      loadMemories: async () => [{ id: 'memory-1', content: 'remember', status: 'active', createdAt: 1, updatedAt: 1 }],
-    })
+  it.each(['skills', 'documents', 'memories'] as const)('keeps available sources and retries a failed %s read on reopen', async source => {
+    const complete: ComposerSourceSnapshot = {
+      skills: [createSkill('skill-1')],
+      documents: [{ id: 'doc-1', title: 'Notes', mimeType: 'text/plain', size: 10, chunkCount: 1, status: 'ready', createdAt: 1, updatedAt: 1 }],
+      memories: [{ id: 'memory-1', content: 'remember', status: 'active', createdAt: 1, updatedAt: 1 }],
+    }
+    const skills = jest.fn(async () => complete.skills)
+    const documents = jest.fn(async () => complete.documents)
+    const memories = jest.fn(async () => complete.memories)
+    const loaders = { loadSkills: skills, loadDocuments: documents, loadMemories: memories }
+    const unavailable = { skills, documents, memories }[source]
+    unavailable.mockRejectedValueOnce(new Error('Source temporarily unavailable'))
 
-    expect(snapshot.skills).toHaveLength(1)
-    expect(snapshot.documents).toEqual([])
-    expect(snapshot.memories).toHaveLength(1)
+    await expect(loadComposerSourceSnapshot(loaders)).resolves.toEqual({ ...complete, [source]: [] })
+    const recovered = await loadComposerSourceSnapshot(loaders)
+    expect(recovered).toEqual(complete)
+    await expect(loadComposerSourceSnapshot(loaders)).resolves.toBe(recovered)
+    expect(unavailable).toHaveBeenCalledTimes(2)
   })
 
   it('coalesces concurrent source reads into one shared request', async () => {
@@ -209,7 +216,7 @@ describe('chat composer source cache', () => {
     expect(loadSkills).toHaveBeenCalledTimes(1)
   })
 
-  it('invalidates a resolved snapshot before the next read', async () => {
+  it('caches successful empty lists until invalidation', async () => {
     let calls = 0
     const loaders = {
       loadSkills: async () => {
@@ -220,7 +227,9 @@ describe('chat composer source cache', () => {
       loadMemories: async () => [],
     }
 
-    await loadComposerSourceSnapshot(loaders)
+    const empty = await loadComposerSourceSnapshot(loaders)
+    await expect(loadComposerSourceSnapshot(loaders)).resolves.toBe(empty)
+    expect(calls).toBe(1)
     invalidateComposerSourceCache()
 
     const fresh = await loadComposerSourceSnapshot({

@@ -72,6 +72,7 @@ function startComposerSourceLoad(loaders: ComposerSourceLoaders): ComposerSource
   const generation = cacheGeneration
   const controller = new AbortController()
   const token = {}
+  let complete = true
   const promise = (async () => {
     const loadOptional = async <T>(load: () => Promise<T>, fallback: T): Promise<T> => {
       try {
@@ -80,6 +81,7 @@ function startComposerSourceLoad(loaders: ComposerSourceLoaders): ComposerSource
         return value
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) throw error
+        complete = false
         return fallback
       }
     }
@@ -91,6 +93,7 @@ function startComposerSourceLoad(loaders: ComposerSourceLoaders): ComposerSource
     return { skills, documents, memories }
   })().then((snapshot) => {
     if (
+      complete &&
       !controller.signal.aborted &&
       generation === cacheGeneration &&
       inFlight?.token === token
