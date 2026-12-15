@@ -564,8 +564,23 @@ describe('provider stream cancellation boundaries', () => {
     harness.dependencies.dispatch = jest.fn(async () => { throw error })
     expect(await harness.runtime.start(harness.input)).toEqual({ kind: 'failed', error })
     expect(harness.state.active).toBeUndefined()
-    expect(harness.input.startFailed).toHaveBeenCalledWith(error)
+    expect(harness.input.startFailed).toHaveBeenCalledWith(error, expect.any(Function))
     expect(harness.projection.flush).toHaveBeenCalled()
+  })
+
+  it('keeps a dispatch failure current during projection and releases it afterwards', async () => {
+    const harness = createStreamingHarness()
+    const failure = new Error('offline')
+    harness.dependencies.dispatch = async () => { throw failure }
+    const observations: boolean[] = []
+    const startFailed = jest.fn(async (_error: unknown, isCurrent?: () => boolean) => {
+      await Promise.resolve()
+      observations.push(isCurrent?.() === true)
+    })
+    const outcome = await harness.runtime.start({ ...harness.input, startFailed })
+    expect(outcome).toEqual({ kind: 'failed', error: failure })
+    expect(observations).toEqual([true])
+    expect(startFailed.mock.calls[0][1]?.()).toBe(false)
   })
 
   it('reports rejected continuation completion once and releases the matching stream', async () => {

@@ -224,62 +224,62 @@ export function createAssistantConversationProviderStreamingRuntime<
           input.onTrace?.(trace)
         },
       )
-      providerController = handle.controller
-
-      if (!isCurrent() || isCancelled(input, providerController)) {
-        terminalCallbackStarted = true
-        handle.controller.abort()
-        release()
-        retire()
-        void handle.done.catch(() => undefined)
-        return { kind: 'cancelled' }
-      }
-
-      // Completion may precede the handle. Do not republish a finished
-      // stream, but still release its initial registration on settlement.
-      if (!terminalCallbackStarted) {
-        dependencies.setActiveStream(input.conversationId, {
-          controller: handle.controller,
-          messageId: input.assistantMessageId,
-          flush,
-          done: handle.done,
-        })
-      }
-      const settle = (error?: unknown) => {
-        // A settled transport cannot produce more projection events, even if
-        // an adapter retained its callbacks after completion or cancellation.
-        const missingTerminal = !terminalCallbackStarted
-        terminalCallbackStarted = true
-        const released = release()
-        if (missingTerminal && released && !isCancelled(input, providerController)) {
-          // Only the stream owner can distinguish an interrupted reply from
-          // a superseded one after the replacement has already finished.
-          const failure = error ?? new Error('The provider stream ended without a terminal lifecycle callback.')
-          completion = Promise.resolve(input.startFailed(failure, isCurrent))
-        }
-        if (completion) void completion.then(retire, retire)
-        else retire()
-      }
-      void handle.done.then(settle, settle)
-      return { kind: 'started', handle }
     } catch (error) {
-      const released = release()
-      retire()
-      if (!released || (error instanceof Error && error.name === 'AbortError')) {
+      if (!completion) {
+        const released = release()
+        const cancelled = terminalCallbackStarted || !released || isCancelled(input, providerController)
+          || (error instanceof Error && error.name === 'AbortError')
         terminalCallbackStarted = true
-        return { kind: 'cancelled' }
+        try {
+          if (cancelled) return { kind: 'cancelled' }
+          await input.startFailed(error, isCurrent)
+          return { kind: 'failed', error }
+        } finally {
+          retire()
+        }
       }
-      if (isCancelled(input, providerController)) {
-        terminalCallbackStarted = true
-        return { kind: 'cancelled' }
-      }
-      if (terminalCallbackStarted) {
-        return { kind: 'failed', error }
-      }
-      terminalCallbackStarted = true
-      input.startFailed(error)
-      return { kind: 'failed', error }
+      // A terminal callback already accepted the reply. A later dispatch
+      // rejection only ends transport, just like a handle settling immediately.
+      handle = { controller: input.requestController, done: Promise.resolve() }
     }
+    providerController = handle.controller
+
+    if (!isCurrent() || isCancelled(input, providerController)) {
+      terminalCallbackStarted = true
+      handle.controller.abort()
+      release()
+      retire()
+      void handle.done.catch(() => undefined)
+      return { kind: 'cancelled' }
+    }
+
+    // Completion may precede the handle. Do not republish a finished
+    // stream, but still release its initial registration on settlement.
+    if (!terminalCallbackStarted) {
+      dependencies.setActiveStream(input.conversationId, {
+        controller: handle.controller,
+        messageId: input.assistantMessageId,
+        flush,
+        done: handle.done,
+      })
+    }
+    const settle = (error?: unknown) => {
+      // A settled transport cannot produce more projection events, even if
+      // an adapter retained its callbacks after completion or cancellation.
+      const missingTerminal = !terminalCallbackStarted
+      terminalCallbackStarted = true
+      const released = release()
+      if (missingTerminal && released && !isCancelled(input, providerController)) {
+        // Only the stream owner can distinguish an interrupted reply from
+        // a superseded one after the replacement has already finished.
+        const failure = error ?? new Error('The provider stream ended without a terminal lifecycle callback.')
+        completion = Promise.resolve(input.startFailed(failure, isCurrent))
+      }
+      if (completion) void completion.then(retire, retire)
+      else retire()
+    }
+    void handle.done.then(settle, settle)
+    return { kind: 'started', handle }
   }
 
   function isCancelled(

@@ -53,7 +53,8 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
   ['pause', 'flush-error'], ['pause', 'other-chat'],
   ['pause', 'failure'], ['pause', 'success'], ['external', 'failure'], ['ui-stop', 'success'], ['none', 'failure'],
   ['none', 'disconnect'], ['none', 'silent'], ['none', 'replaced'], ['none', 'retry-after-flush'],
-  ['none', 'retry-after-error']]) {
+  ['none', 'retry-after-error'], ['startup', 'before-stream'], ['startup', 'throw'],
+  ['startup', 'after-error'], ['startup', 'after-success']]) {
   currentId = 'conv';
   const caller = new AbortController();
   let resolveDone;
@@ -75,6 +76,7 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
     providerDispatchRuntime: {
       prepare(input) { return { request: { provider, conversationId: 'conv', model: 'gpt-4o', systemPrompt: 'system', contextPrompt: 'retrieved context', messages: [{ role: 'user', content: 'hello' }], attachments: [], maxTokens: 100, generationParameterSources: {}, webSearchMode: 'off' } }; },
       async dispatchPrepared(input, prepared) {
+        if (pending === 'before-stream') throw disconnect;
         assert.equal(prepared.request.generationParameterSources.maxTokens, 'internal-policy');
         assert.equal(prepared.request.maxTokens, 100);
         providerRequest = prepared.request;
@@ -82,10 +84,15 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
         transportSignal = prepared.request.signal;
         if (transportSignal !== input.requestController.signal) throw new Error('Mismatched dispatch signals');
         transportSignal.addEventListener('abort', () => resolveDone());
-        if (operation === 'none') {
+        if (operation === 'none' || operation === 'startup') {
           const streaming = createAssistantConversationProviderStreamingRuntime({
             createProjection: () => ({ flush() {} }),
-            async dispatch(_request, _chunk, _done, onError) {
+            async dispatch(_request, _chunk, onDone, onError) {
+              if (operation === 'startup') {
+                if (pending === 'after-error') onError(new Error('provider failure'));
+                if (pending === 'after-success') onDone({ text: 'answer' });
+                throw disconnect;
+              }
               reportProviderError = onError;
               return { controller: input.requestController, done: providerDone };
             },
@@ -96,7 +103,8 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
         return { kind: 'dispatched', streamingOutcome: { kind: 'started', handle: { controller: input.requestController, done: providerDone } } };
       }
     },
-    createContextSnapshot: async () => ({ ok: true, value: { snapshot: context } }), projectStartFailure() { throw new Error('unexpected start failure'); }
+    createContextSnapshot: async () => ({ ok: true, value: { snapshot: context } }),
+    projectStartFailure() { projections.push('generic failure'); },
   });
   const modelOperationSession = operation === 'pause' ? {
     prepareRequest(request) { return { ...request, systemPrompt: request.systemPrompt + '\n\nMODEL_OPERATION_CATALOG_JSON=fixture' }; },
@@ -113,6 +121,21 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
       },
     }),
   });
+  if (operation === 'startup') {
+    const expected = { 'before-stream': 'generic failure', throw: disconnect, 'after-error': 'failure', 'after-success': 'success' };
+    if (pending.startsWith('after-')) {
+      assert.equal(dispatched.kind, 'dispatched', id);
+      await dispatched.completion;
+    } else {
+      assert.equal(dispatched.kind, 'terminal', id);
+      assert.equal(dispatched.outcome.kind, 'failed', id);
+    }
+    assert.deepEqual(projections, [expected[pending]], id);
+    assert.equal((await coreRuntime.getRun(id))?.status, pending === 'after-success' ? 'succeeded' : 'failed', id);
+    assert.equal(getActiveStream('conv'), undefined, id);
+    unsubscribe();
+    continue;
+  }
   if (dispatched.kind !== 'dispatched') throw new Error('not started');
   assert.equal(providerRequest.systemPrompt, operation === 'pause' ? 'system\n\nretrieved context\n\nMODEL_OPERATION_CATALOG_JSON=fixture' : 'system');
   assert.equal(providerRequest.contextPrompt, operation === 'pause' ? undefined : 'retrieved context', 'Canonical context must not be sent twice');

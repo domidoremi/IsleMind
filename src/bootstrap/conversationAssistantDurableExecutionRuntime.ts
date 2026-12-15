@@ -207,6 +207,7 @@ export function createConversationAssistantDurableExecutionRuntime(
       }
     }
 
+    let terminalLifecycleStarted = false
     const durableOutcome = await dependencies.durableExecutionRuntime.start<ProviderDispatchOutcome>({
       runId: input.runId,
       conversationId: input.conversationId,
@@ -238,7 +239,6 @@ export function createConversationAssistantDurableExecutionRuntime(
         let executionTarget: ProviderExecutionTarget | undefined
         let continuationBinding: ProviderRichContinuationBinding | undefined
         let continuationsOpen = true
-        let terminalLifecycleStarted = false
         let activitySettled = false
         let checkpointFailure: unknown
         let checkpointTail = Promise.resolve()
@@ -582,7 +582,7 @@ export function createConversationAssistantDurableExecutionRuntime(
       if (!durableOutcome.result.ok && durableOutcome.result.error.code === 'cancelled') {
         return { kind: 'terminal', outcome: { kind: 'cancelled' } }
       }
-      dependencies.projectStartFailure(input)
+      if (!terminalLifecycleStarted) dependencies.projectStartFailure(input)
       return {
         kind: 'terminal',
         outcome: {
