@@ -1,4 +1,4 @@
-import { renderHook } from '@testing-library/react-native'
+import { act, renderHook } from '@testing-library/react-native'
 import { isSupersededConversationStop } from '@/presentation/features/conversations/conversationControlController'
 import { withConversationStoreRestore } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { useChatActiveWorkspaceActions } from './chatActiveWorkspaceActions'
@@ -119,7 +119,7 @@ it.each(['switched', 'restored', 'unmounted'] as const)('ignores a late Stop fai
   const stop = view.result.current.safeStopMessage
   const stopped = stop('conversation')
   if (change === 'switched') mockChat.currentId = 'other'
-  if (change === 'restored') await withConversationStoreRestore(async () => undefined)
+  if (change === 'restored') await act(() => withConversationStoreRestore(async () => undefined))
   if (change === 'unmounted') await view.unmount()
   reject(new Error('Previous Stop failed'))
   await expect(stopped).resolves.toBe(false)
@@ -128,6 +128,30 @@ it.each(['switched', 'restored', 'unmounted'] as const)('ignores a late Stop fai
     await expect(stop('conversation')).resolves.toBe(false)
     expect(mockStop).toHaveBeenCalledTimes(1)
   }
+})
+
+it('retires old message callbacks before restore work and permits a new review on the same route', async () => {
+  const options = { activeConversation: { id: 'conversation' }, t: (key: string) => key } as Parameters<typeof useChatActiveWorkspaceActions>[0]
+  const view = await renderHook(() => useChatActiveWorkspaceActions(options))
+  const message = { id: 'response' } as Message
+  const previous = view.result.current
+  const signal = previous.getMessageActionSignal()
+  try {
+    expect(signal.aborted).toBe(false)
+    await act(() => withConversationStoreRestore(async () => {
+      expect(signal.aborted).toBe(true)
+      previous.confirmActionFromMessage(message)
+      previous.deleteMessage(message)
+    }))
+    previous.deleteMessage(message)
+    previous.confirmActionFromMessage(message)
+    expect(deleteChatMessageWithConfirmation).not.toHaveBeenCalled()
+    expect(confirmActionForMessage).not.toHaveBeenCalled()
+    const current = view.result.current
+    expect(current.getMessageActionSignal().aborted).toBe(false)
+    current.confirmActionFromMessage(message)
+    expect(confirmActionForMessage).toHaveBeenCalledWith(expect.objectContaining({ signal: current.getMessageActionSignal() }))
+  } finally { await view.unmount() }
 })
 
 it('binds pending-action dialogs to the active conversation and aborts the old lifetime on navigation', async () => {

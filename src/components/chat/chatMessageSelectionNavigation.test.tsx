@@ -953,6 +953,7 @@ it.each(['delete', 'save skill'] as const)('requires fresh %s confirmation after
       records.set(source.id, restored)
       useChatStore.setState({ conversations: [restored, next] })
     }))
+    expect(view.queryByRole('button', { name: label })).toBeNull()
     await act(async () => { acceptOld({ nativeEvent: {} }) })
     expect(view.getByTestId('selection-route-active')).toHaveTextContent(/^true$/)
     expect(view.getByText(answer.content)).toBeVisible()
@@ -990,7 +991,7 @@ it.each(['delete', 'save skill'] as const)('requires fresh %s confirmation after
   }
 }, 15000)
 
-it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigation =>
+it.each((['back', 'covered', 'changed conversation', 'restored'] as const).flatMap(navigation =>
   (['regenerate', 'branch', 'branch retry', 'save skill'] as const).map(action => ({ navigation, action })),
 ))('retires $action confirmation when its actual conversation route is $navigation', async ({ navigation, action }) => {
   const { source, next, original, records, saveRecord, runtime, release } = singleMessageConfirmationFixture(action)
@@ -1005,7 +1006,8 @@ it.each((['back', 'covered', 'changed conversation'] as const).flatMap(navigatio
     await fireEvent.press(view.getByRole('button', { name: trigger }))
     expect(view.getByRole('button', { name: label })).toBeVisible()
     const acceptOld = view.getByRole('button', { name: label }).props.onClick
-    await act(() => {
+    if (navigation === 'restored') await act(() => withConversationStoreRestore(async () => undefined))
+    else await act(() => {
       if (navigation === 'back') router.back()
       if (navigation === 'covered') router.push('/settings')
       if (navigation === 'changed conversation') router.setParams({ id: next.id })

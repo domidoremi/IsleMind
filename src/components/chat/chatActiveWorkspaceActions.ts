@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, type Dispatch, type SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
 
 import { stopConversationMessage } from '@/presentation/features/conversations/conversationControlCommand'
@@ -12,6 +12,7 @@ import type { AIProvider } from '@/types/providerContracts'
 import type { useIsleDialog } from '@/components/ui/isle'
 import type { ModelAccessSettings } from './chatModelSelection'
 import { confirmConversationModelSwitch } from './chatModelActions'
+import { useChatMessageLifetime } from './useChatMessageLifetime'
 import {
   confirmActionForMessage,
   deleteChatMessageWithConfirmation,
@@ -56,15 +57,7 @@ export function useChatActiveWorkspaceActions({
   t,
   updateConversation,
 }: ChatActiveWorkspaceActionOptions): ChatActiveWorkspaceActions {
-  const lifetime = useMemo(() => ({ controller: new AbortController() }), [active, activeConversation.id])
-  useEffect(() => {
-    const controller = new AbortController()
-    lifetime.controller.abort()
-    lifetime.controller = controller
-    if (!active) controller.abort()
-    return () => controller.abort()
-  }, [active, lifetime])
-
+  const lifetime = useChatMessageLifetime(active, activeConversation.id)
   const getMessageActionSignal = useCallback(() => lifetime.controller.signal, [lifetime])
 
   const safeStopMessage = useCallback(async (conversationId: string, onSuperseded?: () => void) => {
