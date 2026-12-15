@@ -316,17 +316,56 @@ it('rejects an unavailable skill model binding without changing the setup draft 
 it('clears an unsent skill when the workspace leaves setup and opens a different conversation', async () => {
   const input = options()
   const screen = await renderHook(useChatSetupWorkspaceState, { initialProps: input })
+  const initialModel = screen.result.current.setupConversation.model
   await act(() => {
     expect(screen.result.current.applySetupSkill({ skillIds: ['writing'], skillSnapshot: {
       skillIds: ['writing'], names: ['Writing'], systemPrompt: 'Write clearly.', variables: {},
-    }, systemPrompt: 'Write clearly.' })).toBe(true)
+    }, systemPrompt: 'Write clearly.', model: 'model-b' })).toBe(true)
   })
+  expect(screen.result.current.setupConversation.model).toBe('model-b')
   expect(screen.result.current.setupConversation.systemPrompt).toBe('Write clearly.')
   await screen.rerender({ ...input, conversation: { ...screen.result.current.setupConversation, id: 'other-chat' } })
   await act(async () => { await Promise.resolve() })
   await screen.rerender(input)
   expect(screen.result.current.setupConversation.systemPrompt).toBe('')
   expect(screen.result.current.setupConversation.skillSnapshot).toBeUndefined()
+  expect(screen.result.current.setupConversation.model).toBe(initialModel)
+  expect(screen.result.current.setupConversation.providerModelMode).toBe('inherited')
+})
+
+it.each(['failed', 'committed', 'switched'] as const)('keeps setup changes scoped to the first message while it is pending (%s)', async outcome => {
+  const input = options()
+  const screen = await renderHook(useChatSetupWorkspaceState, { initialProps: input })
+  await act(() => { screen.result.current.applySetupSkill({ skillIds: ['first'], systemPrompt: 'First', model: 'model-b' }) })
+  const draft = { ...screen.result.current.setupConversation, id: 'pending' }
+  input.createConversation.mockReturnValue(draft.id)
+  jest.spyOn(useChatStore, 'getState').mockReturnValue({ ...useChatStore.getState(), currentId: draft.id,
+    draftConversationIds: new Set([draft.id]), conversations: [draft], select: jest.fn() })
+  const dispatch = Promise.withResolvers<void>()
+  jest.mocked(sendConversationMessage).mockReturnValueOnce(dispatch.promise)
+  const sending = screen.result.current.submitSetup('Hello', [], 'first-turn')
+  await screen.rerender({ ...input, conversation: draft })
+  const commit = () => jest.mocked(sendConversationMessage).mock.calls[0][0].onUserMessageCommitted?.('first-turn')
+  if (outcome === 'failed') {
+    await act(async () => {
+      dispatch.reject(new Error('Attachment unavailable'))
+      await expect(sending).rejects.toThrow('Attachment unavailable')
+    })
+    await screen.rerender(input)
+    expect(screen.result.current.setupConversation).toMatchObject({ skillIds: ['first'], systemPrompt: 'First', model: 'model-b' })
+    return
+  }
+  if (outcome === 'committed') await act(commit)
+  else await screen.rerender({ ...input, conversation: { ...draft, id: 'other' } })
+  await screen.rerender(input)
+  expect(screen.result.current.setupConversation.systemPrompt).toBe('')
+  await act(() => { screen.result.current.applySetupSkill({ skillIds: ['second'], systemPrompt: 'Second' }) })
+  await act(async () => {
+    if (outcome === 'switched') commit()
+    dispatch.resolve()
+    await sending
+  })
+  expect(screen.result.current.setupConversation).toMatchObject({ skillIds: ['second'], systemPrompt: 'Second' })
 })
 
 it('does not send the first message when the setup configuration update is rejected', async () => {

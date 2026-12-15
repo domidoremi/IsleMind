@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
 
 import type { useIsleDialog } from '@/components/ui/isle'
@@ -103,6 +103,7 @@ export function useChatSetupWorkspaceState({
   const [setupSelectedModel, setSetupSelectedModel] = useState<string | null>(null)
   const [setupSelectionExplicit, setSetupSelectionExplicit] = useState(false)
   const [setupRoutingPlan, setSetupRoutingPlan] = useState<ModelRoutingPlan>()
+  const pendingSetupId = useRef<string | null>(null)
   const enabledProviders = useMemo(() => providers.filter((item) => item.id !== 'local-setup' && item.enabled), [providers])
   const hasEnabledProvider = enabledProviders.length > 0
   const modelAccessHasRules = useMemo(
@@ -172,15 +173,21 @@ export function useChatSetupWorkspaceState({
   const emptyHeaderSubtitle = homeProvider ? resolveChatModelDisplayName(homeProvider, setupModel, settings.modelDisplayAliases) : undefined
   const setupProviderName = homeProvider?.name ?? enabledProviders[0]?.name
 
-  useEffect(() => {
-    if (conversation) {
-      setSetupSkillUpdates({})
-      setSetupParameterOverrides({})
-      setSetupSystemPrompt('')
-      return
-    }
-    setSetupReasoningEffort((current) => current === DEFAULT_SETUP_REASONING_EFFORT ? current : DEFAULT_SETUP_REASONING_EFFORT)
-  }, [conversation])
+  const clearSetup = useCallback(() => {
+    pendingSetupId.current = null
+    setSetupSelectionExplicit(false)
+    setSetupRoutingPlan(undefined)
+    setSetupSkillUpdates({})
+    setSetupParameterOverrides({})
+    setSetupSystemPrompt('')
+    setSetupReasoningEffort(DEFAULT_SETUP_REASONING_EFFORT)
+  }, [])
+
+  const conversationId = conversation?.id ?? null
+  useLayoutEffect(() => {
+    // Home shows the temporary conversation before the first message is durable.
+    if (conversationId !== pendingSetupId.current) clearSetup()
+  }, [conversationId, clearSetup])
 
   useEffect(() => {
     // A different runnable group member must not replace the selection used for consent.
@@ -273,6 +280,7 @@ export function useChatSetupWorkspaceState({
       },
       routingPlan: setupRoutingPlan, providerModelMode: setupSelectionExplicit ? 'manual' as const : 'inherited' as const }
     const id = createConversation(providerId, model)
+    pendingSetupId.current = id
     const setupUpdated = updateConversation(id, {
       skillIds: nextSetupConversation.skillIds,
       skillSnapshot: nextSetupConversation.skillSnapshot,
@@ -291,6 +299,7 @@ export function useChatSetupWorkspaceState({
     const setupState = useChatStore.getState()
     const nextConversation = setupState.conversations.find((item) => item.id === id)
     if (!setupUpdated || !nextConversation) {
+      pendingSetupId.current = null
       restoreBlockedDraft()
       if (setupState.currentId === id) setupState.select(null)
       return false
@@ -302,11 +311,13 @@ export function useChatSetupWorkspaceState({
         content, attachments, requestedOutput: composerOutputMode, draftSubmissionId,
         onUserMessageCommitted(messageId) {
           committed = !draftSubmissionId || messageId === draftSubmissionId
+          if (committed && pendingSetupId.current === id) clearSetup()
         },
       })
     } catch (error) {
       const currentState = useChatStore.getState()
       if (!committed) {
+        if (pendingSetupId.current === id) pendingSetupId.current = null
         if (currentState.draftConversationIds.has(id)) {
           restoreBlockedDraft()
           if (currentState.currentId === id) currentState.select(null)
@@ -318,16 +329,12 @@ export function useChatSetupWorkspaceState({
       }
     }
     if (!committed) {
+      if (pendingSetupId.current === id) pendingSetupId.current = null
       const currentState = useChatStore.getState()
       restoreBlockedDraft()
       if (currentState.currentId === id && currentState.draftConversationIds.has(id)) currentState.select(null)
       return false
     }
-    setSetupSelectionExplicit(false)
-    setSetupRoutingPlan(undefined)
-    setSetupSkillUpdates({})
-    setSetupParameterOverrides({})
-    setSetupSystemPrompt('')
   }
 
   function openSetupAiConfiguration() {
