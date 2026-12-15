@@ -17,21 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.189",
-  "sourceAndroidVersionCode": 314,
-  "includedThroughCommit": "8712ed51362ac4343fd4a41909e65cf0335857ca",
+  "sourceVersion": "1.1.190",
+  "sourceAndroidVersionCode": 315,
+  "includedThroughCommit": "d9790eff9a1196e69cc249abc42f343177564740",
   "lastUpdate": {
     "date": "2026-12-15",
-    "previousVersion": "1.1.188",
-    "previousVersionCommit": "e3edbe312c346bf531718724924ae5df4448ade5",
-    "previousIncludedThroughCommit": "2c5e68bfa3de0f452cbf84a3038cd6572a486287",
+    "previousVersion": "1.1.189",
+    "previousVersionCommit": "3f2053d927aa427674b0f88d349ebdee1605518d",
+    "previousIncludedThroughCommit": "8712ed51362ac4343fd4a41909e65cf0335857ca",
     "verifiedLatestPushes": [
-      "0cda3cf135ff05def8606f33b6b575d3afd8801a",
-      "4816e937144068757e4508848af120998af13472",
-      "8dc783f0c5ddb9b3667e33b8e157a30d783fce7c",
-      "8712ed51362ac4343fd4a41909e65cf0335857ca"
+      "8d54170531979f43eac9f05b14a8b37579bb6bbe",
+      "5fd0b55e2437886608afc79337b0eed1bef89894",
+      "d9790eff9a1196e69cc249abc42f343177564740"
     ],
-    "checkpointReason": "新会话首条消息会使用已选技能和模型设置；发送失败或切换会话时保留设置和新草稿。选择命令或引用会保留草稿格式与撤销历史，关闭命令面板时隐藏技能入口并保留独立引用。聊天设置组件与状态回归、会话静态脚本和 TypeScript 检查通过。Android、iOS 真机、浏览器实际交互、真实模型请求、完整备份恢复和磁盘故障场景还没验证。"
+    "checkpointReason": "切换选区后不再复制旧消息。取消会话后台任务时不遗漏同批任务。普通聊天停止后不再启动记忆提取，重试时旧回复不会清除新请求。多选、会话取消、回复启动与完成回归、架构契约和 TypeScript 检查通过。Android、iOS 真机、浏览器实际交互与真实模型请求还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
