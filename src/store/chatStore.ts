@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { normalizeModelRoutingPlan, isModelRoutingPlanTarget, type ModelRoutingPlan } from '@/core/modelRoutingPlan'
 import { applyConversationResourceSelectionUpdates, normalizeConversationGenerationPreferences } from '@/modules/conversations'
 import type { ConversationHistoryRow } from '@/modules/conversations'
-import type { Conversation, ConversationGenerationParameterKey, ConversationGenerationParameterOverrides, Message, ResponseLifecycleStage } from '@/types/chatContracts'
+import type { Conversation, ConversationGenerationParameterKey, ConversationGenerationParameterOverrides, ConversationSkillUpdates, Message, ResponseLifecycleStage } from '@/types/chatContracts'
 import type { ProcessTrace } from '@/core'
 import { getModelConfig } from '@/types/modelCatalog'
 import {
@@ -194,6 +194,17 @@ function updateContainsGenerationParameterPatch(updates: Partial<Conversation>):
     GENERATION_PARAMETER_KEYS.some((key) => hasOwnProperty(updates, key))
 }
 
+function applyConversationUpdates(conversation: Conversation, updates: Partial<Conversation>): Conversation {
+  const next = { ...conversation, ...applyConversationResourceSelectionUpdates(conversation, updates) }
+  if (updates.messages) Object.assign(next, retainConversationMessages(conversation, updates.messages))
+  if (updateContainsGenerationParameterPatch(updates)) {
+    const overrides = mergeGenerationParameterOverrides(conversation, updates)
+    if (overrides) next.generationParameterOverrides = overrides
+    else delete next.generationParameterOverrides
+  }
+  return next
+}
+
 export function buildConversationRecord(providerId: string, model: string): Conversation {
   const { settings, providers } = useSettingsStore.getState()
   const provider = providers.find((item) => item.id === providerId)
@@ -225,6 +236,12 @@ export function buildConversationRecord(providerId: string, model: string): Conv
   }
 }
 
+interface ConversationModelSwitchOptions {
+  rememberPreference?: boolean
+  routingPlan?: ModelRoutingPlan
+  skillUpdates?: ConversationSkillUpdates
+}
+
 interface ChatState {
   conversations: Conversation[]
   draftConversationIds: ReadonlySet<string>
@@ -250,7 +267,7 @@ interface ChatState {
   getPendingHistoryRemoval: (id: string) => Promise<unknown> | undefined
   rename: (id: string, title: string) => Promise<boolean>
   updateConversation: (id: string, updates: Partial<Conversation>) => void
-  switchConversationModel: (id: string, providerId: string, model: string, options?: { rememberPreference?: boolean; routingPlan?: ModelRoutingPlan }) => boolean
+  switchConversationModel: (id: string, providerId: string, model: string, options?: ConversationModelSwitchOptions) => boolean
   removeMessage: (convId: string, msgId: string) => void
   removeMessages: (convId: string, messageIds: ReadonlySet<string>) => number
   selectAnswerVersion: (convId: string, msgId: string) => Promise<void>
@@ -652,20 +669,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   updateConversation: (id: string, updates: Partial<Conversation>) => {
     if (isConversationStoreRestoreBlocked() || isConversationLocked(id)) return
-    const shouldMergeParameterOverrides = updateContainsGenerationParameterPatch(updates)
     set((state) => {
       const updated = state.conversations.map((c) => {
         if (c.id !== id) return c
-        const next: Conversation = { ...c, ...applyConversationResourceSelectionUpdates(c, updates), updatedAt: Date.now() }
-        if (updates.messages) Object.assign(next, retainConversationMessages(c, updates.messages))
-        if (shouldMergeParameterOverrides) {
-          const generationParameterOverrides = mergeGenerationParameterOverrides(c, updates)
-          if (generationParameterOverrides) {
-            next.generationParameterOverrides = generationParameterOverrides
-          } else {
-            delete next.generationParameterOverrides
-          }
-        }
+        const next = applyConversationUpdates(c, updates)
+        next.updatedAt = Date.now()
         return next
       })
       persistEditedConversation(updated, id, state.draftConversationIds.has(id), updates.messages ? true : undefined)
@@ -673,7 +681,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })
   },
 
-  switchConversationModel: (id: string, providerId: string, model: string, options?: { rememberPreference?: boolean; routingPlan?: ModelRoutingPlan }) => {
+  switchConversationModel: (id, providerId, model, options) => {
     if (isConversationStoreRestoreBlocked() || isConversationLocked(id) || hasActiveStream(id)) return false
     if (!get().conversations.some((conversation) => conversation.id === id)) return false
     const nextModel = model.trim()
@@ -694,21 +702,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const upstreamModel = resolveProviderModelAlias(provider, nextModel)
     const modelConfig = getModelConfig(upstreamModel, provider.type, provider)
     set((state) => {
-      const updated = state.conversations.map((c) => {
-        if (c.id !== id) return c
-        const currentProvider = providers.find((item) => item.id === c.providerId)
-        const currentUpstreamModel = currentProvider ? resolveProviderModelAlias(currentProvider, c.model ?? '') : c.model ?? ''
-        const currentModelConfig = getModelConfig(currentUpstreamModel, currentProvider?.type, currentProvider)
-        const currentRanges = resolveConversationGenerationParameterRanges({
-          provider: currentProvider,
-          model: currentUpstreamModel,
-          reasoningEffort: c.reasoningEffort,
-          temperature: c.temperature,
-          topP: c.topP,
-          topK: c.topK,
-          maxTokens: c.maxTokens,
-          modelConfig: currentModelConfig,
-        })
+      const updated = state.conversations.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        // Apply the skill only after the switch is allowed, before clamping to the target model.
+        const c = options?.skillUpdates ? applyConversationUpdates(conversation, options.skillUpdates) : conversation
         const currentOverrides = resolveStoredGenerationParameterOverrides(c)
         const nextReasoningEffort = resolveConversationReasoningEffort(provider, nextModel, c.reasoningEffort)
         const nextRanges = resolveConversationGenerationParameterRanges({

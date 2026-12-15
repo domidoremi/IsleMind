@@ -155,6 +155,11 @@ export interface Conversation {
   updatedAt: number
 }
 
+export type ConversationSkillUpdates = Partial<Pick<Conversation,
+  'skillIds' | 'skillSnapshot' | 'systemPrompt' | 'enabledTools' | 'knowledgeSources' |
+  'providerId' | 'model' | 'temperature' | 'maxTokens' | 'generationParameterOverrides'
+>>
+
 export type MessageRole = 'user' | 'assistant'
 export type MessageStatus = 'sending' | 'streaming' | 'done' | 'error' | 'cancelled'
 export type ConversationProviderModelMode = 'inherited' | 'manual'

@@ -150,6 +150,32 @@ it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted'] as const
   } finally { if (state !== 'unmounted') await view.unmount() }
 })
 
+it.each([false, true])('applies a model-bound skill and its draft only when the model switch succeeds (%s)', async switched => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const provider = { id: 'p', type: 'openai' as const, name: 'P', apiKey: '', models: ['gpt-4o'], enabled: true }
+  const boundSkill = { ...skill, providerId: provider.id, model: 'gpt-4o', firstUserMessage: 'Start here' }
+  const snapshot = {
+    skillIds: [skill.id], names: [skill.name], systemPrompt: skill.systemPrompt, variables: {},
+    providerId: provider.id, model: boundSkill.model, firstUserMessage: boundSkill.firstUserMessage,
+  }
+  const conversationUpdates = { skillSnapshot: snapshot, systemPrompt: skill.systemPrompt, providerId: provider.id, model: boundSkill.model }
+  jest.mocked(listSkills).mockReset().mockResolvedValue([boundSkill])
+  jest.mocked(applySkillStack).mockReturnValueOnce({ snapshot, conversationUpdates })
+  const props = { ...options(), runtimeConversation: conversation, providers: [provider] }
+  jest.mocked(props.switchConversationModel).mockReturnValueOnce(switched)
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    await act(async () => { view.result.current.composerCommands.find(item => item.id === `skill-${skill.id}`)?.run?.() })
+    expect(props.updateConversation).not.toHaveBeenCalled()
+    expect(props.switchConversationModel).toHaveBeenCalledWith(conversation.id, provider.id, boundSkill.model, {
+      rememberPreference: false, skillUpdates: conversationUpdates,
+    })
+    expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(switched ? 1 : 0)
+    if (switched) expect(props.applyQuickStartDraft).toHaveBeenCalledWith(boundSkill.firstUserMessage)
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: switched ? 'skills.applied' : 'skills.applyFailed' }))
+  } finally { await view.unmount() }
+})
+
 it('reloads a saved skill when reopening the chat after a failed list refresh', async () => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const props = options()

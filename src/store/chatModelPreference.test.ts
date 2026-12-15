@@ -1,4 +1,5 @@
 import type { Conversation } from '@/types/chatContracts'
+import { getModelConfig } from '@/types/modelCatalog'
 import type { ConversationStorePersistencePort } from '@/modules/conversations'
 import { bindConversationStorePersistence, releaseConversationStorePersistence } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import { lockConversation, resetConversationLocksForTests } from '@/services/conversationLock'
@@ -15,6 +16,17 @@ const mockSettingsState = {
   settings: { defaultTemperature: 0.2, defaultMaxTokens: 128 },
   providers: [{ id: 'p', type: 'openai' as const, name: 'P', apiKey: '', models: ['gpt-4o', 'gpt-4o-mini'], enabled: true }],
   rememberPreferredModel: jest.fn(async () => undefined),
+}
+
+function skillSwitchOptions() {
+  const fields = {
+    skillIds: ['review'], systemPrompt: 'Review this', enabledTools: ['app_info'], knowledgeSources: ['doc'],
+    providerId: 'p', model: ' gpt-4o ', temperature: -1, maxTokens: 100000,
+  }
+  return { rememberPreference: false, skillUpdates: {
+    ...fields, skillSnapshot: { ...fields, names: ['Review'], variables: { topic: 'code' } },
+    generationParameterOverrides: { temperature: true, maxTokens: true },
+  } }
 }
 
 describe('explicit Chat model preference saves', () => {
@@ -51,12 +63,37 @@ describe('explicit Chat model preference saves', () => {
     release()
     expect(useChatStore.getState().conversations[0].model).toBe('gpt-4o')
   })
-  it('does not cancel or change an already-running reply when a model is selected', () => {
+  it('saves the skill and normalized model together while preserving the original skill snapshot', async () => {
+    useChatStore.setState({ conversations: [{
+      ...source, providerId: 'p', model: 'gpt-4o-mini', topP: 0.7, generationParameterOverrides: { topP: true },
+      routingPlan: { schema: 'islemind.model-routing-plan.v1', id: 'old', name: 'Old', mode: 'fixed',
+        primary: { providerId: 'p', model: 'gpt-4o-mini' }, crossProvider: 'ask' },
+      resourceScopeOverride: { schema: 'islemind.conversation-resource-scope.v1', tools: 'none', knowledge: 'none' },
+    }] })
+    expect(useChatStore.getState().switchConversationModel('c', 'p', ' gpt-4o ', skillSwitchOptions())).toBe(true)
+    await Promise.resolve()
+    expect(saveRecord).toHaveBeenCalledTimes(1)
+    for (const record of [useChatStore.getState().conversations[0], saveRecord.mock.calls[0][0]]) {
+      expect(record).toMatchObject({
+        ...skillSwitchOptions().skillUpdates, model: 'gpt-4o', providerModelMode: 'manual', messages: source.messages,
+        temperature: 0, maxTokens: getModelConfig('gpt-4o', 'openai').maxOutputTokens, topP: 0.7,
+        generationParameterOverrides: { temperature: true, maxTokens: true, topP: true },
+        resourceScopeOverride: { tools: 'selected', knowledge: 'selected' },
+      })
+      expect(record.routingPlan).toBeUndefined()
+    }
+    expect(mockSettingsState.rememberPreferredModel).not.toHaveBeenCalled()
+  })
+  it.each(['model', 'skill'] as const)('does not change the conversation or cancel an active reply on %s selection', async selection => {
     const controller = new AbortController()
     setActiveStream('c', { controller, messageId: 'a' })
-    expect(useChatStore.getState().switchConversationModel('c', 'p', 'gpt-4o')).toBe(false)
+    const original = { ...source }
+    const options = selection === 'skill' ? skillSwitchOptions() : undefined
+    expect(useChatStore.getState().switchConversationModel('c', 'p', 'gpt-4o', options)).toBe(false)
+    await Promise.resolve()
     expect(controller.signal.aborted).toBe(false)
     expect(useChatStore.getState().conversations[0]).toBe(source)
+    expect(source).toEqual(original)
     expect(mockSettingsState.rememberPreferredModel).not.toHaveBeenCalled()
     expect(saveRecord).not.toHaveBeenCalled()
   })

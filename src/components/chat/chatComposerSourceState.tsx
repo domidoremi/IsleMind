@@ -7,7 +7,7 @@ import { isSkillSelectableWithWorkflowSkillState } from '@/bootstrap/workflowSki
 import { hasProviderModelAccessRules, resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
-import type { Attachment, CommandReference, Conversation } from '@/types/chatContracts'
+import type { Attachment, CommandReference, Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
 import type { MemoryItem } from '@/types/contextContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { SettingsModelDisplayAlias } from '@/types/settingsContracts'
@@ -48,7 +48,7 @@ interface ChatComposerSourceStateOptions {
   providers: AIProvider[]
   runtimeConversation: Conversation | null
   settings: ComposerSourceSettings
-  switchConversationModel: (id: string, providerId: string, model: string, options?: { rememberPreference?: boolean }) => boolean
+  switchConversationModel: (id: string, providerId: string, model: string, options: { rememberPreference: false; skillUpdates: ConversationSkillUpdates }) => boolean
   t: TFunction
   updateConversation: (id: string, updates: Partial<Conversation>) => void
 }
@@ -114,19 +114,17 @@ export function useChatComposerSourceState({
     const variableValues = await collectSkillVariableValues(nextSkills, signal)
     if (signal.aborted || !variableValues) return
     const result = applySkillStack({ conversation: runtimeConversation, providers, skills: nextSkills, variables: variableValues })
-    let snapshotProvider: AIProvider | undefined
-    if (result.snapshot.providerId && result.snapshot.model) {
-      snapshotProvider = providers.find((item) => item.id === result.snapshot.providerId)
-      if (!snapshotProvider || !resolveProviderModelAliasAccess({ provider: snapshotProvider, model: result.snapshot.model, settings: modelAccessSettings }).allowed) {
-        return
-      }
-    }
-    updateConversation(runtimeConversation.id, result.conversationUpdates)
-    if (result.snapshot.providerId && result.snapshot.model) {
-      const switched = switchConversationModel(runtimeConversation.id, result.snapshot.providerId, result.snapshot.model, { rememberPreference: false })
+    const { providerId, model } = result.snapshot
+    if (providerId && model) {
+      const provider = providers.find((item) => item.id === providerId)
+      const switched = provider && resolveProviderModelAliasAccess({ provider, model, settings: modelAccessSettings }).allowed &&
+        switchConversationModel(runtimeConversation.id, providerId, model, { rememberPreference: false, skillUpdates: result.conversationUpdates })
       if (!switched) {
+        dialog.toast({ title: t('skills.applyFailed'), tone: 'amber' })
         return
       }
+    } else {
+      updateConversation(runtimeConversation.id, result.conversationUpdates)
     }
     if (result.snapshot.firstUserMessage?.trim()) applyQuickStartDraft(result.snapshot.firstUserMessage)
     dialog.toast({ title: t('skills.applied'), message: result.snapshot.names.join(' + '), tone: 'mint' })

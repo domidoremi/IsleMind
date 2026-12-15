@@ -5,7 +5,7 @@ import {
   type ConversationGenerationParameterRangeInput,
   type ConversationGenerationParameterRanges,
 } from '@/modules/providers'
-import type { Conversation } from '@/types/chatContracts'
+import type { Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
 import type { ConversationSkillMutationOptions, SkillDefinition, SkillSnapshot } from '@/types/skillContracts'
 import { parseAgentSkillMarkdown } from './agentSkillMarkdown'
@@ -26,7 +26,7 @@ export interface SkillApplyInput {
 
 export interface SkillApplyResult {
   snapshot: SkillSnapshot
-  conversationUpdates: Partial<Conversation>
+  conversationUpdates: ConversationSkillUpdates
 }
 
 const SKILL_SCHEMA = 'islemind.skill.v1'
@@ -307,7 +307,7 @@ export function createConversationSkillPolicy(
       firstUserMessage,
       expectedReplyFormat,
     }
-    const conversationUpdates: Partial<Conversation> = {
+    const conversationUpdates: ConversationSkillUpdates = {
       skillIds: snapshot.skillIds,
       skillSnapshot: snapshot,
       systemPrompt,
