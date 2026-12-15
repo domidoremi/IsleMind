@@ -105,6 +105,20 @@ it.each(['cancel', 'evaluation failure', 'no session'] as const)(
   },
 )
 
+it.each(['interrupted', 'rejected'])('excludes %s delegation requests from partial answers', async scenario => {
+  const persistence = createInMemoryRunStore()
+  const gateway: ProviderGateway = { describe: () => undefined, async *stream() {
+    yield { type: 'text-delta', text: '<islemind_dele' }
+    yield { type: 'text-delta', text: 'gate>{"tasks":[{"agentId":"child","task":"private task"}]}' }
+    if (scenario === 'interrupted') throw new Error('Disconnected')
+    yield { type: 'text-delta', text: '</islemind_delegate>' }
+  } }
+  const runtime = createAssistantRuntime({ persistence, providerGateway: gateway, clock: { now: () => 1 }, ids: { next: () => 'unused' } })
+  await runtime.execute({ runId, request, context })
+  expect(await persistence.get(runId)).toMatchObject({ status: 'failed',
+    checkpoint: { outputText: '', streamEventCount: scenario === 'interrupted' ? 2 : 3 } })
+})
+
 it.each(['failed', 'cancelled'] as const)('checkpoints only confirmed activity output when %s', async outcome => {
   const persistence = createInMemoryRunStore()
   const runtime = createAssistantRuntime({ persistence, clock: { now: () => 1 }, ids: { next: () => 'unused' },

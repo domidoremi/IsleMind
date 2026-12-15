@@ -32,7 +32,7 @@ import { createAssistantRunRouteDetails } from './application/actualExecutionAtt
 import { HARNESS_ENGINE_VERSION } from './application/runBudget'
 import { freezeAgentDefinition, type FrozenAgentDefinition } from './agentDefinition'
 import { createHarnessCheckpoint, firstProviderDispatchRecovery, matchesSummaryRecoverySnapshot, matchesSummaryRecoveryTarget, type HarnessCheckpoint } from './harnessCheckpoint'
-import { collaborationContinuation, delegationRequest, emptyDelegation, narrowChildDefinition, parseDelegation } from './agentCollaboration'
+import { collaborationContinuation, DELEGATE_OPERATION, delegationRequest, emptyDelegation, narrowChildDefinition, parseDelegation } from './agentCollaboration'
 import type {
   AssistantActivityContinuationIdentity,
   AssistantContextPlanReceipt,
@@ -1415,7 +1415,8 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
       if (active.cancellationRequested) return cancelledResult(active)
       if (active.pauseRequested) return await pausedResult(active)
       const outputStart = initialTurn ? 0 : active.outputText.length
-      active.answerBeforeToolTurn = initialTurn && (initialTurn.calls.length || initialTurn.outputText.includes(TOOL_CALL_PREFIX)) ? '' : undefined
+      active.answerBeforeToolTurn = initialTurn && (initialTurn.calls.length || initialTurn.outputText.includes(TOOL_CALL_PREFIX)
+        || initialTurn.outputText.includes(DELEGATE_TAG)) ? '' : undefined
       let calls: readonly import('./contracts').AssistantModelOperationProviderCall[] = initialTurn?.calls ?? []
       let reasoningReplay: readonly ChatReasoningReplayPart[] = initialTurn?.reasoningReplay ?? Object.freeze([])
       let turnOutput = initialTurn?.outputText
@@ -1460,7 +1461,7 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
             active.text.retainJson('reasoning', event.reasoningReplay)
             reasoningReplay = freezeReasoningReplay(event.reasoningReplay)
           }
-          applyStreamEvent(active, event, maxOutputChars, modelOperationSession ? outputStart : undefined)
+          applyStreamEvent(active, event, maxOutputChars, outputStart)
           await record(active, 'stream.event', journalDataForStreamEvent(event), {
             ...producingRoutePatch(active, event),
             checkpoint: answerCheckpoint(active),
@@ -2131,6 +2132,7 @@ function answerCheckpoint(active: ActiveRun): AssistantRunCheckpoint {
 }
 
 const TOOL_CALL_PREFIX = '<islemind_tool_call'
+const DELEGATE_TAG = `<${DELEGATE_OPERATION}>`
 
 function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars: number, operationTurnStart?: number): void {
   active.streamEventCount += streamEventCount(event)
@@ -2150,9 +2152,11 @@ function applyStreamEvent(active: ActiveRun, event: StreamEvent, maxOutputChars:
   const delta = event.text.slice(0, remaining)
   const output = active.outputText + delta
   // Only scan new text and the overlap needed for a tag split across deltas.
-  if (operationTurnStart !== undefined && active.answerBeforeToolTurn === undefined
-    && output.includes(TOOL_CALL_PREFIX, Math.max(operationTurnStart, active.outputText.length - TOOL_CALL_PREFIX.length + 1))) {
-    active.answerBeforeToolTurn = output.slice(0, operationTurnStart)
+  if (operationTurnStart !== undefined && active.answerBeforeToolTurn === undefined) {
+    const scanFrom = Math.max(operationTurnStart, active.outputText.length - Math.max(TOOL_CALL_PREFIX.length, DELEGATE_TAG.length) + 1)
+    if (output.includes(DELEGATE_TAG, scanFrom) || (active.operationSession && output.includes(TOOL_CALL_PREFIX, scanFrom))) {
+      active.answerBeforeToolTurn = output.slice(0, operationTurnStart)
+    }
   }
   active.text.retainOutput(output, delta)
   active.outputText = output
