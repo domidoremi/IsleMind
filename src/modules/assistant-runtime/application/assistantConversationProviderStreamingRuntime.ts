@@ -75,8 +75,8 @@ export interface AssistantConversationProviderStreamingRuntimeInput<
       readonly onExecutionTarget?: ProviderExecutionTargetObserver
     },
   ) => Promise<void>
-  readonly completionFailed: (error: unknown) => void
-  readonly providerFailed: (error: TProviderError) => void
+  readonly completionFailed: (error: unknown, isCurrent?: () => boolean) => void | Promise<void>
+  readonly providerFailed: (error: TProviderError, isCurrent?: () => boolean) => void | Promise<void>
   readonly citations: (citations: TCitations) => void
   readonly startFailed: (error: unknown, isCurrent?: () => boolean) => void | Promise<void>
 }
@@ -203,14 +203,16 @@ export function createAssistantConversationProviderStreamingRuntime<
             ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
           }).catch((error) => {
             if (!release()) return
-            if (!isCancelled(input, providerController)) input.completionFailed(error)
+            if (!isCancelled(input, providerController)) return input.completionFailed(error, isCurrent)
           })
         },
         (error) => {
           if (terminalCallbackStarted) return
           terminalCallbackStarted = true
           if (!release()) return
-          if (!isCancelled(input, providerController)) input.providerFailed(error)
+          if (!isCancelled(input, providerController)) {
+            completion = Promise.resolve(input.providerFailed(error, isCurrent))
+          }
         },
         (citations) => {
           if (terminalCallbackStarted || !isCurrent() || isCancelled(input, providerController)) return

@@ -52,14 +52,15 @@ const results = [];
 for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], ['external'], ['ui-stop'],
   ['pause', 'flush-error'], ['pause', 'other-chat'],
   ['pause', 'failure'], ['pause', 'success'], ['external', 'failure'], ['ui-stop', 'success'], ['none', 'failure'],
-  ['none', 'disconnect'], ['none', 'silent'], ['none', 'replaced'], ['none', 'retry-after-flush']]) {
+  ['none', 'disconnect'], ['none', 'silent'], ['none', 'replaced'], ['none', 'retry-after-flush'],
+  ['none', 'retry-after-error']]) {
   currentId = 'conv';
   const caller = new AbortController();
   let resolveDone;
   let rejectDone;
   const providerDone = new Promise((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
   const disconnect = new Error('connection closed');
-  const missingTerminal = ['disconnect', 'silent', 'replaced', 'retry-after-flush'].includes(pending);
+  let reportProviderError;
   let transportSignal;
   let providerRequest;
   const events = [];
@@ -81,10 +82,13 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
         transportSignal = prepared.request.signal;
         if (transportSignal !== input.requestController.signal) throw new Error('Mismatched dispatch signals');
         transportSignal.addEventListener('abort', () => resolveDone());
-        if (missingTerminal) {
+        if (operation === 'none') {
           const streaming = createAssistantConversationProviderStreamingRuntime({
             createProjection: () => ({ flush() {} }),
-            dispatch: async () => ({ controller: input.requestController, done: providerDone }),
+            async dispatch(_request, _chunk, _done, onError) {
+              reportProviderError = onError;
+              return { controller: input.requestController, done: providerDone };
+            },
             getActiveStream, setActiveStream, clearActiveStream, isMessageCancelled: () => false,
           });
           return { kind: 'dispatched', streamingOutcome: await streaming.start({ ...input, ...lifecycle, request: prepared.request }) };
@@ -113,7 +117,9 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
   assert.equal(providerRequest.systemPrompt, operation === 'pause' ? 'system\n\nretrieved context\n\nMODEL_OPERATION_CATALOG_JSON=fixture' : 'system');
   assert.equal(providerRequest.contextPrompt, operation === 'pause' ? undefined : 'retrieved context', 'Canonical context must not be sent twice');
   // Interrupt after the terminal callback starts but before its checkpoint continuation runs.
-  if (pending === 'failure') lifecycle.providerFailed(new Error('late failure'));
+  if (pending === 'failure' || pending === 'retry-after-error') {
+    (reportProviderError ?? lifecycle.providerFailed)(new Error('late failure'));
+  }
   const finalizing = pending === 'success' ? lifecycle.complete({ text: 'answer' }, {}) : undefined;
   if (operation === 'external') caller.abort();
   else if (operation === 'ui-stop') {
@@ -122,7 +128,9 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
   }
   else if (pending === 'disconnect') rejectDone(disconnect);
   else if (operation === 'none') {
-    if (pending === 'replaced') setActiveStream('conv', { controller: new AbortController(), messageId: 'answer' });
+    if (pending === 'replaced' || pending === 'retry-after-error') {
+      setActiveStream('conv', { controller: new AbortController(), messageId: 'answer' });
+    }
     resolveDone();
     if (pending === 'retry-after-flush') {
       await providerDone;
@@ -136,7 +144,7 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
   const expectedRecovery = pending === 'retry' ? [id, 'paused', true, false] : [id, 'paused', true];
   assert.deepEqual(recovered.splice(0), operation === 'pause' ? [expectedRecovery] : [], id);
   assert.deepEqual(errors.splice(0), pending === 'flush-error' ? ['messageBubble.pausedResponse'] : [], id);
-  if (pending === 'retry' || pending === 'replaced' || pending === 'retry-after-flush') {
+  if (['retry', 'replaced', 'retry-after-flush', 'retry-after-error'].includes(pending)) {
     assert.equal(getActiveStream('conv')?.controller.signal.aborted, false);
     clearActiveStream('conv');
   }

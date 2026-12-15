@@ -369,6 +369,39 @@ describe('provider stream cancellation boundaries', () => {
     expect(first.state.active).toBeUndefined()
   })
 
+  it.each(['provider', 'completion'] as const)(
+    'keeps the pending %s failure current until a retry takes ownership',
+    async (source) => {
+      const first = createStreamingHarness()
+      const retry = createStreamingHarness()
+      let finish!: () => void
+      const pending = new Promise<void>((resolve) => { finish = resolve })
+      const failure = new Error('failed')
+      const project = jest.fn((_error: unknown, _isCurrent?: () => boolean) => pending)
+      await first.runtime.start({ ...first.input, providerFailed: project, completionFailed: project })
+      if (source === 'provider') first.callbacks.error(failure)
+      else {
+        jest.mocked(first.input.complete).mockRejectedValueOnce(failure)
+        first.callbacks.complete({ text: 'first answer' })
+      }
+      first.resolveDone()
+      await first.handle.done
+      await Promise.resolve()
+      expect(project).toHaveBeenCalledTimes(1)
+      const [error, isCurrent] = project.mock.calls[0]
+      expect(error).toBe(failure)
+      expect(isCurrent?.()).toBe(true)
+      first.dependencies.dispatch = retry.dependencies.dispatch
+      await first.runtime.start(retry.input)
+      retry.callbacks.complete({ text: 'new answer' })
+      retry.resolveDone()
+      await retry.handle.done
+      expect(isCurrent?.()).toBe(false)
+      finish()
+      await pending
+    },
+  )
+
   it('keeps pending completion current after transport settlement only until a retry starts', async () => {
     const first = createStreamingHarness()
     const retry = createStreamingHarness()
@@ -544,7 +577,7 @@ describe('provider stream cancellation boundaries', () => {
     await Promise.resolve()
 
     expect(harness.input.completionFailed).toHaveBeenCalledTimes(1)
-    expect(harness.input.completionFailed).toHaveBeenCalledWith(error)
+    expect(harness.input.completionFailed).toHaveBeenCalledWith(error, expect.any(Function))
     expect(harness.state.active).toBeUndefined()
     expect(harness.projection.flush).toHaveBeenCalled()
     harness.callbacks.complete({ text: 'late answer' })

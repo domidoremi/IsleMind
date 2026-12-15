@@ -311,24 +311,26 @@ export function createConversationAssistantDurableExecutionRuntime(
         }
         const settleFailureAfterCheckpoint = (
           error: unknown,
-          callback: () => void,
+          callback: () => void | Promise<void>,
+          isCurrent?: () => boolean,
         ) => {
-          const projectFailure = () => {
+          terminalLifecycleStarted = true
+          const projectFailure = async () => {
             if (signal.aborted || input.requestController.signal.aborted || observeUserStop()) {
               settleActivity({ outcome: 'cancelled' })
               return
             }
-            let callbackResult: void | PromiseLike<void>
+            if (!isConversationStoreRevisionCurrent(revision) || (isCurrent && !isCurrent())) {
+              failActivity(error)
+              return
+            }
             try {
-              callbackResult = callback()
+              await callback()
             } catch (callbackError) {
               failActivity(callbackError)
               return
             }
-            return Promise.resolve(callbackResult).then(
-              () => failActivity(error),
-              (callbackError) => failActivity(callbackError),
-            )
+            failActivity(error)
           }
           return checkpointTail.then(projectFailure, projectFailure)
         }
@@ -507,20 +509,14 @@ export function createConversationAssistantDurableExecutionRuntime(
                       throw error
                     }
                   },
-                  completionFailed(error: Parameters<typeof lifecycle.completionFailed>[0]) {
-                    terminalLifecycleStarted = true
-                    settleFailureAfterCheckpoint(error, () => lifecycle.completionFailed(error))
+                  completionFailed(error: unknown, isCurrent?: () => boolean) {
+                    return settleFailureAfterCheckpoint(error, () => lifecycle.completionFailed(error), isCurrent)
                   },
-                  providerFailed(error: Parameters<typeof lifecycle.providerFailed>[0]) {
-                    terminalLifecycleStarted = true
-                    settleFailureAfterCheckpoint(error, () => lifecycle.providerFailed(error))
+                  providerFailed(error: Parameters<typeof lifecycle.providerFailed>[0], isCurrent?: () => boolean) {
+                    return settleFailureAfterCheckpoint(error, () => lifecycle.providerFailed(error), isCurrent)
                   },
-                  startFailed(error: Parameters<typeof lifecycle.startFailed>[0], isCurrent?: () => boolean) {
-                    terminalLifecycleStarted = true
-                    return settleFailureAfterCheckpoint(error, () => {
-                      if (!isConversationStoreRevisionCurrent(revision) || (isCurrent && !isCurrent())) return
-                      return lifecycle.startFailed(error)
-                    })
+                  startFailed(error: unknown, isCurrent?: () => boolean) {
+                    return settleFailureAfterCheckpoint(error, () => lifecycle.startFailed(error), isCurrent)
                   },
                 }
                 return durableLifecycle
