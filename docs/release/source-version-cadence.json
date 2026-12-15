@@ -17,20 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.187",
-  "sourceAndroidVersionCode": 312,
-  "includedThroughCommit": "aebdcd3d3fa7c358e2bdf5b5ada109cd5de17623",
+  "sourceVersion": "1.1.188",
+  "sourceAndroidVersionCode": 313,
+  "includedThroughCommit": "2c5e68bfa3de0f452cbf84a3038cd6572a486287",
   "lastUpdate": {
     "date": "2026-12-15",
-    "previousVersion": "1.1.186",
-    "previousVersionCommit": "06a946eb825ede109eb9862c9a5b7d0d5a42da93",
-    "previousIncludedThroughCommit": "06d6fe23e3cb6befa625d412f53bac525204bf13",
+    "previousVersion": "1.1.187",
+    "previousVersionCommit": "5b763feb7dc969e5987d41b516a4c70098d7d406",
+    "previousIncludedThroughCommit": "aebdcd3d3fa7c358e2bdf5b5ada109cd5de17623",
     "verifiedLatestPushes": [
-      "27f54fad191746ab12bd0f2f2765e4f130acdaa6",
-      "a685d9a954454e626fbfd3f8bb2e55001a931682",
-      "aebdcd3d3fa7c358e2bdf5b5ada109cd5de17623"
+      "0087a5a015c2903c6619cfe8045c27d57dba10e0",
+      "16e6bfe1e5a15fec044f84e009434d4077975a66",
+      "179a60ce0604d510eac82bae3616fb3a374bae1c",
+      "2c5e68bfa3de0f452cbf84a3038cd6572a486287"
     ],
-    "checkpointReason": "离开对话或恢复备份后，等待中的技能仍可能改写对话的系统提示词。本次修复取消过期应用，避免默认技能重复写入，并允许创建或读取失败后重试。对话切换、技能保存、来源缓存的离线回归、产品兼容性及 TypeScript 检查通过。Android、iOS 真机、浏览器交互、完整备份恢复和真实存储故障还没验证。"
+    "checkpointReason": "技能应用被拒时可能改写部分对话设置或覆盖草稿，直接影响用户数据。本次修复先校验技能指定的服务商和模型，切换成功后一起更新对话设置，拒绝修改时保留草稿。关闭技能会隐藏入口并取消待应用操作。技能应用、来源缓存、会话历史、模型选择与偏好的离线回归、聊天会话、产品兼容性及 TypeScript 检查通过。Android、iOS 真机、浏览器交互、真实模型请求、完整备份恢复和实际磁盘故障还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
