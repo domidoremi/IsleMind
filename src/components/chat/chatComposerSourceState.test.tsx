@@ -197,29 +197,44 @@ it('keeps the draft when the chat rejects a skill after variable confirmation', 
   } finally { await view.unmount() }
 })
 
-it.each([false, true])('applies a model-bound skill and its draft only when the model switch succeeds (%s)', async switched => {
+it.each([
+  { name: 'both fields', binding: { providerId: 'p', model: 'gpt-4o' }, current: {}, accepted: true },
+  { name: 'provider only', binding: { providerId: 'p' }, current: { providerId: 'old', model: 'gpt-4o' }, accepted: true },
+  { name: 'model only', binding: { model: 'short' }, current: { providerId: 'p', model: 'old' }, accepted: true },
+  { name: 'missing provider', binding: { model: 'gpt-4o' }, current: {}, accepted: false },
+  { name: 'missing model', binding: { providerId: 'p' }, current: {}, accepted: false },
+  { name: 'new provider lacks current model', binding: { providerId: 'p' }, current: { model: 'unknown' }, accepted: false },
+  { name: 'current provider lacks new model', binding: { model: 'unknown' }, current: { providerId: 'p' }, accepted: false },
+  { name: 'disabled provider', binding: { providerId: 'p', model: 'gpt-4o' }, current: {}, accepted: false, disabled: true },
+  { name: 'blocked alias target', binding: { model: 'short' }, current: { providerId: 'p' }, accepted: false, blocked: true },
+  { name: 'switch refused', binding: { providerId: 'p', model: 'gpt-4o' }, current: {}, accepted: false, refused: true },
+])('applies a skill and its draft only with a usable model binding ($name)', async ({ binding, current, accepted, disabled, blocked, refused }) => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
-  const provider = { id: 'p', type: 'openai' as const, name: 'P', apiKey: '', models: ['gpt-4o'], enabled: true }
-  const boundSkill = { ...skill, providerId: provider.id, model: 'gpt-4o', firstUserMessage: 'Start here' }
+  const provider = { id: 'p', type: 'openai' as const, name: 'P', apiKey: '', models: ['gpt-4o'], enabled: !disabled,
+    modelCatalogKnown: true, modelAliases: [{ alias: 'short', model: 'gpt-4o' }] }
+  const boundSkill = { ...skill, ...binding, firstUserMessage: 'Start here' }
   const snapshot = {
     skillIds: [skill.id], names: [skill.name], systemPrompt: skill.systemPrompt, variables: {},
-    providerId: provider.id, model: boundSkill.model, firstUserMessage: boundSkill.firstUserMessage,
+    ...binding, firstUserMessage: boundSkill.firstUserMessage,
   }
-  const conversationUpdates = { skillSnapshot: snapshot, systemPrompt: skill.systemPrompt, providerId: provider.id, model: boundSkill.model }
+  const conversationUpdates = { skillSnapshot: snapshot, systemPrompt: skill.systemPrompt, ...binding }
   jest.mocked(listSkills).mockReset().mockResolvedValue([boundSkill])
   jest.mocked(applySkillStack).mockReturnValueOnce({ snapshot, conversationUpdates })
-  const props = { ...options(), runtimeConversation: conversation, providers: [provider] }
-  jest.mocked(props.switchConversationModel).mockReturnValueOnce(switched)
+  const props = { ...options(), runtimeConversation: { ...conversation, ...current }, providers: [provider],
+    modelAccessSettings: blocked ? { modelBlocklist: ['gpt-4o'] } : {} }
+  jest.mocked(props.switchConversationModel).mockReturnValueOnce(!refused)
   const view = await renderHook(useChatComposerSourceState, { initialProps: props })
   try {
     await act(async () => { view.result.current.composerCommands.find(item => item.id === `skill-${skill.id}`)?.run?.() })
     expect(props.updateConversation).not.toHaveBeenCalled()
-    expect(props.switchConversationModel).toHaveBeenCalledWith(conversation.id, provider.id, boundSkill.model, {
-      rememberPreference: false, skillUpdates: conversationUpdates,
-    })
-    expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(switched ? 1 : 0)
-    if (switched) expect(props.applyQuickStartDraft).toHaveBeenCalledWith(boundSkill.firstUserMessage)
-    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: switched ? 'skills.applied' : 'skills.applyFailed' }))
+    if (accepted || refused) {
+      expect(props.switchConversationModel).toHaveBeenCalledWith(conversation.id, provider.id, binding.model ?? 'gpt-4o', {
+        rememberPreference: false, skillUpdates: conversationUpdates,
+      })
+    } else expect(props.switchConversationModel).not.toHaveBeenCalled()
+    expect(props.applyQuickStartDraft).toHaveBeenCalledTimes(accepted ? 1 : 0)
+    if (accepted) expect(props.applyQuickStartDraft).toHaveBeenCalledWith(boundSkill.firstUserMessage)
+    expect(props.dialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: accepted ? 'skills.applied' : 'skills.applyFailed' }))
   } finally { await view.unmount() }
 })
 

@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next'
 import type { ComposerCommand } from '@/components/chat/Composer'
 import type { useIsleDialog } from '@/components/ui/isle'
 import { isSkillSelectableWithWorkflowSkillState } from '@/bootstrap/workflowSkills'
-import { hasProviderModelAccessRules, resolveProviderModelAliasAccess } from '@/bootstrap/providerModelAccess'
+import { hasProviderModelAccessRules } from '@/bootstrap/providerModelAccess'
 import { knowledgeRepository } from '@/bootstrap/knowledgeRepository'
 import { applySkillStack, createBaseSkill, extractSkillVariables, listSkills, upsertSkill } from '@/presentation/features/conversations/conversationSkillCommand'
 import type { Attachment, CommandReference, Conversation, ConversationSkillUpdates } from '@/types/chatContracts'
@@ -15,7 +15,7 @@ import type { SkillDefinition } from '@/types/skillContracts'
 
 import { buildComposerCommands, buildComposerReferences, collectSkillVariableDefaults } from './chatComposerData'
 import { invalidateComposerSourceCache, loadComposerSourceSnapshot, type ComposerSourceSnapshot } from './chatComposerSourceCache'
-import { type ModelAccessSettings } from './chatModelSelection'
+import { providerHasSpecificPolicyModel, type ModelAccessSettings } from './chatModelSelection'
 import { SkillVariableDialogBody } from './SkillVariableDialogBody'
 import { useChatMessageLifetime } from './useChatMessageLifetime'
 
@@ -115,11 +115,13 @@ export function useChatComposerSourceState({
     const variableValues = await collectSkillVariableValues(nextSkills, signal)
     if (signal.aborted || !variableValues) return
     const result = applySkillStack({ conversation: runtimeConversation, providers, skills: nextSkills, variables: variableValues })
-    const { providerId, model } = result.snapshot
-    if (providerId && model) {
-      const provider = providers.find((item) => item.id === providerId)
-      const switched = provider && resolveProviderModelAliasAccess({ provider, model, settings: modelAccessSettings }).allowed &&
-        switchConversationModel(runtimeConversation.id, providerId, model, { rememberPreference: false, skillUpdates: result.conversationUpdates })
+    if (result.snapshot.providerId || result.snapshot.model) {
+      const providerId = result.snapshot.providerId ?? runtimeConversation.providerId
+      const model = result.snapshot.model ?? runtimeConversation.model
+      const provider = providerId ? providers.find((item) => item.id === providerId) : undefined
+      const switched = provider && model && provider.enabled &&
+        providerHasSpecificPolicyModel(provider, model, modelAccessSettings) &&
+        switchConversationModel(runtimeConversation.id, provider.id, model, { rememberPreference: false, skillUpdates: result.conversationUpdates })
       if (!switched) {
         dialog.toast({ title: t('skills.applyFailed'), tone: 'amber' })
         return
