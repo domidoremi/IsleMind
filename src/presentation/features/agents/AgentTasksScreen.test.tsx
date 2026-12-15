@@ -1638,6 +1638,33 @@ it('keeps Resume disabled when the current task record cannot be read until a li
   await view.unmount()
 })
 
+it('retains an instruction draft without sending it while the task record is unavailable', async () => {
+  const fx = fixture()
+  const element = () => <AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />
+  const view = await render(element())
+  await fireEvent.press(await view.findByTestId('agent-run-adjust-toggle'))
+  const send = () => view.getByRole('button', { name: 'agentTasks.sendSteering' })
+  await fireEvent.changeText(view.getByLabelText('agentTasks.steer'), 'Keep this draft')
+  expect(send()).toBeEnabled()
+
+  mockFocused = false
+  await view.rerender(element())
+  fx.mocks.get.mockRejectedValueOnce(new Error('Run read unavailable'))
+  mockFocused = true
+  await view.rerender(element())
+  await view.findByText('agentTasks.failed')
+  expect(send()).toBeDisabled()
+  await fireEvent.press(send())
+  expect(fx.mocks.steer).not.toHaveBeenCalled()
+
+  await act(async () => fx.emit({ ...fx.run, journalSequence: 3 }))
+  expect(send()).toBeEnabled()
+  expect(view.getByLabelText('agentTasks.steer').props.value).toBe('Keep this draft')
+  await fireEvent.press(send())
+  expect(fx.mocks.steer.mock.calls).toEqual([['run-1', 'Keep this draft']])
+  await view.unmount()
+})
+
 it('keeps each receipt independent of overall success and updates only the matching activity', async () => {
   const fx = fixture({ status: 'running', lifecycleCheckpoint: undefined })
   const entries: OperationActivityPage['entries'] = ['done', 'error', 'cancelled', 'pending', 'skipped', 'running'].map((status, index) => ({

@@ -259,7 +259,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
         {canSteer ? <>
           <IsleInput label={t('agentTasks.steer')} accessibilityLabel={t('agentTasks.steer')} value={steering} onChangeText={setSteering} maxLength={8_000} multiline editable={!busy} />
           {feedbackTarget === 'steering' ? feedbackNotice : null}
-          <IsleButton label={t('agentTasks.sendSteering')} disabled={busy || !steering.trim()} onPress={() => {
+          <IsleButton label={t('agentTasks.sendSteering')} disabled={busy || failed || !steering.trim()} onPress={() => {
             void command(() => runtime.steer(runId, steering), 'steered', 'steering', () => setSteering(''))
           }} />
         </> : null}
