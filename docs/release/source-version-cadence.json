@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.185",
-  "sourceAndroidVersionCode": 310,
-  "includedThroughCommit": "af5010dafa0cd9bde6a811ba6f2ec9a158279803",
+  "sourceVersion": "1.1.186",
+  "sourceAndroidVersionCode": 311,
+  "includedThroughCommit": "06d6fe23e3cb6befa625d412f53bac525204bf13",
   "lastUpdate": {
     "date": "2026-12-15",
-    "previousVersion": "1.1.184",
-    "previousVersionCommit": "7d216eb5f27f83516f6cdc3b07ed4450ba948404",
-    "previousIncludedThroughCommit": "6896f84bd6f614edc87c5a04f75bf63352d45fe7",
+    "previousVersion": "1.1.185",
+    "previousVersionCommit": "1adbe3d8ea68f92292cd7e6487813c6e0dfd0f11",
+    "previousIncludedThroughCommit": "af5010dafa0cd9bde6a811ba6f2ec9a158279803",
     "verifiedLatestPushes": [
-      "fc373253289d8fb5142c9f86c6dfdcbf90aa964f",
-      "af5010dafa0cd9bde6a811ba6f2ec9a158279803"
+      "f12ac281d5919596389eedc7638fb422ceb7e230",
+      "6a9a4ef4c3c877ecb62b5085725d6205a998833d",
+      "06d6fe23e3cb6befa625d412f53bac525204bf13"
     ],
-    "checkpointReason": "编辑回退清空多选后，旧确认仍能删除本应保留的消息。两项修复在选择变化时取消旧导出和删除确认，并在删除前核对整批消息。多选状态、命令和聊天路由的 229 项离线测试及 TypeScript 检查通过。Android、iOS 真机、浏览器交互、系统剪贴板和分享、真实模型请求及完整备份导入流程还没验证。"
+    "checkpointReason": "重新生成时回答变化可能导致误发请求，编辑旧问题时也可能覆盖新草稿并截断历史。本次修复取消这些过期操作，并在工作流保存后区分列表刷新失败，重开对话可重试。重新生成、草稿和附件、工作流提示及技能缓存的离线回归与 TypeScript 检查通过。Android、iOS 真机、浏览器交互、真实模型请求、系统文件选择器和实际存储故障还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
