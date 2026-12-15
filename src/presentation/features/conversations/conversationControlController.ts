@@ -88,14 +88,23 @@ export function createConversationControlController(
 
     // Retire the old lookup even after this live stream has been cleared.
     pendingStops.delete(conversationId)
-    // Drain both runner-level batching and the streaming store before reading
-    // partial output for terminal usage accounting.
-    active.flush?.()
-    dependencies.commitStreamingBuffers(conversationId, active.messageId)
+    // A terminal message can be visible before its stream handle settles.
+    const status = dependencies.getMessage(conversationId, active.messageId)?.status
+    if (status === 'streaming' || status === 'sending') {
+      active.flush?.()
+      dependencies.commitStreamingBuffers(conversationId, active.messageId)
+    }
     active.controller.abort()
-    dependencies.clearActiveStream(conversationId)
+    const registered = dependencies.getActiveStream(conversationId)
+    if (registered?.controller === active.controller && registered.messageId === active.messageId) {
+      dependencies.clearActiveStream(conversationId)
+    } else if (registered?.messageId === active.messageId) return
 
     const current = dependencies.getMessage(conversationId, active.messageId)
+    if (!current || (current.status !== 'streaming' && current.status !== 'sending')) {
+      dependencies.clearStreaming(conversationId, active.messageId)
+      return
+    }
     const conversation = dependencies.getConversation(conversationId)
     const inputMessages = conversation ? selectConversationRequestMessages(conversation, active.messageId)
       .filter(message => message.status !== 'error') : []
@@ -105,9 +114,9 @@ export function createConversationControlController(
     dependencies.updateMessage(conversationId, active.messageId, {
       status: 'cancelled',
       completedAt,
-      durationMs: current?.startedAt ? completedAt - current.startedAt : current?.durationMs,
+      durationMs: current.startedAt ? completedAt - current.startedAt : current.durationMs,
       ...buildConversationTerminalUsage({
-        outputText, providerUsage: current?.usage,
+        outputText, providerUsage: current.usage,
         estimateUsage: () => dependencies.buildEstimatedUsage(inputMessages, outputText),
         estimateTextTokens: dependencies.estimateTextTokens,
       }),

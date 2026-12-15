@@ -227,6 +227,38 @@ it('limits an orphaned Stop to its selected message even when a second reply app
   expect(fx.ports.finishCancelledTask).toHaveBeenCalledTimes(1)
 })
 
+it.each(['done', 'error', 'cancelled'] as const)('retires a lingering stream without cancelling a %s message', status => {
+  const fx = fixture()
+  const active = { controller: new AbortController(), messageId: fx.message.id, flush: jest.fn() }
+  fx.ports.getActiveStream = () => active
+  fx.message.status = status
+  fx.controller.stop('owned-conversation')
+
+  expect(active.controller.signal.aborted).toBe(true)
+  expect(fx.ports.clearActiveStream).toHaveBeenCalledWith('owned-conversation')
+  expect(fx.ports.clearStreaming).toHaveBeenCalledWith('owned-conversation', fx.message.id)
+  expect(active.flush).not.toHaveBeenCalled()
+  expect(fx.ports.commitStreamingBuffers).not.toHaveBeenCalled()
+  expect(fx.ports.updateMessage).not.toHaveBeenCalled()
+  expect(fx.ports.finishCancelledTask).not.toHaveBeenCalled()
+  expect(fx.ports.upsertTrace).not.toHaveBeenCalled()
+})
+
+it('keeps a new stream registered by an abort listener for the same message', () => {
+  const fx = fixture()
+  const active = { controller: new AbortController(), messageId: fx.message.id }
+  const replacement = { controller: new AbortController(), messageId: fx.message.id }
+  fx.ports.getActiveStream = () => active
+  active.controller.signal.addEventListener('abort', () => { fx.ports.getActiveStream = () => replacement })
+  fx.controller.stop('owned-conversation')
+
+  expect(active.controller.signal.aborted).toBe(true)
+  expect(fx.ports.clearActiveStream).not.toHaveBeenCalled()
+  expect(fx.ports.clearStreaming).not.toHaveBeenCalled()
+  expect(fx.ports.updateMessage).not.toHaveBeenCalled()
+  expect(fx.ports.finishCancelledTask).not.toHaveBeenCalled()
+})
+
 it.each(['empty', 'partial', 'reported'] as const)('stops live %s output without inventing or replacing usage', kind => {
   const fx = fixture()
   const abort = new AbortController()
