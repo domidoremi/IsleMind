@@ -17,23 +17,21 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.183",
-  "sourceAndroidVersionCode": 308,
-  "includedThroughCommit": "4bf51308f82c24271eab518ee4774ed25f13eee7",
+  "sourceVersion": "1.1.184",
+  "sourceAndroidVersionCode": 309,
+  "includedThroughCommit": "6896f84bd6f614edc87c5a04f75bf63352d45fe7",
   "lastUpdate": {
     "date": "2026-12-15",
-    "previousVersion": "1.1.182",
-    "previousVersionCommit": "2f546f3eb23aa7016a91456a5d78b884e0664daa",
-    "previousIncludedThroughCommit": "6cd9ad2e469078318dbb6c6ac3275c4212b53e56",
+    "previousVersion": "1.1.183",
+    "previousVersionCommit": "de90ac2e8297b9b3156fcbe77ea42264a9133284",
+    "previousIncludedThroughCommit": "4bf51308f82c24271eab518ee4774ed25f13eee7",
     "verifiedLatestPushes": [
-      "8bbfb66875078d6b817270b6368b890b7ccb2cb8",
-      "c49a6bbbb8cb41ea20b8373ab21b23185851bd9c",
-      "91bd31d0ef19bfe1b4651445c2d3e7f0c1ce3d79",
-      "64766aedb9c94177040def471e9ff855a526efa5",
-      "436a4d33159322d52d3acc3b52710ba3bc58c74d",
-      "4bf51308f82c24271eab518ee4774ed25f13eee7"
+      "dbbe102585e1e77c6dcff168baf7c243d367e998",
+      "994cbfe7bacb91f880d280183988b7fc22129ec1",
+      "017b0c02c07f9cdd3e02d4fa63fa093b528ccd49",
+      "6896f84bd6f614edc87c5a04f75bf63352d45fe7"
     ],
-    "checkpointReason": "六项聊天修复保护恢复后的消息和待处理操作。恢复前的删除、保存技能、重新生成、分支和操作确认失效，旧的继续回复请求在恢复时取消，过期的停止和继续回复提示不再干扰当前聊天。消息操作、路由、回复运行时和草稿附件离线回归测试、TypeScript、消息命令、流式清理、工作流兼容性及错误隔离检查通过。Android、iOS 真机、浏览器交互、真实模型请求和完整备份导入流程还没验证。"
+    "checkpointReason": "恢复前的导出确认会把旧消息写入剪贴板。四项修复在恢复时清空多选，关闭旧的消息和操作确认，取消工作区预览加载，并隔离之前选择回答的结果。消息操作、多选、回答预览和聊天路由离线回归、TypeScript 及消息命令检查通过。Android、iOS 真机、浏览器交互、系统剪贴板和分享、真实模型请求及完整备份导入流程还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",

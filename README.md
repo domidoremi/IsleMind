@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.183` |
-| Source Android versionCode | `308` |
+| Current source version | `1.1.184` |
+| Source Android versionCode | `309` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,6 +61,9 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Restoring a backup clears your message selection and closes the export prompt so it can't copy old messages.
+- Restore also closes prompts to delete messages, save skills, regenerate replies, start branches, or approve actions. It stops loading any pending workspace preview.
+- If you picked a reply before restoring a backup, the result no longer closes your current preview or shows an outdated error.
 - After you restore a backup, old prompts can no longer delete a message, save a skill, or approve an action.
 - Old prompts to regenerate a reply or start a branch also expire. This includes retrying an earlier reply in a new branch.
 - Restoring a backup cancels earlier requests to resume a reply. You can try again without waiting for the old request to finish loading.
@@ -196,7 +199,7 @@ The source version may lead the APK candidate. The website and update catalog cu
 - Portable backup imports reject duplicate skill or MCP server IDs before preview or restore.
 - Cancelled conversation page requests stop before initiating SQLite reads.
 
-[Full source update notes](docs/release/v1.1.183.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
+[Full source update notes](docs/release/v1.1.184.md) · [Latest GitHub Release (1.1.46)](https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46)
 
 ### APK variants
 
@@ -370,7 +373,7 @@ When production signing secrets are unavailable, explicitly use
 `node scripts/build-local-android-apk.js --release --unsigned --variant no-model --release-arch arm64-v8a`.
 This keeps the real production package/version and non-debuggable release behavior;
 it does not substitute a debug certificate, install the APK or publish anything.
-For the current source version, the output is `dist-apk/IsleMind-1.1.183-android-release-unsigned-no-model-arm64-v8a.apk`
+For the current source version, the output is `dist-apk/IsleMind-1.1.184-android-release-unsigned-no-model-arm64-v8a.apk`
 with `.sha256` and `.source-snapshot.json` sidecars. Signed release qualification still
 requires legitimate production signing and exact-artifact installation/runtime checks.
 
