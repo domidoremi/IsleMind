@@ -10,6 +10,8 @@ const projectedConversations = [];
 const recovered = [];
 const errors = [];
 let currentId = 'conv';
+const confirmationEvents = [];
+let ownsReply = true;
 const coreRuntime = createAssistantRuntime({ clock: { now: () => 1 }, ids: { next: x => x + '-id' }, persistence, providerGateway: { describe: () => undefined, async *stream() {} } });
 mock.module('../src/bootstrap/applicationAssistantRuntime.ts', () => ({ applicationAssistantRuntime: coreRuntime, assistantRunPersistence: persistence }));
 mock.module('../src/bootstrap/providerRuntime.ts', () => ({ createProviderRuntimeAdapter: () => ({}), streamProviderChat: () => { throw new Error('unexpected provider'); }, toRuntimeChatRequest: () => ({}) }));
@@ -19,10 +21,20 @@ mock.module('../src/bootstrap/assistantRunGovernance.ts', () => ({ assistantRunB
 mock.module('../src/bootstrap/providerRichContinuationBinding.ts', () => ({ captureProviderRichContinuationBinding() { throw new Error('Unexpected provider route'); } }));
 mock.module('../src/bootstrap/conversationAssistantMessageProjection.ts', () => ({ projectConversationAssistantFailure() {} }));
 mock.module('../src/i18n/service.ts', () => ({ st: x => x }));
-mock.module('../src/store/chatStore.ts', () => ({ useChatStore: { getState: () => ({ conversations: projectedConversations, currentId, setError: message => errors.push(message) }) } }));
-mock.module('../src/store/chatStreamingStore.ts', () => ({ useChatStreamingStore: { getState: () => ({ activeStreams: new Map() }) } }));
+mock.module('../src/store/chatStore.ts', () => ({ useChatStore: { getState: () => ({
+  conversations: projectedConversations, currentId, setError: message => errors.push(message),
+  upsertMessageTrace() { confirmationEvents.push('trace'); },
+  transitionMessageLifecycle() { confirmationEvents.push('lifecycle'); },
+}) } }));
+mock.module('../src/store/chatStreamingStore.ts', () => ({ useChatStreamingStore: { getState: () => ({
+  activeStreams: new Map(), clearStreaming() { confirmationEvents.push('clear'); },
+}) } }));
 mock.module('../src/presentation/features/conversations/plainChatProjection.ts', () => ({
-  projectPendingModelOperation() { throw new Error('Unexpected confirmation in cancellation fixture'); },
+  async projectPendingModelOperation(state, pending) {
+    confirmationEvents.push('project');
+    if (pending.runId.endsWith('-during-write')) ownsReply = false;
+    confirmationEvents.push(state.isCurrent?.());
+  },
   async recoverChatProjection(run, isCurrent) {
     const observation = [run.id, run.status, isCurrent()];
     recovered.push(observation);
@@ -118,7 +130,10 @@ for (const item of results) { const expected = item.operation === 'pause' ? 'pau
 
 // Tagged proposals have no provider-native tool-call event. They must still
 // enter the same Harness evaluator; ordinary prose must not start a tool turn.
-for (const tagged of [false, true]) {
+for (const scenario of ['plain', 'tagged', 'confirm', 'during-evaluation', 'during-write']) {
+  const tagged = scenario !== 'plain';
+  const confirmation = tagged && scenario !== 'tagged';
+  ownsReply = true;
   let evaluated = 0;
   let finishProvider;
   const done = new Promise(resolve => { finishProvider = resolve; });
@@ -130,20 +145,40 @@ for (const tagged of [false, true]) {
       prepare(input) { return { request: { provider, settings: input.settings, conversationId: 'conv', model: 'gpt-4o', messages: [{ role: 'user', content: 'hello' }], attachments: [], maxTokens: 100, generationParameterSources: {}, webSearchMode: 'off' } }; },
       async dispatchPrepared(input) {
         const lifecycle = input.buildStreamLifecycle({});
-        Promise.resolve().then(() => lifecycle.complete({ text }, {})).then(finishProvider, finishProvider);
+        Promise.resolve().then(() => lifecycle.complete({ text }, {
+          flush() { confirmationEvents.push('flush'); }, isCurrent: () => ownsReply,
+        })).then(finishProvider, finishProvider);
         return { kind: 'dispatched', streamingOutcome: { kind: 'started', handle: { controller: input.requestController, done } } };
       },
     },
     createContextSnapshot: async () => ({ ok: true, value: { snapshot: { schema: 'islemind.context-snapshot.v1', id: 'snapshot', createdAt: 1, conversationMessageIds: [], memoryIds: [], knowledgeSourceIds: [], attachmentIds: [], approvedToolContextIds: [] } } }),
     projectStartFailure() { throw new Error('Unexpected tagged bridge failure'); },
   });
-  const dispatched = await bridge.dispatch({ runId: 'rich-tagged-' + tagged, conversationId: 'conv', assistantMessageId: 'answer', provider, upstreamModel: 'gpt-4o', requestController: new AbortController(), sourceMessages: [{ id: 'user', role: 'user', content: 'hello' }], attachments: [], retrievalSources: [], approvedToolContextIds: [], contextPrompt: '', requestText: 'hello', settings: {}, fallbackProviders: [], webSearchMode: 'off',
-    modelOperationSession: { prepareRequest: request => request, async evaluateTurn(input) { evaluated++; assert.equal(input.outputText, text); assert.equal(input.calls.length, 0); return { kind: 'no-operation' }; } },
+  const dispatched = await bridge.dispatch({ runId: 'rich-tagged-' + scenario, conversationId: 'conv', assistantMessageId: 'answer', provider, upstreamModel: 'gpt-4o', requestController: new AbortController(), sourceMessages: [{ id: 'user', role: 'user', content: 'hello' }], attachments: [], retrievalSources: [], approvedToolContextIds: [], contextPrompt: '', requestText: 'hello', settings: {}, fallbackProviders: [], webSearchMode: 'off',
+    modelOperationSession: { prepareRequest: request => request, async evaluateTurn(input) {
+      evaluated++;
+      assert.equal(input.outputText, text);
+      assert.equal(input.calls.length, 0);
+      if (!confirmation) return { kind: 'no-operation' };
+      if (scenario === 'during-evaluation') ownsReply = false;
+      return { kind: 'awaiting-confirmation', receipt: {
+        schema: 'islemind.model-operation-receipt.v1', stepIndex: 0, callId: 'call', operationId: 'operation',
+        status: 'pending_confirmation', output: '',
+      }, pending: {
+        schema: 'islemind.pending-model-operation.v1', runId: input.run.id, callId: 'call', operationId: 'operation',
+        catalogRevision: 'catalog', argumentDigest: 'arguments', idempotencyKey: 'effect', continuationToken: 'token',
+        continuationDigest: 'digest', stepIndex: 0, maxSteps: 4, requestedAt: 1, continuationRequest: input.request,
+        continuationMode: 'structured', continuationOutputText: '', continuationState: {},
+      } };
+    } },
     buildStreamLifecycle: () => ({ complete: async result => ({ kind: 'completed', output: result.text }), completionFailed() {}, providerFailed() {}, startFailed() {} }),
   });
   assert.equal(dispatched.kind, 'dispatched');
   const completion = await dispatched.completion;
   assert.equal(completion.ok, true);
+  assert.equal(completion.value.status, confirmation ? 'awaiting-confirmation' : 'succeeded', scenario);
+  assert.deepEqual(confirmationEvents.splice(0), scenario === 'confirm' ? ['trace', 'lifecycle', 'flush', 'project', true]
+    : scenario === 'during-write' ? ['trace', 'lifecycle', 'flush', 'project', false] : [], scenario);
   assert.equal(evaluated, tagged ? 1 : 0, 'Tagged output must reach the Harness without a native tool-call event');
 }
 

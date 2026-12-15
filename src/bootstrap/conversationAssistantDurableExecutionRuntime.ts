@@ -336,8 +336,12 @@ export function createConversationAssistantDurableExecutionRuntime(
         const abortRequest = () => workController.abort(signal.reason)
         signal.addEventListener('abort', abortRequest, { once: true })
         if (signal.aborted) abortRequest()
+        let ownsReply: (() => boolean) | undefined
+        const canProjectOperation = () => isConversationStoreRevisionCurrent(revision)
+          && !signal.aborted && !input.requestController.signal.aborted && !workController.signal.aborted
+          && (ownsReply?.() ?? true)
         const unsubscribeOperations = input.modelOperationSession ? assistantRuntime.subscribe((event) => {
-          if (event.run.id !== run.id || !event.journalEntry) return
+          if (event.run.id !== run.id || !event.journalEntry || !canProjectOperation()) return
           const trace = projectOperationActivity(event.journalEntry)
           if (!trace) return
           const streaming = useChatStreamingStore.getState()
@@ -442,6 +446,7 @@ export function createConversationAssistantDurableExecutionRuntime(
                           streamChat: createRichContinuationStream({ ...input, requestController: workController },
                             continuationResults, continuationBinding),
                         })
+                        ownsReply = completionContext.isCurrent
                         const continuationResult = await continueProviderTurns({
                           request: canonicalRequest,
                           session: input.modelOperationSession,
@@ -460,12 +465,15 @@ export function createConversationAssistantDurableExecutionRuntime(
                           },
                         })
                         if (continuationResult.pendingConfirmation) {
-                          completionContext.flush()
-                          await projectPendingModelOperation({
-                            conversationId: input.conversationId,
-                            messageId: input.assistantMessageId,
-                          }, continuationResult.pendingConfirmation)
-                          useChatStreamingStore.getState().clearStreaming(input.conversationId, input.assistantMessageId)
+                          if (canProjectOperation() && !observeUserStop()) {
+                            completionContext.flush()
+                            // The guarded flush clears only the snapshot it persisted.
+                            await projectPendingModelOperation({
+                              conversationId: input.conversationId,
+                              messageId: input.assistantMessageId,
+                              isCurrent: canProjectOperation,
+                            }, continuationResult.pendingConfirmation)
+                          }
                           // The Harness owns the durable awaiting-confirmation
                           // state. Do not run normal reply finalization/writeback.
                           settleActivity({})
