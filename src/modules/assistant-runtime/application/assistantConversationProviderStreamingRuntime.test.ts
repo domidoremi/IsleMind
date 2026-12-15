@@ -299,6 +299,71 @@ describe('provider stream cancellation boundaries', () => {
     },
   )
 
+  it.each(['error', 'complete'] as const)(
+    'ignores old output and %s after a replacement has already settled',
+    async (terminal) => {
+      const first = createStreamingHarness()
+      const retry = createStreamingHarness()
+      await first.runtime.start(first.input)
+      first.dependencies.dispatch = retry.dependencies.dispatch
+      await first.runtime.start(retry.input)
+      retry.resolveDone()
+      await retry.handle.done
+      expect(first.state.active).toBeUndefined()
+
+      first.callbacks.text('old answer')
+      first.callbacks.trace('old trace')
+      first.callbacks.citations(['old source'])
+      if (terminal === 'error') first.callbacks.error(new Error('late error'))
+      else first.callbacks.complete({ text: 'old answer' })
+      first.resolveDone()
+      await first.handle.done
+      expectNoProviderEffects(first)
+    },
+  )
+
+  it('keeps the retry active when the old transport settles first', async () => {
+    const first = createStreamingHarness()
+    const retry = createStreamingHarness()
+    await first.runtime.start(first.input)
+    first.dependencies.dispatch = retry.dependencies.dispatch
+    await first.runtime.start(retry.input)
+    first.resolveDone()
+    await first.handle.done
+    retry.callbacks.text('new answer')
+    expect(retry.input.onTextDelta).toHaveBeenCalledWith('new answer')
+    expect(first.state.active?.controller).toBe(retry.handle.controller)
+    retry.callbacks.complete({ text: 'new answer' })
+    retry.resolveDone()
+    await retry.handle.done
+    await Promise.resolve()
+    const { isCurrent } = jest.mocked(retry.input.complete).mock.calls[0][1]
+    expect(isCurrent()).toBe(false)
+    expect(first.state.active).toBeUndefined()
+  })
+
+  it('keeps pending completion current after transport settlement only until a retry starts', async () => {
+    const first = createStreamingHarness()
+    const retry = createStreamingHarness()
+    let rejectCompletion!: (error: Error) => void
+    jest.mocked(first.input.complete).mockReturnValueOnce(new Promise((_, reject) => { rejectCompletion = reject }))
+    await first.runtime.start(first.input)
+    first.callbacks.complete({ text: 'first answer' })
+    first.resolveDone()
+    await first.handle.done
+    const { isCurrent } = jest.mocked(first.input.complete).mock.calls[0][1]
+    expect(isCurrent()).toBe(true)
+
+    first.dependencies.dispatch = retry.dependencies.dispatch
+    await first.runtime.start(retry.input)
+    retry.resolveDone()
+    await retry.handle.done
+    rejectCompletion(new Error('old completion failed'))
+    await Promise.resolve()
+    expect(isCurrent()).toBe(false)
+    expect(first.input.completionFailed).not.toHaveBeenCalled()
+  })
+
   it.each(['request', 'message'] as const)('does not dispatch a pre-cancelled %s', async (source) => {
     const harness = createStreamingHarness()
     if (source === 'request') harness.input.requestController.abort()

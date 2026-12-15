@@ -120,6 +120,10 @@ export function createAssistantConversationProviderStreamingRuntime<
     TTrace
   >,
 ) {
+  // Transport registration can disappear before asynchronous finalization ends.
+  // Keep ownership through both phases, even when a newer stream finishes first.
+  const owners = new Map<string, symbol>()
+
   async function start(
     input: AssistantConversationProviderStreamingRuntimeInput<
       TRequest,
@@ -131,6 +135,12 @@ export function createAssistantConversationProviderStreamingRuntime<
   ): Promise<AssistantConversationProviderStreamingOutcome> {
     if (isCancelled(input)) return { kind: 'cancelled' }
 
+    const owner = Symbol()
+    let completion: Promise<void> | undefined
+    function retire() {
+      if (owners.get(input.conversationId) === owner) owners.delete(input.conversationId)
+    }
+
     let providerController: AbortController | undefined
     // Dispatch initially registers the request controller. Only the returned
     // transport may take over that registration, even for the same message.
@@ -140,6 +150,7 @@ export function createAssistantConversationProviderStreamingRuntime<
     }
 
     function isCurrent(): boolean {
+      if (owners.get(input.conversationId) !== owner) return false
       const active = dependencies.getActiveStream(input.conversationId)
       return !active || owns(active)
     }
@@ -153,6 +164,7 @@ export function createAssistantConversationProviderStreamingRuntime<
 
     function release(): boolean {
       flush()
+      if (owners.get(input.conversationId) !== owner) return false
       const active = dependencies.getActiveStream(input.conversationId)
       if (!active) return true
       if (!owns(active)) return false
@@ -160,6 +172,7 @@ export function createAssistantConversationProviderStreamingRuntime<
       return true
     }
 
+    owners.set(input.conversationId, owner)
     dependencies.setActiveStream(input.conversationId, {
       controller: input.requestController,
       messageId: input.assistantMessageId,
@@ -183,7 +196,7 @@ export function createAssistantConversationProviderStreamingRuntime<
             release()
             return
           }
-          void input.complete(result, {
+          completion = input.complete(result, {
             requestController: input.requestController,
             flush,
             isCurrent,
@@ -215,6 +228,7 @@ export function createAssistantConversationProviderStreamingRuntime<
         terminalCallbackStarted = true
         handle.controller.abort()
         release()
+        retire()
         void handle.done.catch(() => undefined)
         return { kind: 'cancelled' }
       }
@@ -234,11 +248,15 @@ export function createAssistantConversationProviderStreamingRuntime<
         // an adapter retained its callbacks after completion or cancellation.
         terminalCallbackStarted = true
         release()
+        if (completion) void completion.then(retire, retire)
+        else retire()
       }
       void handle.done.then(settle, settle)
       return { kind: 'started', handle }
     } catch (error) {
-      if (!release() || (error instanceof Error && error.name === 'AbortError')) {
+      const released = release()
+      retire()
+      if (!released || (error instanceof Error && error.name === 'AbortError')) {
         terminalCallbackStarted = true
         return { kind: 'cancelled' }
       }
