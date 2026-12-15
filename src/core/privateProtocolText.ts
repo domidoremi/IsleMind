@@ -1,5 +1,5 @@
 const THINKING_TAGS = new Set(['think', 'thinking', 'thought', 'reasoning'])
-const TOOL_TAGS = new Set(['tool_call', 'islemind_mcp_call', 'islemind_tool_call'])
+const TOOL_TAGS = new Set(['tool_call', 'islemind_mcp_call', 'islemind_tool_call', 'islemind_delegate'])
 const HIDDEN_TAGS = new Set([...THINKING_TAGS, ...TOOL_TAGS])
 const WORD_CHAR = /[a-z0-9_]/i
 const MAX_NAME_LENGTH = 'islemind_tool_call'.length

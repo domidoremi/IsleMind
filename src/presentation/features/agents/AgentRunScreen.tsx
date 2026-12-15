@@ -11,7 +11,7 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import type { AgentTaskPort } from './agentTaskPort'
 import type { AssistantRun, PendingModelOperation } from '@/modules/assistant-runtime'
 import { runBudgetTotals, type RunBudgetSnapshot } from '@/modules/assistant-runtime'
-import { sanitizeTraceDisplayText } from '@/core'
+import { sanitizeTraceDisplayText, stripPrivateProtocolText } from '@/core'
 import { agentConfirmationExpiry, agentConfirmationPreview, agentRecoveryMode, agentRunStatusLabelKey, agentRunTone } from './agentRunPresentation'
 import { AgentNotice } from './AgentNotice'
 import { AgentOperationActivities } from './AgentOperationActivities'
@@ -156,7 +156,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const expiry = run ? agentConfirmationExpiry(run, now) : undefined
   const recovery = run ? agentRecoveryMode(run) : undefined
   const totals = budget ? runBudgetTotals(budget, Date.now()) : undefined
-  const output = run?.result?.outputText ?? run?.checkpoint?.outputText ?? ''
+  const rawOutput = run?.result?.outputText ?? run?.checkpoint?.outputText ?? ''
+  const output = useMemo(() => stripPrivateProtocolText(rawOutput), [rawOutput])
   const controlsAvailable = !!run && !legacy && !terminal && !run.parentRunId
   const canSteer = controlsAvailable && !run?.pendingModelOperation && recovery !== 'reconciliation'
   const needsConversation = !agentOwned && !!run && ['paused', 'awaiting-confirmation'].includes(run.status)

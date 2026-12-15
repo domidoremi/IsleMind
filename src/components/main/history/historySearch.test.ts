@@ -151,8 +151,8 @@ it('keeps oversized legacy failure text on the sliced search path', () => {
   expect(match.yields).toBeGreaterThan(16)
 })
 
-it('does not index model operation input in assistant turns or remove a user-authored example', () => {
-  const operation = '<islemind_tool_call>synthetic private input</islemind_tool_call>'
+it.each(['islemind_tool_call', 'islemind_delegate'])('excludes %s from assistant results and keeps user examples', tag => {
+  const operation = `<${tag}>synthetic private input</${tag}>`
   const answer = assistant(`Public ${operation} answer.`)
   expect(search(thread([answer]), 'synthetic private input').results).toEqual([])
   expect(search(thread([answer]), 'public answer').results[0]?.preview).toBe('Public answer.')

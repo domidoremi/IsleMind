@@ -1131,7 +1131,7 @@ function historyProjectionSql(candidates: string): string {
     CASE WHEN json_type(tail.messageJson, '$.${field}') = 'text' THEN json_extract(tail.messageJson, '$.${field}') END END`
   // Check the full assistant text before slicing. Normalize whitespace only
   // when an opening bracket and a possible spaced private tag are present.
-  const privateTagPrefixes = ['think', 'thought', 'reasoning', '|channel|>', 'tool_call', 'islemind_mcp_call', 'islemind_tool_call']
+  const privateTagPrefixes = ['think', 'thought', 'reasoning', '|channel|>', 'tool_call', 'islemind_mcp_call', 'islemind_tool_call', 'islemind_delegate']
   const hasPrivateTag = (text: string) => privateTagPrefixes.map(prefix => `instr(${text}, '<${prefix}') > 0`).join(' OR ')
   const possibleSpacedTag = privateTagPrefixes.map(prefix => `instr(lowerText, '${prefix}') > 0`).join(' OR ')
   const normalizedTagText = SQL_WHITESPACE_CODES.reduce((text, code) => `replace(${text}, char(${code}), '')`, 'lowerText')

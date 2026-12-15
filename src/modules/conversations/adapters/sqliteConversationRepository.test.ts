@@ -1893,6 +1893,8 @@ describe('lightweight conversation history through host SQLite', () => {
     const records: { id: string; content?: string; responseText?: string; role?: Conversation['messages'][number]['role']; preview: string }[] = [
       { id: 'tool', responseText: 'Public <tool_call>INTERNAL FIXTURE</tool_call> tail', preview: '' },
       { id: 'model-tool', responseText: 'Public <islemind_tool_call>INTERNAL FIXTURE</islemind_tool_call> tail', preview: '' },
+      { id: 'delegation', responseText: '<islemind_delegate>{"tasks":[{"agentId":"child","task":"INTERNAL FIXTURE"}]}</islemind_delegate>', preview: '' },
+      { id: 'delegation-stream', content: '< IsLeMiNd_DeLeGaTe>INTERNAL FIXTURE', preview: '' },
       { id: 'model-tool-spaced', responseText: `Head ${'a'.repeat(1_300)} <\u3000\tIsLeMiNd_ToOl_CaLl>${'b'.repeat(1_300)} INTERNAL FIXTURE`, preview: '' },
       { id: 'thinking', content: '<ThInK>INTERNAL FIXTURE from an unfinished response', preview: '' },
       { id: 'thinking-spaced', content: '<\u00a0THINK>INTERNAL FIXTURE', preview: '' },
@@ -1902,6 +1904,7 @@ describe('lightweight conversation history through host SQLite', () => {
       { id: 'channel', content: '<|channel|>analysis<|message|>INTERNAL FIXTURE', preview: '' },
       { id: 'channel-spaced', content: '<\t|channel|>analysis<|message|>INTERNAL FIXTURE', preview: '' },
       { id: 'user', role: 'user', content: toolExample, preview: toolExample },
+      { id: 'user-delegation', role: 'user', content: '<islemind_delegate>Example</islemind_delegate>', preview: '<islemind_delegate>Example</islemind_delegate>' },
       { id: 'user-spaced', role: 'user', content: spacedToolExample, preview: '< IsLeMiNd_ToOl_CaLl>Literal user example</islemind_tool_call>' },
       { id: 'visible', content: '<think>INTERNAL FIXTURE</think>', responseText: 'Visible note \u{1f30a}', preview: 'Visible note \u{1f30a}' },
       { id: 'plain', content: 'Use the tool_call name in the example \u{1f30a}', preview: 'Use the tool_call name in the example \u{1f30a}' },

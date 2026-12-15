@@ -20,13 +20,14 @@ it.each([
   ['thinking', '<THINK>Outer thinking. <think>Inner thinking.</THINK> Still private.</think>'],
   ['tool', '<tool_call>Outer payload. <tool_call>Inner payload.</tool_call> Still private.</tool_call>'],
   ['model operation', '<islemind_tool_call>Outer action. <tool_call>Inner action.</tool_call> Still private.</islemind_tool_call>'],
+  ['delegation', '<IsleMind_Delegate>Outer task. <tool_call>Inner action.</tool_call> Still private.</islemind_delegate>'],
 ])('removes the whole nested %s block and keeps the answer', (_name, block) => {
   expect(sanitizeInternalChatOutputText(`${block} Visible reply.`)).toBe('Visible reply.')
 })
 
-it('keeps a streaming model operation hidden while its body is incomplete', () => {
+it.each(['islemind_tool_call', 'islemind_delegate'])('keeps streaming %s hidden while its body is incomplete', tag => {
   const prefix = 'Visible reply. '
-  for (const frame of ['<islemind_tool_call', '<islemind_tool_call>private input', '<islemind_tool_call>private input</islemind_']) {
+  for (const frame of [`<${tag}`, `<${tag}>private input`, `<${tag}>private input</islemind_`]) {
     expect(sanitizeInternalChatOutputText(prefix + frame)).toBe(prefix)
   }
 })

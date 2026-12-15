@@ -151,6 +151,14 @@ it('retains the current run while a read-only refresh is pending', async () => {
   await view.unmount()
 })
 
+it('hides private delegation protocol from task output', async () => {
+  const fx = fixture({ checkpoint: { outputText: 'Visible answer<islemind_delegate>{"tasks":[{"agentId":"child","task":"private task"}]}</islemind_delegate>', streamEventCount: 1 } })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  expect(await view.findByText('Visible answer')).toBeTruthy()
+  expect(view.queryByText(/private task/)).toBeNull()
+  await view.unmount()
+})
+
 it('shows a real empty task state without starting an executor', async () => {
   const fx = fixture(), openSourcePicker = jest.fn()
   fx.mocks.listRuns.mockResolvedValue([])
