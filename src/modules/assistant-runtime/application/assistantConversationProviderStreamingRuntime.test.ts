@@ -299,7 +299,7 @@ describe('provider stream cancellation boundaries', () => {
     },
   )
 
-  it.each(['error', 'complete'] as const)(
+  it.each(['error', 'complete', 'silent', 'disconnect'] as const)(
     'ignores old output and %s after a replacement has already settled',
     async (terminal) => {
       const first = createStreamingHarness()
@@ -307,6 +307,7 @@ describe('provider stream cancellation boundaries', () => {
       await first.runtime.start(first.input)
       first.dependencies.dispatch = retry.dependencies.dispatch
       await first.runtime.start(retry.input)
+      retry.callbacks.complete({ text: 'new answer' })
       retry.resolveDone()
       await retry.handle.done
       expect(first.state.active).toBeUndefined()
@@ -315,10 +316,36 @@ describe('provider stream cancellation boundaries', () => {
       first.callbacks.trace('old trace')
       first.callbacks.citations(['old source'])
       if (terminal === 'error') first.callbacks.error(new Error('late error'))
-      else first.callbacks.complete({ text: 'old answer' })
-      first.resolveDone()
-      await first.handle.done
+      else if (terminal === 'complete') first.callbacks.complete({ text: 'old answer' })
+      if (terminal === 'disconnect') first.rejectDone(new Error('old disconnect'))
+      else first.resolveDone()
+      await first.handle.done.catch(() => undefined)
       expectNoProviderEffects(first)
+    },
+  )
+
+  it.each(['resolved', 'rejected'] as const)(
+    'reports a %s transport without a terminal callback once after flushing',
+    async (settlement) => {
+      const harness = createStreamingHarness()
+      const error = new Error('disconnected')
+      await harness.runtime.start(harness.input)
+      harness.callbacks.text('partial')
+      if (settlement === 'rejected') harness.rejectDone(error)
+      else harness.resolveDone()
+      await harness.handle.done.catch(() => undefined)
+      harness.callbacks.complete({ text: 'late' })
+      harness.callbacks.error(new Error('late'))
+      expect(harness.input.startFailed).toHaveBeenCalledTimes(1)
+      const [failure] = jest.mocked(harness.input.startFailed).mock.calls[0]
+      if (settlement === 'rejected') expect(failure).toBe(error)
+      else expect(failure).toEqual(new Error('The provider stream ended without a terminal lifecycle callback.'))
+      expect(harness.projection.flush.mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(harness.input.startFailed).mock.invocationCallOrder[0],
+      )
+      expect(harness.state.active).toBeUndefined()
+      expect(harness.input.complete).not.toHaveBeenCalled()
+      expect(harness.input.providerFailed).not.toHaveBeenCalled()
     },
   )
 

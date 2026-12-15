@@ -242,7 +242,6 @@ export function createConversationAssistantDurableExecutionRuntime(
         let activitySettled = false
         let checkpointFailure: unknown
         let checkpointTail = Promise.resolve()
-        let projectMissingTerminal: ((error: unknown) => void) | undefined
         const firstCalls: Array<{
           callId: string
           name: string
@@ -326,12 +325,12 @@ export function createConversationAssistantDurableExecutionRuntime(
               failActivity(callbackError)
               return
             }
-            void Promise.resolve(callbackResult).then(
+            return Promise.resolve(callbackResult).then(
               () => failActivity(error),
               (callbackError) => failActivity(callbackError),
             )
           }
-          void checkpointTail.then(projectFailure, projectFailure)
+          return checkpointTail.then(projectFailure, projectFailure)
         }
         const abortRequest = () => workController.abort(signal.reason)
         signal.addEventListener('abort', abortRequest, { once: true })
@@ -516,12 +515,14 @@ export function createConversationAssistantDurableExecutionRuntime(
                     terminalLifecycleStarted = true
                     settleFailureAfterCheckpoint(error, () => lifecycle.providerFailed(error))
                   },
-                  startFailed(error: Parameters<typeof lifecycle.startFailed>[0]) {
+                  startFailed(error: Parameters<typeof lifecycle.startFailed>[0], isCurrent?: () => boolean) {
                     terminalLifecycleStarted = true
-                    settleFailureAfterCheckpoint(error, () => lifecycle.startFailed(error))
+                    return settleFailureAfterCheckpoint(error, () => {
+                      if (!isConversationStoreRevisionCurrent(revision) || (isCurrent && !isCurrent())) return
+                      return lifecycle.startFailed(error)
+                    })
                   },
                 }
-                projectMissingTerminal = durableLifecycle.startFailed
                 return durableLifecycle
               },
             }, attributedDispatch)
@@ -542,23 +543,12 @@ export function createConversationAssistantDurableExecutionRuntime(
             return await activityCompletion
           }
 
-          void streamingOutcome.handle.done.then(
-            async () => {
-              await Promise.resolve()
-              if (terminalLifecycleStarted) return
-              if (signal.aborted || input.requestController.signal.aborted || observeUserStop()) {
-                failActivity(new Error('The provider stream was cancelled.'))
-                return
-              }
-              const error = new Error('The provider stream ended without a terminal lifecycle callback.')
-              projectMissingTerminal?.(error)
-              failActivity(error)
-            },
-            (error) => {
-              if (terminalLifecycleStarted) return
-              failActivity(error)
-            },
-          )
+          // The stream owner projects failures. If cancellation or replacement
+          // suppressed its callbacks, settle only this run without touching chat.
+          const settleUnreported = (error?: unknown) => {
+            if (!terminalLifecycleStarted) failActivity(error ?? new Error('The provider stream was cancelled.'))
+          }
+          void streamingOutcome.handle.done.then(settleUnreported, settleUnreported)
 
           return await awaitActivityCompletion()
         } finally {

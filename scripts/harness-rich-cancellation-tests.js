@@ -4,6 +4,7 @@ import { mock } from 'bun:test';
 import { createAssistantRuntime } from '../src/modules/assistant-runtime/runtime.ts';
 import { createInMemoryRunStore } from '../src/modules/assistant-runtime/testing/inMemoryRunStore.ts';
 import { createAssistantConversationDurableExecutionRuntime } from '../src/modules/assistant-runtime/application/assistantConversationDurableExecutionRuntime.ts';
+import { createAssistantConversationProviderStreamingRuntime } from '../src/modules/assistant-runtime/application/assistantConversationProviderStreamingRuntime.ts';
 import { getActiveStream, setActiveStream, clearActiveStream } from '../src/services/chatStreamLifecycle.ts';
 const persistence = createInMemoryRunStore();
 const projectedConversations = [];
@@ -50,11 +51,15 @@ const { createConversationAssistantDurableExecutionRuntime } = await import('../
 const results = [];
 for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], ['external'], ['ui-stop'],
   ['pause', 'flush-error'], ['pause', 'other-chat'],
-  ['pause', 'failure'], ['pause', 'success'], ['external', 'failure'], ['ui-stop', 'success'], ['none', 'failure']]) {
+  ['pause', 'failure'], ['pause', 'success'], ['external', 'failure'], ['ui-stop', 'success'], ['none', 'failure'],
+  ['none', 'disconnect'], ['none', 'silent'], ['none', 'replaced'], ['none', 'retry-after-flush']]) {
   currentId = 'conv';
   const caller = new AbortController();
   let resolveDone;
-  const providerDone = new Promise(r => resolveDone = r);
+  let rejectDone;
+  const providerDone = new Promise((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
+  const disconnect = new Error('connection closed');
+  const missingTerminal = ['disconnect', 'silent', 'replaced', 'retry-after-flush'].includes(pending);
   let transportSignal;
   let providerRequest;
   const events = [];
@@ -76,6 +81,14 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
         transportSignal = prepared.request.signal;
         if (transportSignal !== input.requestController.signal) throw new Error('Mismatched dispatch signals');
         transportSignal.addEventListener('abort', () => resolveDone());
+        if (missingTerminal) {
+          const streaming = createAssistantConversationProviderStreamingRuntime({
+            createProjection: () => ({ flush() {} }),
+            dispatch: async () => ({ controller: input.requestController, done: providerDone }),
+            getActiveStream, setActiveStream, clearActiveStream, isMessageCancelled: () => false,
+          });
+          return { kind: 'dispatched', streamingOutcome: await streaming.start({ ...input, ...lifecycle, request: prepared.request }) };
+        }
         return { kind: 'dispatched', streamingOutcome: { kind: 'started', handle: { controller: input.requestController, done: providerDone } } };
       }
     },
@@ -89,7 +102,11 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
     buildStreamLifecycle: () => ({
       async complete() { projections.push('success'); return { kind: 'completed', output: 'answer' }; },
       providerFailed() { projections.push('failure'); },
-      completionFailed() {}, startFailed() {},
+      completionFailed() {},
+      async startFailed(error) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        projections.push(error);
+      },
     }),
   });
   if (dispatched.kind !== 'dispatched') throw new Error('not started');
@@ -103,18 +120,33 @@ for (const [operation, pending] of [['pause'], ['pause', 'retry'], ['cancel'], [
     projectedConversations.push({ id: 'conv', messages: [{ id: 'answer', status: 'cancelled' }] });
     dispatched.providerDispatchOutcome.streamingOutcome.handle.controller.abort();
   }
-  else if (operation === 'none') resolveDone();
+  else if (pending === 'disconnect') rejectDone(disconnect);
+  else if (operation === 'none') {
+    if (pending === 'replaced') setActiveStream('conv', { controller: new AbortController(), messageId: 'answer' });
+    resolveDone();
+    if (pending === 'retry-after-flush') {
+      await providerDone;
+      assert.equal(getActiveStream('conv'), undefined);
+      setActiveStream('conv', { controller: new AbortController(), messageId: 'answer' });
+    }
+  }
   else await coreRuntime[operation](id, 'budget_exhausted');
   const completion = await dispatched.completion;
   await finalizing;
   const expectedRecovery = pending === 'retry' ? [id, 'paused', true, false] : [id, 'paused', true];
   assert.deepEqual(recovered.splice(0), operation === 'pause' ? [expectedRecovery] : [], id);
   assert.deepEqual(errors.splice(0), pending === 'flush-error' ? ['messageBubble.pausedResponse'] : [], id);
-  if (pending === 'retry') {
+  if (pending === 'retry' || pending === 'replaced' || pending === 'retry-after-flush') {
     assert.equal(getActiveStream('conv')?.controller.signal.aborted, false);
     clearActiveStream('conv');
   }
-  assert.deepEqual(projections, operation === 'none' ? ['failure'] : [], id);
+  if (pending === 'disconnect') {
+    assert.equal(projections.length, 1, id);
+    assert.equal(projections[0], disconnect);
+  } else if (pending === 'silent') {
+    assert.equal(projections.length, 1, id);
+    assert.match(projections[0].message, /without a terminal lifecycle callback/);
+  } else assert.deepEqual(projections, operation === 'none' && pending === 'failure' ? ['failure'] : [], id);
   if (operation === 'none') {
     assert.equal((await coreRuntime.getRun(id))?.status, 'failed');
     unsubscribe();

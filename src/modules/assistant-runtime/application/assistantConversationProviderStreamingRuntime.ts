@@ -78,7 +78,7 @@ export interface AssistantConversationProviderStreamingRuntimeInput<
   readonly completionFailed: (error: unknown) => void
   readonly providerFailed: (error: TProviderError) => void
   readonly citations: (citations: TCitations) => void
-  readonly startFailed: (error: unknown) => void
+  readonly startFailed: (error: unknown, isCurrent?: () => boolean) => void | Promise<void>
 }
 
 export interface AssistantConversationProviderStreamingStarted {
@@ -243,11 +243,18 @@ export function createAssistantConversationProviderStreamingRuntime<
           done: handle.done,
         })
       }
-      const settle = () => {
+      const settle = (error?: unknown) => {
         // A settled transport cannot produce more projection events, even if
         // an adapter retained its callbacks after completion or cancellation.
+        const missingTerminal = !terminalCallbackStarted
         terminalCallbackStarted = true
-        release()
+        const released = release()
+        if (missingTerminal && released && !isCancelled(input, providerController)) {
+          // Only the stream owner can distinguish an interrupted reply from
+          // a superseded one after the replacement has already finished.
+          const failure = error ?? new Error('The provider stream ended without a terminal lifecycle callback.')
+          completion = Promise.resolve(input.startFailed(failure, isCurrent))
+        }
         if (completion) void completion.then(retire, retire)
         else retire()
       }
