@@ -158,6 +158,8 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const totals = budget ? runBudgetTotals(budget, Date.now()) : undefined
   const rawOutput = run?.result?.outputText ?? run?.checkpoint?.outputText ?? ''
   const output = useMemo(() => stripPrivateProtocolText(rawOutput), [rawOutput])
+  const hasOutput = Boolean(output.trim())
+  const canSaveOutput = run?.status === 'succeeded' && run.result !== undefined && hasOutput
   const controlsAvailable = !!run && !legacy && !terminal && !run.parentRunId
   const canSteer = controlsAvailable && !run?.pendingModelOperation && recovery !== 'reconciliation'
   const needsConversation = !agentOwned && !!run && ['paused', 'awaiting-confirmation'].includes(run.status)
@@ -169,7 +171,7 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
   const offset = Math.min(page * PAGE, Math.max(0, Math.floor((output.length - 1) / PAGE) * PAGE))
   const outputPage = output.slice(outputPageBoundary(output, offset), outputPageBoundary(output, offset + PAGE))
   const feedbackTarget = feedback?.target === 'confirmation' && (!controlsAvailable || !pending)
-    || feedback?.target === 'output' && !output
+    || feedback?.target === 'output' && !hasOutput
     || ['controls', 'background', 'steering'].includes(feedback?.target ?? '') && !controlsAvailable ? 'run' : feedback?.target
   const feedbackDetail = feedback?.detail ? <Text selectable accessibilityLiveRegion="polite" style={body}>{feedback.detail}</Text> : null
   const feedbackNotice = feedback ? ['controls', 'background', 'steering'].includes(feedbackTarget ?? '') ? <View
@@ -263,15 +265,15 @@ export function AgentRunScreen({ runtime, runId, onFreshRun, onOpenRun, onOpenCo
         </> : null}
         </AgentSection>
       </> : null}
-      {output ? <WorkspaceSurface role="reading" testID="agent-run-output" style={{ gap: 12 }}>
+      {hasOutput ? <WorkspaceSurface role="reading" testID="agent-run-output" style={{ gap: 12 }}>
         <Text style={[typography.label, { color: colors.text }]}>{t('agentTasks.output')}</Text>
         <Text selectable style={[typography.body, { color: colors.text }]}>{outputPage}</Text>
         {offset > 0 || offset + PAGE < output.length ? <View style={row}>
           {offset > 0 ? <IsleButton label={t('agentTasks.previousPage')} onPress={() => setPage((n) => Math.max(0, n - 1))} /> : null}
           {offset + PAGE < output.length ? <IsleButton label={t('agentTasks.nextPage')} onPress={() => setPage((n) => n + 1)} /> : null}
         </View> : null}
-        {run.status !== 'succeeded' && feedbackTarget === 'output' ? feedbackNotice : null}
-        {run.status === 'succeeded' ? <AgentSection key={run.id} title={t('agentTasks.saveDocument')} testID="agent-run-save"
+        {!canSaveOutput && feedbackTarget === 'output' ? feedbackNotice : null}
+        {canSaveOutput ? <AgentSection key={run.id} title={t('agentTasks.saveDocument')} testID="agent-run-save"
           collapsedFeedback={feedbackTarget === 'output' ? feedbackNotice : null}>
           <IsleInput label={t('agentTasks.documentTitle')} accessibilityLabel={t('agentTasks.documentTitle')} value={title} onChangeText={setTitle} maxLength={200} editable={!busy} />
           {feedbackTarget === 'output' ? feedbackNotice : null}

@@ -1769,6 +1769,25 @@ it.each(['activities', 'effects'] as const)('retains the current %s while refocu
   await view.unmount()
 })
 
+it.each(['  \n', '  <islemind_delegate>hidden task</islemind_delegate>\n'])(
+  'hides the output and save action when the completed result has no visible text (%#)', async outputText => {
+    const fx = fixture({ status: 'succeeded', result: { outputText, streamEventCount: 1 } })
+    const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+    await view.findByTestId('agent-run-status')
+    expect(view.queryByTestId('agent-run-output')).toBeNull()
+    expect(view.queryByTestId('agent-run-save-toggle')).toBeNull()
+    await view.unmount()
+  },
+)
+
+it('shows a checkpoint without offering to save it as a completed result', async () => {
+  const fx = fixture({ status: 'succeeded', checkpoint: { outputText: 'Last checkpoint', streamEventCount: 1 } })
+  const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
+  await view.findByText('Last checkpoint')
+  expect(view.queryByTestId('agent-run-save-toggle')).toBeNull()
+  await view.unmount()
+})
+
 it('legacy and uncertain runs never offer resume; completed output saves only after explicit action', async () => {
   const fx = fixture({ engineVersion: undefined, status: 'succeeded', result: { outputText: 'A sourced draft [1]', streamEventCount: 1 } })
   const view = await render(<AgentRunScreen runtime={fx.runtime} runId="run-1" onFreshRun={() => {}} onOpenRun={() => {}} />)
