@@ -3192,6 +3192,7 @@
     "emptyDetail": "Create one only when a reusable prompt, tool set, or knowledge scope is worth keeping.",
     "applied": "Skill applied",
     "applyFailed": "Could not apply the skill. Check the selected model and try again when the chat is idle.",
+    "chatUnavailable": "Could not apply the skill. Try again when you can edit the chat.",
     "fillVariables": "Fill Skill variables",
     "fillVariablesMessage": "These values are inserted into the system prompt when the Skill is applied. Blank values remain blank.",
     "defaultChineseName": "Chinese output",

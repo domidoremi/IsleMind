@@ -20,7 +20,7 @@ function options(): Parameters<typeof useChatComposerSourceState>[0] {
     active: true, runtimeConversation: null, providers: [], settings: {},
     modelAccessHasRules: false, modelAccessSettings: {}, t: ((key: string) => key) as TFunction,
     applyQuickStartDraft: jest.fn(), onOpenKnowledge: jest.fn(), onOpenModelPicker: jest.fn(),
-    switchConversationModel: jest.fn(), updateConversation: jest.fn(),
+    switchConversationModel: jest.fn(), updateConversation: jest.fn(() => true),
     dialog: {
       confirm: jest.fn(), notice: jest.fn(), toast: jest.fn(), banner: jest.fn(), dismissBanner: jest.fn(),
       hasPendingDialogs: jest.fn(), subscribeDialogs: jest.fn(),
@@ -175,6 +175,26 @@ it.each(['confirmed', 'cancelled', 'switched', 'restored', 'unmounted', 'disable
       expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
     }
   } finally { if (state !== 'unmounted') await view.unmount() }
+})
+
+it('keeps the draft when the chat rejects a skill after variable confirmation', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const template = { ...skill, firstUserMessage: 'Start here', variables: [{ name: 'subject', type: 'text' as const }] }
+  jest.mocked(listSkills).mockReset().mockResolvedValue([template])
+  const confirm = Promise.withResolvers<boolean>()
+  const props = { ...options(), runtimeConversation: conversation }
+  jest.mocked(props.dialog.confirm).mockReturnValueOnce(confirm.promise)
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    view.result.current.composerCommands.find(item => item.id === `skill-${skill.id}`)?.run?.()
+    expect(props.dialog.confirm).toHaveBeenCalledTimes(1)
+    jest.mocked(props.updateConversation).mockReturnValueOnce(false)
+    await act(async () => { confirm.resolve(true) })
+    expect(props.updateConversation).toHaveBeenCalledWith(conversation.id, { systemPrompt: skill.systemPrompt })
+    expect(props.applyQuickStartDraft).not.toHaveBeenCalled()
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledWith({ title: 'skills.chatUnavailable', tone: 'amber' })
+  } finally { await view.unmount() }
 })
 
 it.each([false, true])('applies a model-bound skill and its draft only when the model switch succeeds (%s)', async switched => {

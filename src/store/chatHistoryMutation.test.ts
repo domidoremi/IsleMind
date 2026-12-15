@@ -613,6 +613,17 @@ it('does not replace a selection the user makes while a durable delete is pendin
   expect(useChatStore.getState().conversations.some(value => value.id === 'c-0')).toBe(false)
 })
 
+it.each(['locked', 'missing'] as const)('rejects configuration edits without saving a %s conversation', async reason => {
+  const state = useChatStore.getState()
+  const id = reason === 'locked' ? 'c-0' : 'missing'
+  const unlock = reason === 'locked' ? lockConversation(id) : undefined
+  try {
+    expect(state.updateConversation(id, { systemPrompt: 'Rejected skill' })).toBe(false)
+    await settled()
+    expectNoHydrationOrFullWrite(state.conversations)
+  } finally { unlock?.() }
+})
+
 it('blocks optimistic transcript and configuration edits during a restore that rolls back', async () => {
   const chat = useChatStore.getState
   const current = chat().getCurrent()!
@@ -645,14 +656,14 @@ it('blocks optimistic transcript and configuration edits during a restore that r
     const before = chat().getCurrent()!
     const stored = database.get(current.id)!
     expect(stored.systemPrompt).toBe('Saved before restore')
-    chat().updateConversation(current.id, { systemPrompt: 'Blocked configuration' })
+    expect(chat().updateConversation(current.id, { systemPrompt: 'Blocked configuration' })).toBe(false)
     chat().updateMessage(current.id, current.messages[0].id, { content: 'Blocked transcript edit' })
     expect(chat().getCurrent()).toMatchObject({ systemPrompt: before.systemPrompt, messages: before.messages })
     expect(save).toHaveBeenCalledTimes(1)
 
     rollBack.resolve()
     expect(await restoring).toBe(failure)
-    chat().updateConversation(current.id, { maxTokens: 768 })
+    expect(chat().updateConversation(current.id, { maxTokens: 768 })).toBe(true)
     await expect(loadConversationRecord(current.id)).resolves.toMatchObject({
       maxTokens: 768, systemPrompt: stored.systemPrompt, messages: stored.messages,
     })

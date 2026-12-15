@@ -3192,6 +3192,7 @@
     "emptyDetail": "仅在值得长期复用提示词、工具集合或知识范围时创建。",
     "applied": "技能已应用",
     "applyFailed": "技能未应用。请检查所选模型，等对话空闲后重试。",
+    "chatUnavailable": "技能未应用。请等对话可以编辑后重试。",
     "fillVariables": "填写技能变量",
     "fillVariablesMessage": "这些变量会在应用技能时写入系统提示词；留空则按空值处理。",
     "defaultChineseName": "中文输出",

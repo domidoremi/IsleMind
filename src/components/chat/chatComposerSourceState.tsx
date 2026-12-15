@@ -50,7 +50,7 @@ interface ChatComposerSourceStateOptions {
   settings: ComposerSourceSettings
   switchConversationModel: (id: string, providerId: string, model: string, options: { rememberPreference: false; skillUpdates: ConversationSkillUpdates }) => boolean
   t: TFunction
-  updateConversation: (id: string, updates: Partial<Conversation>) => void
+  updateConversation: (id: string, updates: Partial<Conversation>) => boolean
 }
 
 export interface ChatComposerSourceState {
@@ -124,8 +124,9 @@ export function useChatComposerSourceState({
         dialog.toast({ title: t('skills.applyFailed'), tone: 'amber' })
         return
       }
-    } else {
-      updateConversation(runtimeConversation.id, result.conversationUpdates)
+    } else if (!updateConversation(runtimeConversation.id, result.conversationUpdates)) {
+      dialog.toast({ title: t('skills.chatUnavailable'), tone: 'amber' })
+      return
     }
     if (result.snapshot.firstUserMessage?.trim()) applyQuickStartDraft(result.snapshot.firstUserMessage)
     dialog.toast({ title: t('skills.applied'), message: result.snapshot.names.join(' + '), tone: 'mint' })

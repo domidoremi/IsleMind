@@ -266,7 +266,8 @@ interface ChatState {
   delete: (id: string) => Promise<boolean>
   getPendingHistoryRemoval: (id: string) => Promise<unknown> | undefined
   rename: (id: string, title: string) => Promise<boolean>
-  updateConversation: (id: string, updates: Partial<Conversation>) => void
+  /** Reports whether the in-memory edit was accepted. Persistence runs separately. */
+  updateConversation: (id: string, updates: Partial<Conversation>) => boolean
   switchConversationModel: (id: string, providerId: string, model: string, options?: ConversationModelSwitchOptions) => boolean
   removeMessage: (convId: string, msgId: string) => void
   removeMessages: (convId: string, messageIds: ReadonlySet<string>) => number
@@ -668,17 +669,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   updateConversation: (id: string, updates: Partial<Conversation>) => {
-    if (isConversationStoreRestoreBlocked() || isConversationLocked(id)) return
-    set((state) => {
-      const updated = state.conversations.map((c) => {
-        if (c.id !== id) return c
-        const next = applyConversationUpdates(c, updates)
-        next.updatedAt = Date.now()
-        return next
-      })
-      persistEditedConversation(updated, id, state.draftConversationIds.has(id), updates.messages ? true : undefined)
-      return { conversations: updated }
-    })
+    if (isConversationStoreRestoreBlocked() || isConversationLocked(id)) return false
+    const state = get()
+    const index = state.conversations.findIndex((conversation) => conversation.id === id)
+    if (index < 0) return false
+    const updated = state.conversations.slice()
+    updated[index] = applyConversationUpdates(updated[index], updates)
+    updated[index].updatedAt = Date.now()
+    persistEditedConversation(updated, id, state.draftConversationIds.has(id), updates.messages ? true : undefined)
+    set({ conversations: updated })
+    return true
   },
 
   switchConversationModel: (id, providerId, model, options) => {
