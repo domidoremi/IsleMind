@@ -10,6 +10,8 @@ let mockCurrentId: string | null
 let mockLive = false
 const mockSetError = jest.fn()
 const mockClearStreaming = jest.fn()
+const mockStreamingText = jest.fn(() => '')
+const mockCommitTraces = jest.fn()
 const mockFlushBuffers = jest.fn()
 const mockFlushMessage = jest.fn()
 const mockFinishTask = jest.fn()
@@ -32,7 +34,11 @@ jest.mock('@/store/chatStore', () => ({
   }) },
 }))
 jest.mock('@/store/chatStreamingStore', () => ({
-  useChatStreamingStore: { getState: () => ({ flushStreamingMessage: mockFlushBuffers, upsertTrace: mockUpsertTrace, resetContent: mockResetContent, setStreaming: mockSetStreaming, clearStreaming: mockClearStreaming }) },
+  useChatStreamingStore: { getState: () => ({
+    flushStreamingMessage: mockFlushBuffers, upsertTrace: mockUpsertTrace, resetContent: mockResetContent,
+    setStreaming: mockSetStreaming, clearStreaming: mockClearStreaming,
+    getStreamingText: mockStreamingText, commitStreamingTraces: mockCommitTraces,
+  }) },
 }))
 jest.mock('@/services/chatStreamLifecycle', () => ({ hasActiveStream: () => mockLive }))
 jest.mock('@/services/tokenUsage', () => ({
@@ -72,6 +78,33 @@ it.each(['conversation-gap', 'other', null])('keeps projection failures in their
   expect(mockClearStreaming).toHaveBeenCalledWith(run.conversationId, mockMessage.id)
   if (currentId === run.conversationId) expect(mockSetError).toHaveBeenCalledWith('Request failed')
   else expect(mockSetError).not.toHaveBeenCalled()
+})
+
+it('keeps buffered output and finishes the task when a run fails without a terminal event', async () => {
+  mockMessage.content = 'older'
+  mockStreamingText.mockReturnValueOnce(output)
+  await finishPlainChatProjectionFailure({
+    conversation: { id: run.conversationId }, assistantMessageId: mockMessage.id, provider: { id: 'fixture' },
+  } as PlainChatProjectionInput, 'Request failed')
+
+  expect(mockMessage).toMatchObject({ status: 'error', content: output, responseText: output,
+    errorHasPartialResponse: true, tokenCount: output.length })
+  expect(mockCommitTraces).toHaveBeenCalledWith(run.conversationId, mockMessage.id)
+  expect(mockCommitTraces.mock.invocationCallOrder[0]).toBeLessThan(mockClearStreaming.mock.invocationCallOrder[0])
+  expect(mockFinishTask).toHaveBeenCalledWith(run.conversationId, mockMessage.id, 'failed',
+    expect.objectContaining({ error: 'chatRunner.error.sendFailed' }))
+})
+
+it.each(['done', 'error', 'cancelled'] as const)('ignores a fallback failure after the message is %s', async status => {
+  mockMessage.status = status
+  await finishPlainChatProjectionFailure({
+    conversation: { id: run.conversationId }, assistantMessageId: mockMessage.id, provider: { id: 'fixture' },
+  } as PlainChatProjectionInput, 'Late failure')
+
+  expect(mockUpdateMessage).not.toHaveBeenCalled()
+  expect(mockClearStreaming).not.toHaveBeenCalled()
+  expect(mockSetError).not.toHaveBeenCalled()
+  expect(mockFinishTask).not.toHaveBeenCalled()
 })
 
 it('projects durable tool receipts into independent traces and links the lifecycle to the same activity', async () => {

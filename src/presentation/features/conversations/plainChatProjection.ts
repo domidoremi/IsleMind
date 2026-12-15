@@ -177,16 +177,21 @@ export async function finishPlainChatProjectionFailure(
   input: PlainChatProjectionInput,
   message: string,
 ): Promise<void> {
-  const current = getMessage(input.conversation.id, input.assistantMessageId)
-  if (!current || current.status === 'cancelled') return
+  const conversationId = input.conversation.id
+  const messageId = input.assistantMessageId
+  const current = getMessage(conversationId, messageId)
+  if (!current || (current.status !== 'streaming' && current.status !== 'sending')) return
   const completedAt = Date.now()
-  const outputText = getMessageResponseText(current)
-  const conversation = useChatStore.getState().conversations.find(item => item.id === input.conversation.id)
-  useChatStreamingStore.getState().clearStreaming(input.conversation.id, input.assistantMessageId)
-  useChatStore.getState().updateMessage(input.conversation.id, input.assistantMessageId, {
+  const streaming = useChatStreamingStore.getState()
+  const outputText = streaming.getStreamingText(conversationId, messageId) || getMessageResponseText(current)
+  const errorMessage = st('chatRunner.error.sendFailed')
+  const conversation = useChatStore.getState().conversations.find(item => item.id === conversationId)
+  streaming.commitStreamingTraces(conversationId, messageId)
+  streaming.clearStreaming(conversationId, messageId)
+  useChatStore.getState().updateMessage(conversationId, messageId, {
     status: 'error',
-    content: outputText || st('chatRunner.error.sendFailed'),
-    responseText: outputText || st('chatRunner.error.sendFailed'),
+    content: outputText || errorMessage,
+    responseText: outputText || errorMessage,
     errorHasPartialResponse: Boolean(outputText),
     errorCode: 'unknown',
     errorProviderId: input.provider.id,
@@ -194,11 +199,15 @@ export async function finishPlainChatProjectionFailure(
     durationMs: current.startedAt ? completedAt - current.startedAt : current.durationMs,
     ...buildConversationTerminalUsage({
       outputText, providerUsage: current.usage,
-      estimateUsage: () => buildEstimatedUsage(conversation ? selectConversationRequestMessages(conversation, current.id) : [], outputText),
+      estimateUsage: () => buildEstimatedUsage(conversation ? selectConversationRequestMessages(conversation, messageId) : [], outputText),
       estimateTextTokens,
     }),
   })
-  if (useChatStore.getState().currentId === input.conversation.id) useChatStore.getState().setError(message)
+  finishConversationTaskActivityForMessage(conversationId, messageId, 'failed', {
+    error: errorMessage,
+    metadata: { errorCode: 'unknown', providerId: input.provider.id },
+  })
+  if (useChatStore.getState().currentId === conversationId) useChatStore.getState().setError(message)
 }
 
 export async function recoverChatProjection(run: AssistantRun, isCurrent?: () => boolean): Promise<void> {
