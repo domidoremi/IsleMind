@@ -56,6 +56,48 @@ beforeEach(() => {
   }))
 })
 
+it('creates and applies just one default skill when the command repeats during the write', async () => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const write = Promise.withResolvers<SkillDefinition>()
+  jest.mocked(upsertSkill).mockReturnValue(write.promise)
+  const props = { ...options(), runtimeConversation: conversation }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    const create = () => view.result.current.composerCommands.find(command => command.id === 'create-skill')?.run?.()
+    create()
+    await view.rerender({ ...props })
+    create()
+    await act(async () => { write.resolve(skill) })
+    expect(upsertSkill).toHaveBeenCalledTimes(1)
+    expect(props.updateConversation).toHaveBeenCalledTimes(1)
+    expect(props.dialog.toast).toHaveBeenCalledTimes(1)
+  } finally { await view.unmount() }
+})
+
+it.each(['current', 'reopened'] as const)('allows retry after a failed default skill write and only warns the originating chat (%s)', async state => {
+  jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
+  const write = Promise.withResolvers<SkillDefinition>()
+  jest.mocked(upsertSkill).mockReturnValueOnce(write.promise)
+  const props = { ...options(), runtimeConversation: conversation }
+  const view = await renderHook(useChatComposerSourceState, { initialProps: props })
+  try {
+    const create = () => view.result.current.composerCommands.find(command => command.id === 'create-skill')?.run?.()
+    create()
+    if (state === 'reopened') {
+      await view.rerender({ ...props, active: false })
+      await view.rerender(props)
+    }
+    await act(async () => { write.reject(new Error('Synthetic storage failure')) })
+    expect(props.updateConversation).not.toHaveBeenCalled()
+    expect(props.dialog.toast).toHaveBeenCalledTimes(state === 'current' ? 1 : 0)
+    if (state === 'current') expect(props.dialog.toast).toHaveBeenCalledWith({ title: 'skills.createDefaultFailed', tone: 'amber' })
+    await act(async () => { create() })
+    expect(upsertSkill).toHaveBeenCalledTimes(2)
+    expect(props.updateConversation).toHaveBeenCalledTimes(1)
+    expect(view.result.current.composerCommands.map(command => command.id)).toContain(`skill-${skill.id}`)
+  } finally { await view.unmount() }
+})
+
 it.each(['current', 'reopened', 'restored'] as const)('keeps the saved default skill and only applies it to the original active chat (%s)', async state => {
   jest.mocked(knowledgeRepository.listDocuments).mockResolvedValue([])
   const write = Promise.withResolvers<SkillDefinition>()

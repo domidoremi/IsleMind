@@ -3199,6 +3199,7 @@
     "applyDescription": "应用系统提示词和参数",
     "createDefault": "创建默认技能",
     "createDefaultDescription": "生成一个中文输出技能并应用",
+    "createDefaultFailed": "默认技能创建失败，请重试。",
     "importInvalidFormat": "技能文件格式不正确。",
     "importRecognized": "已识别 {{name}}",
     "importJsonFailed": "技能 JSON 或 SKILL.md 解析失败。",

@@ -3182,6 +3182,7 @@
     "applyDescription": "システムプロンプトとパラメータを適用",
     "createDefault": "既定スキルを作成",
     "createDefaultDescription": "中国語出力スキルを作成して適用",
+    "createDefaultFailed": "既定スキルを作成できませんでした。もう一度お試しください。",
     "importInvalidFormat": "スキルファイル形式が正しくありません。",
     "importRecognized": "{{name}} を認識しました",
     "importJsonFailed": "スキル JSON または SKILL.md の解析に失敗しました。",

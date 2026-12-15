@@ -80,6 +80,7 @@ export function useChatComposerSourceState({
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([])
   const sourceLoadPromiseRef = useRef<Promise<ComposerSourceSnapshot> | null>(null)
   const skillsCommitRevisionRef = useRef(0)
+  const creatingDefaultSkillRef = useRef(false)
   const lifetime = useChatMessageLifetime(active, runtimeConversation?.id ?? '__setup__')
   const selectableSkills = useMemo(() => skills.filter(isSkillSelectableWithWorkflowSkillState), [skills])
 
@@ -143,19 +144,28 @@ export function useChatComposerSourceState({
 
   const createDefaultSkill = useCallback(async () => {
     const { signal } = lifetime.controller
-    if (signal.aborted) return
-    const skill = await upsertSkill(createBaseSkill({
-      name: t('skills.defaultChineseName'),
-      systemPrompt: t('skills.defaultChinesePrompt'),
-      tags: ['language', 'zh-CN'],
-      priority: 10,
-    }))
+    if (signal.aborted || creatingDefaultSkillRef.current) return
+    creatingDefaultSkillRef.current = true
+    let skill: SkillDefinition
+    try {
+      skill = await upsertSkill(createBaseSkill({
+        name: t('skills.defaultChineseName'),
+        systemPrompt: t('skills.defaultChinesePrompt'),
+        tags: ['language', 'zh-CN'],
+        priority: 10,
+      }))
+    } catch {
+      if (!signal.aborted) dialog.toast({ title: t('skills.createDefaultFailed'), tone: 'amber' })
+      return
+    } finally {
+      creatingDefaultSkillRef.current = false
+    }
     skillsCommitRevisionRef.current += 1
     invalidateComposerSourceCache()
     setSkills((items) => [skill, ...items.filter((item) => item.id !== skill.id)])
     // The saved skill is shared. Only the originating chat may apply it.
     await applySkillToActiveConversation([skill], signal)
-  }, [applySkillToActiveConversation, lifetime, t])
+  }, [applySkillToActiveConversation, dialog, lifetime, t])
 
   const refreshSkills = useCallback(async () => {
     // The workflow is already saved. Reopening must retry even if this read fails.

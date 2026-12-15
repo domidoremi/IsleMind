@@ -3199,6 +3199,7 @@
     "applyDescription": "Apply system prompt and parameters",
     "createDefault": "Create default Skill",
     "createDefaultDescription": "Create and apply a Chinese output Skill",
+    "createDefaultFailed": "Could not create the default skill. Please try again.",
     "importInvalidFormat": "The Skill file format is invalid.",
     "importRecognized": "{{name}} recognized",
     "importJsonFailed": "Skill JSON or SKILL.md parsing failed.",
