@@ -684,18 +684,19 @@ export function ApiKeyPanel({
 
   async function applyLocalProviderChange(updates: Partial<AIProvider>, success?: { title: string; message?: string; tone: 'mint' }, expectedProvider = provider): Promise<void> {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || saveLock.current || isBusy || isActivationRunning) return
+    const isCurrent = () => !signal?.aborted && providerSession.current === renderedProviderSession
+    if (!isCurrent() || saveLock.current || isBusy || isActivationRunning) return
     const expected = snapshotProviderConfiguration({ ...expectedProvider, ...updates })
     saveLock.current = 'saving'
     setTask('saving')
     try {
       await updateProvider(provider.id, updates, { expectedProvider, signal })
       await useSettingsStore.getState().flushProviderPersistence()
-      if (signal?.aborted) return
+      if (!isCurrent()) return
       assertProviderSelectionConfiguration(useSettingsStore.getState().providers.find(item => item.id === provider.id), expected)
       if (success) dialog.toast({ ...success, replaceKey: configurationFeedbackKey })
     } catch (error) {
-      if (!signal?.aborted) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: configurationFeedbackKey })
+      if (isCurrent()) dialog.toast({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'), tone: 'danger', replaceKey: configurationFeedbackKey })
     } finally {
       saveLock.current = null
       if (!signal?.aborted) setTask('idle')
@@ -968,14 +969,15 @@ export function ApiKeyPanel({
 
   async function toggleProviderEnabled() {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || isBusy || saveLock.current || isActivationRunning) return
+    const isCurrent = () => !signal?.aborted && providerSession.current === renderedProviderSession
+    if (!isCurrent() || isBusy || saveLock.current || isActivationRunning) return
     const enabled = !provider.enabled
     if (!enabled) {
       await applyLocalProviderChange({ enabled }, { title: t('apiKeyPanel.providerDisabled', { name: providerDisplayName }), tone: 'mint' })
       return
     }
     if (!await save(false)) return
-    if (signal?.aborted) return
+    if (!isCurrent()) return
     const savedProvider = useSettingsStore.getState().providers.find(item => item.id === provider.id)
     if (!savedProvider || serverBaseline.current !== providerEditVersion(savedProvider)) {
       dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'danger', replaceKey: configurationFeedbackKey })
@@ -986,9 +988,10 @@ export function ApiKeyPanel({
 
   async function useModel(model: string) {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || isBusy || saveLock.current) return
-    if (dirty && !await save(false)) return
-    if (signal?.aborted) return
+    const isCurrent = () => !signal?.aborted && providerSession.current === renderedProviderSession
+    if (!isCurrent() || isBusy || saveLock.current) return
+    if (JSON.stringify(liveEditorDraft.current.draft) !== baseline.current && !await save(false)) return
+    if (!isCurrent()) return
     setTask('saving')
     saveLock.current = 'saving'
     setSelectionIssue(null)
@@ -1014,8 +1017,8 @@ export function ApiKeyPanel({
           throw new ProviderConfigurationConflictError()
         }
       }
-      const keyed = await store.hydrateProviderKey(provider.id)
-      if (signal?.aborted) return
+      const keyed = await store.hydrateProviderKey(provider.id, { signal })
+      if (!isCurrent()) return
       checkPreference()
       checkConnection(expected.enabled)
       const credential = keyed ? chooseCredentialForModel(keyed, model).apiKey : ''
@@ -1032,14 +1035,14 @@ export function ApiKeyPanel({
       // credential, dispatches work or rewrites an existing conversation.
       await store.updateProvider(provider.id, { enabled: true }, { expectedProvider: expected, signal, preserveCredentialHealth: true })
       await store.flushProviderPersistence()
-      if (signal?.aborted) return
+      if (!isCurrent()) return
       checkPreference()
       checkConnection(true)
       await store.updateSettings({
         defaultProvider: provider.id,
         lastPreferredModel: { schema: 'islemind.global-model-preference.v1', providerId: provider.id, model },
       })
-      if (signal?.aborted) return
+      if (!isCurrent()) return
       checkConnection(true)
       const finalPreference = useSettingsStore.getState().settings
       if (finalPreference.defaultProvider !== provider.id || finalPreference.lastPreferredModel?.providerId !== provider.id
@@ -1047,7 +1050,7 @@ export function ApiKeyPanel({
       dialog.toast({ title: t('providerSettings.modelSelected'), message: model, tone: 'mint', replaceKey: configurationFeedbackKey })
       onUse?.()
     } catch (error) {
-      if (!signal?.aborted) {
+      if (isCurrent()) {
         const key = error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'settingsWorkspace.saveFailed'
         setSelectionIssue(t(key))
         dialog.toast({ title: t(key), tone: 'danger', replaceKey: configurationFeedbackKey })

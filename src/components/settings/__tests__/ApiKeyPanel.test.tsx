@@ -11,6 +11,7 @@ import { DEFAULT_PROVIDER_PRESET_ID } from '@/modules/providers'
 import { getProviderPreset, maskSecret } from '@/bootstrap/providerRegistry'
 import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
 import { SettingsEditBoundary } from '../SettingsEditBoundary'
+import { IslePressable, IsleToggle } from '@/components/ui/isle'
 
 const mockToast = jest.fn()
 const mockSync = jest.fn()
@@ -1353,6 +1354,99 @@ it('does not enable or select a model from a late credential read after unmount'
   expect(onUse).not.toHaveBeenCalled()
 })
 
+it.each([false, true])('ignores a retained model action after a provider switch (return to first: %s)', async returnToFirst => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  useSettingsStore.setState({ providers: [first, second] })
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader onUse={onUse} />)
+  let action = screen.getByTestId('provider-use-model-fixture-model').unstable_fiber
+  while (action && action.elementType !== IslePressable) action = action.return
+  if (!action) throw Error('Model action not found')
+  const retainedPress = action.memoizedProps.onPress as () => void
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader onUse={onUse} />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader onUse={onUse} />)
+  mockToast.mockClear()
+  await act(async () => { retainedPress() })
+  expect(mockHydrate).not.toHaveBeenCalled()
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockUpdateSettings).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(onUse).not.toHaveBeenCalled()
+  if (returnToFirst) {
+    await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
+    await waitFor(() => expect(onUse).toHaveBeenCalledTimes(1))
+  }
+})
+
+it.each(['credential', 'provider', 'settings'] as const)('retires a model choice waiting for %s when leaving and returning to its provider', async stage => {
+  const first = fixture()
+  const second = { ...first, id: 'second' }
+  useSettingsStore.setState({ providers: [first, second] })
+  let complete!: () => void
+  if (stage === 'credential') {
+    mockHydrate.mockReturnValueOnce(new Promise<AIProvider>(resolve => {
+      complete = () => resolve({ ...first, apiKey: 'synthetic-retired-model-key',
+        credentialGroups: first.credentialGroups?.map(group => ({ ...group, apiKey: 'synthetic-retired-model-key' })) })
+    }))
+  } else if (stage === 'provider') {
+    mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve }))
+  } else {
+    mockUpdateSettings.mockImplementationOnce(async (patch: Partial<Settings>) => {
+      useSettingsStore.setState(state => ({ settings: { ...state.settings, ...patch } }))
+      await new Promise<void>(resolve => { complete = resolve })
+    })
+  }
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader onUse={onUse} />)
+  await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
+  await waitFor(() => expect(stage === 'credential' ? mockHydrate : stage === 'provider' ? mockFlushProviders : mockUpdateSettings).toHaveBeenCalledTimes(1))
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader onUse={onUse} />)
+  await screen.rerender(<ApiKeyPanel provider={useSettingsStore.getState().providers[0]} expanded hideHeader onUse={onUse} />)
+  mockToast.mockClear()
+  await act(() => complete())
+  expect(mockUpdate).toHaveBeenCalledTimes(stage === 'credential' ? 0 : 1)
+  expect(mockFlushProviders).toHaveBeenCalledTimes(stage === 'credential' ? 0 : 1)
+  expect(mockUpdateSettings).toHaveBeenCalledTimes(stage === 'settings' ? 1 : 0)
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(onUse).not.toHaveBeenCalled()
+  if (stage !== 'settings') expect(useSettingsStore.getState().settings.defaultProvider).toBeNull()
+  expect(screen.getByTestId('provider-use-model-fixture-model')).toBeEnabled()
+  await fireEvent.press(screen.getByTestId('provider-use-model-fixture-model'))
+  await waitFor(() => expect(onUse).toHaveBeenCalledTimes(1))
+  expect(mockHydrate).toHaveBeenLastCalledWith('fixture', { signal: expect.any(AbortSignal) })
+})
+
+it('saves same-batch connection edits before using a model from the live draft', async () => {
+  const screen = await render(<Panel />)
+  let action = screen.getByTestId('provider-use-model-fixture-model').unstable_fiber
+  while (action && action.elementType !== IslePressable) action = action.return
+  if (!action) throw Error('Model action not found')
+  const useModel = action.memoizedProps.onPress as () => void
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  const change = screen.getByTestId('provider-connection-name').props.onChangeText as (value: string) => void
+  await act(async () => { change('Live model connection'); useModel() })
+  await waitFor(() => expect(onUse).toHaveBeenCalledTimes(1))
+  expect(mockUpdate.mock.calls[0][1]).toMatchObject({ name: 'Live model connection' })
+  expect(useSettingsStore.getState().providers[0].name).toBe('Live model connection')
+  expect(order.filter(item => item !== 'hydrate')).toEqual(['provider', 'providers-durable', 'provider', 'providers-durable', 'settings'])
+})
+
+it('keeps live edits pending when a retained model action runs after the same provider is collapsed', async () => {
+  const first = fixture()
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader onUse={onUse} />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  await fireEvent.changeText(screen.getByTestId('provider-connection-name'), 'Collapsed model connection')
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  let action = screen.getByTestId('provider-use-model-fixture-model').unstable_fiber
+  while (action && action.elementType !== IslePressable) action = action.return
+  if (!action) throw Error('Model action not found')
+  const useModel = action.memoizedProps.onPress as () => void
+  await screen.rerender(<ApiKeyPanel provider={first} expanded={false} hideHeader onUse={onUse} />)
+  await act(async () => { useModel() })
+  await waitFor(() => expect(onUse).toHaveBeenCalledTimes(1))
+  expect(mockUpdate.mock.calls[0][1]).toMatchObject({ name: 'Collapsed model connection' })
+  expect(useSettingsStore.getState().providers[0].name).toBe('Collapsed model connection')
+})
+
 it('retains a newer default selection made while the old model choice waits for provider durability', async () => {
   let durable!: () => void
   mockFlushProviders.mockReturnValueOnce(new Promise<void>(resolve => { durable = resolve }))
@@ -1534,6 +1628,61 @@ it('uses the existing lifetime-bound discard guard for Reset and serializes it w
   expect(options.signal).toBeInstanceOf(AbortSignal)
   expect(options.signal.aborted).toBe(true)
   expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('ignores a retained connection toggle after a provider switch (return to first: %s)', async returnToFirst => {
+  const first = { ...fixture(), enabled: true }
+  const second = { ...first, id: 'second' }
+  useSettingsStore.setState({ providers: [first, second] })
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  let action = screen.getByRole('switch', { name: /settingsUx.useConnection/ }).unstable_fiber
+  while (action && action.elementType !== IsleToggle) action = action.return
+  if (!action) throw Error('Connection toggle not found')
+  const retainedPress = action.memoizedProps.onPress as () => void
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="connection" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  mockToast.mockClear()
+  await act(async () => { retainedPress() })
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(mockUpdate).toHaveBeenCalledWith(returnToFirst ? 'fixture' : 'second', { enabled: false }, expect.anything())
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerDisabled' }))
+})
+
+it.each(['update', 'durability', 'durability-failure'] as const)('finishes an admitted connection toggle without stale feedback after a provider revisit during %s', async stage => {
+  const first = { ...fixture(), enabled: true }
+  const second = { ...first, id: 'second' }
+  useSettingsStore.setState({ providers: [first, second] })
+  let complete!: () => void
+  if (stage === 'update') {
+    mockUpdate.mockImplementationOnce(async (id: string, patch: Partial<AIProvider>) => {
+      useSettingsStore.setState(state => ({ providers: state.providers.map(item => item.id === id ? { ...item, ...patch } : item) }))
+      await new Promise<void>(resolve => { complete = resolve })
+    })
+  } else {
+    mockFlushProviders.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
+      complete = stage === 'durability' ? resolve : () => reject(Error('synthetic retired durability failure'))
+    }))
+  }
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
+  await waitFor(() => expect(stage === 'update' ? mockUpdate : mockFlushProviders).toHaveBeenCalledTimes(1))
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="connection" />)
+  await screen.rerender(<ApiKeyPanel provider={useSettingsStore.getState().providers[0]} expanded hideHeader initialView="connection" />)
+  mockToast.mockClear()
+  await act(() => complete())
+  expect(mockUpdate).toHaveBeenCalledTimes(1)
+  expect(mockFlushProviders).toHaveBeenCalledTimes(1)
+  expect(useSettingsStore.getState().providers[0].enabled).toBe(false)
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(screen.getByRole('switch', { name: /settingsUx.useConnection/ })).toBeEnabled()
+  await fireEvent.press(screen.getByRole('switch', { name: /settingsUx.useConnection/ }))
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(3))
+  expect(useSettingsStore.getState().providers[0].enabled).toBe(true)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.configurationSaved' }))
 })
 
 it('does not acknowledge a disabled connection before its provider metadata is durable', async () => {
