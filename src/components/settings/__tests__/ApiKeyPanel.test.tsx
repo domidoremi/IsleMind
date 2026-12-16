@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
-import { Platform, View, type ViewProps } from 'react-native'
+import { Platform, View, type GestureResponderEvent, type ViewProps } from 'react-native'
 import { useLayoutEffect, useState, type Ref } from 'react'
 import { ApiKeyPanel } from '../ApiKeyPanel'
 import { ProviderModelBrowseScope } from '@/components/providers/ProviderModelBrowseScope'
@@ -10,6 +10,7 @@ import type { Settings } from '@/types/settingsContracts'
 import { DEFAULT_PROVIDER_PRESET_ID } from '@/modules/providers'
 import { getProviderPreset, maskSecret } from '@/bootstrap/providerRegistry'
 import { EMPTY_APP_TOAST_QUEUE, enqueueAppToast, type AppFeedbackOptions } from '@/components/ui/appFeedbackState'
+import { SettingsEditBoundary } from '../SettingsEditBoundary'
 
 const mockToast = jest.fn()
 const mockSync = jest.fn()
@@ -20,20 +21,24 @@ const mockConfirm = jest.fn()
 const mockRemove = jest.fn()
 const mockClipboardHasText = jest.fn()
 const mockClipboardText = jest.fn()
+const mockRouteDispatch = jest.fn()
+let mockRouteLeave: (event: { data: { action: unknown } }) => void
+let mockEditorPresses: Record<string, (event: GestureResponderEvent) => void> = {}
+const mockEditorPressEvent = {} as GestureResponderEvent
 let mockSettingsScreenFocused = true
 jest.mock('expo-clipboard', () => ({
   hasStringAsync: () => mockClipboardHasText(),
   getStringAsync: () => mockClipboardText(),
 }))
 jest.mock('expo-router', () => ({
-  useNavigation: jest.fn(),
+  useNavigation: () => ({ dispatch: mockRouteDispatch }),
   useFocusEffect: (effect: () => void | (() => void)) => {
     const { useEffect } = require('react') as typeof import('react')
     const focused = mockSettingsScreenFocused
     useEffect(() => focused ? effect() : undefined, [effect, focused])
   },
 }))
-jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: jest.fn() }))
+jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: (_blocked: boolean, callback: typeof mockRouteLeave) => { mockRouteLeave = callback } }))
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { name?: string; count?: number; index?: number; origin?: string }) => key === 'apiKeyPanel.providerSaved' ? `${key}:${values?.name}` : key === 'settingsSubsystem.modelCount' ? `${key}:${values?.count}` : key === 'providerSettings.credentialPosition' ? `${key}:${values?.index}` : values?.origin ? `${key}:${values.origin}` : key }) }))
 let mockWorkspaceHost: { querySelector: (selector: string) => object | null } | null = null
 jest.mock('moti', () => {
@@ -53,10 +58,16 @@ jest.mock('@/components/ui/AppIcon', () => ({
 }))
 jest.mock('@/components/settings/SettingsHelp', () => ({ SettingsHelpButton: () => null }))
 jest.mock('@/components/providers/ProviderLocalUsage', () => ({ ProviderLocalUsage: () => null }))
-jest.mock('@/components/ui/isle', () => ({
-  ...jest.requireActual('@/components/ui/isle'),
-  useIsleDialog: () => ({ toast: mockToast, notice: mockToast, confirm: mockConfirm }),
-}))
+jest.mock('@/components/ui/isle', () => {
+  const actual = jest.requireActual<typeof import('@/components/ui/isle')>('@/components/ui/isle')
+  const ActualButton = actual.IsleButton
+  return { ...actual, useIsleDialog: () => ({ toast: mockToast, notice: mockToast, confirm: mockConfirm }),
+    IsleButton: (props: React.ComponentProps<typeof ActualButton>) => {
+      if ((props.label === 'settingsWorkspace.reset' || props.label === 'settingsWorkspace.reload') && props.onPress) mockEditorPresses[props.label] = props.onPress
+      return <ActualButton {...props} />
+    },
+  }
+})
 jest.mock('@/bootstrap/providerRegistry', () => ({
   ...jest.requireActual('@/bootstrap/providerRegistry'),
   probeProviderPreset: (...args: unknown[]) => mockProbe(...args),
@@ -96,6 +107,7 @@ function BrowseSession({ providerId = 'fixture', open = true }: { providerId?: s
 beforeEach(() => {
   jest.clearAllMocks()
   mockSettingsScreenFocused = true
+  mockEditorPresses = {}
   mockToast.mockReset()
   mockConfirm.mockReset().mockResolvedValue(false)
   mockRemove.mockReset().mockResolvedValue(undefined)
@@ -1233,6 +1245,103 @@ it.each(['default', 'model'])('does not acknowledge old selection after a newer 
   expect(onUse).not.toHaveBeenCalled()
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'providerSettings.modelSelected' }))
   expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+})
+
+const liveProviderFields = [
+  { label: 'providerSettings.name', original: 'Fixture connection', reviewed: 'Reviewed connection', next: 'Newer connection' },
+  { label: 'providerSettings.baseUrl', original: 'https://example.test/v1', reviewed: 'https://reviewed.invalid/v1', next: 'https://newer.invalid/v1' },
+] as const
+
+it.each(liveProviderFields.flatMap(field => ['settingsWorkspace.reset', 'settingsWorkspace.reload'].flatMap(action =>
+  [false, true].map(restored => ({ ...field, action, restored })))))(
+  'rejects old live provider draft $action consent after editing $label in the same batch (restored: $restored)',
+  async ({ label, original, reviewed, next, action, restored }) => {
+    let approve!: (accepted: boolean) => void
+    mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
+    const screen = await render(<Panel initialView="connection" />)
+    await fireEvent.changeText(screen.getByLabelText(label), reviewed)
+    await act(async () => { mockEditorPresses[action](mockEditorPressEvent) })
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      const field = screen.getByLabelText(label)
+      field.props.onChangeText(next)
+      if (restored) field.props.onChangeText(reviewed)
+      approve(true)
+      await Promise.resolve()
+    })
+    expect(screen.getByLabelText(label)).toHaveProp('value', restored ? reviewed : next)
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockFlushProviders).not.toHaveBeenCalled()
+    expect(mockRemove).not.toHaveBeenCalled()
+    mockConfirm.mockResolvedValueOnce(true)
+    await act(async () => { mockEditorPresses[action](mockEditorPressEvent); await Promise.resolve() })
+    expect(mockConfirm).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText(label)).toHaveProp('value', original)
+    expect(screen.queryByRole('button', { name: 'settingsWorkspace.reset' })).toBeNull()
+    await screen.unmount()
+  },
+)
+
+it.each(liveProviderFields.flatMap(field => [false, true].map(approved => ({ ...field, approved }))))(
+  'reviews the first live provider draft in $label before same-batch route leave (approved: $approved)',
+  async ({ label, original, next, approved }) => {
+    mockConfirm.mockResolvedValueOnce(approved)
+    const screen = await render(<SettingsEditBoundary><Panel initialView="connection" /></SettingsEditBoundary>)
+    const action = { type: 'GO_BACK' }
+    await act(async () => {
+      screen.getByLabelText(label).props.onChangeText(next)
+      mockRouteLeave({ data: { action } })
+      await Promise.resolve()
+    })
+    expect(mockConfirm).toHaveBeenCalledTimes(1)
+    expect(mockRouteDispatch).toHaveBeenCalledTimes(approved ? 1 : 0)
+    expect(screen.getByLabelText(label)).toHaveProp('value', approved ? original : next)
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockRemove).not.toHaveBeenCalled()
+    await screen.unmount()
+  },
+)
+
+it.each(liveProviderFields)('releases the live provider draft after restoring $label before a same-batch route leave', async ({ label, original, next }) => {
+  const screen = await render(<SettingsEditBoundary><Panel initialView="connection" /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByLabelText(label), next)
+  const action = { type: 'GO_BACK' }
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText(original)
+    mockRouteLeave({ data: { action } })
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockRouteDispatch).toHaveBeenCalledWith(action)
+  expect(screen.getByLabelText(label)).toHaveProp('value', original)
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it.each([false, true])('rejects old live provider draft route consent after same-batch editing (restored: %s)', async restored => {
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
+  const screen = await render(<SettingsEditBoundary><Panel initialView="connection" /></SettingsEditBoundary>)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Reviewed connection')
+  const action = { type: 'GO_BACK' }
+  await act(async () => { mockRouteLeave({ data: { action } }) })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    const field = screen.getByLabelText('providerSettings.name')
+    field.props.onChangeText('Newer connection')
+    if (restored) field.props.onChangeText('Reviewed connection')
+    approve(true)
+    await Promise.resolve()
+  })
+  expect(mockRouteDispatch).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('providerSettings.name')).toHaveProp('value', restored ? 'Reviewed connection' : 'Newer connection')
+  mockConfirm.mockResolvedValueOnce(true)
+  await act(async () => { mockRouteLeave({ data: { action } }); await Promise.resolve() })
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockRouteDispatch).toHaveBeenCalledWith(action)
+  expect(screen.getByLabelText('providerSettings.name')).toHaveProp('value', 'Fixture connection')
+  expect(mockUpdate).not.toHaveBeenCalled()
+  await screen.unmount()
 })
 
 it('uses the existing lifetime-bound discard guard for Reset and serializes it with Reload', async () => {

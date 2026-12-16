@@ -1,6 +1,6 @@
 import { ProviderModelSelectionRow } from '@/components/providers/ProviderModelSelectionRow'
 import { useSettingsDraft, useSettingsLifetime } from './SettingsEditBoundary'
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type SetStateAction } from 'react'
 import { useFocusEffect } from 'expo-router'
 import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native'
 import { Text, TextInput } from '@/components/ui/AppText'
@@ -81,6 +81,36 @@ interface ApiKeyPanelProps {
 type PanelTask = 'idle' | 'saving' | 'syncing' | 'testing' | 'probing' | 'clipboard'
 type TokenModelGroupTone = 'success' | 'warning' | 'danger' | 'muted'
 type ProviderWorkspaceView = 'connection' | 'models' | 'usage' | 'advanced'
+
+interface ProviderEditorDraft {
+  name: string
+  baseUrl: string
+  presetId: ProviderPresetId
+  wireProtocol: ProviderWireProtocol
+  enabledModels: string[] | undefined
+  modelsText: string
+  aliasDrafts: ModelAlias[]
+  draftGroups: ProviderCredentialGroup[]
+  credentialSelection: ProviderCredentialSelectionPolicy
+  credentialText: string
+  parameterDrafts: ProviderModelParameterDrafts
+  deploymentDrafts: ProviderModelDeploymentDrafts
+  clearedDeploymentFeedback: string[]
+  capabilitiesDraft: AIProvider['capabilities']
+  compatibilityDraft: ProviderClientCompatibilityMode
+}
+
+function createProviderEditorDraft(next: AIProvider): ProviderEditorDraft {
+  return {
+    name: next.name, baseUrl: next.baseUrl ?? '', presetId: initialProviderPresetId(next),
+    wireProtocol: initialProviderWireProtocol(next), enabledModels: next.enabledModels,
+    modelsText: formatModelEntries(next), aliasDrafts: next.modelAliases ?? [],
+    draftGroups: next.credentialGroups ?? [], credentialSelection: next.credentialSelection ?? { strategy: 'balanced' },
+    credentialText: '', parameterDrafts: modelParameterDrafts(next.modelParameterOverrides),
+    deploymentDrafts: modelDeploymentDrafts(next.modelDeploymentOverrides), clearedDeploymentFeedback: [],
+    capabilitiesDraft: next.capabilities, compatibilityDraft: normalizeProviderClientCompatibilityMode(next.clientCompatibilityProfile),
+  }
+}
 
 const API_KEY_PANEL_MODEL_SAMPLE_LIMIT = 96
 const API_KEY_PANEL_CREDENTIAL_GROUP_INLINE_LIMIT = 3
@@ -201,27 +231,43 @@ export function ApiKeyPanel({
   const hydrateProviderKey = useSettingsStore((state) => state.hydrateProviderKey)
   const { isActivationRunning } = useProviderActivationJob()
   const [localExpanded, setLocalExpanded] = useState(initiallyExpanded)
-  const [name, setName] = useState(provider.name)
-  const [baseUrl, setBaseUrl] = useState(provider.baseUrl ?? '')
-  const [presetId, setPresetId] = useState<ProviderPresetId>(initialProviderPresetId(provider))
-  const [wireProtocol, setWireProtocol] = useState<ProviderWireProtocol>(initialProviderWireProtocol(provider))
-  const [credentialText, setCredentialText] = useState('')
+  const expanded = controlledExpanded ?? localExpanded
+  const [editorDraft, setEditorDraft] = useState(() => createProviderEditorDraft(provider))
+  const liveEditorDraft = useRef({ providerId: provider.id, expanded, draft: editorDraft })
+  if (liveEditorDraft.current.providerId !== provider.id || liveEditorDraft.current.expanded !== expanded) {
+    liveEditorDraft.current = { providerId: provider.id, expanded, draft: liveEditorDraft.current.draft }
+  }
+  const { name, baseUrl, presetId, wireProtocol, credentialText, enabledModels, modelsText, aliasDrafts, draftGroups,
+    credentialSelection, parameterDrafts, deploymentDrafts, clearedDeploymentFeedback, capabilitiesDraft, compatibilityDraft } = editorDraft
+  const { setName, setBaseUrl, setPresetId, setWireProtocol, setCredentialText, setEnabledModels, setModelsText,
+    setAliasDrafts, setDraftGroups, setCredentialSelection, setParameterDrafts, setDeploymentDrafts,
+    setClearedDeploymentFeedback, setCapabilitiesDraft, setCompatibilityDraft } = useMemo(() => {
+    function field<Key extends keyof ProviderEditorDraft>(key: Key) {
+      return (update: SetStateAction<ProviderEditorDraft[Key]>) => {
+        const current = liveEditorDraft.current
+        const value = typeof update === 'function' ? update(current.draft[key]) : update
+        if (Object.is(current.draft[key], value)) return
+        const draft = { ...current.draft, [key]: value }
+        liveEditorDraft.current = { ...current, draft }
+        setEditorDraft(draft)
+      }
+    }
+    return {
+      setName: field('name'), setBaseUrl: field('baseUrl'), setPresetId: field('presetId'),
+      setWireProtocol: field('wireProtocol'), setCredentialText: field('credentialText'),
+      setEnabledModels: field('enabledModels'), setModelsText: field('modelsText'), setAliasDrafts: field('aliasDrafts'),
+      setDraftGroups: field('draftGroups'), setCredentialSelection: field('credentialSelection'),
+      setParameterDrafts: field('parameterDrafts'), setDeploymentDrafts: field('deploymentDrafts'),
+      setClearedDeploymentFeedback: field('clearedDeploymentFeedback'), setCapabilitiesDraft: field('capabilitiesDraft'),
+      setCompatibilityDraft: field('compatibilityDraft'),
+    }
+  }, [])
   const [credentialEditorOpen, setCredentialEditorOpen] = useState(false)
-  const [enabledModels, setEnabledModels] = useState<string[] | undefined>(provider.enabledModels)
   const [modelSelection, setModelSelection] = useState<{ before: string[] | undefined } | null>(null)
   const selectingModels = modelSelection !== null
-  const [modelsText, setModelsText] = useState(formatModelEntries(provider))
-  const [aliasDrafts, setAliasDrafts] = useState<ModelAlias[]>(provider.modelAliases ?? [])
   const modelSelectionBaseline = useRef({ models: getProviderManualModels(provider), aliases: provider.modelAliases ?? [] })
-  const [draftGroups, setDraftGroups] = useState<ProviderCredentialGroup[]>(provider.credentialGroups ?? [])
-  const [credentialSelection, setCredentialSelection] = useState<ProviderCredentialSelectionPolicy>(provider.credentialSelection ?? { strategy: 'balanced' })
-  const [parameterDrafts, setParameterDrafts] = useState<ProviderModelParameterDrafts>(() => modelParameterDrafts(provider.modelParameterOverrides))
-  const [deploymentDrafts, setDeploymentDrafts] = useState<ProviderModelDeploymentDrafts>(() => modelDeploymentDrafts(provider.modelDeploymentOverrides))
-  const [clearedDeploymentFeedback, setClearedDeploymentFeedback] = useState<string[]>([])
   const [parameterModel, setParameterModel] = useState<string>()
   const [parameterSearch, setParameterSearch] = useState('')
-  const [capabilitiesDraft, setCapabilitiesDraft] = useState(provider.capabilities)
-  const [compatibilityDraft, setCompatibilityDraft] = useState<ProviderClientCompatibilityMode>(() => normalizeProviderClientCompatibilityMode(provider.clientCompatibilityProfile))
   const [modelEditing, setModelEditing] = useState(false)
   const [workspaceView, setWorkspaceView] = useState<ProviderWorkspaceView>(initialView)
   const currentView = useRef(workspaceView)
@@ -336,7 +382,6 @@ export function ApiKeyPanel({
   const preferredModel = getPolicyPreferredProviderModel(provider, settings)
   const capabilityModel = preferredModel ?? availableModels[0] ?? currentModels[0]
   const primaryModel = preferredModel ?? availableModels[0] ?? currentModels[0] ?? t('apiKeyPanel.noModelSet')
-  const expanded = controlledExpanded ?? localExpanded
   const groupCount = hydratedGroups.length
   const hasDraftKey = !!credentialText.trim() || hydratedGroups.some((group) => group.enabled && !!group.apiKey?.trim())
   const hasKey = hasDraftKey || hydratedGroups.some(group => group.enabled
@@ -360,13 +405,16 @@ export function ApiKeyPanel({
   const protocolLabel = t(`providerSettings.protocol.${wireProtocol}`)
   const providerDisplayName = resolveProviderDisplayName(provider, t('providerSettings.customProvider'))
   const selectedPresetLabel = presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : selectedPreset.name
-  const draftSnapshot = JSON.stringify({ name, baseUrl, presetId, wireProtocol, enabledModels, modelsText, aliasDrafts, draftGroups, credentialSelection, credentialText, parameterDrafts, deploymentDrafts, clearedDeploymentFeedback, capabilitiesDraft, compatibilityDraft })
+  const draftSnapshot = JSON.stringify(editorDraft)
   const currentDraftSnapshot = useRef(draftSnapshot)
   currentDraftSnapshot.current = draftSnapshot
   const baseline = useRef(draftSnapshot)
   const savedEditVersion = useMemo(() => providerEditVersion(provider), [provider])
   const serverBaseline = useRef(savedEditVersion)
   const dirty = draftSnapshot !== baseline.current
+  const readEditorSnapshot = useCallback(() => liveEditorDraft.current, [])
+  const readEditorDirty = useCallback(() => liveEditorDraft.current.expanded
+    && JSON.stringify(liveEditorDraft.current.draft) !== baseline.current, [])
   const saveLock = useRef<'saving' | 'clipboard' | 'probing' | null>(null)
   const lifetime = useSettingsLifetime()
   const removalConfirmation = useRef<AbortController | null>(null)
@@ -388,28 +436,17 @@ export function ApiKeyPanel({
   if (providerSession.current.id !== provider.id) providerSession.current = { id: provider.id }
   const renderedProviderSession = providerSession.current
   function resetEditor(next = provider) {
-    baseline.current = JSON.stringify({ name: next.name, baseUrl: next.baseUrl ?? '', presetId: initialProviderPresetId(next), wireProtocol: initialProviderWireProtocol(next), enabledModels: next.enabledModels, modelsText: formatModelEntries(next), aliasDrafts: next.modelAliases ?? [], draftGroups: next.credentialGroups ?? [], credentialSelection: next.credentialSelection ?? { strategy: 'balanced' }, credentialText: '', parameterDrafts: modelParameterDrafts(next.modelParameterOverrides), deploymentDrafts: modelDeploymentDrafts(next.modelDeploymentOverrides), clearedDeploymentFeedback: [], capabilitiesDraft: next.capabilities, compatibilityDraft: normalizeProviderClientCompatibilityMode(next.clientCompatibilityProfile) })
+    const draft = createProviderEditorDraft(next)
+    baseline.current = JSON.stringify(draft)
     serverBaseline.current = providerEditVersion(next)
+    liveEditorDraft.current = { ...liveEditorDraft.current, draft }
+    setEditorDraft(draft)
     setProtocolChoiceIdentity(null)
-    setName(next.name)
-    setBaseUrl(next.baseUrl ?? '')
-    setPresetId(initialProviderPresetId(next))
-    setWireProtocol(initialProviderWireProtocol(next))
-    setEnabledModels(next.enabledModels)
     setModelSelection(selection => selection && { before: next.enabledModels })
     modelSelectionBaseline.current = { models: getProviderManualModels(next), aliases: next.modelAliases ?? [] }
-    setModelsText(formatModelEntries(next))
-    setAliasDrafts(next.modelAliases ?? [])
-    setDraftGroups(next.credentialGroups ?? [])
-    setCredentialSelection(next.credentialSelection ?? { strategy: 'balanced' })
-    setCredentialText('')
-    setParameterDrafts(modelParameterDrafts(next.modelParameterOverrides))
-    setDeploymentDrafts(modelDeploymentDrafts(next.modelDeploymentOverrides))
-    setClearedDeploymentFeedback([])
-    setCapabilitiesDraft(next.capabilities)
-    setCompatibilityDraft(normalizeProviderClientCompatibilityMode(next.clientCompatibilityProfile))
   }
-  const requestEditorDiscard = useSettingsDraft(expanded && dirty, task !== 'idle', () => resetEditor(), JSON.stringify([provider.id, expanded, draftSnapshot]))
+  const requestEditorDiscard = useSettingsDraft(expanded && dirty, task !== 'idle', () => resetEditor(),
+    JSON.stringify([provider.id, expanded, draftSnapshot]), readEditorSnapshot, readEditorDirty)
   const detectedPreset = getProviderPreset(detection.presetId)
   const detectedPresetLabel = detection.presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : detectedPreset.name
   const showPresetSuggestion = connectionIdentity !== savedConnectionIdentity && connectionIdentity !== protocolChoiceIdentity
