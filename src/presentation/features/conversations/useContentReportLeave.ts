@@ -72,6 +72,6 @@ export function useContentReportLeave(read: () => { blocked: boolean; snapshot: 
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => handleAndroidLeafBack())
     return () => subscription.remove()
   }, [navigation])
-  useBrowserLeaveGuard(blocked, leave)
+  useBrowserLeaveGuard(blocked, leave, () => read().blocked)
   return leave
 }
