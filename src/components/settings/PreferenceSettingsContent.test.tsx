@@ -9,6 +9,7 @@ const mockUpdate = jest.fn((patch: object) => Object.assign(mockSettings, patch)
 const mockFlush = jest.fn()
 const mockToast = jest.fn()
 const mockConfirm = jest.fn()
+let mockSave: (() => void) | undefined
 let mockRemove: (event: { data: { action: unknown } }) => void
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: Object.assign((select: any) => select({ settings: mockSettings }), { getState: () => ({ settings: mockSettings }) }) }))
 jest.mock('./usePreferenceUndo', () => ({ usePreferenceUndo: () => ({ updateSettings: mockUpdate, canUndo: false }) }))
@@ -28,14 +29,17 @@ jest.mock('@/components/ui/isle', () => {
   return {
     IslePressable: MockPressable, IsleToggle: View,
     IsleField: ({ label, labelAccessory, inputProps }: any) => <View>{labelAccessory}<TextInput accessibilityLabel={label} {...inputProps} /></View>,
-    IsleButton: ({ label, ...props }: any) => <MockPressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></MockPressable>,
+    IsleButton: ({ label, ...props }: any) => {
+      if (label === 'settingsWorkspace.save') mockSave = props.onPress
+      return <MockPressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></MockPressable>
+    },
     useIsleDialog: () => ({ toast: mockToast, confirm: mockConfirm }),
   }
 })
 function Page() {
   return <SettingsEditBoundary><SettingsSectionContext.Provider value={{ register: () => undefined }}><PreferenceSettingsContent /></SettingsSectionContext.Provider></SettingsEditBoundary>
 }
-beforeEach(() => { jest.clearAllMocks(); mockSettings = { defaultTemperature: 0.7 }; mockFlush.mockResolvedValue(undefined); mockConfirm.mockResolvedValue(true) })
+beforeEach(() => { jest.clearAllMocks(); mockSave = undefined; mockSettings = { defaultTemperature: 0.7 }; mockFlush.mockResolvedValue(undefined); mockConfirm.mockResolvedValue(true) })
 afterEach(() => jest.restoreAllMocks())
 
 it('uses measured content width at large font scale and preserves drafts across reflow', async () => {
@@ -74,6 +78,37 @@ it('keeps exact numeric input on blur, rejects incomplete values, and saves only
   expect(screen.getByTestId('settings-field-defaultTemperature-status').props.accessibilityLabel).toBe('settingsWorkspace.saved')
   expect(screen.getByTestId('settings-field-defaultTemperature-status')).toHaveStyle({ width: 18, height: 18 })
   expect(mockToast).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['defaultTemperature', 'chat.temperature', 0.7, '1.2', '.', false],
+  ['defaultTemperature', 'chat.temperature', 0.7, '1.2', '', false],
+  ['defaultMaxTokens', 'chat.maxTokens', 1024, '2048', '', false],
+  ['agentWorkflowMaxSteps', 'preferences.agentWorkflowMaxSteps', 4, '6', '', true],
+] as const)('rejects a retained numeric save for %s (%s; saved %s, valid %s, incomplete %s, workflow %s)', async (settingKey, label, saved, valid, incomplete, workflow) => {
+  mockSettings[settingKey] = saved
+  const screen = await render(<Page />)
+  try {
+    if (workflow) await fireEvent.press(screen.getByTestId('settings-task-workflow'))
+    const input = screen.getAllByLabelText(label).find(node => node.props.onChangeText)!
+    await fireEvent.changeText(input, valid)
+    const save = mockSave
+    if (!save) throw new Error('Numeric save control is missing')
+    await act(async () => { input.props.onChangeText(incomplete); save(); await Promise.resolve() })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+    expect(mockSettings[settingKey]).toBe(saved)
+    expect(input).toHaveProp('value', incomplete)
+    expect(screen.getByRole('button', { name: 'settingsWorkspace.save' })).toBeDisabled()
+    expect(screen.getByText('settingsWorkspace.error')).toBeTruthy()
+    await fireEvent.changeText(input, valid)
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith({ [settingKey]: Number(valid) })
+    expect(mockFlush).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId(`settings-field-${settingKey}-status`)).toHaveProp('accessibilityLabel', 'settingsWorkspace.saved')
+    expect(screen.queryByText('settingsWorkspace.error')).toBeNull()
+  } finally { await screen.unmount() }
 })
 
 it.each([

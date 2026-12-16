@@ -271,6 +271,11 @@ function PreferenceNumericField({ session, settingKey, label, note, value, range
   const parsed = commitNumericDraft(draft, range, kind)
   const invalid = Boolean(entry) && parsed === undefined
   function apply(next: number) { onCommit(normalize ? normalize(next) : next) }
+  function commitDraft(text: string) {
+    const next = commitNumericDraft(text, range, kind)
+    if (next === undefined) throw new Error('Invalid numeric preference draft')
+    apply(next)
+  }
   function adjust(next: number) { if (next !== value) apply(next) }
   function step(direction: number) {
     const amount = kind === 'decimal' ? 0.1 : range.max > 1000 ? 256 : 1
@@ -307,7 +312,7 @@ function PreferenceNumericField({ session, settingKey, label, note, value, range
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           <IsleButton label={t('settingsWorkspace.save')} feedbackPhase={session.savingKey === settingKey ? 'pending' : 'idle'}
             icon={foreground => <AppIcon name="check" size={16} color={foreground} />} busy={session.savingKey === settingKey}
-            disabled={session.busy || invalid} onPress={() => void session.save(settingKey, text => apply(commitNumericDraft(text, range, kind)!), text => text)} />
+            disabled={session.busy || invalid} onPress={() => void session.save(settingKey, commitDraft, text => text)} />
           <IsleButton label={t('settingsWorkspace.reload')} disabled={session.busy} onPress={() => session.discard(settingKey)} />
         </View>
       </> : null}
