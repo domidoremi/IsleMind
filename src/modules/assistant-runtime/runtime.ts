@@ -1047,7 +1047,8 @@ export function createAssistantRuntime(dependencies: AssistantRuntimeDependencie
               recovered.push(current)
               continue
             }
-            if (current.status !== 'queued' && current.status !== 'running' && current.status !== 'awaiting-confirmation') {
+            if (current.status !== 'queued' && current.status !== 'running' && current.status !== 'awaiting-confirmation'
+              && !(current.status === 'paused' && current.cancellationRequestedAt !== undefined)) {
               continue
             }
           } catch {

@@ -1128,6 +1128,70 @@ describe('Harness lifecycle (real SQLite)', () => {
     }
   })
 
+  it('recovers a paused cancellation after its terminal write fails without recovering an ordinary pause', async () => {
+    const fx = fixture()
+    const cancelledId = asAssistantRunId('recover-paused-cancellation')
+    const pausedId = asAssistantRunId('keep-ordinary-pause')
+    let dispatched = 0; let effects = 0
+    const runtime = fx.runtime(finalGateway(() => { dispatched++ }))
+    const operations = session(async () => { effects++; return { kind: 'no-operation' } })
+    const append = fx.persistence.appendAndSave.bind(fx.persistence)
+    async function pauseRun(runId: typeof pausedId) {
+      const entered = deferred()
+      const release = deferred()
+      const completion = runtime.execute({ runId, request, context, modelOperationSession: operations,
+        providerGateway: { describe: () => undefined, async *stream() {
+          entered.resolve(); await release.promise; yield { type: 'text-delta', text: 'late output' }
+        } } })
+      try {
+        await entered.promise
+        expect((await runtime.pause(runId)).ok).toBe(true)
+        expect(await completion).toMatchObject({ ok: true, value: { status: 'paused' } })
+      } finally { entered.resolve(); release.resolve(); await completion }
+    }
+    try {
+      await pauseRun(cancelledId)
+      await pauseRun(pausedId)
+      const ordinaryPause = await fx.persistence.get(pausedId)
+      const ordinaryJournal = await fx.persistence.list(pausedId)
+      let cancellationFailures = 2
+      fx.persistence.appendAndSave = async (...args) => {
+        if (cancellationFailures > 0 && args[0].type === 'run.cancelled') {
+          cancellationFailures--
+          throw new Error('Cancellation persistence failed')
+        }
+        return append(...args)
+      }
+      expect(await runtime.cancel(cancelledId)).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      const cancellationRequested = await fx.persistence.get(cancelledId)
+      expect(cancellationRequested).toMatchObject({ status: 'paused', cancellationRequestedAt: expect.any(Number) })
+      const before = await fx.persistence.list(cancelledId)
+      expect(before.filter(entry => entry.type === 'run.cancellation-requested')).toHaveLength(1)
+      expect(before.some(entry => entry.type === 'run.cancelled')).toBe(false)
+
+      const restarted = fx.runtime(finalGateway(() => { dispatched++ }))
+      const failedRecovery = await restarted.recoverInterruptedRuns()
+      expect(cancellationFailures).toBe(0)
+      expect(await fx.persistence.get(cancelledId)).toEqual(cancellationRequested)
+      expect(await fx.persistence.list(cancelledId)).toEqual(before)
+      expect(await fx.persistence.get(pausedId)).toEqual(ordinaryPause)
+      expect(await fx.persistence.list(pausedId)).toEqual(ordinaryJournal)
+      expect(dispatched).toBe(0)
+      expect(effects).toBe(0)
+      expect(failedRecovery).toMatchObject({ ok: false, error: { code: 'persistence_failed' } })
+      fx.persistence.appendAndSave = append
+      const recovered = await restarted.recoverInterruptedRuns()
+      expect(dispatched).toBe(0)
+      expect(effects).toBe(0)
+      expect(await fx.persistence.get(pausedId)).toEqual(ordinaryPause)
+      expect(await fx.persistence.list(pausedId)).toEqual(ordinaryJournal)
+      expect(recovered).toMatchObject({ ok: true, value: [{ id: cancelledId, status: 'cancelled' }] })
+      expect(await fx.persistence.get(cancelledId)).toMatchObject({ status: 'cancelled', cancellationRequestedAt: expect.any(Number) })
+      expect((await fx.persistence.list(cancelledId)).at(-1)?.type).toBe('run.cancelled')
+      expect(await restarted.recoverInterruptedRuns()).toEqual({ ok: true, value: [] })
+    } finally { fx.persistence.appendAndSave = append; fx.native.close() }
+  })
+
   it('requires a Tasks-scoped session for an action Agent instead of treating its definition as permission', async () => {
     const fx = fixture()
     let dispatched = 0

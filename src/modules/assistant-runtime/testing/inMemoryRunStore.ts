@@ -46,7 +46,8 @@ export function createInMemoryRunStore(): InMemoryRunStore {
 
     async listRecoverable() {
       return Array.from(runs.values())
-        .filter((run) => run.status === 'queued' || run.status === 'running' || run.status === 'awaiting-confirmation')
+        .filter((run) => run.status === 'queued' || run.status === 'running' || run.status === 'awaiting-confirmation'
+          || run.status === 'paused' && run.cancellationRequestedAt !== undefined)
         .map(cloneRun)
     },
 

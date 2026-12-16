@@ -403,6 +403,7 @@ export function createSqliteAssistantRunPersistence(
                 checkpointJson, resultJson, failureJson, pendingModelOperationJson, schema, routeDetailsJson, harnessStateJson
          FROM assistant_runs
          WHERE status IN ('queued', 'running', 'awaiting-confirmation')
+           OR (status = 'paused' AND cancellationRequestedAt IS NOT NULL)
          ORDER BY createdAt ASC`,
       )
       const runs: AssistantRun[] = []

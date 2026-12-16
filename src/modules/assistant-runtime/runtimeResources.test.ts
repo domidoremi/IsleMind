@@ -64,6 +64,35 @@ describe('Harness run ID admission', () => {
     expect(await fx.runtime.cancel(id)).toMatchObject({ ok: true, value: { status: 'cancelled' } })
   })
 
+  it('finishes a paused cancellation during recovery even when its saved timestamp is zero', async () => {
+    const entered = deferred(); const finish = deferred()
+    let dispatched = 0
+    const fx = fixture({ describe: () => undefined, async *stream() { dispatched++; entered.resolve(); await finish.promise } })
+    const append = fx.persistence.appendAndSave.bind(fx.persistence)
+    const execution = fx.runtime.execute({ runId: id, request, context })
+    try {
+      await entered.promise
+      await fx.runtime.pause(id)
+      finish.resolve(); await execution
+      const paused = await fx.persistence.get(id)
+      if (!paused || paused.status !== 'paused') throw new Error('Expected a paused run')
+      expect(await fx.runtime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [] })
+      await fx.persistence.save({ ...paused, cancellationRequestedAt: 0 })
+      fx.persistence.appendAndSave = async (...args) => {
+        if (args[0].type === 'run.cancelled') throw new Error('Recovery persistence failed')
+        return append(...args)
+      }
+      expect(await fx.runtime.recoverInterruptedRuns()).toMatchObject({ ok: false, error: { code: 'persistence_failed', retryable: true } })
+      expect(await fx.persistence.get(id)).toEqual({ ...paused, cancellationRequestedAt: 0 })
+      fx.persistence.appendAndSave = append
+
+      expect(await fx.runtime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [{ id, status: 'cancelled', cancellationRequestedAt: 0 }] })
+      expect((await fx.persistence.list(id)).at(-1)?.type).toBe('run.cancelled')
+      expect(await fx.runtime.recoverInterruptedRuns()).toMatchObject({ ok: true, value: [] })
+      expect(dispatched).toBe(1)
+    } finally { fx.persistence.appendAndSave = append; finish.resolve(); await execution }
+  })
+
   it('rejects a cross-entry duplicate before persistence lookup and keeps cancellation attached to the admitted run', async () => {
     const lookupStarted = deferred(); const finishLookup = deferred(); const providerStarted = deferred()
     const fx = fixture({ describe: () => undefined, async *stream(_request, { signal }) {
