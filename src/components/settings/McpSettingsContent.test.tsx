@@ -149,6 +149,127 @@ it.each((['refresh', 'server toggle', 'tool toggle', 'delete'] as const).flatMap
   },
 )
 
+it.each([false, true].flatMap(sameServer => [false, true].map(editing => ({ sameServer, editing }))))(
+  'retires a retained MCP configuration control on a new visit (same server: $sameServer, editing: $editing)', async ({ sameServer, editing }) => {
+    const { original, other } = prepareMcpDetailServers()
+    const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+    await fireEvent.press(screen.getByLabelText(original.name))
+    const retainedConfigure = mockButtonPresses['settingsSubsystem.configuration']
+    await fireEvent.press(screen.getByLabelText('common.back'))
+    const current = sameServer ? original : other
+    await fireEvent.press(screen.getByLabelText(current.name))
+    if (editing) {
+      await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+      await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Current draft')
+      await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://current.invalid/configuration')
+    }
+    const reads = mockList.mock.calls.length
+    await act(() => retainedConfigure())
+    if (editing) {
+      expect(screen.getByLabelText('mcp.name')).toHaveProp('value', 'Current draft')
+      expect(screen.getByLabelText('mcp.url')).toHaveProp('value', 'https://current.invalid/configuration')
+    } else {
+      expect(screen.queryByTestId(`mcp-server-detail-${current.id}`)).toBeTruthy()
+      expect(screen.queryByLabelText('mcp.name')).toBeNull()
+      await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+      expect(screen.getByLabelText('mcp.url')).toHaveProp('value', current.url)
+      await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Current configuration')
+    }
+    expect(mockList).toHaveBeenCalledTimes(reads)
+    expect(mockUpsert).not.toHaveBeenCalled()
+    expect(mockRefreshManifest).not.toHaveBeenCalled()
+    expect(mockRemove).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+    expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: current.id,
+      name: editing ? 'Current draft' : 'Current configuration',
+      url: editing ? 'https://current.invalid/configuration' : current.url,
+    }), { expectedServer: current, signal: expect.any(AbortSignal) })
+    expect(screen.getByTestId(`mcp-server-detail-${current.id}`)).toBeTruthy()
+    await screen.unmount()
+  },
+)
+
+it('rejects a retained MCP configuration control in the replacement layout', async () => {
+  const { original, other } = prepareMcpDetailServers()
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /><McpDetailCommitProbe /></SettingsEditBoundary>)
+  const selectOther = mockButtonPresses[other.name]
+  await fireEvent.press(screen.getByLabelText(original.name))
+  const retainedConfigure = mockButtonPresses['settingsSubsystem.configuration']
+  let committed = false
+  const onCommit = () => { committed = true; retainedConfigure() }
+  await act(async () => {
+    selectOther()
+    await screen.rerender(<SettingsEditBoundary><McpSettingsContent /><McpDetailCommitProbe onCommit={onCommit} /></SettingsEditBoundary>)
+  })
+  expect(committed).toBe(true)
+  expect(screen.queryByTestId(`mcp-server-detail-${other.id}`)).toBeTruthy()
+  expect(screen.queryByLabelText('mcp.name')).toBeNull()
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+  expect(screen.getByLabelText('mcp.url')).toHaveProp('value', other.url)
+  await screen.unmount()
+})
+
+it('blocks MCP configuration before the first pending mutation renders', async () => {
+  const { original } = prepareMcpDetailServers()
+  const write = deferred<void>()
+  mockUpsert.mockImplementationOnce(async server => {
+    await write.promise
+    mockServers = mockServers.map(item => item.id === server.id ? server : item)
+    return server
+  })
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByLabelText(original.name))
+  const toggle = captureMcpDetailAction('server toggle')
+  const configure = mockButtonPresses['settingsSubsystem.configuration']
+  try {
+    await act(() => { toggle(); configure() })
+    expect(screen.queryByTestId(`mcp-server-detail-${original.id}`)).toBeTruthy()
+    expect(screen.queryByLabelText('mcp.name')).toBeNull()
+    expect(screen.getByLabelText('settingsSubsystem.configuration')).toBeDisabled()
+    expect(mockUpsert).toHaveBeenCalledTimes(1)
+  } finally {
+    await act(async () => { write.resolve(undefined); await write.promise })
+  }
+  expect(screen.getByLabelText('settingsSubsystem.configuration')).toBeEnabled()
+  await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+  expect(screen.getByLabelText('mcp.url')).toHaveProp('value', original.url)
+  await screen.unmount()
+})
+
+it('opens the current MCP snapshot from a retained configuration control in the same detail view', async () => {
+  const { original } = prepareMcpDetailServers()
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByLabelText(original.name))
+  const configure = mockButtonPresses['settingsSubsystem.configuration']
+  await fireEvent.press(screen.getByLabelText('mcp.disableServer'))
+  const current = mockServers.find(server => server.id === original.id)
+  expect(current.enabled).toBe(false)
+  await act(() => configure())
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Draft after toggle')
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  expect(mockUpsert).toHaveBeenLastCalledWith(expect.objectContaining({ id: original.id, name: 'Draft after toggle', enabled: false }), { expectedServer: current, signal: expect.any(AbortSignal) })
+  expect(mockServers.find(server => server.id === original.id)?.enabled).toBe(false)
+  await screen.unmount()
+})
+
+it('keeps built-in MCP details read-only without suppressing their explicit refresh', async () => {
+  const { original } = prepareMcpDetailServers()
+  const builtIn = { ...original, id: 'islemind-builtins', name: 'Built-in tools' }
+  mockServers = [builtIn]
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-mcp-builtins'))
+  expect(screen.queryByLabelText('settingsSubsystem.configuration')).toBeNull()
+  expect(screen.getByRole('switch', { name: 'selected' })).toBeDisabled()
+  await fireEvent.press(screen.getByLabelText('settingsSubsystem.refreshManifest'))
+  expect(mockRefreshManifest).toHaveBeenCalledWith(builtIn, { signal: expect.any(AbortSignal) })
+  expect(mockNotice).toHaveBeenCalledWith(expect.objectContaining({ title: 'mcp.connected' }))
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
 function McpDetailCommitProbe({ onCommit }: { onCommit?: () => void }) {
   useLayoutEffect(() => { onCommit?.() }, [onCommit])
   return null

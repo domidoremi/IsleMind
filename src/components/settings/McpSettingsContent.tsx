@@ -96,6 +96,10 @@ export function McpSettingsContent() {
     setSelectedServerId(null)
     replaceDraft({ editingServer: server, name: server.name, url: server.url, activeTask: 'mcp-add', visit: {} })
   }
+  function configureServer(server: McpServerConfig) {
+    if (lifetime.current?.signal.aborted || operationLock.current || saveLock.current) return
+    openDraft(server)
+  }
   const readDirty = () => {
     const current = liveDraft.current
     return current.editingServer ? current.name !== current.editingServer.name || current.url !== current.editingServer.url : Boolean(current.name || current.url)
@@ -414,10 +418,8 @@ export function McpSettingsContent() {
     </View>
     </> : null}
     {selectedServer ? <SettingsTaskWorkspace value={selectedServer.id} onTaskChange={id => setSelectedServerId(id ?? null)} tasks={[{
-      id: selectedServer.id, title: selectedServer.name, description: t('mcp.showDetails'), icon: 'mcp-network', content: <>
-        <IsleButton label={t('settingsSubsystem.configuration')} disabled={saving || pendingServerId !== null || installingPresetId !== null} onPress={() => openDraft(selectedServer)} />
-        <McpServerDetails key={selectedServer.id} busy={pendingServerId !== null} server={selectedServer} onRefresh={refreshServer} onToggleServer={toggleServer} onToggleTool={toggleTool} onDelete={deleteServer} />
-      </>,
+      id: selectedServer.id, title: selectedServer.name, description: t('mcp.showDetails'), icon: 'mcp-network', content:
+        <McpServerDetails key={selectedServer.id} busy={pendingServerId !== null} configurationDisabled={saving || pendingServerId !== null || installingPresetId !== null} server={selectedServer} onConfigure={configureServer} onRefresh={refreshServer} onToggleServer={toggleServer} onToggleTool={toggleTool} onDelete={deleteServer} />,
     }]} /> : <SettingsTaskWorkspace value={activeTask} onTaskChange={id => { if (id !== 'mcp-add' && liveDraft.current.editingServer) discardDraft(); replaceDraft({ ...liveDraft.current, activeTask: id ?? null }) }} tasks={[
       { id: 'mcp-add', title: t(editingServer ? 'settingsSubsystem.configuration' : 'mcp.addServer'), description: t('settingsUx.mcpAddHint'), icon: 'add', content: <SettingsSection id="mcp-add"><WorkspaceSurface role="reading" style={{ gap: 16 }}>
           <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.connectionHint')}</Text>
@@ -500,6 +502,8 @@ function McpServerDetails({
   server,
   readonly = false,
   busy = false,
+  configurationDisabled = false,
+  onConfigure,
   onRefresh,
   onToggleServer,
   onToggleTool,
@@ -508,19 +512,22 @@ function McpServerDetails({
   server: McpServerConfig
   readonly?: boolean
   busy?: boolean
+  configurationDisabled?: boolean
+  onConfigure?: (server: McpServerConfig) => void
   onRefresh: (server: McpServerConfig) => Promise<void>
   onToggleServer: (server: McpServerConfig) => Promise<void>
   onToggleTool: (server: McpServerConfig, tool: McpToolManifest) => Promise<void>
   onDelete: (server: McpServerConfig) => Promise<void>
 }) {
   // Retire the controls with this view; admitted operations remain owned by the page.
-  const mounted = useRef(false)
+  const activeServer = useRef<McpServerConfig | null>(null)
   useLayoutEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
-  }, [])
-  function runServerAction(action: () => Promise<void>) {
-    if (mounted.current) void action()
+    activeServer.current = server
+    return () => { activeServer.current = null }
+  }, [server])
+  function runServerAction(action: (current: McpServerConfig) => void) {
+    const current = activeServer.current
+    if (current) void action(current)
   }
   const motion = useMotionPreference(true)
   const { colors } = useAppTheme()
@@ -562,6 +569,8 @@ function McpServerDetails({
     </View>
   )
   return (
+    <>
+    {onConfigure && !readonly ? <IsleButton label={t('settingsSubsystem.configuration')} disabled={configurationDisabled} onPress={() => runServerAction(current => onConfigure(current))} /> : null}
     <WorkspaceSurface role="reading" testID={`mcp-server-detail-${server.id}`} style={{ padding: 12, gap: 12 }}>
       <View style={{ gap: 10 }}>
         <IsleChip active={server.enabled} style={{ alignSelf: 'flex-start' }}>{t(server.enabled ? 'settings.enabled' : 'settings.disabled')}</IsleChip>
@@ -649,6 +658,7 @@ function McpServerDetails({
       {!pluginValidation.ok && !informationOpen ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{pluginPreview}</Text> : null}
       {!readonly ? <IsleButton label={t('common.delete')} disabled={busy} compact tone="danger" icon={foreground => <AppIcon name="delete" color={foreground} size={14} />} onPress={() => runServerAction(() => onDelete(server))} style={{ alignSelf: 'flex-start' }} /> : null}
     </WorkspaceSurface>
+    </>
   )
 }
 

@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { McpSettingsContent } from '@/components/settings/McpSettingsContent'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
-import { IsleDialogProvider } from '@/components/ui/isle'
+import { IsleButton, IsleDialogProvider } from '@/components/ui/isle'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
 import { useSettingsStore } from '@/store/settingsStore'
 import {
@@ -332,6 +332,35 @@ it('saves an edited MCP endpoint with the same identity, clears old tool approva
   await fireEvent.press(fresh.getByRole('button', { name: 'settingsSubsystem.configuration' }))
   expect(fresh.getByLabelText('mcp.url').props.value).toBe('https://edited-fixture.invalid/mcp')
   await fresh.unmount()
+})
+
+it('uses the current persisted MCP baseline when a retained configuration control opens after enabling the server', async () => {
+  const unrelated = { ...savedServer, id: 'unrelated-mcp', name: 'Unrelated MCP', tools: [], approvedToolNames: [] }
+  records.set(mcpKey, JSON.stringify([savedServer, unrelated]))
+  const screen = await managementScreen()
+  try {
+    await serverDetails(screen)
+    const control = screen.getByRole('button', { name: 'settingsSubsystem.configuration' })
+    // Retain the rendered button callback, rather than a later host event handler.
+    let fiber: typeof control.unstable_fiber | null = control.unstable_fiber
+    while (fiber && fiber.type !== IsleButton) fiber = fiber.return
+    const configure = fiber?.memoizedProps?.onPress
+    if (typeof configure !== 'function') throw new Error('MCP configuration control is missing')
+    await fireEvent.press(screen.getByRole('button', { name: 'mcp.enableServer' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'mcp.disableServer' })).toBeTruthy())
+    expect(storedServers().find(server => server.id === savedServer.id)?.enabled).toBe(true)
+    await act(() => configure())
+    await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Configured enabled MCP')
+    await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.save' }))
+    await waitFor(() => expect(storedServers().find(server => server.id === savedServer.id)?.name).toBe('Configured enabled MCP'))
+    expect(storedServers().find(server => server.id === savedServer.id)).toMatchObject({
+      id: savedServer.id, name: 'Configured enabled MCP', enabled: true,
+      url: savedServer.url, createdAt: savedServer.createdAt,
+    })
+    expect(storedServers().find(server => server.id === unrelated.id)).toEqual(unrelated)
+    expect(mcpWrites()).toHaveLength(2)
+    expect(screen.queryByLabelText('mcp.name')).toBeNull()
+  } finally { await screen.unmount() }
 })
 
 it('retains failed endpoint edits and old approvals until a real metadata retry succeeds', async () => {
