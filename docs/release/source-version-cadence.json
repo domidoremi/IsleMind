@@ -17,19 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.202",
-  "sourceAndroidVersionCode": 327,
-  "includedThroughCommit": "ef890c8117c8b07323707c6679b97f999bfaff20",
+  "sourceVersion": "1.1.203",
+  "sourceAndroidVersionCode": 328,
+  "includedThroughCommit": "9a41886ba481bdd14f2216c511d2936bb4bf71f5",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.201",
-    "previousVersionCommit": "93af94e015a6bc10f76cdf3efd10ea50d91ae3d6",
-    "previousIncludedThroughCommit": "9b47cdc50036b3261cffbbaab0b5e088c43fc134",
+    "previousVersion": "1.1.202",
+    "previousVersionCommit": "e355e182cf6a667b0967bd44880dc9903985473e",
+    "previousIncludedThroughCommit": "ef890c8117c8b07323707c6679b97f999bfaff20",
     "verifiedLatestPushes": [
-      "7cece8405bb0358fc55dab248183333e01d72d8c",
-      "ef890c8117c8b07323707c6679b97f999bfaff20"
+      "7eee26cef3df816858b2b30ea2374e95c92e57d6",
+      "9a41886ba481bdd14f2216c511d2936bb4bf71f5"
     ],
-    "checkpointReason": "MCP 连接与用量价格配置在保存、关闭及离开时读取实时草稿，保护同批输入，确认期间编辑或改后恢复会撤销旧批准。保存晚完成保留新输入；MCP 接续实际返回记录，价格仅从真实 props 记录衔接 ID 和版本，无匹配则保留输入并阻止重复写入。MCP 52项、价格及主题57项、TypeScript检查通过；真实浏览器和 Android 真机事件时序还没验证。"
+    "checkpointReason": "系统设置观测接收端密钥在保存和离开时读取实时草稿，确认期间编辑或改后恢复会撤销旧批准，保存与清除晚完成保留新输入。模型服务商重置、重新加载及离开时读取实时编辑草稿，同批输入和确认期间继续编辑需要重新确认，恢复基线可直接离开。系统设置262项、ApiKeyPanel九套269项、TypeScript检查通过；真实浏览器、Android真机事件时序和真实安全存储还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
