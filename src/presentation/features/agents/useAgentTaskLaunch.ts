@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useFocusEffect, useNavigation } from 'expo-router'
-import { usePreventRemove } from 'expo-router/react-navigation'
+import { usePreventRemove, type NavigationAction } from 'expo-router/react-navigation'
+import { BackHandler, Platform } from 'react-native'
 import { useTranslation } from 'react-i18next'
 import { sanitizeTraceDisplayText } from '@/core'
 import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
@@ -62,7 +63,8 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     const session = sessions.current.get(conversationId)
     if (session && !session.command && session.error) { session.error = undefined; notify() }
   }, [conversationId])
-  const blocked = [...sessions.current.values()].some(session => !!session.command || !!session.draft.text.trim())
+  const hasUnsavedWork = () => [...sessions.current.values()].some(session => !!session.command || !!session.draft.text.trim())
+  const blocked = hasUnsavedWork()
   useAppUpdateBlocker(blocked, 'agent-task-launch')
   async function leave(action: () => void, stageApproval?: StageBrowserApproval) {
     const signal = lifetime.current?.signal
@@ -96,6 +98,30 @@ export function useAgentTaskLaunch(runtime: AgentTaskPort, conversationId: strin
     } finally { if (confirmation.current === controller) confirming.current = false }
   }
   usePreventRemove(blocked, ({ data }) => { void leave(() => navigation.dispatch(data.action)) })
+  const guardPendingAndroidEdit = useEffectEvent((action: NavigationAction, preventDefault: () => void) => {
+    if (blocked || !hasUnsavedWork()) return
+    preventDefault()
+    void leave(() => navigation.dispatch(action))
+  })
+  useEffect(() => {
+    if (Platform.OS !== 'android') return
+    // Hardware Back can dispatch before the first input or launch update renders.
+    return navigation.addListener('beforeRemove', event => {
+      if (!event.defaultPrevented) guardPendingAndroidEdit(event.data.action, event.preventDefault)
+    })
+  }, [navigation])
+  const handleAndroidLeafBack = useEffectEvent(() => {
+    if (!navigation.isFocused() || navigation.canGoBack() || !hasUnsavedWork()) return false
+    // A direct task link has no Back action to trigger the ordinary leave guard.
+    navigation.dispatch({ type: 'REPLACE', target: navigation.getState()?.key,
+      payload: { name: conversationId ? 'agent/index' : 'index', params: { conversationId: undefined } } })
+    return true
+  })
+  useEffect(() => {
+    if (Platform.OS !== 'android') return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => handleAndroidLeafBack())
+    return () => subscription.remove()
+  }, [navigation])
   useBrowserLeaveGuard(blocked, leave)
   async function start() {
     if (!conversationId || !mounted.current) return

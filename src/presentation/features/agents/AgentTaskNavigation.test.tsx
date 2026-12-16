@@ -1,12 +1,17 @@
 import type { ReactNode } from 'react'
-import { Pressable, Text, View } from 'react-native'
-import { router, Stack, useLocalSearchParams } from 'expo-router'
-import { fireEvent, renderRouter, waitFor } from 'expo-router/testing-library'
+import { BackHandler, Platform, Pressable, Text, TextInput, View } from 'react-native'
+import { router, Stack, useLocalSearchParams, useNavigation } from 'expo-router'
+import { act, fireEvent, renderRouter, waitFor } from 'expo-router/testing-library'
 import { asAssistantRunId, asContextSnapshotId } from '@/core'
 import type { AssistantRun } from '@/modules/assistant-runtime'
 import type { AgentTaskPort } from './agentTaskPort'
+import { useAgentTaskLaunch } from './useAgentTaskLaunch'
 import AgentTasksRoute from '../../../../app/agent'
 import AgentRunRoute from '../../../../app/agent/run/[runId]'
+// Initialize the lazy screens before measuring navigation interactions.
+import './AgentTasksScreen'
+import './AgentTaskSourcePicker'
+import './AgentRunScreen'
 
 const conversationId = 'saved-chat%2F'
 const responseMessageId = 'saved-answer%2F'
@@ -38,6 +43,11 @@ const mockRuntime = {
   setBackground: jest.fn(writeCommand), saveDocument: jest.fn(writeCommand),
 } satisfies AgentTaskPort
 const mockLoadRecord = jest.fn(async (id: string) => mockConversations.find(item => item.id === id))
+const mockConfirm = jest.fn<Promise<boolean>, [{ title: string; signal?: AbortSignal }]>()
+const mockNotice = jest.fn()
+jest.mock('@/components/ui/isle', () => ({
+  ...jest.requireActual('@/components/ui/isle'), useIsleDialog: () => ({ confirm: mockConfirm, notice: mockNotice }),
+}))
 
 jest.mock('@/bootstrap/agentTaskRuntime', () => ({ agentTaskRuntime: mockRuntime }))
 jest.mock('@/bootstrap/workspaceEditReview', () => ({ loadWorkspaceEditReview: jest.fn() }))
@@ -71,10 +81,90 @@ const routes = {
   _layout: () => <Stack screenOptions={{ animation: 'none' }} />,
   'agent/index': AgentTasksRoute, 'agent/run/[runId]': AgentRunRoute, 'chat/[id]': ChatProbe,
 }
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => { jest.clearAllMocks(); mockConfirm.mockReset().mockResolvedValue(false) })
 afterEach(() => {
+  jest.restoreAllMocks()
   for (const command of [mockRuntime.start, mockRuntime.resume, mockRuntime.approve, mockRuntime.pause,
     mockRuntime.cancel, mockRuntime.steer, mockRuntime.setBackground, mockRuntime.saveDocument]) expect(command).not.toHaveBeenCalled()
+})
+
+it.each(['leaf', 'stack'] as const)('protects an Android task draft on immediate Back from a %s route', async entry => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+  jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_name, handler) => {
+    listeners.add(handler)
+    return { remove: () => { listeners.delete(handler) } }
+  })
+  const back = () => [...listeners].reverse().some(handler => handler({ type: 'hardwareBackPress', timeStamp: 1 }))
+  let resolveDiscard!: (confirmed: boolean) => void
+  mockConfirm.mockReturnValue(new Promise<boolean>(resolve => { resolveDiscard = resolve }))
+  const taskUrl = `/agent?conversationId=${encodeURIComponent(encodeURIComponent(conversationId))}`
+  let nativeBack!: () => void
+  const view = await renderRouter({ ...routes, 'agent/index': () => {
+    const { conversationId } = useLocalSearchParams<{ conversationId?: string }>()
+    const navigation = useNavigation()
+    nativeBack = () => navigation.goBack()
+    const launch = useAgentTaskLaunch(mockRuntime, conversationId, () => {})
+    return conversationId ? <TextInput accessibilityLabel="agentTasks.request" value={launch.draft.text}
+      onChangeText={text => launch.change({ text })} /> : <Text testID="agent-tasks-new">New task</Text>
+  } }, { initialUrl: entry === 'leaf' ? taskUrl : '/agent' })
+  if (entry === 'stack') await act(async () => router.push(taskUrl))
+  const input = await view.findByLabelText('agentTasks.request')
+  expect(router.canGoBack()).toBe(entry === 'stack')
+  if (entry === 'leaf') expect(back()).toBe(false)
+  expect(mockConfirm).not.toHaveBeenCalled()
+  await act(async () => {
+    input.props.onChangeText('Keep this unsent task')
+    if (entry === 'leaf') expect(back()).toBe(true)
+    else nativeBack()
+  })
+  expect(mockConfirm.mock.calls.map(([options]) => options.title)).toEqual(['taskExperience.discardLaunchTitle'])
+  await act(async () => resolveDiscard(false))
+  expect(view.getByLabelText('agentTasks.request')).toHaveProp('value', 'Keep this unsent task')
+  mockConfirm.mockResolvedValueOnce(true)
+  await act(async () => {
+    if (entry === 'leaf') expect(back()).toBe(true)
+    else nativeBack()
+  })
+  await waitFor(() => expect(view.getByTestId('agent-tasks-new')).toBeVisible())
+  expect(view.queryByLabelText('agentTasks.request')).toBeNull()
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(back()).toBe(false)
+})
+
+it('keeps an Android direct-link launch pending on Back and retires its notice after startup', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const listeners = new Set<Parameters<typeof BackHandler.addEventListener>[1]>()
+  jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_name, handler) => {
+    listeners.add(handler)
+    return { remove: () => { listeners.delete(handler) } }
+  })
+  const back = () => [...listeners].reverse().some(handler => handler({ type: 'hardwareBackPress', timeStamp: 1 }))
+  let finish!: (value: AssistantRun) => void
+  const start = jest.fn(() => new Promise<AssistantRun>(resolve => { finish = resolve }))
+  const runtime = { ...mockRuntime, start }
+  const open = jest.fn()
+  const view = await renderRouter({ ...routes, 'agent/index': () => {
+    const launch = useAgentTaskLaunch(runtime, conversationId, open)
+    return <Pressable testID="launch-task" onPress={() => {
+      launch.change({ agentId: 'test-agent', text: 'Start this task' })
+      void launch.start()
+    }} />
+  } }, { initialUrl: '/agent' })
+  await fireEvent.press(view.getByTestId('launch-task'))
+  await act(async () => { expect(back()).toBe(true) })
+  expect(mockNotice).toHaveBeenCalledWith(expect.objectContaining({ title: 'taskExperience.launchPendingTitle' }))
+  const signal = mockNotice.mock.calls[0][0].signal as AbortSignal
+  expect(signal.aborted).toBe(false)
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(open).not.toHaveBeenCalled()
+  await act(async () => finish(run))
+  expect(signal.aborted).toBe(true)
+  expect(open).toHaveBeenCalledWith(run.id)
+  expect(back()).toBe(false)
+  await view.unmount()
+  expect(listeners.size).toBe(0)
 })
 
 it('uses the selected saved conversation when opening the task form and returning to chat', async () => {
