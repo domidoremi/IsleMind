@@ -7,6 +7,7 @@ import { renderRouter } from 'expo-router/testing-library'
 import { AnimatePresence, MotiView } from 'moti'
 import { THEME_MOTION_DURATIONS } from '@/theme/themeTokens'
 import { SystemSettingsPanelContent } from './SystemSettingsPanelContent'
+import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { checkLatestApkRelease, prepareApkRelease, openPreparedApkInstaller, downloadAndOpenApkInstaller,
   type ApkReleaseInfo, type ApkUpdateResult } from '@/platform/native/androidApkUpdates'
 import { useAutomaticApkUpdateInstall } from '@/components/updates/useAutomaticApkUpdateInstall'
@@ -31,6 +32,9 @@ const mockClearData = jest.fn()
 const mockResetSettings = jest.fn()
 const mockReadObservabilityKey = jest.fn()
 const mockWriteObservabilityKey = jest.fn()
+const mockSettingsDispatch = jest.fn()
+let mockUseRealSettingsDraft = false
+let mockSettingsRemove: Parameters<typeof import('expo-router/react-navigation')['usePreventRemove']>[1]
 const mockBuildDiagnostics = jest.fn()
 const mockLoadCatalog = jest.fn()
 const mockClearLog = jest.fn()
@@ -88,6 +92,21 @@ function runtimeLogCopyProps() {
   return props
 }
 
+function observabilityKeyAction(action: 'Save' | 'Clear') {
+  const props = jest.mocked(IsleButton).mock.calls.findLast(([props]) => props.label === `settings.observabilitySinkApiKey${action}`)?.[0]
+  if (!props?.onPress) throw new Error('Observability key action is unavailable')
+  return props.onPress
+}
+
+async function openObservabilityKeyEditor(guarded = false) {
+  mockUseRealSettingsDraft = guarded
+  const content = <SystemSettingsPanelContent panel="governance" />
+  const screen = await render(guarded ? <SettingsEditBoundary>{content}</SettingsEditBoundary> : content)
+  await fireEvent.press(screen.getByTestId('settings-task-observability'))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'settings.observabilitySinkApiKeySave' })).toBeEnabled())
+  return screen
+}
+
 async function openRuntimeLogDetails(screen: Awaited<ReturnType<typeof render>>) {
   await fireEvent.press(screen.container.queryAll(node => node.props.title === 'maintenanceExperience.logDetails')[0])
 }
@@ -115,7 +134,20 @@ jest.mock('@/hooks/useAppTheme', () => ({ useAppTheme: () => {
 jest.mock('@/hooks/useMotionPreference', () => ({ useMotionPreference: () => mockMotion }))
 jest.mock('@/hooks/useThemeSelection', () => ({ useThemeSelection: () => jest.fn() }))
 jest.mock('./usePreferenceUndo', () => ({ usePreferenceUndo: () => ({ updateSettings: mockUpdateSettings, canUndo: false, undo: jest.fn() }) }))
-jest.mock('./SettingsEditBoundary', () => ({ ...jest.requireActual('./SettingsEditBoundary'), useSettingsDraft: () => jest.fn(), useSettingsLeave: () => async (action: () => void) => action() }))
+jest.mock('./SettingsEditBoundary', () => {
+  const actual = jest.requireActual<typeof import('./SettingsEditBoundary')>('./SettingsEditBoundary')
+  return { ...actual,
+    useSettingsDraft: (...args: Parameters<typeof actual.useSettingsDraft>) => mockUseRealSettingsDraft ? actual.useSettingsDraft(...args) : jest.fn(),
+    useSettingsLeave: () => mockUseRealSettingsDraft ? actual.useSettingsLeave() : async (action: () => void) => action(),
+  }
+})
+jest.mock('expo-router/react-navigation', () => {
+  const actual = jest.requireActual<typeof import('expo-router/react-navigation')>('expo-router/react-navigation')
+  return { ...actual, usePreventRemove: (...args: Parameters<typeof actual.usePreventRemove>) => {
+    if (mockUseRealSettingsDraft) mockSettingsRemove = args[1]
+    else actual.usePreventRemove(...args)
+  } }
+})
 jest.mock('./SettingsPageShell', () => ({ SettingsPageShell: ({ children }: { children: React.ReactNode }) => children }))
 jest.mock('@/core', () => ({ userFacingErrorDetail: String }))
 jest.mock('@/i18n', () => ({ changeAppLanguage: jest.fn() }))
@@ -124,6 +156,7 @@ jest.mock('@/presentation/features/settings/portableDataCommand', () => ({ clear
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockTranslate, i18n: { language: require('react').useContext(mockAppLanguageContext) } }) }))
 jest.mock('expo-router', () => ({
   router: { push: jest.fn(), replace: jest.fn() },
+  useNavigation: () => ({ dispatch: mockSettingsDispatch, addListener: () => () => undefined }),
   useFocusEffect: (callback: () => void | (() => void)) => {
     const React = require('react')
     const focused = React.useContext(mockFocusContext)
@@ -177,6 +210,7 @@ function UpdateRoot(props: Parameters<typeof SystemSettingsPanelContent>[0]) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockUseRealSettingsDraft = false
   mockRuntimeLogRead.mockReset().mockResolvedValue('runtime fixture')
   mockClipboardWrite.mockReset().mockResolvedValue(true)
   mockRuntimeLogInfo.mockReset().mockResolvedValue({ path: 'file:///runtime-fixture.json', exists: false, size: 0, maxBytes: 1048576 })
@@ -209,7 +243,7 @@ beforeEach(() => {
     for (const listener of mockSettingsListeners) listener(mockState)
   })
   Constants.expoConfig!.extra = { distributionChannel: 'github' }
-  mockDialog.confirm.mockResolvedValue(true)
+  mockDialog.confirm.mockReset().mockResolvedValue(true)
   jest.mocked(checkLatestApkRelease).mockReset().mockResolvedValue({ status: 'available', message: 'available', release })
   jest.mocked(prepareApkRelease).mockReset().mockImplementation(async (target) => ({
     status: 'prepared', message: 'prepared', release: target,
@@ -2099,6 +2133,93 @@ it('stops late log reads from writing the clipboard after leaving', async () => 
   await screen.unmount()
   await act(() => read.resolve('late log'))
   expect(mockClipboardWrite).not.toHaveBeenCalled()
+})
+
+it.each(['', 'synthetic-old'])('saves the latest live observability input in the same batch as Save (baseline: %s)', async baseline => {
+  let stored = baseline
+  mockReadObservabilityKey.mockImplementation(async () => stored)
+  mockWriteObservabilityKey.mockImplementation(async (value: string) => { stored = value })
+  const screen = await openObservabilityKeyEditor()
+  const save = observabilityKeyAction('Save')
+  await act(async () => {
+    screen.getByLabelText('settings.observabilitySinkApiKey').props.onChangeText(' synthetic-new ')
+    save({} as never)
+  })
+  expect(mockWriteObservabilityKey).toHaveBeenCalledTimes(1)
+  expect(mockWriteObservabilityKey).toHaveBeenCalledWith('synthetic-new')
+  expect(stored).toBe('synthetic-new')
+  expect(screen.getByLabelText('settings.observabilitySinkApiKey')).toHaveProp('value', 'synthetic-new')
+  expect(mockDialog.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.observabilitySinkApiKeySaved' }))
+})
+
+it('reviews the first live observability input before same-batch navigation and releases a restored baseline', async () => {
+  mockReadObservabilityKey.mockResolvedValue('synthetic-old')
+  const screen = await openObservabilityKeyEditor(true)
+  mockDialog.confirm.mockResolvedValue(false)
+  const request = () => mockSettingsRemove({ data: { action: { type: 'GO_BACK' } } })
+  await act(async () => {
+    screen.getByLabelText('settings.observabilitySinkApiKey').props.onChangeText('synthetic-new')
+    request()
+  })
+  expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+  expect(mockSettingsDispatch).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('settings.observabilitySinkApiKey')).toHaveProp('value', 'synthetic-new')
+  expect(mockWriteObservabilityKey).not.toHaveBeenCalled()
+  mockDialog.confirm.mockClear()
+  await act(async () => {
+    screen.getByLabelText('settings.observabilitySinkApiKey').props.onChangeText('synthetic-old')
+    request()
+  })
+  expect(mockDialog.confirm).not.toHaveBeenCalled()
+  expect(mockSettingsDispatch).toHaveBeenCalledTimes(1)
+})
+
+it.each([false, true])('rejects stale live observability navigation approval after further input (restored: %s)', async restored => {
+  mockReadObservabilityKey.mockResolvedValue('synthetic-old')
+  const screen = await openObservabilityKeyEditor(true)
+  await fireEvent.changeText(screen.getByLabelText('settings.observabilitySinkApiKey'), 'synthetic-reviewed')
+  const review = deferred<boolean>()
+  mockDialog.confirm.mockReturnValueOnce(review.promise)
+  const request = () => mockSettingsRemove({ data: { action: { type: 'GO_BACK' } } })
+  await act(async () => { request() })
+  expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    const change = screen.getByLabelText('settings.observabilitySinkApiKey').props.onChangeText
+    change('synthetic-new')
+    if (restored) change('synthetic-reviewed')
+    review.resolve(true)
+  })
+  expect(mockSettingsDispatch).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('settings.observabilitySinkApiKey')).toHaveProp('value', restored ? 'synthetic-reviewed' : 'synthetic-new')
+  await act(async () => { request() })
+  expect(mockDialog.confirm).toHaveBeenCalledTimes(2)
+  expect(mockSettingsDispatch).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText('settings.observabilitySinkApiKey')).toHaveProp('value', 'synthetic-old')
+  expect(mockWriteObservabilityKey).not.toHaveBeenCalled()
+})
+
+it.each([['Save', false], ['Save', true], ['Clear', false], ['Clear', true]] as const)('preserves live observability input and dirty state after a late %s (restored: %s)', async (action, restored) => {
+  let stored = 'synthetic-old'
+  const write = deferred<void>()
+  mockReadObservabilityKey.mockImplementation(async () => stored)
+  mockWriteObservabilityKey.mockImplementation(async (value: string) => { await write.promise; stored = value })
+  const screen = await openObservabilityKeyEditor(true)
+  await fireEvent.changeText(screen.getByLabelText('settings.observabilitySinkApiKey'), ' synthetic-reviewed ')
+  const change = screen.getByLabelText('settings.observabilitySinkApiKey').props.onChangeText
+  await fireEvent.press(screen.getByRole('button', { name: `settings.observabilitySinkApiKey${action}` }))
+  expect(screen.getByLabelText('settings.observabilitySinkApiKey')).toHaveProp('editable', false)
+  await act(async () => {
+    change('synthetic-new')
+    if (restored) change(' synthetic-reviewed ')
+    write.resolve(undefined)
+  })
+  expect(mockWriteObservabilityKey).toHaveBeenCalledTimes(1)
+  expect(stored).toBe(action === 'Save' ? 'synthetic-reviewed' : '')
+  expect(screen.getByLabelText('settings.observabilitySinkApiKey')).toHaveProp('value', restored ? ' synthetic-reviewed ' : 'synthetic-new')
+  mockDialog.confirm.mockResolvedValue(false)
+  await act(async () => { mockSettingsRemove({ data: { action: { type: 'GO_BACK' } } }) })
+  expect(mockDialog.confirm).toHaveBeenCalledTimes(1)
+  expect(mockSettingsDispatch).not.toHaveBeenCalled()
 })
 
 it('recovers from a key read failure and refuses to clear an externally changed key', async () => {

@@ -402,6 +402,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const [logDetailsOpen, setLogDetailsOpen] = useState(false)
   const [diagnosticDetailsOpen, setDiagnosticDetailsOpen] = useState(false)
   const [observabilitySinkApiKeyDraft, setObservabilitySinkApiKeyDraft] = useState('')
+  const latestObservabilityKeyDraft = useRef({ value: '' })
   const [savingObservabilitySinkApiKey, setSavingObservabilitySinkApiKey] = useState(false)
   const [observabilityKeyLoaded, setObservabilityKeyLoaded] = useState(false)
   const observabilityKeyBaseline = useRef('')
@@ -409,7 +410,15 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   const [observabilityKeyError, setObservabilityKeyError] = useState<'load' | 'saveFailed' | 'conflict'>()
   const [observabilityReadAttempt, setObservabilityReadAttempt] = useState(0)
   const observabilitySaveLock = useRef(false)
-  useSettingsDraft(observabilityKeyLoaded && (observabilitySinkApiKeyDraft !== observabilityKeyBaseline.current || Boolean(observabilityKeyError)), savingObservabilitySinkApiKey, () => { setObservabilitySinkApiKeyDraft(observabilityKeyBaseline.current); setObservabilityKeyError(undefined) }, observabilitySinkApiKeyDraft)
+  function replaceObservabilityKeyDraft(value: string) {
+    if (latestObservabilityKeyDraft.current.value === value) return
+    latestObservabilityKeyDraft.current = { value }
+    setObservabilitySinkApiKeyDraft(value)
+  }
+  useSettingsDraft(observabilityKeyLoaded && (observabilitySinkApiKeyDraft !== observabilityKeyBaseline.current || Boolean(observabilityKeyError)), savingObservabilitySinkApiKey,
+    () => { replaceObservabilityKeyDraft(observabilityKeyBaseline.current); setObservabilityKeyError(undefined) }, latestObservabilityKeyDraft.current,
+    () => latestObservabilityKeyDraft.current,
+    () => observabilityKeyLoaded && (latestObservabilityKeyDraft.current.value !== observabilityKeyBaseline.current || Boolean(observabilityKeyError)))
   const [runtimeLogPath, setRuntimeLogPath] = useState<string | null>(null)
   const [systemStatusNotificationStatus, setSystemStatusNotificationStatus] = useState<AndroidStatusNotificationPermissionStatus | null>(null)
   const controlView = 'system'
@@ -507,7 +516,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
     if (!expandedGroups.governance || !expandedGovernanceGroups.observability || observabilityKeyLoaded) return
     let cancelled = false
     void getObservabilitySinkApiKey().then((apiKey) => {
-      if (!cancelled) { observabilityKeyBaseline.current = apiKey ?? ''; setObservabilitySinkApiKeyDraft(apiKey ?? ''); setObservabilityKeyLoaded(true); setObservabilityKeyError(undefined) }
+      if (!cancelled) { observabilityKeyBaseline.current = apiKey ?? ''; replaceObservabilityKeyDraft(apiKey ?? ''); setObservabilityKeyLoaded(true); setObservabilityKeyError(undefined) }
     }).catch(() => { if (!cancelled) setObservabilityKeyError('load') })
     return () => {
       cancelled = true
@@ -787,8 +796,8 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
   async function saveObservabilitySinkApiKey(clear = false) {
     const signal = observabilityLifetime.current?.signal
     if (!observabilityKeyLoaded || observabilitySaveLock.current || !signal || signal.aborted) return
-    const draft = observabilitySinkApiKeyDraft
-    const next = clear ? '' : draft.trim()
+    const draft = latestObservabilityKeyDraft.current
+    const next = clear ? '' : draft.value.trim()
     observabilitySaveLock.current = true
     setSavingObservabilitySinkApiKey(true)
     setObservabilityKeyError(undefined)
@@ -806,7 +815,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
       const saved = await getObservabilitySinkApiKey()
       if (signal.aborted) return
       if ((saved ?? '') !== next) { setObservabilityKeyError('conflict'); return }
-      setObservabilitySinkApiKeyDraft(value => value === draft ? next : value)
+      if (latestObservabilityKeyDraft.current === draft) replaceObservabilityKeyDraft(next)
       setDiagnostics(null)
       dialog.toast({ title: t(next ? 'settings.observabilitySinkApiKeySaved' : 'settings.observabilitySinkApiKeyCleared'), tone: next ? 'mint' : 'amber' })
     } catch {
@@ -1755,7 +1764,7 @@ const SystemSettingsPanelBody = memo(function SystemSettingsPanelBody({ panel }:
               inputProps={{
                 value: observabilitySinkApiKeyDraft,
                 editable: observabilityKeyLoaded && !savingObservabilitySinkApiKey,
-                onChangeText: setObservabilitySinkApiKeyDraft,
+                onChangeText: replaceObservabilityKeyDraft,
                 secureTextEntry: true,
                 autoCapitalize: 'none',
                 autoCorrect: false,
