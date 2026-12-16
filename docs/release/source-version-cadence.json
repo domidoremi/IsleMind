@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.212",
-  "sourceAndroidVersionCode": 337,
-  "includedThroughCommit": "1e03562ef5206bd2e6814eba8e0fbe7f2f719a33",
+  "sourceVersion": "1.1.213",
+  "sourceAndroidVersionCode": 338,
+  "includedThroughCommit": "aae8f3898d7211702d485d9dd265cf9b0cadc6d3",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.211",
-    "previousVersionCommit": "3777ae82dccd3da58ab8d8c0724023a54f3d94f8",
-    "previousIncludedThroughCommit": "5c801170b24f23d126bd19c17e856ec9669b386c",
+    "previousVersion": "1.1.212",
+    "previousVersionCommit": "ccd07c50496b318507d4bfc2cbc50439fc7554de",
+    "previousIncludedThroughCommit": "1e03562ef5206bd2e6814eba8e0fbe7f2f719a33",
     "verifiedLatestPushes": [
-      "1e03562ef5206bd2e6814eba8e0fbe7f2f719a33"
+      "aae8f3898d7211702d485d9dd265cf9b0cadc6d3"
     ],
-    "checkpointReason": "MCP连接详情在layout生命周期中退役已卸载控件，四类旧刷新、服务器开关、工具授权和删除入口在调用父操作前失效；返回列表、重开同一连接和切换连接均不复活旧按钮。仅限制操作准入，不取消父signal、释放页面级锁或阻止已开始的持久化及完成反馈。新增10项界面测试，其中9项旧操作回归在修复前有效失败，另1项验证详情替换后已准入保存保持锁且能完成；包含替换视图layout阶段调用旧操作的回归。最终MCP设置、真实JSON管理组合和catalog策略三套107项、TypeScript与限定差异检查通过。独立生命周期合同复核确认只读内置刷新、blur确认和已开始删除的合同应保留。三语README各保留3条近期亮点。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器、Android真机及远程MCP连接还没验证。"
+    "checkpointReason": "MCP配置入口随详情视图退役，阻止返回列表、切换或重开连接后的旧按钮覆盖当前草稿；同一详情使用当前已提交连接状态打开配置，避免开关完成后沿用过期保存基线。入口同步检查页面生命周期和操作锁，冲突重载仍可在操作锁内打开配置；不取消父signal、释放页面锁或阻止已准入操作完成。新增9项回归，修复前8项有效失败，覆盖旧访问、替换layout、同批次忙碌、当前状态及真实JSON持久化；另1项保留只读内置连接与显式刷新。MCP设置、真实JSON管理组合和catalog策略三套116项、TypeScript及限定差异检查通过，独立只读复核未发现具体缺陷。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器、Android真机及远程MCP连接还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
