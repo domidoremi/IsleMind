@@ -32,10 +32,10 @@
     "checkpointReason": "服务商删除入口、确认完成和反馈绑定当前访问；切换访问退休未决确认，保留已准入删除及provider/settings持久化顺序。确认对象带所属访问，旧focus清理不再取消layout阶段建立的新确认，旧确认不释放新任务锁。新增9项回归：原8项在修复前有效失败，复核新增的清理归属回归也已复现；最终ApiKeyPanel九套308项、TypeScript与限定差异检查通过。三语README更新亮点各保留3条，移除具体开发机器和验证实验信息。按用户2026-12-17新授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器、Android真机导航及真实安全存储还没验证。"
   },
   "lastPublication": {
-    "date": "2026-12-07",
-    "tag": "v1.1.46",
-    "sourceCommit": "c604e4d2d7fdfd44708cde85dc3f2797f8e57f64",
-    "publishedAt": "2026-12-07T05:52:34Z",
-    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.46"
+    "date": "2026-12-17",
+    "tag": "v1.1.207",
+    "sourceCommit": "f20a1228a7a59a8c66bd4ac3005e971c544448c0",
+    "publishedAt": "2026-12-16T19:44:57Z",
+    "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.207"
   }
 }
