@@ -17,23 +17,22 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.198",
-  "sourceAndroidVersionCode": 323,
-  "includedThroughCommit": "805578ceb9a26fc754d7018c2d81509e40e5c885",
+  "sourceVersion": "1.1.199",
+  "sourceAndroidVersionCode": 324,
+  "includedThroughCommit": "78d9008520965db4ef5a3afe6cc7f92f954f8c05",
   "lastUpdate": {
     "date": "2026-12-16",
-    "previousVersion": "1.1.197",
-    "previousVersionCommit": "b2d21b0e46860111660006e0c1bfc55a50ecbb2a",
-    "previousIncludedThroughCommit": "031142e619798f669d18286effe1d629184f9bdc",
+    "previousVersion": "1.1.198",
+    "previousVersionCommit": "a69b080b6b590536425044925247c1e29cca2ffe",
+    "previousIncludedThroughCommit": "805578ceb9a26fc754d7018c2d81509e40e5c885",
     "verifiedLatestPushes": [
-      "a007b920b9635c6f7708f8043ba6ab5fbda5cd0a",
-      "ea171fc4c337c849a1ef93fff8cfd65ce60f951a",
-      "9578578220b5819f45303d4ea488b72ef07e8afb",
-      "0a15ccf5b247b9ddaa9464cba2f2ec61fb816e41",
-      "6cf06ec254f5c8d6a7c409725aff6dd63a748ab3",
-      "805578ceb9a26fc754d7018c2d81509e40e5c885"
+      "c11cd182333dd4caab6d540c28384f7461496f01",
+      "c0f9767b8e2389957b1a9138a7ac9553c3bdd3d0",
+      "6d8035089ad217be569067d1b04a40948d2fa43a",
+      "f6b4e1ecd34858d0eccfa8e7fee67bf22bb7d953",
+      "78d9008520965db4ef5a3afe6cc7f92f954f8c05"
     ],
-    "checkpointReason": "Android 返回时保护任务填写和反馈草稿；旧离开确认不再丢弃场景设置或反馈页后来输入的内容；保存智能体配置期间禁用相关选择器；工具确认的启动准入失败时保留重试入口，替代回复投影后再消费原确认。草稿导航、同步输入和离开确认、配置保存、工作流启动及消息历史相关回归、消息命令契约和 TypeScript 检查通过。真机 Android 返回、真实模型调用和前后台恢复行为还没验证。"
+    "checkpointReason": "场景设置、任务填写、反馈和文档编辑器在浏览器离开前读取实时草稿，保护首次输入后立即离开的内容，并在恢复原值后即时放行；Android 场景设置首次输入后立即返回也会要求确认。相关同步输入、确认批准与取消、确认期间修改、精确导航重放和卸载清理回归，以及 TypeScript 检查通过。真实浏览器和 Android 真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
