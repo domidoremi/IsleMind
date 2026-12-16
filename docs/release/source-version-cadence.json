@@ -17,19 +17,20 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.203",
-  "sourceAndroidVersionCode": 328,
-  "includedThroughCommit": "9a41886ba481bdd14f2216c511d2936bb4bf71f5",
+  "sourceVersion": "1.1.204",
+  "sourceAndroidVersionCode": 329,
+  "includedThroughCommit": "f337c83f4443a93b7ab1afa6665ff584d631a82d",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.202",
-    "previousVersionCommit": "e355e182cf6a667b0967bd44880dc9903985473e",
-    "previousIncludedThroughCommit": "ef890c8117c8b07323707c6679b97f999bfaff20",
+    "previousVersion": "1.1.203",
+    "previousVersionCommit": "74e14774b62d027195245187874ebd27d7ad5885",
+    "previousIncludedThroughCommit": "9a41886ba481bdd14f2216c511d2936bb4bf71f5",
     "verifiedLatestPushes": [
-      "7eee26cef3df816858b2b30ea2374e95c92e57d6",
-      "9a41886ba481bdd14f2216c511d2936bb4bf71f5"
+      "ee7904f899bacf903ccdb2bf1ac0b36df688cde6",
+      "df4b8ab0a2a26b99a930bbd4b5b747a98640f299",
+      "f337c83f4443a93b7ab1afa6665ff584d631a82d"
     ],
-    "checkpointReason": "系统设置观测接收端密钥在保存和离开时读取实时草稿，确认期间编辑或改后恢复会撤销旧批准，保存与清除晚完成保留新输入。模型服务商重置、重新加载及离开时读取实时编辑草稿，同批输入和确认期间继续编辑需要重新确认，恢复基线可直接离开。系统设置262项、ApiKeyPanel九套269项、TypeScript检查通过；真实浏览器、Android真机事件时序和真实安全存储还没验证。"
+    "checkpointReason": "模型服务商保存从同一实时不可变草稿推导配置并校验，保留版本冲突、保存锁及持久化重试；继续编辑撤销旧地址确认，晚完成保留新输入。离开并返回服务商后，旧保存回调和确认失效。会话上下文试算与应用绑定当前草稿和修订，保存晚完成保留输入；切换会话或卸载后旧操作不更新当前页面，旧保存不解除新保存的忙状态。ApiKeyPanel九套283项、会话上下文两套28项、业务策略8项及TypeScript检查通过；真实浏览器、Android真机事件时序和真实安全存储还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
