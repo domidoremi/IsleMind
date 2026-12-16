@@ -82,6 +82,8 @@ interface SelfTestResult {
   steps: ContextSelfTestStep[]
 }
 
+type SearchConfigDraft = [tavily: string, google: string, bing: string, custom: string, cx: string, endpoint: string]
+
 type KnowledgeIndexOperation = { controller: AbortController; phase: 'running' | 'readback' }
 type LocalModelOperationKind = 'download' | 'enable' | 'delete'
 type LocalModelSettingsRevision = { settings: Settings; key: string }
@@ -249,14 +251,33 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   const searchSaveFeedbackKey = useId()
   const searchSaveFeedbackPending = useRef(false)
   const keysBaseline = useRef<string[]>([])
-  const keysDraft = [tavilyKey, googleSearchKey, bingSearchKey, customSearchKey, googleSearchCxDraft, customSearchEndpointDraft]
-  const keysDirty = keysReady && keysDraft.some((value, index) => value !== keysBaseline.current[index])
+  const keysDraft = useRef<SearchConfigDraft>([tavilyKey, googleSearchKey, bingSearchKey, customSearchKey, googleSearchCxDraft, customSearchEndpointDraft])
+  const readSearchDirty = () => keysReady && keysDraft.current.some((value, index) => value !== keysBaseline.current[index])
+  const keysDirty = readSearchDirty()
+  function replaceSearchDraft(next: SearchConfigDraft) {
+    if (next.some((value, index) => value !== keysDraft.current[index])) keysDraft.current = next
+    setTavilyKey(next[0]); setGoogleSearchKey(next[1]); setBingSearchKey(next[2]); setCustomSearchKey(next[3])
+    setGoogleSearchCxDraft(next[4]); setCustomSearchEndpointDraft(next[5])
+  }
+  function changeSearchDraft(index: 0 | 1 | 2 | 3 | 4 | 5, value: string) {
+    markSearchConfigEdited()
+    const next: SearchConfigDraft = [...keysDraft.current]
+    next[index] = value
+    replaceSearchDraft(next)
+  }
+  function followSearchSetting(index: 4 | 5, value: string) {
+    if (readSearchDirty()) return
+    keysBaseline.current[index] = value
+    const next: SearchConfigDraft = [...keysDraft.current]
+    next[index] = value
+    replaceSearchDraft(next)
+  }
   function discardSearchDraft() {
     const [tavily = '', google = '', bing = '', custom = '', cx = '', endpoint = ''] = keysBaseline.current
-    setTavilyKey(tavily); setGoogleSearchKey(google); setBingSearchKey(bing); setCustomSearchKey(custom)
-    setGoogleSearchCxDraft(cx); setCustomSearchEndpointDraft(endpoint)
+    replaceSearchDraft([tavily, google, bing, custom, cx, endpoint])
   }
-  const requestSearchDiscard = useSettingsDraft(keysDirty, keysSaving, discardSearchDraft, JSON.stringify(keysDraft))
+  const requestSearchDiscard = useSettingsDraft(keysDirty, keysSaving, discardSearchDraft, keysDraft.current,
+    () => keysDraft.current, readSearchDirty)
   const savedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [memories, setMemories] = useState<ContextMemoryRecord[]>([])
   const [documents, setDocuments] = useState<KnowledgeDocumentRecord[]>([])
@@ -419,8 +440,8 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     if (savedResetTimerRef.current) clearTimeout(savedResetTimerRef.current)
     savedResetTimerRef.current = null
   }, [])
-  useEffect(() => { if (!keysDirty) { keysBaseline.current[4] = settings.googleSearchCx ?? ''; setGoogleSearchCxDraft(settings.googleSearchCx ?? '') } }, [settings.googleSearchCx])
-  useEffect(() => { if (!keysDirty) { keysBaseline.current[5] = settings.customSearchEndpoint ?? ''; setCustomSearchEndpointDraft(settings.customSearchEndpoint ?? '') } }, [settings.customSearchEndpoint])
+  useEffect(() => { followSearchSetting(4, settings.googleSearchCx ?? '') }, [settings.googleSearchCx])
+  useEffect(() => { followSearchSetting(5, settings.customSearchEndpoint ?? '') }, [settings.customSearchEndpoint])
   const filteredMemories = sortedMemories
   const filteredDocuments = sortedDocuments
   const visibleMemories = showAllMemories ? sortedMemories : sortedMemories.slice(0, memoryPreviewLimit)
@@ -848,24 +869,27 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
 
   async function saveTavilyKey() {
     if (!keysReady || keysSaveLock.current) return
+    const reviewedDraft = keysDraft.current
+    const reviewedBaseline = [...keysBaseline.current]
+    const next = reviewedDraft.map(value => value.trim())
     keysSaveLock.current = true
     setKeysSaving(true)
     try {
     const currentKeys = await Promise.all([getTavilyApiKey(), getGoogleSearchApiKey(), getBingSearchApiKey(), getCustomSearchApiKey()])
     const currentSettings = useSettingsStore.getState().settings
     const current = [...currentKeys.map(key => key ?? ''), currentSettings.googleSearchCx ?? '', currentSettings.customSearchEndpoint ?? '']
-    if (current.some((value, index) => value !== keysBaseline.current[index] && value !== keysDraft[index].trim())) {
+    if (current.some((value, index) => value !== reviewedBaseline[index] && value !== next[index])) {
       searchSaveFeedbackPending.current = true
       dialog.toast({ title: t('settingsWorkspace.conflict'), tone: 'amber', replaceKey: searchSaveFeedbackKey })
       return
     }
-    const nextGoogleSearchCx = googleSearchCxDraft.trim()
-    const nextCustomSearchEndpoint = customSearchEndpointDraft.trim()
+    const nextGoogleSearchCx = next[4]
+    const nextCustomSearchEndpoint = next[5]
     await Promise.all([
-      setTavilyApiKey(tavilyKey.trim()),
-      setGoogleSearchApiKey(googleSearchKey.trim()),
-      setBingSearchApiKey(bingSearchKey.trim()),
-      setCustomSearchApiKey(customSearchKey.trim()),
+      setTavilyApiKey(next[0]),
+      setGoogleSearchApiKey(next[1]),
+      setBingSearchApiKey(next[2]),
+      setCustomSearchApiKey(next[3]),
     ])
     const latest = useSettingsStore.getState().settings
     if ([latest.googleSearchCx ?? '', latest.customSearchEndpoint ?? ''].some((value, index) =>
@@ -879,7 +903,8 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
     updateSettings({ googleSearchCx: nextGoogleSearchCx, customSearchEndpoint: nextCustomSearchEndpoint })
     await flushPersistedSettings()
 
-    keysBaseline.current = [tavilyKey.trim(), googleSearchKey.trim(), bingSearchKey.trim(), customSearchKey.trim(), nextGoogleSearchCx, nextCustomSearchEndpoint]
+    keysBaseline.current = next
+    if (keysDraft.current !== reviewedDraft) return
     discardSearchDraft()
     if (savedResetTimerRef.current) clearTimeout(savedResetTimerRef.current)
     setSaved(true)
@@ -932,25 +957,13 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
   function searchCredentialFieldUpdater(fieldId: typeof SEARCH_PROVIDER_CREDENTIAL_FIELDS[number]['id']): (value: string) => void {
     switch (fieldId) {
       case 'tavilyApiKey':
-        return (value) => {
-          markSearchConfigEdited()
-          setTavilyKey(value)
-        }
+        return value => changeSearchDraft(0, value)
       case 'googleSearchApiKey':
-        return (value) => {
-          markSearchConfigEdited()
-          setGoogleSearchKey(value)
-        }
+        return value => changeSearchDraft(1, value)
       case 'googleSearchCx':
-        return (value) => {
-          markSearchConfigEdited()
-          setGoogleSearchCxDraft(value)
-        }
+        return value => changeSearchDraft(4, value)
       case 'bingSearchApiKey':
-        return (value) => {
-          markSearchConfigEdited()
-          setBingSearchKey(value)
-        }
+        return value => changeSearchDraft(2, value)
     }
   }
 
@@ -1729,8 +1742,8 @@ export function ContextPanel({ providers, section = 'all', focus, onOpenKnowledg
             {searchCredentialPresentation.fields.map((field) => (
               <IsleField key={field.id} label={field.label} style={{ marginTop: 10 }} inputProps={{ value: searchCredentialFieldValue(field.id), editable: keysReady && !keysSaving, onChangeText: searchCredentialFieldUpdater(field.id), secureTextEntry: field.secureTextEntry, autoCapitalize: 'none', autoCorrect: false, placeholder: field.placeholder }} />
             ))}
-            {searchCredentialPresentation.showEndpoint ? <IsleField label={t('contextPanel.customSearchEndpoint')} style={{ marginTop: 10 }} inputProps={{ value: customSearchEndpointDraft, editable: keysReady && !keysSaving, onChangeText: (value) => { markSearchConfigEdited(); setCustomSearchEndpointDraft(value) }, autoCapitalize: 'none', autoCorrect: false, placeholder: 'https://search.example.com?q={query}&limit={limit}' }} /> : null}
-            {searchCredentialPresentation.showBearerKey ? <IsleField label={t('contextPanel.customSearchKey')} style={{ marginTop: 10 }} inputProps={{ value: customSearchKey, editable: keysReady && !keysSaving, onChangeText: (value) => { markSearchConfigEdited(); setCustomSearchKey(value) }, secureTextEntry: true, autoCapitalize: 'none', autoCorrect: false, placeholder: t('contextPanel.optionalBearerKey') }} /> : null}
+            {searchCredentialPresentation.showEndpoint ? <IsleField label={t('contextPanel.customSearchEndpoint')} style={{ marginTop: 10 }} inputProps={{ value: customSearchEndpointDraft, editable: keysReady && !keysSaving, onChangeText: value => changeSearchDraft(5, value), autoCapitalize: 'none', autoCorrect: false, placeholder: 'https://search.example.com?q={query}&limit={limit}' }} /> : null}
+            {searchCredentialPresentation.showBearerKey ? <IsleField label={t('contextPanel.customSearchKey')} style={{ marginTop: 10 }} inputProps={{ value: customSearchKey, editable: keysReady && !keysSaving, onChangeText: value => changeSearchDraft(3, value), secureTextEntry: true, autoCapitalize: 'none', autoCorrect: false, placeholder: t('contextPanel.optionalBearerKey') }} /> : null}
             <IslePressable haptic accessibilityLabel={saved ? t('common.saved') : t('contextPanel.saveSearchConfig')} disabled={!keysReady || keysSaving} onPress={() => void saveTavilyKey()} style={{ ...fullWidthActionStyle, ...primaryActionSurface(colors), marginTop: 10 }}>
               <Text style={{ color: colors.ui.control.primaryForeground, fontSize: 14, fontWeight: '800' }}>{saved ? t('common.saved') : t('contextPanel.saveSearchConfig')}</Text>
               </IslePressable>

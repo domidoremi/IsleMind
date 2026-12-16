@@ -67,6 +67,7 @@ let mockModelPresses: Record<string, () => void> = {}
 let mockMemories: any[] = []
 let mockMemoryProps: any
 let mockImportPresses: Record<string, () => void> = {}
+let mockSearchPresses: Record<string, () => void> = {}
 let mockRemove: (event: { data: { action: unknown } }) => void
 jest.mock('@/store/settingsStore', () => ({ useSettingsStore: Object.assign((select: any) => select({
   settings: mockSettings, updateSettings: mockUpdate, getPrimaryConfiguredProvider: (...args: unknown[]) => mockPrimaryProvider(...args),
@@ -151,6 +152,7 @@ jest.mock('@/components/ui/isle', () => {
   const { Pressable: MockPressable, Text, TextInput, View } = require('react-native')
   return {
     ISLE_MIN_TOUCH_TARGET: 44, IslePressable: (props: any) => {
+      if (['contextPanel.saveSearchConfig', 'common.saved'].includes(props.accessibilityLabel)) mockSearchPresses.save = props.onPress
       if (['contextPanel.localModel.download', 'contextPanel.localModel.enable', 'common.delete'].includes(props.accessibilityLabel)) {
         mockModelPresses[props.accessibilityLabel] = props.onPress
       }
@@ -161,6 +163,7 @@ jest.mock('@/components/ui/isle', () => {
     }, IsleToggle: ({ title, description }: any) => <View><Text>{title}</Text>{description ? <Text>{description}</Text> : null}</View>, IsleChip: Text, IsleProgress: jest.requireActual('@/components/ui/isle/IsleKit').IsleProgress, ThemeExpressionRegion: View,
     IsleField: ({ label, labelAccessory, inputProps }: any) => <View>{labelAccessory}<TextInput accessibilityLabel={label} {...inputProps} /></View>,
     IsleButton: ({ label, ...props }: any) => {
+      if (label === 'settingsWorkspace.reload') mockSearchPresses.reload = props.onPress
       if (['contextPanel.localModel.cancelDownload', 'contextPanel.localModel.retrySelectionSave', 'contextPanel.localModel.reviewStateReset'].includes(label)) mockModelPresses[label] = props.onPress
       if (['contextPanel.cancelKnowledgeRebuild', 'contextPanel.cancelSelfTest', 'contextPanel.cancelRagEvaluation'].includes(label)) mockImportPresses[label] = props.onPress
       return <MockPressable accessibilityRole="button" accessibilityLabel={label} {...props}><Text>{label}</Text></MockPressable>
@@ -230,6 +233,7 @@ beforeEach(() => {
   mockMemories = []
   mockMemoryProps = undefined
   mockImportPresses = {}
+  mockSearchPresses = {}
   mockModelPresses = {}
   mockCatalogKeyGetter = mockGetKey
   mockMemoryUpdate.mockReset().mockResolvedValue(undefined)
@@ -2022,6 +2026,170 @@ it('retires an outstanding cancelled rebuild readback after unmount without feed
   expect(mockRebuild).toHaveBeenCalledTimes(1)
   expect(mockNotice).not.toHaveBeenCalled()
   expect(mockToast).not.toHaveBeenCalled()
+})
+
+const searchDraftFields = [
+  { provider: 'tavily', label: 'Tavily Key', index: 0, value: 'synthetic-tavily' },
+  { provider: 'google', label: 'Google Search Key', index: 1, value: 'synthetic-google' },
+  { provider: 'bing', label: 'Bing / Azure Key', index: 2, value: 'synthetic-bing' },
+  { provider: 'custom', label: 'contextPanel.customSearchKey', index: 3, value: 'synthetic-custom' },
+  { provider: 'google', label: 'Google CX', index: 4, value: 'synthetic-cx' },
+  { provider: 'custom', label: 'contextPanel.customSearchEndpoint', index: 5, value: 'https://synthetic.invalid/search' },
+] as const
+
+async function renderSearchDraft(provider: typeof searchDraftFields[number]['provider']) {
+  mockSettings.searchProvider = provider
+  mockSettings.googleSearchCx = 'saved-cx'
+  mockSettings.customSearchEndpoint = 'https://saved.invalid/search'
+  const screen = await render(<SettingsEditBoundary><ContextPanel providers={[]} section="context" /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-search-provider'))
+  return screen
+}
+
+it.each(searchDraftFields)('reviews the first live search draft in $label before same-batch reload and releases the restored baseline', async ({ provider, label, value }) => {
+  const screen = await renderSearchDraft(provider)
+  const baseline = screen.getByLabelText(label).props.value
+  const reads = mockGetKey.mock.calls.length
+  mockConfirm.mockResolvedValueOnce(false)
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText(value)
+    mockSearchPresses.reload()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockGetKey).toHaveBeenCalledTimes(reads)
+  expect(screen.getByLabelText(label)).toHaveProp('value', value)
+  expect(mockSetKey).not.toHaveBeenCalled()
+  mockConfirm.mockClear()
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText(baseline)
+    mockSearchPresses.reload()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockGetKey.mock.calls.length).toBeGreaterThan(reads)
+  expect(screen.getByLabelText(label)).toHaveProp('value', baseline)
+})
+
+it.each(searchDraftFields)('can approve leaving the first live search draft in $label before rendering', async ({ provider, label, value }) => {
+  const screen = await renderSearchDraft(provider)
+  const baseline = screen.getByLabelText(label).props.value
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText(value)
+    mockRemove({ data: { action: { type: 'GO_BACK' } } })
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockDispatch).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText(label)).toHaveProp('value', baseline)
+  expect(mockSetKey).not.toHaveBeenCalled()
+  mockConfirm.mockClear()
+  await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockDispatch).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  { action: 'leave', restored: false }, { action: 'leave', restored: true },
+  { action: 'reload', restored: false }, { action: 'reload', restored: true },
+])('rejects stale live search draft $action approval after same-batch edits (restored: $restored)', async ({ action, restored }) => {
+  const screen = await renderSearchDraft('custom')
+  const label = 'contextPanel.customSearchEndpoint'
+  const request = () => action === 'leave'
+    ? mockRemove({ data: { action: { type: 'GO_BACK' } } })
+    : mockSearchPresses.reload()
+  let approve!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+  await fireEvent.changeText(screen.getByLabelText(label), 'https://reviewed.invalid/search')
+  const reads = mockGetKey.mock.calls.length
+  await act(async () => { request() })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    const field = screen.getByLabelText(label)
+    field.props.onChangeText('https://latest.invalid/search')
+    if (restored) field.props.onChangeText('https://reviewed.invalid/search')
+    approve(true)
+    await Promise.resolve()
+  })
+  expect(mockDispatch).not.toHaveBeenCalled()
+  expect(mockGetKey).toHaveBeenCalledTimes(reads)
+  expect(screen.getByLabelText(label)).toHaveProp('value', restored ? 'https://reviewed.invalid/search' : 'https://latest.invalid/search')
+  await act(async () => { request() })
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(screen.getByLabelText(label)).toHaveProp('value', 'https://saved.invalid/search')
+})
+
+it.each(searchDraftFields)('persists the latest live search draft in $label when input and save share a batch', async ({ provider, label, index, value }) => {
+  const screen = await renderSearchDraft(provider)
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText(`  ${value}  `)
+    mockSearchPresses.save()
+    await Promise.resolve()
+  })
+  await waitFor(() => expect(screen.getByLabelText('common.saved')).toBeTruthy())
+  const expected = ['', '', '', '', 'saved-cx', 'https://saved.invalid/search']
+  expected[index] = value
+  expect(mockSetKey.mock.calls).toEqual(expected.slice(0, 4).map(key => [key]))
+  expect(mockUpdate).toHaveBeenCalledWith({ googleSearchCx: expected[4], customSearchEndpoint: expected[5] })
+  expect(screen.getByLabelText(label)).toHaveProp('value', value)
+  await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockDispatch).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { label: 'contextPanel.customSearchKey', value: 'synthetic-reviewed', next: 'synthetic-latest', restored: false },
+  { label: 'contextPanel.customSearchKey', value: 'synthetic-reviewed', next: 'synthetic-latest', restored: true },
+  { label: 'contextPanel.customSearchEndpoint', value: 'https://reviewed.invalid/search', next: 'https://latest.invalid/search', restored: false },
+  { label: 'contextPanel.customSearchEndpoint', value: 'https://reviewed.invalid/search', next: 'https://latest.invalid/search', restored: true },
+])('keeps a newer live search draft in $label when an earlier save completes (restored: $restored)', async ({ label, value, next, restored }) => {
+  const screen = await renderSearchDraft('custom')
+  let finish!: () => void
+  mockFlush.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+  await fireEvent.changeText(screen.getByLabelText(label), ` ${value} `)
+  await fireEvent.press(screen.getByLabelText('contextPanel.saveSearchConfig'))
+  await waitFor(() => expect(mockFlush).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    const field = screen.getByLabelText(label)
+    field.props.onChangeText(next)
+    if (restored) field.props.onChangeText(` ${value} `)
+    finish()
+    await Promise.resolve()
+  })
+  expect(screen.getByLabelText(label)).toHaveProp('value', restored ? ` ${value} ` : next)
+  expect(screen.queryByLabelText('common.saved')).toBeNull()
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.saved' }))
+  mockConfirm.mockResolvedValueOnce(false)
+  await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockDispatch).not.toHaveBeenCalled()
+})
+
+it.each([
+  { provider: 'google', label: 'Google CX', setting: 'googleSearchCx', value: 'external-cx' },
+  { provider: 'custom', label: 'contextPanel.customSearchEndpoint', setting: 'customSearchEndpoint', value: 'https://external.invalid/search' },
+] as const)('follows an external $setting change while the live search draft is clean', async ({ provider, label, setting, value }) => {
+  const screen = await renderSearchDraft(provider)
+  publishModelSettings({ [setting]: value })
+  await screen.rerender(<SettingsEditBoundary><ContextPanel providers={[]} section="context" /></SettingsEditBoundary>)
+  expect(screen.getByLabelText(label)).toHaveProp('value', value)
+  await act(async () => { mockRemove({ data: { action: { type: 'GO_BACK' } } }) })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockDispatch).toHaveBeenCalledTimes(1)
+})
+
+it('keeps live search draft conflict protection for Google CX while key persistence is pending', async () => {
+  const screen = await renderSearchDraft('google')
+  let finish!: () => void
+  mockSetKey.mockImplementationOnce(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined) }))
+  await fireEvent.changeText(screen.getByLabelText('Google CX'), 'reviewed-cx')
+  await fireEvent.press(screen.getByLabelText('contextPanel.saveSearchConfig'))
+  publishModelSettings({ googleSearchCx: 'external-cx' })
+  await act(() => finish())
+  expect(mockSettings.googleSearchCx).toBe('external-cx')
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Google CX')).toHaveProp('value', 'reviewed-cx')
+  expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
 })
 
 it('retries the reviewed search configuration after memory committed but persistence failed', async () => {
