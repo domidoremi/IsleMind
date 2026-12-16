@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.213` |
-| Source Android versionCode | `338` |
+| Current source version | `1.1.214` |
+| Source Android versionCode | `339` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Reopening a skill editor retires its old input, save, and cancel controls.
 - Old MCP configuration buttons cannot replace the current draft. Configuration opens with the current connection state.
 - Returning to the MCP list retires old connection actions, including refresh, tool approvals, and deletion.
-- Reopening an MCP configuration retires old actions. They cannot change, save, or discard the current draft.
 
-[Full update notes](docs/release/v1.1.213.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.214.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 

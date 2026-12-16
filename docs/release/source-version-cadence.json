@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.213",
-  "sourceAndroidVersionCode": 338,
-  "includedThroughCommit": "aae8f3898d7211702d485d9dd265cf9b0cadc6d3",
+  "sourceVersion": "1.1.214",
+  "sourceAndroidVersionCode": 339,
+  "includedThroughCommit": "2c64be3666847113df54ddbdf5ca7a68324023b3",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.212",
-    "previousVersionCommit": "ccd07c50496b318507d4bfc2cbc50439fc7554de",
-    "previousIncludedThroughCommit": "1e03562ef5206bd2e6814eba8e0fbe7f2f719a33",
+    "previousVersion": "1.1.213",
+    "previousVersionCommit": "2c2373c850f6f1bba8ffcbcca129342523116e0f",
+    "previousIncludedThroughCommit": "aae8f3898d7211702d485d9dd265cf9b0cadc6d3",
     "verifiedLatestPushes": [
-      "aae8f3898d7211702d485d9dd265cf9b0cadc6d3"
+      "2c64be3666847113df54ddbdf5ca7a68324023b3"
     ],
-    "checkpointReason": "MCP配置入口随详情视图退役，阻止返回列表、切换或重开连接后的旧按钮覆盖当前草稿；同一详情使用当前已提交连接状态打开配置，避免开关完成后沿用过期保存基线。入口同步检查页面生命周期和操作锁，冲突重载仍可在操作锁内打开配置；不取消父signal、释放页面锁或阻止已准入操作完成。新增9项回归，修复前8项有效失败，覆盖旧访问、替换layout、同批次忙碌、当前状态及真实JSON持久化；另1项保留只读内置连接与显式刷新。MCP设置、真实JSON管理组合和catalog策略三套116项、TypeScript及限定差异检查通过，独立只读复核未发现具体缺陷。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器、Android真机及远程MCP连接还没验证。"
+    "checkpointReason": "Skills编辑器为每次打开、切换和重开分配独立访问身份，阻止旧名称、提示词、变量、保存和取消回调影响当前草稿；取消入口同步检查保存锁，阻止保存准入后同批次弹出丢弃确认。当前访问仍读取实时输入，保留同批次编辑、已准入保存、保存后基线更新和共享离开确认。新增11项回归，修复前11项有效失败，覆盖重开同技能、切换技能、创建新技能、同批次保存取消和真实JSON持久化。Skills设置、真实JSON管理组合与共享草稿边界3套187项已验证：186项全量通过，1项延迟写入夹具改为与真实仓库一致的不可变列表后定点复跑通过；TypeScript及限定差异检查通过。三语README各保留3条近期亮点。按授权发布仅说明Release，不构建或上传包；真实浏览器和Android真机还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
