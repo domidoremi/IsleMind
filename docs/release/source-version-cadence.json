@@ -17,20 +17,19 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.201",
-  "sourceAndroidVersionCode": 326,
-  "includedThroughCommit": "9b47cdc50036b3261cffbbaab0b5e088c43fc134",
+  "sourceVersion": "1.1.202",
+  "sourceAndroidVersionCode": 327,
+  "includedThroughCommit": "ef890c8117c8b07323707c6679b97f999bfaff20",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.200",
-    "previousVersionCommit": "480d7ac91c5548ad1ca67deca717d29d713841a3",
-    "previousIncludedThroughCommit": "bc445bdc8d1297f0acadeaa0ed4b914290e3618e",
+    "previousVersion": "1.1.201",
+    "previousVersionCommit": "93af94e015a6bc10f76cdf3efd10ea50d91ae3d6",
+    "previousIncludedThroughCommit": "9b47cdc50036b3261cffbbaab0b5e088c43fc134",
     "verifiedLatestPushes": [
-      "74e545021e9299adfb73b5f71290150831ba3052",
-      "7229a4e7ba37b6032f048dc568053f6deb4d0f93",
-      "9b47cdc50036b3261cffbbaab0b5e088c43fc134"
+      "7cece8405bb0358fc55dab248183333e01d72d8c",
+      "ef890c8117c8b07323707c6679b97f999bfaff20"
     ],
-    "checkpointReason": "搜索配置、技能和 Agent 定义在保存及离开时读取实时草稿，保护同批输入，确认期间的新编辑会撤销旧批准；搜索配置和技能恢复基线后即时放行。保存完成保留期间新输入，并将实际成功记录接到后续保存，覆盖新建技能的 ID 衔接。搜索配置344项、技能74项、Agent相关83项、TypeScript与版本契约检查通过；真实浏览器和 Android 真机事件时序还没验证。"
+    "checkpointReason": "MCP 连接与用量价格配置在保存、关闭及离开时读取实时草稿，保护同批输入，确认期间编辑或改后恢复会撤销旧批准。保存晚完成保留新输入；MCP 接续实际返回记录，价格仅从真实 props 记录衔接 ID 和版本，无匹配则保留输入并阻止重复写入。MCP 52项、价格及主题57项、TypeScript检查通过；真实浏览器和 Android 真机事件时序还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
