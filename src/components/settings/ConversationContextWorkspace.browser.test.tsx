@@ -3,6 +3,7 @@ import { Platform } from 'react-native'
 import type { Conversation } from '@/types/chatContracts'
 import type { ContextCapacityLoadResult } from '@/bootstrap/contextCapacityRuntime'
 import type { saveConversationContextPolicy } from '@/bootstrap/conversationContextPolicyRuntime'
+import { conversationContextPolicyRevision } from '@/modules/conversations'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { ConversationContextWorkspace } from './ConversationContextWorkspace'
 
@@ -48,17 +49,38 @@ jest.mock('@/bootstrap/conversationContextPolicyRuntime', () => ({
   loadConversationContextTarget: jest.fn(), saveConversationContextPolicy: jest.fn(),
 }))
 
-async function setup(inherit = false) {
-  const target: Conversation = {
+function conversationFixture(inherit = false): Conversation {
+  return {
     id: 'context-fixture', title: 'Context fixture', providerId: 'fixture', model: 'fixture',
     systemPrompt: '', temperature: 0.3, maxTokens: 512, createdAt: 1, updatedAt: 1, messages: [],
     ...(inherit ? {} : { contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1' as const, remoteCompactThreshold: 0.55 } }),
   }
+}
+
+async function setup(inherit = false) {
+  const target = conversationFixture(inherit)
   mockLoadTarget.mockResolvedValue(target)
-  const screen = await render(<SettingsEditBoundary><ConversationContextWorkspace conversationId={target.id}
-    onOpenGlobal={jest.fn()} loadTarget={mockLoadTarget} loadCapacity={mockLoadCapacity} savePolicy={mockSavePolicy} /></SettingsEditBoundary>)
+  const screen = await render(workspace(target.id))
   expect(await screen.findByTestId('context-threshold-input')).toHaveProp('value', inherit ? '90' : '55')
   return screen
+}
+
+function workspace(conversationId: string) {
+  return <SettingsEditBoundary><ConversationContextWorkspace conversationId={conversationId}
+    onOpenGlobal={jest.fn()} loadTarget={mockLoadTarget} loadCapacity={mockLoadCapacity} savePolicy={mockSavePolicy} /></SettingsEditBoundary>
+}
+
+function otherConversationFixture(): Conversation {
+  return {
+    ...conversationFixture(), id: 'context-b', title: 'Context B',
+    contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.65 },
+  }
+}
+
+async function switchTarget(screen: Awaited<ReturnType<typeof setup>>, target: Conversation) {
+  mockLoadTarget.mockResolvedValue(target)
+  await screen.rerender(workspace(target.id))
+  expect(await screen.findByText(target.title)).toBeOnTheScreen()
 }
 
 let browser: EventTarget
@@ -67,12 +89,232 @@ let originalPlatform: typeof Platform.OS
 beforeEach(() => {
   jest.clearAllMocks()
   mockConfirm.mockReset().mockResolvedValue(false)
+  mockSavePolicy.mockReset()
   mockLoadCapacity.mockResolvedValue({ kind: 'empty' })
   originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   originalPlatform = Platform.OS
   browser = new EventTarget()
   Object.defineProperty(globalThis, 'window', { configurable: true, value: browser })
   Platform.OS = 'web'
+})
+
+async function prepareApply() {
+  const screen = await setup()
+  await act(() => screen.getByTestId('context-threshold-input').props.onChangeText('75'))
+  await act(() => screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress())
+  expect(screen.getByTestId('context-policy-apply')).not.toBeDisabled()
+  return screen
+}
+
+it('previews the current threshold input before the same batch renders', async () => {
+  const screen = await setup()
+  await act(() => {
+    screen.getByTestId('context-threshold-input').props.onChangeText('75')
+    screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress()
+  })
+
+  expect(screen.getByTestId('context-policy-preview')).toBeOnTheScreen()
+  expect(screen.getByTestId('context-policy-apply')).not.toBeDisabled()
+  expect(mockSavePolicy).not.toHaveBeenCalled()
+})
+
+it('reports invalid current threshold input rather than previewing the old same-batch value', async () => {
+  const screen = await setup()
+  await act(() => {
+    screen.getByTestId('context-threshold-input').props.onChangeText('invalid threshold')
+    screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress()
+  })
+
+  expect(screen.queryByTestId('context-policy-preview')).toBeNull()
+  expect(screen.getByTestId('context-policy-feedback')).toHaveTextContent('usage.contextInvalid')
+  expect(mockSavePolicy).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('does not apply old preview consent after same-batch editing (restored: %s)', async restored => {
+  const screen = await prepareApply()
+  const apply = screen.getByTestId('context-policy-apply').props.onPress
+  mockSavePolicy.mockImplementation(async (_id, override) => ({
+    conversation: { ...conversationFixture(), contextPolicyOverride: override, updatedAt: 2 }, persisted: true,
+  }))
+  await act(async () => {
+    const change = screen.getByTestId('context-threshold-input').props.onChangeText
+    change('80')
+    if (restored) change('75')
+    apply()
+  })
+
+  expect(mockSavePolicy).not.toHaveBeenCalled()
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', restored ? '75' : '80')
+  expect(screen.queryByTestId('context-policy-preview')).toBeNull()
+})
+
+it('applies the newly previewed live threshold from an earlier enabled callback in the same batch', async () => {
+  const screen = await prepareApply()
+  const apply = screen.getByTestId('context-policy-apply').props.onPress
+  mockSavePolicy.mockImplementation(async (_id, override) => ({
+    conversation: { ...conversationFixture(), contextPolicyOverride: override, updatedAt: 2 }, persisted: true,
+  }))
+  await act(async () => {
+    screen.getByTestId('context-threshold-input').props.onChangeText('80')
+    screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress()
+    apply()
+  })
+
+  expect(mockSavePolicy).toHaveBeenCalledTimes(1)
+  expect(mockSavePolicy).toHaveBeenCalledWith('context-fixture', {
+    schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.8,
+  }, expect.any(String))
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '80')
+})
+
+it('preserves input arriving during a pending policy save and retries from the committed revision', async () => {
+  const screen = await prepareApply()
+  const change = screen.getByTestId('context-threshold-input').props.onChangeText
+  let complete: (result: Awaited<ReturnType<typeof saveConversationContextPolicy>>) => void = () => { throw new Error('Save has not started') }
+  const pending = new Promise<Awaited<ReturnType<typeof saveConversationContextPolicy>>>(resolve => { complete = resolve })
+  mockSavePolicy.mockReturnValueOnce(pending)
+  await act(() => screen.getByTestId('context-policy-apply').props.onPress())
+  expect(mockSavePolicy).toHaveBeenCalledTimes(1)
+  await act(() => change('80'))
+  const committed: Conversation = {
+    ...conversationFixture(), updatedAt: 2,
+    contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.75 },
+  }
+  await act(async () => { complete({ conversation: committed, persisted: true }); await pending })
+
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '80')
+  expect(screen.queryByTestId('context-policy-preview')).toBeNull()
+  expect(screen.queryByTestId('context-policy-feedback')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'settingsWorkspace.reload' })).toBeNull()
+  mockSavePolicy.mockResolvedValueOnce({ conversation: {
+    ...committed, updatedAt: 3, contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.8 },
+  }, persisted: true })
+  await act(() => screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress())
+  await act(async () => { screen.getByTestId('context-policy-apply').props.onPress() })
+  expect(mockSavePolicy).toHaveBeenNthCalledWith(2, 'context-fixture', {
+    schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.8,
+  }, conversationContextPolicyRevision(committed))
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '80')
+})
+
+it('does not attach an earlier failed save to input entered while that save was pending', async () => {
+  const screen = await prepareApply()
+  const change = screen.getByTestId('context-threshold-input').props.onChangeText
+  let fail: (error: Error) => void = () => { throw new Error('Save has not started') }
+  const pending = new Promise<Awaited<ReturnType<typeof saveConversationContextPolicy>>>((_resolve, reject) => { fail = reject })
+  mockSavePolicy.mockReturnValueOnce(pending)
+  await act(() => screen.getByTestId('context-policy-apply').props.onPress())
+  expect(mockSavePolicy).toHaveBeenCalledTimes(1)
+  await act(() => change('80'))
+  await act(async () => { fail(new Error('Synthetic local persistence failure')); await pending.catch(() => undefined) })
+
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '80')
+  expect(screen.queryByTestId('context-policy-feedback')).toBeNull()
+  expect(screen.getByTestId('context-policy-apply')).toBeDisabled()
+})
+
+it('keeps the new conversation title, input and baseline when the old conversation save completes', async () => {
+  const screen = await prepareApply()
+  const next = otherConversationFixture()
+  let complete: (result: Awaited<ReturnType<typeof saveConversationContextPolicy>>) => void = () => { throw new Error('Save has not started') }
+  const pending = new Promise<Awaited<ReturnType<typeof saveConversationContextPolicy>>>(resolve => { complete = resolve })
+  mockSavePolicy.mockImplementation(async (id, override) => ({
+    conversation: { ...(id === next.id ? next : conversationFixture()), contextPolicyOverride: override, updatedAt: 3 }, persisted: true,
+  })).mockReturnValueOnce(pending)
+  await act(() => screen.getByTestId('context-policy-apply').props.onPress())
+  expect(mockSavePolicy).toHaveBeenCalledTimes(1)
+  await switchTarget(screen, next)
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '65')
+  await act(async () => {
+    complete({ conversation: {
+      ...conversationFixture(), updatedAt: 2,
+      contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.75 },
+    }, persisted: true })
+    await pending
+  })
+
+  expect(screen.getByText(next.title)).toBeOnTheScreen()
+  expect(screen.queryByText('Context fixture')).toBeNull()
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '65')
+  expect(screen.queryByTestId('context-policy-feedback')).toBeNull()
+  await act(() => screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress())
+  expect(screen.getByTestId('context-policy-apply')).toBeDisabled()
+  await act(() => screen.getByTestId('context-threshold-input').props.onChangeText('70'))
+  await act(() => screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress())
+  await act(async () => { screen.getByTestId('context-policy-apply').props.onPress() })
+  expect(mockSavePolicy).toHaveBeenNthCalledWith(2, next.id, {
+    schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.7,
+  }, conversationContextPolicyRevision(next))
+})
+
+it('does not start a policy save from an Apply callback captured before unmount', async () => {
+  const screen = await prepareApply()
+  const apply = screen.getByTestId('context-policy-apply').props.onPress
+  mockSavePolicy.mockResolvedValue({ conversation: {
+    ...conversationFixture(), contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.75 },
+  }, persisted: true })
+  await screen.unmount()
+  await act(async () => { apply() })
+  expect(mockSavePolicy).not.toHaveBeenCalled()
+})
+
+it('keeps the new conversation save busy when the old conversation save settles', async () => {
+  const screen = await prepareApply()
+  const next = otherConversationFixture()
+  let completeOld: (result: Awaited<ReturnType<typeof saveConversationContextPolicy>>) => void = () => { throw new Error('Old save has not started') }
+  let completeNew: (result: Awaited<ReturnType<typeof saveConversationContextPolicy>>) => void = () => { throw new Error('New save has not started') }
+  const oldSave = new Promise<Awaited<ReturnType<typeof saveConversationContextPolicy>>>(resolve => { completeOld = resolve })
+  const newSave = new Promise<Awaited<ReturnType<typeof saveConversationContextPolicy>>>(resolve => { completeNew = resolve })
+  mockSavePolicy.mockReturnValueOnce(oldSave).mockReturnValueOnce(newSave)
+  await act(() => screen.getByTestId('context-policy-apply').props.onPress())
+  await switchTarget(screen, next)
+  await act(() => screen.getByTestId('context-threshold-input').props.onChangeText('70'))
+  await act(() => screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress())
+  expect(screen.getByTestId('context-policy-apply')).not.toBeDisabled()
+  const newApply = screen.getByTestId('context-policy-apply').props.onPress
+  await act(() => newApply())
+  expect(mockSavePolicy).toHaveBeenCalledTimes(2)
+  await act(async () => { completeOld({ conversation: {
+    ...conversationFixture(), updatedAt: 2,
+    contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.75 },
+  }, persisted: true }); await oldSave })
+
+  try {
+    expect(screen.getByText(next.title)).toBeOnTheScreen()
+    expect(screen.getByTestId('context-policy-apply')).toBeDisabled()
+    expect(screen.getByTestId('context-threshold-input')).toHaveProp('editable', false)
+    await act(() => newApply())
+    expect(mockSavePolicy).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => { completeNew({ conversation: {
+      ...next, updatedAt: 3,
+      contextPolicyOverride: { schema: 'islemind.conversation-context-policy.v1', remoteCompactThreshold: 0.7 },
+    }, persisted: true }); await newSave })
+  }
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '70')
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('editable', true)
+  expect(screen.getByTestId('context-policy-feedback')).toHaveTextContent('usage.contextSaved')
+})
+
+it.each(['apply', 'preview'] as const)('retires the old %s callback when a conversation leaves and returns with the same ID', async action => {
+  const screen = await prepareApply()
+  const oldAction = action === 'apply' ? screen.getByTestId('context-policy-apply').props.onPress
+    : screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress
+  mockSavePolicy.mockImplementation(async (_id, override) => ({
+    conversation: { ...conversationFixture(), contextPolicyOverride: override, updatedAt: 2 }, persisted: true,
+  }))
+  await switchTarget(screen, otherConversationFixture())
+  await switchTarget(screen, conversationFixture())
+  await act(() => screen.getByTestId('context-threshold-input').props.onChangeText('80'))
+  if (action === 'apply') await act(() => screen.getByRole('button', { name: 'usage.contextPreview' }).props.onPress())
+  await act(async () => { oldAction() })
+
+  expect(mockSavePolicy).not.toHaveBeenCalled()
+  expect(screen.getByTestId('context-threshold-input')).toHaveProp('value', '80')
+  if (action === 'preview') {
+    expect(screen.queryByTestId('context-policy-preview')).toBeNull()
+    expect(screen.getByTestId('context-policy-apply')).toBeDisabled()
+  }
 })
 afterEach(async () => {
   await cleanup()

@@ -19,13 +19,15 @@ import { useAppTheme } from '@/hooks/useAppTheme'
 import { encodeConversationRouteParam } from '@/presentation/app-shell/conversationDeepLink'
 import { useChatStore } from '@/store/chatStore'
 import { useSettingsStore } from '@/store/settingsStore'
-import { useSettingsDraft, useSettingsLeave } from './SettingsEditBoundary'
+import { useSettingsDraft, useSettingsLeave, useSettingsLifetime } from './SettingsEditBoundary'
 
 type Draft = { inherit: boolean; text: string }
 type Base = Draft & { revision: string }
 type EditorState = { draft: Draft; base?: Base }
 const isEditorDirty = ({ draft, base }: EditorState) => !!base && (draft.inherit !== base.inherit || (!draft.inherit && draft.text !== base.text))
-type Preview = { signature: string; revision: string; globalThreshold: number }
+type Preview = { editor: EditorState; revision: string; globalThreshold: number }
+type EditorSession = Readonly<{ conversationId: string }>
+type SaveAttempt = { session: EditorSession }
 
 export function ConversationContextWorkspace({
   conversationId, onOpenGlobal, loadCapacity = loadContextCapacity, loadTarget = loadConversationContextTarget,
@@ -43,6 +45,10 @@ export function ConversationContextWorkspace({
   const settings = useSettingsStore(state => state.settings)
   const liveConversation = useChatStore(state => state.conversations.find(item => item.id === conversationId))
   const leave = useSettingsLeave()
+  const lifetime = useSettingsLifetime()
+  const editorSession = useRef<EditorSession>({ conversationId })
+  if (editorSession.current.conversationId !== conversationId) editorSession.current = { conversationId }
+  const renderedSession = editorSession.current
   const [loadedConversation, setLoadedConversation] = useState<Conversation>()
   const conversation = liveConversation ?? loadedConversation
   const [state, setState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
@@ -53,38 +59,63 @@ export function ConversationContextWorkspace({
   const latestEditor = useRef(editor)
   const { draft, base } = editor
   const [preview, setPreview] = useState<Preview>()
-  const [saving, setSaving] = useState(false)
-  const saveLock = useRef(false)
+  const latestPreview = useRef<Preview | undefined>(undefined)
+  const [saveAttempt, setSaveAttempt] = useState<SaveAttempt>()
+  const saving = saveAttempt?.session === renderedSession
+  const saveLock = useRef<SaveAttempt | undefined>(undefined)
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>()
   const globalThreshold = resolveProviderRemoteCompactThreshold(settings.remoteCompactThreshold)
   const currentOverride = normalizeConversationContextPolicy(conversation?.contextPolicyOverride)
   const effectiveThreshold = currentOverride?.remoteCompactThreshold ?? globalThreshold
   const revision = conversation ? conversationContextPolicyRevision(conversation) : ''
-  const signature = JSON.stringify(draft)
+  const latestContext = useRef({ conversation, currentOverride, globalThreshold, revision })
+  latestContext.current = { conversation, currentOverride, globalThreshold, revision }
   const dirty = isEditorDirty(editor)
   const conflict = !!base && revision !== base.revision
-  const draftThreshold = draft.inherit ? globalThreshold
-    : !dirty && currentOverride ? currentOverride.remoteCompactThreshold : parseThreshold(draft.text)
-  const previewCurrent = preview?.signature === signature && preview.revision === revision
-    && (!draft.inherit || preview.globalThreshold === globalThreshold)
+  const draftThreshold = readDraftThreshold(editor)
+  const previewCurrent = isPreviewCurrent(preview, editor)
   const projected = previewCurrent && draftThreshold !== undefined && capacity.kind === 'ready'
     ? previewContextCompactionThreshold(capacity.view, draftThreshold) : undefined
 
+  function isCurrentSession(signal = lifetime.current?.signal) {
+    return !signal?.aborted && editorSession.current === renderedSession
+  }
   function updateEditor(next: EditorState) {
     latestEditor.current = next
     setEditor(next)
   }
+  function updatePreview(next?: Preview) {
+    latestPreview.current = next
+    setPreview(next)
+  }
+  function readDraftThreshold(current: EditorState) {
+    const context = latestContext.current
+    return current.draft.inherit ? context.globalThreshold
+      : !isEditorDirty(current) && context.currentOverride ? context.currentOverride.remoteCompactThreshold : parseThreshold(current.draft.text)
+  }
+  function isPreviewCurrent(value: Preview | undefined, current: EditorState) {
+    const context = latestContext.current
+    return value?.editor === current && value.revision === context.revision
+      && (!current.draft.inherit || value.globalThreshold === context.globalThreshold)
+  }
+  function readBase(source: Conversation): Base {
+    const override = normalizeConversationContextPolicy(source.contextPolicyOverride)
+    return {
+      inherit: !override,
+      text: String(thresholdPercent(override?.remoteCompactThreshold ?? latestContext.current.globalThreshold)),
+      revision: conversationContextPolicyRevision(source),
+    }
+  }
   function editDraft(next: Draft) {
     updateEditor({ ...latestEditor.current, draft: next })
-    setPreview(undefined)
+    updatePreview()
     setFeedback(undefined)
   }
-  function resetEditor(source = conversation) {
+  function resetEditor(source = latestContext.current.conversation) {
     if (!source) return
-    const override = normalizeConversationContextPolicy(source.contextPolicyOverride)
-    const next = { inherit: !override, text: String(thresholdPercent(override?.remoteCompactThreshold ?? globalThreshold)) }
-    updateEditor({ draft: next, base: { ...next, revision: conversationContextPolicyRevision(source) } })
-    setPreview(undefined)
+    const next = readBase(source)
+    updateEditor({ draft: { inherit: next.inherit, text: next.text }, base: next })
+    updatePreview()
     setFeedback(undefined)
   }
   useSettingsDraft(dirty, saving, () => resetEditor(), editor, () => latestEditor.current, () => isEditorDirty(latestEditor.current))
@@ -112,31 +143,50 @@ export function ConversationContextWorkspace({
   }, [conversationId, loadCapacity, refresh, refreshCapacity])
 
   function previewDraft() {
-    if (draftThreshold === undefined) { setFeedback({ error: true, text: t('usage.contextInvalid') }); return }
-    if (conflict) { setFeedback({ error: true, text: t('usage.contextConflict') }); return }
+    if (!isCurrentSession() || saveLock.current?.session === renderedSession) return
+    const current = latestEditor.current
+    const context = latestContext.current
+    if (readDraftThreshold(current) === undefined) { setFeedback({ error: true, text: t('usage.contextInvalid') }); return }
+    if (current.base && current.base.revision !== context.revision) { setFeedback({ error: true, text: t('usage.contextConflict') }); return }
     setFeedback(undefined)
-    setPreview({ signature, revision, globalThreshold })
+    updatePreview({ editor: current, revision: context.revision, globalThreshold: context.globalThreshold })
   }
 
   async function save() {
-    if (saveLock.current || !base || !dirty || !previewCurrent || draftThreshold === undefined) return
-    saveLock.current = true
-    setSaving(true)
+    const signal = lifetime.current?.signal
+    if (!isCurrentSession(signal)) return
+    const current = latestEditor.current
+    const threshold = readDraftThreshold(current)
+    if (saveLock.current?.session === renderedSession || !current.base || !isEditorDirty(current)
+      || !isPreviewCurrent(latestPreview.current, current) || current.base.revision !== latestContext.current.revision || threshold === undefined) return
+    const attempt = { session: renderedSession }
+    saveLock.current = attempt
+    setSaveAttempt(attempt)
     setFeedback(undefined)
     try {
-      const result = await savePolicy(conversationId, draft.inherit ? undefined : {
-        schema: CONVERSATION_CONTEXT_POLICY_SCHEMA, remoteCompactThreshold: draftThreshold,
-      }, base.revision)
+      const result = await savePolicy(conversationId, current.draft.inherit ? undefined : {
+        schema: CONVERSATION_CONTEXT_POLICY_SCHEMA, remoteCompactThreshold: threshold,
+      }, current.base.revision)
+      if (!isCurrentSession(signal)) return
       setLoadedConversation(result.conversation)
+      if (latestEditor.current !== current) {
+        updateEditor({ ...latestEditor.current, base: readBase(result.conversation) })
+        updatePreview()
+        setFeedback(undefined)
+        return
+      }
       resetEditor(result.conversation)
       setFeedback({ error: false, text: t(result.persisted ? 'usage.contextSaved' : 'usage.contextDraftSaved') })
     } catch (error) {
+      if (!isCurrentSession(signal) || latestEditor.current !== current) return
       setFeedback({ error: true, text: t(error instanceof Error && error.message === CONVERSATION_CONTEXT_POLICY_CONFLICT
         ? 'usage.contextConflict' : error instanceof Error && error.message === CONVERSATION_CONTEXT_POLICY_BUSY
           ? 'usage.contextBusy' : 'usage.contextSaveFailed') })
     } finally {
-      setSaving(false)
-      saveLock.current = false
+      if (saveLock.current === attempt) {
+        saveLock.current = undefined
+        if (isCurrentSession(signal)) setSaveAttempt(undefined)
+      }
     }
   }
 
