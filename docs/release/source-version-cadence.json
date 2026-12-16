@@ -37,5 +37,14 @@
     "sourceCommit": "f20a1228a7a59a8c66bd4ac3005e971c544448c0",
     "publishedAt": "2026-12-16T19:44:57Z",
     "url": "https://github.com/domidoremi/IsleMind/releases/tag/v1.1.207"
+  },
+  "lastHistoricalPublication": {
+    "date": "2026-12-17",
+    "firstTag": "v1.1.47",
+    "lastTag": "v1.1.206",
+    "releaseCount": 160,
+    "firstSourceCommit": "4f6d370f8ba63b243f8c8bc68f8148c035429b52",
+    "lastSourceCommit": "a365d26112edd3abefa199cdf7fb9f8fd0376b6b",
+    "latestTag": "v1.1.207"
   }
 }
