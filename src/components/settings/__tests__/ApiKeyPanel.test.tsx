@@ -65,7 +65,9 @@ jest.mock('@/components/ui/isle', () => {
   const ActualPressable = actual.IslePressable
   return { ...actual, useIsleDialog: () => ({ toast: mockToast, notice: mockToast, confirm: mockConfirm }),
     IslePressable: (props: React.ComponentProps<typeof ActualPressable>) => {
-      if (props.accessibilityLabel === 'common.delete' && props.onPress) mockEditorPresses['common.delete'] = props.onPress
+      const label = props.accessibilityLabel
+      if (label && ['common.delete', 'apiKeyPanel.detectInterface', 'apiKeyPanel.applyDetection'].includes(label) && props.onPress) mockEditorPresses[label] = props.onPress
+      if (props.testID && ['provider-credential-preferred-key-b', 'provider-protocol-openai-compatible'].includes(props.testID) && props.onPress) mockEditorPresses[props.testID] = props.onPress
       return <ActualPressable {...props} />
     },
     IsleButton: (props: React.ComponentProps<typeof ActualButton>) => {
@@ -2108,6 +2110,282 @@ it('passes the editor signal to explicit probing and discards a late result', as
   expect(signal).toBeInstanceOf(AbortSignal)
   expect(signal.aborted).toBe(true)
   expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.interfaceProbeDone' }))
+})
+
+it.each([false, true])('probe visit: ignores a retained interface action after switching providers (return to first: %s)', async returnToFirst => {
+  const first = fixture()
+  const second = { ...first, id: 'second', name: 'Second connection' }
+  useSettingsStore.setState({ providers: [first, second] })
+  mockHydrate.mockImplementation(async (id: string) => {
+    const current = useSettingsStore.getState().providers.find(provider => provider.id === id)
+    return current && { ...current, credentialGroups: current.credentialGroups?.map(group => ({ ...group, apiKey: 'probe-' + id })) }
+  })
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  const retainedProbe = mockEditorPresses['apiKeyPanel.detectInterface']
+  expect(retainedProbe).toEqual(expect.any(Function))
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="advanced" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  mockHydrate.mockClear()
+  mockToast.mockClear()
+  await act(() => retainedProbe(mockEditorPressEvent))
+  expect(mockHydrate).not.toHaveBeenCalled()
+  expect(mockProbe).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  allowedProbes++
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe.mock.calls[0][0]).toMatchObject({ name: returnToFirst ? first.name : second.name, apiKey: 'probe-' + (returnToFirst ? first.id : second.id) })
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it.each([
+  { phase: 'hydrate', outcome: 'resolve', returnToFirst: false },
+  { phase: 'hydrate', outcome: 'reject', returnToFirst: true },
+  { phase: 'probe', outcome: 'resolve', returnToFirst: true },
+  { phase: 'probe', outcome: 'reject', returnToFirst: false },
+] as const)('probe visit: discards a retired $phase $outcome (return to first: $returnToFirst)', async ({ phase, outcome, returnToFirst }) => {
+  const first = fixture()
+  const second = { ...first, id: 'second', name: 'Second connection' }
+  useSettingsStore.setState({ providers: [first, second] })
+  mockHydrate.mockImplementation(async (id: string) => {
+    const current = useSettingsStore.getState().providers.find(provider => provider.id === id)
+    return current && { ...current, credentialGroups: current.credentialGroups?.map(group => ({ ...group, apiKey: 'probe-' + id })) }
+  })
+  let finish!: (value: object) => void
+  let reject!: (error: Error) => void
+  const deferred = new Promise<object>((resolve, fail) => { finish = resolve; reject = fail })
+  if (phase === 'hydrate') mockHydrate.mockReturnValueOnce(deferred)
+  else { allowedProbes++; mockProbe.mockReturnValueOnce(deferred) }
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  await fireEvent.press(screen.getByTestId('provider-advanced-connection-toggle'))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(phase === 'hydrate' ? mockHydrate : mockProbe).toHaveBeenCalledTimes(1)
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="advanced" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  mockToast.mockClear()
+  await act(() => {
+    if (outcome === 'reject') reject(Error('Retired interface request failed'))
+    else finish(phase === 'hydrate'
+      ? { ...first, credentialGroups: first.credentialGroups?.map(group => ({ ...group, apiKey: 'probe-old-visit' })) }
+      : { ok: true, presetId: 'anthropic', wireProtocol: 'anthropic-compatible', confidence: 'medium', reason: 'retired fixture' })
+  })
+  expect(mockProbe).toHaveBeenCalledTimes(phase === 'probe' ? 1 : 0)
+  expect(mockToast).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  expect(screen.getByTestId('provider-connection-name').props.value).toBe(returnToFirst ? first.name : second.name)
+  await openInterfaceProbe(screen)
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.openai-compatible' })).toBeChecked()
+  allowedProbes++
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockHydrate).toHaveBeenLastCalledWith(returnToFirst ? first.id : second.id, { signal: expect.any(AbortSignal) })
+  expect(mockProbe.mock.calls.at(-1)?.[0]).toMatchObject({ name: returnToFirst ? first.name : second.name })
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('probe visit: uses live interface input when typing and probing in the same batch', async () => {
+  mockProbe.mockResolvedValueOnce({ ok: true, presetId: DEFAULT_PROVIDER_PRESET_ID, wireProtocol: 'openai-compatible', confidence: 'medium', reason: 'live fixture' })
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
+  const changeName = screen.getByTestId('provider-connection-name').props.onChangeText as (value: string) => void
+  const changeAddress = screen.getByLabelText('providerSettings.baseUrl').props.onChangeText as (value: string) => void
+  const changeKey = screen.getByLabelText('providerSettings.tokens').props.onChangeText as (value: string) => void
+  await openInterfaceProbe(screen)
+  const probe = mockEditorPresses['apiKeyPanel.detectInterface']
+  expect(probe).toEqual(expect.any(Function))
+  const reads = mockHydrate.mock.calls.length
+  allowedProbes++
+  await act(() => {
+    changeName('Anthropic relay')
+    changeAddress('https://fresh-probe.example/v1')
+    changeKey('sk-live-interface')
+    probe(mockEditorPressEvent)
+  })
+  expect(mockProbe).toHaveBeenCalledWith({ name: 'Anthropic relay', baseUrl: 'https://fresh-probe.example/v1', apiKey: 'sk-live-interface' }, { signal: expect.any(AbortSignal) })
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+  expect(mockHydrate).toHaveBeenCalledTimes(reads)
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it.each(['hydrate', 'probe'] as const)('probe visit: preserves a newer draft while %s is pending and allows a fresh retry', async phase => {
+  const screen = await render(<Panel initialView="connection" />)
+  const changeAddress = screen.getByLabelText('providerSettings.baseUrl').props.onChangeText as (value: string) => void
+  await openInterfaceProbe(screen)
+  let finish!: (value: object) => void
+  const deferred = new Promise<object>(resolve => { finish = resolve })
+  if (phase === 'hydrate') mockHydrate.mockReturnValueOnce(deferred)
+  else { allowedProbes++; mockProbe.mockReturnValueOnce(deferred) }
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  const nextAddress = 'https://example.test/changed/v1'
+  await act(() => changeAddress(nextAddress))
+  mockToast.mockClear()
+  await act(() => finish(phase === 'hydrate'
+    ? { ...fixture(), credentialGroups: fixture().credentialGroups?.map(group => ({ ...group, apiKey: 'probe-old-input' })) }
+    : { ok: true, presetId: 'anthropic', wireProtocol: 'anthropic-compatible', confidence: 'medium', reason: 'old input' }))
+  expect(mockProbe).toHaveBeenCalledTimes(phase === 'probe' ? 1 : 0)
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.interfaceProbeDone', tone: 'mint' }))
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.openai-compatible' })).toBeChecked()
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  expect(screen.getByLabelText('providerSettings.baseUrl').props.value).toBe(nextAddress)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  allowedProbes++
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.detectInterface' }))
+  expect(mockProbe.mock.calls.at(-1)?.[0]).toMatchObject({ baseUrl: nextAddress })
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('probe visit: uses the live credential preference when selecting and probing in the same batch', async () => {
+  const groups = [
+    { id: 'key-a', label: 'Key A', enabled: true, apiKey: '' },
+    { id: 'key-b', label: 'Key B', enabled: true, apiKey: '' },
+  ]
+  useSettingsStore.setState({ providers: [{ ...fixture(), credentialGroups: groups }] })
+  mockHydrate.mockImplementation(async () => ({ ...fixture(), credentialGroups: groups.map(group => ({ ...group, apiKey: 'probe-' + group.id })) }))
+  const screen = await render(<Panel initialView="connection" />)
+  const prefer = mockEditorPresses['provider-credential-preferred-key-b']
+  expect(prefer).toEqual(expect.any(Function))
+  await openInterfaceProbe(screen)
+  const probe = mockEditorPresses['apiKeyPanel.detectInterface']
+  allowedProbes++
+  await act(() => { prefer(mockEditorPressEvent); probe(mockEditorPressEvent) })
+  expect(mockProbe.mock.calls[0]?.[0].apiKey).toBe('probe-key-b')
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('probe visit: keeps the saved key private after a same-batch origin change', async () => {
+  const screen = await render(<Panel initialView="connection" />)
+  const changeAddress = screen.getByLabelText('providerSettings.baseUrl').props.onChangeText as (value: string) => void
+  await openInterfaceProbe(screen)
+  const probe = mockEditorPresses['apiKeyPanel.detectInterface']
+  const reads = mockHydrate.mock.calls.length
+  mockToast.mockClear()
+  await act(() => { changeAddress('https://fresh-probe.example/v1'); probe(mockEditorPressEvent) })
+  expect(mockHydrate).toHaveBeenCalledTimes(reads)
+  expect(mockProbe).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ message: 'apiKeyPanel.probeNewOriginKey:https://fresh-probe.example' }))
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('probe visit: keeps an admitted model sync busy when an idle probe action is retained', async () => {
+  useSettingsStore.setState({ providers: [{ ...fixture(), lastTestStatus: 'idle' }] })
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  allowedSyncs++
+  mockSync.mockImplementationOnce(async () => { await pending; return { synced: true } })
+  const screen = await render(<Panel />)
+  await openInterfaceProbe(screen)
+  const probe = mockEditorPresses['apiKeyPanel.detectInterface']
+  expect(probe).toEqual(expect.any(Function))
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceModels' }))
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.fetchModelsAndTest' }))
+  await waitFor(() => expect(mockSync).toHaveBeenCalledTimes(1))
+  const reads = mockHydrate.mock.calls.length
+  try {
+    expect(screen.getByRole('button', { name: 'apiKeyPanel.fetchAndTestStarted', includeHiddenElements: true })).toBeDisabled()
+    await act(() => probe(mockEditorPressEvent))
+    expect(mockHydrate).toHaveBeenCalledTimes(reads)
+    expect(mockProbe).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'apiKeyPanel.fetchAndTestStarted', includeHiddenElements: true })).toBeDisabled()
+  } finally {
+    await act(async () => { finish(); await pending })
+  }
+})
+
+it.each([false, true])('preset visit: ignores a retained preset suggestion after switching providers (return to first: %s)', async returnToFirst => {
+  const first = fixture()
+  const second = { ...first, id: 'second', name: 'Second connection' }
+  useSettingsStore.setState({ providers: [first, second] })
+  const screen = await render(<ApiKeyPanel provider={first} expanded hideHeader initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Anthropic relay')
+  await openInterfaceProbe(screen)
+  const accept = mockEditorPresses['apiKeyPanel.applyDetection']
+  expect(accept).toEqual(expect.any(Function))
+  await screen.rerender(<ApiKeyPanel provider={second} expanded hideHeader initialView="advanced" />)
+  if (returnToFirst) await screen.rerender(<ApiKeyPanel provider={first} expanded hideHeader initialView="advanced" />)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  const currentAddress = screen.getByLabelText('providerSettings.baseUrl').props.value
+  const currentName = screen.getByLabelText('providerSettings.name').props.value
+  mockToast.mockClear()
+  await act(() => accept(mockEditorPressEvent))
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('providerSettings.baseUrl').props.value).toBe(currentAddress)
+  expect(screen.getByLabelText('providerSettings.name').props.value).toBe(currentName)
+  await openInterfaceProbe(screen)
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.openai-compatible' })).toBeChecked()
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it.each(['name', 'address', 'credential'] as const)('preset visit: rejects a changed suggestion after same-batch %s input', async property => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Anthropic relay')
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
+  const field = property === 'name' ? screen.getByTestId('provider-connection-name')
+    : screen.getByLabelText(property === 'address' ? 'providerSettings.baseUrl' : 'providerSettings.tokens')
+  const change = field.props.onChangeText as (value: string) => void
+  await openInterfaceProbe(screen)
+  const accept = mockEditorPresses['apiKeyPanel.applyDetection']
+  expect(accept).toEqual(expect.any(Function))
+  mockToast.mockClear()
+  const value = property === 'name' ? 'OpenAI relay' : property === 'address' ? 'https://changed-advice.example/v1' : 'sk-new-advice-input'
+  await act(() => { change(value); accept(mockEditorPressEvent) })
+  expect(mockToast).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceConnection' }))
+  expect(screen.getByLabelText(property === 'name' ? 'providerSettings.name' : property === 'address' ? 'providerSettings.baseUrl' : 'providerSettings.tokens').props.value).toBe(value)
+  await fireEvent.press(screen.getByRole('tab', { name: 'apiKeyPanel.workspaceAdvanced' }))
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.openai-compatible' })).toBeChecked()
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('preset visit: ignores an unmounted preset suggestion', async () => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Anthropic relay')
+  await openInterfaceProbe(screen)
+  const accept = mockEditorPresses['apiKeyPanel.applyDetection']
+  expect(accept).toEqual(expect.any(Function))
+  await screen.unmount()
+  mockToast.mockClear()
+  await act(() => accept(mockEditorPressEvent))
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('preset visit: retires a manually dismissed suggestion (same batch: %s)', async sameBatch => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Anthropic relay')
+  await openInterfaceProbe(screen)
+  const accept = mockEditorPresses['apiKeyPanel.applyDetection']
+  const select = mockEditorPresses['provider-protocol-openai-compatible']
+  expect(accept).toEqual(expect.any(Function))
+  expect(select).toEqual(expect.any(Function))
+  if (sameBatch) {
+    await act(() => { select(mockEditorPressEvent); mockToast.mockClear(); accept(mockEditorPressEvent) })
+  } else {
+    await fireEvent.press(screen.getByRole('radio', { name: 'providerSettings.protocol.openai-compatible' }))
+    expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+    mockToast.mockClear()
+    await act(() => accept(mockEditorPressEvent))
+  }
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.openai-compatible' })).toBeChecked()
+  expect(mockUpdate).not.toHaveBeenCalled()
+})
+
+it('preset visit: does not revive a suggestion matched by a later saved connection', async () => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Anthropic relay')
+  await openInterfaceProbe(screen)
+  const accept = mockEditorPresses['apiKeyPanel.applyDetection']
+  expect(accept).toEqual(expect.any(Function))
+  await act(() => useSettingsStore.setState(state => ({ providers: state.providers.map(provider => ({ ...provider, name: 'Anthropic relay' })) })))
+  expect(screen.queryByRole('button', { name: 'apiKeyPanel.applyDetection' })).toBeNull()
+  mockToast.mockClear()
+  await act(() => accept(mockEditorPressEvent))
+  expect(mockToast).not.toHaveBeenCalled()
+  expect(screen.getByRole('radio', { name: 'providerSettings.protocol.openai-compatible' })).toBeChecked()
+  expect(mockUpdate).not.toHaveBeenCalled()
 })
 
 it('stages compatibility changes and persists the shown configuration only after explicit save', async () => {

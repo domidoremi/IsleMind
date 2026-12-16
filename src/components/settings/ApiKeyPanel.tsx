@@ -303,7 +303,12 @@ export function ApiKeyPanel({
   const [modelEvidenceOpen, setModelEvidenceOpen] = useState(false)
   const [providerIdentityOpen, setProviderIdentityOpen] = useState(false)
   const [advancedConnectionOpen, setAdvancedConnectionOpen] = useState(false)
-  const [protocolChoiceIdentity, setProtocolChoiceIdentity] = useState<string | null>(null)
+  const [protocolChoiceIdentity, setStoredProtocolChoiceIdentity] = useState<string | null>(null)
+  const liveProtocolChoiceIdentity = useRef<string | null>(null)
+  const setProtocolChoiceIdentity = useCallback((identity: string | null) => {
+    liveProtocolChoiceIdentity.current = identity
+    setStoredProtocolChoiceIdentity(identity)
+  }, [])
   const [capabilityOverridesOpen, setCapabilityOverridesOpen] = useState(false)
   const [credentialGroupsOpen, setCredentialGroupsOpen] = useState(false)
   const [readCredentialLabels, setReadCredentialLabels] = useState<{
@@ -449,6 +454,8 @@ export function ApiKeyPanel({
   const detectedPresetLabel = detection.presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : detectedPreset.name
   const showPresetSuggestion = connectionIdentity !== savedConnectionIdentity && connectionIdentity !== protocolChoiceIdentity
     && detection.confidence !== 'low' && (detection.presetId !== presetId || (detection.wireProtocol && detection.wireProtocol !== wireProtocol))
+  const liveDetectionAction = useRef({ showPresetSuggestion, isBusy, isActivationRunning })
+  liveDetectionAction.current = { showPresetSuggestion, isBusy, isActivationRunning }
   const currentProtocolLabel = providerConfigDraft.isProtocolSelectable ? `${selectedPresetLabel} · ${protocolLabel}` : selectedPresetLabel
   useEffect(() => {
     // A saved edit skipped while the draft was dirty still applies once the draft is reverted.
@@ -852,7 +859,10 @@ export function ApiKeyPanel({
   }
 
   async function acceptDetection() {
-    if (!showPresetSuggestion || isBusy || saveLock.current || isActivationRunning) return
+    const current = liveDetectionAction.current
+    if (lifetime.current?.signal.aborted || providerSession.current !== renderedProviderSession
+      || liveEditorDraft.current.draft !== editorDraft || liveProtocolChoiceIdentity.current === connectionIdentity
+      || !current.showPresetSuggestion || current.isBusy || saveLock.current || current.isActivationRunning) return
     const preset = getProviderPreset(detection.presetId)
     applyPresetDraft(detection.presetId, detection.wireProtocol ?? inferProviderWireProtocolFromBaseUrl(baseUrl))
     const presetLabel = detection.presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : preset.name
@@ -861,17 +871,21 @@ export function ApiKeyPanel({
 
   async function probeDetection() {
     const signal = lifetime.current?.signal
-    if (signal?.aborted || isBusy || saveLock.current || isActivationRunning) return
+    const isCurrent = () => !signal?.aborted && providerSession.current === renderedProviderSession
+    const current = liveDetectionAction.current
+    if (!isCurrent() || current.isBusy || saveLock.current || syncAndTestAbortController.current || current.isActivationRunning) return
     saveLock.current = 'probing'
     setTask('probing')
     const expectedVersion = serverBaseline.current
+    const probingDraft = liveEditorDraft.current.draft
     try {
-      const current = assertCurrentDraft(expectedVersion)
+      const { baseUrl, name } = probingDraft
+      const current = assertCurrentDraft(expectedVersion, probingDraft)
       const targetOrigin = providerSettingsEndpointOrigin({ baseUrl })
       const canReuseSavedKey = !!targetOrigin && targetOrigin === connectionOrigin(current)
-      const apiKey = await getProbeApiKey(canReuseSavedKey, current.credentialGroups, signal)
-      if (signal?.aborted) return
-      assertCurrentDraft(expectedVersion)
+      const apiKey = await getProbeApiKey(canReuseSavedKey, current, probingDraft, signal)
+      if (!isCurrent()) return
+      assertCurrentDraft(expectedVersion, probingDraft)
       if (!apiKey?.trim()) {
         dialog.notice({ title: t('apiKeyPanel.interfaceProbeDone'), tone: 'amber',
           message: targetOrigin && !canReuseSavedKey ? t('apiKeyPanel.probeNewOriginKey', { origin: targetOrigin }) : t('apiKeyPanel.probeKeyUnavailable') })
@@ -879,18 +893,17 @@ export function ApiKeyPanel({
       }
       dialog.toast({ title: t('apiKeyPanel.interfaceProbeStarted'), message: providerDisplayName, tone: 'mint' })
       const result = await probeProviderPreset({ baseUrl, name, apiKey }, { signal })
-      if (signal?.aborted) return
-      assertCurrentDraft(expectedVersion)
+      if (!isCurrent()) return
+      assertCurrentDraft(expectedVersion, probingDraft)
       if (!result.ok) {
         dialog.notice({ title: t('apiKeyPanel.interfaceProbeDone'), message: result.reason, tone: 'amber' })
         return
       }
-      setPresetId(result.presetId)
       applyPresetDraft(result.presetId, result.wireProtocol ?? inferProviderWireProtocolFromBaseUrl(baseUrl), result.baseUrl ?? baseUrl)
       const presetLabel = result.presetId === DEFAULT_PROVIDER_PRESET_ID ? t('providerSettings.customProvider') : getProviderPreset(result.presetId).name
       dialog.toast({ title: t('apiKeyPanel.interfaceProbeDone'), message: `${providerDisplayName} · ${presetLabel}`, tone: 'mint' })
     } catch (error) {
-      if (!signal?.aborted && !isProviderOperationAbort(error)) {
+      if (isCurrent() && !isProviderOperationAbort(error)) {
         dialog.notice({ title: t(error instanceof ProviderConfigurationConflictError ? 'settingsWorkspace.conflict' : 'apiKeyPanel.interfaceProbeDone'),
           message: error instanceof ProviderConfigurationConflictError ? undefined : t('settingsSubsystem.loadFailed'), tone: 'danger' })
       }
@@ -1198,27 +1211,29 @@ export function ApiKeyPanel({
     setCapabilitiesDraft(next)
   }
 
-  function applyPresetDraft(nextPresetId: ProviderPresetId, nextWireProtocol: ProviderWireProtocol, nextBaseUrl = baseUrl) {
-    const nextDraft = resolveProviderConfigDraft({ provider, presetId: nextPresetId, baseUrl: nextBaseUrl, wireProtocol: nextWireProtocol })
+  function applyPresetDraft(nextPresetId: ProviderPresetId, nextWireProtocol: ProviderWireProtocol, nextBaseUrl?: string) {
+    const currentDraft = liveEditorDraft.current.draft
+    const nextDraft = resolveProviderConfigDraft({ provider, presetId: nextPresetId, baseUrl: nextBaseUrl ?? currentDraft.baseUrl, wireProtocol: nextWireProtocol })
     setPresetId(nextPresetId)
     setWireProtocol(nextWireProtocol)
     setBaseUrl(nextDraft.baseUrl)
-    setProtocolChoiceIdentity(JSON.stringify([provider.id, name.trim(), nextDraft.baseUrl.trim()]))
+    setProtocolChoiceIdentity(JSON.stringify([provider.id, currentDraft.name.trim(), nextDraft.baseUrl.trim()]))
   }
 
-  async function getProbeApiKey(canReuseSavedKey: boolean, savedGroups: AIProvider['credentialGroups'], signal?: AbortSignal): Promise<string | undefined> {
+  async function getProbeApiKey(canReuseSavedKey: boolean, savedProvider: AIProvider, draft: ProviderEditorDraft, signal?: AbortSignal): Promise<string | undefined> {
+    const { credentialText, draftGroups, credentialSelection } = draft
     if (credentialText.trim()) return selectProviderProbeCredential({ providerApiKey: '',
       credentials: parseCredentialGroups(credentialText, { explicit: true }) }).apiKey
     if (!canReuseSavedKey) {
-      const savedKeys = new Map(savedGroups?.map(group => [group.id, group.apiKey?.trim()]))
+      const savedKeys = new Map(savedProvider.credentialGroups?.map(group => [group.id, group.apiKey?.trim()]))
       return selectProviderProbeCredential({ providerApiKey: '', selectionPolicy: credentialSelection,
         credentials: draftGroups.filter(group => group.apiKey?.trim() && group.apiKey.trim() !== savedKeys.get(group.id)) }).apiKey
     }
-    const keyed = await hydrateProviderKey(provider.id, { signal })
+    const keyed = await hydrateProviderKey(savedProvider.id, { signal })
     if (!keyed || signal?.aborted) return undefined
     const stored = new Map(keyed.credentialGroups?.map(group => [group.id, group]))
     return selectProviderProbeCredential({
-      providerApiKey: provider.credentialGroups?.length ? '' : keyed.apiKey,
+      providerApiKey: savedProvider.credentialGroups?.length ? '' : keyed.apiKey,
       credentials: draftGroups.map(group => ({ ...stored.get(group.id), ...group,
         apiKey: group.apiKey?.trim() ? group.apiKey : stored.get(group.id)?.apiKey })),
       selectionPolicy: credentialSelection,
