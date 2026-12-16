@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.209",
-  "sourceAndroidVersionCode": 334,
-  "includedThroughCommit": "a32382745f7d196378b8afe7acab7d316bd238a8",
+  "sourceVersion": "1.1.210",
+  "sourceAndroidVersionCode": 335,
+  "includedThroughCommit": "ed68a633e12859e570d7870bfd3b2e5bf40487bc",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.208",
-    "previousVersionCommit": "f85423dc16e5daffe73e5dfc6389b0fd07a17c59",
-    "previousIncludedThroughCommit": "d17ea4816df9213bbf4daaa66d5fe4c2802c7ca7",
+    "previousVersion": "1.1.209",
+    "previousVersionCommit": "c7b2c12023b1c314d83025875f5571470da88d46",
+    "previousIncludedThroughCommit": "a32382745f7d196378b8afe7acab7d316bd238a8",
     "verifiedLatestPushes": [
-      "a32382745f7d196378b8afe7acab7d316bd238a8"
+      "ed68a633e12859e570d7870bfd3b2e5bf40487bc"
     ],
-    "checkpointReason": "设置显式操作绑定不可变页面访问及所属controller，阻止旧处理器在页面切换、往返或新controller尚未建立时借用其他访问的执行上下文；catch/finally按访问和controller归属反馈及解锁。同scope重渲染、当前失败重试、已准入操作跨失焦完成和原busy/failed/run API保持不变。新增9项hook回归，4项准入用例在修复前有效失败；最终hook9项、SystemSettingsPanelContent189项和GlobalApkUpdatePrompt12项通过，TypeScript、懒加载契约与限定差异检查通过。同步契约检查中的页面访问归属断言，并修正自动更新提示已改为async回调后的既有断言；HEAD源码不匹配旧断言、匹配当前确认及挂载检查的路径。三语README更新亮点各保留3条。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器与Android真机上的诊断、导出及日志操作还没验证。"
+    "checkpointReason": "操作反馈以提交后的不可变内容访问约束run/report/reset和异步超时，旧回调不修改新内容的反馈或pending锁。内容切换与挂载清理统一在layout阶段，先恢复mounted和访问归属再reset，避免当前layout回执被后续effect清空。保留无identity调用的回调稳定性及已准入剪贴板写入和返回值合同。新增14项hook与2项RenderGuard回归均在修复前有效失败；界面回归保留实际复制回调，复现更换原文后仍写入旧内容。最终hook与RenderGuard两套48项、聊天复制和恢复、来源详情、文档编辑与导航五套393项通过，共七套441项；TypeScript与限定差异检查通过。三语README更新亮点各保留3条。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器与Android真机的剪贴板权限和复制行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",

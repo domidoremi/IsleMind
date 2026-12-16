@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.209` |
-| Source Android versionCode | `334` |
+| Current source version | `1.1.210` |
+| Source Android versionCode | `335` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Changing the raw content shown after a display error retires old copy controls. Copy feedback follows the current content.
 - Switching settings pages retires old diagnostic, export, and log actions. Returning to a page uses its current controls.
 - Interface detection uses the current connection settings and credentials. Pending results do not overwrite newer inputs.
-- Switching providers or closing the editor retires old connection suggestions. Choosing a protocol by hand also dismisses the old suggestion.
 
-[Full update notes](docs/release/v1.1.209.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.210.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
