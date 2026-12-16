@@ -97,6 +97,25 @@ function copyHandler(screen: Awaited<ReturnType<typeof render>>, index = 0): () 
   throw new Error('Missing raw-source copy handler')
 }
 
+it.each([false, true])('rejects a retained raw-source copy after content changes (return to first: %s)', async returnToFirst => {
+  jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true)
+  const screen = await render(fallback())
+  const retained = copyHandler(screen)
+  await screen.rerender(fallback('Replacement source'))
+  if (returnToFirst) await screen.rerender(fallback())
+
+  await act(() => retained())
+  expect(Clipboard.setStringAsync).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: 'common.copied' })).toBeNull()
+  expect(screen.queryByText('common.copyFailed')).toBeNull()
+  expect(screen.getByTestId('render-guard-copy')).not.toBeDisabled()
+
+  await fireEvent.press(screen.getByTestId('render-guard-copy'))
+  expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1)
+  expect(Clipboard.setStringAsync).toHaveBeenCalledWith(returnToFirst ? 'Original source' : 'Replacement source')
+  expect(screen.getByRole('button', { name: 'common.copied' })).toBeTruthy()
+})
+
 it('silently waits for an external Web clipboard write and accepts a fresh copy afterward', async () => {
   jest.replaceProperty(Platform, 'OS', 'web')
   const pending = deferredClipboardWrite()

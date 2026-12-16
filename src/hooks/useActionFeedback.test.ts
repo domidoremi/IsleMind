@@ -1,4 +1,5 @@
 import { act, renderHook } from '@testing-library/react-native'
+import { StrictMode, useLayoutEffect } from 'react'
 import { AccessibilityInfo } from 'react-native'
 import { useActionFeedback } from './useActionFeedback'
 
@@ -69,4 +70,96 @@ it('does not let a previous asynchronous timeout clear a newer receipt', async (
   await act(() => jest.runOnlyPendingTimers())
   expect(hook.result.current.phase).toBe('error')
   await hook.unmount()
+})
+
+it.each([false, true])('rejects a retained action after content changes (return to first: %s)', async returnToFirst => {
+  const hook = await renderHook((id: string) => useActionFeedback(id, 0), { initialProps: 'first' })
+  const retained = hook.result.current.run
+  await hook.rerender('second')
+  if (returnToFirst) await hook.rerender('first')
+  const operation = jest.fn(async () => true)
+  let accepted: boolean | undefined
+
+  await act(async () => { accepted = await retained(operation) })
+  expect(operation).not.toHaveBeenCalled()
+  expect(accepted).toBe(false)
+  expect(hook.result.current.phase).toBe('idle')
+
+  await act(() => hook.result.current.run(operation))
+  expect(operation).toHaveBeenCalledTimes(1)
+  expect(hook.result.current.phase).toBe('success')
+})
+
+it.each([
+  { outcome: 'pending', returnToFirst: false },
+  { outcome: 'error', returnToFirst: false },
+  { outcome: 'success', returnToFirst: false },
+  { outcome: 'success', returnToFirst: true },
+] as const)('ignores a retained $outcome receipt after content changes (return to first: $returnToFirst)', async ({ outcome, returnToFirst }) => {
+  const hook = await renderHook((id: string) => useActionFeedback(id, 0), { initialProps: 'first' })
+  const retained = hook.result.current.report
+  await hook.rerender('second')
+  if (returnToFirst) await hook.rerender('first')
+
+  await act(() => retained(outcome))
+  expect(hook.result.current.phase).toBe('idle')
+  await act(() => hook.result.current.report('success'))
+  expect(hook.result.current.phase).toBe('success')
+})
+
+it.each([false, true])('ignores a retained reset after content changes (return to first: %s)', async returnToFirst => {
+  const hook = await renderHook((id: string) => useActionFeedback(id, 0), { initialProps: 'first' })
+  const retained = hook.result.current.reset
+  await hook.rerender('second')
+  if (returnToFirst) await hook.rerender('first')
+  await act(() => hook.result.current.report('success'))
+
+  await act(() => retained())
+  expect(hook.result.current.phase).toBe('success')
+  await act(() => hook.result.current.reset())
+  expect(hook.result.current.phase).toBe('idle')
+})
+
+it.each(['pending', 'success', 'error', 'reset'] as const)('keeps the new action locked after an old %s callback', async outcome => {
+  const hook = await renderHook((id: string) => useActionFeedback(id, 0), { initialProps: 'first' })
+  const retained = hook.result.current
+  await hook.rerender('second')
+  let finish!: (value: boolean) => void
+  const pending = new Promise<boolean>(resolve => { finish = resolve })
+  let running!: Promise<boolean>
+  const duplicate = jest.fn(async () => true)
+  await act(() => { running = hook.result.current.run(() => pending) })
+
+  try {
+    await act(() => {
+      if (outcome === 'reset') retained.reset()
+      else retained.report(outcome)
+    })
+    expect(hook.result.current.phase).toBe('pending')
+    await act(() => hook.result.current.run(duplicate))
+    expect(duplicate).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => { finish(true); await running })
+  }
+
+  expect(hook.result.current.phase).toBe('success')
+  await act(() => hook.result.current.run(duplicate))
+  expect(duplicate).toHaveBeenCalledTimes(1)
+})
+
+it.each([false, true])('keeps a current layout receipt after identity changes (StrictMode: %s)', async strict => {
+  const hook = await renderHook((id: string) => {
+    const feedback = useActionFeedback(id, 0)
+    useLayoutEffect(() => {
+      if (id === 'second') feedback.report('success')
+    }, [id])
+    return feedback
+  }, { initialProps: 'first', wrapper: strict ? StrictMode : undefined })
+
+  await hook.rerender('second')
+  expect(hook.result.current.phase).toBe('success')
+  await act(() => hook.result.current.reset())
+  expect(hook.result.current.phase).toBe('idle')
+  await act(() => hook.result.current.run(async () => true))
+  expect(hook.result.current.phase).toBe('success')
 })
