@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.208",
-  "sourceAndroidVersionCode": 333,
-  "includedThroughCommit": "d17ea4816df9213bbf4daaa66d5fe4c2802c7ca7",
+  "sourceVersion": "1.1.209",
+  "sourceAndroidVersionCode": 334,
+  "includedThroughCommit": "a32382745f7d196378b8afe7acab7d316bd238a8",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.207",
-    "previousVersionCommit": "f20a1228a7a59a8c66bd4ac3005e971c544448c0",
-    "previousIncludedThroughCommit": "be659300677d70a75204ab2695f984903a17d981",
+    "previousVersion": "1.1.208",
+    "previousVersionCommit": "f85423dc16e5daffe73e5dfc6389b0fd07a17c59",
+    "previousIncludedThroughCommit": "d17ea4816df9213bbf4daaa66d5fe4c2802c7ca7",
     "verifiedLatestPushes": [
-      "d17ea4816df9213bbf4daaa66d5fe4c2802c7ca7"
+      "a32382745f7d196378b8afe7acab7d316bd238a8"
     ],
-    "checkpointReason": "接口探测入口和异步完成绑定当前服务商访问，捕获实时不可变草稿并校验配置版本；连接地址、名称及凭据来自同一快照，旧访问结果不再反馈。接受连接建议核对当前草稿、可见建议、忙状态与手动协议选择。探测入口读取实时忙状态并检查已入场的目录同步controller，避免留存的空闲处理器重复准入或清除同步忙态；不改变保存与目录同步流程。新增21项回归覆盖访问切换、实时草稿、手动协议选择和同步并发；最后新增的同步准入问题在修复前有效失败，修复后单项通过，最终ApiKeyPanel九套329项、TypeScript与限定差异检查通过。三语README更新亮点各保留3条。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器、Android真机导航及真实安全存储还没验证。"
+    "checkpointReason": "设置显式操作绑定不可变页面访问及所属controller，阻止旧处理器在页面切换、往返或新controller尚未建立时借用其他访问的执行上下文；catch/finally按访问和controller归属反馈及解锁。同scope重渲染、当前失败重试、已准入操作跨失焦完成和原busy/failed/run API保持不变。新增9项hook回归，4项准入用例在修复前有效失败；最终hook9项、SystemSettingsPanelContent189项和GlobalApkUpdatePrompt12项通过，TypeScript、懒加载契约与限定差异检查通过。同步契约检查中的页面访问归属断言，并修正自动更新提示已改为async回调后的既有断言；HEAD源码不匹配旧断言、匹配当前确认及挂载检查的路径。三语README更新亮点各保留3条。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器与Android真机上的诊断、导出及日志操作还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
