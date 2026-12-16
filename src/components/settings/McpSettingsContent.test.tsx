@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native'
+import { useLayoutEffect } from 'react'
 import { McpSettingsContent } from './McpSettingsContent'
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 import { SettingsSectionContext, type SettingsTaskNavigation } from './SettingsSection'
@@ -42,7 +43,10 @@ jest.mock('@/components/ui/isle', () => {
     if (props.accessibilityLabel) mockButtonPresses[props.accessibilityLabel] = props.onPress
     return <MockPressable {...props} />
   }, IsleChip: Text,
-    IsleToggle: ({ title, active, onPress, disabled }: any) => <MockPressable disabled={disabled} accessibilityRole="switch" accessibilityLabel={title} accessibilityState={{ checked: active, disabled }} onPress={onPress}><Text>{title}</Text></MockPressable>, IsleListItem: ({ trailing }: any) => trailing ?? null,
+    IsleToggle: ({ title, active, onPress, disabled }: any) => {
+      mockButtonPresses[title] = onPress
+      return <MockPressable disabled={disabled} accessibilityRole="switch" accessibilityLabel={title} accessibilityState={{ checked: active, disabled }} onPress={onPress}><Text>{title}</Text></MockPressable>
+    }, IsleListItem: ({ trailing }: any) => trailing ?? null,
     IsleButton: ({ label, ...props }: any) => {
       mockButtonPresses[label] = props.onPress
       return <MockPressable testID={`mcp-button-${label}`} {...props} accessibilityLabel={label}><Text>{label}</Text></MockPressable>
@@ -88,6 +92,119 @@ it('exposes busy tool approvals as disabled and keeps their captured state until
   expect(screen.getByRole('switch', { name: 'selected' })).toBeEnabled()
   expect(screen.getByRole('switch', { name: 'selected' }).props.accessibilityState.checked).toBe(true)
 })
+
+type McpDetailAction = 'refresh' | 'server toggle' | 'tool toggle' | 'delete'
+function captureMcpDetailAction(action: McpDetailAction): () => void {
+  if (action === 'tool toggle') return mockButtonPresses['selected']
+  return mockButtonPresses[action === 'refresh' ? 'settingsSubsystem.refreshManifest' : action === 'server toggle' ? 'mcp.disableServer' : 'common.delete']
+}
+function prepareMcpDetailServers() {
+  mockTarget = undefined
+  const original = { ...remoteServer(), tools: [{ name: 'selected', enabled: false }] }
+  const other = { ...original, id: 'other', name: 'Other MCP', url: 'https://other.invalid/mcp' }
+  mockServers = [original, other]
+  mockUpsert.mockImplementation(async server => {
+    mockServers = mockServers.map(item => item.id === server.id ? server : item)
+    return server
+  })
+  mockRefreshManifest.mockImplementation(async server => {
+    const next = { ...server, status: 'connected' }
+    mockServers = mockServers.map(item => item.id === server.id ? next : item)
+    return next
+  })
+  mockRemove.mockImplementation(async id => { mockServers = mockServers.filter(item => item.id !== id) })
+  mockConfirm.mockResolvedValue(true)
+  return { original, other }
+}
+
+it.each((['refresh', 'server toggle', 'tool toggle', 'delete'] as const).flatMap(action => [false, true].map(sameServer => ({ action, sameServer }))))(
+  'retires retained MCP detail $action on a new connection visit (same server: $sameServer)', async ({ action, sameServer }) => {
+    const { original, other } = prepareMcpDetailServers()
+    const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+    await fireEvent.press(screen.getByLabelText(original.name))
+    const retained = captureMcpDetailAction(action)
+    await fireEvent.press(screen.getByLabelText('common.back'))
+    const current = sameServer ? original : other
+    await fireEvent.press(screen.getByLabelText(current.name))
+    const reads = mockList.mock.calls.length
+    await act(async () => { retained(); await Promise.resolve() })
+    expect(mockRefreshManifest).not.toHaveBeenCalled()
+    expect(mockUpsert).not.toHaveBeenCalled()
+    expect(mockRemove).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(mockNotice).not.toHaveBeenCalled()
+    expect(mockList).toHaveBeenCalledTimes(reads)
+    expect(screen.getByTestId(`mcp-server-detail-${current.id}`)).toBeTruthy()
+    await act(async () => { captureMcpDetailAction(action)(); await Promise.resolve() })
+    expect(mockRefreshManifest).toHaveBeenCalledTimes(action === 'refresh' ? 1 : 0)
+    expect(mockUpsert).toHaveBeenCalledTimes(action === 'server toggle' || action === 'tool toggle' ? 1 : 0)
+    expect(mockRemove).toHaveBeenCalledTimes(action === 'delete' ? 1 : 0)
+    expect(mockConfirm).toHaveBeenCalledTimes(action === 'delete' ? 1 : 0)
+    if (action === 'refresh') expect(mockRefreshManifest).toHaveBeenCalledWith(current, { signal: expect.any(AbortSignal) })
+    if (action === 'server toggle') expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: current.id, enabled: false }), { expectedServer: current, signal: expect.any(AbortSignal) })
+    if (action === 'tool toggle') expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: current.id, approvedToolNames: ['selected'], tools: [{ name: 'selected', enabled: true }] }), { expectedServer: current, signal: expect.any(AbortSignal) })
+    if (action === 'delete') expect(mockRemove).toHaveBeenCalledWith(current.id, { expectedServer: current, signal: expect.any(AbortSignal) })
+    await screen.unmount()
+  },
+)
+
+function McpDetailCommitProbe({ onCommit }: { onCommit?: () => void }) {
+  useLayoutEffect(() => { onCommit?.() }, [onCommit])
+  return null
+}
+
+it('rejects a retired MCP action in the replacement layout', async () => {
+  const { original, other } = prepareMcpDetailServers()
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /><McpDetailCommitProbe /></SettingsEditBoundary>)
+  const selectOther = mockButtonPresses[other.name]
+  await fireEvent.press(screen.getByLabelText(original.name))
+  const retainedToggle = captureMcpDetailAction('server toggle')
+  let committed = false
+  const onCommit = () => { committed = true; retainedToggle() }
+  await act(async () => {
+    selectOther()
+    await screen.rerender(<SettingsEditBoundary><McpSettingsContent /><McpDetailCommitProbe onCommit={onCommit} /></SettingsEditBoundary>)
+  })
+  expect(committed).toBe(true)
+  expect(screen.getByTestId(`mcp-server-detail-${other.id}`)).toBeTruthy()
+  expect(mockUpsert).not.toHaveBeenCalled()
+  expect(mockToast).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByLabelText('mcp.disableServer'))
+  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ id: other.id, enabled: false }), { expectedServer: other, signal: expect.any(AbortSignal) })
+  await screen.unmount()
+})
+
+it('keeps an admitted MCP toggle locked through replacement of its detail view', async () => {
+  const { original, other } = prepareMcpDetailServers()
+  const write = deferred<void>()
+  mockUpsert.mockImplementationOnce(async server => {
+    await write.promise
+    mockServers = mockServers.map(item => item.id === server.id ? server : item)
+    return server
+  })
+  const screen = await render(<SettingsEditBoundary><McpSettingsContent /></SettingsEditBoundary>)
+  const selectOther = mockButtonPresses[other.name]
+  await fireEvent.press(screen.getByLabelText(original.name))
+  await fireEvent.press(screen.getByLabelText('mcp.disableServer'))
+  const signal = mockUpsert.mock.calls[0][1].signal
+  await act(() => selectOther())
+  expect(screen.getByTestId(`mcp-server-detail-${other.id}`)).toBeTruthy()
+  expect(screen.getByLabelText('mcp.disableServer')).toBeDisabled()
+  expect(signal.aborted).toBe(false)
+  await act(() => captureMcpDetailAction('server toggle')())
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  await act(async () => { write.resolve(undefined); await write.promise })
+  expect(mockServers.find(server => server.id === original.id)?.enabled).toBe(false)
+  expect(mockServers.find(server => server.id === other.id)?.enabled).toBe(true)
+  expect(signal.aborted).toBe(false)
+  expect(screen.getByLabelText('mcp.disableServer')).toBeEnabled()
+  await fireEvent.press(screen.getByLabelText('mcp.disableServer'))
+  expect(mockUpsert).toHaveBeenCalledTimes(2)
+  expect(mockServers.find(server => server.id === other.id)?.enabled).toBe(false)
+  await screen.unmount()
+})
+
 beforeEach(() => { mockServers = []; mockPresets = []; mockTarget = 'mcp-add'; mockEnabled = true; mockFocused = true; mockButtonPresses = {}; jest.clearAllMocks(); mockToast.mockReset(); mockList.mockReset().mockImplementation(async () => mockServers); mockConfirm.mockReset().mockResolvedValue(false) })
 
 function LiveMcpNavigationProbe() { mockLeaveDraft = useNavigationLeave(); return null }
