@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.210",
-  "sourceAndroidVersionCode": 335,
-  "includedThroughCommit": "ed68a633e12859e570d7870bfd3b2e5bf40487bc",
+  "sourceVersion": "1.1.211",
+  "sourceAndroidVersionCode": 336,
+  "includedThroughCommit": "5c801170b24f23d126bd19c17e856ec9669b386c",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.209",
-    "previousVersionCommit": "c7b2c12023b1c314d83025875f5571470da88d46",
-    "previousIncludedThroughCommit": "a32382745f7d196378b8afe7acab7d316bd238a8",
+    "previousVersion": "1.1.210",
+    "previousVersionCommit": "bfe411f978e4954de857cbce343013bccdc49838",
+    "previousIncludedThroughCommit": "ed68a633e12859e570d7870bfd3b2e5bf40487bc",
     "verifiedLatestPushes": [
-      "ed68a633e12859e570d7870bfd3b2e5bf40487bc"
+      "5c801170b24f23d126bd19c17e856ec9669b386c"
     ],
-    "checkpointReason": "操作反馈以提交后的不可变内容访问约束run/report/reset和异步超时，旧回调不修改新内容的反馈或pending锁。内容切换与挂载清理统一在layout阶段，先恢复mounted和访问归属再reset，避免当前layout回执被后续effect清空。保留无identity调用的回调稳定性及已准入剪贴板写入和返回值合同。新增14项hook与2项RenderGuard回归均在修复前有效失败；界面回归保留实际复制回调，复现更换原文后仍写入旧内容。最终hook与RenderGuard两套48项、聊天复制和恢复、来源详情、文档编辑与导航五套393项通过，共七套441项；TypeScript与限定差异检查通过。三语README更新亮点各保留3条。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器与Android真机的剪贴板权限和复制行为还没验证。"
+    "checkpointReason": "MCP新建和编辑草稿按每次打开维护独立访问身份；旧保存、字段输入、取消和冲突重载在副作用前失效，同访问字段修改仍可同批保存最新输入。保存完成仅更新所属访问的草稿基线和反馈，保留真实持久化、重试ID、expectedServer/signal及全局准入锁合同。新增10项实际界面回归均在修复前失败，最终MCP设置、真实JSON管理组合和catalog策略三套97项、TypeScript与限定差异检查通过；独立静态复核未发现具体回归。三语README各保留3条近期亮点。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器、Android真机及远程MCP连接还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",
