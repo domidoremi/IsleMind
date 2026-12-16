@@ -184,7 +184,7 @@ assert.doesNotMatch(
 )
 assert.match(
   globalApkUpdatePromptSource,
-  /latest\.current\.prompt\([\s\S]*?\)\.then\(\(consented\) => \{\s*if \(consented && mounted\.current\) return latest\.current\.startInstall\(consented\)/,
+  /latest\.current\.prompt\([\s\S]*?\)\.then\(async \(consented\) => \{\s*if \(!consented \|\| !mounted\.current\) return\s*const accepted = await latest\.current\.startInstall\(consented\)/,
   'the automatic update reminder starts installation after explicit confirmation',
 )
 assert.match(
@@ -249,8 +249,13 @@ assert.match(
 )
 assert.match(
   settingsOperationSource,
-  /const locked = useRef\(false\)[\s\S]*?if \(locked\.current \|\| [^\n]+\) return\s*locked\.current = true\s*setBusy\(true\)[\s\S]*?await action\(controller\.signal\)[\s\S]*?finally \{\s*if \(lifetime\.current === controller\) locked\.current = false/,
-  'settings operations lock synchronously before starting work and release their lock on completion',
+  /const controller = visit\.controller\s*if \(lifetime\.current !== visit \|\| locked\.current \|\| !controller \|\| controller\.signal\.aborted\) return\s*const isCurrent = \(\) => lifetime\.current === visit && visit\.controller === controller/,
+  'settings operations admit commands only for their current visit and controller',
+)
+assert.match(
+  settingsOperationSource,
+  /const locked = useRef\(false\)[\s\S]*?locked\.current = true\s*setBusy\(true\)[\s\S]*?await action\(controller\.signal\)[\s\S]*?finally \{\s*if \(isCurrent\(\)\) \{\s*locked\.current = false/,
+  'settings operations lock synchronously and release only their own visit lock on completion',
 )
 assert.doesNotMatch(
   settingsScreenSource,
