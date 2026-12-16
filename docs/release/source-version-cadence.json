@@ -17,20 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.204",
-  "sourceAndroidVersionCode": 329,
-  "includedThroughCommit": "f337c83f4443a93b7ab1afa6665ff584d631a82d",
+  "sourceVersion": "1.1.205",
+  "sourceAndroidVersionCode": 330,
+  "includedThroughCommit": "222b2b3ba683d736b4586c112768a1c172deda4f",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.203",
-    "previousVersionCommit": "74e14774b62d027195245187874ebd27d7ad5885",
-    "previousIncludedThroughCommit": "9a41886ba481bdd14f2216c511d2936bb4bf71f5",
+    "previousVersion": "1.1.204",
+    "previousVersionCommit": "df172e2a2241991427866685b7e65fdd4c264ca1",
+    "previousIncludedThroughCommit": "f337c83f4443a93b7ab1afa6665ff584d631a82d",
     "verifiedLatestPushes": [
-      "ee7904f899bacf903ccdb2bf1ac0b36df688cde6",
-      "df4b8ab0a2a26b99a930bbd4b5b747a98640f299",
-      "f337c83f4443a93b7ab1afa6665ff584d631a82d"
+      "222b2b3ba683d736b4586c112768a1c172deda4f"
     ],
-    "checkpointReason": "模型服务商保存从同一实时不可变草稿推导配置并校验，保留版本冲突、保存锁及持久化重试；继续编辑撤销旧地址确认，晚完成保留新输入。离开并返回服务商后，旧保存回调和确认失效。会话上下文试算与应用绑定当前草稿和修订，保存晚完成保留输入；切换会话或卸载后旧操作不更新当前页面，旧保存不解除新保存的忙状态。ApiKeyPanel九套283项、会话上下文两套28项、业务策略8项及TypeScript检查通过；真实浏览器、Android真机事件时序和真实安全存储还没验证。"
+    "checkpointReason": "服务商剪贴板读取捕获实时不可变草稿，读取完成后拒绝继续编辑或改后恢复导致的过期结果；重新粘贴可使用当前草稿。连接导入合并统一从已接受的草稿推导协议、密钥组和手动模型，并保留别名基线，保护同批次编辑。删除不再使用的渲染字符串草稿引用。新增4项回归在修复前有效失败；最终ApiKeyPanel九套287项、TypeScript与限定差异检查通过。真实浏览器、Android真机剪贴板时序及真实安全存储还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
