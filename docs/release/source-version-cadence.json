@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.205",
-  "sourceAndroidVersionCode": 330,
-  "includedThroughCommit": "222b2b3ba683d736b4586c112768a1c172deda4f",
+  "sourceVersion": "1.1.206",
+  "sourceAndroidVersionCode": 331,
+  "includedThroughCommit": "a165267737dd388e8b468a3a3d18971438b57136",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.204",
-    "previousVersionCommit": "df172e2a2241991427866685b7e65fdd4c264ca1",
-    "previousIncludedThroughCommit": "f337c83f4443a93b7ab1afa6665ff584d631a82d",
+    "previousVersion": "1.1.205",
+    "previousVersionCommit": "d5711c28c89f32da282e6b5d209561e65b7ee0e2",
+    "previousIncludedThroughCommit": "222b2b3ba683d736b4586c112768a1c172deda4f",
     "verifiedLatestPushes": [
-      "222b2b3ba683d736b4586c112768a1c172deda4f"
+      "a165267737dd388e8b468a3a3d18971438b57136"
     ],
-    "checkpointReason": "服务商剪贴板读取捕获实时不可变草稿，读取完成后拒绝继续编辑或改后恢复导致的过期结果；重新粘贴可使用当前草稿。连接导入合并统一从已接受的草稿推导协议、密钥组和手动模型，并保留别名基线，保护同批次编辑。删除不再使用的渲染字符串草稿引用。新增4项回归在修复前有效失败；最终ApiKeyPanel九套287项、TypeScript与限定差异检查通过。真实浏览器、Android真机剪贴板时序及真实安全存储还没验证。"
+    "checkpointReason": "服务商模型选择和连接开关在入口、异步阶段完成和错误提示前检查当前访问身份，离开再返回不会恢复旧处理器或旧结果；已准入更新仍完成持久化并释放共享忙状态。模型选择从实时草稿判断待保存编辑，包含同批次输入和折叠后保留的草稿，并将组件生命周期信号传入密钥读取。新增12项回归，其中11项在修复前有效失败；最终ApiKeyPanel九套299项、TypeScript和限定差异检查通过。真实浏览器、Android真机事件时序和真实安全存储还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
