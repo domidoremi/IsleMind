@@ -17,22 +17,24 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": false,
-  "sourceVersion": "1.1.199",
-  "sourceAndroidVersionCode": 324,
-  "includedThroughCommit": "78d9008520965db4ef5a3afe6cc7f92f954f8c05",
+  "sourceVersion": "1.1.200",
+  "sourceAndroidVersionCode": 325,
+  "includedThroughCommit": "bc445bdc8d1297f0acadeaa0ed4b914290e3618e",
   "lastUpdate": {
-    "date": "2026-12-16",
-    "previousVersion": "1.1.198",
-    "previousVersionCommit": "a69b080b6b590536425044925247c1e29cca2ffe",
-    "previousIncludedThroughCommit": "805578ceb9a26fc754d7018c2d81509e40e5c885",
+    "date": "2026-12-17",
+    "previousVersion": "1.1.199",
+    "previousVersionCommit": "a2e186559ebc627e3689767f5254671a549cb850",
+    "previousIncludedThroughCommit": "78d9008520965db4ef5a3afe6cc7f92f954f8c05",
     "verifiedLatestPushes": [
-      "c11cd182333dd4caab6d540c28384f7461496f01",
-      "c0f9767b8e2389957b1a9138a7ac9553c3bdd3d0",
-      "6d8035089ad217be569067d1b04a40948d2fa43a",
-      "f6b4e1ecd34858d0eccfa8e7fee67bf22bb7d953",
-      "78d9008520965db4ef5a3afe6cc7f92f954f8c05"
+      "f300b22298d70c7832101dbb8a10a6936465afd1",
+      "1138abdff0065a87f4058c320e2d7d186fcb55d2",
+      "6519dc8b8948cb9af0422a77768eaee6740704d9",
+      "11536f0a9894b208ba623219e20806ffcaf4908f",
+      "a9b2a13b445c794e20be73b5f87980f455adecc3",
+      "ded57cb293dbfa05a2341789a128b30c1541bc26",
+      "bc445bdc8d1297f0acadeaa0ed4b914290e3618e"
     ],
-    "checkpointReason": "场景设置、任务填写、反馈和文档编辑器在浏览器离开前读取实时草稿，保护首次输入后立即离开的内容，并在恢复原值后即时放行；Android 场景设置首次输入后立即返回也会要求确认。相关同步输入、确认批准与取消、确认期间修改、精确导航重放和卸载清理回归，以及 TypeScript 检查通过。真实浏览器和 Android 真机行为还没验证。"
+    "checkpointReason": "设置字段、外观、知识纯文本和会话上下文在离开前读取实时草稿，保护首次输入后立即离开的内容，恢复原值后即时放行，确认期间的新编辑会撤销旧批准；知识导入完成保留期间新输入，自定义主题颜色立即提交使用最新文字并拒绝无效输入。相关浏览器事件与异步回归、真实内存 SQLite 路由 9 项、TypeScript 和版本契约检查通过；路由测试预加载真实懒加载页面后在默认超时下通过。真实浏览器和 Android 真机行为还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
