@@ -17,18 +17,18 @@
   "sourceOnly": true,
   "buildsAllowed": false,
   "publishGithubRelease": true,
-  "sourceVersion": "1.1.211",
-  "sourceAndroidVersionCode": 336,
-  "includedThroughCommit": "5c801170b24f23d126bd19c17e856ec9669b386c",
+  "sourceVersion": "1.1.212",
+  "sourceAndroidVersionCode": 337,
+  "includedThroughCommit": "1e03562ef5206bd2e6814eba8e0fbe7f2f719a33",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.210",
-    "previousVersionCommit": "bfe411f978e4954de857cbce343013bccdc49838",
-    "previousIncludedThroughCommit": "ed68a633e12859e570d7870bfd3b2e5bf40487bc",
+    "previousVersion": "1.1.211",
+    "previousVersionCommit": "3777ae82dccd3da58ab8d8c0724023a54f3d94f8",
+    "previousIncludedThroughCommit": "5c801170b24f23d126bd19c17e856ec9669b386c",
     "verifiedLatestPushes": [
-      "5c801170b24f23d126bd19c17e856ec9669b386c"
+      "1e03562ef5206bd2e6814eba8e0fbe7f2f719a33"
     ],
-    "checkpointReason": "MCP新建和编辑草稿按每次打开维护独立访问身份；旧保存、字段输入、取消和冲突重载在副作用前失效，同访问字段修改仍可同批保存最新输入。保存完成仅更新所属访问的草稿基线和反馈，保留真实持久化、重试ID、expectedServer/signal及全局准入锁合同。新增10项实际界面回归均在修复前失败，最终MCP设置、真实JSON管理组合和catalog策略三套97项、TypeScript与限定差异检查通过；独立静态复核未发现具体回归。三语README各保留3条近期亮点。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器、Android真机及远程MCP连接还没验证。"
+    "checkpointReason": "MCP连接详情在layout生命周期中退役已卸载控件，四类旧刷新、服务器开关、工具授权和删除入口在调用父操作前失效；返回列表、重开同一连接和切换连接均不复活旧按钮。仅限制操作准入，不取消父signal、释放页面级锁或阻止已开始的持久化及完成反馈。新增10项界面测试，其中9项旧操作回归在修复前有效失败，另1项验证详情替换后已准入保存保持锁且能完成；包含替换视图layout阶段调用旧操作的回归。最终MCP设置、真实JSON管理组合和catalog策略三套107项、TypeScript与限定差异检查通过。独立生命周期合同复核确认只读内置刷新、blur确认和已开始删除的合同应保留。三语README各保留3条近期亮点。按用户授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器、Android真机及远程MCP连接还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-17",

@@ -51,8 +51,8 @@ The models.dev catalog refreshes automatically while the app is in the foregroun
 
 | Item | Value |
 |---|---|
-| Current source version | `1.1.211` |
-| Source Android versionCode | `336` |
+| Current source version | `1.1.212` |
+| Source Android versionCode | `337` |
 | APK candidate version | `1.1.2` |
 | APK candidate Android versionCode | `127` |
 | APK candidate channel | Preview |
@@ -61,11 +61,11 @@ The source version may lead the APK candidate. The website and update catalog cu
 
 ### What’s new in the source
 
+- Returning to the MCP list retires old connection actions, including refresh, tool approvals, and deletion.
 - Reopening an MCP configuration retires old actions. They cannot change, save, or discard the current draft.
 - Changing the raw content shown after a display error retires old copy controls. Copy feedback follows the current content.
-- Switching settings pages retires old diagnostic, export, and log actions. Returning to a page uses its current controls.
 
-[Full update notes](docs/release/v1.1.211.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[Full update notes](docs/release/v1.1.212.md) · [Latest GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK variants
 
