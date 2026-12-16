@@ -71,8 +71,55 @@ import type { SkillDefinition, SkillLayer, SkillStackPolicy } from '@/types/skil
 
 const SKILL_LAYERS: SkillLayer[] = ['base', 'advanced', 'adaptive']
 const STACK_POLICIES: SkillStackPolicy[] = ['append', 'override']
+const DEFAULT_SKILL_PRIORITY: Record<SkillLayer, number> = { base: 0, advanced: 20, adaptive: 40 }
 const WORKFLOW_SETTINGS_FOCUS_TEXT_LIMIT = 96
 const PLUGIN_MANIFEST_SETTINGS_FOCUS_TEXT_LIMIT = 160
+
+interface SkillForm {
+  name: string
+  description: string
+  systemPrompt: string
+  tags: string
+  layer: SkillLayer
+  priority: string
+  providerId: string
+  model: string
+  temperature: string
+  maxTokens: string
+  enabledTools: string
+  knowledgeSources: string
+  firstUserMessage: string
+  expectedReplyFormat: string
+  variablesJson: string
+  stackPolicy: SkillStackPolicy
+}
+
+interface SkillEditor {
+  editingSkillId: string | null
+  formOpen: boolean
+  form: SkillForm
+}
+
+function emptySkillForm(): SkillForm {
+  return {
+    name: '', description: '', systemPrompt: '', tags: '', layer: 'base', priority: '',
+    providerId: '', model: '', temperature: '', maxTokens: '', enabledTools: '', knowledgeSources: '',
+    firstUserMessage: '', expectedReplyFormat: '', variablesJson: '', stackPolicy: 'append',
+  }
+}
+
+function skillFormValue(skill: SkillDefinition): SkillForm {
+  return {
+    name: skill.name, description: skill.description ?? '', systemPrompt: skill.systemPrompt,
+    tags: skill.tags.join(', '), layer: skill.layer, priority: String(skill.priority ?? ''),
+    providerId: skill.providerId ?? '', model: skill.model ?? '',
+    temperature: typeof skill.temperature === 'number' ? String(skill.temperature) : '',
+    maxTokens: typeof skill.maxTokens === 'number' ? String(skill.maxTokens) : '',
+    enabledTools: (skill.enabledTools ?? []).join('\n'), knowledgeSources: (skill.knowledgeSources ?? []).join('\n'),
+    firstUserMessage: skill.firstUserMessage ?? '', expectedReplyFormat: skill.expectedReplyFormat ?? '',
+    variablesJson: skill.variables?.length ? JSON.stringify(skill.variables, null, 2) : '', stackPolicy: skill.stackPolicy ?? 'append',
+  }
+}
 
 export interface WorkflowSettingsFocus {
   focus: 'workflow'
@@ -134,25 +181,12 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const [loaded, setLoaded] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [toolchainCatalog, setToolchainCatalog] = useState<ToolchainControlPlaneCatalogSnapshot | null>(null)
-  const [editingSkillId, setEditingSkillId] = useState<string | null>(null)
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [systemPrompt, setSystemPrompt] = useState('')
-  const [tags, setTags] = useState('')
-  const [layer, setLayer] = useState<SkillLayer>('base')
-  const [priority, setPriority] = useState('')
-  const defaultPriority = layer === 'base' ? 0 : layer === 'advanced' ? 20 : 40
-  const [providerId, setProviderId] = useState('')
-  const [model, setModel] = useState('')
-  const [temperature, setTemperature] = useState('')
-  const [maxTokens, setMaxTokens] = useState('')
-  const [enabledTools, setEnabledTools] = useState('')
-  const [knowledgeSources, setKnowledgeSources] = useState('')
-  const [firstUserMessage, setFirstUserMessage] = useState('')
-  const [expectedReplyFormat, setExpectedReplyFormat] = useState('')
-  const [variablesJson, setVariablesJson] = useState('')
-  const [stackPolicy, setStackPolicy] = useState<SkillStackPolicy>('append')
-  const [formOpen, setFormOpen] = useState(false)
+  const [editor, setEditor] = useState<SkillEditor>(() => ({ editingSkillId: null, formOpen: false, form: emptySkillForm() }))
+  const latestEditor = useRef(editor)
+  const { editingSkillId, formOpen } = editor
+  const { name, description, systemPrompt, tags, layer, priority, providerId, model, temperature, maxTokens,
+    enabledTools, knowledgeSources, firstUserMessage, expectedReplyFormat, variablesJson, stackPolicy } = editor.form
+  const defaultPriority = DEFAULT_SKILL_PRIORITY[layer]
   const [importExportOpen, setImportExportOpen] = useState(false)
   const [templatesOpen, setTemplatesOpen] = useState(false)
   const [workflowsOpen, setWorkflowsOpen] = useState(false)
@@ -192,11 +226,24 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const [referenceLoading, setReferenceLoading] = useState(false)
   const [referenceRefresh, setReferenceRefresh] = useState(0)
   const updateSettings = useSettingsStore(state => state.updateSettings)
-  const formSnapshot = JSON.stringify([name, description, systemPrompt, tags, layer, priority, providerId, model, temperature, maxTokens, enabledTools, knowledgeSources, firstUserMessage, expectedReplyFormat, variablesJson, stackPolicy])
+  const formSnapshot = JSON.stringify(editor.form)
   const emptySnapshot = useRef(formSnapshot)
   const baseline = useRef(formSnapshot)
-  const dirty = baseline.current !== formSnapshot
-  const requestDiscard = useSettingsDraft(dirty, saving, resetForm, JSON.stringify([editingSkillId, formOpen, formSnapshot]))
+  const readSkillDirty = () => baseline.current !== JSON.stringify(latestEditor.current.form)
+  const requestDiscard = useSettingsDraft(readSkillDirty(), saving, resetForm, editor,
+    () => latestEditor.current, readSkillDirty)
+  function updateEditor(next: SkillEditor) {
+    latestEditor.current = next
+    setEditor(next)
+  }
+  function changeSkillField<Key extends keyof SkillForm>(key: Key, value: SkillForm[Key]) {
+    const current = latestEditor.current
+    if (current.form[key] === value) return
+    updateEditor({ ...current, form: { ...current.form, [key]: value } })
+  }
+  function setFormOpen(formOpen: boolean) {
+    if (latestEditor.current.formOpen !== formOpen) updateEditor({ ...latestEditor.current, formOpen })
+  }
   const sortedSkills = useMemo(() => [...skills].sort((a, b) => b.updatedAt - a.updatedAt), [skills])
   const workflowSkills = useMemo(() => sortedSkills.filter(isWorkflowSkill), [sortedSkills])
   const regularSkills = useMemo(() => sortedSkills.filter((skill) => !isWorkflowSkill(skill)), [sortedSkills])
@@ -348,60 +395,68 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
 
   async function saveSkill() {
     if (saveLock.current || lifetime.current?.signal.aborted) return
+    const reviewedEditor = latestEditor.current
+    const form = reviewedEditor.form
     saveLock.current = true
     setSaving(true)
     setOperationError(undefined)
     Keyboard.dismiss()
     try {
-    const prompt = systemPrompt.trim()
+    const prompt = form.systemPrompt.trim()
     if (!prompt) {
       setOperationError('skills.promptRequired')
       dialog.toast({ title: t('skills.promptRequired'), tone: 'amber', replaceKey: saveFeedbackKey })
       return
     }
     const editing = editingSnapshot.current
-    const parsedVariables = parseVariablesJson(variablesJson)
+    const parsedVariables = parseVariablesJson(form.variablesJson)
     if (parsedVariables === null) {
       setAdvancedOpen(true)
       setOperationError('skills.variablesInvalid')
       dialog.toast({ title: t('skills.variablesInvalid'), tone: 'amber', replaceKey: saveFeedbackKey })
       return
     }
-    const safeTags = mergeWorkflowSkillEditTags(editing, parseList(tags))
-    const nextPriority = parseBoundedNumber(priority, -1000, 1000) ?? defaultPriority
+    const safeTags = mergeWorkflowSkillEditTags(editing, parseList(form.tags))
+    const nextPriority = parseBoundedNumber(form.priority, -1000, 1000) ?? DEFAULT_SKILL_PRIORITY[form.layer]
     const draftSkill = createBaseSkill({
       id: editing?.id ?? pendingId.current,
       createdAt: editing?.createdAt,
       version: editing?.version,
-      name: name.trim() || t('skills.untitled'),
-      description: optionalText(description),
-      layer,
+      name: form.name.trim() || t('skills.untitled'),
+      description: optionalText(form.description),
+      layer: form.layer,
       systemPrompt: prompt,
       tags: safeTags,
       priority: nextPriority,
-      providerId: optionalText(providerId),
-      model: optionalText(model),
-      temperature: parseClampedNumber(temperature, clampProviderPlatformTemperature),
-      maxTokens: parseClampedNumber(maxTokens, clampProviderPlatformOutputTokens),
-      enabledTools: parseList(enabledTools),
-      knowledgeSources: parseList(knowledgeSources),
-      firstUserMessage: optionalText(firstUserMessage),
-      expectedReplyFormat: optionalText(expectedReplyFormat),
+      providerId: optionalText(form.providerId),
+      model: optionalText(form.model),
+      temperature: parseClampedNumber(form.temperature, clampProviderPlatformTemperature),
+      maxTokens: parseClampedNumber(form.maxTokens, clampProviderPlatformOutputTokens),
+      enabledTools: parseList(form.enabledTools),
+      knowledgeSources: parseList(form.knowledgeSources),
+      firstUserMessage: optionalText(form.firstUserMessage),
+      expectedReplyFormat: optionalText(form.expectedReplyFormat),
       variables: parsedVariables,
-      stackPolicy,
+      stackPolicy: form.stackPolicy,
     })
     pendingId.current = draftSkill.id
     const skill = await upsertSkill(buildWorkflowSkillReviewRequiredEdit(editing, draftSkill), {
       expectedSkill: editing ?? null, signal: lifetime.current?.signal,
     })
     if (lifetime.current?.signal.aborted) return
-    resetForm()
-    setFormOpen(false)
-    setSavedOpen(!isWorkflowSkill(skill))
-    setWorkflowsOpen(isWorkflowSkill(skill))
-    resetScroll?.(true)
     setSkills(current => [...current.filter(item => item.id !== skill.id), skill])
-    dialog.toast({ title: editing ? t('skills.updated') : t('skills.created'), message: skill.name, tone: 'mint', replaceKey: saveFeedbackKey })
+    if (latestEditor.current === reviewedEditor) {
+      resetForm()
+      setSavedOpen(!isWorkflowSkill(skill))
+      setWorkflowsOpen(isWorkflowSkill(skill))
+      resetScroll?.(true)
+      dialog.toast({ title: editing ? t('skills.updated') : t('skills.created'), message: skill.name, tone: 'mint', replaceKey: saveFeedbackKey })
+    } else {
+      editingSnapshot.current = JSON.parse(JSON.stringify(skill)) as SkillDefinition
+      pendingId.current = undefined
+      baseline.current = JSON.stringify(skillFormValue(skill))
+      updateEditor({ ...latestEditor.current, editingSkillId: skill.id })
+    }
     await refresh()
     } catch (error) {
       if (lifetime.current?.signal.aborted) return
@@ -683,25 +738,9 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   function editSkill(skill: SkillDefinition) {
     resetScroll?.(false)
     editingSnapshot.current = JSON.parse(JSON.stringify(skill)) as SkillDefinition
-    baseline.current = JSON.stringify([skill.name, skill.description ?? '', skill.systemPrompt, skill.tags.join(', '), skill.layer, String(skill.priority ?? ''), skill.providerId ?? '', skill.model ?? '', typeof skill.temperature === 'number' ? String(skill.temperature) : '', typeof skill.maxTokens === 'number' ? String(skill.maxTokens) : '', (skill.enabledTools ?? []).join('\n'), (skill.knowledgeSources ?? []).join('\n'), skill.firstUserMessage ?? '', skill.expectedReplyFormat ?? '', skill.variables?.length ? JSON.stringify(skill.variables, null, 2) : '', skill.stackPolicy ?? 'append'])
-    setFormOpen(true)
-    setEditingSkillId(skill.id)
-    setName(skill.name)
-    setDescription(skill.description ?? '')
-    setSystemPrompt(skill.systemPrompt)
-    setTags(skill.tags.join(', '))
-    setLayer(skill.layer)
-    setPriority(String(skill.priority ?? ''))
-    setProviderId(skill.providerId ?? '')
-    setModel(skill.model ?? '')
-    setTemperature(typeof skill.temperature === 'number' ? String(skill.temperature) : '')
-    setMaxTokens(typeof skill.maxTokens === 'number' ? String(skill.maxTokens) : '')
-    setEnabledTools((skill.enabledTools ?? []).join('\n'))
-    setKnowledgeSources((skill.knowledgeSources ?? []).join('\n'))
-    setFirstUserMessage(skill.firstUserMessage ?? '')
-    setExpectedReplyFormat(skill.expectedReplyFormat ?? '')
-    setVariablesJson(skill.variables?.length ? JSON.stringify(skill.variables, null, 2) : '')
-    setStackPolicy(skill.stackPolicy ?? 'append')
+    const form = skillFormValue(skill)
+    baseline.current = JSON.stringify(form)
+    updateEditor({ editingSkillId: skill.id, formOpen: true, form })
   }
 
   function resetForm() {
@@ -709,24 +748,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     pendingId.current = undefined
     editingSnapshot.current = undefined
     setAdvancedOpen(false)
-    setEditingSkillId(null)
-    setFormOpen(false)
-    setName('')
-    setDescription('')
-    setSystemPrompt('')
-    setTags('')
-    setLayer('base')
-    setPriority('')
-    setProviderId('')
-    setModel('')
-    setTemperature('')
-    setMaxTokens('')
-    setEnabledTools('')
-    setKnowledgeSources('')
-    setFirstUserMessage('')
-    setExpectedReplyFormat('')
-    setVariablesJson('')
-    setStackPolicy('append')
+    updateEditor({ editingSkillId: null, formOpen: false, form: emptySkillForm() })
   }
 
   const summaryItems = [
@@ -784,51 +806,51 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
         { id: 'edit', title: editingSkillId ? t('skills.edit') : t('skills.create'), description: t('settingsUx.skillHint'), icon: 'edit', content: <WorkspaceSurface role="reading" style={{ gap: 16 }}>
           <Text style={[colors.design!.semantic.typography.body, { color: colors.textSecondary }]}>{t('capabilityExperience.skillScope')}</Text>
           <View style={{ gap: 10 }}>
-          <IsleField label={t('skills.name')} inputProps={{ editable: !saving, value: name, onChangeText: setName, placeholder: t('skills.namePlaceholder') }} />
-          <IsleField label={t('skills.description')} inputProps={{ editable: !saving, value: description, onChangeText: setDescription, placeholder: t('skills.descriptionPlaceholder') }} />
+          <IsleField label={t('skills.name')} inputProps={{ editable: !saving, value: name, onChangeText: value => changeSkillField('name', value), placeholder: t('skills.namePlaceholder') }} />
+          <IsleField label={t('skills.description')} inputProps={{ editable: !saving, value: description, onChangeText: value => changeSkillField('description', value), placeholder: t('skills.descriptionPlaceholder') }} />
           <IsleField
             label={t('skills.systemPrompt')}
-            inputProps={{ editable: !saving, value: systemPrompt, onChangeText: setSystemPrompt, placeholder: t('skills.promptPlaceholder'), multiline: true, style: { minHeight: 80, maxHeight: 132 } }}
+            inputProps={{ editable: !saving, value: systemPrompt, onChangeText: value => changeSkillField('systemPrompt', value), placeholder: t('skills.promptPlaceholder'), multiline: true, style: { minHeight: 80, maxHeight: 132 } }}
           />
           <SkillDisclosureRow title={t('settingsWorkspace.advanced')} detail={t(parseVariablesJson(variablesJson) === null ? 'settingsWorkspace.error' : tags || priority || providerId || model || temperature || maxTokens || enabledTools || knowledgeSources || firstUserMessage || expectedReplyFormat || variablesJson || layer !== 'base' || stackPolicy !== 'append' ? 'settingsWorkspace.custom' : 'settingsWorkspace.default')} open={advancedOpen} onPress={() => setAdvancedOpen(value => !value)} icon={<AppIcon name="settings-sliders" size={18} color={colors.textSecondary} />} />
           {advancedOpen ? <View style={{ gap: 10 }}>
-          <IsleField label={t('skills.tags')} inputProps={{ editable: !saving, value: tags, onChangeText: setTags, placeholder: 'review, zh-CN' }} />
+          <IsleField label={t('skills.tags')} inputProps={{ editable: !saving, value: tags, onChangeText: value => changeSkillField('tags', value), placeholder: 'review, zh-CN' }} />
           <View style={fieldRowStyle}>
-            <IsleField style={fieldFlexStyle} label={t('skills.priority')} inputProps={{ editable: !saving, value: priority, onChangeText: setPriority, placeholder: String(defaultPriority), keyboardType: 'numeric' }} />
-            <IsleField style={fieldFlexStyle} label={t('skills.temperature')} inputProps={{ editable: !saving, value: temperature, onChangeText: setTemperature, placeholder: '0.3', keyboardType: 'decimal-pad' }} />
+            <IsleField style={fieldFlexStyle} label={t('skills.priority')} inputProps={{ editable: !saving, value: priority, onChangeText: value => changeSkillField('priority', value), placeholder: String(defaultPriority), keyboardType: 'numeric' }} />
+            <IsleField style={fieldFlexStyle} label={t('skills.temperature')} inputProps={{ editable: !saving, value: temperature, onChangeText: value => changeSkillField('temperature', value), placeholder: '0.3', keyboardType: 'decimal-pad' }} />
           </View>
-          <SettingsReferenceField label={t('skills.providerId')} value={providerId} onChange={setProviderId} multiple={false} disabled={saving}
+          <SettingsReferenceField label={t('skills.providerId')} value={providerId} onChange={value => changeSkillField('providerId', value)} multiple={false} disabled={saving}
             options={providerOptions} />
-          <SettingsReferenceField label={t('skills.model')} value={model} onChange={setModel} multiple={false} disabled={saving}
+          <SettingsReferenceField label={t('skills.model')} value={model} onChange={value => changeSkillField('model', value)} multiple={false} disabled={saving}
             options={(providerId ? providers.filter(provider => provider.id === providerId) : providers).flatMap(provider => getProviderSelectableModels(provider).map(id => ({ value: id, label: id })))} />
-          <IsleField label={t('skills.maxTokens')} inputProps={{ editable: !saving, value: maxTokens, onChangeText: setMaxTokens, placeholder: '4096', keyboardType: 'numeric' }} />
+          <IsleField label={t('skills.maxTokens')} inputProps={{ editable: !saving, value: maxTokens, onChangeText: value => changeSkillField('maxTokens', value), placeholder: '4096', keyboardType: 'numeric' }} />
           <View style={{ gap: 6 }}>
             <Text style={[colors.design!.semantic.typography.label, { color: colors.text }]}>{t('skills.layerLabel')}</Text>
             <WorkspaceTabs role="radio" testID="skill-layer" accessibilityLabel={t('skills.layerLabel')} value={layer}
               tabs={SKILL_LAYERS.map(value => ({ value, label: t(`skills.layer.${value}`) }))}
-              disabled={saving} onChange={setLayer} />
+              disabled={saving} onChange={value => changeSkillField('layer', value)} />
           </View>
           <View style={{ gap: 6 }}>
             <Text style={[colors.design!.semantic.typography.label, { color: colors.text }]}>{t('skills.stackPolicyLabel')}</Text>
             <WorkspaceTabs role="radio" testID="skill-stack-policy" accessibilityLabel={t('skills.stackPolicyLabel')} value={stackPolicy}
               tabs={STACK_POLICIES.map(value => ({ value, label: t(`skills.stackPolicy.${value}`) }))}
-              disabled={saving} onChange={setStackPolicy} />
+              disabled={saving} onChange={value => changeSkillField('stackPolicy', value)} />
           </View>
           {referenceFailed ? <><Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{t('settingsSubsystem.loadFailed')}</Text><IsleButton label={t('common.retry')} onPress={() => setReferenceRefresh(value => value + 1)} /></> : referenceLoading || !references ? <Text style={{ color: colors.textSecondary }}>{t('common.loading')}</Text> : null}
-          <SettingsReferenceField label={t('skills.enabledTools')} value={enabledTools} onChange={setEnabledTools} disabled={saving} catalogReady={Boolean(references) && !referenceFailed && !referenceLoading} options={references?.tools ?? []} />
-          <SettingsReferenceField label={t('skills.knowledgeSources')} value={knowledgeSources} onChange={setKnowledgeSources} disabled={saving} catalogReady={Boolean(references) && !referenceFailed && !referenceLoading} options={references?.knowledge ?? []} />
+          <SettingsReferenceField label={t('skills.enabledTools')} value={enabledTools} onChange={value => changeSkillField('enabledTools', value)} disabled={saving} catalogReady={Boolean(references) && !referenceFailed && !referenceLoading} options={references?.tools ?? []} />
+          <SettingsReferenceField label={t('skills.knowledgeSources')} value={knowledgeSources} onChange={value => changeSkillField('knowledgeSources', value)} disabled={saving} catalogReady={Boolean(references) && !referenceFailed && !referenceLoading} options={references?.knowledge ?? []} />
           <IsleField
             label={t('skills.firstUserMessage')}
-            inputProps={{ editable: !saving, value: firstUserMessage, onChangeText: setFirstUserMessage, placeholder: t('skills.firstUserMessagePlaceholder'), multiline: true, style: { minHeight: 56, maxHeight: 96 } }}
+            inputProps={{ editable: !saving, value: firstUserMessage, onChangeText: value => changeSkillField('firstUserMessage', value), placeholder: t('skills.firstUserMessagePlaceholder'), multiline: true, style: { minHeight: 56, maxHeight: 96 } }}
           />
           <IsleField
             label={t('skills.expectedReplyFormat')}
-            inputProps={{ editable: !saving, value: expectedReplyFormat, onChangeText: setExpectedReplyFormat, placeholder: t('skills.expectedReplyFormatPlaceholder'), multiline: true, style: { minHeight: 56, maxHeight: 96 } }}
+            inputProps={{ editable: !saving, value: expectedReplyFormat, onChangeText: value => changeSkillField('expectedReplyFormat', value), placeholder: t('skills.expectedReplyFormatPlaceholder'), multiline: true, style: { minHeight: 56, maxHeight: 96 } }}
           />
           <IsleField
             label={t('skills.variables')}
             note={t('skills.variablesJsonNote')}
-            inputProps={{ editable: !saving, value: variablesJson, onChangeText: setVariablesJson, placeholder: '[{\"name\":\"topic\",\"type\":\"text\"}]', multiline: true, style: { minHeight: 60, maxHeight: 108 } }}
+            inputProps={{ editable: !saving, value: variablesJson, onChangeText: value => changeSkillField('variablesJson', value), placeholder: '[{\"name\":\"topic\",\"type\":\"text\"}]', multiline: true, style: { minHeight: 60, maxHeight: 108 } }}
           />
           </View> : null}
           {operationError ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{t(operationError)}</Text> : null}

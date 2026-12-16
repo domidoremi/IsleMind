@@ -27,6 +27,7 @@ const mockPicker = jest.fn()
 const mockImportRead = jest.fn()
 const mockImportCleanup = jest.fn()
 const mockReferences = jest.fn()
+let mockSkillActions: Record<string, () => void> = {}
 jest.mock('expo-router', () => ({
   useNavigation: jest.fn(),
   useFocusEffect: (callback: () => void | (() => void)) => {
@@ -84,10 +85,17 @@ jest.mock('@/components/ui/AppIcon', () => ({ AppIcon: () => null }))
 jest.mock('./SettingsHelp', () => ({ SettingsHelpButton: () => null }))
 jest.mock('@/components/ui/isle', () => {
   const { View, Pressable: MockPressable, Text, TextInput } = require('react-native')
-  return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: MockPressable, IsleChip: Text, IsleInput: TextInput,
+  return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: (props: any) => {
+    if (props.accessibilityLabel === 'common.back') mockSkillActions.back = props.onPress
+    return <MockPressable {...props} />
+  }, IsleChip: Text, IsleInput: TextInput,
     IsleSelect: ({ options, onChange, disabled }: any) => <View>{options.map((option: any) => <MockPressable key={option.value} accessibilityLabel={option.label} disabled={disabled} onPress={() => onChange(option.value)}><Text>{option.label}</Text></MockPressable>)}</View>,
     IsleToggle: () => null, IsleListItem: ({ title, trailing }: any) => <View><Text>{title}</Text>{trailing}</View>,
-    IsleButton: ({ label, ...props }: any) => <MockPressable accessibilityRole="button" {...props} accessibilityLabel={label}><Text>{label}</Text></MockPressable>,
+    IsleButton: ({ label, ...props }: any) => {
+      if (label === 'common.cancel') mockSkillActions.cancel = props.onPress
+      if (label === 'skills.saveSkill' || label === 'settingsWorkspace.saving') mockSkillActions.save = props.onPress
+      return <MockPressable accessibilityRole="button" {...props} accessibilityLabel={label}><Text>{label}</Text></MockPressable>
+    },
     IsleField: ({ label, inputProps }: any) => <TextInput accessibilityLabel={label} {...inputProps} />,
     useIsleDialog: () => ({ toast: mockToast, notice: mockToast, confirm: mockConfirm }),
   }
@@ -120,6 +128,7 @@ beforeEach(() => {
   mockProviders = []
   mockFocused = true
   mockWorkflowTemplates = []
+  mockSkillActions = {}
   mockList.mockReset().mockImplementation(async () => mockSkills)
   mockConfirm.mockResolvedValue(true)
   mockDelete.mockResolvedValue(undefined)
@@ -136,6 +145,157 @@ beforeEach(() => {
   mockWorkflowSuggestionSave.mockReset().mockResolvedValue({ ok: true, status: 'saved' })
   mockSkills = [{ id: 'existing', name: 'Saved skill', systemPrompt: 'Existing prompt', tags: [], layer: 'base', priority: 0, updatedAt: 1 }]
   mockUpsert.mockImplementation(async skill => { mockSkills = [...mockSkills.filter(item => item.id !== skill.id), skill]; return skill })
+})
+
+async function renderLiveSkillDraft() {
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-edit'))
+  await fireEvent.press(screen.getByText('settingsWorkspace.advanced'))
+  return screen
+}
+
+it.each([
+  ['skills.name', 'Latest skill name', 'cancel'],
+  ['skills.name', 'Latest skill name', 'back'],
+  ['skills.description', 'Latest description', 'cancel'],
+  ['skills.description', 'Latest description', 'back'],
+  ['skills.systemPrompt', 'Latest instructions', 'cancel'],
+  ['skills.systemPrompt', 'Latest instructions', 'back'],
+  ['skills.variables', '[{"name":"topic","type":"text"}]', 'cancel'],
+  ['skills.variables', '[{"name":"topic","type":"text"}]', 'back'],
+])('reviews a live skill draft in %s with %s before same-batch %s and releases its restored baseline', async (label, value, action) => {
+  const screen = await renderLiveSkillDraft()
+  mockConfirm.mockResolvedValueOnce(false)
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText(value)
+    mockSkillActions[action]()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText(label)).toHaveProp('value', value)
+  expect(mockUpsert).not.toHaveBeenCalled()
+  mockConfirm.mockClear()
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText('')
+    mockSkillActions[action]()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(screen.queryByLabelText('skills.systemPrompt')).toBeNull()
+})
+
+it.each([
+  ['cancel', false], ['cancel', true], ['back', false], ['back', true],
+] as const)('rejects a stale live skill draft %s approval after further edits (restored: %s)', async (action, restored) => {
+  const screen = await renderLiveSkillDraft()
+  let approve!: (value: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+  await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Reviewed instructions')
+  await act(async () => { mockSkillActions[action]() })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    const field = screen.getByLabelText('skills.systemPrompt')
+    field.props.onChangeText('Latest instructions')
+    if (restored) field.props.onChangeText('Reviewed instructions')
+    approve(true)
+    await Promise.resolve()
+  })
+  expect(screen.getByLabelText('skills.systemPrompt')).toHaveProp('value', restored ? 'Reviewed instructions' : 'Latest instructions')
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await act(async () => { mockSkillActions[action]() })
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(screen.queryByLabelText('skills.systemPrompt')).toBeNull()
+})
+
+it('saves the latest live skill draft when its required prompt and metadata change in the same batch', async () => {
+  const screen = await renderLiveSkillDraft()
+  await act(async () => {
+    screen.getByLabelText('skills.name').props.onChangeText('  Latest skill  ')
+    screen.getByLabelText('skills.systemPrompt').props.onChangeText('  Latest instructions  ')
+    screen.getByLabelText('skills.description').props.onChangeText('  Latest description  ')
+    screen.getByLabelText('skills.tags').props.onChangeText('review, latest')
+    mockSkillActions.save()
+    await Promise.resolve()
+  })
+  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'Latest skill', systemPrompt: 'Latest instructions', description: 'Latest description', tags: ['review', 'latest'],
+  }), expect.objectContaining({ expectedSkill: null }))
+  expect(screen.queryByLabelText('skills.systemPrompt')).toBeNull()
+  expect(screen.getByText('Latest skill')).toBeTruthy()
+})
+
+it('rejects an empty live skill prompt when clearing and saving share a batch', async () => {
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('common.edit'))
+  await act(async () => {
+    screen.getByLabelText('skills.systemPrompt').props.onChangeText(' ')
+    mockSkillActions.save()
+    await Promise.resolve()
+  })
+  expect(mockUpsert).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('skills.systemPrompt')).toHaveProp('value', ' ')
+  expect(screen.getByRole('alert')).toHaveTextContent('skills.promptRequired')
+})
+
+it.each([false, true])('keeps a newer live skill draft after a pending save and rebases its next write (restored: %s)', async restored => {
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  await fireEvent.press(screen.getByTestId('settings-task-saved'))
+  await fireEvent.press(screen.getByLabelText('common.edit'))
+  let finish!: () => void
+  let saved: unknown
+  mockUpsert.mockImplementationOnce((skill: object) => new Promise(resolve => {
+    saved = { ...skill, version: '5' }
+    finish = () => resolve(saved)
+  }))
+  await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), ' Saved instructions ')
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    const field = screen.getByLabelText('skills.systemPrompt')
+    field.props.onChangeText('Latest instructions')
+    if (restored) field.props.onChangeText(' Saved instructions ')
+    finish()
+    await Promise.resolve()
+  })
+  expect(screen.getByLabelText('skills.systemPrompt')).toHaveProp('value', restored ? ' Saved instructions ' : 'Latest instructions')
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.updated' }))
+  mockConfirm.mockResolvedValueOnce(false)
+  await act(async () => { mockSkillActions.cancel() })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(mockUpsert).toHaveBeenLastCalledWith(expect.objectContaining({
+    id: 'existing', systemPrompt: restored ? 'Saved instructions' : 'Latest instructions',
+  }), expect.objectContaining({ expectedSkill: saved }))
+})
+
+it('continues a newly saved live skill draft using the created record on its next save', async () => {
+  const screen = await renderLiveSkillDraft()
+  let finish!: () => void
+  let saved: unknown
+  mockUpsert.mockImplementationOnce((skill: object) => new Promise(resolve => {
+    saved = { ...skill, version: '1', createdAt: 10 }
+    finish = () => resolve(saved)
+  }))
+  await fireEvent.changeText(screen.getByLabelText('skills.name'), 'First name')
+  await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'New instructions')
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ name: 'First name' }),
+    expect.objectContaining({ expectedSkill: null }))
+  await act(async () => {
+    screen.getByLabelText('skills.name').props.onChangeText('Latest name')
+    finish()
+    await Promise.resolve()
+  })
+  expect(screen.getByLabelText('skills.name')).toHaveProp('value', 'Latest name')
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'skills.created' }))
+  await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+  expect(mockUpsert).toHaveBeenCalledTimes(2)
+  expect(mockUpsert).toHaveBeenLastCalledWith(expect.objectContaining({
+    id: 'new', name: 'Latest name', systemPrompt: 'New instructions', version: '1', createdAt: 10,
+  }), expect.objectContaining({ expectedSkill: saved }))
+  expect(screen.queryByLabelText('skills.systemPrompt')).toBeNull()
+  expect(screen.getByText('Latest name')).toBeTruthy()
 })
 
 it('updates save feedback after invalid fields are corrected, a write fails, and the same draft is retried', async () => {
