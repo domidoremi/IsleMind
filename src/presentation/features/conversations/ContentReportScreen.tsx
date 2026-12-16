@@ -54,7 +54,7 @@ export function ContentReportScreen({ source, reporting, onClose, loadFailed = f
     pending.current?.abort()
     pending.current = null
     setExcerpt(baseline.current); setNote(''); setReason('other'); setReport(null); setStatus('editing'); setError(null)
-  })
+  }, onClose)
 
   useEffect(() => {
     if (!initialized.current && typeof source === 'string') {

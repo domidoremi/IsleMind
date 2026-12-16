@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef } from 'react'
+import { BackHandler, Platform } from 'react-native'
 import { useFocusEffect, useNavigation } from 'expo-router'
 import { usePreventRemove } from 'expo-router/react-navigation'
 import { useTranslation } from 'react-i18next'
@@ -7,7 +8,7 @@ import { useAppUpdateBlocker } from '@/hooks/useAppUpdateBlocker'
 import { useBrowserLeaveGuard, type StageBrowserApproval } from '@/presentation/app-shell/useBrowserLeaveGuard'
 
 /** Consent applies to this exact local draft, including changes made and undone. */
-export function useContentReportLeave(blocked: boolean, snapshot: object, discard: () => void) {
+export function useContentReportLeave(blocked: boolean, snapshot: object, discard: () => void, onClose: () => void) {
   const navigation = useNavigation()
   const dialog = useIsleDialog()
   const { t } = useTranslation()
@@ -50,6 +51,17 @@ export function useContentReportLeave(blocked: boolean, snapshot: object, discar
     } finally { if (confirmation.current === controller) confirming.current = false }
   }
   usePreventRemove(blocked, ({ data }) => { void leave(() => navigation.dispatch(data.action)) })
+  const handleAndroidLeafBack = useEffectEvent(() => {
+    if (!navigation.isFocused() || navigation.canGoBack() || !current.current.blocked) return false
+    // Direct links have no navigation removal event before Android exits.
+    void leave(onClose)
+    return true
+  })
+  useEffect(() => {
+    if (Platform.OS !== 'android') return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => handleAndroidLeafBack())
+    return () => subscription.remove()
+  }, [navigation])
   useBrowserLeaveGuard(blocked, leave)
   return leave
 }
