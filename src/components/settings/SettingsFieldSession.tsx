@@ -23,25 +23,29 @@ export function useSettingsFieldSession() {
   const lock = useRef(false)
   const lifetime = useSettingsLifetime()
   const latestEntries = useRef(entries)
-  latestEntries.current = entries
-  useSettingsDraft(Object.keys(entries).length > 0, busy, () => setEntries({}), JSON.stringify(entries))
+  function updateEntries(update: (current: typeof entries) => typeof entries) {
+    latestEntries.current = update(latestEntries.current)
+    setEntries(latestEntries.current)
+  }
+  useSettingsDraft(Object.keys(entries).length > 0, busy, () => updateEntries(() => ({})), entries,
+    () => latestEntries.current, () => Object.keys(latestEntries.current).length > 0)
   function discard(key: keyof Settings) {
     if (lock.current || lifetime.current?.signal.aborted) return
-    setEntries(current => { const next = { ...current }; delete next[key]; return next })
+    updateEntries(current => { const next = { ...current }; delete next[key]; return next })
   }
   function edit(key: keyof Settings, draft: string, saved: string) {
     if (lock.current || lifetime.current?.signal.aborted) return
     setReceipts(current => { const next = { ...current }; delete next[key]; return next })
     if (draft === saved) { discard(key); return }
     const baseline = JSON.stringify(useSettingsStore.getState().settings[key])
-    setEntries(current => ({ ...current, [key]: { draft, baseline: current[key] ? current[key].baseline : baseline } }))
+    updateEntries(current => ({ ...current, [key]: { draft, baseline: current[key] ? current[key].baseline : baseline } }))
   }
   async function save(key: keyof Settings, commit: (value: string) => void, normalize: (value: string) => string) {
     const signal = lifetime.current?.signal
     const entry = latestEntries.current[key]
     if (!entry || lock.current || signal?.aborted) return
     if (entry.baseline !== JSON.stringify(useSettingsStore.getState().settings[key])) {
-      setEntries(current => ({ ...current, [key]: { ...entry, error: 'conflict' } }))
+      updateEntries(current => ({ ...current, [key]: { ...entry, error: 'conflict' } }))
       return
     }
     lock.current = true
@@ -51,18 +55,18 @@ export function useSettingsFieldSession() {
       commit(normalize(entry.draft))
       // A retry may follow a committed-memory / failed-disk write.
       const baseline = JSON.stringify(useSettingsStore.getState().settings[key])
-      setEntries(current => ({ ...current, [key]: { ...entry, baseline, error: undefined } }))
+      updateEntries(current => ({ ...current, [key]: { ...entry, baseline, error: undefined } }))
       await flushPersistedSettings()
       if (signal?.aborted) return
       if (baseline !== JSON.stringify(useSettingsStore.getState().settings[key])) {
-        setEntries(current => current[key] ? { ...current, [key]: { ...current[key], error: 'conflict' } } : current)
+        updateEntries(current => current[key] ? { ...current, [key]: { ...current[key], error: 'conflict' } } : current)
         return
       }
-      setEntries(current => { const next = { ...current }; delete next[key]; return next })
+      updateEntries(current => { const next = { ...current }; delete next[key]; return next })
       setReceipts(current => ({ ...current, [key]: { baseline } }))
     } catch {
       if (signal?.aborted) return
-      setEntries(current => current[key] ? { ...current, [key]: { ...current[key], error: 'saveFailed' } } : current)
+      updateEntries(current => current[key] ? { ...current, [key]: { ...current[key], error: 'saveFailed' } } : current)
     }
     finally { lock.current = false; if (!signal?.aborted) { setBusy(false); setSavingKey(null) } }
   }
