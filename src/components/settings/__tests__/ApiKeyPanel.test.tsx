@@ -63,7 +63,7 @@ jest.mock('@/components/ui/isle', () => {
   const ActualButton = actual.IsleButton
   return { ...actual, useIsleDialog: () => ({ toast: mockToast, notice: mockToast, confirm: mockConfirm }),
     IsleButton: (props: React.ComponentProps<typeof ActualButton>) => {
-      if ((props.label === 'settingsWorkspace.reset' || props.label === 'settingsWorkspace.reload') && props.onPress) mockEditorPresses[props.label] = props.onPress
+      if ((props.label === 'settingsWorkspace.reset' || props.label === 'settingsWorkspace.reload' || props.label === 'settingsSubsystem.saveChoose' || props.label === 'common.save') && props.onPress) mockEditorPresses[props.label] = props.onPress
       return <ActualButton {...props} />
     },
   }
@@ -961,6 +961,138 @@ it('acknowledges the saved name rather than the previous provider name', async (
   await fireEvent.changeText(screen.getByDisplayValue('Fixture connection'), 'Renamed fixture')
   await fireEvent.press(screen.getByRole('button', { name: 'settingsSubsystem.saveChoose' }))
   await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'apiKeyPanel.providerSaved:Renamed fixture' })))
+})
+
+it.each([
+  { label: 'providerSettings.name', property: 'name', value: 'Same-batch connection' },
+  { label: 'providerSettings.baseUrl', property: 'baseUrl', value: 'https://example.test/relay/v1' },
+] as const)('saves the live $property input before its React render in the same batch', async ({ label, property, value }) => {
+  const screen = await render(<Panel initialView="connection" />)
+  const change = screen.getByLabelText(label).props.onChangeText
+  const save = mockEditorPresses['settingsSubsystem.saveChoose']
+  expect(save).toEqual(expect.any(Function))
+  await act(async () => {
+    change(value)
+    save(mockEditorPressEvent)
+  })
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(mockUpdate).toHaveBeenCalledTimes(1)
+  expect(mockUpdate.mock.calls[0][1]).toMatchObject({ [property]: value })
+  expect(mockConfirm).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('validates the live token input before a same-batch Save (invalid: %s)', async invalid => {
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
+  const value = invalid ? 'paste your key here' : 'synthetic-same-batch-local-only'
+  const change = screen.getByLabelText('providerSettings.tokens').props.onChangeText
+  const save = mockEditorPresses['settingsSubsystem.saveChoose']
+  await act(async () => {
+    change(value)
+    save(mockEditorPressEvent)
+  })
+  if (invalid) {
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockFlushProviders).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('apiKeyPanel.invalidTokenInput')
+    expect(screen.getByLabelText('providerSettings.tokens')).toHaveProp('value', value)
+  } else {
+    await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+    expect(mockUpdate.mock.calls[0][1].credentialGroups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ apiKey: value }),
+    ]))
+  }
+})
+
+it.each(['parameter', 'deployment'] as const)('saves the live %s override before its React render in the same batch', async kind => {
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-configure-model-fixture-model'))
+  if (kind === 'deployment') await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  const inputId = kind === 'parameter' ? 'provider-parameter-temperature' : 'provider-deployment-contextWindow'
+  await fireEvent.changeText(screen.getByTestId(inputId), kind === 'parameter' ? '0.5' : '12000')
+  const input = screen.getByTestId(inputId)
+  const save = mockEditorPresses['common.save']
+  expect(save).toEqual(expect.any(Function))
+  const value = kind === 'parameter' ? '0.72' : '16000'
+  await act(async () => {
+    input.props.onChangeText(value)
+    save(mockEditorPressEvent)
+  })
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(mockUpdate.mock.calls[0][1]).toMatchObject(kind === 'parameter'
+    ? { modelParameterOverrides: { models: { 'fixture-model': { temperature: 0.72 } } } }
+    : { modelDeploymentOverrides: { models: { 'fixture-model': { contextWindow: 16000 } } } })
+})
+
+it.each(['parameter', 'deployment'] as const)('rejects a live invalid %s override before a same-batch Save', async kind => {
+  const screen = await render(<Panel />)
+  await fireEvent.press(screen.getByTestId('provider-configure-model-fixture-model'))
+  if (kind === 'deployment') await fireEvent.press(screen.getByTestId('provider-deployment-toggle'))
+  const inputId = kind === 'parameter' ? 'provider-parameter-temperature' : 'provider-deployment-contextWindow'
+  await fireEvent.changeText(screen.getByTestId(inputId), kind === 'parameter' ? '0.5' : '12000')
+  const input = screen.getByTestId(inputId)
+  const save = mockEditorPresses['common.save']
+  expect(save).toEqual(expect.any(Function))
+  await act(async () => {
+    input.props.onChangeText(kind === 'parameter' ? '2.5' : '-2')
+    save(mockEditorPressEvent)
+  })
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(screen.getByRole('alert')).toHaveTextContent(kind === 'parameter' ? 'usage.parameterInvalid' : 'modelDeployment.invalid')
+})
+
+it.each([false, true])('requires fresh Save consent after a live credential edit during origin confirmation (restored: %s)', async restored => {
+  let approve!: (accepted: boolean) => void
+  mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve }))
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.baseUrl'), 'https://reviewed.invalid/v1')
+  const change = screen.getByLabelText('providerSettings.tokens').props.onChangeText
+  await act(() => { mockEditorPresses['settingsSubsystem.saveChoose'](mockEditorPressEvent) })
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    change('synthetic-during-confirmation-local-only')
+    if (restored) change('')
+    approve(true)
+  })
+  expect(mockUpdate).not.toHaveBeenCalled()
+  expect(mockFlushProviders).not.toHaveBeenCalled()
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(screen.getByLabelText('providerSettings.tokens')).toHaveProp('value', restored ? '' : 'synthetic-during-confirmation-local-only')
+
+  mockConfirm.mockResolvedValueOnce(true)
+  await act(() => { mockEditorPresses['settingsSubsystem.saveChoose'](mockEditorPressEvent) })
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(mockUpdate).toHaveBeenCalledTimes(1)
+})
+
+it('retains live credential input through a late durable Save and allows a fresh retry', async () => {
+  let complete!: () => void
+  const pending = new Promise<void>(resolve => { complete = resolve })
+  mockFlushProviders.mockReturnValueOnce(pending)
+  const screen = await render(<Panel initialView="connection" />)
+  await fireEvent.press(screen.getByRole('button', { name: 'apiKeyPanel.addTokens' }))
+  await fireEvent.changeText(screen.getByLabelText('providerSettings.name'), 'Durable first name')
+  const change = screen.getByLabelText('providerSettings.tokens').props.onChangeText
+  await act(() => { mockEditorPresses['settingsSubsystem.saveChoose'](mockEditorPressEvent) })
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    change('synthetic-during-save-local-only')
+    complete()
+    await pending
+  })
+  expect(mockUpdate.mock.calls[0][1]).toMatchObject({ name: 'Durable first name' })
+  expect(screen.getByLabelText('providerSettings.tokens')).toHaveProp('value', 'synthetic-during-save-local-only')
+  expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'settingsWorkspace.conflict' }))
+  expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining('apiKeyPanel.providerSaved') }))
+  await act(() => { mockEditorPresses['settingsSubsystem.saveChoose'](mockEditorPressEvent) })
+  await waitFor(() => expect(mockFlushProviders).toHaveBeenCalledTimes(2))
+  expect(mockUpdate).toHaveBeenCalledTimes(2)
+  expect(useSettingsStore.getState().providers[0].credentialGroups).toEqual(expect.arrayContaining([
+    expect.objectContaining({ apiKey: 'synthetic-during-save-local-only' }),
+  ]))
 })
 
 it('places catalog actions before model choices and keeps ordering in Advanced', async () => {

@@ -519,9 +519,10 @@ export function ApiKeyPanel({
     return cleanup
   }, [expanded, workspaceView, hydrateProviderKey, provider.id, provider.credentialGroups, credentialReadRequest])
 
-  function assertCurrentDraft(expectedVersion: string): AIProvider {
+  function assertCurrentDraft(expectedVersion: string, expectedDraft: ProviderEditorDraft = editorDraft): AIProvider {
     const current = useSettingsStore.getState().providers.find(item => item.id === provider.id)
-    if (!current || providerEditVersion(current) !== expectedVersion || currentDraftSnapshot.current !== draftSnapshot) {
+    if (!current || providerEditVersion(current) !== expectedVersion
+      || liveEditorDraft.current.providerId !== provider.id || liveEditorDraft.current.draft !== expectedDraft) {
       throw new ProviderConfigurationConflictError()
     }
     return current
@@ -540,6 +541,17 @@ export function ApiKeyPanel({
     saveLock.current = 'saving'
     setTask('saving')
     try {
+    const savingDraft = liveEditorDraft.current.draft
+    const { name, baseUrl, presetId, wireProtocol, enabledModels, modelsText, aliasDrafts, draftGroups,
+      credentialSelection, credentialText, parameterDrafts, deploymentDrafts, clearedDeploymentFeedback,
+      capabilitiesDraft, compatibilityDraft } = savingDraft
+    const providerConfigDraft = resolveProviderConfigDraft({ provider: latest, presetId, baseUrl, wireProtocol })
+    const clientCompatibilityModes = getCompatibleProviderClientCompatibilityModes({
+      type: getProviderPreset(presetId).type, wireProtocol: providerConfigDraft.wireProtocol,
+    })
+    const normalizedClientCompatibilityMode = compatibilityDraft
+    const currentModels = parseModels(modelsText)
+    const selectionBaseline = modelSelectionBaseline.current
     const pastedGroups = createIncomingGroups(draftGroups.length, credentialText, t)
     if (credentialText.trim() && !pastedGroups.length) {
       setSelectionIssue(t('apiKeyPanel.invalidTokenInput'))
@@ -605,8 +617,8 @@ export function ApiKeyPanel({
       credentialSelection: resolvedCredentialSelection,
       models: latest.modelCatalogKnown === true || latest.lastModelSyncStatus === 'ok' ? latest.models : models,
       enabledModels: enabledModels === undefined ? undefined : [...new Set([...enabledModels,
-        ...models.filter(model => !modelSelectionBaseline.current.models.includes(model)),
-        ...modelAliases.filter(alias => !modelSelectionBaseline.current.aliases.some(saved => saved.alias === alias.alias)).map(alias => alias.alias)])],
+        ...models.filter(model => !selectionBaseline.models.includes(model)),
+        ...modelAliases.filter(alias => !selectionBaseline.aliases.some(saved => saved.alias === alias.alias)).map(alias => alias.alias)])],
       manualModels: models,
       modelAliases,
       modelParameterOverrides,
@@ -619,7 +631,7 @@ export function ApiKeyPanel({
     if (targetOrigin && targetOrigin !== connectionOrigin(latest)) {
       keyed ??= await hydrateProviderKey(provider.id, { signal })
       if (signal?.aborted) return false
-      assertCurrentDraft(expectedVersion)
+      assertCurrentDraft(expectedVersion, savingDraft)
       if (!keyed) throw new Error('Stored provider credentials are unavailable')
       const keepsPrimary = !!keyed.apiKey.trim() && (keyed.apiKeySource?.kind === 'primary' || !latest.credentialGroups?.length)
       const storedKeys = new Map(keyed.credentialGroups?.map(group => [group.id, group.apiKey?.trim()]))
@@ -634,7 +646,7 @@ export function ApiKeyPanel({
       })) return false
       if (signal?.aborted) return false
     }
-    assertCurrentDraft(expectedVersion)
+    assertCurrentDraft(expectedVersion, savingDraft)
     await updateProvider(provider.id, {
       ...applied,
       lastTestStatus: 'idle',
@@ -649,7 +661,7 @@ export function ApiKeyPanel({
     serverBaseline.current = committedVersion
     await useSettingsStore.getState().flushProviderPersistence()
     if (signal?.aborted) return false
-    resetEditor(assertCurrentDraft(committedVersion))
+    resetEditor(assertCurrentDraft(committedVersion, savingDraft))
     setModelEditing(false)
     beforeCloseModelReview?.()
     setModelSelection(null)
