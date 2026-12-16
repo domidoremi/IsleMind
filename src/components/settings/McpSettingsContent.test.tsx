@@ -186,6 +186,84 @@ it.each([false, true])('saves the latest live MCP draft fields from one batch (e
   await screen.unmount()
 })
 
+async function reopenMcpDraft(screen: Awaited<ReturnType<typeof render>>, editing: boolean) {
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.cancel'))
+  if (editing) await fireEvent.press(screen.getByLabelText('settingsSubsystem.configuration'))
+  else await fireEvent.press(screen.getByTestId('settings-task-mcp-add'))
+}
+
+it.each([false, true])('does not let a retained save submit a reopened MCP draft (editing: %s)', async editing => {
+  const { screen } = await renderLiveMcpDraft(editing)
+  const retainedSave = mockButtonPresses['settingsWorkspace.save']
+  await reopenMcpDraft(screen, editing)
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Current visit')
+  await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://current.invalid/mcp')
+  await act(async () => { retainedSave(); await Promise.resolve() })
+  expect(mockUpsert).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('mcp.name')).toHaveProp('value', 'Current visit')
+  expect(screen.getByLabelText('mcp.url')).toHaveProp('value', 'https://current.invalid/mcp')
+  expect(mockToast).not.toHaveBeenCalled()
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  expect(mockUpsert).toHaveBeenCalledTimes(1)
+  expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ name: 'Current visit', url: 'https://current.invalid/mcp' }), expect.any(Object))
+  await screen.unmount()
+})
+
+it.each([false, true].flatMap(editing => ['mcp.name', 'mcp.url'].map(label => ({ editing, label }))))(
+  'does not let a retained $label input replace a reopened MCP draft (editing: $editing)', async ({ editing, label }) => {
+    const { screen } = await renderLiveMcpDraft(editing)
+    const retainedInput = screen.getByLabelText(label).props.onChangeText
+    await reopenMcpDraft(screen, editing)
+    const current = label === 'mcp.name' ? 'Current visit' : 'https://current.invalid/mcp'
+    await fireEvent.changeText(screen.getByLabelText(label), current)
+    await act(() => retainedInput(label === 'mcp.name' ? 'Previous visit' : 'https://previous.invalid/mcp'))
+    expect(screen.getByLabelText(label)).toHaveProp('value', current)
+    await fireEvent.changeText(screen.getByLabelText(label), `${current}-latest`)
+    expect(screen.getByLabelText(label)).toHaveProp('value', `${current}-latest`)
+    expect(mockUpsert).not.toHaveBeenCalled()
+    await screen.unmount()
+  },
+)
+
+it.each([false, true])('does not let a retained cancel discard a reopened MCP draft (editing: %s)', async editing => {
+  const { screen } = await renderLiveMcpDraft(editing)
+  const retainedCancel = mockButtonPresses['settingsWorkspace.cancel']
+  await reopenMcpDraft(screen, editing)
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Current visit')
+  mockConfirm.mockResolvedValue(true)
+  await act(async () => { retainedCancel(); await Promise.resolve() })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('mcp.name')).toHaveProp('value', 'Current visit')
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.cancel'))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(screen.queryByLabelText('mcp.name')).toBeNull()
+  expect(mockUpsert).not.toHaveBeenCalled()
+  await screen.unmount()
+})
+
+it.each([false, true])('does not let a retained conflict reload discard a reopened MCP draft (editing: %s)', async editing => {
+  const { screen, original } = await renderLiveMcpDraft(editing)
+  await fireEvent.changeText(screen.getByLabelText('mcp.url'), 'https://reviewed.invalid/mcp')
+  mockUpsert.mockRejectedValueOnce(new McpCatalogConflictError(original.id))
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.save'))
+  const retainedReload = mockButtonPresses['settingsWorkspace.reload']
+  mockConfirm.mockResolvedValueOnce(true)
+  await reopenMcpDraft(screen, editing)
+  await fireEvent.changeText(screen.getByLabelText('mcp.name'), 'Current visit')
+  const reads = mockList.mock.calls.length
+  mockConfirm.mockClear().mockResolvedValue(true)
+  await act(async () => { retainedReload(); await Promise.resolve() })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  expect(mockList).toHaveBeenCalledTimes(reads)
+  expect(screen.getByLabelText('mcp.name')).toHaveProp('value', 'Current visit')
+  await fireEvent.press(screen.getByLabelText('settingsWorkspace.reload'))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockList).toHaveBeenCalledTimes(reads + 1)
+  if (editing) expect(screen.getByLabelText('mcp.name')).toHaveProp('value', original.name)
+  else expect(screen.queryByLabelText('mcp.name')).toBeNull()
+  await screen.unmount()
+})
+
 it.each([false, true].flatMap(editing => ['mcp.name', 'mcp.url'].flatMap(label => [false, true].map(restored => ({ editing, label, restored })))))(
   'keeps a newer live MCP draft after an earlier save (editing: $editing, field: $label, restored: $restored)', async ({ editing, label, restored }) => {
     const { screen } = await renderLiveMcpDraft(editing)
