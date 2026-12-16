@@ -51,8 +51,8 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 
 | 項目 | 値 |
 |---|---|
-| 現在のソースバージョン | `1.1.206` |
-| ソースの Android バージョンコード | `331` |
+| 現在のソースバージョン | `1.1.207` |
+| ソースの Android バージョンコード | `332` |
 | APK 候補バージョン | `1.1.2` |
 | APK 候補の Android バージョンコード | `127` |
 | APK 候補チャンネル | プレビュー版 |
@@ -65,7 +65,7 @@ models.dev のカタログは、アプリがフォアグラウンドかつオン
 - クリップボードの読み取り中に編集すると、以前の貼り付け結果は無効になります。再度貼り付ける場合は現在の入力を使います。
 - プロバイダーを切り替えると、以前の削除確認は閉じられます。元に戻った場合は、改めて確認が必要です。
 
-[更新内容の全文](docs/release/v1.1.206.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
+[更新内容の全文](docs/release/v1.1.207.md) · [最新の GitHub Release](https://github.com/domidoremi/IsleMind/releases/latest)
 
 ### APK バリアント
 

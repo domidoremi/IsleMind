@@ -16,19 +16,20 @@
   ],
   "sourceOnly": true,
   "buildsAllowed": false,
-  "publishGithubRelease": false,
-  "sourceVersion": "1.1.206",
-  "sourceAndroidVersionCode": 331,
-  "includedThroughCommit": "a165267737dd388e8b468a3a3d18971438b57136",
+  "publishGithubRelease": true,
+  "sourceVersion": "1.1.207",
+  "sourceAndroidVersionCode": 332,
+  "includedThroughCommit": "be659300677d70a75204ab2695f984903a17d981",
   "lastUpdate": {
     "date": "2026-12-17",
-    "previousVersion": "1.1.205",
-    "previousVersionCommit": "d5711c28c89f32da282e6b5d209561e65b7ee0e2",
-    "previousIncludedThroughCommit": "222b2b3ba683d736b4586c112768a1c172deda4f",
+    "previousVersion": "1.1.206",
+    "previousVersionCommit": "a365d26112edd3abefa199cdf7fb9f8fd0376b6b",
+    "previousIncludedThroughCommit": "a165267737dd388e8b468a3a3d18971438b57136",
     "verifiedLatestPushes": [
-      "a165267737dd388e8b468a3a3d18971438b57136"
+      "c39bcd802f68c30840a0b3a0988c424889e923ba",
+      "be659300677d70a75204ab2695f984903a17d981"
     ],
-    "checkpointReason": "服务商模型选择和连接开关在入口、异步阶段完成和错误提示前检查当前访问身份，离开再返回不会恢复旧处理器或旧结果；已准入更新仍完成持久化并释放共享忙状态。模型选择从实时草稿判断待保存编辑，包含同批次输入和折叠后保留的草稿，并将组件生命周期信号传入密钥读取。新增12项回归，其中11项在修复前有效失败；最终ApiKeyPanel九套299项、TypeScript和限定差异检查通过。真实浏览器、Android真机事件时序和真实安全存储还没验证。"
+    "checkpointReason": "服务商删除入口、确认完成和反馈绑定当前访问；切换访问退休未决确认，保留已准入删除及provider/settings持久化顺序。确认对象带所属访问，旧focus清理不再取消layout阶段建立的新确认，旧确认不释放新任务锁。新增9项回归：原8项在修复前有效失败，复核新增的清理归属回归也已复现；最终ApiKeyPanel九套308项、TypeScript与限定差异检查通过。三语README更新亮点各保留3条，移除具体开发机器和验证实验信息。按用户2026-12-17新授权发布仅含更新说明的GitHub Release，不构建或上传包；真实浏览器、Android真机导航及真实安全存储还没验证。"
   },
   "lastPublication": {
     "date": "2026-12-07",
