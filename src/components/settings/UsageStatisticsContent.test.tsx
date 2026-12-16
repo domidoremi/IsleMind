@@ -5,10 +5,12 @@ import { UsageStatisticsContent, type UsageStatisticsContentProps } from './Usag
 import { SettingsEditBoundary } from './SettingsEditBoundary'
 
 const mockConfirm = jest.fn()
+const mockDispatch = jest.fn()
+let mockPricingActions: Record<string, () => void> = {}
 let mockRemove: (event: { data: { action: unknown } }) => void
 const mockFocusRoutes = new Map<() => void | (() => void), void | (() => void)>()
 jest.mock('expo-router', () => ({
-  useNavigation: () => ({ dispatch: jest.fn() }),
+  useNavigation: () => ({ dispatch: mockDispatch }),
   useFocusEffect: (callback: () => void | (() => void)) => require('react').useEffect(() => {
     mockFocusRoutes.set(callback, undefined)
     return () => { mockFocusRoutes.get(callback)?.(); mockFocusRoutes.delete(callback) }
@@ -28,7 +30,11 @@ jest.mock('./SettingsHelp', () => ({ SettingsHelpButton: () => null }))
 jest.mock('@/components/ui/isle', () => {
   const { Pressable: MockPressable, Text, View } = require('react-native')
   return { ISLE_MIN_TOUCH_TARGET: 44, IslePressable: MockPressable, IsleChip: Text, IsleToggle: View,
-    IsleButton: ({ label, onPress, ...props }: any) => <MockPressable accessibilityRole="button" accessibilityLabel={label} {...props} onPress={(event: GestureResponderEvent) => { onPress?.(event) }}><Text>{label}</Text></MockPressable>,
+    IsleButton: ({ label, onPress, ...props }: any) => {
+      if (label === 'Close') mockPricingActions.close = onPress
+      if (label === 'Save override' || label === 'Saving') mockPricingActions.save = onPress
+      return <MockPressable accessibilityRole="button" accessibilityLabel={label} {...props} onPress={(event: GestureResponderEvent) => { onPress?.(event) }}><Text>{label}</Text></MockPressable>
+    },
     useIsleDialog: () => ({ confirm: mockConfirm }),
   }
 })
@@ -49,7 +55,7 @@ function props(): UsageStatisticsContentProps {
 const inputLabel = 'Input price, per 1M tokens'
 const outputLabel = 'Output price, per 1M tokens'
 const page = (value: UsageStatisticsContentProps) => <SettingsEditBoundary><UsageStatisticsContent {...value} /></SettingsEditBoundary>
-beforeEach(() => { jest.clearAllMocks(); mockConfirm.mockResolvedValue(false) })
+beforeEach(() => { jest.clearAllMocks(); mockConfirm.mockReset().mockResolvedValue(false); mockPricingActions = {} })
 afterEach(() => jest.restoreAllMocks())
 
 function mockWebResults(hasOtherFocus = false) {
@@ -419,6 +425,160 @@ it('guards sheet dismissal and navigation, but explicit cancel destroys the loca
   await fireEvent.press(screen.getByRole('button', { name: 'Add override' }))
   expect(screen.getByLabelText(inputLabel).props.value).toBe('')
 }, 15_000)
+
+it.each([
+  [inputLabel, 'close'], [inputLabel, 'leave'], [outputLabel, 'close'], [outputLabel, 'leave'],
+] as const)('reviews the first live pricing input in %s before same-batch %s and releases a restored baseline', async (label, action) => {
+  const value = props(), screen = await render(page(value))
+  await fireEvent.press(screen.getByRole('button', { name: 'Add override' }))
+  const request = () => action === 'close'
+    ? mockPricingActions.close()
+    : mockRemove({ data: { action: { type: 'GO_BACK' } } })
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText('1.25')
+    request()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  expect(mockDispatch).not.toHaveBeenCalled()
+  expect(screen.getByLabelText(label)).toHaveProp('value', '1.25')
+  expect(value.onSavePricingOverride).not.toHaveBeenCalled()
+  mockConfirm.mockClear()
+  await act(async () => {
+    screen.getByLabelText(label).props.onChangeText('')
+    request()
+    await Promise.resolve()
+  })
+  expect(mockConfirm).not.toHaveBeenCalled()
+  if (action === 'close') expect(screen.queryByLabelText(label)).toBeNull()
+  else expect(mockDispatch).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['close', false], ['close', true], ['leave', false], ['leave', true],
+] as const)('rejects stale live pricing %s approval after further input (restored: %s)', async (action, restored) => {
+  const screen = await render(page(props()))
+  await fireEvent.press(screen.getByRole('button', { name: 'Add override' }))
+  await fireEvent.changeText(screen.getByLabelText(inputLabel), '1.25')
+  const request = () => action === 'close'
+    ? mockPricingActions.close()
+    : mockRemove({ data: { action: { type: 'GO_BACK' } } })
+  let approve!: (approved: boolean) => void
+  mockConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve }))
+  await act(async () => { request() })
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    const field = screen.getByLabelText(inputLabel)
+    field.props.onChangeText('3')
+    if (restored) field.props.onChangeText('1.25')
+    approve(true)
+    await Promise.resolve()
+  })
+  expect(screen.getByLabelText(inputLabel)).toHaveProp('value', restored ? '1.25' : '3')
+  expect(mockDispatch).not.toHaveBeenCalled()
+  mockConfirm.mockResolvedValueOnce(true)
+  await act(async () => { request() })
+  expect(mockConfirm).toHaveBeenCalledTimes(2)
+  expect(screen.queryByLabelText(inputLabel)).toBeNull()
+})
+
+const savedPricing = {
+  id: 'price', providerId: 'p', providerLabel: 'Provider', modelId: 'm', modelLabel: 'Model',
+  inputPricePerMillion: '1', outputPricePerMillion: '2', currencyLabel: 'USD', sourceRevision: 'v1',
+}
+
+it.each([[false, false], [false, true], [true, false]] as const)('saves the latest live pricing values when input and save share a batch (existing: %s, newly valid: %s)', async (existing, newlyValid) => {
+  const value = props()
+  if (existing) value.pricingOverrides = [savedPricing]
+  const screen = await render(page(value))
+  await fireEvent.press(screen.getByRole('button', { name: existing ? 'Edit override' : 'Add override' }))
+  if (!existing) {
+    await fireEvent.changeText(screen.getByLabelText(inputLabel), '1')
+    if (!newlyValid) await fireEvent.changeText(screen.getByLabelText(outputLabel), '2')
+  }
+  await act(async () => {
+    screen.getByLabelText(inputLabel).props.onChangeText('3')
+    screen.getByLabelText(outputLabel).props.onChangeText('4')
+    mockPricingActions.save()
+    await Promise.resolve()
+  })
+  expect(value.onSavePricingOverride).toHaveBeenCalledWith({
+    id: existing ? 'price' : undefined, providerId: 'p', modelId: 'm', inputPricePerMillion: '3', outputPricePerMillion: '4',
+  }, existing ? 'v1' : undefined)
+  expect(screen.queryByLabelText(inputLabel)).toBeNull()
+})
+
+it('does not submit live pricing values cleared in the same batch as save', async () => {
+  const value = { ...props(), pricingOverrides: [savedPricing] }
+  const screen = await render(page(value))
+  await fireEvent.press(screen.getByRole('button', { name: 'Edit override' }))
+  await act(async () => {
+    screen.getByLabelText(inputLabel).props.onChangeText(' ')
+    mockPricingActions.save()
+    await Promise.resolve()
+  })
+  expect(value.onSavePricingOverride).not.toHaveBeenCalled()
+  expect(screen.getByLabelText(inputLabel)).toHaveProp('value', ' ')
+})
+
+it.each([
+  [false, false], [false, true], [true, false], [true, true],
+] as const)('keeps live pricing input after a late save and uses the real saved revision (existing: %s, restored: %s)', async (existing, restored) => {
+  const value = props()
+  if (existing) value.pricingOverrides = [savedPricing]
+  let finish!: () => void
+  value.onSavePricingOverride = jest.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve })).mockResolvedValue(undefined)
+  const screen = await render(page(value))
+  await fireEvent.press(screen.getByRole('button', { name: existing ? 'Edit override' : 'Add override' }))
+  await fireEvent.changeText(screen.getByLabelText(inputLabel), ' 3 ')
+  await fireEvent.changeText(screen.getByLabelText(outputLabel), '4')
+  await fireEvent.press(screen.getByRole('button', { name: 'Save override' }))
+  await act(async () => {
+    const field = screen.getByLabelText(inputLabel)
+    field.props.onChangeText('7')
+    if (restored) field.props.onChangeText(' 3 ')
+  })
+  const persisted = { ...savedPricing, id: existing ? 'price' : 'created-price', inputPricePerMillion: '3', outputPricePerMillion: '4', sourceRevision: 'v2' }
+  await screen.rerender(page({ ...value, pricingOverrides: [persisted] }))
+  await act(async () => { finish(); await Promise.resolve() })
+  expect(screen.getByLabelText(inputLabel)).toHaveProp('value', restored ? ' 3 ' : '7')
+  expect(value.onSavePricingOverride).toHaveBeenCalledTimes(1)
+  await fireEvent.press(screen.getByRole('button', { name: 'Close' }))
+  expect(mockConfirm).toHaveBeenCalledTimes(1)
+  await fireEvent.press(screen.getByRole('button', { name: 'Save override' }))
+  expect(value.onSavePricingOverride).toHaveBeenLastCalledWith({
+    id: persisted.id, providerId: 'p', modelId: 'm', inputPricePerMillion: restored ? ' 3 ' : '7', outputPricePerMillion: '4',
+  }, 'v2')
+  expect(screen.queryByLabelText(inputLabel)).toBeNull()
+})
+
+it.each([false, true])('keeps live pricing input and requires real readback when a late save has no matching record (existing: %s)', async existing => {
+  const value = props()
+  if (existing) value.pricingOverrides = [savedPricing]
+  let finish!: () => void
+  value.onSavePricingOverride = jest.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve })).mockResolvedValue(undefined)
+  const screen = await render(page(value))
+  await fireEvent.press(screen.getByRole('button', { name: existing ? 'Edit override' : 'Add override' }))
+  await fireEvent.changeText(screen.getByLabelText(inputLabel), '3')
+  await fireEvent.changeText(screen.getByLabelText(outputLabel), '4')
+  await fireEvent.press(screen.getByRole('button', { name: 'Save override' }))
+  await act(async () => {
+    screen.getByLabelText(inputLabel).props.onChangeText('7')
+    finish()
+    await Promise.resolve()
+  })
+  expect(screen.getByLabelText(inputLabel)).toHaveProp('value', '7')
+  expect(screen.getByRole('alert')).toHaveTextContent('settingsWorkspace.conflict')
+  await fireEvent.press(screen.getByRole('button', { name: 'Save override' }))
+  expect(value.onSavePricingOverride).toHaveBeenCalledTimes(1)
+  const persisted = { ...savedPricing, id: existing ? 'price' : 'created-price', inputPricePerMillion: '9', outputPricePerMillion: '4', sourceRevision: 'v3' }
+  await screen.rerender(page({ ...value, pricingOverrides: [persisted] }))
+  await fireEvent.press(screen.getByRole('button', { name: 'settingsWorkspace.reload' }))
+  expect(screen.getByLabelText(inputLabel)).toHaveProp('value', '9')
+  await fireEvent.changeText(screen.getByLabelText(inputLabel), '8')
+  await fireEvent.press(screen.getByRole('button', { name: 'Save override' }))
+  expect(value.onSavePricingOverride).toHaveBeenLastCalledWith(expect.objectContaining({ id: persisted.id, inputPricePerMillion: '8' }), 'v3')
+})
 
 it('blocks repeat submits, editing and cancellation until the save settles; failures retain input for retry', async () => {
   let reject!: (error: Error) => void

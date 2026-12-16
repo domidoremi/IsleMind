@@ -343,6 +343,14 @@ function pricingFormValue(value: UsagePricingOverrideDraft): UsagePricingOverrid
   return { id: value.id, providerId: value.providerId, modelId: value.modelId, inputPricePerMillion: value.inputPricePerMillion, outputPricePerMillion: value.outputPricePerMillion }
 }
 
+function isPricingDraftDirty(value: PricingDraftState | null) {
+  return Boolean(value && JSON.stringify(pricingFormValue(value)) !== JSON.stringify(value.original))
+}
+
+function isPricingDraftValid(value: PricingDraftState | null) {
+  return !!value?.providerId && !!value.modelId && !!value.inputPricePerMillion.trim() && !!value.outputPricePerMillion.trim()
+}
+
 export function UsageStatisticsContent({
   summary,
   statusDistribution = [],
@@ -450,10 +458,31 @@ export function UsageStatisticsContent({
   const [pricingDraft, setPricingDraft] = useState<PricingDraftState | null>(null)
   const [pricingSubmitting, setPricingSubmitting] = useState(false)
   const [pricingError, setPricingError] = useState<'conflict' | 'saveFailed'>()
+  const latestPricingDraft = useRef<PricingDraftState | null>(null)
+  const latestPricingOverrides = useRef(pricingOverrides)
+  latestPricingOverrides.current = pricingOverrides
+  const pricingReadback = useRef<UsagePricingOverrideDraft | null>(null)
   const pricingSaveLock = useRef(false)
   const pricingSaving = pricingSubmitting || (!!pricingDraft && (savingPricingOverrideId === pricingDraft.id || (!pricingDraft.id && savingPricingOverrideId === 'new')))
-  function discardPricingDraft() { if (!pricingSaveLock.current) { setPricingDraft(null); setPricingError(undefined) } }
-  const requestClosePricing = useSettingsDraft(Boolean(pricingDraft && JSON.stringify(pricingFormValue(pricingDraft)) !== JSON.stringify(pricingDraft.original)), pricingSaving, discardPricingDraft, JSON.stringify(pricingDraft && [pricingDraft.id, pricingFormValue(pricingDraft)]))
+  function replacePricingDraft(value: PricingDraftState | null) {
+    latestPricingDraft.current = value
+    setPricingDraft(value)
+  }
+  function changePricingDraft(changes: Partial<UsagePricingOverrideDraft>) {
+    const current = latestPricingDraft.current
+    if (!current) return
+    const next = { ...current, ...changes }
+    if (JSON.stringify(pricingFormValue(next)) !== JSON.stringify(pricingFormValue(current))) replacePricingDraft(next)
+  }
+  function discardPricingDraft() {
+    if (!pricingSaveLock.current) {
+      replacePricingDraft(null)
+      pricingReadback.current = null
+      setPricingError(undefined)
+    }
+  }
+  const requestClosePricing = useSettingsDraft(isPricingDraftDirty(pricingDraft), pricingSaving, discardPricingDraft, pricingDraft,
+    () => latestPricingDraft.current, () => isPricingDraftDirty(latestPricingDraft.current))
   const subtleBorderWidth = colors.ui.monet ? 1 : StyleSheet.hairlineWidth
   const borderColor = colors.ui.liquidGlass ? colors.ui.actionBar.itemBorder : colors.ui.semantic.chrome.border
   const mutedSurface = colors.ui.liquidGlass ? colors.ui.actionBar.itemBackground : colors.ui.semantic.surface.muted
@@ -487,13 +516,13 @@ export function UsageStatisticsContent({
   const pricingModels = pricingDraft
     ? pricingModelOptions.filter((option) => option.providerId === pricingDraft.providerId)
     : []
-  const canSavePricing = !!pricingDraft?.providerId && !!pricingDraft.modelId && !!pricingDraft.inputPricePerMillion.trim() && !!pricingDraft.outputPricePerMillion.trim()
+  const canSavePricing = isPricingDraftValid(pricingDraft)
   function openNewPricingOverride() {
     if (pricingSaveLock.current) return
     const providerId = pricingProviderOptions[0]?.value ?? ''
     const modelId = pricingModelOptions.find((option) => option.providerId === providerId)?.value ?? ''
     const original = pricingFormValue({ providerId, modelId, inputPricePerMillion: '', outputPricePerMillion: '' })
-    void requestClosePricing(() => { setPricingDraft({ key: `new:${providerId}:${modelId}`, ...original, original }); setPricingError(undefined) })
+    void requestClosePricing(() => { replacePricingDraft({ key: `new:${providerId}:${modelId}`, ...original, original }); setPricingError(undefined) })
   }
 
   function openExistingPricingOverride(item: UsagePricingOverride) {
@@ -502,7 +531,7 @@ export function UsageStatisticsContent({
   }
 
   function loadPricingOverride(item: UsagePricingOverride) {
-    setPricingDraft({
+    replacePricingDraft({
       key: item.id,
       id: item.id,
       providerId: item.providerId,
@@ -512,26 +541,54 @@ export function UsageStatisticsContent({
       original: pricingFormValue(item),
       sourceRevision: item.sourceRevision,
     })
+    pricingReadback.current = null
     setPricingError(undefined)
   }
 
   function choosePricingProvider(providerId: string) {
-    const currentModelMatches = pricingDraft && pricingModelOptions.some((option) => option.providerId === providerId && option.value === pricingDraft.modelId)
-    const modelId = currentModelMatches ? pricingDraft.modelId : (pricingModelOptions.find((option) => option.providerId === providerId)?.value ?? '')
-    setPricingDraft((current) => current ? { ...current, providerId, modelId } : current)
+    const current = latestPricingDraft.current
+    const currentModelMatches = current && pricingModelOptions.some((option) => option.providerId === providerId && option.value === current.modelId)
+    const modelId = currentModelMatches ? current.modelId : (pricingModelOptions.find((option) => option.providerId === providerId)?.value ?? '')
+    changePricingDraft({ providerId, modelId })
+  }
+
+  function findPricingOverride(value: UsagePricingOverrideDraft) {
+    return latestPricingOverrides.current.find(item => value.id ? item.id === value.id : item.providerId === value.providerId && item.modelId === value.modelId)
+  }
+
+  function reloadPricingOverride() {
+    const target = pricingReadback.current ?? latestPricingDraft.current
+    const latest = target && findPricingOverride(target)
+    if (latest) loadPricingOverride(latest)
+    else discardPricingDraft()
   }
 
   async function savePricingOverride() {
-    if (!pricingDraft || !canSavePricing || pricingSaving || pricingSaveLock.current) return
-    if (pricingDraft.id && pricingOverrides.find(item => item.id === pricingDraft.id)?.sourceRevision !== pricingDraft.sourceRevision) {
+    const reviewed = latestPricingDraft.current
+    if (!reviewed || !isPricingDraftValid(reviewed) || pricingSaving || pricingSaveLock.current) return
+    if (pricingReadback.current || (reviewed.id && findPricingOverride(reviewed)?.sourceRevision !== reviewed.sourceRevision)) {
       setPricingError('conflict'); return
     }
     pricingSaveLock.current = true
     setPricingSubmitting(true)
     setPricingError(undefined)
     try {
-      await onSavePricingOverride(pricingFormValue(pricingDraft), pricingDraft.sourceRevision)
-      setPricingDraft(null)
+      await onSavePricingOverride(pricingFormValue(reviewed), reviewed.sourceRevision)
+      const current = latestPricingDraft.current
+      if (current === reviewed) {
+        replacePricingDraft(null)
+      } else if (current) {
+        const saved = findPricingOverride(reviewed)
+        if (saved && saved.providerId === reviewed.providerId && saved.modelId === reviewed.modelId &&
+          saved.inputPricePerMillion.trim() === reviewed.inputPricePerMillion.trim() &&
+          saved.outputPricePerMillion.trim() === reviewed.outputPricePerMillion.trim()) {
+          replacePricingDraft({ ...current, id: saved.id, sourceRevision: saved.sourceRevision, original: pricingFormValue(saved) })
+        } else {
+          // A void save result cannot supply the ID or revision for another write.
+          pricingReadback.current = pricingFormValue(reviewed)
+          setPricingError('conflict')
+        }
+      }
     } catch (error) {
       setPricingError(error instanceof Error && error.message === USAGE_PRICING_CONFLICT ? 'conflict' : 'saveFailed')
     } finally {
@@ -922,7 +979,7 @@ export function UsageStatisticsContent({
               emptyLabel={copy.selectModel}
               options={pricingModels}
               value={pricingDraft.modelId}
-              onChange={(modelId) => setPricingDraft((current) => current ? { ...current, modelId } : current)}
+              onChange={(modelId) => changePricingDraft({ modelId })}
             />
             <View style={[styles.priceFields, compact && styles.priceFieldsCompact]}>
               <PriceField
@@ -930,24 +987,20 @@ export function UsageStatisticsContent({
                 label={copy.inputPrice}
                 suffix={copy.perMillionTokens}
                 value={pricingDraft.inputPricePerMillion}
-                onChangeText={(inputPricePerMillion) => setPricingDraft((current) => current ? { ...current, inputPricePerMillion } : current)}
+                onChangeText={(inputPricePerMillion) => changePricingDraft({ inputPricePerMillion })}
               />
               <PriceField
                 disabled={pricingSaving}
                 label={copy.outputPrice}
                 suffix={copy.perMillionTokens}
                 value={pricingDraft.outputPricePerMillion}
-                onChangeText={(outputPricePerMillion) => setPricingDraft((current) => current ? { ...current, outputPricePerMillion } : current)}
+                onChangeText={(outputPricePerMillion) => changePricingDraft({ outputPricePerMillion })}
               />
             </View>
             {pricingError ? <Text accessibilityRole="alert" style={[styles.sheetBody, { color: colors.ui.tone.danger.foreground }]}>{t(`settingsWorkspace.${pricingError}`)}</Text> : null}
             <View style={styles.sheetActions}>
               <IsleButton label={copy.cancel} disabled={pricingSaving} onPress={discardPricingDraft} />
-              {pricingError === 'conflict' ? <IsleButton label={t('settingsWorkspace.reload')} disabled={pricingSaving} onPress={() => {
-                const latest = pricingOverrides.find(item => item.id === pricingDraft.id)
-                if (latest) loadPricingOverride(latest)
-                else discardPricingDraft()
-              }} /> : null}
+              {pricingError === 'conflict' ? <IsleButton label={t('settingsWorkspace.reload')} disabled={pricingSaving} onPress={reloadPricingOverride} /> : null}
               <IsleButton
                 tone="primary"
                 label={pricingSaving ? copy.saving : copy.saveOverride}
