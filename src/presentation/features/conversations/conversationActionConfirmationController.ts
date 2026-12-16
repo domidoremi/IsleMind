@@ -1,4 +1,5 @@
 import type { Conversation, Message } from '@/types/chatContracts'
+import type { ConversationChatWorkflowReplyStartLifecycle } from '@/modules/conversations'
 
 export interface ConversationActionToolRequest {
   toolId?: string
@@ -45,6 +46,7 @@ export interface ConversationActionConfirmationControllerDependencies<
       limits: TRunLimits
       userConfirmed: true
     },
+    lifecycle: ConversationChatWorkflowReplyStartLifecycle,
   ): Promise<void>
 }
 
@@ -146,13 +148,37 @@ export function createConversationActionConfirmationController<
         if (!isCurrent()) return false
         const stoppedConversation = dependencies.getConversation(conversationId)
         const stopped = stoppedConversation && readTarget(stoppedConversation, assistantMessageId)
-        if (!stopped || !sameConfirmationTarget(initial, stopped)) return false
+        if (!stoppedConversation || !stopped || !sameConfirmationTarget(initial, stopped)) return false
 
-        dependencies.removeMessage(conversationId, initial.assistantMessage.id)
-        const nextConversation = dependencies.getConversation(conversationId)
-        if (!nextConversation || !isCurrent()
-          || !sameJsonValue(initial.context, snapshotConversationContext(nextConversation))
-          || !sameJsonValue(initial.remainingMessages, nextConversation.messages)) return false
+        // Keep the confirmation visible until startup has projected its replacement.
+        // The request history excludes it while the live store retains the retry entry.
+        const nextConversation = { ...stoppedConversation,
+          messages: stoppedConversation.messages.filter(message => message.id !== assistantMessageId) }
+        const canStart = () => {
+          if (!isCurrent()) return false
+          const conversation = dependencies.getConversation(conversationId)
+          const target = conversation && readTarget(conversation, assistantMessageId)
+          return !!target && sameConfirmationTarget(initial, target)
+        }
+        let consumed = false
+        const onReplyProjected = (responseMessageId: string) => {
+          if (!isCurrent() || consumed) return false
+          const conversation = dependencies.getConversation(conversationId)
+          const response = conversation?.messages.find(message => message.id === responseMessageId)
+          if (!conversation || !response || response.id === assistantMessageId
+            || response.role !== 'assistant' || response.status !== 'streaming') return false
+          const withoutReply = { ...conversation, messages: conversation.messages.filter(message => message.id !== responseMessageId) }
+          const target = readTarget(withoutReply, assistantMessageId)
+          if (!target || !sameConfirmationTarget(initial, target)) return false
+
+          dependencies.removeMessage(conversationId, initial.assistantMessage.id)
+          const next = dependencies.getConversation(conversationId)
+          if (!next || !isCurrent() || next.messages.find(message => message.id === responseMessageId) !== response
+            || !sameJsonValue(initial.context, snapshotConversationContext(next))
+            || !sameJsonValue(initial.remainingMessages, next.messages.filter(message => message.id !== responseMessageId))) return false
+          consumed = true
+          return true
+        }
 
         const limits = dependencies.getRunLimits()
         if (!isCurrent()) return false
@@ -160,8 +186,8 @@ export function createConversationActionConfirmationController<
           explicitToolRequest: initial.request,
           limits,
           userConfirmed: true,
-        })
-        return true
+        }, { canStart, onReplyProjected })
+        return consumed
       } finally {
         if (confirming.get(conversationId) === isCurrent) confirming.delete(conversationId)
       }

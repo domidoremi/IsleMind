@@ -1,4 +1,5 @@
 import type { Conversation, Message } from '@/types/chatContracts'
+import type { ConversationChatWorkflowReplyStartLifecycle } from '@/modules/conversations'
 import {
   createConversationActionConfirmationController,
   type ConversationActionPendingAction,
@@ -7,6 +8,9 @@ import {
 
 type Pending = ConversationActionPendingAction<ConversationActionToolRequest>
 type PendingMessage = Message & { pendingAction?: Pending }
+type Start = (conversation: Conversation, content: string, options: {
+  explicitToolRequest: ConversationActionToolRequest; limits: { maxSteps: number }; userConfirmed: true
+}, lifecycle: ConversationChatWorkflowReplyStartLifecycle) => Promise<void>
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -41,7 +45,16 @@ function fixture() {
   let conversation: Conversation | undefined = makeConversation()
   const discover = jest.fn(async () => [{ id: 'fixture.read' }])
   const stop = jest.fn(async (): Promise<void> => undefined)
-  const start = jest.fn(async (): Promise<void> => undefined)
+  const execute = jest.fn()
+  function project(lifecycle: ConversationChatWorkflowReplyStartLifecycle, afterProjection?: () => void) {
+    if (!conversation || !lifecycle.canStart()) return
+    conversation = { ...conversation, messages: [...conversation.messages,
+      { id: 'replacement', role: 'assistant', content: '', status: 'streaming', timestamp: 4 }] }
+    afterProjection?.()
+    if (lifecycle.onReplyProjected('replacement')) execute()
+    else if (conversation) conversation = { ...conversation, messages: conversation.messages.filter(message => message.id !== 'replacement') }
+  }
+  const start = jest.fn<ReturnType<Start>, Parameters<Start>>(async (_conversation, _content, _options, lifecycle) => { project(lifecycle) })
   const remove = jest.fn((_conversationId: string, messageId: string) => {
     conversation = conversation && { ...conversation, messages: conversation.messages.filter(item => item.id !== messageId) }
   })
@@ -56,7 +69,7 @@ function fixture() {
     startWorkflowReply: start,
   })
   return {
-    controller, discover, stop, start, remove,
+    controller, discover, stop, start, remove, execute, project,
     read: () => conversation!,
     replace: (next: Conversation | undefined) => { conversation = next },
   }
@@ -188,7 +201,8 @@ it('does not restart newer history introduced by the exact-removal callback', as
     ] })
   })
   await expect(test.controller.confirm('conversation', 'response')).resolves.toBe(false)
-  expect(test.start).not.toHaveBeenCalled()
+  expect(test.execute).not.toHaveBeenCalled()
+  expect(test.read().messages.map(message => message.id)).toEqual(['user', 'cancelled-tail', 'new-user'])
 })
 
 it('starts only with detached reviewed arguments even if removed source objects are mutated', async () => {
@@ -203,7 +217,9 @@ it('starts only with detached reviewed arguments even if removed source objects 
   expect(test.start).toHaveBeenCalledWith(expect.anything(), 'Review this exact request.', {
     explicitToolRequest: expect.objectContaining({ arguments: { path: 'reviewed.txt', nested: { enabled: true } } }),
     limits: { maxSteps: 7 }, userConfirmed: true,
-  })
+  }, { canStart: expect.any(Function), onReplyProjected: expect.any(Function) })
+  expect(test.start.mock.calls[0][0].messages.map(message => message.id)).toEqual(['user', 'cancelled-tail'])
+  expect(test.execute).toHaveBeenCalledTimes(1)
 })
 
 it('admits only one confirmation until the durable restart settles', async () => {
@@ -211,7 +227,10 @@ it('admits only one confirmation until the durable restart settles', async () =>
   const catalog = deferred<{ id: string }[]>()
   const restart = deferred<void>()
   test.discover.mockReturnValue(catalog.promise)
-  test.start.mockReturnValue(restart.promise)
+  test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
+    test.project(lifecycle)
+    await restart.promise
+  })
   const confirmation = test.controller.confirm('conversation', 'response')
   const duplicate = test.controller.confirm('conversation', 'response')
   const discoveryCount = test.discover.mock.calls.length
@@ -233,6 +252,73 @@ it('releases single-flight ownership after catalog rejection', async () => {
   test.discover.mockRejectedValueOnce(failure)
   await expect(test.controller.confirm('conversation', 'response')).rejects.toBe(failure)
   await expect(test.controller.confirm('conversation', 'response')).resolves.toBe(true)
+})
+
+it('keeps a confirmation retryable when workflow admission rejects before creating a reply', async () => {
+  const test = fixture()
+  const failure = new Error('Resume requires a visible Activity')
+  test.start.mockRejectedValueOnce(failure)
+  await expect(test.controller.confirm('conversation', 'response')).rejects.toBe(failure)
+  expect(test.read().messages.map(message => message.id)).toEqual(['user', 'response', 'cancelled-tail'])
+  expect(test.remove).not.toHaveBeenCalled()
+  await expect(test.controller.confirm('conversation', 'response')).resolves.toBe(true)
+  expect(test.start).toHaveBeenCalledTimes(2)
+})
+
+it.each(['departure', 'restore', 'pending action', 'new turn'] as const)('rechecks %s after workflow startup preparation', async change => {
+  const test = fixture()
+  const ready = deferred<void>()
+  const lifetime = new AbortController()
+  let current = true
+  test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
+    await ready.promise
+    test.project(lifecycle)
+  })
+  const confirmation = test.controller.confirm('conversation', 'response', lifetime.signal, () => current)
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(test.start).toHaveBeenCalledTimes(1)
+  if (change === 'departure') lifetime.abort()
+  else if (change === 'restore') { current = false; test.replace(makeConversation()) }
+  else if (change === 'pending action') pending(test.read()).id = 'new-pending-action'
+  else test.read().messages.push({ id: 'new-user', role: 'user', content: 'New turn', status: 'done', timestamp: 5 })
+  ready.resolve()
+  await expect(confirmation).resolves.toBe(false)
+  expect(test.read().messages.some(message => message.id === 'response')).toBe(true)
+  expect(test.read().messages.some(message => message.id === 'replacement')).toBe(false)
+  expect(test.remove).not.toHaveBeenCalled()
+  expect(test.execute).not.toHaveBeenCalled()
+})
+
+it.each(['history', 'departure'] as const)('preserves the confirmation when %s changes during reply projection', async change => {
+  const test = fixture()
+  const lifetime = new AbortController()
+  test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
+    test.project(lifecycle, () => {
+      if (change === 'departure') lifetime.abort()
+      else test.read().messages.push({ id: 'new-user', role: 'user', content: 'New turn', status: 'done', timestamp: 5 })
+    })
+  })
+  await expect(test.controller.confirm('conversation', 'response', lifetime.signal)).resolves.toBe(false)
+  expect(test.read().messages.map(message => message.id)).toEqual([
+    'user', 'response', 'cancelled-tail', ...(change === 'history' ? ['new-user'] : []),
+  ])
+  expect(test.remove).not.toHaveBeenCalled()
+  expect(test.execute).not.toHaveBeenCalled()
+})
+
+it('does not restore consumed consent after a projected workflow fails', async () => {
+  const test = fixture()
+  const failure = new Error('workflow failed after projection')
+  test.start.mockImplementationOnce(async (_conversation, _content, _options, lifecycle) => {
+    test.project(lifecycle)
+    throw failure
+  })
+  await expect(test.controller.confirm('conversation', 'response')).rejects.toBe(failure)
+  expect(test.read().messages.map(message => message.id)).toEqual(['user', 'cancelled-tail', 'replacement'])
+  await expect(test.controller.confirm('conversation', 'response')).resolves.toBe(false)
+  expect(test.start).toHaveBeenCalledTimes(1)
+  expect(test.execute).toHaveBeenCalledTimes(1)
 })
 
 it.each(['entry', 'discovery', 'stop'] as const)('honors lifetime cancellation at %s without removal or restart', async boundary => {

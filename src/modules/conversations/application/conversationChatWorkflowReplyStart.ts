@@ -39,6 +39,11 @@ export interface ConversationChatWorkflowReplyStartOptions {
   userConfirmed?: boolean
 }
 
+export interface ConversationChatWorkflowReplyStartLifecycle {
+  canStart(): boolean
+  onReplyProjected(responseMessageId: string): boolean
+}
+
 export interface ConversationChatWorkflowReplyRuntime
   extends AssistantChatWorkflowRunRuntime<AssistantChatWorkflowAssembledContext> {
   workflowCheckpoints: WorkflowCheckpointStore
@@ -146,6 +151,7 @@ export type ConversationChatWorkflowReplyStarter = (
   conversation: Conversation,
   content: string,
   options?: ConversationChatWorkflowReplyStartOptions,
+  lifecycle?: ConversationChatWorkflowReplyStartLifecycle,
 ) => Promise<void>
 
 /**
@@ -160,6 +166,7 @@ export function createConversationChatWorkflowReplyStarter(
     conversation: Conversation,
     content: string,
     options: ConversationChatWorkflowReplyStartOptions = {},
+    lifecycle?: ConversationChatWorkflowReplyStartLifecycle,
   ): Promise<void> => {
     const assertCanStart = dependencies.captureStartGuard?.()
     assertCanStart?.()
@@ -169,19 +176,28 @@ export function createConversationChatWorkflowReplyStarter(
     }
     const source = conversation
     const requestMessages = selectConversationRequestMessages(source)
+    const reviewedRequestMessages = lifecycle ? snapshotPlainData(requestMessages) : undefined
     const requestMessage = requestMessages.findLast(message => message.role === 'user')
     const conversationMessageIds = requestMessages.map(message => message.id)
     const requestMessageId = requestMessage?.id
     const isCurrentRequest = () => {
       const current = dependencies.getConversation(source.id)
       if (!current) return false
-      if (current === source) return true
+      if (!lifecycle && current === source) return true
       const selected = selectConversationRequestMessages(current)
-      const retained = new Set(selected)
       // Stopping a previous reply can add a cancelled row to the selection.
-      // It cannot remove or replace any history already bound to this request.
-      if (selected.findLast(message => message.role === 'user') !== requestMessage
-        || requestMessages.some(message => !retained.has(message))) {
+      // Confirmed requests carry detached history with the old reply omitted.
+      const latestUser = selected.findLast(message => message.role === 'user')
+      let changed: boolean
+      if (reviewedRequestMessages) {
+        const retained = new Map(selected.map(message => [message.id, message]))
+        changed = latestUser?.id !== requestMessageId || reviewedRequestMessages.some(message =>
+          !sameRequestValue(message, retained.get(message.id)))
+      } else {
+        const retained = new Set(selected)
+        changed = latestUser !== requestMessage || requestMessages.some(message => !retained.has(message))
+      }
+      if (changed) {
         throw new Error(dependencies.sendFailedFallback())
       }
       return true
@@ -193,6 +209,7 @@ export function createConversationChatWorkflowReplyStarter(
     await dependencies.stopConversation(conversation.id)
     assertCanStart?.()
     if (!isCurrentRequest()) return
+    if (lifecycle?.canStart() === false) return
 
     const startedAt = dependencies.clock.now()
     const assistantMessage: Message = {
@@ -207,30 +224,36 @@ export function createConversationChatWorkflowReplyStarter(
     }
 
     dependencies.addMessage(conversation.id, assistantMessage)
-    dependencies.startConversationTaskActivity(
-      {
-        kind: 'chat-workflow',
-        conversationId: conversation.id,
-        messageId: assistantMessage.id,
-        title: 'Chat workflow',
-        metadata: { requestedOutput: options.requestedOutput ?? 'auto' },
-      },
-      startedAt,
-    )
-
-    const requestController = dependencies.createAbortController()
-    dependencies.setActiveStream(conversation.id, {
-      controller: requestController,
-      messageId: assistantMessage.id,
-    })
-    dependencies.projectLifecycleStage?.({
-      conversationId: conversation.id,
-      assistantMessageId: assistantMessage.id,
-      stage: 'sending',
-    })
+    let startedController: AbortController | undefined
     let releaseTaskCancellation = (): void => undefined
 
     try {
+      if (lifecycle?.onReplyProjected(assistantMessage.id) === false) {
+        dependencies.removeMessage(conversation.id, assistantMessage.id)
+        return
+      }
+      dependencies.startConversationTaskActivity(
+        {
+          kind: 'chat-workflow',
+          conversationId: conversation.id,
+          messageId: assistantMessage.id,
+          title: 'Chat workflow',
+          metadata: { requestedOutput: options.requestedOutput ?? 'auto' },
+        },
+        startedAt,
+      )
+
+      const requestController = dependencies.createAbortController()
+      startedController = requestController
+      dependencies.setActiveStream(conversation.id, {
+        controller: requestController,
+        messageId: assistantMessage.id,
+      })
+      dependencies.projectLifecycleStage?.({
+        conversationId: conversation.id,
+        assistantMessageId: assistantMessage.id,
+        stage: 'sending',
+      })
       const runtime = dependencies.createChatWorkflowRuntime()
       dependencies.projectLifecycleStage?.({
         conversationId: conversation.id,
@@ -349,6 +372,7 @@ export function createConversationChatWorkflowReplyStarter(
           },
         },
       })
+      const streamDone = handle.completion.then(() => undefined, () => undefined)
       releaseTaskCancellation = dependencies.bindConversationTaskCancellation({
         conversationId: conversation.id,
         messageId: assistantMessage.id,
@@ -363,7 +387,7 @@ export function createConversationChatWorkflowReplyStarter(
       dependencies.setActiveStream(conversation.id, {
         controller: requestController,
         messageId: assistantMessage.id,
-        done: handle.completion.then(() => undefined),
+        done: streamDone,
       })
       const completed = await handle.completion
       if (
@@ -383,7 +407,7 @@ export function createConversationChatWorkflowReplyStarter(
       }
     } catch (error) {
       if (
-        requestController.signal.aborted ||
+        startedController?.signal.aborted ||
         dependencies.getMessage(conversation.id, assistantMessage.id)
           ?.status === 'cancelled'
       ) {
@@ -393,6 +417,7 @@ export function createConversationChatWorkflowReplyStarter(
         error instanceof Error
           ? error.message
           : dependencies.sendFailedFallback()
+      startedController?.abort()
       finishWithError(
         dependencies,
         conversation.id,
@@ -402,15 +427,32 @@ export function createConversationChatWorkflowReplyStarter(
         reportError,
       )
     } finally {
-      releaseTaskCancellation()
-      if (
-        dependencies.getActiveStream(conversation.id)?.messageId ===
-        assistantMessage.id
-      ) {
-        dependencies.clearActiveStream(conversation.id)
+      try {
+        releaseTaskCancellation()
+      } finally {
+        if (
+          dependencies.getActiveStream(conversation.id)?.messageId ===
+          assistantMessage.id
+        ) {
+          dependencies.clearActiveStream(conversation.id)
+        }
       }
     }
   }
+}
+
+function sameRequestValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((item, index) => sameRequestValue(item, right[index]))
+  }
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false
+  const a = left as Record<string, unknown>
+  const b = right as Record<string, unknown>
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length
+    && keys.every(key => Object.prototype.hasOwnProperty.call(b, key) && sameRequestValue(a[key], b[key]))
 }
 
 async function requestChatWorkflowCancellation(

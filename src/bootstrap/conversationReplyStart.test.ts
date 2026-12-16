@@ -1,4 +1,6 @@
 import { initializeConversationReplyStart } from './conversationReplyStart'
+import { assistantExecutionHost } from './assistantExecutionHostRuntime'
+import { createConversationActionConfirmationController, type ConversationActionPendingAction } from '@/presentation/features/conversations/conversationActionConfirmationController'
 import { startConversationAssistantReplyAfterHistoryProjection } from './conversationAssistantReplyStartRuntime'
 import { resolveConversationChatWorkflowAssistantMessage } from './conversationChatWorkflowResolutionRuntime'
 import { cancelConversationAssistantDetachedWork, conversationAssistantDetachedWorkRegistry } from './conversationAssistantDetachedWorkRegistry'
@@ -10,6 +12,7 @@ import {
 } from '@/presentation/features/conversations/conversationStorePersistenceCommand'
 import type { AssistantModelOperationSession, AssistantRun } from '@/modules/assistant-runtime'
 import { createConversationRunUseCase, type ConversationRunProjection } from '@/modules/conversations'
+import type { WorkflowRunLimits, WorkflowStepToolRequest } from '@/modules/tasks'
 import { lockConversation } from '@/services/conversationLock'
 import type { Conversation, Message } from '@/types/chatContracts'
 import type { AIProvider } from '@/types/providerContracts'
@@ -27,6 +30,7 @@ const mockPausedResume = jest.fn()
 const mockRevalidatePausedRoute = jest.fn()
 const mockStop = jest.fn()
 const mockAddMessage = jest.fn()
+const mockRemoveMessage = jest.fn()
 const mockUpdateMessage = jest.fn()
 const mockStartTask = jest.fn()
 const mockStartWorkflow = jest.fn()
@@ -51,7 +55,7 @@ let mockLiveStreamingStore: typeof import('@/store/chatStreamingStore').useChatS
 jest.mock('@/store/chatStore', () => ({ useChatStore: { getState: () => ({
   currentId: mockCurrentId,
   conversations: mockConversation ? [mockConversation] : [],
-  addMessage: mockAddMessage, removeMessage: jest.fn(),
+  addMessage: mockAddMessage, removeMessage: mockRemoveMessage,
   transitionMessageLifecycle: mockLifecycle, updateMessage: mockUpdateMessage, setError: mockSetError,
   commitStreamingContent: mockCommitStreamingText, commitStreamingTraceSnapshot: mockCommitStreamingTraces,
   persistStreamingContentSnapshot: mockPersistStreamingText, flushStreamingMessage: mockPersistStreaming,
@@ -170,6 +174,8 @@ beforeEach(() => {
   mockSetActiveStream.mockImplementation((_id, handle) => mockActiveStream.mockReturnValue(handle))
   mockClearActiveStream.mockImplementation(() => mockActiveStream.mockReturnValue(undefined))
   mockStartWorkflow.mockReturnValue({ runId: 'workflow-run', completion: Promise.resolve({ ok: true, value: { status: 'succeeded' } }) })
+  mockAddMessage.mockImplementation(() => undefined)
+  mockRemoveMessage.mockImplementation(() => undefined)
   mockResume.mockResolvedValue(false)
   mockPausedResume.mockResolvedValue(false)
   mockRevalidatePausedRoute.mockResolvedValue(undefined)
@@ -259,6 +265,71 @@ it.each(['selected', 'switched'] as const)('keeps workflow failures on the origi
   expect(mockUpdateMessage).toHaveBeenCalledWith('conversation', mockAddMessage.mock.calls[0][1].id,
     expect.objectContaining({ status: 'error', content: 'workflow failed' }))
   expect(mockSetError.mock.calls).toEqual(state === 'selected' ? [['workflow failed']] : [])
+})
+
+function setupWorkflowConfirmation() {
+  const action: ConversationActionPendingAction<WorkflowStepToolRequest> = {
+    id: 'pending-tool', confirmable: true, resumeToolRequest: { toolId: 'fixture.read' },
+  }
+  mockConversation = { ...mockConversation!, messages: [
+    { id: 'user', role: 'user', content: 'Reviewed request', status: 'done', timestamp: 1 },
+    { id: 'response', role: 'assistant', content: 'Confirmation required', status: 'done', timestamp: 2 },
+  ] }
+  mockAddMessage.mockImplementation((_id, message: Message) => {
+    mockConversation = { ...mockConversation!, messages: [...mockConversation!.messages, message] }
+  })
+  mockRemoveMessage.mockImplementation((_id, messageId: string) => {
+    mockConversation = { ...mockConversation!, messages: mockConversation!.messages.filter(message => message.id !== messageId) }
+  })
+  return createConversationActionConfirmationController<
+    WorkflowStepToolRequest, typeof action, { id: string }, Partial<WorkflowRunLimits>
+  >({
+    getConversation: () => mockConversation,
+    getPendingAction: message => message.id === 'response' ? action : undefined,
+    listToolManifests: async () => [{ id: 'fixture.read' }],
+    resolveConfirmedTool: ({ manifests }) => manifests[0],
+    getRunLimits: () => ({}), stopConversation: mockStop, removeMessage: mockRemoveMessage,
+    startWorkflowReply: (...args) => mockRuntime.startConfirmedWorkflowReply(...args),
+  })
+}
+
+it('keeps the original workflow confirmation retryable after foreground admission rejects', async () => {
+  const controller = setupWorkflowConfirmation()
+  jest.mocked(assistantExecutionHost.prepareUserResume).mockImplementationOnce(() => { throw new Error('Resume requires a visible Activity') })
+  await expect(controller.confirm('conversation', 'response')).rejects.toThrow('Resume requires a visible Activity')
+  expect(mockConversation!.messages.map(message => message.id)).toEqual(['user', 'response'])
+  expect(mockRemoveMessage).not.toHaveBeenCalled()
+  expect(mockAddMessage).not.toHaveBeenCalled()
+  expect(mockStartWorkflow).not.toHaveBeenCalled()
+
+  await expect(controller.confirm('conversation', 'response')).resolves.toBe(true)
+  expect(mockConversation!.messages.map(message => message.id)).toEqual(['user', mockAddMessage.mock.calls[0][1].id])
+  expect(mockRemoveMessage).toHaveBeenCalledTimes(1)
+  expect(mockStartWorkflow).toHaveBeenCalledTimes(1)
+  expect(mockStartWorkflow.mock.calls[0][0].conversationMessageIds).toEqual(['user'])
+})
+
+it.each(['departure', 'restore', 'new turn'] as const)('keeps a workflow confirmation when %s occurs during the starter Stop', async change => {
+  const controller = setupWorkflowConfirmation()
+  const stopped = deferred<void>()
+  mockStop.mockResolvedValueOnce(undefined).mockReturnValueOnce(stopped.promise)
+  const lifetime = new AbortController()
+  let revisionCurrent = true
+  const attempt = controller.confirm('conversation', 'response', lifetime.signal, () => revisionCurrent)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(mockStop).toHaveBeenCalledTimes(2)
+  if (change === 'departure') lifetime.abort()
+  else if (change === 'restore') revisionCurrent = false
+  else mockConversation = { ...mockConversation!, messages: [...mockConversation!.messages,
+    { id: 'new-user', role: 'user', content: 'New request', status: 'done', timestamp: 3 }] }
+  stopped.resolve()
+  const outcome = await attempt.catch(error => error)
+  if (change === 'new turn') expect(outcome).toBeInstanceOf(Error)
+  else expect(outcome).toBe(false)
+  expect(mockConversation!.messages.some(message => message.id === 'response')).toBe(true)
+  expect(mockRemoveMessage).not.toHaveBeenCalled()
+  expect(mockAddMessage).not.toHaveBeenCalled()
+  expect(mockStartWorkflow).not.toHaveBeenCalled()
 })
 
 it.each(deletionStates)('does not start a structured reply when history deletion is %s after Stop settles', async state => {

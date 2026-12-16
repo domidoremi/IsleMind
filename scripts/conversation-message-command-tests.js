@@ -848,6 +848,7 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
 
   function createConfirmationFixture(initialConversation, options = {}) {
     let conversation = initialConversation
+    let restartFailure = options.restartFailure
     let manifestRelease
     let restartRelease
     const events = []
@@ -901,10 +902,26 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
           }
         }
       },
-      async startWorkflowReply(nextConversation, content, restartOptions) {
+      async startWorkflowReply(nextConversation, content, restartOptions, lifecycle) {
+        events.push('prepare')
+        if (restartFailure) {
+          const failure = restartFailure
+          restartFailure = undefined
+          throw failure
+        }
+        events.push('check-start')
+        if (!lifecycle.canStart()) return
+        assert.ok(conversation.messages.some((message) => message.id === 'assistant-confirm'), 'the confirmation remains available before replacement projection')
+        assert.equal(nextConversation.messages.some((message) => message.id === 'assistant-confirm'), false, 'the submitted request omits the confirmation response')
+        const response = { id: 'replacement-response', role: 'assistant', content: '', status: 'streaming', timestamp: 4 }
+        conversation = { ...conversation, messages: [...conversation.messages, response] }
+        events.push('project-reply')
+        if (!lifecycle.onReplyProjected(response.id)) {
+          if (conversation) conversation = { ...conversation, messages: conversation.messages.filter((message) => message.id !== response.id) }
+          return
+        }
         events.push('start')
         starts.push({ conversation: nextConversation, content, options: restartOptions })
-        if (options.restartFailure) throw options.restartFailure
         await restartPromise
       },
     })
@@ -996,12 +1013,17 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
       'resolve',
       'stop:conversation-confirm',
       'get:3',
-      'remove:conversation-confirm:assistant-confirm',
-      'get:4',
       'limits',
+      'prepare',
+      'check-start',
+      'get:4',
+      'project-reply',
+      'get:5',
+      'remove:conversation-confirm:assistant-confirm',
+      'get:6',
       'start',
     ],
-    'confirmation revalidates after stop before exact removal, checks remaining history, and awaits restart',
+    'confirmation revalidates after stop, projects its replacement before exact removal, checks remaining history, and awaits restart',
   )
   assert.equal(successFixture.resolvedActions.length, 1, 'the current action is validated once against the resolved manifest snapshot')
   assert.deepEqual(successFixture.manifestCalls, [[]], 'successful confirmation discovers one mode-free catalog snapshot')
@@ -1031,8 +1053,12 @@ async function testConversationActionConfirmation(actionConfirmationModule) {
   await assert.rejects(
     failingFixture.controller.confirm('conversation-confirm', 'assistant-confirm'),
     (error) => error === restartFailure,
-    'durable Chat workflow restart rejection identity propagates to the existing UI error handler',
+    'Chat workflow admission rejection identity propagates to the existing UI error handler',
   )
+  assert.ok(failingFixture.getConversation().messages.some((message) => message.id === 'assistant-confirm'), 'startup admission failure retains the confirmation for retry')
+  assert.equal(failingFixture.events.some((event) => event.startsWith('remove:')), false, 'startup admission failure consumes no confirmation')
+  assert.equal(await failingFixture.controller.confirm('conversation-confirm', 'assistant-confirm'), true, 'confirmation can be retried after startup admission recovers')
+  assert.equal(failingFixture.starts.length, 1, 'retry starts the workflow once')
 }
 
 async function testFinalMessageClipboardAction(messageActionModule) {
@@ -2186,11 +2212,11 @@ async function testConversationMessageRuntimeBinding(runtimeBindingModule) {
   }
   const boundDispatch = (runtimeInput) => runtimeImplementation(runtimeInput)
   const boundReplyStart = (conversationId) => replyStartImplementation(conversationId)
-  let confirmedWorkflowStartImplementation = async (conversation, content, options) => {
-    receivedConfirmedWorkflowStarts.push({ conversation, content, options })
+  let confirmedWorkflowStartImplementation = async (conversation, content, options, lifecycle) => {
+    receivedConfirmedWorkflowStarts.push({ conversation, content, options, lifecycle })
   }
-  const boundConfirmedWorkflowStart = (conversation, content, options) =>
-    confirmedWorkflowStartImplementation(conversation, content, options)
+  const boundConfirmedWorkflowStart = (conversation, content, options, lifecycle) =>
+    confirmedWorkflowStartImplementation(conversation, content, options, lifecycle)
   const catalogManifests = [{ id: 'fixture:tool', source: 'builtin', name: 'fixture.tool', description: 'Fixture', permission: 'read-only', enabled: true }]
   const catalogListInputs = []
   const boundListConversationToolManifests = async () => {
@@ -2377,18 +2403,20 @@ async function testConversationMessageRuntimeBinding(runtimeBindingModule) {
   assert.equal(replySettled, true)
 
   let releaseConfirmedWorkflowStart
-  confirmedWorkflowStartImplementation = (conversation, content, options) => {
-    receivedConfirmedWorkflowStarts.push({ conversation, content, options })
+  confirmedWorkflowStartImplementation = (conversation, content, options, lifecycle) => {
+    receivedConfirmedWorkflowStarts.push({ conversation, content, options, lifecycle })
     return new Promise((resolve) => {
       releaseConfirmedWorkflowStart = resolve
     })
   }
   let confirmedWorkflowSettled = false
+  const confirmedWorkflowLifecycle = { canStart: () => true, onReplyProjected: () => true }
   const pendingConfirmedWorkflow = runtimeBindingModule
     .startConfirmedConversationWorkflowReplyRuntime(
       confirmedWorkflowConversation,
       'Confirmed request.',
       confirmedWorkflowOptions,
+      confirmedWorkflowLifecycle,
     )
     .then(() => {
       confirmedWorkflowSettled = true
@@ -2400,6 +2428,7 @@ async function testConversationMessageRuntimeBinding(runtimeBindingModule) {
   assert.equal(receivedConfirmedWorkflowStarts[0].conversation, confirmedWorkflowConversation, 'confirmation preserves exact conversation identity')
   assert.equal(receivedConfirmedWorkflowStarts[0].content, 'Confirmed request.', 'confirmation preserves exact user content')
   assert.equal(receivedConfirmedWorkflowStarts[0].options, confirmedWorkflowOptions, 'confirmation preserves the exact mode-free restart options identity')
+  assert.equal(receivedConfirmedWorkflowStarts[0].lifecycle, confirmedWorkflowLifecycle, 'confirmation forwards the exact lifecycle outside the data options')
   releaseConfirmedWorkflowStart()
   await pendingConfirmedWorkflow
   assert.equal(confirmedWorkflowSettled, true)

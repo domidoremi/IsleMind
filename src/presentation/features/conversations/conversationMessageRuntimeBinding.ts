@@ -7,6 +7,7 @@ import type {
   SaveWorkflowSkillSuggestionResult,
 } from '@/modules/tasks'
 import type { Attachment, Conversation } from '@/types/chatContracts'
+import type { ConversationChatWorkflowReplyStartLifecycle } from '@/modules/conversations'
 
 import type { ConversationMessageInput } from './conversationMessageController'
 
@@ -39,6 +40,7 @@ export type ConversationConfirmedWorkflowReplyRuntimeStart = (
   conversation: Conversation,
   content: string,
   options: ConversationConfirmedWorkflowReplyStartOptions,
+  lifecycle?: ConversationChatWorkflowReplyStartLifecycle,
 ) => Promise<void>
 
 export interface ConversationMessageRuntime {
@@ -177,20 +179,21 @@ export async function startConversationReplyAfterHistoryProjectionRuntime(
 
 /**
  * Restarts a confirmed Chat workflow reply after bootstrap has installed the durable
- * runtime implementation. Confirmation owns stop/removal and its final
- * conversation re-read; this seam preserves that exact restart input.
+ * runtime implementation. Confirmation keeps its retry entry until the starter
+ * projects a replacement and invokes its synchronous lifecycle callbacks.
  */
 export async function startConfirmedConversationWorkflowReplyRuntime(
   conversation: Conversation,
   content: string,
   options: ConversationConfirmedWorkflowReplyStartOptions,
+  lifecycle?: ConversationChatWorkflowReplyStartLifecycle,
 ): Promise<void> {
   const start = runtime?.startConfirmedWorkflowReply
   if (!start) {
     throw new Error(CONVERSATION_WORKFLOW_REPLY_STARTER_UNINITIALIZED_ERROR)
   }
 
-  await start(conversation, content, options)
+  await start(conversation, content, options, lifecycle)
 }
 
 export async function resumePendingConversationModelOperationRuntime(
