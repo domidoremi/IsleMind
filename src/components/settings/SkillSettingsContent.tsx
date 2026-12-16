@@ -98,6 +98,7 @@ interface SkillEditor {
   editingSkillId: string | null
   formOpen: boolean
   form: SkillForm
+  visit: object
 }
 
 function emptySkillForm(): SkillForm {
@@ -181,7 +182,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const [loaded, setLoaded] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [toolchainCatalog, setToolchainCatalog] = useState<ToolchainControlPlaneCatalogSnapshot | null>(null)
-  const [editor, setEditor] = useState<SkillEditor>(() => ({ editingSkillId: null, formOpen: false, form: emptySkillForm() }))
+  const [editor, setEditor] = useState<SkillEditor>(() => ({ editingSkillId: null, formOpen: false, form: emptySkillForm(), visit: {} }))
   const latestEditor = useRef(editor)
   const { editingSkillId, formOpen } = editor
   const { name, description, systemPrompt, tags, layer, priority, providerId, model, temperature, maxTokens,
@@ -230,6 +231,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   const emptySnapshot = useRef(formSnapshot)
   const baseline = useRef(formSnapshot)
   const readSkillDirty = () => baseline.current !== JSON.stringify(latestEditor.current.form)
+  const isCurrentEditorVisit = () => !lifetime.current?.signal.aborted && latestEditor.current.formOpen && latestEditor.current.visit === editor.visit
   const requestDiscard = useSettingsDraft(readSkillDirty(), saving, resetForm, editor,
     () => latestEditor.current, readSkillDirty)
   function updateEditor(next: SkillEditor) {
@@ -237,12 +239,13 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     setEditor(next)
   }
   function changeSkillField<Key extends keyof SkillForm>(key: Key, value: SkillForm[Key]) {
+    if (!isCurrentEditorVisit()) return
     const current = latestEditor.current
     if (current.form[key] === value) return
     updateEditor({ ...current, form: { ...current.form, [key]: value } })
   }
   function setFormOpen(formOpen: boolean) {
-    if (latestEditor.current.formOpen !== formOpen) updateEditor({ ...latestEditor.current, formOpen })
+    if (latestEditor.current.formOpen !== formOpen) updateEditor({ ...latestEditor.current, formOpen, visit: {} })
   }
   const sortedSkills = useMemo(() => [...skills].sort((a, b) => b.updatedAt - a.updatedAt), [skills])
   const workflowSkills = useMemo(() => sortedSkills.filter(isWorkflowSkill), [sortedSkills])
@@ -394,7 +397,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
   }
 
   async function saveSkill() {
-    if (saveLock.current || lifetime.current?.signal.aborted) return
+    if (!isCurrentEditorVisit() || saveLock.current) return
     const reviewedEditor = latestEditor.current
     const form = reviewedEditor.form
     saveLock.current = true
@@ -740,7 +743,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     editingSnapshot.current = JSON.parse(JSON.stringify(skill)) as SkillDefinition
     const form = skillFormValue(skill)
     baseline.current = JSON.stringify(form)
-    updateEditor({ editingSkillId: skill.id, formOpen: true, form })
+    updateEditor({ editingSkillId: skill.id, formOpen: true, form, visit: {} })
   }
 
   function resetForm() {
@@ -748,7 +751,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
     pendingId.current = undefined
     editingSnapshot.current = undefined
     setAdvancedOpen(false)
-    updateEditor({ editingSkillId: null, formOpen: false, form: emptySkillForm() })
+    updateEditor({ editingSkillId: null, formOpen: false, form: emptySkillForm(), visit: {} })
   }
 
   const summaryItems = [
@@ -855,7 +858,7 @@ export function SkillSettingsContent({ workflowFocus, pluginManifestFocus }: Ski
           </View> : null}
           {operationError ? <Text accessibilityRole="alert" style={{ color: colors.ui.tone.warning.foreground }}>{t(operationError)}</Text> : null}
           <View style={{ flexDirection: actionCompact ? 'column' : 'row', flexWrap: actionCompact ? 'nowrap' : 'wrap', gap: 10 }}>
-            <IsleButton label={t('common.cancel')} disabled={saving} onPress={() => void requestDiscard(() => resetScroll?.(true))} style={actionButtonStyle} />
+            <IsleButton label={t('common.cancel')} disabled={saving} onPress={() => { if (isCurrentEditorVisit() && !saveLock.current) void requestDiscard(() => resetScroll?.(true)) }} style={actionButtonStyle} />
             <IsleButton label={t(saving ? 'settingsWorkspace.saving' : 'skills.saveSkill')} disabled={saving} icon={foreground => <AppIcon name="add" color={foreground} size={16} />} tone="primary" onPress={() => void saveSkill()} style={actionButtonStyle} />
           </View>
           </View>

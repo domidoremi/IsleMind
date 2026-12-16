@@ -7,7 +7,7 @@ import { Platform, View } from 'react-native'
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
 import { SkillSettingsContent } from '@/components/settings/SkillSettingsContent'
 import { SettingsEditBoundary } from '@/components/settings/SettingsEditBoundary'
-import { IsleDialogProvider } from '@/components/ui/isle'
+import { IsleButton, IsleDialogProvider } from '@/components/ui/isle'
 import { IsleThemeProvider } from '@/components/ui/isle/IsleThemeProvider'
 import { useSettingsStore } from '@/store/settingsStore'
 import {
@@ -835,6 +835,42 @@ it('does not delete a Skill when its actual confirmation loses screen lifetime',
   expect(records.get(skillKey)).toBe(before)
   expect(skillWrites()).toHaveLength(0)
   await expect(freshRepository().listSkills()).resolves.toEqual([expect.objectContaining(savedSkill)])
+})
+
+it('ignores retired skill editor callbacks before an actual reopened draft save', async () => {
+  const unrelated = { ...savedSkill, id: 'unrelated-skill', name: 'Unrelated skill', updatedAt: 0 }
+  records.set(skillKey, JSON.stringify([savedSkill, unrelated]))
+  const before = records.get(skillKey)
+  const screen = await managementScreen()
+  try {
+    await savedPage(screen)
+    await fireEvent.press(within(screen.getByTestId(`skill-card-${savedSkill.id}`)).getByRole('button', { name: 'common.edit' }))
+    const oldName = screen.getByLabelText('skills.name').props.onChangeText
+    const oldPrompt = screen.getByLabelText('skills.systemPrompt').props.onChangeText
+    const button = screen.getByRole('button', { name: 'skills.saveSkill' })
+    let fiber: typeof button.unstable_fiber | null = button.unstable_fiber
+    while (fiber && fiber.type !== IsleButton) fiber = fiber.return
+    const oldSave = fiber?.memoizedProps?.onPress
+    if (typeof oldSave !== 'function') throw new Error('Skill save control is missing')
+    await fireEvent.press(screen.getByRole('button', { name: 'common.back' }))
+    await fireEvent.press(within(screen.getByTestId(`skill-card-${savedSkill.id}`)).getByRole('button', { name: 'common.edit' }))
+    await fireEvent.changeText(screen.getByLabelText('skills.name'), 'Current reopened skill')
+    await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Current reopened instructions')
+    await act(async () => { oldName('Retired name'); oldPrompt('Retired instructions'); oldSave(); await Promise.resolve() })
+    expect(skillWrites()).toHaveLength(0)
+    expect(records.get(skillKey)).toBe(before)
+    expect(screen.getByLabelText('skills.name')).toHaveProp('value', 'Current reopened skill')
+    expect(screen.getByLabelText('skills.systemPrompt')).toHaveProp('value', 'Current reopened instructions')
+    await fireEvent.press(screen.getByRole('button', { name: 'skills.saveSkill' }))
+    await waitFor(() => expect(storedSkills().find(skill => skill.id === savedSkill.id)?.name).toBe('Current reopened skill'))
+    expect(storedSkills().find(skill => skill.id === savedSkill.id)).toMatchObject({
+      id: savedSkill.id, name: 'Current reopened skill', systemPrompt: 'Current reopened instructions',
+      createdAt: savedSkill.createdAt, providerId: savedSkill.providerId, model: savedSkill.model,
+    })
+    expect(storedSkills().find(skill => skill.id === unrelated.id)).toEqual(unrelated)
+    expect(skillWrites()).toHaveLength(1)
+    expect(screen.queryByLabelText('skills.systemPrompt')).toBeNull()
+  } finally { await screen.unmount() }
 })
 
 it('keeps an actual Skill delete failure retryable and requires a new confirmation for its retry', async () => {

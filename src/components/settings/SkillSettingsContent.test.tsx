@@ -154,6 +154,82 @@ async function renderLiveSkillDraft() {
   return screen
 }
 
+it.each((['same', 'other', 'new'] as const).flatMap(visit =>
+  (['fields', 'save', 'cancel'] as const).map(action => ({ visit, action })),
+))('ignores retired skill editor controls on a $visit visit ($action)', async ({ visit, action }) => {
+  const original = mockSkills[0]
+  const other = { ...original, id: 'other', name: 'Other skill', systemPrompt: 'Other instructions', updatedAt: 0 }
+  mockSkills.push(other)
+  const screen = await render(<SettingsEditBoundary><SkillSettingsContent /></SettingsEditBoundary>)
+  try {
+    await fireEvent.press(screen.getByTestId('settings-task-saved'))
+    await fireEvent.press(screen.getAllByLabelText('common.edit')[0])
+    await fireEvent.press(screen.getByText('settingsWorkspace.advanced'))
+    const oldName = screen.getByLabelText('skills.name').props.onChangeText
+    const oldPrompt = screen.getByLabelText('skills.systemPrompt').props.onChangeText
+    const oldVariables = screen.getByLabelText('skills.variables').props.onChangeText
+    const oldSave = mockSkillActions.save
+    const oldCancel = mockSkillActions.cancel
+    await fireEvent.press(screen.getByLabelText('common.back'))
+    if (visit === 'new') {
+      await fireEvent.press(screen.getByLabelText('common.back'))
+      await fireEvent.press(screen.getByTestId('settings-task-edit'))
+    } else {
+      await fireEvent.press(screen.getAllByLabelText('common.edit')[visit === 'same' ? 0 : 1])
+    }
+    await fireEvent.press(screen.getByText('settingsWorkspace.advanced'))
+    await fireEvent.changeText(screen.getByLabelText('skills.name'), 'Current draft name')
+    await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Current draft instructions')
+    await fireEvent.changeText(screen.getByLabelText('skills.variables'), '[{"name":"topic","type":"text"}]')
+    mockConfirm.mockClear()
+    mockToast.mockClear()
+    const reads = mockList.mock.calls.length
+    await act(async () => {
+      if (action === 'fields') { oldName('Retired name'); oldPrompt('Retired instructions'); oldVariables('[]') }
+      else if (action === 'save') oldSave()
+      else oldCancel()
+      await Promise.resolve()
+    })
+    expect(mockUpsert).not.toHaveBeenCalled()
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockToast).not.toHaveBeenCalled()
+    expect(mockList).toHaveBeenCalledTimes(reads)
+    expect(screen.getByLabelText('skills.name')).toHaveProp('value', 'Current draft name')
+    expect(screen.getByLabelText('skills.systemPrompt')).toHaveProp('value', 'Current draft instructions')
+    expect(screen.getByLabelText('skills.variables')).toHaveProp('value', '[{"name":"topic","type":"text"}]')
+    await fireEvent.press(screen.getByLabelText('skills.saveSkill'))
+    expect(mockUpsert).toHaveBeenCalledTimes(1)
+    expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      id: visit === 'new' ? 'new' : visit === 'same' ? original.id : other.id,
+      name: 'Current draft name', systemPrompt: 'Current draft instructions', variables: [{ name: 'topic', type: 'text' }],
+    }), { expectedSkill: visit === 'new' ? null : visit === 'same' ? original : other, signal: expect.any(AbortSignal) })
+    expect(screen.queryByLabelText('skills.systemPrompt')).toBeNull()
+  } finally { await screen.unmount() }
+})
+
+it('blocks cancellation in the first pending skill save batch', async () => {
+  let finish!: () => void
+  mockUpsert.mockImplementationOnce((skill: object) => new Promise(resolve => {
+    finish = () => { mockSkills = [...mockSkills, skill]; resolve(skill) }
+  }))
+  const screen = await renderLiveSkillDraft()
+  await fireEvent.changeText(screen.getByLabelText('skills.systemPrompt'), 'Accepted instructions')
+  const save = mockSkillActions.save
+  const cancel = mockSkillActions.cancel
+  try {
+    await act(() => { save(); cancel() })
+    expect(mockUpsert).toHaveBeenCalledTimes(1)
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('skills.systemPrompt')).toHaveProp('value', 'Accepted instructions')
+    expect(screen.getByLabelText('settingsWorkspace.saving')).toBeDisabled()
+  } finally {
+    await act(async () => { finish(); await Promise.resolve() })
+  }
+  expect(screen.queryByLabelText('skills.systemPrompt')).toBeNull()
+  expect(screen.getByText('Accepted instructions')).toBeTruthy()
+  await screen.unmount()
+})
+
 it.each([
   ['skills.name', 'Latest skill name', 'cancel'],
   ['skills.name', 'Latest skill name', 'back'],
